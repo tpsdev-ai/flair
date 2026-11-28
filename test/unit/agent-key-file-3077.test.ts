@@ -481,6 +481,50 @@ test.skipIf(process.platform === "win32")("a keys directory replaced by a symlin
   expect(readdirSync(real)).toHaveLength(0);
 });
 
+test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash passes ensureAgentKeysDir, and a new key in it is refused at the directory sync", () => {
+  const root = tempDir("flair-keyfile-3077-");
+  const real = join(root, "real");
+  mkdirSync(real, { mode: 0o700 });
+  const link = join(root, "link");
+  symlinkSync(real, link);
+  const dir = `${link}/`;
+  ensureAgentKeysDir(dir);
+  let caught: unknown;
+  try {
+    readOrCreateAgentKey(join(dir, "a.key"), () => Buffer.alloc(32, 5));
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toMatch(/could not sync keys directory/);
+  expect((caught as Error).message).toContain("published key");
+});
+
+test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash refuses an existing owner-only key in it at the directory sync", () => {
+  const root = tempDir("flair-keyfile-3077-");
+  const real = join(root, "real");
+  mkdirSync(real, { mode: 0o700 });
+  writeFileSync(join(real, "a.key"), Buffer.alloc(32, 6), { mode: 0o600 });
+  const link = join(root, "link");
+  symlinkSync(real, link);
+  const dir = `${link}/`;
+  ensureAgentKeysDir(dir);
+  let creates = 0;
+  let caught: unknown;
+  try {
+    readOrCreateAgentKey(join(dir, "a.key"), () => {
+      creates += 1;
+      return Buffer.alloc(32, 1);
+    });
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toMatch(/could not sync keys directory/);
+  expect((caught as Error).message).toContain("existing key");
+  expect(creates).toBe(0);
+});
+
 test.skipIf(process.platform === "win32")("a reused key is refused when its directory sync fails, and returned once the sync works", () => {
   const dir = keysDir();
   ensureAgentKeysDir(dir);
@@ -597,12 +641,13 @@ test.skipIf(process.platform === "win32")("a parent sync failure after another p
 });
 
 const MOCK_OPS_SOURCE = `
-const { writeFileSync } = require("node:fs");
+const { appendFileSync, writeFileSync } = require("node:fs");
 let stored = "";
 const server = Bun.serve({
   port: 0,
   fetch: async (req) => {
     const body = await req.json();
+    if (process.argv[3]) appendFileSync(process.argv[3], String(body.operation) + "\\n");
     if (body.operation === "sql") return Response.json([]);
     if (body.operation === "search_by_value" && body.table === "Agent") {
       return Response.json(stored ? [{ id: "agent-a", name: "agent-a", publicKey: stored }] : []);
@@ -643,6 +688,43 @@ test.skipIf(process.platform === "win32")("flair agent add creates a 0600 key in
     const privPath = join(keysDir, "agent-a.key");
     expect(readFileSync(privPath).length).toBe(32);
     expect(statSync(privPath).mode & 0o777).toBe(0o600);
+  } finally {
+    server.kill();
+    await server.exited.catch(() => {});
+  }
+}, 30_000);
+
+test.skipIf(process.platform === "win32")("flair agent add with a symlinked keys directory given with a trailing slash exits 1 and sends no registration request", async () => {
+  const home = tempDir("flair-keyfile-3077-home-");
+  const real = join(home, "real");
+  mkdirSync(real, { mode: 0o700 });
+  const link = join(home, "link");
+  symlinkSync(real, link);
+  const passFile = join(home, "admin-pass");
+  const serverScript = join(home, "mock-ops.js");
+  const portFile = join(home, "mock-ops.port");
+  const opsLog = join(home, "mock-ops.log");
+  writeFileSync(passFile, "fixture-pass", { mode: 0o600 });
+  writeFileSync(serverScript, MOCK_OPS_SOURCE);
+  writeFileSync(opsLog, "");
+  const server = Bun.spawn(["bun", serverScript, portFile, opsLog], { stdout: "ignore", stderr: "ignore" });
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(portFile)) {
+      if (Date.now() > deadline) throw new Error("mock ops server did not start");
+      await Bun.sleep(25);
+    }
+    const port = readFileSync(portFile, "utf8").trim();
+    const r = spawnSync(
+      "bun",
+      [join(__dirname, "..", "..", "src", "cli.ts"), "agent", "add", "agent-a", "--keys-dir", `${link}/`,
+        "--ops-target", `http://127.0.0.1:${port}`, "--admin-pass-file", passFile],
+      { env: { ...process.env, HOME: home }, timeout: 20_000, encoding: "utf8" },
+    );
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/could not sync keys directory/);
+    // The id lookup runs before the keys directory is touched; nothing after it.
+    expect(readFileSync(opsLog, "utf8").split("\n").filter(Boolean)).toEqual(["search_by_value"]);
   } finally {
     server.kill();
     await server.exited.catch(() => {});
