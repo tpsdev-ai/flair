@@ -8,8 +8,3 @@
   memory count and last write, deep status also prints hash-fallback count and
   24h writes as "unknown", and neither table displays `usageCount`;
   `flair quality` reports no citation rate or quiet verdict for those rows.
-
-  `flair init --agent-id` refuses an administrator username
-  reserved by this init path — the default administrator name, the cluster administrator
-  on the provisioning path, or the administrator name configured for an
-  already-running instance — before it writes a key or registers the agent.
