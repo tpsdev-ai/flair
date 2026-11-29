@@ -13,16 +13,17 @@ const PASSWORD = "skip-start-safety-password";
 const HTTP_PORT = 20991;
 const OPS_PORT = 20990;
 
-function fixture(installed = false) {
+function fixture(installed = false, createDataDir = true) {
   const home = tempDir("iss-");
   const dataDir = join(home, ".flair", "data");
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  if (createDataDir) mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  else mkdirSync(join(home, ".flair"), { recursive: true, mode: 0o700 });
   if (installed) writeFileSync(join(dataDir, "harper-config.yaml"), `rootPath: ${dataDir}\n`);
   return { home, dataDir, log: join(home, "requests.jsonl") };
 }
 
 type Fixture = ReturnType<typeof fixture>;
-function runInit(f: Fixture, args: string[], listener: "unknown" | "foreign" | "local" | "foreign-ops" | "many" = "unknown", occupied = true, credential: "explicit" | "saved" = "explicit", httpOccupied = occupied, runtime: "node" | "bun" = "node", observeFirstWrite?: string) {
+function runInit(f: Fixture, args: string[], listener: "unknown" | "foreign" | "local" | "foreign-ops" | "many" = "unknown", occupied = true, credential: "explicit" | "saved" = "explicit", httpOccupied = occupied, runtime: "node" | "bun" = "node", observeFirstWrite?: string, observeDataDir?: { dir: string; log: string }) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(FLAIR_|HARPER_|HDB_|FABRIC_|ROOTPATH$)/.test(key),
   ));
@@ -32,7 +33,7 @@ function runInit(f: Fixture, args: string[], listener: "unknown" | "foreign" | "
   const argv = ["init", "--port", String(HTTP_PORT), "--ops-port", String(OPS_PORT),
     "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md", ...args];
   const script = `
-    ${observeFirstWrite ? "process.umask(0);" : ""}
+    ${observeFirstWrite || observeDataDir ? "process.umask(0);" : ""}
     ${runtime === "bun" ? `
     const { mock } = await import("bun:test");
     const socketLimitPath = ${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/socket-path-limit.js")).href)};
@@ -44,6 +45,28 @@ function runInit(f: Fixture, args: string[], listener: "unknown" | "foreign" | "
       ? `const keyFile = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/agent-key-file.js")).href)});
     keyFile.setAgentKeyFileTestHooks({ beforeFirstWrite: (fd) => appendFileSync(${JSON.stringify(observeFirstWrite)}, String(fstatSync(fd).mode & 0o777) + "\\n") });`
       : ""}
+    ${observeDataDir ? `
+    const fsDefault = (await import("node:fs")).default;
+    const pathApi = await import("node:path");
+    const realMkdir = fsDefault.mkdirSync;
+    const watchedDir = pathApi.resolve(${JSON.stringify(observeDataDir.dir)});
+    const watchedLog = ${JSON.stringify(observeDataDir.log)};
+    let dataDirCalls = 0;
+    fsDefault.mkdirSync = (target, options) => {
+      const isWatched = pathApi.resolve(String(target)) === watchedDir;
+      const existed = isWatched ? fsDefault.existsSync(target) : true;
+      const result = realMkdir(target, options);
+      if (isWatched) {
+        dataDirCalls += 1;
+        const mode = options && typeof options === "object" ? options.mode ?? null : null;
+        const observed = existed ? null : fsDefault.statSync(target).mode & 0o777;
+        appendFileSync(watchedLog, JSON.stringify({ call: dataDirCalls, existed, mode, observed }) + "\\n");
+        if (dataDirCalls === 2) process.exit(0);
+      }
+      return result;
+    };
+    (await import("node:module")).syncBuiltinESMExports();
+    ` : ""}
     const { EventEmitter } = await import("node:events");
     const net = await import("node:net");
     net.default.createConnection = ({ port }) => {
@@ -320,6 +343,18 @@ describe("local init skip-start safety through the built CLI", () => {
     const modes = readFileSync(observed, "utf8").trim().split("\n").map(Number);
     expect(modes).toEqual([0o600]);
     expect(statSync(join(f.home, ".flair", "keys", "canary.key")).mode & 0o777).toBe(0o600);
+  }, 30_000);
+
+  test("a local init requests mode 0700 for a newly created data directory", () => {
+    const f = fixture(false, false);
+    const observed = join(f.home, "data-dir-modes.jsonl");
+
+    runInit(f, ["--skip-start"], "unknown", false, "explicit", false, "node", undefined, { dir: f.dataDir, log: observed });
+
+    const calls = readFileSync(observed, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual({ call: 1, existed: false, mode: 0o700, observed: 0o700 });
+    expect(calls[1]).toMatchObject({ call: 2, mode: 0o700 });
   }, 30_000);
 
 });

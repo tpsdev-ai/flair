@@ -79,6 +79,8 @@ export interface AgentKeyFileTestHooks {
   afterKeysDirCreate?: (dir: string) => void;
   /** Runs after the keys directory is checked and before it is opened and held. */
   beforeKeysDirOpen?: (dir: string) => void;
+  /** Runs after an ancestor is checked and before it is opened to be tightened. */
+  beforeAncestorTighten?: (dir: string) => void;
   /** Runs after the keys directory is checked and held, before the key is written. */
   afterKeysDirCheck?: (dir: string) => void;
   /** Runs with the opened key descriptor immediately before its bytes are read. */
@@ -229,6 +231,43 @@ function isInside(path: string, dir: string): boolean {
 }
 
 /**
+ * Tighten one checked ancestor. The descriptor is opened no-follow and its
+ * device and inode must still match the entry that was checked, so a swapped
+ * entry cannot redirect the mode change to another directory.
+ */
+function tightenAncestor(ancestor: string, checked: Stats): void {
+  testHooks?.beforeAncestorTighten?.(ancestor);
+  let fd: number;
+  try {
+    fd = openSync(ancestor, constants.O_RDONLY | constants.O_DIRECTORY | NOFOLLOW);
+  } catch (error) {
+    const code = errnoCode(error);
+    if (code === "ELOOP" || code === "ENOTDIR") {
+      throw new AgentKeyFileRefusal(
+        `keys directory ancestor ${ancestor} changed while it was being checked; retry once the directory is stable`,
+      );
+    }
+    throw error;
+  }
+  try {
+    const held = fstatSync(fd);
+    if (!held.isDirectory() || held.dev !== checked.dev || held.ino !== checked.ino) {
+      throw new AgentKeyFileRefusal(
+        `keys directory ancestor ${ancestor} changed while it was being checked; retry once the directory is stable`,
+      );
+    }
+    const oldMode = held.mode & 0o7777;
+    const newMode = oldMode & ~0o022;
+    fchmodSync(fd, newMode);
+    console.log(
+      `Directory ${ancestor} in the flair home was accessible to other users; permissions tightened from ${modeWithSpecial(oldMode)} to ${modeWithSpecial(newMode)}.`,
+    );
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
  * On POSIX, refuse a keys directory with an ancestor that another user can
  * change: every ancestor of the keys directory's resolved path up to `/` must
  * be owned by root or the current user and must not be group- or
@@ -236,7 +275,9 @@ function isInside(path: string, dir: string): boolean {
  * Inside flair's home (when `~/.flair` is a directory, not a symlink), an
  * ancestor owned by the current user has its group and world write bits
  * removed instead, with one notice, because an existing install can carry them
- * from a umask 002 host.
+ * from a umask 002 host. The walk runs from `/` toward the keys directory, so
+ * a directory is checked only after its parent's write bits are gone; a
+ * tightened directory is changed through a descriptor held from the check.
  * A refusal names the first failing ancestor (nearest the keys directory) with
  * its owner and mode.
  */
@@ -244,41 +285,41 @@ function assertAgentKeysDirAncestors(keysDir: string): void {
   if (WIN32) return;
   const uid = currentUid();
   const home = flairHomeDir();
+  const chain: string[] = [];
   let ancestor = firstKeysDirAncestor(keysDir);
   for (;;) {
-    const st = lstatSync(ancestor);
+    chain.push(ancestor);
+    const parent = dirname(ancestor);
+    if (parent === ancestor) break;
+    ancestor = parent;
+  }
+  let refusal: { ancestor: string; st: Stats } | undefined;
+  // Root first: a nearer entry can be swapped only while a parent is writable,
+  // so each parent is secured before its children are checked.
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const current = chain[index]!;
+    const st = lstatSync(current);
     const otherWritable = (st.mode & 0o022) !== 0;
     const sticky = (st.mode & 0o1000) !== 0;
     const foreignOwner = uid !== undefined && st.uid !== 0 && st.uid !== uid;
     if (foreignOwner) {
-      throw new AgentKeyFileRefusal(
-        `keys directory ${keysDir} has ancestor ${ancestor} owned by uid ${st.uid} with mode ${modeWithSpecial(st.mode)}; ` +
-          `another user can change that ancestor, so the keys directory cannot be trusted. ` +
-          `Move the keys directory, or make ${ancestor} owned by root or the current user and not group- or world-writable ` +
-          `(or set its sticky bit), then retry`,
-      );
-    }
-    if (otherWritable) {
-      if (uid !== undefined && st.uid === uid && home !== undefined && isInside(ancestor, home)) {
-        const oldMode = st.mode & 0o7777;
-        const newMode = oldMode & ~0o022;
-        chmodSync(ancestor, newMode);
-        console.log(
-          `Directory ${ancestor} in the flair home was accessible to other users; permissions tightened from ${modeWithSpecial(oldMode)} to ${modeWithSpecial(newMode)}.`,
-        );
+      refusal = { ancestor: current, st };
+    } else if (otherWritable) {
+      if (uid !== undefined && st.uid === uid && home !== undefined && isInside(current, home)) {
+        tightenAncestor(current, st);
       } else if (!sticky) {
-        throw new AgentKeyFileRefusal(
-          `keys directory ${keysDir} has ancestor ${ancestor} owned by uid ${st.uid} with mode ${modeWithSpecial(st.mode)}; ` +
-            `another user can change that ancestor, so the keys directory cannot be trusted. ` +
-            `Move the keys directory, or make ${ancestor} owned by root or the current user and not group- or world-writable ` +
-            `(or set its sticky bit), then retry`,
-        );
+        refusal = { ancestor: current, st };
       }
     }
-    const parent = dirname(ancestor);
-    if (parent === ancestor) return;
-    ancestor = parent;
   }
+  if (refusal === undefined) return;
+  const { ancestor: failing, st } = refusal;
+  throw new AgentKeyFileRefusal(
+    `keys directory ${keysDir} has ancestor ${failing} owned by uid ${st.uid} with mode ${modeWithSpecial(st.mode)}; ` +
+      `another user can change that ancestor, so the keys directory cannot be trusted. ` +
+      `Move the keys directory, or make ${failing} owned by root or the current user and not group- or world-writable ` +
+      `(or set its sticky bit), then retry`,
+  );
 }
 
 /**

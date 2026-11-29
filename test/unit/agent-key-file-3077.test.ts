@@ -24,6 +24,7 @@ import {
   existsSync,
   fstatSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -827,6 +828,46 @@ test.skipIf(process.platform === "win32")("the walk continues past a tightened f
   expect((caught as Error).message).toContain("with mode 0757;");
   expect(lines.filter((line) => line.includes(`Directory ${realpathSync(flairHome)} in the flair home`))).toHaveLength(1);
   expect(statSync(flairHome).mode & 0o777).toBe(0o755);
+});
+
+test.skipIf(process.platform === "win32")("an in-home ancestor swapped for a symlink before it is tightened is refused, and the outside directory keeps its mode", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const flairHome = join(home, ".flair");
+  const inner = join(flairHome, "inner");
+  const outside = join(home, "outside");
+  const dir = join(inner, "keys");
+  mkdirSync(flairHome, { mode: 0o700 });
+  mkdirSync(inner, { mode: 0o700 });
+  chmodSync(inner, 0o775);
+  mkdirSync(outside, { mode: 0o700 });
+  chmodSync(outside, 0o700);
+  const innerReal = realpathSync(inner);
+  const moved = `${inner}.moved`;
+  setAgentKeyFileTestHooks({
+    // Stand in for a group member swapping the entry between the check and the
+    // mode change: the path now resolves to a private directory outside the
+    // flair home.
+    beforeAncestorTighten: (ancestor) => {
+      if (ancestor !== innerReal) return;
+      renameSync(inner, moved);
+      symlinkSync(outside, inner);
+    },
+  });
+  let caught: unknown;
+  try {
+    withHome(home, () => {
+      ensureAgentKeysDir(dir);
+    });
+  } catch (error) {
+    caught = error;
+  } finally {
+    setAgentKeyFileTestHooks(undefined);
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain(innerReal);
+  expect(statSync(outside).mode & 0o777).toBe(0o700);
+  expect(existsSync(join(outside, "keys"))).toBe(false);
+  expect(lstatSync(inner).isSymbolicLink()).toBe(true);
 });
 
 test.skipIf(process.platform === "win32")("a keys directory replaced between its check and its open is refused and nothing is written", () => {
