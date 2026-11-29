@@ -19,9 +19,8 @@
  *     bit. An owned group- or world-writable directory inside a real
  *     (non-symlink) flair home is allowed here and tightened by the
  *     resolved-path check; when flair's home is itself a symlink nothing is
- *     tightened, and such a directory reached through it is refused unless it
- *     carries the sticky bit. The keys directory component itself must not be
- *     a symlink.
+ *     tightened, and a non-sticky such directory reached through it is refused.
+ *     The keys directory component itself must not be a symlink.
  *   - missing components are created with mode 0700 only after that check
  *     passes, and the keys directory is then resolved with realpath. Every
  *     ancestor of the resolved path must pass the existing owner-and-mode
@@ -247,7 +246,7 @@ function unsafeAncestorRefusal(keysDir: string, ancestor: string, st: Stats, own
   );
 }
 
-/** The flair home path as written, used only to defer its own tightening. */
+/** The flair home path as written; the written-path check defers tightening of an owned directory at or below it to the resolved-path check. */
 function writtenFlairHome(): string {
   return dirname(defaultKeysDir());
 }
@@ -390,8 +389,8 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
     const otherWritable = (st.mode & 0o022) !== 0;
     const sticky = (st.mode & 0o1000) !== 0;
     // An owned directory inside a real (non-symlink) flair home is tightened by
-    // the resolved-path check (through a symlinked home it is refused unless
-    // sticky); every
+    // the resolved-path check (through a symlinked home a non-sticky one is
+    // refused); every
     // other directory must be owned by root or the current user
     // and not group- or world-writable unless it carries the sticky bit,
     // where other users can still add entries.
@@ -405,7 +404,11 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
 /**
  * Step 3: check every ancestor of the resolved path. realpath returned a path
  * without symlinks; an ancestor that is no longer a directory when inspected
- * is refused as changed, and a directory another user can change is refused.
+ * is refused as changed. Each ancestor then goes through
+ * checkAncestorOrTighten: one owned by neither root nor the current user is
+ * refused; a group- or world-writable one owned by the current user at or
+ * below a real flair home is tightened; any other group- or world-writable
+ * one is refused unless it carries the sticky bit.
  */
 function checkResolvedAncestors(keysDir: string, resolved: string, uid: number): void {
   const home = flairHomeDir();

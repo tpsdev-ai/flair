@@ -598,6 +598,30 @@ test.skipIf(process.platform === "win32")("an older install's group-writable fla
   expect(secondRun.filter((line) => line.includes(`Directory ${flairHome} in the flair home`))).toHaveLength(0);
 });
 
+test.skipIf(process.platform === "win32")("a group-writable directory below a real flair home is tightened and the key write succeeds", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const flairHome = join(home, ".flair");
+  const sub = join(flairHome, "sub");
+  const dir = join(sub, "keys");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(flairHome, 0o755);
+  chmodSync(sub, 0o777);
+  const lines: string[] = [];
+  const log = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  });
+  try {
+    withHome(home, () => {
+      createAgentKeyFile(join(dir, "agent-a.key"), Buffer.alloc(32));
+    });
+  } finally {
+    log.mockRestore();
+  }
+  expect(existsSync(join(dir, "agent-a.key"))).toBe(true);
+  expect(statSync(sub).mode & 0o022).toBe(0);
+  expect(lines.filter((line) => line.includes(`Directory ${sub} in the flair home`))).toHaveLength(1);
+});
+
 test.skipIf(process.platform === "win32")("a keys directory under an ancestor another user can change is refused, naming that ancestor", () => {
   const home = tempDir("flair-keyfile-3077-");
   const shared = join(home, "shared");
