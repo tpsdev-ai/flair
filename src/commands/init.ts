@@ -10,7 +10,7 @@ import { Command } from "commander";
 import { applyOrReportClaudeMdBootstrap } from "../doctor-client.js";
 import { applyOrRepinSessionStartHook } from "../lib/owned-pins.js";
 import { hookSettingsPath } from "../hook-install.js";
-import { ClientId, claudeCodeMcpEntry, detectClients, renderWiringSummary, wireAntigravity, wireClaudeCodeJson, wireCodex, wireCursor, wireGemini, wirePi } from "../install/clients.js";
+import { ClientId, claudeCodeMcpEntry, detectClients, parseClientList, renderWiringSummary, wireAntigravity, wireClaudeCodeJson, wireCodex, wireCursor, wireGemini, wirePi } from "../install/clients.js";
 import { DEFAULT_ADMIN_USER, ApiRequestOutcomeUnknown, addAdminPassOptions, authFetch, defaultAdminPassPath, defaultKeysDir, readAdminPassFileSecure, resolveAdminUser } from "../lib/auth-resolve.js";
 import {
   INIT_RESET_ADMIN_PASS_COMMAND,
@@ -637,7 +637,7 @@ addAdminPassOptions(
   .option("--data-dir <dir>", "Harper data directory")
   .option("--skip-start", "Do not start Harper; with --agent, defer registration (ignored with --target/--ops-target)")
   .option("--skip-soul", "Skip interactive personality setup")
-  .option("--client <client>", "Client(s) to wire: claude-code, codex, gemini, cursor, antigravity, pi (native extension), all, or none")
+  .option("--client <client>", "Client(s) to wire, comma-separated: claude-code, codex, gemini, cursor, antigravity, pi (native extension); or all, or none")
   .option("--no-mcp", "Skip MCP client wiring (instance + agent only)")
   .option("--skip-smoke", "Skip the MCP smoke test")
   .option("--skip-claude-md", "Skip appending the Flair bootstrap line to CLAUDE.md (claude-code only)")
@@ -919,13 +919,13 @@ addAdminPassOptions(
     const clientOpt: string | undefined = opts.client;
     const noMcp = opts.mcp === false;
     const selectedClients: ClientId[] = [];
-    if (clientOpt && clientOpt !== "all" && clientOpt !== "none" && !noMcp) {
-      const valid: ClientId[] = ["claude-code", "codex", "gemini", "cursor", "antigravity", "pi"];
-      if (!valid.includes(clientOpt as ClientId)) {
-        console.error(`Unknown client: ${clientOpt}. Valid: claude-code, codex, gemini, cursor, antigravity, pi, all, none`);
+    if (clientOpt !== undefined && clientOpt !== "all" && clientOpt !== "none" && !noMcp) {
+      const parsed = parseClientList(clientOpt);
+      if ("error" in parsed) {
+        console.error(parsed.error);
         process.exit(1);
       }
-      selectedClients.push(clientOpt as ClientId);
+      selectedClients.push(...parsed.clients);
     }
 
     // Admin password: determine from opts, env, reuse, rotate, or generate.
