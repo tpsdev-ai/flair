@@ -26,6 +26,7 @@ describe("flair#3200: parseClientList", () => {
 
   test("a comma-separated list keeps its order, trims each entry and keeps a repeated id once", () => {
     expect(parseClientList("claude-code, codex,pi,codex")).toEqual({ clients: ["claude-code", "codex", "pi"] });
+    expect(parseClientList("pi,codex,pi,claude-code")).toEqual({ clients: ["pi", "codex", "claude-code"] });
   });
 
   test("every client id init documents is accepted", () => {
