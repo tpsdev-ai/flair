@@ -336,6 +336,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     const pubKey = readFileSync(join(keysDir, `${client}.pub`)).toString("base64url");
     expect(thrown!.message).toContain(`id '${client}'`);
     expect(thrown!.message).toContain(`publicKey '${pubKey}'`);
+    expect(thrown!.message).toContain(`this grant attempted to insert Agent id '${client}'`);
     expect(thrown!.message).toContain("keep this grant's key files");
     expect(thrown!.message).toContain("until the Agent row is confirmed absent");
     expect(thrown!.message).not.toContain("agent remove");
@@ -397,7 +398,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     expect(await readAgent(client)).toEqual(before);
   }, 60_000);
 
-  test("(m) the advised `flair agent show --json` reads the grant's instance, not the default one", async () => {
+  test("(m) the `FLAIR_URL`-bound `flair agent show --json` command reads the grant's instance, not the default one", async () => {
     const client = "client-advice-show";
     await seedAgent(client);
     const [row] = await readAgent(client);

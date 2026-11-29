@@ -295,8 +295,9 @@ function grantAdviceTarget(params: McpGrantParams): McpGrantTarget | undefined {
  * The ONE rule for recovering an Agent row a failed grant may have written.
  * An uncertain error prints this grant's expected Agent id and publicKey on
  * both target paths. The local path adds the `flair agent remove` command,
- * bound to those two values, because it also deletes the Agent's Memory and
- * Soul rows, so a row that belongs to another principal must not be removed.
+ * which the advice permits only after the operator checks the row's id and
+ * publicKey, because it also deletes the Agent's Memory and Soul rows, so a
+ * row that belongs to another principal must not be removed.
  * The URL path names the URL and keeps the key files until the Agent row is
  * confirmed absent. The same text serves the unacknowledged-insert path and
  * the unacknowledged-delete path.
@@ -322,7 +323,7 @@ function agentRowRemovalAdvice(params: {
         : `read the Agent row the grant targeted`;
   if (opsUrl) {
     return (
-      `${check}; this grant wrote Agent id '${name}' and publicKey '${publicKey}'; ` +
+      `${check}; this grant attempted to insert Agent id '${name}' and publicKey '${publicKey}'; ` +
       `keep this grant's key files at ${privPath} and ${pubPath} until the Agent row is confirmed absent`
     );
   }
