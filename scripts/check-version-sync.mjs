@@ -60,8 +60,8 @@
  *   1 — a mismatch, an unknown declaration site, or the check could not run
  */
 
-import { readFileSync, writeFileSync, statSync, readdirSync } from "node:fs";
-import { join, dirname, resolve, relative, sep } from "node:path";
+import { readFileSync, writeFileSync, statSync, readdirSync, realpathSync } from "node:fs";
+import { join, dirname, resolve, relative, sep, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import {
@@ -357,13 +357,155 @@ function write(version) {
   }
 }
 
-function hasDeclaration(text, identifier) {
-  for (const m of text.matchAll(VERSION_DECLARATION)) {
-    if (m[1] === identifier) {
-      return true;
+const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
+const PARSEABLE_EXTENSIONS = new Set([
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".json",
+]);
+
+function stripCommentsAndNonVersionStrings(text) {
+  const len = text.length;
+  let out = "";
+  let inLineComment = false;
+  let inBlockComment = false;
+  let inString = false;
+  let stringChar = "";
+
+  for (let idx = 0; idx < len; idx++) {
+    const ch = text[idx];
+    const next = text[idx + 1];
+
+    if (inLineComment) {
+      if (ch === "\n") {
+        inLineComment = false;
+        out += "\n";
+      } else {
+        out += " ";
+      }
+      continue;
+    }
+
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        out += "  ";
+        idx++;
+      } else {
+        out += ch === "\n" ? "\n" : " ";
+      }
+      continue;
+    }
+
+    if (inString) {
+      if (ch === "\\") {
+        out += "  ";
+        idx++;
+        continue;
+      }
+      if (ch === stringChar) {
+        inString = false;
+        out += '"';
+        continue;
+      }
+      out += " ";
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      inLineComment = true;
+      out += "  ";
+      idx++;
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      out += "  ";
+      idx++;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      let j = idx + 1;
+      let s = "";
+      while (j < len && text[j] !== ch && text[j] !== "\n") {
+        if (text[j] === "\\") j++;
+        s += text[j];
+        j++;
+      }
+      if (j < len && text[j] === ch && SEMVER_PATTERN.test(s)) {
+        out += ch + s + ch;
+        idx = j;
+        continue;
+      }
+      inString = true;
+      stringChar = ch;
+      out += '"';
+      continue;
+    }
+
+    if (ch === "`") {
+      let j = idx + 1;
+      while (j < len && text[j] !== "`") {
+        if (text[j] === "\\") j++;
+        j++;
+      }
+      out += '""';
+      for (let k = idx + 1; k < j; k++) {
+        out += text[k] === "\n" ? "\n" : " ";
+      }
+      if (j < len) {
+        idx = j;
+      }
+      continue;
+    }
+
+    out += ch;
+  }
+
+  return out;
+}
+
+export function hasLiveDeclaration(filePath, text, targetIdentifier) {
+  const ext = extname(filePath).toLowerCase();
+  if (!PARSEABLE_EXTENSIONS.has(ext)) {
+    return { supported: false, reason: `unsupported file type "${ext}" for declaration parsing` };
+  }
+
+  if (ext === ".json") {
+    try {
+      const data = JSON.parse(text);
+      const walk = (val) => {
+        if (val === null || typeof val !== "object") return false;
+        if (Array.isArray(val)) return val.some(walk);
+        for (const [k, v] of Object.entries(val)) {
+          if (k === targetIdentifier) {
+            if (typeof v === "string" && SEMVER_PATTERN.test(v)) return true;
+          }
+          if (typeof v === "object" && v !== null && walk(v)) return true;
+        }
+        return false;
+      };
+      return { supported: true, found: walk(data) };
+    } catch (e) {
+      return { supported: false, reason: `failed to parse JSON: ${e.message}` };
     }
   }
-  return false;
+
+  const cleaned = stripCommentsAndNonVersionStrings(text);
+  for (const m of cleaned.matchAll(VERSION_DECLARATION)) {
+    if (m[1] === targetIdentifier) {
+      return { supported: true, found: true };
+    }
+  }
+  return { supported: true, found: false };
 }
 
 export function verify(expected, customNonReleaseConstants) {
@@ -399,7 +541,14 @@ export function verify(expected, customNonReleaseConstants) {
       );
       continue;
     }
-    if (!hasDeclaration(text, entry.identifier)) {
+    const check = hasLiveDeclaration(normFile, text, entry.identifier);
+    if (!check.supported) {
+      problems.push(
+        `non-release constant "${entry.identifier}" in ${normFile}: ${check.reason} (${entry.reason})`,
+      );
+      continue;
+    }
+    if (!check.found) {
       problems.push(
         `stale non-release constant: "${entry.identifier}" was not found in ${normFile} (${entry.reason})`,
       );
@@ -493,8 +642,16 @@ for (let i = 0; i < ARGV.length; i++) {
   argv.push(ARGV[i]);
 }
 
-const thisFile = fileURLToPath(import.meta.url);
-const invokedAs = process.argv[1] ? resolve(process.argv[1]) : null;
+function safeRealpath(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+const thisFile = safeRealpath(fileURLToPath(import.meta.url));
+const invokedAs = process.argv[1] ? safeRealpath(process.argv[1]) : null;
 const isMain = invokedAs !== null && thisFile === invokedAs;
 
 if (isMain) {
