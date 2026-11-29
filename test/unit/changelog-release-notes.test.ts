@@ -206,6 +206,10 @@ describe("parse / lede helpers", () => {
 
 describe("flair#3077 operator fragment", () => {
   const FRAGMENT = join(REPO_ROOT, ".changelog", "unreleased", "fixed-3077-prune-and-grant-custody.md");
+  /** The warning is scoped to the paths whose error prints the grant's key;
+   *  a lookup or pre-insert refusal prints none. Pin the scope on both the
+   *  unreleased fragment and a promoted CHANGELOG entry. */
+  const SCOPED = "whose error says the Agent insert or its deletion was not acknowledged";
 
   // The release cut promotes the unreleased fragments into a `## [X.Y.Z]` section
   // and deletes them (scripts/changelog-fragments.mjs promote). On the release PR
@@ -238,6 +242,7 @@ describe("flair#3077 operator fragment", () => {
     if (existsSync(FRAGMENT)) {
       const fragment = readFileSync(FRAGMENT, "utf8");
       notes = renderReleaseNotes(`### Fixed\n\n${fragment}`, { version: "0.0.0" });
+      expect(notes).toContain(SCOPED);
     } else {
       const promoted = promotedSection();
       if (!promoted) {
@@ -247,6 +252,7 @@ describe("flair#3077 operator fragment", () => {
         );
       }
       notes = renderReleaseNotes(promoted.section, { version: promoted.version });
+      expect(notes).toContain(SCOPED);
     }
     expect(notes).toContain("id and publicKey");
     expect(notes).toContain("chmod 600");

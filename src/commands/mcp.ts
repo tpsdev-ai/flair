@@ -58,6 +58,7 @@ import { AgentKeyPathRefusal } from "../lib/key-dir.js";
 import { agentHomeEndpoint, resolveTargetInstanceId } from "../lib/agent-home.js";
 import { createAgentKeyFile, ensureAgentKeysDir, type KeyFileIdentity } from "../lib/agent-key-file.js";
 import { writeConfirmed } from "../lib/instance-identity-row.js";
+import { proveLocalInstancePair, type LocalInstancePairProof } from "../lib/local-instance-pair.js";
 
 export type McpCli = {
   resolveOpsPort: (opts: { opsPort?: string | number; port?: string | number }) => number;
@@ -238,7 +239,8 @@ export class McpClientNotFoundError extends Error {
 
 /** The instance selection the grant ran with. Recovery advice echoes it so a
  *  later command reaches the SAME instance, not whichever one the operator's
- *  default config resolves. */
+ *  default config resolves. The CLI proves an explicit `--port`/operations pair
+ *  names one local instance before it passes the `--port` on. */
 export interface McpGrantTarget {
   /** The `--port` value the operator named (HTTP), when any. */
   port?: string;
@@ -304,7 +306,7 @@ function agentRowRemovalAdvice(params: {
   const { name, publicKey, privPath, pubPath } = params;
   const port = params.target?.port;
   const opsPort = params.target?.opsPort;
-  const removeFlags = `${port ? ` --port ${port}` : ""}${opsPort ? ` --ops-port ${opsPort}` : ""}`;
+  const removeFlags = `${port ? ` --port ${port}` : ""}${opsPort ? ` --ops-port ${opsPort}` : ""} --keep-keys`;
   const check = port
     ? `check the Agent row with \`FLAIR_URL=http://127.0.0.1:${port}/ flair agent show ${name} --json\``
     : opsPort
@@ -312,7 +314,7 @@ function agentRowRemovalAdvice(params: {
       : `read the Agent row the grant targeted`;
   return (
     `${check}, then remove it with \`flair agent remove ${name}${removeFlags}\` only if the row's id is '${name}' ` +
-    `and its publicKey is '${publicKey}'; then remove the key files at ${privPath} and ${pubPath}`
+    `and its publicKey is '${publicKey}'; once the Agent row is gone, remove only this grant's key files at ${privPath} and ${pubPath}`
   );
 }
 
@@ -942,7 +944,35 @@ export function register(program: Command): void {
       }
 
       const manifestPath: string = opts.manifest ?? defaultMcpClientManifestPath();
+      const adminUser = resolveAdminUser(opts.adminUser);
       const opsPort = resolveOpsPort(opts);
+      // The recovery advice can echo the operator's --port only for the instance
+      // the grant writes through, so prove the pair names one local instance
+      // before any key or Agent record write (the check local-delete-instance
+      // uses for --port). Without --port the advice names only the operations
+      // endpoint, so there is no pair to prove.
+      if (opts.port !== undefined) {
+        const authorization = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
+        let pair: LocalInstancePairProof;
+        try {
+          pair = await proveLocalInstancePair(opsPort, authorization);
+        } catch (err) {
+          console.error(
+            `Error: could not prove that --port ${opts.port} and the operations endpoint on ${opsPort} name one instance ` +
+              `(${err instanceof Error ? err.message : String(err)}); refusing the grant before any key or Agent record write.`,
+          );
+          process.exit(1);
+        }
+        if (pair.kind !== "proven" || pair.httpPort !== Number(opts.port)) {
+          const detail = pair.kind === "proven" ? `the operations endpoint records HTTP port ${pair.httpPort}` : pair.detail;
+          console.error(
+            `Error: --port ${opts.port} and the operations endpoint on ${opsPort} do not name one instance ` +
+              `(${detail}); refusing the grant before any key or Agent record write.` +
+              (pair.kind !== "proven" && pair.remedy ? ` ${pair.remedy}` : ""),
+          );
+          process.exit(1);
+        }
+      }
 
       try {
         const { entry, config } = await grantMcpClient({
@@ -951,7 +981,7 @@ export function register(program: Command): void {
           manifestPath,
           issuer,
           opsPortOrUrl: opsPort,
-          adminUser: resolveAdminUser(opts.adminUser),
+          adminUser,
           adminPass,
           target: {
             port: opts.port === undefined ? undefined : String(opts.port),

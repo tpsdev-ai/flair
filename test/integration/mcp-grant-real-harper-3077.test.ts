@@ -334,7 +334,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
       `FLAIR_URL=http://127.0.0.1:${new URL(harper.httpURL).port}/ flair agent show ${client} --json`,
     );
     expect(thrown!.message).toContain(
-      `flair agent remove ${client} --port ${new URL(harper.httpURL).port} --ops-port ${new URL(harper.opsURL).port}`,
+      `flair agent remove ${client} --port ${new URL(harper.httpURL).port} --ops-port ${new URL(harper.opsURL).port} --keep-keys`,
     );
     const pubKey = readFileSync(join(keysDir, `${client}.pub`)).toString("base64url");
     expect(thrown!.message).toContain(`only if the row's id is '${client}' and its publicKey is '${pubKey}'`);
@@ -431,6 +431,57 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     } finally {
       await new Promise<void>((resolve) => other.close(() => resolve()));
       rmSync(cliHome, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("(n) a mismatched explicit --port/--ops-port pair refuses the grant before any key or Agent write", async () => {
+    const name = "client-mismatch";
+    const wrongPort = String(Number(new URL(harper.httpURL).port) + 1);
+    const issuerServer = createServer((req, res) => {
+      if (req.url?.startsWith("/.well-known/oauth-authorization-server")) {
+        const issuer = `http://127.0.0.1:${(issuerServer.address() as AddressInfo).port}`;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          issuer,
+          token_endpoint: `${issuer}/oauth/mcp/token`,
+          client_id_metadata_document_supported: true,
+          token_endpoint_auth_methods_supported: ["none"],
+        }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end("not the issuer");
+    });
+    await new Promise<void>((resolve) => issuerServer.listen(0, "127.0.0.1", resolve));
+    const issuer = `http://127.0.0.1:${(issuerServer.address() as AddressInfo).port}`;
+    try {
+      const run = await runCli([
+        "mcp", "grant", name,
+        "--issuer", issuer,
+        "--keys-dir", keysDir,
+        "--manifest", manifestPath,
+        "--admin-pass", harper.admin.password,
+        "--admin-user", harper.admin.username,
+        "--port", wrongPort,
+        "--ops-port", new URL(harper.opsURL).port,
+      ], { HOME: rootDir });
+
+      expect(run.code, run.stderr).toBe(1);
+      expect(run.stderr).toContain("do not name one instance");
+      expect(run.stderr).toContain("refusing the grant before any key or Agent record write");
+      expect(run.stderr).not.toContain("OAuth surface");
+      expect(existsSync(join(keysDir, `${name}.key`))).toBe(false);
+      expect(existsSync(join(keysDir, `${name}.pub`))).toBe(false);
+      const rows = await ops({
+        operation: "search_by_value",
+        table: "Agent",
+        search_attribute: "id",
+        search_value: name,
+        get_attributes: ["id"],
+      });
+      expect(rows).toHaveLength(0);
+    } finally {
+      await new Promise<void>((resolve) => issuerServer.close(() => resolve()));
     }
   }, 60_000);
 });

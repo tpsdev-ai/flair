@@ -23,6 +23,8 @@ import { register } from "../../src/commands/mcp.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.ts";
+import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
+import { defaultKeysDir } from "../../src/lib/key-dir.ts";
 
 import {
   grantMcpClient,
@@ -287,7 +289,7 @@ describe("grantMcpClient — duplicate-name rejection", () => {
     expect(thrown?.message).toContain(privPath);
     expect(thrown?.message).toContain(pubPath);
     expect(thrown?.message).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show insert-uncertain --json`);
-    expect(thrown?.message).toContain(`flair agent remove insert-uncertain --port 8123 --ops-port ${OPS_PORT}`);
+    expect(thrown?.message).toContain(`flair agent remove insert-uncertain --port 8123 --ops-port ${OPS_PORT} --keep-keys`);
     expect(thrown?.message).toContain(completeRemovalAdvice("insert-uncertain", pubPath));
     expect(committed.has("insert-uncertain")).toBe(true);
     expect(existsSync(privPath)).toBe(true);
@@ -708,7 +710,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
     expect(thrown!.message).toContain("may belong to another principal");
     expect(thrown!.message).toContain("publicKey");
-    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT}`);
+    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT} --keep-keys`);
     expect(thrown!.message).toContain(completeRemovalAdvice(name, pubPath));
     expect(thrown!.message).not.toContain("if it exists run");
     expect(thrown!.message).toContain(privPath);
@@ -743,7 +745,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).toMatch(/may exist/);
     expect(thrown!.message).toContain("deletion was not acknowledged");
     expect(thrown!.message).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
-    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT}`);
+    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT} --keep-keys`);
     expect(thrown!.message).toContain(completeRemovalAdvice(name, pubPath));
     expect(thrown!.message).toContain(privPath);
     expect(thrown!.message).toContain(pubPath);
@@ -776,7 +778,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
     expect(thrown!.message).toContain("may belong to another principal");
     expect(thrown!.message).toContain("publicKey");
-    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT}`);
+    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT} --keep-keys`);
     expect(thrown!.message).toContain(completeRemovalAdvice(name, pubPath));
     expect(thrown!.message).not.toContain("if it exists run");
     expect(existsSync(privPath)).toBe(true);
@@ -832,7 +834,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
     expect(thrown!.message).toContain("may belong to another principal");
     expect(thrown!.message).toContain("publicKey");
-    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT}`);
+    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT} --keep-keys`);
     expect(thrown!.message).toContain(completeRemovalAdvice(name, pubPath));
     expect(thrown!.message).not.toContain("if it exists run");
     expect(existsSync(privPath)).toBe(true);
@@ -941,6 +943,178 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(pubPath)).toBe(true);
     expect(calls.some((c) => c.operation === "delete" && c.ids?.[0] === name)).toBe(true);
     expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
+  });
+  test("with no --port, the advice reads the Agent row through the grant's operations endpoint and removes with --ops-port only (target omitted)", async () => {
+    const name = "advice-no-port-derived";
+    const { fetchImpl } = mockOpsFetch({ failInsertAfterCommit: true, failDelete: true });
+    let thrown: Error | undefined;
+    try {
+      await grantMcpClient(
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { fetchImpl },
+      );
+    } catch (error) { thrown = error as Error; }
+
+    expect(thrown).toBeDefined();
+    expect(thrown!.message).toContain(`through this grant's operations endpoint http://127.0.0.1:${OPS_PORT}/`);
+    expect(thrown!.message).not.toContain("flair agent show");
+    expect(thrown!.message).toContain(`flair agent remove ${name} --ops-port ${OPS_PORT} --keep-keys`);
+    expect(thrown!.message).not.toContain("--port ");
+  });
+
+  test("with an opsPort target and no port, the advice reads through the operations endpoint and removes with --ops-port only", async () => {
+    const name = "advice-no-port-target";
+    const { fetchImpl } = mockOpsFetch({ failInsertAfterCommit: true, failDelete: true });
+    let thrown: Error | undefined;
+    try {
+      await grantMcpClient(
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: { opsPort: String(OPS_PORT) } },
+        { fetchImpl },
+      );
+    } catch (error) { thrown = error as Error; }
+
+    expect(thrown).toBeDefined();
+    expect(thrown!.message).toContain(`through this grant's operations endpoint http://127.0.0.1:${OPS_PORT}/`);
+    expect(thrown!.message).not.toContain("flair agent show");
+    expect(thrown!.message).toContain(`flair agent remove ${name} --ops-port ${OPS_PORT} --keep-keys`);
+    expect(thrown!.message).not.toContain("--port ");
+  });
+
+  test("recovery from a custom grant directory leaves a same-name key in the default directory and advises --keep-keys", async () => {
+    const name = "custody-recovery";
+    const home = mkdtempSync(join(tmpdir(), "flair-mcp-grant-home-"));
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const defaultDir = defaultKeysDir();
+      expect(defaultDir.startsWith(home)).toBe(true);
+      mkdirSync(defaultDir, { recursive: true });
+      const unrelated = join(defaultDir, `${name}.key`);
+      writeFileSync(unrelated, "unrelated-default-key");
+
+      const { fetchImpl } = mockOpsFetch({ failInsertAfterCommit: true, failDelete: true });
+      let thrown: Error | undefined;
+      try {
+        await grantMcpClient(
+          { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
+          { fetchImpl },
+        );
+      } catch (error) { thrown = error as Error; }
+
+      const privPath = join(keysDir, `${name}.key`);
+      const pubPath = join(keysDir, `${name}.pub`);
+      expect(thrown).toBeDefined();
+      expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT} --keep-keys`);
+      expect(thrown!.message).toContain("once the Agent row is gone, remove only this grant's key files");
+      expect(thrown!.message).toContain(privPath);
+      expect(thrown!.message).toContain(pubPath);
+      expect(thrown!.message).not.toContain(join(defaultDir, `${name}`));
+      expect(readFileSync(unrelated, "utf8")).toBe("unrelated-default-key");
+      expect(existsSync(privPath)).toBe(true);
+      expect(existsSync(pubPath)).toBe(true);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+// ─── mcp grant CLI wiring: recovery advice (flair#3077) ──────
+
+describe("flair mcp grant CLI — recovery advice wiring (flair#3077)", () => {
+  function opsAdviceFetch(calls: any[]): typeof fetch {
+    return (async (url: any, init?: RequestInit) => {
+      const href = String(url);
+      if (href.includes("/.well-known/oauth-authorization-server")) {
+        return new Response(
+          JSON.stringify({
+            issuer: ISSUER,
+            token_endpoint: `${ISSUER}/oauth/mcp/token`,
+            client_id_metadata_document_supported: true,
+            token_endpoint_auth_methods_supported: ["none"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      calls.push(body);
+      if (body?.operation === "get_configuration") {
+        return new Response(
+          JSON.stringify({ http: { port: "8123" }, operationsApi: { network: { port: String(OPS_PORT) } } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (body?.operation === "search_by_value") {
+        return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (body?.operation === "sql") {
+        return new Response(JSON.stringify([{ id: "inst-local" }]), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (body?.operation === "insert") return new Response("insert failed", { status: 500 });
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+  }
+
+  async function runGrantCli(
+    name: string,
+    args: string[],
+    fetchImpl: typeof fetch,
+  ): Promise<string> {
+    const previousFetch = globalThis.fetch;
+    const previousExit = process.exit;
+    const previousError = console.error;
+    const errors: string[] = [];
+    try {
+      globalThis.fetch = fetchImpl;
+      process.exit = ((code: number) => { throw new Error(`exit ${code}`); }) as typeof process.exit;
+      console.error = (...parts: unknown[]) => { errors.push(parts.join(" ")); };
+      setInstancePairOsReadsForTests({
+        listeners: (_port: number) => ({ kind: "listeners" as const, pids: [4242] }),
+        birth: (_pid: number) => ({ kind: "birth" as const, id: "4242@100" }),
+        commandLine: (_pid: number) => "node /tmp/x/node_modules/harper/dist/bin/harper.js",
+      });
+      const program = new Command();
+      register(program);
+      await expect(
+        program.parseAsync(["node", "flair", "mcp", "grant", name, ...args]),
+      ).rejects.toThrow("exit 1");
+      return errors.join("\n");
+    } finally {
+      globalThis.fetch = previousFetch;
+      process.exit = previousExit;
+      console.error = previousError;
+      setInstancePairOsReadsForTests(null);
+    }
+  }
+
+  test("with --port and --ops-port, the failed insert names the bound row check and the remove command with both flags", async () => {
+    const name = "cli-advice-bound";
+    const calls: any[] = [];
+    const stderr = await runGrantCli(name, [
+      "--issuer", ISSUER, "--keys-dir", keysDir, "--manifest", manifestPath, "--admin-pass", "fixture",
+      "--port", "8123", "--ops-port", String(OPS_PORT),
+    ], opsAdviceFetch(calls));
+
+    expect(stderr).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
+    expect(stderr).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT} --keep-keys`);
+    expect(calls.some((c) => c?.operation === "get_configuration")).toBe(true);
+    expect(calls.some((c) => c?.operation === "insert")).toBe(true);
+  });
+
+  test("with --ops-port only, the failed insert names the operations-endpoint check and a remove command without --port", async () => {
+    const name = "cli-advice-ops";
+    const calls: any[] = [];
+    const stderr = await runGrantCli(name, [
+      "--issuer", ISSUER, "--keys-dir", keysDir, "--manifest", manifestPath, "--admin-pass", "fixture",
+      "--ops-port", String(OPS_PORT),
+    ], opsAdviceFetch(calls));
+
+    expect(stderr).toContain(`through this grant's operations endpoint http://127.0.0.1:${OPS_PORT}/`);
+    expect(stderr).not.toContain("flair agent show");
+    expect(stderr).toContain(`flair agent remove ${name} --ops-port ${OPS_PORT} --keep-keys`);
+    expect(stderr).not.toContain("--port ");
+    expect(calls.some((c) => c?.operation === "get_configuration")).toBe(false);
   });
 });
 
