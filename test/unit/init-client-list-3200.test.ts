@@ -1,7 +1,7 @@
 // flair#3200 — `flair init --client` takes one client or a comma-separated list.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,7 +76,7 @@ describe("flair#3200: flair init reads --client through parseClientList", () => 
   }, 90_000);
 });
 
-describe("flair#3200: flair init wires every client in a list", () => {
+describe("flair#3200: flair init attempts wiring for every client in a list (this fixture wires all six)", () => {
   // Two stand-in servers for init's operations and HTTP ports, the same shape
   // as test/unit/init-pin-guard.test.ts: each answers 200 with an ok body.
   const home = mkdtempSync(join(tmpdir(), "flair-3200-wire-"));
@@ -103,7 +103,7 @@ describe("flair#3200: flair init wires every client in a list", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  test("--client claude-code,codex wires both clients", async () => {
+  test("--client with all six documented ids wires each of them", async () => {
     const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; out: string }>((resolve) => {
       const child = spawn(
         process.execPath,
@@ -111,7 +111,7 @@ describe("flair#3200: flair init wires every client in a list", () => {
           "src/cli.ts", "init",
           "--agent", "listbot",
           "--skip-start", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md",
-          "--client", "claude-code,codex",
+          "--client", "claude-code,codex,gemini,cursor,antigravity,pi",
           "--port", String(httpPort), "--ops-port", String(opsPort),
           "--admin-pass", "test-admin-client-list",
         ],
@@ -126,6 +126,14 @@ describe("flair#3200: flair init wires every client in a list", () => {
     const report = `${result.out}\n[child status=${result.code} signal=${result.signal}]`;
     expect(report).toContain("✓ Claude Code wired in ~/.claude.json");
     expect(report).toContain("✓ Codex: wired ~/.codex/config.toml");
+    expect(report).toContain("✓ Gemini: wired ~/.gemini/settings.json");
+    expect(report).toContain("✓ Cursor: wired ~/.cursor/mcp.json");
+    expect(report).toContain("✓ Antigravity: wired ~/.gemini/config/mcp_config.json");
+    expect(report).toContain("✓ pi: wired ");
+    expect(report).toContain("✓ Wired: Claude Code, Codex, Gemini, Cursor, Antigravity, pi");
+    for (const file of [".claude.json", ".codex/config.toml", ".gemini/settings.json", ".cursor/mcp.json", ".gemini/config/mcp_config.json"]) {
+      expect(existsSync(join(home, file))).toBe(true);
+    }
     expect(result.code).toBe(0);
   }, 90_000);
 });
