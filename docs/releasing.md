@@ -49,7 +49,8 @@ smoke-checks that the built CLI reports the version, and opens a `release: v0.11
 The Cursor workspaces (`packages/cursor-flair`
 and `packages/cursor-wake-runner`) keep their own versions.
 The test gate is CI: it runs on the release PR and again on the merged `main`
-commit, and Release auto-tag only tags after that run succeeds.
+commit. Release auto-tag tags after that run succeeds; its nightly recovery
+pass can also tag when the only failed check is an allowlisted advisory one.
 Review and merge it (CI green + K&S approval) the same as any other PR.
 
 **Nothing about the version is bumped by hand.** The version is declared outside

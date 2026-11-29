@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Smoke-check a built CLI: it must exit 0 from --version and print exactly the
-# release version. Usage: release-cli-version-check.sh <expected-version> <cli-command...>
+# Smoke-check a built CLI: it must exit 0 from --version and print the release
+# version (surrounding whitespace is trimmed). Usage: release-cli-version-check.sh <expected-version> <cli-command...>
 set -uo pipefail
 
 if [[ $# -lt 2 ]]; then

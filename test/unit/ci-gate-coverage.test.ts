@@ -99,10 +99,12 @@ function sharedUnitFiles(text: string): Set<string> {
 /**
  * Detect file-by-file shell loops that run test files in isolated directories.
  *
- * Pattern: `for f in test/<dir>/*.test.ts; do bun test "$f"` in a workflow.
+ * Pattern: a `for f in test/<dir>/*.test.ts; do` header in workflow text. The
+ * match is syntactic: it does not check that the line runs or that the loop
+ * body runs `bun test` (#3208).
  *
- * Returns the repo-relative directories these loops cover. Coverage comes from
- * the workflows only: a directory that only release.sh runs is not CI coverage.
+ * Returns the repo-relative directories these loops cover. Only workflow text
+ * is read; release.sh is not a coverage source.
  */
 function loopRunDirsFromText(workflowText: string): string[] {
   const dirs = new Set<string>();
@@ -183,6 +185,18 @@ describe("every test file is reachable from a CI command", () => {
     expect(sharedUnitFiles("      run: bun run test:unit --list\n      run: bun run test:unit --keep-going").size).toBeGreaterThan(100);
   });
 
+  test("a following comment line is not parsed as a bun-test target", () => {
+    // The target parser must stop at the end of the line: a comment on the
+    // NEXT line names a directory in prose, and no loop runs it.
+    const syntheticWorkflow = `
+      run: bun test test/unit
+      # test/integration-isolated is not run by this command
+    `;
+    const { dirs } = ciTestTargetsFromText(syntheticWorkflow);
+    expect(dirs).toContain("test/unit");
+    expect(dirs).not.toContain("test/integration-isolated");
+  });
+
   test("loop directory parser detects file-by-file loops in a workflow", () => {
     // Proves the parser sees the actual loop constructs, not a hand-maintained list.
     // Using synthetic text so the assertion is self-contained and cannot be
@@ -204,7 +218,8 @@ describe("every test file is reachable from a CI command", () => {
   test("dangerous staleness: removing a loop from CI leaves orphans (the guard fails)", () => {
     // This is the core invariant that flair#1063 fixes. If a loop is removed
     // from the workflow but the directory still contains test files, the
-    // coverage guard MUST report them as orphans — not silently pass.
+    // coverage guard reports them as orphans unless another loop header in the
+    // workflow text names that directory.
     //
     // We prove this with synthetic text that omits one loop. The test files
     // we enumerate come from the real filesystem (allTestFiles()), so the

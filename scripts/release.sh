@@ -11,7 +11,8 @@ set -euo pipefail
 #         fragments into a `## [0.5.0]` CHANGELOG section, bumps + builds,
 #         commits, pushes, opens PR. Review and merge via GitHub.
 #         The test gate is CI: on the release PR and on the merged main commit
-#         (Release auto-tag only tags after that CI run succeeds). Phase 1
+#         (Release auto-tag tags after that run succeeds, or in its nightly
+#         recovery pass when only an allowlisted advisory check failed). Phase 1
 #         smoke-checks the built CLI's --version.
 #
 #   Phase 2 — tag after merge (normal path; see docs/releasing.md):
@@ -473,7 +474,8 @@ echo "  ✓ All packages built"
 
 # 5. Smoke check
 # The test gate is CI: on the release PR and on the merged main commit (Release
-# auto-tag only tags after that CI run succeeds). Phase 1 still proves the build
+# auto-tag tags after that run succeeds, or in its nightly recovery pass when
+# only an allowlisted advisory check failed). Phase 1 still proves the build
 # produced a runnable CLI whose --version is this release.
 echo "🧪 Smoke-checking the built CLI..."
 "$ROOT/scripts/release-cli-version-check.sh" "$VERSION" node "$ROOT/dist/cli-shim.cjs"
@@ -512,7 +514,7 @@ git -C "$ROOT" commit -m "release: v${VERSION} — align all workspace packages"
 
 if [[ "$MODE" == "--dry" ]]; then
   echo ""
-  echo "🏁 Dry run complete. All packages at v${VERSION}, built and smoke-checked, commit on $RELEASE_BRANCH."
+  echo "🏁 Dry run complete. Versions bumped to v${VERSION}; built the root package, flair-client, flair-mcp and n8n-nodes-flair; the built CLI reports v${VERSION}; commit on $RELEASE_BRANCH."
   echo "   The test gate is CI, on the release PR and on the merged main commit."
   echo "   To open PR: re-run without --dry after resetting the branch."
   exit 0
