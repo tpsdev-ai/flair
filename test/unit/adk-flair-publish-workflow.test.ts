@@ -223,23 +223,23 @@ describe("adk-flair publishing", () => {
     const dist = join(cwd, "packages/adk-flair/dist");
     mkdirSync(dist, { recursive: true });
     for (const name of ["adk_flair-0.59.0-py3-none-any.whl", "adk_flair-0.59.0.tar.gz"]) writeFileSync(join(dist, name), `built ${name}`);
-    const count = join(cwd, "lookups");
-    const sleeps = join(cwd, "sleeps");
+    // Lookups and sleeps go to ONE trace, so the assertion covers their order, not just their counts: a lookup
+    // first, then a 15 s sleep before each of the other 19, and no sleep after the last.
+    const trace = join(cwd, "trace");
     writeFileSync(join(cwd, "curl"), `#!/bin/bash
-printf "x" >> "$LOOKUP_COUNT"
+printf "lookup\\n" >> "$TRACE"
 exit 22
 `, { mode: 0o755 });
     writeFileSync(join(cwd, "sleep"), `#!/bin/bash
-printf "%s\\n" "$1" >> "$SLEEP_LOG"
+printf "sleep %s\\n" "$1" >> "$TRACE"
 `, { mode: 0o755 });
-    const env: Record<string, string | undefined> = { ...process.env, PATH: `${cwd}:${process.env.PATH}`, VERSION: "0.59.0", RUNNER_TEMP: cwd, LOOKUP_COUNT: count, SLEEP_LOG: sleeps };
+    const env: Record<string, string | undefined> = { ...process.env, PATH: `${cwd}:${process.env.PATH}`, VERSION: "0.59.0", RUNNER_TEMP: cwd, TRACE: trace };
     delete env.PYPI_VERIFY_ATTEMPTS;
     delete env.PYPI_VERIFY_INTERVAL;
     const result = spawnSync("bash", [shellScript(verify.run!)], { cwd, encoding: "utf8", env });
     const text = result.stdout + result.stderr;
     expect(result.status, text).toBe(1);
-    expect(readFileSync(count, "utf8").length, text).toBe(20);
-    expect(readFileSync(sleeps, "utf8")).toBe("15\n".repeat(19));
+    expect(readFileSync(trace, "utf8"), text).toBe("lookup\n" + "sleep 15\nlookup\n".repeat(19));
     expect(text).toContain("after 20 lookups");
   });
 
