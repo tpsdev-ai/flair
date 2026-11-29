@@ -29,7 +29,7 @@ interface RunResult { code: number | null; stdout: string; stderr: string }
 function runCli(args: string[], env: Record<string, string>): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const childEnv: Record<string, string> = { ...process.env as Record<string, string>, ...env, NO_COLOR: "1" };
-    for (const name of ["FLAIR_URL", "FLAIR_OPS_PORT", "FLAIR_TARGET", "FLAIR_ADMIN_PASS", "FLAIR_TOKEN", "FLAIR_AGENT_ID"]) {
+    for (const name of ["FLAIR_URL", "FLAIR_OPS_PORT", "FLAIR_TARGET", "FLAIR_OPS_TARGET", "FLAIR_ADMIN_PASS", "FLAIR_TOKEN", "FLAIR_AGENT_ID"]) {
       if (!(name in env)) delete childEnv[name];
     }
     const child = spawn(nodeBin({ env: childEnv }), [CLI, ...args], { env: childEnv, timeout: 20_000 });

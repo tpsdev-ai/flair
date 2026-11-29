@@ -980,7 +980,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).not.toContain("--port ");
   });
 
-  test("recovery from a custom grant directory leaves a same-name key in the default directory and advises --keep-keys", async () => {
+  test("recovery advice from a custom grant directory names --keep-keys and this grant's key paths", async () => {
     const name = "custody-recovery";
     const home = mkdtempSync(join(tmpdir(), "flair-mcp-grant-home-"));
     const previousHome = process.env.HOME;
@@ -1100,6 +1100,20 @@ describe("flair mcp grant CLI — recovery advice wiring (flair#3077)", () => {
     expect(stderr).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT} --keep-keys`);
     expect(calls.some((c) => c?.operation === "get_configuration")).toBe(true);
     expect(calls.some((c) => c?.operation === "insert")).toBe(true);
+  });
+
+  test("an accepted noncanonical --port echoes the proven canonical port in both advised commands", async () => {
+    const name = "cli-advice-canonical-port";
+    const calls: any[] = [];
+    const stderr = await runGrantCli(name, [
+      "--issuer", ISSUER, "--keys-dir", keysDir, "--manifest", manifestPath, "--admin-pass", "fixture",
+      "--port", "8123.0", "--ops-port", String(OPS_PORT),
+    ], opsAdviceFetch(calls));
+
+    expect(stderr).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
+    expect(stderr).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT} --keep-keys`);
+    expect(stderr).not.toContain("8123.0");
+    expect(calls.some((c) => c?.operation === "get_configuration")).toBe(true);
   });
 
   test("with --ops-port only, the failed insert names the operations-endpoint check and a remove command without --port", async () => {

@@ -946,11 +946,14 @@ export function register(program: Command): void {
       const manifestPath: string = opts.manifest ?? defaultMcpClientManifestPath();
       const adminUser = resolveAdminUser(opts.adminUser);
       const opsPort = resolveOpsPort(opts);
-      // The recovery advice can echo the operator's --port only for the instance
-      // the grant writes through, so prove the pair names one local instance
-      // before any key or Agent record write (the check local-delete-instance
-      // uses for --port). Without --port the advice names only the operations
-      // endpoint, so there is no pair to prove.
+      // The recovery advice can name a --port only for the instance the grant
+      // writes through, so prove the pair names one local instance before any
+      // key or Agent record write (the check local-delete-instance uses for
+      // --port), and echo the proven port: an accepted noncanonical spelling
+      // such as `8123.0` compares equal but is not a valid URL. Without --port
+      // the advice names only the operations endpoint, so there is no pair to
+      // prove.
+      let provenHttpPort: string | undefined;
       if (opts.port !== undefined) {
         const authorization = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
         let pair: LocalInstancePairProof;
@@ -972,6 +975,7 @@ export function register(program: Command): void {
           );
           process.exit(1);
         }
+        provenHttpPort = String(pair.httpPort);
       }
 
       try {
@@ -984,7 +988,7 @@ export function register(program: Command): void {
           adminUser,
           adminPass,
           target: {
-            port: opts.port === undefined ? undefined : String(opts.port),
+            port: provenHttpPort,
             opsPort: String(opsPort),
           },
         });
