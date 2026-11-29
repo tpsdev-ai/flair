@@ -277,26 +277,29 @@ export interface McpGrantResult {
   config: Record<string, unknown>;
 }
 
-/** The instance a grant used, for the recovery advice: the caller's explicit
- *  target, else the operations endpoint carried by `opsPortOrUrl`. */
+/** The instance a grant used, for the recovery advice: an operations URL in
+ *  `opsPortOrUrl` decides it, otherwise the caller's explicit target, else the
+ *  port carried by `opsPortOrUrl`. A URL's advice never names a conflicting
+ *  local target. */
 function grantAdviceTarget(params: McpGrantParams): McpGrantTarget | undefined {
-  if (params.target) return params.target;
-  if (typeof params.opsPortOrUrl === "number") return { opsPort: String(params.opsPortOrUrl) };
+  if (typeof params.opsPortOrUrl === "number") return params.target ?? { opsPort: String(params.opsPortOrUrl) };
   try {
     new URL(params.opsPortOrUrl);
     return { opsUrl: `${params.opsPortOrUrl.replace(/\/$/, "")}/` };
   } catch {
-    return undefined;
+    return params.target;
   }
 }
 
 /**
- * The ONE rule for recovering an Agent row a failed grant may have written:
- * the row is this grant's only when BOTH its id and its publicKey equal the
- * values this grant wrote. Existence alone never licenses removal — `flair
- * agent remove` also deletes the Agent's Memory and Soul rows, so a row that
- * belongs to another principal must not be removed. The same text serves the
- * unacknowledged-insert path and the unacknowledged-delete path.
+ * The ONE rule for recovering an Agent row a failed grant may have written.
+ * An uncertain error prints this grant's expected Agent id and publicKey on
+ * both target paths. The local path adds the `flair agent remove` command,
+ * bound to those two values, because it also deletes the Agent's Memory and
+ * Soul rows, so a row that belongs to another principal must not be removed.
+ * The URL path names the URL and keeps the key files until the Agent row is
+ * confirmed absent. The same text serves the unacknowledged-insert path and
+ * the unacknowledged-delete path.
  */
 function agentRowRemovalAdvice(params: {
   name: string;
@@ -310,13 +313,19 @@ function agentRowRemovalAdvice(params: {
   const opsPort = params.target?.opsPort;
   const opsUrl = params.target?.opsUrl;
   const removeFlags = `${port ? ` --port ${port}` : ""}${opsPort ? ` --ops-port ${opsPort}` : ""} --keep-keys`;
-  const check = port
-    ? `check the Agent row with \`FLAIR_URL=http://127.0.0.1:${port}/ flair agent show ${name} --json\``
-    : opsUrl
-      ? `read the Agent row through this grant's operations endpoint ${opsUrl} (database 'flair', table 'Agent', id '${name}')`
+  const check = opsUrl
+    ? `read the Agent row through this grant's operations endpoint ${opsUrl} (database 'flair', table 'Agent', id '${name}')`
+    : port
+      ? `check the Agent row with \`FLAIR_URL=http://127.0.0.1:${port}/ flair agent show ${name} --json\``
       : opsPort
         ? `read the Agent row through this grant's operations endpoint http://127.0.0.1:${opsPort}/ (database 'flair', table 'Agent', id '${name}')`
         : `read the Agent row the grant targeted`;
+  if (opsUrl) {
+    return (
+      `${check}; this grant wrote Agent id '${name}' and publicKey '${publicKey}'; ` +
+      `keep this grant's key files at ${privPath} and ${pubPath} until the Agent row is confirmed absent`
+    );
+  }
   if (!port && !opsPort) {
     return `${check}; remove only this grant's key files at ${privPath} and ${pubPath}`;
   }

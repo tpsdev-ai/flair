@@ -46,8 +46,10 @@ const ISSUER = "https://flair.example.com";
 const OPS_PORT = 19925;
 /** The target a grant ran with, echoed in its recovery advice. */
 const ADVICE_TARGET = { port: "8123", opsPort: String(OPS_PORT) };
-/** The complete conditional the advice must carry: the key is derived from the
- *  `.pub` file the grant wrote, so a wrong expected key in the message fails. */
+/** The complete local conditional the advice must carry: the key is derived
+ *  from the `.pub` file the grant wrote, so a wrong expected key fails. The URL
+ *  path prints the same id and key but names the URL and keeps the key files
+ *  until the Agent row is confirmed absent. */
 function completeRemovalAdvice(name: string, pubPath: string): string {
   const key = readFileSync(pubPath).toString("base64url");
   return `only if the row's id is '${name}' and its publicKey is '${key}'`;
@@ -992,10 +994,85 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
       );
     } catch (error) { thrown = error as Error; }
 
+    const pubPath = join(keysDir, `${name}.pub`);
+    const expectedKey = readFileSync(pubPath).toString("base64url");
     expect(thrown).toBeDefined();
     expect(thrown!.message).toContain(
       `read the Agent row through this grant's operations endpoint ${opsUrl} (database 'flair', table 'Agent', id '${name}')`,
     );
+    expect(thrown!.message).toContain(`id '${name}'`);
+    expect(thrown!.message).toContain(`publicKey '${expectedKey}'`);
+    expect(thrown!.message).toContain("keep this grant's key files");
+    expect(thrown!.message).toContain("until the Agent row is confirmed absent");
+    expect(thrown!.message).not.toContain("remove only this grant's key files");
+    expect(thrown!.message).not.toContain("127.0.0.1");
+    expect(thrown!.message).not.toContain("agent remove");
+    expect(existsSync(pubPath)).toBe(true);
+  });
+
+  test("with a non-local operations URL, an unacknowledged delete keeps the key files and prints no remove step", async () => {
+    const name = "advice-remote-url-delete";
+    const opsUrl = "https://remote.example:19925/";
+    const parentAsFile = join(dir, "manifest-parent-url-delete");
+    writeFileSync(parentAsFile, "occupied");
+    const failingManifest = join(parentAsFile, "mcp-clients.json");
+    const { fetchImpl, calls } = mockOpsFetch({ failDelete: true });
+    let thrown: Error | undefined;
+    try {
+      await grantMcpClient(
+        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: opsUrl, adminUser: "admin", adminPass: "s3cret" },
+        { fetchImpl },
+      );
+    } catch (error) { thrown = error as Error; }
+
+    const pubPath = join(keysDir, `${name}.pub`);
+    const expectedKey = readFileSync(pubPath).toString("base64url");
+    expect(thrown).toBeDefined();
+    expect(thrown!.message).toContain("deletion was not acknowledged");
+    expect(thrown!.message).toContain(
+      `read the Agent row through this grant's operations endpoint ${opsUrl} (database 'flair', table 'Agent', id '${name}')`,
+    );
+    expect(thrown!.message).toContain(`id '${name}'`);
+    expect(thrown!.message).toContain(`publicKey '${expectedKey}'`);
+    expect(thrown!.message).toContain("keep this grant's key files");
+    expect(thrown!.message).toContain("until the Agent row is confirmed absent");
+    expect(thrown!.message).not.toContain("remove only this grant's key files");
+    expect(thrown!.message).not.toContain("127.0.0.1");
+    expect(thrown!.message).not.toContain("agent remove");
+    expect(calls.some((c) => c.operation === "delete" && c.ids?.[0] === name)).toBe(true);
+    expect(existsSync(join(keysDir, `${name}.key`))).toBe(true);
+    expect(existsSync(pubPath)).toBe(true);
+  });
+
+  test("with a non-local operations URL and a conflicting local target, the URL decides the advice", async () => {
+    const name = "advice-remote-url-conflict";
+    const opsUrl = "https://remote.example:19925/";
+    const { fetchImpl } = mockOpsFetch({ failInsertAfterCommit: true, failDelete: true });
+    let thrown: Error | undefined;
+    try {
+      await grantMcpClient(
+        {
+          name,
+          keysDir,
+          manifestPath,
+          issuer: ISSUER,
+          opsPortOrUrl: opsUrl,
+          adminUser: "admin",
+          adminPass: "s3cret",
+          target: ADVICE_TARGET,
+        },
+        { fetchImpl },
+      );
+    } catch (error) { thrown = error as Error; }
+
+    const expectedKey = readFileSync(join(keysDir, `${name}.pub`)).toString("base64url");
+    expect(thrown).toBeDefined();
+    expect(thrown!.message).toContain(
+      `read the Agent row through this grant's operations endpoint ${opsUrl} (database 'flair', table 'Agent', id '${name}')`,
+    );
+    expect(thrown!.message).toContain(`id '${name}'`);
+    expect(thrown!.message).toContain(`publicKey '${expectedKey}'`);
+    expect(thrown!.message).toContain("until the Agent row is confirmed absent");
     expect(thrown!.message).not.toContain("127.0.0.1");
     expect(thrown!.message).not.toContain("agent remove");
   });

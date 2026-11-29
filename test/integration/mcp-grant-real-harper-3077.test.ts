@@ -29,7 +29,7 @@ interface RunResult { code: number | null; stdout: string; stderr: string }
 function runCli(args: string[], env: Record<string, string>): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const childEnv: Record<string, string> = { ...process.env as Record<string, string>, ...env, NO_COLOR: "1" };
-    for (const name of ["FLAIR_URL", "FLAIR_OPS_PORT", "FLAIR_TARGET", "FLAIR_OPS_TARGET", "FLAIR_ADMIN_PASS", "FLAIR_TOKEN", "FLAIR_AGENT_ID"]) {
+    for (const name of ["FLAIR_URL", "FLAIR_OPS_PORT", "FLAIR_TARGET", "FLAIR_OPS_TARGET", "FLAIR_ADMIN_PASS", "FLAIR_ADMIN_USER", "FLAIR_TOKEN", "FLAIR_AGENT_ID"]) {
       if (!(name in env)) delete childEnv[name];
     }
     const child = spawn(nodeBin({ env: childEnv }), [CLI, ...args], { env: childEnv, timeout: 20_000 });
@@ -331,13 +331,14 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     expect(thrown).toBeDefined();
     expect(thrown!.message).toContain("outcome is unknown");
     expect(thrown!.message).toContain(
-      `FLAIR_URL=http://127.0.0.1:${new URL(harper.httpURL).port}/ flair agent show ${client} --json`,
-    );
-    expect(thrown!.message).toContain(
-      `flair agent remove ${client} --port ${new URL(harper.httpURL).port} --ops-port ${new URL(harper.opsURL).port} --keep-keys`,
+      `read the Agent row through this grant's operations endpoint ${harper.opsURL.replace(/\/$/, "")}/ (database 'flair', table 'Agent', id '${client}')`,
     );
     const pubKey = readFileSync(join(keysDir, `${client}.pub`)).toString("base64url");
-    expect(thrown!.message).toContain(`only if the row's id is '${client}' and its publicKey is '${pubKey}'`);
+    expect(thrown!.message).toContain(`id '${client}'`);
+    expect(thrown!.message).toContain(`publicKey '${pubKey}'`);
+    expect(thrown!.message).toContain("keep this grant's key files");
+    expect(thrown!.message).toContain("until the Agent row is confirmed absent");
+    expect(thrown!.message).not.toContain("agent remove");
     expect(deletes).toHaveLength(0);
     expect(existsSync(join(keysDir, `${client}.key`))).toBe(true);
     expect(existsSync(join(keysDir, `${client}.pub`))).toBe(true);
@@ -418,6 +419,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
       const bound = await runCli(["agent", "show", client, "--json"], {
         HOME: cliHome,
         FLAIR_URL: harper.httpURL,
+        FLAIR_ADMIN_USER: harper.admin.username,
         FLAIR_ADMIN_PASS: harper.admin.password,
       });
       expect(bound.code, bound.stderr).toBe(0);
@@ -425,6 +427,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
 
       const unbound = await runCli(["agent", "show", client, "--json"], {
         HOME: cliHome,
+        FLAIR_ADMIN_USER: harper.admin.username,
         FLAIR_ADMIN_PASS: harper.admin.password,
       });
       expect(unbound.code).not.toBe(0);

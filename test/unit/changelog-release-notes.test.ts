@@ -207,7 +207,10 @@ describe("parse / lede helpers", () => {
 describe("flair#3077 operator fragment", () => {
   const FRAGMENT = join(REPO_ROOT, ".changelog", "unreleased", "fixed-3077-prune-and-grant-custody.md");
   /** The warning is scoped to the paths whose error prints the grant's key;
-   *  a lookup or pre-insert refusal prints none. Pin the scope on both the
+   *  a lookup or pre-insert refusal prints none. Uncertain errors print the
+   *  expected id and publicKey on both paths; the local path adds the bound
+   *  `agent remove`, and the URL path names the URL and keeps the key files
+   *  until the Agent row is confirmed absent. Pin the scope on both the
    *  unreleased fragment and a promoted CHANGELOG entry. */
   const SCOPED = "whose error says the Agent insert or its deletion was not acknowledged";
 
