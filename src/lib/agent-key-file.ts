@@ -7,15 +7,15 @@
  * files through it (slice C).
  *
  * POSIX policy:
- *   - every ancestor of the keys directory's resolved path, up to `/`, must be
- *     owned by root or the current user and must not be group- or
- *     world-writable unless it carries the sticky bit; the first failing
- *     ancestor met from `/` is refused with its owner and mode before any
- *     descendant is tightened. The walk runs before the keys directory is
- *     created and again after a missing path is created, before any lock or
- *     key operation. A symlink in the path that another user could replace is
- *     refused before the walk resolves it, because provisioning writes through
- *     the caller's path. Inside flair's home
+ *   - every directory component of the caller's path before the keys
+ *     directory, up to `/`, must be owned by root or the current user and must
+ *     not be group- or world-writable unless it carries the sticky bit; a
+ *     symlink component owned by another user is refused, and a symlink's
+ *     target components are walked the same way. The walk is root first, so a
+ *     failing ancestor is refused with its owner and mode before a descendant
+ *     of it is tightened; it runs before the keys directory is created and
+ *     again immediately after a missing path is created, before any lock or key
+ *     operation. Inside flair's home
  *     (`~/.flair`, the parent of the default keys directory, when it is a
  *     directory and not a symlink) an ancestor the current user owns has its
  *     group and world write bits removed instead, with one notice naming it
@@ -215,30 +215,6 @@ function flairHomeDir(): string | undefined {
   return realpathSync(home);
 }
 
-/**
- * Real path of the first directory the ancestor walk checks: the parent of the
- * keys directory's resolved path, or, when the keys directory does not exist
- * yet, its nearest existing ancestor.
- */
-function firstKeysDirAncestor(keysDir: string): string {
-  let path = resolve(keysDir);
-  try {
-    return dirname(realpathSync(path));
-  } catch (error) {
-    if (errnoCode(error) !== "ENOENT") throw error;
-  }
-  for (;;) {
-    const parent = dirname(path);
-    if (parent === path) return path;
-    path = parent;
-    try {
-      return realpathSync(path);
-    } catch (error) {
-      if (errnoCode(error) !== "ENOENT") throw error;
-    }
-  }
-}
-
 /** True when `path` is `dir` or below it. Both are real paths. */
 function isInside(path: string, dir: string): boolean {
   return path === dir || path.startsWith(dir + sep);
@@ -284,45 +260,59 @@ function tightenAncestor(ancestor: string, checked: Stats): void {
 }
 
 /**
- * On POSIX, refuse a keys directory with an ancestor that another user can
- * change: every ancestor of the keys directory's resolved path up to `/` must
- * be owned by root or the current user and must not be group- or
- * world-writable unless it carries the sticky bit.
- * Inside flair's home (when `~/.flair` is a directory, not a symlink), an
- * ancestor owned by the current user has its group and world write bits
+ * On POSIX, walk the caller's path from `/` toward the keys directory, one
+ * component at a time and following each symlink as the kernel would. Every
+ * directory component before the keys directory must be owned by root or the
+ * current user and must not be group- or world-writable unless it carries the
+ * sticky bit; a symlink component owned by another user is refused. Inside
+ * flair's home (when `~/.flair` is a directory, not a symlink), a directory
+ * component owned by the current user has its group and world write bits
  * removed instead, with one notice, because an existing install can carry them
- * from a umask 002 host. The walk runs from `/` toward the keys directory, so
- * each parent is secured (not group- or world-writable, or sticky) before its
- * children are checked; a tightened directory is changed through a descriptor
- * held from the check.
- * An ownership or mode refusal names the ancestor with its owner and mode; a
- * changed ancestor is refused as changed. Either comes before any descendant is
- * tightened.
- * A symlink in the caller's path that another user could replace is refused
- * first: provisioning writes through the caller's path, so a link retargeted
- * between this check and the write would take the key out of the checked
- * directory.
+ * from a umask 002 host.
+ * The walk is root first, so a parent is checked before a child and a tightened
+ * directory is changed through a descriptor held from its check. The keys
+ * directory's own component is left to the keys-directory check.
  */
 function assertAgentKeysDirAncestors(keysDir: string): void {
   if (WIN32) return;
   const uid = currentUid();
+  if (uid === undefined) return;
   const home = flairHomeDir();
-  assertNoReplaceableSymlinkAncestor(keysDir, uid);
-  const chain: string[] = [];
-  let ancestor = firstKeysDirAncestor(keysDir);
-  for (;;) {
-    chain.push(ancestor);
-    const parent = dirname(ancestor);
-    if (parent === ancestor) break;
-    ancestor = parent;
-  }
-  // Root first: a nearer entry can be swapped only while a parent is writable,
-  // so each parent is secured before its children are checked. The first
-  // ancestor that cannot be secured ends the walk before any descendant is
-  // tightened.
-  for (let index = chain.length - 1; index >= 0; index -= 1) {
-    const current = chain[index]!;
-    checkAncestorOrTighten(keysDir, current, lstatSync(current), uid, home);
+  let remaining = resolve(keysDir).split(sep).filter((part) => part.length > 0);
+  let current: string = sep;
+  let followed = 0;
+  while (remaining.length > 0) {
+    const part = remaining.shift()!;
+    const candidate = join(current, part);
+    let st: Stats;
+    try {
+      st = lstatSync(candidate);
+    } catch (error) {
+      if (errnoCode(error) === "ENOENT") return;
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      if (remaining.length === 0) return; // the keys directory itself
+      if (st.uid !== 0 && st.uid !== uid) {
+        throw new AgentKeyFileRefusal(
+          `keys directory ${keysDir} has symbolic-link ancestor ${candidate} owned by uid ${st.uid}; ` +
+            `another user can replace it. Replace that link with a directory owned by root or the current user, then retry`,
+        );
+      }
+      followed += 1;
+      if (followed > MAX_ANCESTOR_SYMLINKS) {
+        throw new AgentKeyFileRefusal(
+          `keys directory ${keysDir} passes through too many symbolic links; replace them with directories, then retry`,
+        );
+      }
+      const target = resolve(dirname(candidate), readlinkSync(candidate));
+      remaining = [...target.split(sep).filter((piece) => piece.length > 0), ...remaining];
+      current = sep;
+      continue;
+    }
+    if (!st.isDirectory()) return; // later operations refuse the non-directory
+    if (remaining.length > 0) checkAncestorOrTighten(keysDir, candidate, st, uid, home);
+    current = candidate;
   }
 }
 
@@ -350,64 +340,6 @@ function checkAncestorOrTighten(
 }
 
 const MAX_ANCESTOR_SYMLINKS = 40;
-
-/**
- * On POSIX, walk the caller's path component by component, following symlinks
- * as the kernel would, and refuse a symlink ancestor that another user could
- * replace: one they own, or one whose containing directory fails the same
- * owner-and-mode rule the resolved walk applies. The keys directory's own
- * component is left to the keys-directory check.
- */
-function assertNoReplaceableSymlinkAncestor(keysDir: string, uid: number | undefined): void {
-  if (uid === undefined) return;
-  const home = flairHomeDir();
-  let remaining = resolve(keysDir).split(sep).filter((part) => part.length > 0);
-  let current: string = sep;
-  let followed = 0;
-  while (remaining.length > 0) {
-    const part = remaining.shift()!;
-    const candidate = join(current, part);
-    let st: Stats;
-    try {
-      st = lstatSync(candidate);
-    } catch (error) {
-      if (errnoCode(error) === "ENOENT") return;
-      throw error;
-    }
-    if (!st.isSymbolicLink()) {
-      if (!st.isDirectory()) return; // later operations refuse the non-directory
-      current = candidate;
-      continue;
-    }
-    if (remaining.length === 0) return; // the keys directory itself
-    if (st.uid !== 0 && st.uid !== uid) {
-      throw new AgentKeyFileRefusal(
-        `keys directory ${keysDir} has symbolic-link ancestor ${candidate} owned by uid ${st.uid}; ` +
-          `another user can replace it, so the key cannot be bound to the checked directory. ` +
-          `Replace that link with a directory owned by root or the current user, then retry`,
-      );
-    }
-    let holder: string;
-    let holderStats: Stats;
-    try {
-      holder = realpathSync(dirname(candidate));
-      holderStats = lstatSync(holder);
-    } catch (error) {
-      if (errnoCode(error) === "ENOENT") return;
-      throw error;
-    }
-    checkAncestorOrTighten(keysDir, holder, holderStats, uid, home);
-    followed += 1;
-    if (followed > MAX_ANCESTOR_SYMLINKS) {
-      throw new AgentKeyFileRefusal(
-        `keys directory ${keysDir} passes through too many symbolic links; replace them with directories, then retry`,
-      );
-    }
-    const target = resolve(dirname(candidate), readlinkSync(candidate));
-    remaining = [...target.split(sep).filter((piece) => piece.length > 0), ...remaining];
-    current = sep;
-  }
-}
 
 function unsafeAncestorRefusal(keysDir: string, ancestor: string, st: Stats): AgentKeyFileRefusal {
   return new AgentKeyFileRefusal(
@@ -525,13 +457,13 @@ export function ensureAgentKeysDir(keysDir: string): void {
     testHooks?.beforeKeysDirCreate?.(keysDir);
     const firstCreated = mkdirSync(keysDir, { recursive: true, mode: 0o700 });
     testHooks?.afterKeysDirCreate?.(keysDir);
+    // The recursive mkdir may have created components the pre-creation walk
+    // never saw; check the full chain now that every component exists, and
+    // before the keys-directory check can change any mode.
+    assertAgentKeysDirAncestors(keysDir);
     // A recursive mkdir also succeeds when another process created the path
     // first, so the path is checked like any existing directory before use.
     checkAgentKeysDir(keysDir);
-    // The recursive mkdir may have created components the pre-creation walk
-    // never saw; check the full chain now that every component exists, before
-    // any lock or key operation.
-    assertAgentKeysDirAncestors(keysDir);
     if (firstCreated !== undefined) {
       for (let created = keysDir; ; created = dirname(created)) {
         if ([".", ".."].includes(basename(created))) continue;
