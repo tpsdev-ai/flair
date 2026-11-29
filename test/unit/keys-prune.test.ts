@@ -642,7 +642,7 @@ describe("applyKeyPrune — a chmod that does not take effect is refused (flair#
     expect(existsSync(archived)).toBe(true);
   });
 
-  it("a post-move readback that throws is refused with the archive path and the unverified-mode guidance", async () => {
+  it("a post-move readback that throws is refused with the archive path and the inspection guidance", async () => {
     const agentId = "agent-key-readback-eacces";
     const entries = await staleEntries(agentId);
     const archived = join(keysDir, PRUNED_DIR_NAME, "2026-07-19", `${agentId}.key`);
@@ -655,11 +655,37 @@ describe("applyKeyPrune — a chmod that does not take effect is refused (flair#
       });
     } catch (error) { message = (error as Error).message; }
     expect(message).toContain(archived);
-    expect(message).toContain("mode is not verified");
-    expect(message).toContain("inspect the archive entry");
+    expect(message).toContain("was moved to the archive");
+    expect(message).toContain("could not be checked after the move");
+    expect(message).toContain("inspect the named path and its mode");
     expect(message).toContain(`chmod 600 '${archived}'`);
     expect(existsSync(join(keysDir, `${agentId}.key`))).toBe(false);
     expect(existsSync(archived)).toBe(true);
+  });
+
+  it("a post-move readback path that is absent is refused without promising the entry still exists", async () => {
+    const agentId = "agent-key-readback-enoent";
+    const entries = await staleEntries(agentId);
+    const archived = join(keysDir, PRUNED_DIR_NAME, "2026-07-19", `${agentId}.key`);
+    const enoent = Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" });
+    let message = "";
+    try {
+      applyKeyPrune(keysDir, entries, "2026-07-19", undefined, undefined, (path) => {
+        if (path === archived) {
+          rmSync(path);
+          throw enoent;
+        }
+        return lstatSync(path);
+      });
+    } catch (error) { message = (error as Error).message; }
+    expect(message).toContain(archived);
+    expect(message).toContain("was moved to the archive");
+    expect(message).toContain("could not be checked after the move");
+    expect(message).toContain("inspect the named path and its mode");
+    expect(message).toContain(`chmod 600 '${archived}'`);
+    expect(message).not.toContain("remains in the archive");
+    expect(existsSync(join(keysDir, `${agentId}.key`))).toBe(false);
+    expect(existsSync(archived)).toBe(false);
   });
 });
 
@@ -669,9 +695,10 @@ describe("keys prune recovery docs (flair#3077)", () => {
   it("require the success check and the failed post-move inspection guidance", () => {
     const prose = readFileSync(join(__dirname, "..", "..", "docs", "secrets-and-keys.md"), "utf8").replace(/\s+/g, " ");
     expect(prose).toContain("a successful move verifies the archived private key is `0600`");
-    expect(prose).toContain("after a failed post-move check the moved key remains in the archive and the command names the entry");
-    expect(prose).toContain("the operator must inspect and repair");
+    expect(prose).toContain("after a failed post-move check the move is not rolled back and the command names the archive path");
+    expect(prose).toContain("the operator must inspect, along with its mode, before repairing it");
     expect(prose).toContain("a later prune scans the key directory and ignores `.pruned`");
+    expect(prose).not.toContain("remains in the archive");
   });
 });
 

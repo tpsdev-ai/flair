@@ -152,9 +152,10 @@ Treat `~/.flair/keys/<agent>.key` like an SSH private key:
 archive directory must be a directory the current user owns with no group or
 other bits (a missing one is created that way, an existing wider one is
 tightened), and a successful move verifies the archived private key is `0600`;
-after a failed post-move check the moved key remains in the archive and the
-command names the entry, which the operator must inspect and repair (a later
-prune scans the key directory and ignores `.pruned`); where
+after a failed post-move check the move is not rolled back and the command
+names the archive path, which the operator must inspect, along with its mode,
+before repairing it (a later prune scans the key directory and ignores
+`.pruned`); where
 `process.getuid` is unavailable the archive move is refused and nothing moves.
 Keys with refused sidecars stay in place.
 It never deletes a file itself. A move can still replace an entry that a

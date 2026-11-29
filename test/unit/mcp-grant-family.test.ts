@@ -42,6 +42,14 @@ let manifestPath: string;
 
 const ISSUER = "https://flair.example.com";
 const OPS_PORT = 19925;
+/** The target a grant ran with, echoed in its recovery advice. */
+const ADVICE_TARGET = { port: "8123", opsPort: String(OPS_PORT) };
+/** The complete conditional the advice must carry: the key is derived from the
+ *  `.pub` file the grant wrote, so a wrong expected key in the message fails. */
+function completeRemovalAdvice(name: string, pubPath: string): string {
+  const key = readFileSync(pubPath).toString("base64url");
+  return `only if the row's id is '${name}' and its publicKey is '${key}'`;
+}
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "flair-mcp-grant-"));
@@ -266,7 +274,7 @@ describe("grantMcpClient — duplicate-name rejection", () => {
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name: "insert-uncertain", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "insert-uncertain", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
         { fetchImpl },
       );
     } catch (error) {
@@ -278,7 +286,9 @@ describe("grantMcpClient — duplicate-name rejection", () => {
     expect(thrown?.message).toContain("outcome is unknown");
     expect(thrown?.message).toContain(privPath);
     expect(thrown?.message).toContain(pubPath);
-    expect(thrown?.message).toContain("flair agent show insert-uncertain");
+    expect(thrown?.message).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show insert-uncertain --json`);
+    expect(thrown?.message).toContain(`flair agent remove insert-uncertain --port 8123 --ops-port ${OPS_PORT}`);
+    expect(thrown?.message).toContain(completeRemovalAdvice("insert-uncertain", pubPath));
     expect(committed.has("insert-uncertain")).toBe(true);
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
@@ -686,7 +696,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -695,13 +705,11 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     const pubPath = join(keysDir, `${name}.pub`);
     expect(thrown).toBeDefined();
     expect(thrown!.message).toContain("was sent but not acknowledged");
-    expect(thrown!.message).toContain(`flair agent show ${name} --json`);
+    expect(thrown!.message).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
     expect(thrown!.message).toContain("may belong to another principal");
-    expect(thrown!.message).toContain("principal");
     expect(thrown!.message).toContain("publicKey");
-    expect(thrown!.message).toContain("before removing anything");
-    expect(thrown!.message).toContain("only if the id is");
-    expect(thrown!.message).toContain(`flair agent remove ${name}`);
+    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT}`);
+    expect(thrown!.message).toContain(completeRemovalAdvice(name, pubPath));
     expect(thrown!.message).not.toContain("if it exists run");
     expect(thrown!.message).toContain(privPath);
     expect(thrown!.message).toContain(pubPath);
@@ -724,7 +732,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -734,7 +742,9 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown).toBeDefined();
     expect(thrown!.message).toMatch(/may exist/);
     expect(thrown!.message).toContain("deletion was not acknowledged");
-    expect(thrown!.message).toContain(`flair agent show ${name}`);
+    expect(thrown!.message).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
+    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT}`);
+    expect(thrown!.message).toContain(completeRemovalAdvice(name, pubPath));
     expect(thrown!.message).toContain(privPath);
     expect(thrown!.message).toContain(pubPath);
     expect(existsSync(privPath)).toBe(true);
@@ -754,7 +764,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -763,13 +773,11 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     const pubPath = join(keysDir, `${name}.pub`);
     expect(thrown).toBeDefined();
     expect(thrown!.message).toContain("outcome is unknown");
-    expect(thrown!.message).toContain(`flair agent show ${name} --json`);
+    expect(thrown!.message).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
     expect(thrown!.message).toContain("may belong to another principal");
-    expect(thrown!.message).toContain("principal");
     expect(thrown!.message).toContain("publicKey");
-    expect(thrown!.message).toContain("before removing anything");
-    expect(thrown!.message).toContain("only if the id is");
-    expect(thrown!.message).toContain(`flair agent remove ${name}`);
+    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT}`);
+    expect(thrown!.message).toContain(completeRemovalAdvice(name, pubPath));
     expect(thrown!.message).not.toContain("if it exists run");
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
@@ -812,7 +820,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -821,13 +829,11 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     const pubPath = join(keysDir, `${name}.pub`);
     expect(thrown).toBeDefined();
     expect(thrown!.message).toContain("outcome is unknown");
-    expect(thrown!.message).toContain(`flair agent show ${name} --json`);
+    expect(thrown!.message).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
     expect(thrown!.message).toContain("may belong to another principal");
-    expect(thrown!.message).toContain("principal");
     expect(thrown!.message).toContain("publicKey");
-    expect(thrown!.message).toContain("before removing anything");
-    expect(thrown!.message).toContain("only if the id is");
-    expect(thrown!.message).toContain(`flair agent remove ${name}`);
+    expect(thrown!.message).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT}`);
+    expect(thrown!.message).toContain(completeRemovalAdvice(name, pubPath));
     expect(thrown!.message).not.toContain("if it exists run");
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);

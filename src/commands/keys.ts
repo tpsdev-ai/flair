@@ -323,7 +323,8 @@ function tightenArchivedKey(
     stats = lstat(path);
   } catch (error) {
     throw new Error(
-      `${path} could not be checked after the move; its mode is not verified — inspect the archive entry before running \`chmod 600 ${shellWord(path)}\``,
+      `${path} was moved to the archive but could not be checked after the move; ` +
+        `inspect the named path and its mode before repairing it with \`chmod 600 ${shellWord(path)}\``,
       { cause: error },
     );
   }

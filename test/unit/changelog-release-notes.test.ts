@@ -211,7 +211,7 @@ describe("flair#3077 operator fragment", () => {
       "utf8",
     );
     const notes = renderReleaseNotes(`### Fixed\n\n${fragment}`, { version: "0.0.0" });
-    expect(notes).toContain("principal and public key");
+    expect(notes).toContain("id and publicKey");
     expect(notes).toContain("chmod 600");
   });
 });

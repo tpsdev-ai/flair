@@ -236,6 +236,16 @@ export class McpClientNotFoundError extends Error {
   }
 }
 
+/** The instance selection the grant ran with. Recovery advice echoes it so a
+ *  later command reaches the SAME instance, not whichever one the operator's
+ *  default config resolves. */
+export interface McpGrantTarget {
+  /** The `--port` value the operator named (HTTP), when any. */
+  port?: string;
+  /** The operations port the grant used. */
+  opsPort?: string;
+}
+
 export interface McpGrantParams {
   name: string;
   keysDir: string;
@@ -244,6 +254,8 @@ export interface McpGrantParams {
   opsPortOrUrl: number | string;
   adminUser: string;
   adminPass: string;
+  /** The instance the grant targets, for the recovery advice it may print. */
+  target?: McpGrantTarget;
 }
 
 export interface McpGrantDeps {
@@ -259,6 +271,49 @@ export interface McpGrantDeps {
 export interface McpGrantResult {
   entry: McpClientManifestEntry;
   config: Record<string, unknown>;
+}
+
+/** The instance a grant used, for the recovery advice: the caller's explicit
+ *  target, else the operations port carried by `opsPortOrUrl`. */
+function grantAdviceTarget(params: McpGrantParams): McpGrantTarget | undefined {
+  if (params.target) return params.target;
+  if (typeof params.opsPortOrUrl === "number") return { opsPort: String(params.opsPortOrUrl) };
+  try {
+    const port = new URL(params.opsPortOrUrl).port;
+    return port ? { opsPort: port } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The ONE rule for recovering an Agent row a failed grant may have written:
+ * the row is this grant's only when BOTH its id and its publicKey equal the
+ * values this grant wrote. Existence alone never licenses removal — `flair
+ * agent remove` also deletes the Agent's Memory and Soul rows, so a row that
+ * belongs to another principal must not be removed. The same text serves the
+ * unacknowledged-insert path and the unacknowledged-delete path.
+ */
+function agentRowRemovalAdvice(params: {
+  name: string;
+  publicKey: string;
+  privPath: string;
+  pubPath: string;
+  target?: McpGrantTarget;
+}): string {
+  const { name, publicKey, privPath, pubPath } = params;
+  const port = params.target?.port;
+  const opsPort = params.target?.opsPort;
+  const removeFlags = `${port ? ` --port ${port}` : ""}${opsPort ? ` --ops-port ${opsPort}` : ""}`;
+  const check = port
+    ? `check the Agent row with \`FLAIR_URL=http://127.0.0.1:${port}/ flair agent show ${name} --json\``
+    : opsPort
+      ? `read the Agent row through this grant's operations endpoint http://127.0.0.1:${opsPort}/ (database 'flair', table 'Agent', id '${name}')`
+      : `read the Agent row the grant targeted`;
+  return (
+    `${check}, then remove it with \`flair agent remove ${name}${removeFlags}\` only if the row's id is '${name}' ` +
+    `and its publicKey is '${publicKey}'; then remove the key files at ${privPath} and ${pubPath}`
+  );
 }
 
 function preflightMcpGrantKeyPaths(name: string, keysDir: string): { privPath: string; pubPath: string } {
@@ -484,6 +539,13 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       return leftBehind;
     };
     const message = error instanceof Error ? error.message : String(error);
+    const advice = agentRowRemovalAdvice({
+      name,
+      publicKey: pubKeyB64url,
+      privPath,
+      pubPath,
+      target: grantAdviceTarget(params),
+    });
     if (insertState === "acknowledged") {
       let deleted = false;
       try {
@@ -502,8 +564,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       if (!deleted) {
         throw new Error(
           `${message}; Agent '${name}' may exist on the server and its deletion was not acknowledged, ` +
-          `so the key files were kept at ${privPath} and ${pubPath} — check the Agent row with \`flair agent show ${name}\`, ` +
-          `and if it exists run \`flair agent remove ${name}\`, then remove the key files.`,
+          `so the key files were kept. ${advice}.`,
           { cause: error },
         );
       }
@@ -516,9 +577,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     if (insertState === "sent") {
       throw new Error(
         `${message}; the insert of Agent '${name}' was sent but not acknowledged, so the outcome is unknown: ` +
-        `the Agent row may or may not exist, and it may belong to another principal. No delete was sent and the key files were kept at ${privPath} and ${pubPath} — ` +
-        `check the row's principal (its id) and publicKey with \`flair agent show ${name} --json\` before removing anything: ` +
-        `remove the row with \`flair agent remove ${name}\` only if the id is '${name}' and the publicKey is '${pubKeyB64url}', then remove the key files.`,
+        `the Agent row may or may not exist, and it may belong to another principal. No delete was sent and the key files were kept. ${advice}.`,
         { cause: error },
       );
     }
@@ -894,6 +953,10 @@ export function register(program: Command): void {
           opsPortOrUrl: opsPort,
           adminUser: resolveAdminUser(opts.adminUser),
           adminPass,
+          target: {
+            port: opts.port === undefined ? undefined : String(opts.port),
+            opsPort: String(opsPort),
+          },
         });
 
         if (opts.json) {

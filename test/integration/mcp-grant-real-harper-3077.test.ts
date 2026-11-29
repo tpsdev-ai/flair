@@ -5,16 +5,42 @@
 // admin, defaultTrustTier, runtime and createdAt, and the served document's
 // client_id, client_name and jwks key.
 //
-// Build prerequisite: dist/resources/*.js (`bun run build`).
+// Build prerequisite: dist/resources/*.js and dist/cli.js (`bun run build`).
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHarper, stopHarper, HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
+import { nodeBin } from "../helpers/node-runtime";
 import { grantMcpClient } from "../../src/cli.ts";
 
 const ISSUER = "https://agent-a.example.test";
 const CLIENT = "client-a";
+const CLI = join(process.cwd(), "dist", "cli.js");
+
+interface RunResult { code: number | null; stdout: string; stderr: string }
+
+/** Run the real built CLI with the given environment overrides and no
+ *  inherited FLAIR_* target, so the caller controls exactly which instance
+ *  the command addresses. */
+function runCli(args: string[], env: Record<string, string>): Promise<RunResult> {
+  return new Promise((resolve, reject) => {
+    const childEnv: Record<string, string> = { ...process.env as Record<string, string>, ...env, NO_COLOR: "1" };
+    for (const name of ["FLAIR_URL", "FLAIR_OPS_PORT", "FLAIR_TARGET", "FLAIR_ADMIN_PASS", "FLAIR_TOKEN", "FLAIR_AGENT_ID"]) {
+      if (!(name in env)) delete childEnv[name];
+    }
+    const child = spawn(nodeBin({ env: childEnv }), [CLI, ...args], { env: childEnv, timeout: 20_000 });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });
+    child.stderr?.on("data", (d: Buffer) => { stderr += d.toString(); });
+    child.on("error", reject);
+    child.on("exit", (code) => resolve({ code, stdout, stderr }));
+  });
+}
 
 function assertOwnInstance(h: HarperInstance): void {
   const http = new URL(h.httpURL);
@@ -294,6 +320,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
           opsPortOrUrl: harper.opsURL,
           adminUser: harper.admin.username,
           adminPass: harper.admin.password,
+          target: { port: new URL(harper.httpURL).port, opsPort: new URL(harper.opsURL).port },
         },
         { fetchImpl: insertFails },
       );
@@ -303,7 +330,14 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
 
     expect(thrown).toBeDefined();
     expect(thrown!.message).toContain("outcome is unknown");
-    expect(thrown!.message).toContain(`flair agent show ${client}`);
+    expect(thrown!.message).toContain(
+      `FLAIR_URL=http://127.0.0.1:${new URL(harper.httpURL).port}/ flair agent show ${client} --json`,
+    );
+    expect(thrown!.message).toContain(
+      `flair agent remove ${client} --port ${new URL(harper.httpURL).port} --ops-port ${new URL(harper.opsURL).port}`,
+    );
+    const pubKey = readFileSync(join(keysDir, `${client}.pub`)).toString("base64url");
+    expect(thrown!.message).toContain(`only if the row's id is '${client}' and its publicKey is '${pubKey}'`);
     expect(deletes).toHaveLength(0);
     expect(existsSync(join(keysDir, `${client}.key`))).toBe(true);
     expect(existsSync(join(keysDir, `${client}.pub`))).toBe(true);
@@ -360,5 +394,43 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     expect(existsSync(join(keysDir, `${client}.key`))).toBe(true);
     expect(existsSync(join(keysDir, `${client}.pub`))).toBe(true);
     expect(await readAgent(client)).toEqual(before);
+  }, 60_000);
+
+  test("(m) the advised `flair agent show --json` reads the grant's instance, not the default one", async () => {
+    const client = "client-advice-show";
+    await seedAgent(client);
+    const [row] = await readAgent(client);
+    expect(row?.publicKey).toBe("existing-public-key");
+
+    // A distinct default instance target in an isolated HOME: a local server
+    // that answers 404, so a command that resolved the default target would
+    // not see the row the grant's advice is about.
+    const other = createServer((_req, res) => {
+      res.statusCode = 404;
+      res.end("not this instance");
+    });
+    await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+    const otherPort = (other.address() as AddressInfo).port;
+    const cliHome = mkdtempSync(join(tmpdir(), "flair-3077c-home-"));
+    mkdirSync(join(cliHome, ".flair"), { recursive: true });
+    writeFileSync(join(cliHome, ".flair", "config.yaml"), `port: ${otherPort}\n`);
+    try {
+      const bound = await runCli(["agent", "show", client, "--json"], {
+        HOME: cliHome,
+        FLAIR_URL: harper.httpURL,
+        FLAIR_ADMIN_PASS: harper.admin.password,
+      });
+      expect(bound.code, bound.stderr).toBe(0);
+      expect(JSON.parse(bound.stdout).publicKey).toBe(row.publicKey);
+
+      const unbound = await runCli(["agent", "show", client, "--json"], {
+        HOME: cliHome,
+        FLAIR_ADMIN_PASS: harper.admin.password,
+      });
+      expect(unbound.code).not.toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => other.close(() => resolve()));
+      rmSync(cliHome, { recursive: true, force: true });
+    }
   }, 60_000);
 });
