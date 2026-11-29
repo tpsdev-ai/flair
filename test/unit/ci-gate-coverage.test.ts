@@ -218,8 +218,8 @@ describe("every test file is reachable from a CI command", () => {
   test("dangerous staleness: removing a loop from CI leaves orphans (the guard fails)", () => {
     // This is the core invariant that flair#1063 fixes. If a loop is removed
     // from the workflow but the directory still contains test files, the
-    // coverage guard reports them as orphans unless another loop header in the
-    // workflow text names that directory.
+    // coverage guard reports them as orphans when no other parsed `bun test`
+    // target, shared runner or loop covers them.
     //
     // We prove this with synthetic text that omits one loop. The test files
     // we enumerate come from the real filesystem (allTestFiles()), so the
