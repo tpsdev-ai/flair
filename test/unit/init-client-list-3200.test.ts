@@ -10,10 +10,13 @@ import { CLIENT_IDS, type ClientId, parseClientList } from "../../src/install/cl
 
 const VALID = "Valid: claude-code, codex, gemini, cursor, antigravity, pi, all, none";
 
-/** The child's env: an isolated HOME and no inherited FLAIR_* setting (credentials, targets, ports, key paths). */
+/**
+ * The child's env: an isolated HOME (also USERPROFILE), pi's agent dir inside it, and no inherited FLAIR_*
+ * setting (credentials, targets, ports, key paths).
+ */
 function childEnv(home: string): NodeJS.ProcessEnv {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("FLAIR_")));
-  return { ...env, HOME: home };
+  return { ...env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
 }
 
 describe("flair#3200: parseClientList", () => {
@@ -131,7 +134,7 @@ describe("flair#3200: flair init attempts wiring for every client in a list (thi
     expect(report).toContain("✓ Antigravity: wired ~/.gemini/config/mcp_config.json");
     expect(report).toContain("✓ pi: wired ");
     expect(report).toContain("✓ Wired: Claude Code, Codex, Gemini, Cursor, Antigravity, pi");
-    for (const file of [".claude.json", ".codex/config.toml", ".gemini/settings.json", ".cursor/mcp.json", ".gemini/config/mcp_config.json"]) {
+    for (const file of [".claude.json", ".codex/config.toml", ".gemini/settings.json", ".cursor/mcp.json", ".gemini/config/mcp_config.json", ".pi/agent/settings.json"]) {
       expect(existsSync(join(home, file))).toBe(true);
     }
     expect(result.code).toBe(0);
