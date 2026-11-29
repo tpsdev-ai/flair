@@ -61,7 +61,8 @@ afterEach(() => {
  *  or insertResultText (a caller-supplied, possibly unreadable, body);
  *  delete → 200 with `deleted_hashes`/`skipped_hashes` unless failDelete (500),
  *  skipDelete (empty `deleted_hashes`), networkErrorOnDelete or a caller-supplied
- *  deleteResultBody. Captures every request body for assertions. `committed` is
+ *  deleteResultBody (with deleteResultStatus, default 200). Captures every
+ *  request body for assertions. `committed` is
  *  the set of Agent ids the mock's insert stored, including the
  *  failInsertAfterCommit case where the row is stored but the response is an
  *  error. */
@@ -75,6 +76,7 @@ function mockOpsFetch(opts: {
   failDelete?: boolean;
   skipDelete?: boolean;
   deleteResultBody?: unknown;
+  deleteResultStatus?: number;
   networkErrorOnDelete?: boolean;
 } = {}): { fetchImpl: typeof fetch; calls: any[]; committed: Set<string> } {
   const calls: any[] = [];
@@ -116,7 +118,7 @@ function mockOpsFetch(opts: {
       if (opts.networkErrorOnDelete) throw new TypeError("fetch failed: connection refused");
       if (opts.failDelete) return new Response("delete failed", { status: 500 });
       if (opts.deleteResultBody !== undefined) {
-        return new Response(JSON.stringify(opts.deleteResultBody), { status: 200 });
+        return new Response(JSON.stringify(opts.deleteResultBody), { status: opts.deleteResultStatus ?? 200 });
       }
       if (opts.skipDelete) {
         return new Response(JSON.stringify({ deleted_hashes: [], skipped_hashes: body.ids ?? [] }), { status: 200 });
@@ -868,6 +870,34 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     const name = "delete-error-with-id";
     const { fetchImpl, calls } = mockOpsFetch({
       deleteResultBody: { deleted_hashes: [name], skipped_hashes: [], error: "delete conflict" },
+    });
+    let thrown: Error | undefined;
+    try {
+      await grantMcpClient(
+        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { fetchImpl },
+      );
+    } catch (error) { thrown = error as Error; }
+
+    const privPath = join(keysDir, `${name}.key`);
+    const pubPath = join(keysDir, `${name}.pub`);
+    expect(thrown).toBeDefined();
+    expect(thrown!.message).toContain("deletion was not acknowledged");
+    expect(thrown!.message).not.toContain("was deleted");
+    expect(existsSync(privPath)).toBe(true);
+    expect(existsSync(pubPath)).toBe(true);
+    expect(calls.some((c) => c.operation === "delete" && c.ids?.[0] === name)).toBe(true);
+    expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
+  });
+
+  test("a 500 delete response whose body names the id in deleted_hashes keeps both key files and reports the deletion as unconfirmed", async () => {
+    const parentAsFile = join(dir, "manifest-parent-delete-500");
+    writeFileSync(parentAsFile, "occupied");
+    const failingManifest = join(parentAsFile, "mcp-clients.json");
+    const name = "delete-500-with-id";
+    const { fetchImpl, calls } = mockOpsFetch({
+      deleteResultBody: { deleted_hashes: [name], skipped_hashes: [] },
+      deleteResultStatus: 500,
     });
     let thrown: Error | undefined;
     try {
