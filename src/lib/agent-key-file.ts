@@ -251,8 +251,9 @@ function writtenFlairHome(): string {
   return dirname(defaultKeysDir());
 }
 
-/** True when a written prefix is the flair home or below it. */
+/** True when a written prefix is the flair home or below it. A prefix with a `..` segment is never inside. */
 function insideWrittenFlairHome(prefix: string): boolean {
+  if (prefix.split(sep).includes("..")) return false;
   const home = writtenFlairHome();
   return prefix === home || prefix.startsWith(home + sep);
 }

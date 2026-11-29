@@ -18,11 +18,17 @@
  */
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { basename, join } from "node:path";
-import { tempDir } from "../helpers/temp-dir.ts";
+import { tempDir as createdTempDir } from "../helpers/temp-dir.ts";
 import { withHome } from "../../src/lib/home.ts";
 
 const realCrypto = require("node:crypto") as typeof import("node:crypto");
 const realFs = require("node:fs") as typeof import("node:fs");
+
+/** Canonical so a written path and a resolved path agree when the OS temp dir
+ *  itself sits behind a symlink (for example /var -> /private/var). */
+function tempDir(prefix: string): string {
+  return realFs.realpathSync(createdTempDir(prefix));
+}
 
 let nextFill = 1;
 let constantFill: number | null = null;

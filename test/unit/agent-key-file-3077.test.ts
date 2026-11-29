@@ -39,7 +39,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { tempDir } from "../helpers/temp-dir.ts";
+import { tempDir as createdTempDir } from "../helpers/temp-dir.ts";
 import { withHome } from "../../src/lib/home.ts";
 import { agentRotationLockPath } from "../../src/lib/agent-rotation-lock.ts";
 import { program } from "../../src/cli.ts";
@@ -58,6 +58,12 @@ afterEach(() => {
 
 function keysDir(): string {
   return join(tempDir("flair-keyfile-3077-"), "keys");
+}
+
+/** Canonical so a written path and a resolved path agree when the OS temp dir
+ *  itself sits behind a symlink (for example /var -> /private/var). */
+function tempDir(prefix: string): string {
+  return realpathSync(createdTempDir(prefix));
 }
 
 function tempEntries(dir: string): string[] {
@@ -1177,6 +1183,27 @@ test.skipIf(process.platform === "win32")("an alias/../ path is refused through 
   expect(existsSync(dir)).toBe(false);
   expect(existsSync(parent)).toBe(false);
   expect(existsSync(join(home, "keys-parent"))).toBe(false);
+});
+
+test.skipIf(process.platform === "win32")("a written prefix with a .. segment is never inside the flair home, so a shared sibling is refused before it is created", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const flairHome = join(home, ".flair");
+  mkdirSync(flairHome, { mode: 0o700 });
+  const shared = join(home, "shared");
+  mkdirSync(shared, { mode: 0o700 });
+  chmodSync(shared, 0o777);
+  // `<home>/.flair/../shared` is `<home>/shared`; only a `..`-free prefix may
+  // count as inside the written flair home.
+  const dir = `${flairHome}/../shared/keys`;
+  let caught: unknown;
+  try {
+    withHome(home, () => ensureAgentKeysDir(dir));
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect(existsSync(join(shared, "keys"))).toBe(false);
+  expect(statSync(shared).mode & 0o777).toBe(0o777);
 });
 
 test.skipIf(process.platform === "win32")("a key path under a world-writable grandparent is refused and the alternate target receives no key", () => {

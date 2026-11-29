@@ -24,7 +24,9 @@ import { setAgentKeyFileTestHooks } from "../src/lib/agent-key-file.js";
 function makeTmpDir(): string {
   const dir = join(tmpdir(), `flair-keyrot-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return dir;
+  // Canonical so a written path and a resolved path agree when the OS temp dir
+  // itself sits behind a symlink (for example /var -> /private/var).
+  return realpathSync(dir);
 }
 
 function b64url(bytes: Uint8Array): string {
