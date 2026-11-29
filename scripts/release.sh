@@ -476,14 +476,7 @@ echo "  ✓ All packages built"
 # auto-tag only tags after that CI run succeeds). Phase 1 still proves the build
 # produced a runnable CLI whose --version is this release.
 echo "🧪 Smoke-checking the built CLI..."
-SMOKE_VERSION="$(node "$ROOT/dist/cli-shim.cjs" --version)" || {
-  echo "❌ Smoke check failed: the built CLI did not print a version."; exit 1;
-}
-if [[ "$SMOKE_VERSION" != "$VERSION" ]]; then
-  echo "❌ Smoke check failed: expected v${VERSION}, the built CLI printed '${SMOKE_VERSION}'."
-  exit 1
-fi
-echo "  ✓ Built CLI reports v${VERSION}"
+"$ROOT/scripts/release-cli-version-check.sh" "$VERSION" node "$ROOT/dist/cli-shim.cjs"
 
 # 6. Commit version bump (explicit paths — no -A)
 echo "📝 Committing version bump..."

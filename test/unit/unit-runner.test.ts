@@ -494,7 +494,7 @@ describe("shared unit lane", () => {
 
   test("release.sh invokes no test lane (the gate is CI)", () => {
     const release = readFileSync(join(root, "scripts", "release.sh"), "utf8");
-    for (const lane of [/\bbun test\b/, /\bbun run test\b/, /test:unit/, /\bnpm test\b/]) {
+    for (const lane of [/\bbun test\b/, /\bbun run test\b/, /test:unit/, /\bnpm test\b/, /check-darwin-gated-tests/]) {
       expect(release).not.toMatch(lane);
     }
   });
