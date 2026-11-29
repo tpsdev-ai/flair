@@ -982,7 +982,7 @@ test.skipIf(process.platform === "win32")("a keys directory replaced by a symlin
   expect(readdirSync(real)).toHaveLength(0);
 });
 
-test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash passes ensureAgentKeysDir, and a new key in it is refused at the directory sync", () => {
+test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash is refused at the keys directory check, and a new key is not written", () => {
   const root = tempDir("flair-keyfile-3077-");
   const real = join(root, "real");
   mkdirSync(real, { mode: 0o700 });
@@ -997,15 +997,17 @@ test.skipIf(process.platform === "win32")("a symlinked keys directory given with
     caught = error;
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
-  expect((caught as Error).message).toMatch(/could not sync keys directory/);
-  expect((caught as Error).message).toContain("published key");
+  expect((caught as Error).message).toContain(link);
+  expect((caught as Error).message).toMatch(/is a symlink/);
+  expect(readdirSync(real)).toHaveLength(0);
 });
 
-test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash refuses an existing owner-only key in it at the directory sync", () => {
+test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash refuses an existing owner-only key at the keys directory check", () => {
   const root = tempDir("flair-keyfile-3077-");
   const real = join(root, "real");
   mkdirSync(real, { mode: 0o700 });
-  writeFileSync(join(real, "a.key"), Buffer.alloc(32, 6), { mode: 0o600 });
+  const prior = Buffer.alloc(32, 6);
+  writeFileSync(join(real, "a.key"), prior, { mode: 0o600 });
   const link = join(root, "link");
   symlinkSync(real, link);
   const dir = `${link}/`;
@@ -1021,9 +1023,11 @@ test.skipIf(process.platform === "win32")("a symlinked keys directory given with
     caught = error;
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
-  expect((caught as Error).message).toMatch(/could not sync keys directory/);
-  expect((caught as Error).message).toContain("existing key");
+  expect((caught as Error).message).toContain(link);
+  expect((caught as Error).message).toMatch(/is a symlink/);
   expect(creates).toBe(0);
+  expect(readdirSync(real)).toEqual(["a.key"]);
+  expect(Buffer.from(readFileSync(join(real, "a.key"))).equals(prior)).toBe(true);
 });
 
 test.skipIf(process.platform === "win32")("a reused key is refused when its directory sync fails, and returned once the sync works", () => {
@@ -1247,9 +1251,10 @@ test.skipIf(process.platform === "win32")("flair agent add with a symlinked keys
       { env: { ...process.env, HOME: home }, timeout: 20_000, encoding: "utf8" },
     );
     expect(r.status).toBe(1);
-    expect(r.stderr).toMatch(/could not sync keys directory/);
+    expect(r.stderr).toMatch(/is a symlink/);
     // The id lookup runs before the keys directory is touched; nothing after it.
     expect(readFileSync(opsLog, "utf8").split("\n").filter(Boolean)).toEqual(["search_by_value"]);
+    expect(readdirSync(real)).toHaveLength(0);
   } finally {
     server.kill();
     await server.exited.catch(() => {});
