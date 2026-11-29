@@ -7,11 +7,13 @@
  * files through it (slice C).
  *
  * POSIX policy:
- *   - before any directory is created or any mode changed, each prefix of the
- *     caller's path before the keys directory is checked as written: one
- *     lstat per prefix, never following a link explicitly and never
- *     normalizing `..`, so the kernel follows earlier links when it resolves a
- *     longer prefix. A symlink component must be owned by the current user or
+ *   - before any directory is created or any mode changed, each existing
+ *     prefix of the caller's path before the keys directory is checked as
+ *     written, one lstat per prefix, stopping at the first missing one; after
+ *     the missing directories are created the whole written path is checked
+ *     again, never following a link explicitly and never normalizing `..`, so
+ *     the kernel follows earlier links when it resolves a longer prefix. A
+ *     symlink component must be owned by the current user or
  *     root; a directory component must be owned by the current user or root
  *     and must not be group- or world-writable unless it carries the sticky
  *     bit. An owned group- or world-writable directory inside flair's home is
@@ -91,13 +93,18 @@ export interface AgentKeyFileTestHooks {
   beforeKeysDirCreate?: (dir: string) => void;
   /** Runs after the keys directory is created, before anything else touches it. */
   afterKeysDirCreate?: (dir: string) => void;
+  /** Runs right after the keys directory is created, before the written path is checked again. */
+  afterCreate?: (keysDir: string) => void;
+  /** Runs right after the keys directory is resolved, before its ancestors are checked. */
+  afterResolve?: (resolved: string) => void;
   /** Runs after the keys directory is checked and before it is opened and held. */
   beforeKeysDirOpen?: (dir: string) => void;
   /** Runs after an ancestor is checked and before it is opened to be tightened. */
   beforeAncestorTighten?: (dir: string) => void;
   /**
-   * Reports a component's owner for the written-path and resolved-path checks.
-   * Tests use it to stand in for an owner they cannot create.
+   * Reports a component's owner for the written-path check; resolved ancestors
+   * use the lstat owner directly. Tests use it to stand in for an owner they
+   * cannot create.
    */
   componentOwner?: (path: string, st: Stats) => number | undefined;
   /** Runs after the keys directory is checked and held, before the key is written. */
@@ -366,13 +373,13 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
       const owner = componentOwner(prefix, st);
       if (owner !== 0 && owner !== uid) {
         throw new AgentKeyFileRefusal(
-          `keys directory ${keysDir} has symbolic-link component ${prefix} owned by uid ${owner}; ` +
-            `another user can replace it. Replace that link with a directory owned by root or the current user, then retry`,
+          `keys directory ${keysDir} has symbolic-link component ${prefix} owned by uid ${owner}, ` +
+            `which is neither root nor the current user. Replace that link with a directory owned by root or the current user, then retry`,
         );
       }
       continue;
     }
-    if (!st.isDirectory()) return; // the later keys-directory check refuses it
+    if (!st.isDirectory()) return; // not a directory: creating or resolving the path fails on it
     const owner = componentOwner(prefix, st);
     if (owner !== 0 && owner !== uid) {
       throw unsafeAncestorRefusal(keysDir, prefix, st, owner);
@@ -380,7 +387,9 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
     const otherWritable = (st.mode & 0o022) !== 0;
     const sticky = (st.mode & 0o1000) !== 0;
     // An owned directory inside flair's home is tightened by the resolved-path
-    // check; every other directory must already be unchangeable.
+    // check; every other directory must be owned by root or the current user
+    // and not group- or world-writable unless it carries the sticky bit,
+    // where other users can still add entries.
     if (otherWritable && !sticky && !(owner === uid && insideWrittenFlairHome(prefix))) {
       throw unsafeAncestorRefusal(keysDir, prefix, st, owner);
     }
@@ -389,8 +398,9 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
 }
 
 /**
- * Step 3: check every ancestor of the resolved path. The resolved path has no
- * symlinks, so a directory another user can change is refused here.
+ * Step 3: check every ancestor of the resolved path. realpath returned a path
+ * without symlinks; an ancestor that is no longer a directory when inspected
+ * is refused as changed, and a directory another user can change is refused.
  */
 function checkResolvedAncestors(keysDir: string, resolved: string, uid: number): void {
   const home = flairHomeDir();
@@ -399,7 +409,11 @@ function checkResolvedAncestors(keysDir: string, resolved: string, uid: number):
   for (let i = 0; i < parts.length - 1; i += 1) {
     current = current === sep ? sep + parts[i] : current + sep + parts[i];
     const st = lstatSync(current);
-    if (!st.isDirectory()) return;
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new AgentKeyFileRefusal(
+        `keys directory ${keysDir}: ancestor ${current} changed after it was resolved; retry`,
+      );
+    }
     checkAncestorOrTighten(keysDir, current, st, uid, home);
   }
 }
@@ -425,6 +439,7 @@ function resolveAgentKeysDir(keysDir: string): ResolvedKeysDir {
   }
   checkWrittenKeysPath(keysDir, uid);
   const path = realpathSync(keysDir);
+  testHooks?.afterResolve?.(path);
   checkResolvedAncestors(keysDir, path, uid);
   const checked = checkAgentKeysDir(path);
   return { path, checked };
@@ -433,8 +448,9 @@ function resolveAgentKeysDir(keysDir: string): ResolvedKeysDir {
 /**
  * On POSIX, resolve and check the keys directory, then open it once, holding
  * the descriptor for the write. The held descriptor's device and inode must
- * match the directory that was checked; a directory swapped in between is
- * refused.
+ * match the directory that was checked; a different directory at that path
+ * when it is opened is refused (its device and inode do not match the checked
+ * directory).
  */
 function openCheckedAgentKeysDir(keysDir: string): AgentKeysDirHandle {
   return openResolvedAgentKeysDir(keysDir, resolveAgentKeysDir(keysDir));
@@ -545,11 +561,13 @@ export function ensureAgentKeysDir(keysDir: string): void {
     testHooks?.beforeKeysDirCreate?.(keysDir);
     const firstCreated = mkdirSync(keysDir, { recursive: true, mode: 0o700 });
     testHooks?.afterKeysDirCreate?.(keysDir);
+    testHooks?.afterCreate?.(keysDir);
     // The recursive mkdir may have created components the pre-creation check
     // never saw; check the written path again now that every component exists,
     // and before the keys-directory check can change any mode.
     if (uid !== undefined) checkWrittenKeysPath(keysDir, uid);
     const resolved = realpathSync(keysDir);
+    testHooks?.afterResolve?.(resolved);
     if (uid !== undefined) checkResolvedAncestors(keysDir, resolved, uid);
     checkAgentKeysDir(resolved);
     if (firstCreated !== undefined) {
@@ -569,6 +587,7 @@ export function ensureAgentKeysDir(keysDir: string): void {
   }
 
   const resolved = realpathSync(keysDir);
+  testHooks?.afterResolve?.(resolved);
   if (uid !== undefined) checkResolvedAncestors(keysDir, resolved, uid);
   checkAgentKeysDir(resolved);
   // A retry repeats the sync of the keys directory's own entry in its parent.

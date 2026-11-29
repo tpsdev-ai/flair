@@ -13,10 +13,10 @@
  * publication is reused, not overwritten; a reused key's directory is synced
  * before the key is returned, and a created keys directory repeats its parent
  * sync on the next call; and owned-by-another-user, non-directory and
- * non-regular paths are refused. A keys path's components are checked as
- * written before anything is created, the resolved directory's ancestors must
- * be unchangeable by another user, and the key is created through the
- * resolved path.
+ * non-regular paths are refused. A keys path's existing components are
+ * checked as written before anything is created, and the whole written path
+ * again after creation; the resolved directory's ancestors must pass the
+ * owner-and-mode rule, and the key is created through the resolved path.
  */
 import { afterEach, describe, expect, mock, test, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -904,6 +904,39 @@ test.skipIf(process.platform === "win32")("a keys directory replaced between its
   expect(readdirSync(dir)).toEqual([]);
 });
 
+test.skipIf(process.platform === "win32")("an ancestor swapped for a symlink after the path is resolved is refused, and the target receives no key", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const holder = join(home, "holder");
+  const dir = join(holder, "keys");
+  const target = join(home, "target");
+  const targetKeys = join(target, "keys");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  mkdirSync(targetKeys, { recursive: true, mode: 0o700 });
+  chmodSync(targetKeys, 0o755);
+  const resolvedHolder = realpathSync(holder);
+  setAgentKeyFileTestHooks({
+    afterResolve: (resolved) => {
+      const ancestor = dirname(resolved);
+      rmSync(ancestor, { recursive: true });
+      symlinkSync(target, ancestor);
+    },
+  });
+  let caught: unknown;
+  try {
+    createAgentKeyFile(join(dir, "agent-a.key"), Buffer.alloc(32));
+  } catch (error) {
+    caught = error;
+  } finally {
+    setAgentKeyFileTestHooks(undefined);
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toBe(
+    `keys directory ${dir}: ancestor ${resolvedHolder} changed after it was resolved; retry`,
+  );
+  expect(readdirSync(targetKeys)).toEqual([]);
+  expect(statSync(targetKeys).mode & 0o777).toBe(0o755);
+});
+
 test.skipIf(process.platform === "win32")("a failed directory sync leaves a key path that another file replaced", () => {
   const dir = keysDir();
   ensureAgentKeysDir(dir);
@@ -1029,6 +1062,31 @@ test.skipIf(process.platform === "win32")("a keys directory replaced by a symlin
     setAgentKeyFileTestHooks(undefined);
   }
   expect(readdirSync(real)).toHaveLength(0);
+});
+
+test.skipIf(process.platform === "win32")("a keys directory replaced by a symlink right after creation is refused and the link target is left unchanged", () => {
+  const dir = keysDir();
+  const real = join(tempDir("flair-keyfile-3077-"), "real");
+  mkdirSync(real, { recursive: true, mode: 0o700 });
+  chmodSync(real, 0o755);
+  setAgentKeyFileTestHooks({
+    afterCreate: (created) => {
+      rmSync(created, { recursive: true });
+      symlinkSync(real, created);
+    },
+  });
+  let caught: unknown;
+  try {
+    ensureAgentKeysDir(dir);
+  } catch (error) {
+    caught = error;
+  } finally {
+    setAgentKeyFileTestHooks(undefined);
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain("symlink");
+  expect(readdirSync(real)).toHaveLength(0);
+  expect(statSync(real).mode & 0o777).toBe(0o755);
 });
 
 test.skipIf(process.platform === "win32")("an attacker-owned link in a sticky world-writable directory is refused before any mkdir or chmod", () => {
