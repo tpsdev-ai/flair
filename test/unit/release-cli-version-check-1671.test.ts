@@ -44,6 +44,18 @@ describe("release CLI version smoke check", () => {
     expect(result.stdout.trim()).toBe("✓ Built CLI reports v1.2.3");
   });
 
+  test("passes when the matching version is printed with surrounding whitespace", () => {
+    const result = run("1.2.3", stubCli('printf "  1.2.3 \\n\\n"'));
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe("✓ Built CLI reports v1.2.3");
+  });
+
+  test("fails when the CLI exits 0 printing only whitespace", () => {
+    const result = run("1.2.3", stubCli('printf "  \\n\\t\\n"'));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("printed no version");
+  });
+
   test("passes against the real built CLI shim at the package version", () => {
     const result = spawnSync("bash", [checkScript, packageVersion, "node", shim], {
       encoding: "utf8",
