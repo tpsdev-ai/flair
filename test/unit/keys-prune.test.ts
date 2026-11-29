@@ -481,6 +481,33 @@ describe("applyKeyPrune — the archive path is a directory this user owns (flai
     expect(readdirSync(elsewhere)).toEqual([]);
   });
 
+  it("a regular file at the .pruned component refuses and moves nothing", async () => {
+    const agentId = "agent-pruned-file";
+    const entries = await staleEntries(agentId);
+    const prunedPath = join(keysDir, PRUNED_DIR_NAME);
+    writeFileSync(prunedPath, "not a directory");
+    expect(() => applyKeyPrune(keysDir, entries, "2026-07-19")).toThrow(
+      `${prunedPath} is not a directory; the archive path must be a directory this user owns, so nothing was moved`,
+    );
+    expect(existsSync(join(keysDir, `${agentId}.key`))).toBe(true);
+    expect(readFileSync(prunedPath, "utf8")).toBe("not a directory");
+  });
+
+  it("a regular file at the date component refuses and moves nothing", async () => {
+    const agentId = "agent-date-file";
+    const entries = await staleEntries(agentId);
+    const prunedDir = join(keysDir, PRUNED_DIR_NAME);
+    mkdirSync(prunedDir);
+    chmodSync(prunedDir, 0o700);
+    const archivePath = join(prunedDir, "2026-07-19");
+    writeFileSync(archivePath, "not a directory");
+    expect(() => applyKeyPrune(keysDir, entries, "2026-07-19")).toThrow(
+      `${archivePath} is not a directory; the archive path must be a directory this user owns, so nothing was moved`,
+    );
+    expect(existsSync(join(keysDir, `${agentId}.key`))).toBe(true);
+    expect(readFileSync(archivePath, "utf8")).toBe("not a directory");
+  });
+
   it("a date component owned by another user refuses and moves nothing", async () => {
     if (typeof process.getuid !== "function") return;
     const agentId = "agent-dir-foreign";
@@ -517,6 +544,7 @@ describe("applyKeyPrune — the archive path is a directory this user owns (flai
     }
     expect(message).toContain("process.getuid is unavailable");
     expect(message).toContain("nothing was moved");
+    expect(message).toContain("re-run without --apply to report stale keys without archiving them");
     expect(existsSync(join(keysDir, PRUNED_DIR_NAME))).toBe(false);
     expect(existsSync(join(keysDir, `${agentId}.key`))).toBe(true);
   });
