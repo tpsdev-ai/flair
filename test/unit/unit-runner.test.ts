@@ -492,12 +492,10 @@ describe("shared unit lane", () => {
     expect(() => parseUnitLaneArgs(["--bogus"], {})).toThrow("Unknown argument");
   });
 
-  test("release.sh runs the lane fail-fast even when it inherits CI=true (flair#2030)", () => {
+  test("release.sh invokes no test lane (the gate is CI)", () => {
     const release = readFileSync(join(root, "scripts", "release.sh"), "utf8");
-    const invocations = [...release.matchAll(/bun run test:unit((?:[ \t]+--[\w-]+)*)/g)];
-    expect(invocations.length).toBe(1);
-    for (const [, flags] of invocations) {
-      expect(parseUnitLaneArgs(flags.trim().split(/\s+/).filter(Boolean), { CI: "true" })).toEqual({ list: false, keepGoing: false });
+    for (const lane of [/\bbun test\b/, /\bbun run test\b/, /test:unit/, /\bnpm test\b/]) {
+      expect(release).not.toMatch(lane);
     }
   });
 

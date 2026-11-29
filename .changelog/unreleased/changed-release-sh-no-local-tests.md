@@ -1,0 +1,1 @@
+- **`scripts/release.sh` phase 1 no longer runs the test suites.** It builds, smoke-checks that the built CLI reports the release version, and opens the release PR. The test gate is CI on the release PR and on the merged `main` commit, which Release auto-tag requires before it tags.
