@@ -43,7 +43,7 @@ Useful flags:
 ```bash
 flair init --agent mybot           # name the agent (--agent-id also works)
 flair init --client claude-code    # wire one specific MCP client
-flair init --client claude-code,codex    # wire several, comma-separated
+flair init --agent mybot --client claude-code,codex    # wire several, comma-separated
 flair init --no-mcp                # instance + agent only, skip MCP wiring
 flair init --skip-smoke            # skip the MCP smoke test
 flair init --skip-start            # do not start Harper; with --agent, defer registration

@@ -919,7 +919,7 @@ addAdminPassOptions(
     const clientOpt: string | undefined = opts.client;
     const noMcp = opts.mcp === false;
     const selectedClients: ClientId[] = [];
-    if (clientOpt && clientOpt !== "all" && clientOpt !== "none" && !noMcp) {
+    if (clientOpt !== undefined && clientOpt !== "all" && clientOpt !== "none" && !noMcp) {
       const parsed = parseClientList(clientOpt);
       if ("error" in parsed) {
         console.error(parsed.error);

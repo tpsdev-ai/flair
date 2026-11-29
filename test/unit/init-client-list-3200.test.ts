@@ -6,9 +6,15 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CLIENT_IDS, parseClientList } from "../../src/install/clients.js";
+import { CLIENT_IDS, type ClientId, parseClientList } from "../../src/install/clients.js";
 
 const VALID = "Valid: claude-code, codex, gemini, cursor, antigravity, pi, all, none";
+
+/** The child's env: an isolated HOME and no inherited FLAIR_* setting (credentials, targets, ports, key paths). */
+function childEnv(home: string): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("FLAIR_")));
+  return { ...env, HOME: home };
+}
 
 describe("flair#3200: parseClientList", () => {
   test("one client is a list of one", () => {
@@ -20,7 +26,9 @@ describe("flair#3200: parseClientList", () => {
   });
 
   test("every client id init documents is accepted", () => {
-    expect(parseClientList(CLIENT_IDS.join(","))).toEqual({ clients: [...CLIENT_IDS] });
+    const documented: ClientId[] = ["claude-code", "codex", "gemini", "cursor", "antigravity", "pi"];
+    expect([...CLIENT_IDS]).toEqual(documented);
+    expect(parseClientList(documented.join(","))).toEqual({ clients: documented });
   });
 
   test("an unknown entry is refused by name", () => {
@@ -48,11 +56,22 @@ describe("flair#3200: flair init reads --client through parseClientList", () => 
     const res = spawnSync(
       process.execPath,
       ["src/cli.ts", "init", "--client", "claude-code,vscode", "--skip-start", "--skip-soul"],
-      { cwd: ".", env: { ...process.env, HOME: isoHome }, encoding: "utf8", timeout: 60_000 },
+      { cwd: ".", env: childEnv(isoHome), encoding: "utf8", timeout: 60_000 },
     );
     const out = `${res.stdout ?? ""}\n${res.stderr ?? ""}\n[child status=${res.status} signal=${res.signal} error=${res.error?.message ?? "none"}]`;
     expect(out).toContain(`Unknown client: vscode. ${VALID}`);
     expect(out).not.toContain("Unknown client: claude-code,vscode");
+    expect(res.status).toBe(1);
+  }, 90_000);
+
+  test("an explicit empty --client is refused, not read as omitted", () => {
+    const res = spawnSync(
+      process.execPath,
+      ["src/cli.ts", "init", "--client", "", "--skip-start", "--skip-soul"],
+      { cwd: ".", env: childEnv(isoHome), encoding: "utf8", timeout: 60_000 },
+    );
+    const out = `${res.stdout ?? ""}\n${res.stderr ?? ""}\n[child status=${res.status} signal=${res.signal} error=${res.error?.message ?? "none"}]`;
+    expect(out).toContain(`Unknown client: (empty entry). ${VALID}`);
     expect(res.status).toBe(1);
   }, 90_000);
 });
@@ -96,7 +115,7 @@ describe("flair#3200: flair init wires every client in a list", () => {
           "--port", String(httpPort), "--ops-port", String(opsPort),
           "--admin-pass", "test-admin-client-list",
         ],
-        { cwd: ".", env: { ...process.env, HOME: home }, timeout: 60_000 },
+        { cwd: ".", env: childEnv(home), timeout: 60_000 },
       );
       let out = "";
       child.stdout?.on("data", (d) => (out += d.toString()));
