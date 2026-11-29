@@ -1,1 +1,0 @@
-- **`flair init --agent-id` refuses an administrator username reserved by this init path.** That is the default administrator name, the cluster administrator on the provisioning path, or the administrator name configured for an already-running instance; the refusal comes before it writes a key or registers the agent. ([#3101](https://github.com/tpsdev-ai/flair/pull/3101))
