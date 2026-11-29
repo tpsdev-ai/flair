@@ -40,6 +40,7 @@ import {
 import { dirname, join } from "node:path";
 import { tempDir } from "../helpers/temp-dir.ts";
 import { withHome } from "../../src/lib/home.ts";
+import { agentRotationLockPath } from "../../src/lib/agent-rotation-lock.ts";
 import { program } from "../../src/cli.ts";
 import {
   AgentKeyFileRefusal,
@@ -1074,6 +1075,47 @@ test.skipIf(process.platform === "win32")("a keys directory replaced by a symlin
   expect(readdirSync(real)).toHaveLength(0);
 });
 
+test.skipIf(process.platform === "win32")("a keys path through a symlink another user can replace is refused before the key is written", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const shared = join(home, "shared");
+  mkdirSync(shared, { mode: 0o700 });
+  chmodSync(shared, 0o777);
+  const real = join(home, "real");
+  mkdirSync(real, { mode: 0o700 });
+  const alternate = join(home, "alternate");
+  mkdirSync(join(alternate, "keys"), { recursive: true, mode: 0o700 });
+  const link = join(shared, "link");
+  symlinkSync(real, link);
+  const dir = join(link, "keys");
+  let caught: unknown;
+  try {
+    withHome(home, () => {
+      setAgentKeyFileTestHooks({
+        // The checked link passes; another user retargets it for the write.
+        afterKeysDirCheck: () => {
+          unlinkSync(link);
+          symlinkSync(alternate, link);
+        },
+        // ... and restores it before the post-link parent check.
+        afterPublish: () => {
+          unlinkSync(link);
+          symlinkSync(real, link);
+        },
+      });
+      ensureAgentKeysDir(dir);
+      createAgentKeyFile(join(dir, "agent-a.key"), Buffer.alloc(32));
+    });
+  } catch (error) {
+    caught = error;
+  } finally {
+    setAgentKeyFileTestHooks(undefined);
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain(`has ancestor ${realpathSync(shared)}`);
+  expect(readdirSync(join(alternate, "keys"))).toEqual([]);
+  expect(existsSync(join(real, "keys", "agent-a.key"))).toBe(false);
+});
+
 test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash is refused at the keys directory check, and a new key is not written", () => {
   const root = tempDir("flair-keyfile-3077-");
   const real = join(root, "real");
@@ -1211,6 +1253,35 @@ test.skipIf(process.platform === "win32")("a keys directory another process crea
   }
   expect(synced).toEqual([{ dev: statSync(parent).dev, ino: statSync(parent).ino }]);
   expect(statSync(dir).mode & 0o777).toBe(0o700);
+});
+
+test.skipIf(process.platform === "win32")("an unsafe directory created along a missing keys path before the recursive mkdir is refused before a rotation lock exists", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const shared = join(home, "shared");
+  const dir = join(shared, "nested", "keys");
+  setAgentKeyFileTestHooks({
+    beforeKeysDirCreate: () => {
+      // Another process creates the first missing component with group and
+      // world write bits while the recursive mkdir runs below it.
+      mkdirSync(shared, { recursive: true, mode: 0o700 });
+      chmodSync(shared, 0o777);
+    },
+  });
+  let caught: unknown;
+  try {
+    withHome(home, () => {
+      ensureAgentKeysDir(dir);
+    });
+  } catch (error) {
+    caught = error;
+  } finally {
+    setAgentKeyFileTestHooks(undefined);
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain(shared);
+  expect((caught as Error).message).toContain("0777");
+  // The rotation lock is taken after ensureAgentKeysDir; the refusal is first.
+  expect(existsSync(agentRotationLockPath(dir, "agent-a"))).toBe(false);
 });
 
 test.skipIf(process.platform === "win32")("a parent sync failure after another process created the keys directory refuses before a key is written", () => {
