@@ -24,7 +24,7 @@
  */
 
 import { describe, it, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { mkdtempSync, mkdirSync, chmodSync, statSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, chmodSync, statSync, lstatSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -640,6 +640,38 @@ describe("applyKeyPrune — a chmod that does not take effect is refused (flair#
     );
     expect(existsSync(join(keysDir, `${agentId}.key`))).toBe(false);
     expect(existsSync(archived)).toBe(true);
+  });
+
+  it("a post-move readback that throws is refused with the archive path and the unverified-mode guidance", async () => {
+    const agentId = "agent-key-readback-eacces";
+    const entries = await staleEntries(agentId);
+    const archived = join(keysDir, PRUNED_DIR_NAME, "2026-07-19", `${agentId}.key`);
+    const eacces = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    let message = "";
+    try {
+      applyKeyPrune(keysDir, entries, "2026-07-19", undefined, undefined, (path) => {
+        if (path === archived) throw eacces;
+        return lstatSync(path);
+      });
+    } catch (error) { message = (error as Error).message; }
+    expect(message).toContain(archived);
+    expect(message).toContain("mode is not verified");
+    expect(message).toContain("inspect the archive entry");
+    expect(message).toContain(`chmod 600 '${archived}'`);
+    expect(existsSync(join(keysDir, `${agentId}.key`))).toBe(false);
+    expect(existsSync(archived)).toBe(true);
+  });
+});
+
+// ─── --apply recovery docs (flair#3077) ─────────────────────────────────────
+
+describe("keys prune recovery docs (flair#3077)", () => {
+  it("require the success check and the failed post-move inspection guidance", () => {
+    const prose = readFileSync(join(__dirname, "..", "..", "docs", "secrets-and-keys.md"), "utf8").replace(/\s+/g, " ");
+    expect(prose).toContain("a successful move verifies the archived private key is `0600`");
+    expect(prose).toContain("after a failed post-move check the moved key remains in the archive and the command names the entry");
+    expect(prose).toContain("the operator must inspect and repair");
+    expect(prose).toContain("a later prune scans the key directory and ignores `.pruned`");
   });
 });
 

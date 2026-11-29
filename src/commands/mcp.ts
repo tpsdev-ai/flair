@@ -516,8 +516,9 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     if (insertState === "sent") {
       throw new Error(
         `${message}; the insert of Agent '${name}' was sent but not acknowledged, so the outcome is unknown: ` +
-        `the Agent row may or may not exist. No delete was sent and the key files were kept at ${privPath} and ${pubPath} — ` +
-        `check the Agent row with \`flair agent show ${name}\`, and if it exists run \`flair agent remove ${name}\`, then remove the key files.`,
+        `the Agent row may or may not exist, and it may belong to another principal. No delete was sent and the key files were kept at ${privPath} and ${pubPath} — ` +
+        `check the row's principal (its id) and publicKey with \`flair agent show ${name} --json\` before removing anything: ` +
+        `remove the row with \`flair agent remove ${name}\` only if the id is '${name}' and the publicKey is '${pubKeyB64url}', then remove the key files.`,
         { cause: error },
       );
     }

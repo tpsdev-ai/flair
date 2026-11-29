@@ -308,13 +308,25 @@ function ensureArchiveComponent(
 }
 
 /** Tighten an archived private key to 0600 after the move, read back. */
-function tightenArchivedKey(path: string, chmod: (path: string, mode: number) => void): void {
+function tightenArchivedKey(
+  path: string,
+  chmod: (path: string, mode: number) => void,
+  lstat: (path: string) => Stats,
+): void {
   try {
     chmod(path, OWNER_ONLY_KEY_MODE);
   } catch (error) {
     throw new Error(`${path} could not be made owner-only after the move; run \`chmod 600 ${shellWord(path)}\``, { cause: error });
   }
-  const stats = lstatSync(path);
+  let stats: Stats;
+  try {
+    stats = lstat(path);
+  } catch (error) {
+    throw new Error(
+      `${path} could not be checked after the move; its mode is not verified — inspect the archive entry before running \`chmod 600 ${shellWord(path)}\``,
+      { cause: error },
+    );
+  }
   if ((stats.mode & 0o777) !== OWNER_ONLY_KEY_MODE) {
     throw new Error(`${path} is mode ${modeText(stats)} after the move; run \`chmod 600 ${shellWord(path)}\``);
   }
@@ -330,6 +342,7 @@ export function applyKeyPrune(
   dateStamp: string,
   move: typeof renameSync = renameSync,
   chmod: (path: string, mode: number) => void = chmodSync,
+  lstat: (path: string) => Stats = lstatSync,
 ): KeysPruneOutcome {
   const prunable = entries.filter((e) => {
     const nodeShaped = isNodeKeyId(e.name.replace(/\.key$/, ""), keysDir);
@@ -413,7 +426,7 @@ export function applyKeyPrune(
       if (ownerMoved) move(toOwner, fromOwner);
       throw err;
     }
-    tightenArchivedKey(to, chmod);
+    tightenArchivedKey(to, chmod, lstat);
     moved.push({ name: e.name, movedTo: to });
   }
   return { moved, skipped };

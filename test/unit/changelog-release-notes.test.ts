@@ -204,6 +204,18 @@ describe("parse / lede helpers", () => {
   });
 });
 
+describe("flair#3077 operator fragment", () => {
+  test("release notes keep the recovery guidance and the chmod remedy", () => {
+    const fragment = readFileSync(
+      join(REPO_ROOT, ".changelog", "unreleased", "fixed-3077-prune-and-grant-custody.md"),
+      "utf8",
+    );
+    const notes = renderReleaseNotes(`### Fixed\n\n${fragment}`, { version: "0.0.0" });
+    expect(notes).toContain("principal and public key");
+    expect(notes).toContain("chmod 600");
+  });
+});
+
 describe("CLI", () => {
   test("changelog-extract.mjs still prints the raw section (the record reader)", () => {
     const extract = join(REPO_ROOT, "scripts", "changelog-extract.mjs");
