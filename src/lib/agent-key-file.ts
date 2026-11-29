@@ -10,8 +10,8 @@
  *   - every ancestor of the keys directory's resolved path, up to `/`, must be
  *     owned by root or the current user and must not be group- or
  *     world-writable unless it carries the sticky bit; the first failing
- *     ancestor met from `/` is refused with its owner and mode, and nothing
- *     beneath it is inspected or tightened. This runs before the keys
+ *     ancestor met from `/` is refused with its owner and mode before any
+ *     descendant is tightened. This runs before the keys
  *     directory is created or its mode is changed. Inside flair's home
  *     (`~/.flair`, the parent of the default keys directory, when it is a
  *     directory and not a symlink) an ancestor the current user owns has its
@@ -288,10 +288,11 @@ function tightenAncestor(ancestor: string, checked: Stats): void {
  * ancestor owned by the current user has its group and world write bits
  * removed instead, with one notice, because an existing install can carry them
  * from a umask 002 host. The walk runs from `/` toward the keys directory, so
- * a directory is checked only after its parent's write bits are gone; a
- * tightened directory is changed through a descriptor held from the check.
- * The first ancestor that cannot be made safe is refused with its owner and
- * mode, before anything beneath it is inspected or tightened.
+ * each parent is secured (not group- or world-writable, or sticky) before its
+ * children are checked; a tightened directory is changed through a descriptor
+ * held from the check.
+ * A refusal under this rule names the ancestor's owner and mode and comes
+ * before any descendant is tightened.
  */
 function assertAgentKeysDirAncestors(keysDir: string): void {
   if (WIN32) return;
@@ -307,8 +308,8 @@ function assertAgentKeysDirAncestors(keysDir: string): void {
   }
   // Root first: a nearer entry can be swapped only while a parent is writable,
   // so each parent is secured before its children are checked. The first
-  // ancestor that cannot be secured ends the walk; nothing beneath it is
-  // inspected or tightened.
+  // ancestor that cannot be secured ends the walk before any descendant is
+  // tightened.
   for (let index = chain.length - 1; index >= 0; index -= 1) {
     const current = chain[index]!;
     const st = lstatSync(current);
@@ -716,7 +717,7 @@ export function createAgentKeyFile(
       const finalRemoved = error.firstRemoval || removed;
       throw new AgentKeyFileRefusal(
         `keys directory ${error.keysDir} changed after the key was written; ` +
-          `the key it wrote at ${privateKeyPath} was ${finalRemoved ? "removed" : "not removed"}. ` +
+          `cleanup ${finalRemoved ? "unlinked" : "did not unlink"} ${privateKeyPath}. ` +
           `Retry once the directory is stable`,
       );
     }
@@ -737,7 +738,7 @@ export function createAgentKeyFile(
       const removed = removePublishedKey(privateKeyPath, temp.identity);
       throw new AgentKeyFileRefusal(
         `flair could not sync keys directory ${keysDir} (${error instanceof Error ? error.message : String(error)}); ` +
-          `the published key ${privateKeyPath} was ${removed ? "removed" : "not removed"}; check the directory and filesystem, then retry`,
+          `cleanup ${removed ? "unlinked" : "did not unlink"} ${privateKeyPath}; check the directory and filesystem, then retry`,
       );
     }
     closeSync(handle.fd);

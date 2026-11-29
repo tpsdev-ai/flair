@@ -62,6 +62,17 @@ function tempEntries(dir: string): string[] {
   return readdirSync(dir).filter((name) => name.includes(".tmp-"));
 }
 
+/** The first directory on `dir`'s real path, met from `/`, that root does not own. */
+function firstNonRootAncestor(dir: string): { path: string; uid: number; mode: string } {
+  const chain = [realpathSync(dir)];
+  while (dirname(chain[chain.length - 1]!) !== chain[chain.length - 1]) chain.push(dirname(chain[chain.length - 1]!));
+  for (const path of chain.reverse()) {
+    const st = lstatSync(path);
+    if (st.uid !== 0) return { path, uid: st.uid, mode: (st.mode & 0o7777).toString(8).padStart(4, "0") };
+  }
+  throw new Error(`every directory on the real path of ${dir} is owned by root`);
+}
+
 test("a missing keys directory requested with mode 0700 is observed at 0700 with zero umask before anything else touches it", () => {
   const dir = keysDir();
   const observed: number[] = [];
@@ -504,7 +515,7 @@ test.skipIf(process.platform === "win32")("a keys directory replaced between the
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
   expect((caught as Error).message).toBe(
-    `keys directory ${dir} changed after the key was written; the key it wrote at ${join(dir, "agent-a.key")} was removed. ` +
+    `keys directory ${dir} changed after the key was written; cleanup unlinked ${join(dir, "agent-a.key")}. ` +
       `Retry once the directory is stable`,
   );
   expect(readdirSync(moved)).toEqual([]);
@@ -531,7 +542,7 @@ test.skipIf(process.platform === "win32")("a keys directory moved after the key 
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
   expect((caught as Error).message).toBe(
-    `keys directory ${dir} changed after the key was written; the key it wrote at ${join(dir, "agent-a.key")} was not removed. ` +
+    `keys directory ${dir} changed after the key was written; cleanup did not unlink ${join(dir, "agent-a.key")}. ` +
       `Retry once the directory is stable`,
   );
   // The moved directory keeps the linked key and its temp link; the
@@ -699,7 +710,7 @@ test.skipIf(process.platform === "win32")("the first ancestor owned by another u
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // A single-user test cannot chown a directory; ownership is read through
   // process.getuid(), mocked to a uid that owns none of the directories. The
-  // walk refuses at the first one it meets from `/`, here the test home.
+  // walk refuses at the first one it meets from `/`.
   const getuid = spyOn(process, "getuid").mockImplementation(() => realUid + 1);
   let caught: unknown;
   try {
@@ -712,7 +723,8 @@ test.skipIf(process.platform === "win32")("the first ancestor owned by another u
     getuid.mockRestore();
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
-  expect((caught as Error).message).toContain(`has ancestor ${realpathSync(home)} owned by uid ${realUid} with mode 0700;`);
+  const first = firstNonRootAncestor(home);
+  expect((caught as Error).message).toContain(`has ancestor ${first.path} owned by uid ${first.uid} with mode ${first.mode};`);
   expect(existsSync(join(dir, "agent-a.key"))).toBe(false);
   expect(statSync(flairHome).mode & 0o777).toBe(0o700);
 });
@@ -738,7 +750,8 @@ test.skipIf(process.platform === "win32")("an ancestor outside the flair home ow
     getuid.mockRestore();
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
-  expect((caught as Error).message).toContain(`has ancestor ${realpathSync(home)} owned by uid ${realUid} with mode 0755;`);
+  const first = firstNonRootAncestor(home);
+  expect((caught as Error).message).toContain(`has ancestor ${first.path} owned by uid ${first.uid} with mode ${first.mode};`);
   expect(existsSync(join(dir, "agent-a.key"))).toBe(false);
   expect(statSync(home).mode & 0o777).toBe(0o755);
 });
@@ -957,7 +970,7 @@ test.skipIf(process.platform === "win32")("a failed directory sync leaves a key 
     setAgentKeyFileTestHooks(undefined);
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
-  expect((caught as Error).message).toContain("was not removed");
+  expect((caught as Error).message).toContain(`cleanup did not unlink ${keyPath}`);
   expect(readFileSync(keyPath).equals(other)).toBe(true);
 });
 
@@ -1037,7 +1050,7 @@ test.skipIf(process.platform === "win32")("a failed directory sync refuses with 
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
   expect((caught as Error).message).toContain(keyPath);
-  expect((caught as Error).message).toContain("was removed");
+  expect((caught as Error).message).toContain(`cleanup unlinked ${keyPath}`);
   expect(existsSync(keyPath)).toBe(false);
   expect(tempEntries(dir)).toHaveLength(0);
 });
@@ -1412,7 +1425,7 @@ test.skipIf(process.platform === "win32")("flair agent add exits 1, writes no ke
   expect(existsSync(join(keysDir, "agent-a.key"))).toBe(false);
   expect(existsSync(keysDir) ? tempEntries(keysDir) : []).toHaveLength(0);
   expect(existsSync(insertLog) ? readFileSync(insertLog, "utf8") : "").toBe("");
-  expect(stderr.join("\n")).toContain("was removed");
+  expect(stderr.join("\n")).toContain(`cleanup unlinked ${join(keysDir, "agent-a.key")}`);
   expect(stdout.join("\n")).not.toContain("Keypair written");
 }, 30_000);
 

@@ -8,17 +8,18 @@
  *     the call throws and still leaves the occupying entry alone.
  *   - a key with group or world bits is refused with no read call on the opened
  *     descriptor before the refusal.
- *   - a cleanup that fails once is retried, and the refusal reports the final
- *     removal outcome.
+ *   - a cleanup that fails once is retried, and the refusal reports whether
+ *     cleanup unlinked the path.
  *
  * Isolated: this file owns its `node:crypto` and `node:fs` mocks (only
- * `randomBytes`, `readFileSync`, `fsyncSync`, `linkSync` and `unlinkSync` are
- * replaced; every other export is the real one), because both seams are inside
- * src/lib/agent-key-file.ts.
+ * `randomBytes`, `readFileSync`, `fsyncSync`, `linkSync`, `lstatSync` and
+ * `unlinkSync` are replaced; every other export is the real one), because the
+ * seams are inside src/lib/agent-key-file.ts.
  */
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { basename, join } from "node:path";
 import { tempDir } from "../helpers/temp-dir.ts";
+import { withHome } from "../../src/lib/home.ts";
 
 const realCrypto = require("node:crypto") as typeof import("node:crypto");
 const realFs = require("node:fs") as typeof import("node:fs");
@@ -40,6 +41,8 @@ let readFileSyncCalls = 0;
 let publicationEvents: string[] = [];
 let syncFailure = false;
 const unlinkFailures = new Map<string, number>();
+// Owner reported by lstatSync for these paths; every other path keeps its real owner.
+const lstatOwners = new Map<string, number>();
 
 mock.module("node:fs", () => ({
   ...realFs,
@@ -52,6 +55,18 @@ mock.module("node:fs", () => ({
     publicationEvents.push("link");
     realFs.linkSync(existingPath, newPath);
   },
+  lstatSync: ((...args: Parameters<typeof realFs.lstatSync>) => {
+    const st = realFs.lstatSync(...args);
+    const uid = lstatOwners.get(String(args[0]));
+    if (st === undefined || uid === undefined) return st;
+    return new Proxy(st, {
+      get: (target, key) => {
+        if (key === "uid") return uid;
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }) as typeof realFs.lstatSync,
   readFileSync: ((...args: Parameters<typeof realFs.readFileSync>) => {
     readFileSyncCalls += 1;
     return realFs.readFileSync(...args);
@@ -78,6 +93,7 @@ beforeEach(() => {
   publicationEvents = [];
   syncFailure = false;
   unlinkFailures.clear();
+  lstatOwners.clear();
 });
 
 function keysDir(): string {
@@ -196,7 +212,7 @@ describe("flair#3138 — cleanup reports the final outcome", () => {
     });
   }
 
-  test("a removal that fails once is retried, and the refusal reports the key removed", () => {
+  test("a removal that fails once is retried, and the refusal reports the path unlinked", () => {
     const dir = keysDir();
     ensureAgentKeysDir(dir);
     const keyName = "changed.key";
@@ -212,11 +228,11 @@ describe("flair#3138 — cleanup reports the final outcome", () => {
       setAgentKeyFileTestHooks(undefined);
     }
     expect(caught).toBeInstanceOf(Error);
-    expect((caught as Error).message).toContain(`the key it wrote at ${keyPath} was removed`);
+    expect((caught as Error).message).toContain(`cleanup unlinked ${keyPath}`);
     expect(realFs.existsSync(keyPath)).toBe(false);
   });
 
-  test("a removal that fails again on the retry is reported as not removed", () => {
+  test("a removal that fails again on the retry is reported as not unlinked", () => {
     const dir = keysDir();
     ensureAgentKeysDir(dir);
     const keyName = "kept.key";
@@ -232,7 +248,41 @@ describe("flair#3138 — cleanup reports the final outcome", () => {
       setAgentKeyFileTestHooks(undefined);
     }
     expect(caught).toBeInstanceOf(Error);
-    expect((caught as Error).message).toContain(`the key it wrote at ${keyPath} was not removed`);
+    expect((caught as Error).message).toContain(`cleanup did not unlink ${keyPath}`);
     expect(realFs.existsSync(keyPath)).toBe(true);
+  });
+});
+
+describe("flair#3138 — an ancestor in flair's home that the current user does not own", () => {
+  // A group-writable ~/.flair whose owner lstatSync reports as `uid`; the test
+  // home keeps its real owner.
+  function flairHomeOwnedBy(uid: number): { home: string; flairDir: string; realFlairDir: string } {
+    const home = tempDir("flair-keyfile-temp-3077-");
+    const flairDir = join(home, ".flair");
+    realFs.mkdirSync(flairDir);
+    realFs.chmodSync(flairDir, 0o775);
+    const realFlairDir = realFs.realpathSync(flairDir);
+    lstatOwners.set(flairDir, uid);
+    lstatOwners.set(realFlairDir, uid);
+    return { home, flairDir, realFlairDir };
+  }
+
+  test.skipIf(process.platform === "win32")("a group-writable ~/.flair owned by another uid is refused by name and keeps mode 0775", () => {
+    if (typeof process.getuid !== "function") return;
+    const otherUid = process.getuid() + 1;
+    const { home, flairDir, realFlairDir } = flairHomeOwnedBy(otherUid);
+    expect(() => withHome(home, () => ensureAgentKeysDir(join(flairDir, "keys")))).toThrow(
+      `has ancestor ${realFlairDir} owned by uid ${otherUid} with mode 0775;`,
+    );
+    expect(realFs.statSync(flairDir).mode & 0o7777).toBe(0o775);
+  });
+
+  // Run as root, a root-owned ~/.flair is owned by the current user.
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a group-writable ~/.flair owned by root without the sticky bit is refused by name and keeps mode 0775", () => {
+    const { home, flairDir, realFlairDir } = flairHomeOwnedBy(0);
+    expect(() => withHome(home, () => ensureAgentKeysDir(join(flairDir, "keys")))).toThrow(
+      `has ancestor ${realFlairDir} owned by uid 0 with mode 0775;`,
+    );
+    expect(realFs.statSync(flairDir).mode & 0o7777).toBe(0o775);
   });
 });
