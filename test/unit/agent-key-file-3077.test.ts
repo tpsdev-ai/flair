@@ -1185,7 +1185,7 @@ test.skipIf(process.platform === "win32")("an alias/../ path is refused through 
   expect(existsSync(join(home, "keys-parent"))).toBe(false);
 });
 
-test.skipIf(process.platform === "win32")("a written prefix with a .. segment is never inside the flair home, so a shared sibling is refused before it is created", () => {
+test.skipIf(process.platform === "win32")("a `..` prefix does not make a writable sibling part of the Flair home, so its keys directory is not created", () => {
   const home = tempDir("flair-keyfile-3077-");
   const flairHome = join(home, ".flair");
   mkdirSync(flairHome, { mode: 0o700 });
