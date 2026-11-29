@@ -95,8 +95,8 @@ jobs:
           RELEASE_JSON="$RUNNER_TEMP/adk-flair-pypi.json"
           # PyPI's JSON API can lag an upload by seconds to minutes (2026-11-25: 404 one second after a
           # successful publish). Retry the lookup and a not-yet-listed file up to 20 lookups, 15 s apart;
-          # a wrong local file count, a SHA256 mismatch on any listed file, or an invalid file list fails
-          # at once.
+          # a wrong local file count, a SHA256 mismatch on a listed, locally built file, or a lookup body
+          # that is not JSON fails at once.
           wheel_count=$(find packages/adk-flair/dist -maxdepth 1 -name '*.whl' | wc -l)
           sdist_count=$(find packages/adk-flair/dist -maxdepth 1 -name '*.tar.gz' | wc -l)
           if [ "$wheel_count" -ne 1 ] || [ "$sdist_count" -ne 1 ]; then

@@ -244,7 +244,7 @@ printf "%s\\n" "$1" >> "$SLEEP_LOG"
   });
 
   // The step retries a lookup and a not-yet-listed file (PyPI's JSON API lags uploads); the tests run it with two
-  // attempts and no sleep, and count lookups: a mismatch or an invalid file list must fail on the first one.
+  // attempts and no sleep, and count lookups: a mismatch or a lookup body that is not JSON must fail on the first one.
   const expectedLookups = { "complete": 1, "listed on retry": 2, "missing wheel": 2, "missing sdist": 2, "wheel mismatch": 1, "sdist mismatch": 1, "sdist mismatch, wheel unlisted": 1, "lookup error": 2, "HTTP error": 2, "invalid JSON": 1, "two local wheels": 0 } as const;
   for (const scenario of ["complete", "listed on retry", "missing wheel", "missing sdist", "wheel mismatch", "sdist mismatch", "sdist mismatch, wheel unlisted", "lookup error", "HTTP error", "invalid JSON", "two local wheels"] as const) {
     test(`PyPI verification: ${scenario}`, () => {
