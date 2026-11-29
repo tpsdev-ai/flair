@@ -60,7 +60,8 @@ const ALLOWLIST: Array<{ name: string; file: string; expression: string; reason:
 interface Literal {
   text: string;
   line: number;
-  index: number;
+  start: number;
+  end: number;
 }
 
 /** Reports the parse diagnostics of the SourceFile passed to getSyntacticDiagnostics. */
@@ -90,11 +91,13 @@ function literals(source: string, fileName: string): Literal[] {
 
   function visit(node: ts.Node): void {
     if (isLiteralToken(node.kind)) {
-      const index = node.getStart(sourceFile) + 1;
+      const start = node.getStart(sourceFile);
+      const end = node.getEnd();
       found.push({
         text: (node as ts.TemplateLiteralLikeNode).text,
-        index,
-        line: sourceFile.getLineAndCharacterOfPosition(index).line + 1,
+        start,
+        end,
+        line: sourceFile.getLineAndCharacterOfPosition(start).line + 1,
       });
     }
     node.forEachChild(visit);
@@ -131,7 +134,7 @@ function allowed(file: string, source: string, literal: Literal): boolean {
   return ALLOWLIST.some((entry) => {
     if (entry.file !== file) return false;
     for (let at = source.indexOf(entry.expression); at !== -1; at = source.indexOf(entry.expression, at + 1)) {
-      if (literal.index >= at && literal.index < at + entry.expression.length) return true;
+      if (at <= literal.start && at + entry.expression.length >= literal.end) return true;
     }
     return false;
   });
@@ -209,6 +212,12 @@ test("a key-path literal after each comment-opener shape is still flagged", () =
   for (const sample of samples) {
     expect(offendersIn("src/lib/example.ts", sample), sample).toHaveLength(1);
   }
+});
+
+test("a literal that contains an allowlisted expression is still flagged", () => {
+  const line = `const bad = join(dir, agentId + 'endsWith(".key").key');`;
+  expect(offendersIn("src/lib/auth-resolve.ts", line))
+    .toEqual([`src/lib/auth-resolve.ts:1: ${line}`]);
 });
 
 test("an ID-derived .key join beside an allowlisted expression on the same line still fails", () => {
