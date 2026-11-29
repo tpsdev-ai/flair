@@ -7,8 +7,8 @@
  * files through it (slice C).
  *
  * POSIX policy:
- *   - before any directory is created or any mode changed, every component of
- *     the caller's path before the keys directory is checked as written: one
+ *   - before any directory is created or any mode changed, each prefix of the
+ *     caller's path before the keys directory is checked as written: one
  *     lstat per prefix, never following a link explicitly and never
  *     normalizing `..`, so the kernel follows earlier links when it resolves a
  *     longer prefix. A symlink component must be owned by the current user or
@@ -349,7 +349,7 @@ function assertKeysDirNotSymlink(keysDir: string): void {
 }
 
 /**
- * Step 1: check every component of the caller's path as written, before any
+ * Step 1: check each prefix of the caller's path as written, before any
  * directory is created or any mode changed. The keys directory component must
  * not be a symlink, including when the caller wrote it with a trailing slash.
  */
