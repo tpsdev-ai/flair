@@ -980,6 +980,26 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).not.toContain("--port ");
   });
 
+  test("with a non-local operations URL, the advice checks the row through that URL and offers no local remove", async () => {
+    const name = "advice-remote-url";
+    const opsUrl = "https://remote.example:19925/";
+    const { fetchImpl } = mockOpsFetch({ failInsertAfterCommit: true, failDelete: true });
+    let thrown: Error | undefined;
+    try {
+      await grantMcpClient(
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: opsUrl, adminUser: "admin", adminPass: "s3cret" },
+        { fetchImpl },
+      );
+    } catch (error) { thrown = error as Error; }
+
+    expect(thrown).toBeDefined();
+    expect(thrown!.message).toContain(
+      `read the Agent row through this grant's operations endpoint ${opsUrl} (database 'flair', table 'Agent', id '${name}')`,
+    );
+    expect(thrown!.message).not.toContain("127.0.0.1");
+    expect(thrown!.message).not.toContain("agent remove");
+  });
+
   test("recovery advice from a custom grant directory names --keep-keys and this grant's key paths", async () => {
     const name = "custody-recovery";
     const home = mkdtempSync(join(tmpdir(), "flair-mcp-grant-home-"));

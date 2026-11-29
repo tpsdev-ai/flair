@@ -242,10 +242,12 @@ export class McpClientNotFoundError extends Error {
  *  default config resolves. The CLI proves an explicit `--port`/operations pair
  *  names one local instance before it passes the `--port` on. */
 export interface McpGrantTarget {
-  /** The `--port` value the operator named (HTTP), when any. */
+  /** The proven canonical HTTP port, when the operator named --port (the pair check's value, not the raw input). */
   port?: string;
   /** The operations port the grant used. */
   opsPort?: string;
+  /** The operations URL the caller named, when it passed a URL instead of a port. */
+  opsUrl?: string;
 }
 
 export interface McpGrantParams {
@@ -276,13 +278,13 @@ export interface McpGrantResult {
 }
 
 /** The instance a grant used, for the recovery advice: the caller's explicit
- *  target, else the operations port carried by `opsPortOrUrl`. */
+ *  target, else the operations endpoint carried by `opsPortOrUrl`. */
 function grantAdviceTarget(params: McpGrantParams): McpGrantTarget | undefined {
   if (params.target) return params.target;
   if (typeof params.opsPortOrUrl === "number") return { opsPort: String(params.opsPortOrUrl) };
   try {
-    const port = new URL(params.opsPortOrUrl).port;
-    return port ? { opsPort: port } : undefined;
+    new URL(params.opsPortOrUrl);
+    return { opsUrl: `${params.opsPortOrUrl.replace(/\/$/, "")}/` };
   } catch {
     return undefined;
   }
@@ -306,12 +308,18 @@ function agentRowRemovalAdvice(params: {
   const { name, publicKey, privPath, pubPath } = params;
   const port = params.target?.port;
   const opsPort = params.target?.opsPort;
+  const opsUrl = params.target?.opsUrl;
   const removeFlags = `${port ? ` --port ${port}` : ""}${opsPort ? ` --ops-port ${opsPort}` : ""} --keep-keys`;
   const check = port
     ? `check the Agent row with \`FLAIR_URL=http://127.0.0.1:${port}/ flair agent show ${name} --json\``
-    : opsPort
-      ? `read the Agent row through this grant's operations endpoint http://127.0.0.1:${opsPort}/ (database 'flair', table 'Agent', id '${name}')`
-      : `read the Agent row the grant targeted`;
+    : opsUrl
+      ? `read the Agent row through this grant's operations endpoint ${opsUrl} (database 'flair', table 'Agent', id '${name}')`
+      : opsPort
+        ? `read the Agent row through this grant's operations endpoint http://127.0.0.1:${opsPort}/ (database 'flair', table 'Agent', id '${name}')`
+        : `read the Agent row the grant targeted`;
+  if (!port && !opsPort) {
+    return `${check}; remove only this grant's key files at ${privPath} and ${pubPath}`;
+  }
   return (
     `${check}, then remove it with \`flair agent remove ${name}${removeFlags}\` only if the row's id is '${name}' ` +
     `and its publicKey is '${publicKey}'; once the Agent row is gone, remove only this grant's key files at ${privPath} and ${pubPath}`
