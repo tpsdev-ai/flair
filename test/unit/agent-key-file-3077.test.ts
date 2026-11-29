@@ -837,8 +837,8 @@ test.skipIf(process.platform === "win32")("an unsafe ancestor above a tighten-el
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
   expect((caught as Error).message).toContain(`has ancestor ${realpathSync(home)} owned by uid`);
   expect((caught as Error).message).toContain("with mode 0757;");
-  // The refusal names the unsafe ancestor; the tighten-eligible directory
-  // beneath it is neither tightened nor created.
+  // The refusal names the unsafe ancestor; the existing `.flair` is not
+  // tightened, and the `keys` directory is not created.
   expect(lines.filter((line) => line.includes("in the flair home"))).toEqual([]);
   expect(statSync(flairHome).mode & 0o777).toBe(0o777);
   expect(existsSync(dir)).toBe(false);
