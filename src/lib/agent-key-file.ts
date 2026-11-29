@@ -16,8 +16,10 @@
  *     symlink component must be owned by the current user or
  *     root; a directory component must be owned by the current user or root
  *     and must not be group- or world-writable unless it carries the sticky
- *     bit. An owned group- or world-writable directory inside flair's home is
- *     allowed here and tightened by the resolved-path check. The keys
+ *     bit. An owned group- or world-writable directory inside a real
+ *     (non-symlink) flair home is allowed here and tightened by the
+ *     resolved-path check; when flair's home is itself a symlink nothing is
+ *     tightened, and such a directory reached through it is refused. The keys
  *     directory component itself must not be a symlink.
  *   - missing components are created with mode 0700 only after that check
  *     passes, and the keys directory is then resolved with realpath. Every
@@ -386,8 +388,9 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
     }
     const otherWritable = (st.mode & 0o022) !== 0;
     const sticky = (st.mode & 0o1000) !== 0;
-    // An owned directory inside flair's home is tightened by the resolved-path
-    // check; every other directory must be owned by root or the current user
+    // An owned directory inside a real (non-symlink) flair home is tightened by
+    // the resolved-path check (through a symlinked home it is refused); every
+    // other directory must be owned by root or the current user
     // and not group- or world-writable unless it carries the sticky bit,
     // where other users can still add entries.
     if (otherWritable && !sticky && !(owner === uid && insideWrittenFlairHome(prefix))) {
