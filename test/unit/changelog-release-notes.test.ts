@@ -207,10 +207,9 @@ describe("parse / lede helpers", () => {
 describe("flair#3077 operator fragment", () => {
   const FRAGMENT = join(REPO_ROOT, ".changelog", "unreleased", "fixed-3077-prune-and-grant-custody.md");
 
-  // The release cut promotes every unreleased fragment into a `## [X.Y.Z]` section
-  // and deletes the fragment (scripts/changelog-fragments.mjs promote). On the
-  // release PR the fragment is gone, so read the promoted section instead: the
-  // same entry, byte-for-byte, under the version that carries it.
+  // The release cut promotes the unreleased fragments into a `## [X.Y.Z]` section
+  // and deletes them (scripts/changelog-fragments.mjs promote). On the release PR
+  // the fragment is gone, so read the promoted section that carries the entry.
   function promotedSection(): { version: string; section: string } | null {
     const lines = readFileSync(CHANGELOG, "utf8").split("\n");
     const sections: { version: string; section: string }[] = [];
