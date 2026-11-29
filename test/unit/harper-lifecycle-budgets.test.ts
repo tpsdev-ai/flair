@@ -20,6 +20,7 @@ import ts from "typescript";
 import {
   HARPER_STARTUP_BUDGET_MS,
   HarperStopTimeoutError,
+  RAISED_READINESS_CAP_MS,
   harperStartupPhase,
   startHarper,
   stopHarper,
@@ -54,6 +55,51 @@ describe("flair#2568: one readiness budget", () => {
       await expect(startHarper({ readinessTimeoutMs: bad, cwd: nowhere, harperBinDir: nowhere })).rejects.toThrow(
         `startHarper: readinessTimeoutMs ${bad} refused`,
       );
+    }
+  });
+
+  test("raiseReadinessBudgetFor: a non-empty reason lifts the ceiling to the named cap, and no further", async () => {
+    // Option validation only: the paths point nowhere, so a value that passes
+    // the guard reaches install and fails there — it never boots a Harper.
+    const nowhere = join(tmpdir(), "flair-2568-no-harper-here");
+    let err: unknown;
+    try {
+      await startHarper({
+        readinessTimeoutMs: RAISED_READINESS_CAP_MS,
+        raiseReadinessBudgetFor: "the readiness-failure case needs the full cap",
+        cwd: nowhere,
+        harperBinDir: nowhere,
+      });
+    } catch (e) {
+      err = e;
+    }
+    // It got past the readiness guard: any error is install-side, not the
+    // budget refusal.
+    if (err !== undefined) {
+      expect((err as Error).message).not.toMatch(/startHarper: readinessTimeoutMs \d+ refused/);
+    }
+
+    await expect(
+      startHarper({
+        readinessTimeoutMs: RAISED_READINESS_CAP_MS + 1,
+        raiseReadinessBudgetFor: "one millisecond past the cap",
+        cwd: nowhere,
+        harperBinDir: nowhere,
+      }),
+    ).rejects.toThrow(`startHarper: readinessTimeoutMs ${RAISED_READINESS_CAP_MS + 1} refused`);
+  });
+
+  test("raiseReadinessBudgetFor: an empty or whitespace reason refuses", async () => {
+    const nowhere = join(tmpdir(), "flair-2568-no-harper-here");
+    for (const blank of ["", "   "]) {
+      await expect(
+        startHarper({
+          readinessTimeoutMs: RAISED_READINESS_CAP_MS,
+          raiseReadinessBudgetFor: blank,
+          cwd: nowhere,
+          harperBinDir: nowhere,
+        }),
+      ).rejects.toThrow("startHarper: raiseReadinessBudgetFor refused");
     }
   });
 });
