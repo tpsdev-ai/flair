@@ -87,7 +87,6 @@ function argValue(name) {
   return undefined;
 }
 const ROOT_ARG = argValue("--root") ?? process.env.VERSION_SYNC_ROOT;
-const NON_RELEASE_ARG = argValue("--non-release-constants") ?? process.env.VERSION_SYNC_NON_RELEASE_CONSTANTS;
 const LIST_ONLY = ARGV.includes("--list");
 const REPO_ROOT = ROOT_ARG ? resolve(ROOT_ARG) : join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -153,26 +152,6 @@ const INVENTORY = new Set([...PACKAGE_JSONS, ...SOURCE_VERSION_FILES.map((f) => 
  */
 export const NON_RELEASE_VERSION_CONSTANTS = [];
 
-export function loadNonReleaseConstants(customArg = NON_RELEASE_ARG) {
-  if (!customArg) {
-    return NON_RELEASE_VERSION_CONSTANTS;
-  }
-  try {
-    const trimmed = customArg.trim();
-    if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-      const parsed = JSON.parse(trimmed);
-      return Array.isArray(parsed) ? parsed : [parsed];
-    }
-    const absPath = resolve(REPO_ROOT, trimmed);
-    const content = readFileSync(absPath, "utf8");
-    const parsed = JSON.parse(content);
-    return Array.isArray(parsed) ? parsed : [parsed];
-  } catch (err) {
-    console.error(`❌ Could not load non-release constants from "${customArg}": ${err.message}`);
-    process.exit(1);
-  }
-}
-
 // --- Discovery scope ---------------------------------------------------------
 
 // Excluded from the scan, with the reason each is not a declaration site:
@@ -208,20 +187,28 @@ const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 export const VERSION_DECLARATION =
   /(?:^|\W)['"]?([\w$]*version[\w$]*)['"]?\s*[:=]\s*['"]?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)(?![\d.])/gi;
 
-export function declaresVersion(path, text, expected, nonReleaseConstants = []) {
+export function declaresVersion(path, text, expected, nonReleaseConstants = NON_RELEASE_VERSION_CONSTANTS) {
   const normPath = path.replace(/\\/g, "/");
   const allowed = nonReleaseConstants.filter(
     (entry) => entry.file.replace(/\\/g, "/") === normPath,
   );
+
+  // Track available exemptions: one entry exempts at most one matching declaration.
+  const availableExemptions = new Map();
+  for (const entry of allowed) {
+    availableExemptions.set(entry.identifier, (availableExemptions.get(entry.identifier) ?? 0) + 1);
+  }
 
   for (const m of text.matchAll(VERSION_DECLARATION)) {
     const identifier = m[1];
     const declared = m[2];
     if (declared !== expected) continue;
 
-    // A documented non-release constant in this file is skipped
-    const isAllowed = allowed.some((entry) => entry.identifier === identifier);
-    if (!isAllowed) {
+    // A documented non-release constant in this file is skipped once per entry.
+    const remaining = availableExemptions.get(identifier) ?? 0;
+    if (remaining > 0) {
+      availableExemptions.set(identifier, remaining - 1);
+    } else {
       return true;
     }
   }
@@ -370,23 +357,17 @@ function write(version) {
   }
 }
 
-function hasIdentifier(text, identifier) {
-  let index = text.indexOf(identifier);
-  while (index !== -1) {
-    const before = index > 0 ? text[index - 1] : "";
-    const after = index + identifier.length < text.length ? text[index + identifier.length] : "";
-    const isWordChar = (c) =>
-      (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c === "_" || c === "$";
-    if (!isWordChar(before) && !isWordChar(after)) {
+function hasDeclaration(text, identifier) {
+  for (const m of text.matchAll(VERSION_DECLARATION)) {
+    if (m[1] === identifier) {
       return true;
     }
-    index = text.indexOf(identifier, index + 1);
   }
   return false;
 }
 
 export function verify(expected, customNonReleaseConstants) {
-  const nonReleaseConstants = customNonReleaseConstants ?? loadNonReleaseConstants();
+  const nonReleaseConstants = customNonReleaseConstants ?? NON_RELEASE_VERSION_CONSTANTS;
   const problems = [];
 
   // 1. Inventory: every listed declaration must be at `expected`.
@@ -418,7 +399,7 @@ export function verify(expected, customNonReleaseConstants) {
       );
       continue;
     }
-    if (!hasIdentifier(text, entry.identifier)) {
+    if (!hasDeclaration(text, entry.identifier)) {
       problems.push(
         `stale non-release constant: "${entry.identifier}" was not found in ${normFile} (${entry.reason})`,
       );
@@ -498,14 +479,14 @@ export function verify(expected, customNonReleaseConstants) {
 
 // --- Entry -------------------------------------------------------------------
 
-// Positional args, with `--root <dir>`, `--non-release-constants <arg>`, and `--list` removed.
+// Positional args, with `--root <dir>` and `--list` removed.
 const argv = [];
 for (let i = 0; i < ARGV.length; i++) {
-  if (ARGV[i] === "--root" || ARGV[i] === "--non-release-constants") {
+  if (ARGV[i] === "--root") {
     i++;
     continue;
   }
-  if (ARGV[i].startsWith("--root=") || ARGV[i].startsWith("--non-release-constants=")) {
+  if (ARGV[i].startsWith("--root=")) {
     continue;
   }
   if (ARGV[i] === "--list") continue;

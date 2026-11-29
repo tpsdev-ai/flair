@@ -6,8 +6,6 @@ export interface NonReleaseVersionConstant {
 
 export const NON_RELEASE_VERSION_CONSTANTS: NonReleaseVersionConstant[];
 
-export function loadNonReleaseConstants(customArg?: string): NonReleaseVersionConstant[];
-
 export const VERSION_DECLARATION: RegExp;
 
 export function declaresVersion(
