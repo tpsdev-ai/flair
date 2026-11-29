@@ -226,6 +226,12 @@ test("an ID-derived .key join beside an allowlisted expression on the same line 
     .toEqual([`src/lib/auth-resolve.ts:1: ${line}`]);
 });
 
+test("an ID-derived .key join ahead of an allowlisted expression on the same line still fails", () => {
+  const line = 'const bad = join(dir, `${agentId}.key`); const safe = names.filter((n) => n.endsWith(".key"));';
+  expect(offendersIn("src/lib/auth-resolve.ts", line))
+    .toEqual([`src/lib/auth-resolve.ts:1: ${line}`]);
+});
+
 test("the helper builds the private and public paths (the guard is not vacuous)", () => {
   const helper = readFileSync(HELPER, "utf8");
   expect(helper).toContain("export function agentKeyPath(");
