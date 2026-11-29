@@ -291,8 +291,9 @@ function tightenAncestor(ancestor: string, checked: Stats): void {
  * each parent is secured (not group- or world-writable, or sticky) before its
  * children are checked; a tightened directory is changed through a descriptor
  * held from the check.
- * A refusal under this rule names the ancestor's owner and mode and comes
- * before any descendant is tightened.
+ * An ownership or mode refusal names the ancestor with its owner and mode; a
+ * changed ancestor is refused as changed. Either comes before any descendant is
+ * tightened.
  */
 function assertAgentKeysDirAncestors(keysDir: string): void {
   if (WIN32) return;
