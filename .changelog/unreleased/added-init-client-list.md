@@ -1,0 +1,1 @@
+- **`flair init --client` accepts a comma-separated list.** `--client claude-code,codex,pi` wires every client named, and a repeated name is wired once. An unknown or empty entry is refused by name, and `all` or `none` must be passed on its own. ([#3200](https://github.com/tpsdev-ai/flair/issues/3200))
