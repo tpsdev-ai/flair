@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   declaresVersion,
   NON_RELEASE_VERSION_CONSTANTS,
@@ -21,6 +22,7 @@ function scratchDir(): string {
 const REAL_ROOT = resolve(import.meta.dir, "../..");
 const CHECKER_PATH = join(REAL_ROOT, "scripts", "check-version-sync.mjs");
 const REAL_VERSION = JSON.parse(readFileSync(join(REAL_ROOT, "package.json"), "utf8")).version;
+const NODE_BIN = process.env.NODE || "node";
 
 function getTestEnv(): NodeJS.ProcessEnv {
   if (process.platform !== "win32") {
@@ -94,8 +96,8 @@ function setupScratchTree(): { root: string; cleanup: () => void } {
 }
 
 function runVerify(root: string, expected: string, allowlist?: unknown[]) {
-  // Normalize path with forward slashes for cross-platform ESM import
-  const checkerImport = CHECKER_PATH.replace(/\\/g, "/");
+  // Use pathToFileURL to produce a valid file:// URL for cross-platform ESM import on Windows, Linux, and macOS
+  const checkerImport = pathToFileURL(CHECKER_PATH).href;
   const code = [
     `import { verify } from "${checkerImport}";`,
     `verify(${JSON.stringify(expected)}${allowlist !== undefined ? `, ${JSON.stringify(allowlist)}` : ""});`,
@@ -128,57 +130,59 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
         {
           file: "src/rem/restore.ts",
           identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
-          reason: "Server-capability minimum, not a package version",
+          reason: "Server-capability minimum, not a release declaration",
         },
       ];
-      const hasDeclaration = declaresVersion("src/rem/restore.ts", text, REAL_VERSION, allowlist);
-      expect(hasDeclaration).toBe(false);
+      expect(declaresVersion("src/rem/restore.ts", text, REAL_VERSION, allowlist)).toBe(false);
     });
 
     test("declaresVersion returns true when identifier is not listed", () => {
-      const text = `export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";`;
-      const hasDeclaration = declaresVersion("src/rem/restore.ts", text, REAL_VERSION, []);
-      expect(hasDeclaration).toBe(true);
+      const text = `export const UNLISTED_VERSION_CONSTANT = "${REAL_VERSION}";`;
+      const allowlist = [
+        {
+          file: "src/rem/restore.ts",
+          identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
+          reason: "Server-capability minimum, not a release declaration",
+        },
+      ];
+      expect(declaresVersion("src/rem/restore.ts", text, REAL_VERSION, allowlist)).toBe(true);
     });
 
     test("declaresVersion returns false when version does not match expected", () => {
-      const text = 'export const CANDIDATE_LIST_MIN_SERVER_VERSION = "0.0.1";';
-      const hasDeclaration = declaresVersion("src/rem/restore.ts", text, REAL_VERSION, []);
-      expect(hasDeclaration).toBe(false);
+      const text = 'export const UNLISTED_VERSION_CONSTANT = "0.99.99";';
+      expect(declaresVersion("src/rem/restore.ts", text, REAL_VERSION, [])).toBe(false);
     });
 
     test("declaresVersion flags unlisted declaration even if another declaration in same file is listed", () => {
       const text = [
         `export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";`,
-        `export const UNKNOWN_VERSION = "${REAL_VERSION}";`,
+        `export const UNLISTED_CAPABILITY_VERSION = "${REAL_VERSION}";`,
       ].join("\n");
+
       const allowlist = [
         {
           file: "src/rem/restore.ts",
           identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
-          reason: "Server-capability minimum",
+          reason: "Documented capability minimum",
         },
       ];
-      const hasDeclaration = declaresVersion("src/rem/restore.ts", text, REAL_VERSION, allowlist);
-      expect(hasDeclaration).toBe(true);
+      expect(declaresVersion("src/rem/restore.ts", text, REAL_VERSION, allowlist)).toBe(true);
     });
 
-    // Item 2: One entry exempts one declaration
     test("one entry exempts at most one matching declaration; a second declaration in same file fails", () => {
       const text = [
         `export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";`,
         `export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";`,
       ].join("\n");
+
       const allowlist = [
         {
           file: "src/rem/restore.ts",
           identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
-          reason: "Server-capability minimum",
+          reason: "Only covers one declaration site",
         },
       ];
-      // First is exempted, but second matching declaration is flagged
-      const hasDeclaration = declaresVersion("src/rem/restore.ts", text, REAL_VERSION, allowlist);
-      expect(hasDeclaration).toBe(true);
+      expect(declaresVersion("src/rem/restore.ts", text, REAL_VERSION, allowlist)).toBe(true);
     });
 
     test("exemption does not apply to the same identifier in a different file", () => {
@@ -187,36 +191,33 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
         {
           file: "src/rem/restore.ts",
           identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
-          reason: "Server-capability minimum",
+          reason: "Only covers src/rem/restore.ts",
         },
       ];
-      const hasDeclaration = declaresVersion("src/other/file.ts", text, REAL_VERSION, allowlist);
-      expect(hasDeclaration).toBe(true);
+      expect(declaresVersion("src/other/file.ts", text, REAL_VERSION, allowlist)).toBe(true);
     });
 
     test("exemption does not apply to an identifier that only contains the listed name", () => {
-      const text = `export const MY_CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";`;
+      const text = `export const CANDIDATE_LIST_MIN_SERVER_VERSION_EXTRA = "${REAL_VERSION}";`;
       const allowlist = [
         {
           file: "src/rem/restore.ts",
           identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
-          reason: "Server-capability minimum",
+          reason: "Documented capability minimum",
         },
       ];
-      const hasDeclaration = declaresVersion("src/rem/restore.ts", text, REAL_VERSION, allowlist);
-      expect(hasDeclaration).toBe(true);
+      expect(declaresVersion("src/rem/restore.ts", text, REAL_VERSION, allowlist)).toBe(true);
     });
   });
 
   describe("Staleness guard in verify()", () => {
-    // Item 1: Staleness means a live declaration (not just substring/comment/string/longer identifier)
-    test("staleness fails when declaration is removed but name remains in a comment", () => {
+    test("staleness fails when entry's only match is in a comment", () => {
       const { root, cleanup } = setupScratchTree();
       try {
         mkdirSync(join(root, "src", "rem"), { recursive: true });
         writeFileSync(
           join(root, "src", "rem", "restore.ts"),
-          '// CANDIDATE_LIST_MIN_SERVER_VERSION is no longer declared here\n',
+          `// export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";\n/* export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}"; */\n`,
         );
 
         const allowlist = [
@@ -229,7 +230,7 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
 
         const r = runVerify(root, REAL_VERSION, allowlist);
         const out = `${r.stdout}${r.stderr}`;
-        expect(r.status, `verify should fail on stale comment-only entry. Output: ${out}`).not.toBe(0);
+        expect(r.status, `verify should fail on comment-only entry. Output: ${out}`).not.toBe(0);
         expect(out).toContain(
           'stale non-release constant: "CANDIDATE_LIST_MIN_SERVER_VERSION" was not found in src/rem/restore.ts',
         );
@@ -238,13 +239,13 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
       }
     });
 
-    test("staleness fails when declaration is removed but name remains in a string", () => {
+    test("staleness fails when entry's only match is in a fixture string", () => {
       const { root, cleanup } = setupScratchTree();
       try {
         mkdirSync(join(root, "src", "rem"), { recursive: true });
         writeFileSync(
           join(root, "src", "rem", "restore.ts"),
-          'const msg = "CANDIDATE_LIST_MIN_SERVER_VERSION";\n',
+          `export const testFixture = 'export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";';\n`,
         );
 
         const allowlist = [
@@ -257,9 +258,37 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
 
         const r = runVerify(root, REAL_VERSION, allowlist);
         const out = `${r.stdout}${r.stderr}`;
-        expect(r.status, `verify should fail on stale string-only entry. Output: ${out}`).not.toBe(0);
+        expect(r.status, `verify should fail on fixture string entry. Output: ${out}`).not.toBe(0);
         expect(out).toContain(
           'stale non-release constant: "CANDIDATE_LIST_MIN_SERVER_VERSION" was not found in src/rem/restore.ts',
+        );
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("staleness fails when entry file type cannot be parsed", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "src", "rem"), { recursive: true });
+        writeFileSync(
+          join(root, "src", "rem", "restore.md"),
+          `# Documentation\nexport const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";\n`,
+        );
+
+        const allowlist = [
+          {
+            file: "src/rem/restore.md",
+            identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
+            reason: "Documentation notes",
+          },
+        ];
+
+        const r = runVerify(root, REAL_VERSION, allowlist);
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `verify should fail on unparseable file type. Output: ${out}`).not.toBe(0);
+        expect(out).toContain(
+          'non-release constant "CANDIDATE_LIST_MIN_SERVER_VERSION" in src/rem/restore.md: unsupported file type ".md" for declaration parsing',
         );
       } finally {
         cleanup();
@@ -344,9 +373,8 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
   });
 
   describe("CLI and Import behavior", () => {
-    // Item 4: Import test showing verify() does not run on import
     test("importing the module with an invalid root does not run verify()", () => {
-      const checkerImport = CHECKER_PATH.replace(/\\/g, "/");
+      const checkerImport = pathToFileURL(CHECKER_PATH).href;
       const r = spawnSync(
         process.execPath,
         [
@@ -360,18 +388,15 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
       expect(r.stdout).toContain("IMPORT_OK");
     });
 
-    // Item 4: Test what the CLI actually ships (against scratch tree whose built-in NON_RELEASE_VERSION_CONSTANTS has an entry, no override)
     test("CLI runs cleanly against a scratch tree with built-in NON_RELEASE_VERSION_CONSTANTS and no override", () => {
       const { root, cleanup } = setupScratchTree();
       try {
-        // Materialize a non-release constant in scratch tree
         mkdirSync(join(root, "src", "rem"), { recursive: true });
         writeFileSync(
           join(root, "src", "rem", "restore.ts"),
           `export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";\n`,
         );
 
-        // Copy check-version-sync.mjs into the scratch tree with an entry in NON_RELEASE_VERSION_CONSTANTS
         mkdirSync(join(root, "scripts"), { recursive: true });
         const originalCheckerCode = readFileSync(CHECKER_PATH, "utf8");
         const entryDefinition = JSON.stringify({
@@ -386,7 +411,7 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
         const scratchChecker = join(root, "scripts", "check-version-sync.mjs");
         writeFileSync(scratchChecker, modifiedCheckerCode);
 
-        // Run the shipped CLI with no overrides, just standard target version and --root
+        // Run the scratch copy of the checker script with the seeded built-in constant, using standard target version and --root
         const r = spawnSync(
           process.execPath,
           [scratchChecker, REAL_VERSION, "--root", root],
@@ -395,6 +420,45 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
 
         const out = `${r.stdout}${r.stderr}`;
         expect(r.status, `CLI should exit 0 with built-in constant. Output: ${out}`).toBe(0);
+        expect(out).toContain("consistent across");
+        expect(out).not.toContain("these files declare version");
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("CLI runs cleanly under real Node runtime against scratch tree with built-in constant", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "src", "rem"), { recursive: true });
+        writeFileSync(
+          join(root, "src", "rem", "restore.ts"),
+          `export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";\n`,
+        );
+
+        mkdirSync(join(root, "scripts"), { recursive: true });
+        const originalCheckerCode = readFileSync(CHECKER_PATH, "utf8");
+        const entryDefinition = JSON.stringify({
+          file: "src/rem/restore.ts",
+          identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
+          reason: "Server-capability minimum, not a release declaration",
+        });
+        const modifiedCheckerCode = originalCheckerCode.replace(
+          "export const NON_RELEASE_VERSION_CONSTANTS = [];",
+          `export const NON_RELEASE_VERSION_CONSTANTS = [${entryDefinition}];`,
+        );
+        const scratchChecker = join(root, "scripts", "check-version-sync.mjs");
+        writeFileSync(scratchChecker, modifiedCheckerCode);
+
+        // Run with real Node binary as scripts/release.sh does
+        const r = spawnSync(
+          NODE_BIN,
+          [scratchChecker, REAL_VERSION, "--root", root],
+          { encoding: "utf8", env: TEST_ENV },
+        );
+
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `Node CLI should exit 0 with built-in constant. Output: ${out}`).toBe(0);
         expect(out).toContain("consistent across");
         expect(out).not.toContain("these files declare version");
       } finally {
@@ -419,6 +483,74 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
 
         const out = `${r.stdout}${r.stderr}`;
         expect(r.status, `CLI should fail on unlisted constant. Output: ${out}`).not.toBe(0);
+        expect(out).toContain(`these files declare version ${REAL_VERSION} but the release script does not bump them:`);
+        expect(out).toContain("src/rem/restore.ts");
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("CLI under real Node reports off-inventory declaration even if VERSION_SYNC_NON_RELEASE_CONSTANTS is set in env", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "src", "rem"), { recursive: true });
+        writeFileSync(
+          join(root, "src", "rem", "restore.ts"),
+          `export const UNLISTED_CAPABILITY_VERSION = "${REAL_VERSION}";\n`,
+        );
+
+        const r = spawnSync(
+          NODE_BIN,
+          [CHECKER_PATH, REAL_VERSION, "--root", root],
+          {
+            encoding: "utf8",
+            env: {
+              ...TEST_ENV,
+              VERSION_SYNC_NON_RELEASE_CONSTANTS: JSON.stringify([
+                {
+                  file: "src/rem/restore.ts",
+                  identifier: "UNLISTED_CAPABILITY_VERSION",
+                  reason: "Attempted env override",
+                },
+              ]),
+            },
+          },
+        );
+
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `Node CLI should fail and ignore env override. Output: ${out}`).not.toBe(0);
+        expect(out).toContain(`these files declare version ${REAL_VERSION} but the release script does not bump them:`);
+        expect(out).toContain("src/rem/restore.ts");
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("CLI executed via symlink resolves realpath and still reports unlisted declaration", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "src", "rem"), { recursive: true });
+        writeFileSync(
+          join(root, "src", "rem", "restore.ts"),
+          `export const UNLISTED_CAPABILITY_VERSION = "${REAL_VERSION}";\n`,
+        );
+
+        const symlinkPath = join(root, "symlink-check-version-sync.mjs");
+        try {
+          symlinkSync(CHECKER_PATH, symlinkPath, "file");
+        } catch {
+          // On environments where symlink creation is not permitted, skip safely
+          return;
+        }
+
+        const r = spawnSync(
+          NODE_BIN,
+          [symlinkPath, REAL_VERSION, "--root", root],
+          { encoding: "utf8", env: TEST_ENV },
+        );
+
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `Symlinked CLI should execute verify() and fail on unlisted constant. Output: ${out}`).not.toBe(0);
         expect(out).toContain(`these files declare version ${REAL_VERSION} but the release script does not bump them:`);
         expect(out).toContain("src/rem/restore.ts");
       } finally {
