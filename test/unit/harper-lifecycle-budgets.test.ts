@@ -106,11 +106,11 @@ try {
         "RESULT ",
       );
       const result = JSON.parse(line!.slice("RESULT ".length)) as { resolved?: true; message?: string };
-      // It got past the readiness guard: any error is install-side, not the
-      // budget refusal.
-      if (result.message !== undefined) {
-        expect(result.message).not.toMatch(/startHarper: readinessTimeoutMs \d+ refused/);
-      }
+      // It got past the readiness guard: the child exits normally and reports
+      // an install-side error, not either readiness-budget refusal.
+      expect(res.status).toBe(0);
+      expect(result.message).toBeDefined();
+      expect(result.message).not.toMatch(/^startHarper: (?:readinessTimeoutMs|raiseReadinessBudgetFor)\b/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
