@@ -20,7 +20,7 @@ import { describe, test, expect, beforeAll, afterAll, setDefaultTimeout } from "
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import nacl from "tweetnacl";
@@ -377,6 +377,30 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
     expect(after.json?.status).toBe("healthy");
     expect(after.json?.losses).toEqual([]);
     expect((after.json?.attributedDeletes ?? []).map((d: any) => d.id)).toContain(memoryId);
+  }, 300_000);
+
+  test("agent remove --keep-keys leaves a same-name key in the default keys directory byte-identical", async () => {
+    const home = scratchHome();
+    const agentId = "agent-keep-keys";
+    await insertAgent(agentId);
+    const keysDir = join(home, ".flair", "keys");
+    mkdirSync(keysDir, { recursive: true });
+    const keyPath = join(keysDir, `${agentId}.key`);
+    const unrelatedBytes = "unrelated default-directory key bytes\n";
+    writeFileSync(keyPath, unrelatedBytes);
+
+    const run = await runCli(
+      ["agent", "remove", agentId, "--force", "--keep-keys", "--ops-port", String(opsPort())],
+      home,
+    );
+    expect(run.code, run.out).toBe(0);
+    expect(run.out).toContain("Key files preserved (--keep-keys).");
+    const agentLeft = await ops({
+      operation: "search_by_value", database: "flair", table: "Agent",
+      search_attribute: "id", search_value: agentId, get_attributes: ["id"],
+    });
+    expect(agentLeft).toEqual([]);
+    expect(readFileSync(keyPath, "utf8")).toBe(unrelatedBytes);
   }, 300_000);
 
   test.each(["memory hygiene", "agent remove"])("%s refuses a conflicting explicit HTTP port", async (command) => {
