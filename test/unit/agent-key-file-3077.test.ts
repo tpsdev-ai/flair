@@ -511,7 +511,7 @@ test.skipIf(process.platform === "win32")("a keys directory replaced between the
   expect(readdirSync(dir)).toEqual([]);
 });
 
-test.skipIf(process.platform === "win32")("a keys directory moved after the key is linked is refused, and the key in the moved directory is reported, not removed", () => {
+test.skipIf(process.platform === "win32")("a keys directory moved after the key is linked is refused, and the linked key is left in the moved directory", () => {
   const dir = keysDir();
   ensureAgentKeysDir(dir);
   const moved = `${dir}.moved`;
@@ -531,8 +531,8 @@ test.skipIf(process.platform === "win32")("a keys directory moved after the key 
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
   expect((caught as Error).message).toBe(
-    `keys directory ${dir} changed after the key was written; the key path no longer names the file this command wrote, ` +
-      `so a key linked into the checked directory before it moved was not removed. Retry once the directory is stable`,
+    `keys directory ${dir} changed after the key was written; the key it wrote at ${join(dir, "agent-a.key")} was not removed. ` +
+      `Retry once the directory is stable`,
   );
   // The moved directory keeps the linked key and its temp link; the
   // replacement is empty.
@@ -690,18 +690,16 @@ test.skipIf(process.platform === "win32")("an ancestor that turns writable after
   expect(statSync(dir).mode & 0o777).toBe(0o700);
 });
 
-test.skipIf(process.platform === "win32")("an ancestor inside the flair home owned by another uid is refused (stat seam: process.getuid)", () => {
+test.skipIf(process.platform === "win32")("the first ancestor owned by another uid is refused with its owner and mode (stat seam: process.getuid)", () => {
   if (typeof process.getuid !== "function") return;
   const realUid = process.getuid();
   const home = tempDir("flair-keyfile-3077-");
   const flairHome = join(home, ".flair");
   const dir = join(flairHome, "keys");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  // Not writable by others, so only the owner rule can refuse it.
-  chmodSync(flairHome, 0o755);
   // A single-user test cannot chown a directory; ownership is read through
   // process.getuid(), mocked to a uid that owns none of the directories. The
-  // ancestor walk runs before the keys-directory check, so it refuses first.
+  // walk refuses at the first one it meets from `/`, here the test home.
   const getuid = spyOn(process, "getuid").mockImplementation(() => realUid + 1);
   let caught: unknown;
   try {
@@ -714,20 +712,20 @@ test.skipIf(process.platform === "win32")("an ancestor inside the flair home own
     getuid.mockRestore();
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
-  expect((caught as Error).message).toContain(`has ancestor ${realpathSync(flairHome)} owned by uid ${realUid} with mode 0755;`);
+  expect((caught as Error).message).toContain(`has ancestor ${realpathSync(home)} owned by uid ${realUid} with mode 0700;`);
   expect(existsSync(join(dir, "agent-a.key"))).toBe(false);
-  expect(statSync(flairHome).mode & 0o777).toBe(0o755);
+  expect(statSync(flairHome).mode & 0o777).toBe(0o700);
 });
 
 test.skipIf(process.platform === "win32")("an ancestor outside the flair home owned by another uid is refused (stat seam: process.getuid)", () => {
   if (typeof process.getuid !== "function") return;
   const realUid = process.getuid();
   const home = tempDir("flair-keyfile-3077-");
-  const custom = join(home, "custom");
-  const dir = join(custom, "keys");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  // Not writable by others, so only the owner rule can refuse it.
-  chmodSync(custom, 0o755);
+  const dir = join(home, "keys");
+  mkdirSync(dir, { mode: 0o700 });
+  // Not writable by others, so only the owner rule can refuse it. No `.flair`
+  // exists, so this ancestor is outside the flair home.
+  chmodSync(home, 0o755);
   const getuid = spyOn(process, "getuid").mockImplementation(() => realUid + 1);
   let caught: unknown;
   try {
@@ -740,9 +738,9 @@ test.skipIf(process.platform === "win32")("an ancestor outside the flair home ow
     getuid.mockRestore();
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
-  expect((caught as Error).message).toContain(`has ancestor ${realpathSync(custom)} owned by uid ${realUid} with mode 0755;`);
+  expect((caught as Error).message).toContain(`has ancestor ${realpathSync(home)} owned by uid ${realUid} with mode 0755;`);
   expect(existsSync(join(dir, "agent-a.key"))).toBe(false);
-  expect(statSync(custom).mode & 0o777).toBe(0o755);
+  expect(statSync(home).mode & 0o777).toBe(0o755);
 });
 
 test.skipIf(process.platform === "win32")("a refused ancestor leaves an existing keys directory's mode unchanged", () => {
@@ -801,11 +799,11 @@ test.skipIf(process.platform === "win32")("a symlinked flair home tightens nothi
   expect(statSync(child).mode & 0o777).toBe(0o775);
 });
 
-test.skipIf(process.platform === "win32")("the walk continues past a tightened flair home and refuses a world-writable ancestor above it", () => {
+test.skipIf(process.platform === "win32")("an unsafe ancestor above a tighten-eligible directory refuses before any child is tightened", () => {
   const home = tempDir("flair-keyfile-3077-");
   const flairHome = join(home, ".flair");
   const dir = join(flairHome, "keys");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  mkdirSync(flairHome, { mode: 0o700 });
   chmodSync(flairHome, 0o777);
   chmodSync(home, 0o757);
   const lines: string[] = [];
@@ -826,8 +824,11 @@ test.skipIf(process.platform === "win32")("the walk continues past a tightened f
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
   expect((caught as Error).message).toContain(`has ancestor ${realpathSync(home)} owned by uid`);
   expect((caught as Error).message).toContain("with mode 0757;");
-  expect(lines.filter((line) => line.includes(`Directory ${realpathSync(flairHome)} in the flair home`))).toHaveLength(1);
-  expect(statSync(flairHome).mode & 0o777).toBe(0o755);
+  // The refusal names the unsafe ancestor; the tighten-eligible directory
+  // beneath it is neither tightened nor created.
+  expect(lines.filter((line) => line.includes("in the flair home"))).toEqual([]);
+  expect(statSync(flairHome).mode & 0o777).toBe(0o777);
+  expect(existsSync(dir)).toBe(false);
 });
 
 test.skipIf(process.platform === "win32")("an in-home ancestor swapped for a symlink before it is tightened is refused, and the outside directory keeps its mode", () => {
@@ -844,9 +845,9 @@ test.skipIf(process.platform === "win32")("an in-home ancestor swapped for a sym
   const innerReal = realpathSync(inner);
   const moved = `${inner}.moved`;
   setAgentKeyFileTestHooks({
-    // Stand in for a group member swapping the entry between the check and the
-    // mode change: the path now resolves to a private directory outside the
-    // flair home.
+    // Stand in for a concurrent swap of the entry between the check and the mode
+    // change: the path now resolves to a private directory outside the flair
+    // home.
     beforeAncestorTighten: (ancestor) => {
       if (ancestor !== innerReal) return;
       renameSync(inner, moved);
@@ -919,7 +920,7 @@ test.skipIf(process.platform === "win32")("a failed directory sync leaves a key 
     setAgentKeyFileTestHooks(undefined);
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
-  expect((caught as Error).message).toContain("no longer names the file this command wrote");
+  expect((caught as Error).message).toContain("was not removed");
   expect(readFileSync(keyPath).equals(other)).toBe(true);
 });
 

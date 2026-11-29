@@ -9,15 +9,15 @@
  * POSIX policy:
  *   - every ancestor of the keys directory's resolved path, up to `/`, must be
  *     owned by root or the current user and must not be group- or
- *     world-writable unless it carries the sticky bit; a failing ancestor is
- *     refused with its owner and mode, the first failing one named. This runs
- *     before the keys directory is created or its mode is changed. Inside
- *     flair's home (`~/.flair`, the parent of the default keys directory, when
- *     it is a directory and not a symlink) an ancestor the current user owns
- *     has its group and world write bits removed instead, with one notice
- *     naming it and its old and new modes, and the walk continues; an ancestor
- *     there that the current user does not own is never tightened; it is
- *     checked by the rule above.
+ *     world-writable unless it carries the sticky bit; the first failing
+ *     ancestor met from `/` is refused with its owner and mode, and nothing
+ *     beneath it is inspected or tightened. This runs before the keys
+ *     directory is created or its mode is changed. Inside flair's home
+ *     (`~/.flair`, the parent of the default keys directory, when it is a
+ *     directory and not a symlink) an ancestor the current user owns has its
+ *     group and world write bits removed instead, with one notice naming it
+ *     and its old and new modes; an ancestor there that the current user does
+ *     not own is never tightened; it is checked by the rule above.
  *   - the keys directory is requested with mode 0700 (the umask may make it
  *     narrower); an existing directory owned by the current user is tightened
  *     to 0700 when it has group or world bits, with one notice line; a symlink,
@@ -64,6 +64,16 @@ export class AgentKeyFileRefusal extends Error {
   constructor(message: string) {
     super(message);
     this.name = "AgentKeyFileRefusal";
+  }
+}
+
+/** Internal signal: the key path's parent is no longer the held keys directory. */
+class KeysDirChangedAfterWrite extends Error {
+  constructor(
+    readonly keysDir: string,
+    readonly firstRemoval: boolean,
+  ) {
+    super(`keys directory ${keysDir} changed after the key was written`);
   }
 }
 
@@ -232,8 +242,10 @@ function isInside(path: string, dir: string): boolean {
 
 /**
  * Tighten one checked ancestor. The descriptor is opened no-follow and its
- * device and inode must still match the entry that was checked, so a swapped
- * entry cannot redirect the mode change to another directory.
+ * device and inode must still match the entry that was checked, so a swap
+ * made while the check runs cannot redirect the mode change; the walk has
+ * already secured the parent, so another user cannot swap the entry before it
+ * is checked.
  */
 function tightenAncestor(ancestor: string, checked: Stats): void {
   testHooks?.beforeAncestorTighten?.(ancestor);
@@ -278,8 +290,8 @@ function tightenAncestor(ancestor: string, checked: Stats): void {
  * from a umask 002 host. The walk runs from `/` toward the keys directory, so
  * a directory is checked only after its parent's write bits are gone; a
  * tightened directory is changed through a descriptor held from the check.
- * A refusal names the first failing ancestor (nearest the keys directory) with
- * its owner and mode.
+ * The first ancestor that cannot be made safe is refused with its owner and
+ * mode, before anything beneath it is inspected or tightened.
  */
 function assertAgentKeysDirAncestors(keysDir: string): void {
   if (WIN32) return;
@@ -293,9 +305,10 @@ function assertAgentKeysDirAncestors(keysDir: string): void {
     if (parent === ancestor) break;
     ancestor = parent;
   }
-  let refusal: { ancestor: string; st: Stats } | undefined;
   // Root first: a nearer entry can be swapped only while a parent is writable,
-  // so each parent is secured before its children are checked.
+  // so each parent is secured before its children are checked. The first
+  // ancestor that cannot be secured ends the walk; nothing beneath it is
+  // inspected or tightened.
   for (let index = chain.length - 1; index >= 0; index -= 1) {
     const current = chain[index]!;
     const st = lstatSync(current);
@@ -303,21 +316,23 @@ function assertAgentKeysDirAncestors(keysDir: string): void {
     const sticky = (st.mode & 0o1000) !== 0;
     const foreignOwner = uid !== undefined && st.uid !== 0 && st.uid !== uid;
     if (foreignOwner) {
-      refusal = { ancestor: current, st };
-    } else if (otherWritable) {
+      throw unsafeAncestorRefusal(keysDir, current, st);
+    }
+    if (otherWritable) {
       if (uid !== undefined && st.uid === uid && home !== undefined && isInside(current, home)) {
         tightenAncestor(current, st);
       } else if (!sticky) {
-        refusal = { ancestor: current, st };
+        throw unsafeAncestorRefusal(keysDir, current, st);
       }
     }
   }
-  if (refusal === undefined) return;
-  const { ancestor: failing, st } = refusal;
-  throw new AgentKeyFileRefusal(
-    `keys directory ${keysDir} has ancestor ${failing} owned by uid ${st.uid} with mode ${modeWithSpecial(st.mode)}; ` +
+}
+
+function unsafeAncestorRefusal(keysDir: string, ancestor: string, st: Stats): AgentKeyFileRefusal {
+  return new AgentKeyFileRefusal(
+    `keys directory ${keysDir} has ancestor ${ancestor} owned by uid ${st.uid} with mode ${modeWithSpecial(st.mode)}; ` +
       `another user can change that ancestor, so the keys directory cannot be trusted. ` +
-      `Move the keys directory, or make ${failing} owned by root or the current user and not group- or world-writable ` +
+      `Move the keys directory, or make ${ancestor} owned by root or the current user and not group- or world-writable ` +
       `(or set its sticky bit), then retry`,
   );
 }
@@ -374,18 +389,17 @@ function assertKeyPathStillBound(
     matches = false;
   }
   if (!matches) {
-    const removed = removePublishedKey(privateKeyPath, identity);
-    const keyState = removed
-      ? `the key it wrote at ${privateKeyPath} was removed`
-      : `the key path no longer names the file this command wrote, so a key linked into the checked directory before it moved was not removed`;
-    throw new AgentKeyFileRefusal(
-      `keys directory ${handle.path} changed after the key was written; ${keyState}. ` +
-        `Retry once the directory is stable`,
-    );
+    // Signal the caller, which reconciles this removal with its own retry and
+    // reports only the final outcome.
+    throw new KeysDirChangedAfterWrite(handle.path, removePublishedKey(privateKeyPath, identity));
   }
 }
 
-/** Remove a published key path only when it still names the file this call wrote. */
+/**
+ * Remove a published key path when it still names the file this call wrote.
+ * The identity check is best effort: a replacement made between the check and
+ * the unlink can be removed.
+ */
 function removePublishedKey(privateKeyPath: string, identity: KeyFileIdentity): boolean {
   try {
     const st = lstatSync(privateKeyPath);
@@ -689,13 +703,23 @@ export function createAgentKeyFile(
     // even if the path is replaced later. Never re-derive it from the path.
     onCreated?.(privateKeyPath, temp.identity);
   } catch (error) {
-    if (linked) removePublishedKey(privateKeyPath, temp.identity);
+    let removed = false;
+    if (linked) removed = removePublishedKey(privateKeyPath, temp.identity);
     try {
       unlinkSync(temp.path);
     } catch {
       /* best effort: remove only the temp file this call created */
     }
     if (handle) closeSync(handle.fd);
+    if (error instanceof KeysDirChangedAfterWrite) {
+      // Report the final cleanup state, after the retry above.
+      const finalRemoved = error.firstRemoval || removed;
+      throw new AgentKeyFileRefusal(
+        `keys directory ${error.keysDir} changed after the key was written; ` +
+          `the key it wrote at ${privateKeyPath} was ${finalRemoved ? "removed" : "not removed"}. ` +
+          `Retry once the directory is stable`,
+      );
+    }
     throw error;
   }
   try {
@@ -711,12 +735,9 @@ export function createAgentKeyFile(
     } catch (error) {
       closeSync(handle.fd);
       const removed = removePublishedKey(privateKeyPath, temp.identity);
-      const keyState = removed
-        ? `the published key ${privateKeyPath} was removed because it is not confirmed durable`
-        : `the published key ${privateKeyPath} is not confirmed durable, and the key path no longer names the file this command wrote`;
       throw new AgentKeyFileRefusal(
         `flair could not sync keys directory ${keysDir} (${error instanceof Error ? error.message : String(error)}); ` +
-          `${keyState}; check the directory and filesystem, then retry`,
+          `the published key ${privateKeyPath} was ${removed ? "removed" : "not removed"}; check the directory and filesystem, then retry`,
       );
     }
     closeSync(handle.fd);

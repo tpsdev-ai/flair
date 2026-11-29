@@ -8,10 +8,12 @@
  *     the call throws and still leaves the occupying entry alone.
  *   - a key with group or world bits is refused with no read call on the opened
  *     descriptor before the refusal.
+ *   - a cleanup that fails once is retried, and the refusal reports the final
+ *     removal outcome.
  *
  * Isolated: this file owns its `node:crypto` and `node:fs` mocks (only
- * `randomBytes`, `readFileSync`, `fsyncSync` and `linkSync` are replaced; every
- * other export is the real one), because both seams are inside
+ * `randomBytes`, `readFileSync`, `fsyncSync`, `linkSync` and `unlinkSync` are
+ * replaced; every other export is the real one), because both seams are inside
  * src/lib/agent-key-file.ts.
  */
 import { beforeEach, describe, expect, mock, test } from "bun:test";
@@ -37,6 +39,7 @@ mock.module("node:crypto", () => ({
 let readFileSyncCalls = 0;
 let publicationEvents: string[] = [];
 let syncFailure = false;
+const unlinkFailures = new Map<string, number>();
 
 mock.module("node:fs", () => ({
   ...realFs,
@@ -53,9 +56,17 @@ mock.module("node:fs", () => ({
     readFileSyncCalls += 1;
     return realFs.readFileSync(...args);
   }) as typeof realFs.readFileSync,
+  unlinkSync: ((path: Parameters<typeof realFs.unlinkSync>[0]) => {
+    const remaining = unlinkFailures.get(String(path)) ?? 0;
+    if (remaining > 0) {
+      unlinkFailures.set(String(path), remaining - 1);
+      throw new Error("fixture unlink failure");
+    }
+    realFs.unlinkSync(path);
+  }) as typeof realFs.unlinkSync,
 }));
 
-const { createAgentKeyFile, ensureAgentKeysDir, readExistingAgentKey } = await import(
+const { createAgentKeyFile, ensureAgentKeysDir, readExistingAgentKey, setAgentKeyFileTestHooks } = await import(
   "../../src/lib/agent-key-file.ts"
 );
 
@@ -66,6 +77,7 @@ beforeEach(() => {
   readFileSyncCalls = 0;
   publicationEvents = [];
   syncFailure = false;
+  unlinkFailures.clear();
 });
 
 function keysDir(): string {
@@ -165,5 +177,62 @@ describe("flair#3077 — sync before publication", () => {
     expect(publicationEvents).toEqual(["fsync"]);
     expect(realFs.existsSync(keyPath)).toBe(false);
     expect(tempEntries(dir)).toHaveLength(0);
+  });
+});
+
+describe("flair#3138 — cleanup reports the final outcome", () => {
+  // The keys directory is swapped after the link; a hard link to the published
+  // key puts the same inode at the checked path, so the identity check passes
+  // and only the unlink can fail.
+  function swapKeysDirKeepingKey(dir: string, keyName: string): void {
+    const keyPath = join(dir, keyName);
+    const moved = `${dir}.moved`;
+    setAgentKeyFileTestHooks({
+      afterPublish: () => {
+        realFs.renameSync(dir, moved);
+        realFs.mkdirSync(dir, { mode: 0o700 });
+        realFs.linkSync(join(moved, keyName), keyPath);
+      },
+    });
+  }
+
+  test("a removal that fails once is retried, and the refusal reports the key removed", () => {
+    const dir = keysDir();
+    ensureAgentKeysDir(dir);
+    const keyName = "changed.key";
+    const keyPath = join(dir, keyName);
+    unlinkFailures.set(keyPath, 1);
+    swapKeysDirKeepingKey(dir, keyName);
+    let caught: unknown;
+    try {
+      createAgentKeyFile(keyPath, Buffer.alloc(32, 4));
+    } catch (error) {
+      caught = error;
+    } finally {
+      setAgentKeyFileTestHooks(undefined);
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toContain(`the key it wrote at ${keyPath} was removed`);
+    expect(realFs.existsSync(keyPath)).toBe(false);
+  });
+
+  test("a removal that fails again on the retry is reported as not removed", () => {
+    const dir = keysDir();
+    ensureAgentKeysDir(dir);
+    const keyName = "kept.key";
+    const keyPath = join(dir, keyName);
+    unlinkFailures.set(keyPath, 2);
+    swapKeysDirKeepingKey(dir, keyName);
+    let caught: unknown;
+    try {
+      createAgentKeyFile(keyPath, Buffer.alloc(32, 4));
+    } catch (error) {
+      caught = error;
+    } finally {
+      setAgentKeyFileTestHooks(undefined);
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toContain(`the key it wrote at ${keyPath} was not removed`);
+    expect(realFs.existsSync(keyPath)).toBe(true);
   });
 });
