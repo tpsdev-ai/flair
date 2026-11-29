@@ -464,7 +464,8 @@ describe("agent rotate-key (real command, POSIX)", () => {
     const result = await runRotate({ id, keysDir, opsPort: opsServer.port, httpPort: httpServer.port });
 
     expect(result.code).toBe(0);
-    expect(opened).toEqual([...parents, keysDir, parents[0], keysDir]);
+    const resolvedKeys = join(fs.realpathSync(target), "nested", "keys");
+    expect(opened).toEqual([...parents, resolvedKeys, parents[0], resolvedKeys]);
     expect(syncs).toBe(opened.length);
     expect(publicKeyOfSeed(readFileSync(privPath))).toBe(storedPublicKey);
   });

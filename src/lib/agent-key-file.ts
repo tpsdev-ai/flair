@@ -7,24 +7,25 @@
  * files through it (slice C).
  *
  * POSIX policy:
- *   - every directory component of the caller's path before the keys
- *     directory, up to `/`, must be owned by root or the current user and must
- *     not be group- or world-writable unless it carries the sticky bit; a
- *     symlink component owned by another user is refused, and a symlink's
- *     target components are walked the same way. The walk is root first, so a
- *     failing ancestor is refused with its owner and mode before a descendant
- *     of it is tightened; it runs before the keys directory is created and
- *     again immediately after a missing path is created, before any lock or key
- *     operation. Inside flair's home
- *     (`~/.flair`, the parent of the default keys directory, when it is a
- *     directory and not a symlink) an ancestor the current user owns has its
- *     group and world write bits removed instead, with one notice naming it
- *     and its old and new modes; an ancestor there that the current user does
- *     not own is never tightened; it is checked by the rule above.
- *   - the keys directory is requested with mode 0700 (the umask may make it
- *     narrower); an existing directory owned by the current user is tightened
- *     to 0700 when it has group or world bits, with one notice line; a symlink,
- *     a non-directory, or a directory owned by another user is refused.
+ *   - before any directory is created or any mode changed, every component of
+ *     the caller's path before the keys directory is checked as written: one
+ *     lstat per prefix, never following a link explicitly and never
+ *     normalizing `..`, so the kernel follows earlier links when it resolves a
+ *     longer prefix. A symlink component must be owned by the current user or
+ *     root; a directory component must be owned by the current user or root
+ *     and must not be group- or world-writable unless it carries the sticky
+ *     bit. An owned group- or world-writable directory inside flair's home is
+ *     allowed here and tightened by the resolved-path check. The keys
+ *     directory component itself must not be a symlink.
+ *   - missing components are created with mode 0700 only after that check
+ *     passes, and the keys directory is then resolved with realpath. Every
+ *     ancestor of the resolved path must pass the existing owner-and-mode
+ *     rule (including the flair-home tightening); the resolved keys directory
+ *     must be owned by the current user and is repaired to 0700 here, after
+ *     the checks.
+ *   - every later operation (temp create, write, fsync through the held
+ *     descriptor, link, cleanup and the post-link check) uses the resolved
+ *     path, never the caller's path.
  *   - provisioning writes a new key to a unique temp file in the keys directory
  *     (O_CREAT|O_EXCL|O_NOFOLLOW, mode 0600), fsynced, then published with a
  *     hard link at the final path, so an occupied path is never overwritten.
@@ -52,7 +53,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  readlinkSync,
   readSync,
   realpathSync,
   renameSync,
@@ -60,7 +60,7 @@ import {
   writeSync,
 } from "node:fs";
 import type { Stats } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { defaultKeysDir } from "./key-dir.js";
 
 /** A refusal is operator-facing: the caller prints the message and exits 1. */
@@ -95,6 +95,11 @@ export interface AgentKeyFileTestHooks {
   beforeKeysDirOpen?: (dir: string) => void;
   /** Runs after an ancestor is checked and before it is opened to be tightened. */
   beforeAncestorTighten?: (dir: string) => void;
+  /**
+   * Reports a component's owner for the written-path and resolved-path checks.
+   * Tests use it to stand in for an owner they cannot create.
+   */
+  componentOwner?: (path: string, st: Stats) => number | undefined;
   /** Runs after the keys directory is checked and held, before the key is written. */
   afterKeysDirCheck?: (dir: string) => void;
   /** Runs with the opened key descriptor immediately before its bytes are read. */
@@ -182,7 +187,8 @@ function checkAgentKeysDir(keysDir: string): Stats {
     );
   }
   const uid = currentUid();
-  if (uid !== undefined && st.uid !== uid) {
+  const owner = componentOwner(keysDir, st);
+  if (uid !== undefined && owner !== uid) {
     throw new AgentKeyFileRefusal(
       `keys directory ${keysDir} is not owned by the current user; move it aside and run again so flair can create a directory (mode 700)`,
     );
@@ -198,12 +204,57 @@ function modeWithSpecial(mode: number): string {
   return (mode & 0o7777).toString(8).padStart(4, "0");
 }
 
+/** The owner reported for a component; tests can stand in for another owner. */
+function componentOwner(path: string, st: Stats): number {
+  return testHooks?.componentOwner?.(path, st) ?? st.uid;
+}
+
 /**
- * Real path of flair's home (`~/.flair`), read once per ancestor walk; none
- * when it is absent, a symlink or not a directory, so nothing is tightened.
+ * Prefix strings of `path` from the root through the component before its
+ * last one, as written: `..` is kept and no component is resolved explicitly.
+ * The kernel follows earlier links when it resolves a longer prefix, so a
+ * prefix ending in `..` reports the directory the link actually reaches.
+ */
+function writtenPrefixesBeforeLast(path: string): string[] {
+  const written = path.startsWith(sep) ? path : process.cwd() + sep + path;
+  const parts = written.split(sep).filter((part) => part.length > 0);
+  const prefixes: string[] = [];
+  let current: string = sep;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    current = current === sep ? sep + parts[i] : current + sep + parts[i];
+    prefixes.push(current);
+  }
+  return prefixes;
+}
+
+/** Refuse a component another user can change. */
+function unsafeAncestorRefusal(keysDir: string, ancestor: string, st: Stats, owner = st.uid): AgentKeyFileRefusal {
+  return new AgentKeyFileRefusal(
+    `keys directory ${keysDir} has ancestor ${ancestor} owned by uid ${owner} with mode ${modeWithSpecial(st.mode)}; ` +
+      `another user can change that ancestor, so the keys directory cannot be trusted. ` +
+      `Move the keys directory, or make ${ancestor} owned by root or the current user and not group- or world-writable ` +
+      `(or set its sticky bit), then retry`,
+  );
+}
+
+/** The flair home path as written, used only to defer its own tightening. */
+function writtenFlairHome(): string {
+  return dirname(defaultKeysDir());
+}
+
+/** True when a written prefix is the flair home or below it. */
+function insideWrittenFlairHome(prefix: string): boolean {
+  const home = writtenFlairHome();
+  return prefix === home || prefix.startsWith(home + sep);
+}
+
+/**
+ * Real path of flair's home (`~/.flair`), read once per resolved-ancestor
+ * walk; none when it is absent, a symlink or not a directory, so nothing is
+ * tightened.
  */
 function flairHomeDir(): string | undefined {
-  const home = dirname(defaultKeysDir());
+  const home = writtenFlairHome();
   let st: Stats;
   try {
     st = lstatSync(home);
@@ -223,9 +274,7 @@ function isInside(path: string, dir: string): boolean {
 /**
  * Tighten one checked ancestor. The descriptor is opened no-follow and its
  * device and inode must still match the entry that was checked, so a swap
- * made while the check runs cannot redirect the mode change; the walk has
- * already secured the parent, so another user cannot swap the entry before it
- * is checked.
+ * made while the check runs cannot redirect the mode change.
  */
 function tightenAncestor(ancestor: string, checked: Stats): void {
   testHooks?.beforeAncestorTighten?.(ancestor);
@@ -259,64 +308,7 @@ function tightenAncestor(ancestor: string, checked: Stats): void {
   }
 }
 
-/**
- * On POSIX, walk the caller's path from `/` toward the keys directory, one
- * component at a time and following each symlink as the kernel would. Every
- * directory component before the keys directory must be owned by root or the
- * current user and must not be group- or world-writable unless it carries the
- * sticky bit; a symlink component owned by another user is refused. Inside
- * flair's home (when `~/.flair` is a directory, not a symlink), a directory
- * component owned by the current user has its group and world write bits
- * removed instead, with one notice, because an existing install can carry them
- * from a umask 002 host.
- * The walk is root first, so a parent is checked before a child and a tightened
- * directory is changed through a descriptor held from its check. The keys
- * directory's own component is left to the keys-directory check.
- */
-function assertAgentKeysDirAncestors(keysDir: string): void {
-  if (WIN32) return;
-  const uid = currentUid();
-  if (uid === undefined) return;
-  const home = flairHomeDir();
-  let remaining = resolve(keysDir).split(sep).filter((part) => part.length > 0);
-  let current: string = sep;
-  let followed = 0;
-  while (remaining.length > 0) {
-    const part = remaining.shift()!;
-    const candidate = join(current, part);
-    let st: Stats;
-    try {
-      st = lstatSync(candidate);
-    } catch (error) {
-      if (errnoCode(error) === "ENOENT") return;
-      throw error;
-    }
-    if (st.isSymbolicLink()) {
-      if (remaining.length === 0) return; // the keys directory itself
-      if (st.uid !== 0 && st.uid !== uid) {
-        throw new AgentKeyFileRefusal(
-          `keys directory ${keysDir} has symbolic-link ancestor ${candidate} owned by uid ${st.uid}; ` +
-            `another user can replace it. Replace that link with a directory owned by root or the current user, then retry`,
-        );
-      }
-      followed += 1;
-      if (followed > MAX_ANCESTOR_SYMLINKS) {
-        throw new AgentKeyFileRefusal(
-          `keys directory ${keysDir} passes through too many symbolic links; replace them with directories, then retry`,
-        );
-      }
-      const target = resolve(dirname(candidate), readlinkSync(candidate));
-      remaining = [...target.split(sep).filter((piece) => piece.length > 0), ...remaining];
-      current = sep;
-      continue;
-    }
-    if (!st.isDirectory()) return; // later operations refuse the non-directory
-    if (remaining.length > 0) checkAncestorOrTighten(keysDir, candidate, st, uid, home);
-    current = candidate;
-  }
-}
-
-/** Refuse an unsafe ancestor, or tighten an owned one inside the flair home. */
+/** Refuse an unsafe resolved ancestor, or tighten an owned one in the flair home. */
 function checkAncestorOrTighten(
   keysDir: string,
   ancestor: string,
@@ -339,29 +331,121 @@ function checkAncestorOrTighten(
   }
 }
 
-const MAX_ANCESTOR_SYMLINKS = 40;
-
-function unsafeAncestorRefusal(keysDir: string, ancestor: string, st: Stats): AgentKeyFileRefusal {
-  return new AgentKeyFileRefusal(
-    `keys directory ${keysDir} has ancestor ${ancestor} owned by uid ${st.uid} with mode ${modeWithSpecial(st.mode)}; ` +
-      `another user can change that ancestor, so the keys directory cannot be trusted. ` +
-      `Move the keys directory, or make ${ancestor} owned by root or the current user and not group- or world-writable ` +
-      `(or set its sticky bit), then retry`,
-  );
+/** Refuse a keys directory component that is a symlink, trailing slash included. */
+function assertKeysDirNotSymlink(keysDir: string): void {
+  const final = keysDir.replace(/\/+$/, "") || sep;
+  let st: Stats;
+  try {
+    st = lstatSync(final);
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") return;
+    throw error;
+  }
+  if (st.isSymbolicLink()) {
+    throw new AgentKeyFileRefusal(
+      `keys directory ${keysDir} is a symlink; replace it with a real directory you own (mode 700)`,
+    );
+  }
 }
 
 /**
- * On POSIX, check the keys directory and then open it once, holding the
- * descriptor for the write. The held descriptor's device and inode must match
- * the directory that was checked; a directory swapped in between is refused.
+ * Step 1: check every component of the caller's path as written, before any
+ * directory is created or any mode changed. The keys directory component must
+ * not be a symlink, including when the caller wrote it with a trailing slash.
+ */
+function checkWrittenKeysPath(keysDir: string, uid: number): void {
+  for (const prefix of writtenPrefixesBeforeLast(keysDir)) {
+    let st: Stats;
+    try {
+      st = lstatSync(prefix);
+    } catch (error) {
+      if (errnoCode(error) === "ENOENT") return;
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      const owner = componentOwner(prefix, st);
+      if (owner !== 0 && owner !== uid) {
+        throw new AgentKeyFileRefusal(
+          `keys directory ${keysDir} has symbolic-link component ${prefix} owned by uid ${owner}; ` +
+            `another user can replace it. Replace that link with a directory owned by root or the current user, then retry`,
+        );
+      }
+      continue;
+    }
+    if (!st.isDirectory()) return; // the later keys-directory check refuses it
+    const owner = componentOwner(prefix, st);
+    if (owner !== 0 && owner !== uid) {
+      throw unsafeAncestorRefusal(keysDir, prefix, st, owner);
+    }
+    const otherWritable = (st.mode & 0o022) !== 0;
+    const sticky = (st.mode & 0o1000) !== 0;
+    // An owned directory inside flair's home is tightened by the resolved-path
+    // check; every other directory must already be unchangeable.
+    if (otherWritable && !sticky && !(owner === uid && insideWrittenFlairHome(prefix))) {
+      throw unsafeAncestorRefusal(keysDir, prefix, st, owner);
+    }
+  }
+  assertKeysDirNotSymlink(keysDir);
+}
+
+/**
+ * Step 3: check every ancestor of the resolved path. The resolved path has no
+ * symlinks, so a directory another user can change is refused here.
+ */
+function checkResolvedAncestors(keysDir: string, resolved: string, uid: number): void {
+  const home = flairHomeDir();
+  const parts = resolved.split(sep).filter((part) => part.length > 0);
+  let current: string = sep;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    current = current === sep ? sep + parts[i] : current + sep + parts[i];
+    const st = lstatSync(current);
+    if (!st.isDirectory()) return;
+    checkAncestorOrTighten(keysDir, current, st, uid, home);
+  }
+}
+
+interface ResolvedKeysDir {
+  /** Resolved path every later operation uses. */
+  path: string;
+  /** The resolved directory as checked. */
+  checked: Stats;
+}
+
+/**
+ * Check the caller's path as written, resolve the keys directory, check the
+ * resolved ancestors and the directory itself, and return the resolved path.
+ */
+function resolveAgentKeysDir(keysDir: string): ResolvedKeysDir {
+  if (WIN32) return { path: keysDir, checked: lstatSync(keysDir) };
+  const uid = currentUid();
+  if (uid === undefined) {
+    assertKeysDirNotSymlink(keysDir);
+    const path = realpathSync(keysDir);
+    return { path, checked: checkAgentKeysDir(path) };
+  }
+  checkWrittenKeysPath(keysDir, uid);
+  const path = realpathSync(keysDir);
+  checkResolvedAncestors(keysDir, path, uid);
+  const checked = checkAgentKeysDir(path);
+  return { path, checked };
+}
+
+/**
+ * On POSIX, resolve and check the keys directory, then open it once, holding
+ * the descriptor for the write. The held descriptor's device and inode must
+ * match the directory that was checked; a directory swapped in between is
+ * refused.
  */
 function openCheckedAgentKeysDir(keysDir: string): AgentKeysDirHandle {
-  assertAgentKeysDirAncestors(keysDir);
-  const checked = checkAgentKeysDir(keysDir);
-  testHooks?.beforeKeysDirOpen?.(keysDir);
+  return openResolvedAgentKeysDir(keysDir, resolveAgentKeysDir(keysDir));
+}
+
+/** Open a keys directory that was already resolved and checked. */
+function openResolvedAgentKeysDir(keysDir: string, resolved: ResolvedKeysDir): AgentKeysDirHandle {
+  testHooks?.beforeKeysDirOpen?.(resolved.path);
   let fd: number;
   try {
-    fd = openSync(keysDir, constants.O_RDONLY | constants.O_DIRECTORY | NOFOLLOW);
+    fd = openSync(resolved.path, constants.O_RDONLY | constants.O_DIRECTORY | NOFOLLOW);
   } catch (error) {
     if (errnoCode(error) === "ELOOP") {
       throw new AgentKeyFileRefusal(
@@ -372,12 +456,12 @@ function openCheckedAgentKeysDir(keysDir: string): AgentKeysDirHandle {
   }
   try {
     const held = fstatSync(fd);
-    if (!held.isDirectory() || held.dev !== checked.dev || held.ino !== checked.ino) {
+    if (!held.isDirectory() || held.dev !== resolved.checked.dev || held.ino !== resolved.checked.ino) {
       throw new AgentKeyFileRefusal(
         `keys directory ${keysDir} changed while it was being checked; retry the command once the directory is stable`,
       );
     }
-    return { path: keysDir, fd, dev: held.dev, ino: held.ino };
+    return { path: resolved.path, fd, dev: held.dev, ino: held.ino };
   } catch (error) {
     closeSync(fd);
     throw error;
@@ -428,13 +512,14 @@ function removePublishedKey(privateKeyPath: string, identity: KeyFileIdentity): 
 }
 
 /**
- * On POSIX, request mode 0700 for a missing `keysDir` (the umask may make it
- * narrower), check the path after creation like an existing directory, sync
- * the created directory's parent, and tighten an owned directory; a symlink, a
- * non-directory or another owner is refused. The ancestor rule runs before the
- * directory is created and again after a missing path is created, before any
- * lock or key operation. A retry with `keysDir` already present repeats the
- * parent sync. On Windows the directory is created and returned unchecked.
+ * On POSIX, check the caller's path as written, request mode 0700 for a
+ * missing `keysDir` (the umask may make it narrower), check the written path
+ * again after creation, resolve the keys directory, check the resolved
+ * ancestors and the directory itself, and sync the created directory's
+ * parent. The keys-directory check repairs an owned directory to 0700. A
+ * symlink, a non-directory or another owner is refused. A retry with `keysDir`
+ * already present repeats the parent sync. On Windows the directory is created
+ * and returned unchecked.
  */
 export function ensureAgentKeysDir(keysDir: string): void {
   if (WIN32) {
@@ -442,7 +527,10 @@ export function ensureAgentKeysDir(keysDir: string): void {
     return;
   }
 
-  assertAgentKeysDirAncestors(keysDir);
+  const uid = currentUid();
+  if (uid !== undefined) checkWrittenKeysPath(keysDir, uid);
+  else assertKeysDirNotSymlink(keysDir);
+
   let missing = false;
   try {
     lstatSync(keysDir);
@@ -457,31 +545,35 @@ export function ensureAgentKeysDir(keysDir: string): void {
     testHooks?.beforeKeysDirCreate?.(keysDir);
     const firstCreated = mkdirSync(keysDir, { recursive: true, mode: 0o700 });
     testHooks?.afterKeysDirCreate?.(keysDir);
-    // The recursive mkdir may have created components the pre-creation walk
-    // never saw; check the full chain now that every component exists, and
-    // before the keys-directory check can change any mode.
-    assertAgentKeysDirAncestors(keysDir);
-    // A recursive mkdir also succeeds when another process created the path
-    // first, so the path is checked like any existing directory before use.
-    checkAgentKeysDir(keysDir);
+    // The recursive mkdir may have created components the pre-creation check
+    // never saw; check the written path again now that every component exists,
+    // and before the keys-directory check can change any mode.
+    if (uid !== undefined) checkWrittenKeysPath(keysDir, uid);
+    const resolved = realpathSync(keysDir);
+    if (uid !== undefined) checkResolvedAncestors(keysDir, resolved, uid);
+    checkAgentKeysDir(resolved);
     if (firstCreated !== undefined) {
+      const firstCreatedReal = realpathSync(firstCreated);
       for (let created = keysDir; ; created = dirname(created)) {
+        if (created === dirname(created)) break;
         if ([".", ".."].includes(basename(created))) continue;
         syncKeysParent(created, `new keys directory ${keysDir}`);
-        if (resolve(created) === resolve(firstCreated)) break;
+        if (realpathSync(created) === firstCreatedReal) break;
       }
     } else {
       // Another process created the directory between the check and this
       // mkdir; its entry in its parent still needs the same sync.
-      syncKeysParent(keysDir, `keys directory ${keysDir}`);
+      syncKeysParent(resolved, `keys directory ${keysDir}`);
     }
     return;
   }
 
-  checkAgentKeysDir(keysDir);
+  const resolved = realpathSync(keysDir);
+  if (uid !== undefined) checkResolvedAncestors(keysDir, resolved, uid);
+  checkAgentKeysDir(resolved);
   // A retry repeats the sync of the keys directory's own entry in its parent.
   // Upper levels a recursive first run created are synced only by that first run.
-  syncKeysParent(keysDir, `keys directory ${keysDir}`);
+  syncKeysParent(resolved, `keys directory ${keysDir}`);
 }
 
 /**
@@ -623,7 +715,6 @@ function writeAgentKeyTemp(
   bytes: Buffer,
   onCreated?: (path: string, identity: KeyFileIdentity) => void,
 ): { path: string; identity: KeyFileIdentity } {
-  if (!WIN32) assertAgentKeysDirAncestors(dirname(privateKeyPath));
   const tempPrefix = `.${basename(privateKeyPath)}.tmp-`;
   const maxTempAttempts = 5;
   let fd: number | undefined;
@@ -697,31 +788,33 @@ export function createAgentKeyFile(
   data: string | Uint8Array,
   onCreated?: (path: string, identity: KeyFileIdentity) => void,
 ): void {
-  const keysDir = dirname(privateKeyPath);
-  const handle = WIN32 ? undefined : openCheckedAgentKeysDir(keysDir);
+  const callerKeysDir = dirname(privateKeyPath);
+  const resolved = WIN32 ? undefined : resolveAgentKeysDir(callerKeysDir);
+  const keyPath = resolved ? join(resolved.path, basename(privateKeyPath)) : privateKeyPath;
+  const handle = resolved ? openResolvedAgentKeysDir(callerKeysDir, resolved) : undefined;
   let temp: { path: string; identity: KeyFileIdentity };
   try {
-    testHooks?.afterKeysDirCheck?.(keysDir);
-    temp = writeAgentKeyTemp(privateKeyPath, Buffer.from(data), onCreated);
+    testHooks?.afterKeysDirCheck?.(keyPath);
+    temp = writeAgentKeyTemp(keyPath, Buffer.from(data), onCreated);
   } catch (error) {
     if (handle) closeSync(handle.fd);
     throw error;
   }
   let linked = false;
   try {
-    testHooks?.beforePublish?.(temp.path, privateKeyPath);
+    testHooks?.beforePublish?.(temp.path, keyPath);
     // linkSync fails with EEXIST when the final path appears before publication.
-    linkSync(temp.path, privateKeyPath);
+    linkSync(temp.path, keyPath);
     linked = true;
-    testHooks?.afterPublish?.(privateKeyPath);
-    if (handle) assertKeyPathStillBound(handle, privateKeyPath, temp.identity);
+    testHooks?.afterPublish?.(keyPath);
+    if (handle) assertKeyPathStillBound(handle, keyPath, temp.identity);
     // The hard link initially publishes the temp file's inode at the final
     // path; the identity recorded from the temp descriptor stays that inode
     // even if the path is replaced later. Never re-derive it from the path.
-    onCreated?.(privateKeyPath, temp.identity);
+    onCreated?.(keyPath, temp.identity);
   } catch (error) {
     let removed = false;
-    if (linked) removed = removePublishedKey(privateKeyPath, temp.identity);
+    if (linked) removed = removePublishedKey(keyPath, temp.identity);
     try {
       unlinkSync(temp.path);
     } catch {
@@ -751,9 +844,9 @@ export function createAgentKeyFile(
       (testHooks?.syncKeysDir ?? fsyncSync)(handle.fd);
     } catch (error) {
       closeSync(handle.fd);
-      const removed = removePublishedKey(privateKeyPath, temp.identity);
+      const removed = removePublishedKey(keyPath, temp.identity);
       throw new AgentKeyFileRefusal(
-        `flair could not sync keys directory ${keysDir} (${error instanceof Error ? error.message : String(error)}); ` +
+        `flair could not sync keys directory ${callerKeysDir} (${error instanceof Error ? error.message : String(error)}); ` +
           `cleanup ${removed ? "unlinked" : "did not unlink"} ${privateKeyPath}; check the directory and filesystem, then retry`,
       );
     }
@@ -762,10 +855,10 @@ export function createAgentKeyFile(
     // Windows: no directory is held, and syncAgentKeysDir returns without syncing
     // (Windows cannot open a directory for fsync).
     try {
-      syncAgentKeysDir(keysDir);
+      syncAgentKeysDir(callerKeysDir);
     } catch (error) {
       throw new AgentKeyFileRefusal(
-        `flair could not sync keys directory ${keysDir} (${error instanceof Error ? error.message : String(error)}); ` +
+        `flair could not sync keys directory ${callerKeysDir} (${error instanceof Error ? error.message : String(error)}); ` +
           `published key ${privateKeyPath} is not confirmed durable; check the directory and filesystem, then retry`,
       );
     }
@@ -774,8 +867,11 @@ export function createAgentKeyFile(
 
 export function createAgentKeyBackup(privateKeyPath: string, data: Uint8Array): void {
   const bytes = Buffer.from(data);
+  const backupPath = WIN32
+    ? privateKeyPath
+    : join(resolveAgentKeysDir(dirname(privateKeyPath)).path, basename(privateKeyPath));
   // Exclusive creation preserves occupied backups without requiring hard links.
-  const fd = openSync(privateKeyPath, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600);
+  const fd = openSync(backupPath, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600);
   try {
     fchmodSync(fd, 0o600);
     testHooks?.beforeFirstWrite?.(fd);
@@ -798,7 +894,7 @@ export function createAgentKeyBackup(privateKeyPath: string, data: Uint8Array): 
       throw new Error(`backup ${privateKeyPath} does not match the current key`);
     }
   } catch (error) {
-    try { unlinkSync(privateKeyPath); } catch { /* best effort */ }
+    try { unlinkSync(backupPath); } catch { /* best effort */ }
     throw error;
   } finally {
     closeSync(fd);
@@ -837,8 +933,11 @@ function syncAgentKeysDir(directory: string): void {
  * this call created (best effort).
  */
 export function stageAgentKeyFile(privateKeyPath: string, data: string | Uint8Array): string {
-  const tempPath = writeAgentKeyTemp(privateKeyPath, Buffer.from(data)).path;
-  let directory = dirname(privateKeyPath);
+  const keyPath = WIN32
+    ? privateKeyPath
+    : join(resolveAgentKeysDir(dirname(privateKeyPath)).path, basename(privateKeyPath));
+  const tempPath = writeAgentKeyTemp(keyPath, Buffer.from(data)).path;
+  let directory = dirname(keyPath);
   let kind = "keys";
   try {
     // On POSIX, sync the staged entry and its directory's parent before Flair
@@ -864,12 +963,15 @@ export function stageAgentKeyFile(privateKeyPath: string, data: string | Uint8Ar
  * staged file in place so the caller can report its path.
  */
 export function replaceAgentKeyFile(privateKeyPath: string, stagedPath: string): void {
-  testHooks?.beforePublish?.(stagedPath, privateKeyPath);
-  renameSync(stagedPath, privateKeyPath);
+  const keyPath = WIN32
+    ? privateKeyPath
+    : join(resolveAgentKeysDir(dirname(privateKeyPath)).path, basename(privateKeyPath));
+  testHooks?.beforePublish?.(stagedPath, keyPath);
+  renameSync(stagedPath, keyPath);
   try {
-    syncAgentKeysDir(dirname(privateKeyPath));
+    syncAgentKeysDir(dirname(keyPath));
   } catch (error) {
-    console.error(`Warning: flair could not sync keys directory ${dirname(privateKeyPath)} (${error instanceof Error ? error.message : String(error)}); the new private key is in place at ${privateKeyPath}.`);
+    console.error(`Warning: flair could not sync keys directory ${dirname(keyPath)} (${error instanceof Error ? error.message : String(error)}); the new private key is in place at ${privateKeyPath}.`);
   }
 }
 
@@ -880,27 +982,29 @@ export function replaceAgentKeyFile(privateKeyPath: string, stagedPath: string):
  * reused key's directory is synced before the key is returned, so a retry
  * after a failed sync confirms the entry durable; a failure refuses and
  * leaves the key in place. Windows cannot sync a directory. On POSIX the
- * ancestor rule runs before an existing key is read.
+ * written-path and resolved-ancestor checks run before an existing key is read.
  */
 export function readOrCreateAgentKey(
   privateKeyPath: string,
   create: () => string | Uint8Array,
 ): AgentKeyFileContents {
-  if (!WIN32) assertAgentKeysDirAncestors(dirname(privateKeyPath));
-  const existing = readExistingAgentKey(privateKeyPath);
+  const keyPath = WIN32
+    ? privateKeyPath
+    : join(resolveAgentKeysDir(dirname(privateKeyPath)).path, basename(privateKeyPath));
+  const existing = readExistingAgentKey(keyPath);
   if (existing) {
-    syncReusedAgentKeyDir(privateKeyPath);
+    syncReusedAgentKeyDir(keyPath);
     return { bytes: existing, created: false };
   }
 
   const data = create();
   try {
-    createAgentKeyFile(privateKeyPath, data);
+    createAgentKeyFile(keyPath, data);
   } catch (error) {
     if (errnoCode(error) === "EEXIST") {
-      const raced = readExistingAgentKey(privateKeyPath);
+      const raced = readExistingAgentKey(keyPath);
       if (raced) {
-        syncReusedAgentKeyDir(privateKeyPath);
+        syncReusedAgentKeyDir(keyPath);
         return { bytes: raced, created: false };
       }
     }

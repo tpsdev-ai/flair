@@ -13,9 +13,10 @@
  * publication is reused, not overwritten; a reused key's directory is synced
  * before the key is returned, and a created keys directory repeats its parent
  * sync on the next call; and owned-by-another-user, non-directory and
- * non-regular paths are refused. An existing install whose flair home is
- * group-writable (umask 002) is tightened once with a notice, and the key
- * write proceeds.
+ * non-regular paths are refused. A keys path's components are checked as
+ * written before anything is created, the resolved directory's ancestors must
+ * be unchangeable by another user, and the key is created through the
+ * resolved path.
  */
 import { afterEach, describe, expect, mock, test, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -139,11 +140,14 @@ test("a keys directory owned by another user is refused", () => {
   const uid = process.getuid();
   const dir = keysDir();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  // The ancestor walk reads the uid first and sees the real one; the
-  // keys-directory check then sees a uid that does not own the directory.
-  let calls = 0;
-  spyOn(process, "getuid").mockImplementation(() => (calls++ === 0 ? uid : uid + 1));
-  expect(() => ensureAgentKeysDir(dir)).toThrow(/not owned by the current user/);
+  // The suite cannot chown a directory, so the owner-reporting seam reports
+  // another uid for the keys directory only.
+  setAgentKeyFileTestHooks({ componentOwner: (path) => (path === dir ? uid + 1 : undefined) });
+  try {
+    expect(() => ensureAgentKeysDir(dir)).toThrow(/not owned by the current user/);
+  } finally {
+    setAgentKeyFileTestHooks(undefined);
+  }
 });
 
 test("a symlinked key file is refused", () => {
@@ -809,11 +813,14 @@ test.skipIf(process.platform === "win32")("a symlinked flair home tightens nothi
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
   expect((caught as Error).message).toContain(`has ancestor ${realpathSync(child)} owned by uid`);
-  expect(existsSync(join(child, "keys"))).toBe(false);
+  // The written path reaches the target only through `.flair`, so the keys
+  // directory is created before the resolved-ancestor check refuses; no key
+  // is written.
+  expect(readdirSync(join(child, "keys"))).toEqual([]);
   expect(statSync(child).mode & 0o777).toBe(0o775);
 });
 
-test.skipIf(process.platform === "win32")("an unsafe ancestor above a tighten-eligible directory refuses before any child is tightened", () => {
+test.skipIf(process.platform === "win32")("an unsafe ancestor above a group-writable directory refuses before any child is touched", () => {
   const home = tempDir("flair-keyfile-3077-");
   const flairHome = join(home, ".flair");
   const dir = join(flairHome, "keys");
@@ -839,87 +846,36 @@ test.skipIf(process.platform === "win32")("an unsafe ancestor above a tighten-el
   expect((caught as Error).message).toContain(`has ancestor ${realpathSync(home)} owned by uid`);
   expect((caught as Error).message).toContain("with mode 0757;");
   // The refusal names the unsafe ancestor; the existing `.flair` is not
-  // tightened, and the `keys` directory is not created.
+  // changed, and the `keys` directory is not created.
   expect(lines.filter((line) => line.includes("in the flair home"))).toEqual([]);
   expect(statSync(flairHome).mode & 0o777).toBe(0o777);
   expect(existsSync(dir)).toBe(false);
 });
 
-test.skipIf(process.platform === "win32")("an in-home ancestor swapped for a symlink before it is tightened is refused, and the outside directory keeps its mode", () => {
+test.skipIf(process.platform === "win32")("a symlink ancestor retargeted after the checks does not redirect the write", () => {
   const home = tempDir("flair-keyfile-3077-");
-  const flairHome = join(home, ".flair");
-  const inner = join(flairHome, "inner");
-  const outside = join(home, "outside");
-  const dir = join(inner, "keys");
-  mkdirSync(flairHome, { mode: 0o700 });
-  mkdirSync(inner, { mode: 0o700 });
-  chmodSync(inner, 0o775);
-  mkdirSync(outside, { mode: 0o700 });
-  chmodSync(outside, 0o700);
-  const innerReal = realpathSync(inner);
-  const moved = `${inner}.moved`;
+  const real = join(home, "real");
+  const other = join(home, "other");
+  const alias = join(home, "alias");
+  mkdirSync(join(real, "keys"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(other, "keys"), { recursive: true, mode: 0o700 });
+  symlinkSync(real, alias);
+  const dir = join(alias, "keys");
   setAgentKeyFileTestHooks({
-    // Stand in for a concurrent swap of the entry between the check and the mode
-    // change: the path now resolves to a private directory outside the flair
-    // home.
-    beforeAncestorTighten: (ancestor) => {
-      if (ancestor !== innerReal) return;
-      renameSync(inner, moved);
-      symlinkSync(outside, inner);
+    // The checks resolved `alias` to `real`; retarget the link before the
+    // write, so only operations on the resolved path stay in `real`.
+    afterKeysDirCheck: () => {
+      unlinkSync(alias);
+      symlinkSync(other, alias);
     },
   });
-  let caught: unknown;
   try {
-    withHome(home, () => {
-      ensureAgentKeysDir(dir);
-    });
-  } catch (error) {
-    caught = error;
+    createAgentKeyFile(join(dir, "agent-a.key"), Buffer.alloc(32));
   } finally {
     setAgentKeyFileTestHooks(undefined);
   }
-  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
-  expect((caught as Error).message).toContain(innerReal);
-  expect(statSync(outside).mode & 0o777).toBe(0o700);
-  expect(existsSync(join(outside, "keys"))).toBe(false);
-  expect(lstatSync(inner).isSymbolicLink()).toBe(true);
-});
-
-test.skipIf(process.platform === "win32")("an in-home ancestor replaced by a different real directory before it is tightened is refused, and the replacement keeps its mode", () => {
-  const home = tempDir("flair-keyfile-3077-");
-  const flairHome = join(home, ".flair");
-  const inner = join(flairHome, "inner");
-  const dir = join(inner, "keys");
-  mkdirSync(flairHome, { mode: 0o700 });
-  mkdirSync(inner, { mode: 0o700 });
-  chmodSync(inner, 0o775);
-  const innerReal = realpathSync(inner);
-  const moved = `${inner}.moved`;
-  setAgentKeyFileTestHooks({
-    // Stand in for a swap between the check and the mode change: a different
-    // real directory, group-writable like the one that was checked, now sits
-    // at the checked path.
-    beforeAncestorTighten: (ancestor) => {
-      if (ancestor !== innerReal) return;
-      renameSync(inner, moved);
-      mkdirSync(inner, { mode: 0o755 });
-      chmodSync(inner, 0o775);
-    },
-  });
-  let caught: unknown;
-  try {
-    withHome(home, () => {
-      ensureAgentKeysDir(dir);
-    });
-  } catch (error) {
-    caught = error;
-  } finally {
-    setAgentKeyFileTestHooks(undefined);
-  }
-  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
-  expect((caught as Error).message).toContain(`keys directory ancestor ${innerReal} changed while it was being checked`);
-  expect(statSync(inner).mode & 0o777).toBe(0o775);
-  expect(existsSync(dir)).toBe(false);
+  expect(existsSync(join(real, "keys", "agent-a.key"))).toBe(true);
+  expect(readdirSync(join(other, "keys"))).toEqual([]);
 });
 
 test.skipIf(process.platform === "win32")("a keys directory replaced between its check and its open is refused and nothing is written", () => {
@@ -1075,6 +1031,72 @@ test.skipIf(process.platform === "win32")("a keys directory replaced by a symlin
   expect(readdirSync(real)).toHaveLength(0);
 });
 
+test.skipIf(process.platform === "win32")("an attacker-owned link in a sticky world-writable directory is refused before any mkdir or chmod", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const shared = join(home, "shared");
+  const target = join(home, "target");
+  mkdirSync(shared, { mode: 0o700 });
+  mkdirSync(target, { mode: 0o700 });
+  chmodSync(target, 0o755);
+  const link = join(shared, "link");
+  symlinkSync(target, link);
+  // Bun's chmod drops the sticky bit (measured on bun 1.3.10), so a node child
+  // installs the precondition while the code under test observes it.
+  const chmod = spawnSync("node", ["-e", `require("node:fs").chmodSync(${JSON.stringify(shared)}, 0o1777)`], {
+    timeout: 10_000,
+  });
+  expect(chmod.status).toBe(0);
+  expect(statSync(shared).mode & 0o1000).toBe(0o1000);
+  const uid = process.getuid!();
+  const created: string[] = [];
+  setAgentKeyFileTestHooks({
+    // The suite cannot chown a link; the seam reports another owner for it.
+    componentOwner: (path) => (path === link ? uid + 1 : undefined),
+    beforeKeysDirCreate: (dir) => {
+      created.push(dir);
+    },
+  });
+  let caught: unknown;
+  try {
+    ensureAgentKeysDir(`${link}/keys`);
+  } catch (error) {
+    caught = error;
+  } finally {
+    setAgentKeyFileTestHooks(undefined);
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain(`symbolic-link component ${link} owned by uid ${uid + 1}`);
+  expect(created).toEqual([]);
+  expect(existsSync(join(target, "keys"))).toBe(false);
+  expect(statSync(target).mode & 0o777).toBe(0o755);
+});
+
+test.skipIf(process.platform === "win32")("an alias/../ path is refused through the link before any directory is created", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const writable = join(home, "writable");
+  const nested = join(writable, "nested");
+  mkdirSync(nested, { recursive: true, mode: 0o700 });
+  chmodSync(writable, 0o777);
+  const alias = join(home, "alias");
+  symlinkSync(nested, alias);
+  // `alias/..` is `writable` when the kernel follows the link; a check that
+  // normalizes `..` first would land on `home` and miss it.
+  const parent = `${home}/alias/../keys-parent`;
+  const dir = `${parent}/keys`;
+  let caught: unknown;
+  try {
+    ensureAgentKeysDir(dir);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain(`has ancestor ${home}/alias/.. owned by uid`);
+  expect((caught as Error).message).toContain("0777");
+  expect(existsSync(dir)).toBe(false);
+  expect(existsSync(parent)).toBe(false);
+  expect(existsSync(join(home, "keys-parent"))).toBe(false);
+});
+
 test.skipIf(process.platform === "win32")("a key path under a world-writable grandparent is refused and the alternate target receives no key", () => {
   const home = tempDir("flair-keyfile-3077-");
   const writable = join(home, "writable");
@@ -1148,17 +1170,20 @@ test.skipIf(process.platform === "win32")("a key path through chained relative s
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
   expect((caught as Error).message).toContain(`has ancestor ${writable}`);
   expect((caught as Error).message).toContain("0777");
-  expect(existsSync(join(target, "keys"))).toBe(false);
+  // The unsafe ancestor is reached only through the link's target, so the
+  // directory is created before the resolved-ancestor check refuses; no key
+  // is written.
+  expect(readdirSync(join(target, "keys"))).toEqual([]);
 });
 
-test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash is refused at the keys directory check, and a new key is not written", () => {
+test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash is refused before any directory or key is written", () => {
   const root = tempDir("flair-keyfile-3077-");
   const real = join(root, "real");
   mkdirSync(real, { mode: 0o700 });
   const link = join(root, "link");
   symlinkSync(real, link);
   const dir = `${link}/`;
-  ensureAgentKeysDir(dir);
+  expect(() => ensureAgentKeysDir(dir)).toThrow(/is a symlink/);
   let caught: unknown;
   try {
     readOrCreateAgentKey(join(dir, "a.key"), () => Buffer.alloc(32, 5));
@@ -1171,7 +1196,7 @@ test.skipIf(process.platform === "win32")("a symlinked keys directory given with
   expect(readdirSync(real)).toHaveLength(0);
 });
 
-test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash refuses an existing owner-only key at the keys directory check", () => {
+test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash refuses an existing owner-only key before it is read", () => {
   const root = tempDir("flair-keyfile-3077-");
   const real = join(root, "real");
   mkdirSync(real, { mode: 0o700 });
@@ -1180,7 +1205,7 @@ test.skipIf(process.platform === "win32")("a symlinked keys directory given with
   const link = join(root, "link");
   symlinkSync(real, link);
   const dir = `${link}/`;
-  ensureAgentKeysDir(dir);
+  expect(() => ensureAgentKeysDir(dir)).toThrow(/is a symlink/);
   let creates = 0;
   let caught: unknown;
   try {
