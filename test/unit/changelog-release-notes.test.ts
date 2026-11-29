@@ -9,7 +9,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tempDir } from "../helpers/temp-dir.ts";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -205,12 +205,50 @@ describe("parse / lede helpers", () => {
 });
 
 describe("flair#3077 operator fragment", () => {
-  test("release notes keep the recovery guidance and the chmod remedy", () => {
-    const fragment = readFileSync(
-      join(REPO_ROOT, ".changelog", "unreleased", "fixed-3077-prune-and-grant-custody.md"),
-      "utf8",
+  const FRAGMENT = join(REPO_ROOT, ".changelog", "unreleased", "fixed-3077-prune-and-grant-custody.md");
+
+  // The release cut promotes every unreleased fragment into a `## [X.Y.Z]` section
+  // and deletes the fragment (scripts/changelog-fragments.mjs promote). On the
+  // release PR the fragment is gone, so read the promoted section instead: the
+  // same entry, byte-for-byte, under the version that carries it.
+  function promotedSection(): { version: string; section: string } | null {
+    const lines = readFileSync(CHANGELOG, "utf8").split("\n");
+    const sections: { version: string; section: string }[] = [];
+    let version: string | null = null;
+    let body: string[] = [];
+    for (const line of lines) {
+      const header = /^## \[([^\]]+)\]/.exec(line);
+      if (header) {
+        if (version !== null) sections.push({ version, section: body.join("\n") });
+        version = header[1].trim();
+        body = [];
+        continue;
+      }
+      if (version !== null) body.push(line);
+    }
+    if (version !== null) sections.push({ version, section: body.join("\n") });
+    return (
+      sections.find(
+        (s) => s.section.includes("flair keys prune --apply") && s.section.includes("flair mcp grant"),
+      ) ?? null
     );
-    const notes = renderReleaseNotes(`### Fixed\n\n${fragment}`, { version: "0.0.0" });
+  }
+
+  test("release notes keep the recovery guidance and the chmod remedy", () => {
+    let notes: string;
+    if (existsSync(FRAGMENT)) {
+      const fragment = readFileSync(FRAGMENT, "utf8");
+      notes = renderReleaseNotes(`### Fixed\n\n${fragment}`, { version: "0.0.0" });
+    } else {
+      const promoted = promotedSection();
+      if (!promoted) {
+        throw new Error(
+          `flair#3077 operator entry is missing from both ${FRAGMENT} and a CHANGELOG.md version section ` +
+            `(looked for the 'flair keys prune --apply' and 'flair mcp grant' text)`,
+        );
+      }
+      notes = renderReleaseNotes(promoted.section, { version: promoted.version });
+    }
     expect(notes).toContain("id and publicKey");
     expect(notes).toContain("chmod 600");
   });
