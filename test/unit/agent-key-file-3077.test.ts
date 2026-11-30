@@ -935,6 +935,138 @@ test.skipIf(process.platform === "win32")("a keys directory replaced between its
   expect(readdirSync(dir)).toEqual([]);
 });
 
+test.skipIf(process.platform === "win32")("an in-home ancestor replaced by a different real directory before it is tightened is refused, and the replacement keeps its mode", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const flairHome = join(home, ".flair");
+  const inner = join(flairHome, "inner");
+  const dir = join(inner, "keys");
+  mkdirSync(flairHome, { mode: 0o700 });
+  mkdirSync(inner, { mode: 0o700 });
+  chmodSync(inner, 0o775);
+  const innerReal = realpathSync(inner);
+  const moved = `${inner}.moved`;
+  setAgentKeyFileTestHooks({
+    // Stand in for another process replacing the entry between the check and
+    // the mode change with a different real directory at the same path.
+    beforeAncestorTighten: (ancestor) => {
+      if (ancestor !== innerReal) return;
+      renameSync(inner, moved);
+      mkdirSync(inner, { mode: 0o700 });
+      chmodSync(inner, 0o775);
+    },
+  });
+  let caught: unknown;
+  try {
+    withHome(home, () => {
+      ensureAgentKeysDir(dir);
+    });
+  } catch (error) {
+    caught = error;
+  } finally {
+    setAgentKeyFileTestHooks(undefined);
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain(innerReal);
+  expect((caught as Error).message).toContain("changed while it was being checked");
+  expect(statSync(inner).mode & 0o777).toBe(0o775);
+  expect(existsSync(join(inner, "keys"))).toBe(false);
+  expect(statSync(moved).mode & 0o777).toBe(0o775);
+});
+
+test.skipIf(process.platform === "win32")("an in-home ancestor swapped for a symlink before it is tightened is refused, and the outside directory keeps its mode", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const flairHome = join(home, ".flair");
+  const inner = join(flairHome, "inner");
+  const outside = join(home, "outside");
+  const dir = join(inner, "keys");
+  mkdirSync(flairHome, { mode: 0o700 });
+  mkdirSync(inner, { mode: 0o700 });
+  chmodSync(inner, 0o775);
+  mkdirSync(outside, { mode: 0o700 });
+  chmodSync(outside, 0o775);
+  const innerReal = realpathSync(inner);
+  const moved = `${inner}.moved`;
+  setAgentKeyFileTestHooks({
+    // Stand in for a group member swapping the entry between the check and the
+    // mode change: the path now resolves to a directory outside the flair home.
+    beforeAncestorTighten: (ancestor) => {
+      if (ancestor !== innerReal) return;
+      renameSync(inner, moved);
+      symlinkSync(outside, inner);
+    },
+  });
+  let caught: unknown;
+  try {
+    withHome(home, () => {
+      ensureAgentKeysDir(dir);
+    });
+  } catch (error) {
+    caught = error;
+  } finally {
+    setAgentKeyFileTestHooks(undefined);
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain(innerReal);
+  expect(statSync(outside).mode & 0o777).toBe(0o775);
+  expect(existsSync(join(outside, "keys"))).toBe(false);
+  expect(lstatSync(inner).isSymbolicLink()).toBe(true);
+});
+
+test.skipIf(process.platform === "win32")("the keys directory is repaired to 0700 through a symlinked flair home and no ancestor's mode changes", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const target = tempDir("flair-keyfile-3077-target-");
+  symlinkSync(target, join(home, ".flair"));
+  const dir = join(home, ".flair", "keys");
+  mkdirSync(join(target, "keys"), { mode: 0o700 });
+  chmodSync(join(target, "keys"), 0o775);
+  withHome(home, () => {
+    ensureAgentKeysDir(dir);
+  });
+  expect(statSync(join(target, "keys")).mode & 0o777).toBe(0o700);
+  expect(statSync(home).mode & 0o777).toBe(0o700);
+  expect(statSync(target).mode & 0o777).toBe(0o700);
+});
+
+test.skipIf(process.platform === "win32")("an ancestor swapped for a symlink after it is held tightens the held directory, not the link's target", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const flairHome = join(home, ".flair");
+  const inner = join(flairHome, "inner");
+  const outside = join(home, "outside");
+  const dir = join(inner, "keys");
+  mkdirSync(flairHome, { mode: 0o700 });
+  mkdirSync(inner, { mode: 0o700 });
+  chmodSync(inner, 0o775);
+  mkdirSync(outside, { mode: 0o700 });
+  chmodSync(outside, 0o775);
+  const innerReal = realpathSync(inner);
+  const moved = `${inner}.moved`;
+  setAgentKeyFileTestHooks({
+    // Stand in for a swap after the directory has been checked and held: the
+    // descriptor still names the original entry.
+    afterAncestorHeld: (ancestor) => {
+      if (ancestor !== innerReal) return;
+      renameSync(inner, moved);
+      symlinkSync(outside, inner);
+    },
+  });
+  let caught: unknown;
+  try {
+    withHome(home, () => {
+      ensureAgentKeysDir(dir);
+    });
+  } catch (error) {
+    caught = error;
+  } finally {
+    setAgentKeyFileTestHooks(undefined);
+  }
+  // The held original is what the mode change reaches.
+  expect(statSync(outside).mode & 0o777).toBe(0o775);
+  expect(existsSync(join(outside, "keys"))).toBe(false);
+  expect(statSync(moved).mode & 0o777).toBe(0o755);
+  // With the entry swapped, the keys directory at the resolved path is gone.
+  expect((caught as NodeJS.ErrnoException).code).toBe("ENOENT");
+});
+
 test.skipIf(process.platform === "win32")("an ancestor swapped for a symlink after the path is resolved is refused, and the target receives no key", () => {
   const home = tempDir("flair-keyfile-3077-");
   const holder = join(home, "holder");

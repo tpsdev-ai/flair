@@ -108,6 +108,8 @@ export interface AgentKeyFileTestHooks {
   beforeKeysDirOpen?: (dir: string) => void;
   /** Runs after an ancestor is checked and before it is opened to be tightened. */
   beforeAncestorTighten?: (dir: string) => void;
+  /** Runs on the opened ancestor after its identity check and before its mode change. */
+  afterAncestorHeld?: (dir: string) => void;
   /**
    * Reports a component's owner for the written-path check; resolved ancestors
    * use the lstat owner directly. Tests use it to stand in for an owner they
@@ -313,6 +315,7 @@ function tightenAncestor(ancestor: string, checked: Stats): void {
         `keys directory ancestor ${ancestor} changed while it was being checked; retry once the directory is stable`,
       );
     }
+    testHooks?.afterAncestorHeld?.(ancestor);
     const oldMode = held.mode & 0o7777;
     const newMode = oldMode & ~0o022;
     fchmodSync(fd, newMode);
