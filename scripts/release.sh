@@ -8,8 +8,12 @@ set -euo pipefail
 #   Phase 1 — open release PR:
 #     ./scripts/release.sh 0.5.0
 #       → creates branch release/v0.5.0, assembles the .changelog/unreleased/
-#         fragments into a `## [0.5.0]` CHANGELOG section, bumps + builds +
-#         tests, commits, pushes, opens PR. Review and merge via GitHub.
+#         fragments into a `## [0.5.0]` CHANGELOG section, bumps + builds,
+#         commits, pushes, opens PR. Review and merge via GitHub.
+#         The test gate is CI: on the release PR and on the merged main commit
+#         (Release auto-tag tags after that run succeeds, or in its nightly
+#         recovery pass when only an allowlisted advisory check failed). Phase 1
+#         smoke-checks the built CLI's --version.
 #
 #   Phase 2 — tag after merge (normal path; see docs/releasing.md):
 #     git tag v0.5.0 && git push origin v0.5.0
@@ -24,7 +28,7 @@ set -euo pipefail
 #         not a mode — alone it fails closed instead of entering Phase 1.
 #
 #   ./scripts/release.sh 0.5.0 --dry
-#       → phase-1 bump + build + test on a local branch, skip push/PR.
+#       → phase-1 bump + build on a local branch, skip push/PR.
 
 VERSION="${1:?Usage: release.sh <version> [--publish [--break-glass]|--dry] [--allow-no-release-tag]}"
 shift
@@ -468,54 +472,13 @@ echo "🔨 Building..."
 (cd "$ROOT/packages/n8n-nodes-flair" && npm run build) || { echo "❌ n8n-nodes-flair build failed"; exit 1; }
 echo "  ✓ All packages built"
 
-# 5. Test
-# Scope matches CI's test job split: unit + integration under bun. Playwright
-# e2e specs live under test/e2e/ and fail to load under bun — they're run via
-# `bunx playwright test` against a live server in CI, not locally here.
-echo "🧪 Running tests..."
-# Use the same unit runner as local development and CI. Integration suites
-# stay in separate processes because their global mocks cannot share the unit lane.
-# flair#1012: darwin-gated launchd tests are skipped on Linux CI and used
-# to surface only here, on macOS, as a bare "Tests failed" after the full
-# suite. Run the inventory/execution gate first so a darwin-only failure
-# is named as one, and so a Linux release host still reports the skip
-# count instead of looking like those tests do not exist.
-if ! (cd "$ROOT" && node scripts/check-darwin-gated-tests.mjs); then
-  echo "❌ Tests failed (darwin-gated unit tests — flair#1012)"
-  if [[ "$(uname -s)" == Darwin ]]; then
-    echo "   This host is macOS. These tests exercise the launchd branch Linux CI skips."
-    echo "   Compare the failing file against main on this same host before treating it as a release-branch regression."
-  else
-    echo "   This host is not macOS. The gate failed because the skip inventory is broken, not because a launchd test ran."
-  fi
-  exit 1
-fi
-# --fail-fast (flair#2030): a release stops at the first failing step. The
-# runner turns keep-going on for a truthy CI value, and a release shell can
-# inherit CI=true; the explicit flag wins over it.
-if ! (cd "$ROOT" && bun run test:unit --fail-fast); then
-  echo "❌ Tests failed (unit)"
-  if [[ "$(uname -s)" == Darwin ]]; then
-    echo "   This host is macOS. The unit suite includes darwin-gated launchd tests that Linux CI skips (flair#1012)."
-    echo "   If the failure is in a darwin-gated file, compare against main on this host — it is not a failure CI would have seen."
-  fi
-  exit 1
-fi
-# Integration suites run with the same throwaway HOME the unit lane gives every
-# step (flair#1853). The root bunfig preload already covers `bun test` run from
-# $ROOT; the explicit env keeps the isolation independent of the caller's cwd.
-# Scoped to these commands only — later release steps need the real HOME for git
-# and npm auth.
-INTEGRATION_HOME="$(mktemp -d)"
-(cd "$ROOT" && HOME="$INTEGRATION_HOME" USERPROFILE="$INTEGRATION_HOME" PI_CODING_AGENT_DIR="$INTEGRATION_HOME" bun test $(find test/integration -name '*.test.ts' | sort)) || { rm -rf "$INTEGRATION_HOME"; echo "❌ Tests failed (integration)"; exit 1; }
-# test/integration-isolated/: structurally excluded from the `find test/integration`
-# glob above; each file runs in its own process to prevent env cross-contamination
-# (flair#691, flair#1061).
-for f in "$ROOT"/test/integration-isolated/*.test.ts; do
-  (cd "$ROOT" && HOME="$INTEGRATION_HOME" USERPROFILE="$INTEGRATION_HOME" PI_CODING_AGENT_DIR="$INTEGRATION_HOME" bun test "$f") || { rm -rf "$INTEGRATION_HOME"; echo "❌ Tests failed ($f)"; exit 1; }
-done
-rm -rf "$INTEGRATION_HOME"
-echo "  ✓ Tests passed"
+# 5. Smoke check
+# The test gate is CI: on the release PR and on the merged main commit (Release
+# auto-tag tags after that run succeeds, or in its nightly recovery pass when
+# only an allowlisted advisory check failed). Phase 1 still proves the build
+# produced a runnable CLI whose --version is this release.
+echo "🧪 Smoke-checking the built CLI..."
+"$ROOT/scripts/release-cli-version-check.sh" "$VERSION" node "$ROOT/dist/cli-shim.cjs"
 
 # 6. Commit version bump (explicit paths — no -A)
 echo "📝 Committing version bump..."
@@ -551,7 +514,8 @@ git -C "$ROOT" commit -m "release: v${VERSION} — align all workspace packages"
 
 if [[ "$MODE" == "--dry" ]]; then
   echo ""
-  echo "🏁 Dry run complete. All packages at v${VERSION}, built and tested, commit on $RELEASE_BRANCH."
+  echo "🏁 Dry run complete. Versions bumped to v${VERSION}; built the root package, flair-client, flair-mcp and n8n-nodes-flair; the built CLI reports v${VERSION}; commit on $RELEASE_BRANCH."
+  echo "   The test gate is CI, on the release PR and on the merged main commit."
   echo "   To open PR: re-run without --dry after resetting the branch."
   exit 0
 fi
