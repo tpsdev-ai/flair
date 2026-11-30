@@ -827,7 +827,7 @@ test.skipIf(process.platform === "win32")("a refused ancestor leaves an existing
   expect(statSync(written).mode & 0o777).toBe(0o755);
 });
 
-test.skipIf(process.platform === "win32")("a symlinked flair home tightens nothing: a group-writable directory in its target is refused and keeps its mode", () => {
+test.skipIf(process.platform === "win32")("a symlinked flair home tightens no ancestor: a group-writable ancestor in its target is refused and keeps its mode", () => {
   const home = tempDir("flair-keyfile-3077-");
   const target = tempDir("flair-keyfile-3077-target-");
   const child = join(target, "sub");
