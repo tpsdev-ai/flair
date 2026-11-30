@@ -33,16 +33,16 @@ bun run test:unit --keep-going  # run every step; report all failures at the end
 bun run test:unit --fail-fast   # stop at the first failure, even when CI is set
 ```
 
-`bun run test` and `npm test` use this same runner. CI and the release script
-also call it. It builds `flair-client` before package consumers and runs each
+`bun run test` and `npm test` use this same runner. CI also calls it. It builds
+`flair-client` before package consumers and runs each
 `test/unit-isolated/` file in a fresh process. Locally the runner stops at the
 first failing step and prints it. In keep-going mode it attempts every later step until its time budget runs
 out, reports any step left unrun, and prints one final summary of every failed step, so a PR that breaks two steps
 surfaces both in a single round. Keep-going is on by default when `CI` holds a
 truthy value (nonblank after trimming, excluding `0` and `false` case-insensitively; GitHub Actions sets
 `CI=true`), and CI also passes `--keep-going` explicitly. `--keep-going` forces
-it anywhere; `--fail-fast` forces the first-failure stop even when `CI` is set,
-which is what the release script passes. In keep-going mode a step that runs
+it anywhere; `--fail-fast` forces the first-failure stop even when `CI` is set.
+In keep-going mode a step that runs
 past its time limit (90 s; 360 s for the root unit tests step) is killed and
 counts as a failed step, and the whole lane has a 510 s budget, so the summary is
 expected to print inside the CI job's 10-minute limit even if steps hang, as long
