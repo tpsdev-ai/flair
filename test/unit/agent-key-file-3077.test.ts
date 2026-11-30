@@ -13,10 +13,11 @@
  * publication is reused, not overwritten; a reused key's directory is synced
  * before the key is returned, and a created keys directory repeats its parent
  * sync on the next call; and owned-by-another-user, non-directory and
- * non-regular paths are refused. A keys path's existing components are
- * checked as written before anything is created, and the whole written path
- * again after creation; the resolved directory's ancestors must pass the
- * owner-and-mode rule, and the key is created through the resolved path.
+ * non-regular paths are refused. A keys path's existing components below `/`
+ * are checked as written before anything is created, and the whole written
+ * path again after creation; the resolved directory's ancestors below `/`
+ * must pass the owner-and-mode rule, and the key is created through the
+ * resolved path.
  */
 import { afterEach, describe, expect, mock, test, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";

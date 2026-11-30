@@ -8,10 +8,11 @@
  *
  * POSIX policy:
  *   - before any directory is created or any mode changed, each existing
- *     prefix of the caller's path before the keys directory is checked as
- *     written, one lstat per prefix, stopping at the first missing one; after
- *     the missing directories are created the whole written path is checked
- *     again, never following a link explicitly and never normalizing `..`, so
+ *     prefix below `/` of the caller's path before the keys directory is
+ *     checked as written, one lstat per prefix, stopping at the first missing
+ *     one; after the missing directories are created the whole written path is
+ *     checked again, never following a link explicitly and never normalizing
+ *     `..`, so
  *     the kernel follows earlier links when it resolves a longer prefix. A
  *     symlink component must be owned by the current user or
  *     root; a directory component must be owned by the current user or root
@@ -23,13 +24,16 @@
  *     The keys directory component itself must not be a symlink.
  *   - missing components are created with mode 0700 only after that check
  *     passes, and the keys directory is then resolved with realpath. Every
- *     ancestor of the resolved path must pass the existing owner-and-mode
- *     rule (including the flair-home tightening); the resolved keys directory
- *     must be owned by the current user and is set to 0700 only when group or
- *     world permission bits are present.
- *   - every later operation (temp create, write, fsync through the held
- *     descriptor, link, cleanup and the post-link check) uses the resolved
- *     path, never the caller's path.
+ *     ancestor below `/` of the resolved path must pass the existing
+ *     owner-and-mode rule (including the flair-home tightening); the resolved
+ *     keys directory must be owned by the current user and is set to 0700
+ *     only when group or world permission bits are present.
+ *   - when createAgentKeyFile publishes a new key, every later operation
+ *     (temp create, write, fsync through the held descriptor, link, cleanup
+ *     and the post-link check) uses the resolved path, never the caller's
+ *     path. Rotation writes its backup and staged key in the resolved keys
+ *     directory, replaces the key by rename and syncs that directory by path;
+ *     it has no post-link check.
  *   - provisioning writes a new key to a unique temp file in the keys directory
  *     (O_CREAT|O_EXCL|O_NOFOLLOW, mode 0600), fsynced, then published with a
  *     hard link at the final path, so an occupied path is never overwritten.
@@ -219,10 +223,11 @@ function componentOwner(path: string, st: Stats): number {
 }
 
 /**
- * Prefix strings of `path` from the root through the component before its
- * last one, as written: `..` is kept and no component is resolved explicitly.
- * The kernel follows earlier links when it resolves a longer prefix, so a
- * prefix ending in `..` reports the directory the link actually reaches.
+ * Prefix strings of `path` from its first component below `/` through the
+ * component before its last one, as written: `..` is kept and no component is
+ * resolved explicitly. The kernel follows earlier links when it resolves a
+ * longer prefix, so a prefix ending in `..` reports the directory the link
+ * actually reaches.
  */
 function writtenPrefixesBeforeLast(path: string): string[] {
   const written = path.startsWith(sep) ? path : process.cwd() + sep + path;
@@ -403,9 +408,9 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
 }
 
 /**
- * Step 3: check every ancestor of the resolved path. realpath returned a path
- * without symlinks; an ancestor that is no longer a directory when inspected
- * is refused as changed. Each ancestor then goes through
+ * Step 3: check every ancestor of the resolved path below `/`. realpath
+ * returned a path without symlinks; an ancestor that is no longer a directory
+ * when inspected is refused as changed. Each ancestor then goes through
  * checkAncestorOrTighten: one owned by neither root nor the current user is
  * refused; a group- or world-writable one owned by the current user at or
  * below a real flair home is tightened; any other group- or world-writable
