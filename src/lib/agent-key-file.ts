@@ -25,8 +25,8 @@
  *     passes, and the keys directory is then resolved with realpath. Every
  *     ancestor of the resolved path must pass the existing owner-and-mode
  *     rule (including the flair-home tightening); the resolved keys directory
- *     must be owned by the current user and is repaired to 0700 here, after
- *     the checks.
+ *     must be owned by the current user and is set to 0700 only when group or
+ *     world permission bits are present.
  *   - every later operation (temp create, write, fsync through the held
  *     descriptor, link, cleanup and the post-link check) uses the resolved
  *     path, never the caller's path.
@@ -443,11 +443,11 @@ function resolveAgentKeysDir(keysDir: string): ResolvedKeysDir {
   const uid = currentUid();
   if (uid === undefined) {
     assertKeysDirNotSymlink(keysDir);
-    const path = realpathSync(keysDir);
+    const path = realpathSync.native(keysDir);
     return { path, checked: checkAgentKeysDir(path) };
   }
   checkWrittenKeysPath(keysDir, uid);
-  const path = realpathSync(keysDir);
+  const path = realpathSync.native(keysDir);
   testHooks?.afterResolve?.(path);
   checkResolvedAncestors(keysDir, path, uid);
   const checked = checkAgentKeysDir(path);
@@ -541,10 +541,11 @@ function removePublishedKey(privateKeyPath: string, identity: KeyFileIdentity): 
  * missing `keysDir` (the umask may make it narrower), check the written path
  * again after creation, resolve the keys directory, check the resolved
  * ancestors and the directory itself, and sync the created directory's
- * parent. The keys-directory check repairs an owned directory to 0700. A
- * symlink, a non-directory or another owner is refused. A retry with `keysDir`
- * already present repeats the parent sync. On Windows the directory is created
- * and returned unchecked.
+ * parent. The keys-directory check sets an owned directory to 0700 only when
+ * group or world permission bits are present. A symlink, a non-directory or
+ * another owner is refused. A retry with `keysDir` already present repeats
+ * the parent sync. On Windows the directory is created and returned
+ * unchecked.
  */
 export function ensureAgentKeysDir(keysDir: string): void {
   if (WIN32) {
@@ -575,17 +576,17 @@ export function ensureAgentKeysDir(keysDir: string): void {
     // never saw; check the written path again now that every component exists,
     // and before the keys-directory check can change any mode.
     if (uid !== undefined) checkWrittenKeysPath(keysDir, uid);
-    const resolved = realpathSync(keysDir);
+    const resolved = realpathSync.native(keysDir);
     testHooks?.afterResolve?.(resolved);
     if (uid !== undefined) checkResolvedAncestors(keysDir, resolved, uid);
     checkAgentKeysDir(resolved);
     if (firstCreated !== undefined) {
-      const firstCreatedReal = realpathSync(firstCreated);
+      const firstCreatedReal = realpathSync.native(firstCreated);
       for (let created = keysDir; ; created = dirname(created)) {
         if (created === dirname(created)) break;
         if ([".", ".."].includes(basename(created))) continue;
         syncKeysParent(created, `new keys directory ${keysDir}`);
-        if (realpathSync(created) === firstCreatedReal) break;
+        if (realpathSync.native(created) === firstCreatedReal) break;
       }
     } else {
       // Another process created the directory between the check and this
@@ -595,7 +596,7 @@ export function ensureAgentKeysDir(keysDir: string): void {
     return;
   }
 
-  const resolved = realpathSync(keysDir);
+  const resolved = realpathSync.native(keysDir);
   testHooks?.afterResolve?.(resolved);
   if (uid !== undefined) checkResolvedAncestors(keysDir, resolved, uid);
   checkAgentKeysDir(resolved);
@@ -611,7 +612,7 @@ export function ensureAgentKeysDir(keysDir: string): void {
 function syncKeysParent(created: string, subject: string): void {
   let parent = dirname(created);
   try {
-    parent = realpathSync(parent);
+    parent = realpathSync.native(parent);
     syncAgentKeysDir(parent);
   } catch (error) {
     throw new AgentKeyFileRefusal(

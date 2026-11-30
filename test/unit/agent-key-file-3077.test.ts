@@ -1185,6 +1185,66 @@ test.skipIf(process.platform === "win32")("an alias/../ path is refused through 
   expect(existsSync(join(home, "keys-parent"))).toBe(false);
 });
 
+test.skipIf(process.platform === "win32")("a keys directory written through an alias/.. is created and reused at the directory the kernel reaches", () => {
+  const root = tempDir("flair-keyfile-3077-");
+  mkdirSync(join(root, "a", "b", "real"), { recursive: true, mode: 0o700 });
+  symlinkSync(join(root, "a", "b", "real"), join(root, "alias"));
+  // The kernel reads `alias/..` as the link target's parent; a lexical `..`
+  // reads it as `root`. The fixture's directories are owned by the current
+  // user with mode 0700, so the checks pass.
+  const keysDir = `${root}/alias/../keys`;
+  const keyPath = `${keysDir}/agent.key`;
+  const kernelKeys = join(root, "a", "b", "keys");
+  const seed = Buffer.alloc(32, 5);
+  // Node is the runtime flair ships on, and its `realpathSync.native` follows
+  // the kernel through `alias/..`; drive the real module there from a bundle.
+  const bundle = join(root, "agent-key-file.mjs");
+  const built = spawnSync(
+    "bun",
+    [
+      "build",
+      join(import.meta.dirname, "..", "..", "src", "lib", "agent-key-file.ts"),
+      "--target=node",
+      "--format=esm",
+      "--outfile",
+      bundle,
+    ],
+    { encoding: "utf8", timeout: 60_000 },
+  );
+  expect(built.status, built.stderr).toBe(0);
+  const driver = join(root, "run-key.mjs");
+  writeFileSync(
+    driver,
+    `
+const [, , bundle, keysDir, keyPath] = process.argv;
+const { ensureAgentKeysDir, createAgentKeyFile, readOrCreateAgentKey } = await import(bundle);
+try {
+  ensureAgentKeysDir(keysDir);
+  createAgentKeyFile(keyPath, Buffer.alloc(32, 5));
+  const reused = readOrCreateAgentKey(keyPath, () => {
+    throw new Error("reuse must read the existing key, not create one");
+  });
+  console.log(JSON.stringify({
+    ok: true,
+    created: reused.created,
+    hex: Buffer.from(reused.bytes).toString("hex"),
+  }));
+} catch (error) {
+  console.log(JSON.stringify({ ok: false, error: String(error && error.message || error) }));
+}
+`,
+  );
+  const child = spawnSync("node", [driver, bundle, keysDir, keyPath], { encoding: "utf8", timeout: 20_000 });
+  expect(child.status, child.stderr).toBe(0);
+  expect(JSON.parse(child.stdout.trim().split("\n").at(-1) ?? "{}")).toEqual({
+    ok: true,
+    created: false,
+    hex: seed.toString("hex"),
+  });
+  expect(readFileSync(join(kernelKeys, "agent.key")).equals(seed)).toBe(true);
+  expect(existsSync(join(root, "keys"))).toBe(false);
+}, 120_000);
+
 test.skipIf(process.platform === "win32")("a `..` prefix does not make a writable sibling part of the Flair home, so its keys directory is not created", () => {
   const home = tempDir("flair-keyfile-3077-");
   const flairHome = join(home, ".flair");
