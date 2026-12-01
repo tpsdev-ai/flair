@@ -1079,6 +1079,22 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves glob outside this advisory's affected range (>=13.0.5 <=14.0.5), whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper."
     },
     {
+      "ghsa": "GHSA-37g9-w4hg-h9qr",
+      "package": "ws",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> ws",
+      "reason": "An npm install of flair resolves ws 8.21.3 at node_modules/ws, pulled by harper 5.3.6's exact dependency on ws 8.21.3. 8.21.3 is in this advisory's affected range (>=8.0.0 <8.23.0).",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves ws outside this advisory's affected range (>=8.0.0 <8.23.0), or flair stops depending on harper.",
+      "hoistedNode": "node_modules/ws"
+    },
+    {
       "ghsa": "GHSA-g3hv-75wg-m249",
       "package": "minimatch",
       "severity": "moderate",
