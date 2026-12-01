@@ -1049,6 +1049,36 @@
       "removeWhen": "a @google/adk release's dependency tree resolves glob outside this advisory's affected range (>=9.0.0 <=14.0.1), or the ADK consumer install no longer reports this advisory"
     },
     {
+      "ghsa": "GHSA-qxr8-q827-836c",
+      "package": "glob",
+      "severity": "moderate",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
+      "reason": "Added 2026-12-01. bun.lock resolves glob 13.0.6, pulled by harper's @fastify/static 9.3.0 (^13.0.0) and by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair. 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5), and so is 13.0.7, the newest 13.x release on 2026-12-01, so no release in the same major clears it. Patched releases exist (14.0.6 and later), and a root override could move bun.lock's copy to one, but those are outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob.",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "A dependency PR moves bun.lock's glob to a release outside this advisory's affected range (>=13.0.5 <=14.0.5) with its dependents tested, or every bun.lock dependent declares a patched glob range."
+    },
+    {
+      "ghsa": "GHSA-qxr8-q827-836c",
+      "package": "glob",
+      "severity": "moderate",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> @fastify/static -> glob",
+      "reason": "Added 2026-12-01. harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries glob 13.0.6 at node_modules/harper/node_modules/glob in an npm install of flair (pulled by @fastify/static 9.3.0, ^13.0.0). 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5); the patched releases (14.0.6 and later) are outside @fastify/static's ^13.0.0. harper 5.4.2, npm's latest harper on 2026-12-01, also bundles glob 13.0.6. flair does not import glob.",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves glob outside this advisory's affected range (>=13.0.5 <=14.0.5), whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper."
+    },
+    {
       "ghsa": "GHSA-g3hv-75wg-m249",
       "package": "minimatch",
       "severity": "moderate",
