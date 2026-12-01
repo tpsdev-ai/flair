@@ -1058,7 +1058,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
-      "reason": "Added 2026-12-01. bun.lock resolves glob 13.0.6, pulled by harper's @fastify/static 9.3.0 (^13.0.0) and by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair. 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5), and so is 13.0.7, the newest 13.x release on 2026-12-01, so no release in the same major clears it. Patched releases exist (14.0.6 and later), and a root override could move bun.lock's copy to one, but those are outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob.",
+      "reason": "Added 2026-12-01. bun.lock resolves glob 13.0.6, pulled by harper's @fastify/static 9.3.0 (^13.0.0) and by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair. 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5), and so is 13.0.7, the newest 13.x release on 2026-12-01, so no newer 13.x release available on 2026-12-01 clears it. Patched releases exist (14.0.6 and later), and a root override could move bun.lock's copy to one, but those are outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob.",
       "added": "2026-12-01",
       "expires": "2027-01-16",
       "removeWhen": "A dependency PR moves bun.lock's glob to a release outside this advisory's affected range (>=13.0.5 <=14.0.5) with its dependents tested, or every bun.lock dependent declares a patched glob range."
