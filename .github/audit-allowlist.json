@@ -636,7 +636,7 @@
       "removeWhen": "harper ships a build resolving stream-json > 3.5.0, or flair stops depending on harper; re-check this entry if harper moves to a stream-json major that includes the JSONC parser."
     },
     {
-      "ghsa": "GHSA-86w9-cpqp-85rv",
+      "ghsa": "GHSA-2g46-22mc-6gwp",
       "package": "node-forge",
       "severity": "high",
       "class": "vendor-pinned",
@@ -645,10 +645,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "Re-classed 2026-11-01 from no-patch-published: node-forge 1.4.1, published 2026-10-27, is the first release outside the affected range (<=1.4.0). harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "Replaces GHSA-86w9-cpqp-85rv, which GitHub withdrew on 2026-12-01 as a duplicate of this advisory (affected <=1.4.0, first patched 1.4.1); added and overCapApproval carry over from that entry. harper 5.3.6, the version flair pins (package.json:69), bundles node-forge at node_modules/harper/node_modules/node-forge in an npm install of flair. bun.lock resolves node-forge 1.4.3 through the root override. flair does not import node-forge.",
       "added": "2026-10-02",
       "expires": "2027-01-16",
-      "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
         "reason": "harper 5.4.1 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
