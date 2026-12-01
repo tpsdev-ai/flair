@@ -43,6 +43,7 @@ Useful flags:
 ```bash
 flair init --agent mybot           # name the agent (--agent-id also works)
 flair init --agent myagent --client claude-code    # wire one specific MCP client
+flair init --agent mybot --client claude-code,codex # wire several, comma-separated
 flair init --agent myagent --no-mcp                # instance + agent only, skip MCP wiring
 flair init --agent myagent --skip-smoke            # skip the MCP smoke test
 flair init --skip-start            # do not start Harper; with --agent, defer registration
@@ -63,8 +64,6 @@ flair uninstall --purge   # remove data, keys, secrets, schedulers, and client w
 ```
 
 On macOS init writes `~/Library/LaunchAgents/ai.tpsdev.flair.<hash>.plist`. Once loaded, launchd starts it on login and restarts it on crash. Linux init writes no systemd unit.
-
-On macOS after a fresh init, run `flair restart` before `flair stop` to hand the directly started process to launchd ([#3067](https://github.com/tpsdev-ai/flair/issues/3067)).
 
 ### Docker
 

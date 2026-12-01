@@ -13,7 +13,7 @@
  * non-strict entry into the strict check.
  */
 import { Command } from "commander";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 
 import { dirname, join } from "node:path";
 import nacl from "tweetnacl";
@@ -54,7 +54,11 @@ import {
 } from "../lib/mcp-enable.js";
 import { resolveHome } from "../lib/home.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
+import { AgentKeyPathRefusal } from "../lib/key-dir.js";
 import { agentHomeEndpoint, resolveTargetInstanceId } from "../lib/agent-home.js";
+import { createAgentKeyFile, ensureAgentKeysDir, type KeyFileIdentity } from "../lib/agent-key-file.js";
+import { writeConfirmed } from "../lib/instance-identity-row.js";
+import { proveLocalInstancePair, type LocalInstancePairProof } from "../lib/local-instance-pair.js";
 
 export type McpCli = {
   resolveOpsPort: (opts: { opsPort?: string | number; port?: string | number }) => number;
@@ -233,6 +237,19 @@ export class McpClientNotFoundError extends Error {
   }
 }
 
+/** The instance selection the grant ran with. Recovery advice echoes it so a
+ *  later command reaches the SAME instance, not whichever one the operator's
+ *  default config resolves. The CLI proves an explicit `--port`/operations pair
+ *  names one local instance before it passes the `--port` on. */
+export interface McpGrantTarget {
+  /** The proven canonical HTTP port, when the operator named --port (the pair check's value, not the raw input). */
+  port?: string;
+  /** The operations port the grant used. */
+  opsPort?: string;
+  /** The operations URL the caller named, when it passed a URL instead of a port. */
+  opsUrl?: string;
+}
+
 export interface McpGrantParams {
   name: string;
   keysDir: string;
@@ -241,6 +258,8 @@ export interface McpGrantParams {
   opsPortOrUrl: number | string;
   adminUser: string;
   adminPass: string;
+  /** The instance the grant targets, for the recovery advice it may print. */
+  target?: McpGrantTarget;
 }
 
 export interface McpGrantDeps {
@@ -248,11 +267,98 @@ export interface McpGrantDeps {
   now?: () => string;
   /** Injectable Ed25519 keypair generator (tests only; defaults to tweetnacl). */
   generateKeyPair?: () => { publicKey: Uint8Array; secretKey: Uint8Array };
+  unlinkKeyFile?: (path: string) => void;
+  /** Injectable lstat for the pre-removal identity check (tests only). */
+  lstatKeyFile?: (path: string) => Stats;
 }
 
 export interface McpGrantResult {
   entry: McpClientManifestEntry;
   config: Record<string, unknown>;
+}
+
+/** The instance a grant used, for the recovery advice: an operations URL in
+ *  `opsPortOrUrl` decides it, otherwise the caller's explicit target, else the
+ *  port carried by `opsPortOrUrl`. A URL's advice never names a conflicting
+ *  local target. */
+function grantAdviceTarget(params: McpGrantParams): McpGrantTarget | undefined {
+  if (typeof params.opsPortOrUrl === "number") return params.target ?? { opsPort: String(params.opsPortOrUrl) };
+  try {
+    new URL(params.opsPortOrUrl);
+    return { opsUrl: `${params.opsPortOrUrl.replace(/\/$/, "")}/` };
+  } catch {
+    return params.target;
+  }
+}
+
+/**
+ * The ONE rule for recovering an Agent row a failed grant may have written.
+ * An uncertain error prints this grant's expected Agent id and publicKey on
+ * both target paths. The local path adds the `flair agent remove` command,
+ * which the advice permits only after the operator checks the row's id and
+ * publicKey, because it also deletes the Agent's Memory and Soul rows, so a
+ * row that belongs to another principal must not be removed.
+ * The URL path names the URL and keeps the key files until the Agent row is
+ * confirmed absent. The same text serves the unacknowledged-insert path and
+ * the unacknowledged-delete path.
+ */
+function agentRowRemovalAdvice(params: {
+  name: string;
+  publicKey: string;
+  privPath: string;
+  pubPath: string;
+  target?: McpGrantTarget;
+}): string {
+  const { name, publicKey, privPath, pubPath } = params;
+  const port = params.target?.port;
+  const opsPort = params.target?.opsPort;
+  const opsUrl = params.target?.opsUrl;
+  const removeFlags = `${port ? ` --port ${port}` : ""}${opsPort ? ` --ops-port ${opsPort}` : ""} --keep-keys`;
+  const check = opsUrl
+    ? `read the Agent row through this grant's operations endpoint ${opsUrl} (database 'flair', table 'Agent', id '${name}')`
+    : port
+      ? `check the Agent row with \`FLAIR_URL=http://127.0.0.1:${port}/ flair agent show ${name} --json\``
+      : opsPort
+        ? `read the Agent row through this grant's operations endpoint http://127.0.0.1:${opsPort}/ (database 'flair', table 'Agent', id '${name}')`
+        : `read the Agent row the grant targeted`;
+  if (opsUrl) {
+    return (
+      `${check}; this grant attempted to insert Agent id '${name}' and publicKey '${publicKey}'; ` +
+      `keep this grant's key files at ${privPath} and ${pubPath} until the Agent row is confirmed absent`
+    );
+  }
+  if (!port && !opsPort) {
+    return `${check}; remove only this grant's key files at ${privPath} and ${pubPath}`;
+  }
+  return (
+    `${check}, then remove it with \`flair agent remove ${name}${removeFlags}\` only if the row's id is '${name}' ` +
+    `and its publicKey is '${publicKey}'; once the Agent row is gone, remove only this grant's key files at ${privPath} and ${pubPath}`
+  );
+}
+
+function preflightMcpGrantKeyPaths(name: string, keysDir: string): { privPath: string; pubPath: string } {
+  if (!isValidAgentId(name) || !/^[a-zA-Z0-9]/.test(name)) {
+    throw new Error(`Invalid machine client name '${name}' — ${invalidAgentIdMessage(name)}; must start with a letter or digit.`);
+  }
+  const privPath = privKeyPath(name, keysDir);
+  const pubPath = pubKeyPath(name, keysDir);
+  // An occupied path may retain an existing mode and contents; refuse it
+  // before key generation or network requests.
+  const existingKeyPaths: string[] = [];
+  for (const path of [privPath, pubPath]) {
+    try {
+      lstatSync(path);
+      existingKeyPaths.push(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  if (existingKeyPaths.length > 0) {
+    throw new Error(
+      `Key file ${existingKeyPaths.join(", ")} already exists — remove it, or grant under another name.`,
+    );
+  }
+  return { privPath, pubPath };
 }
 
 /**
@@ -282,94 +388,228 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     throw new McpClientNameExistsError(name);
   }
 
+  const { privPath, pubPath } = preflightMcpGrantKeyPaths(name, keysDir);
+
   // Defense-in-depth: refuse to silently reuse/clobber an unrelated
   // pre-existing Agent id (e.g. a human-run principal sharing this name).
   const opsUrl = typeof opsPortOrUrl === "number" ? `http://127.0.0.1:${opsPortOrUrl}/` : `${opsPortOrUrl.replace(/\/$/, "")}/`;
   const authHeader = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
-  const existingRes = await fetchImpl(opsUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: authHeader },
-    body: JSON.stringify({
-      operation: "search_by_value",
-      database: "flair",
-      table: "Agent",
-      search_attribute: "id",
-      search_value: name,
-      get_attributes: ["id"],
-    }),
-  });
-  if (existingRes.ok) {
-    const existing = await existingRes.json().catch(() => []);
-    if (Array.isArray(existing) && existing.length > 0) {
-      throw new McpClientAgentIdCollisionError(name);
-    }
+  // The lookup must answer with a 2xx and a list: an error, a transport
+  // failure or an unreadable body cannot prove the id is free, so the grant
+  // refuses here, before any key or Agent record write.
+  let existingRes: Response;
+  try {
+    existingRes = await fetchImpl(opsUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: authHeader },
+      body: JSON.stringify({
+        operation: "search_by_value",
+        database: "flair",
+        table: "Agent",
+        search_attribute: "id",
+        search_value: name,
+        get_attributes: ["id"],
+      }),
+    });
+  } catch (lookupError) {
+    const reason = lookupError instanceof Error ? lookupError.message : String(lookupError);
+    throw new Error(
+      `Could not check whether Agent '${name}' already exists: ${reason}; refusing the grant before any key or Agent record write.`,
+      { cause: lookupError },
+    );
+  }
+  if (!existingRes.ok) {
+    const text = await existingRes.text().catch(() => "");
+    throw new Error(
+      `Could not check whether Agent '${name}' already exists (status ${existingRes.status}${text ? `: ${text}` : ""}); ` +
+        `refusing the grant before any key or Agent record write.`,
+    );
+  }
+  let existing: unknown;
+  try {
+    existing = await existingRes.json();
+  } catch {
+    throw new Error(
+      `Could not check whether Agent '${name}' already exists (status ${existingRes.status}, unreadable lookup response); ` +
+        `refusing the grant before any key or Agent record write.`,
+    );
+  }
+  if (!Array.isArray(existing)) {
+    throw new Error(
+      `Could not check whether Agent '${name}' already exists (status ${existingRes.status}, non-list lookup response); ` +
+        `refusing the grant before any key or Agent record write.`,
+    );
+  }
+  if (existing.length > 0) {
+    throw new McpClientAgentIdCollisionError(name);
   }
 
-  mkdirSync(keysDir, { recursive: true });
-  const privPath = privKeyPath(name, keysDir);
-  const pubPath = pubKeyPath(name, keysDir);
+  ensureAgentKeysDir(keysDir);
   const kp = generateKeyPair();
   const seed = kp.secretKey.slice(0, 32);
   const pubKeyB64url = b64url(kp.publicKey);
 
-  writeFileSync(privPath, Buffer.from(seed), { mode: 0o600 });
-  chmodSync(privPath, 0o600);
-  writeFileSync(pubPath, Buffer.from(kp.publicKey));
-
-  const nowIso = now();
-  // flair#2433 — the new Agent row's home is THIS instance's federation id,
-  // resolved through the one shared rule; a create stamps it.
-  const home = await resolveTargetInstanceId(agentHomeEndpoint(opsUrl, adminUser, adminPass, fetchImpl));
-  const insertRes = await fetchImpl(opsUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: authHeader },
-    body: JSON.stringify({
-      operation: "insert",
-      database: "flair",
-      table: "Agent",
-      records: [{
-        id: name,
-        name,
-        type: "agent",
-        kind: "agent",
-        status: "active",
-        displayName: name,
-        admin: false,
-        defaultTrustTier: "unverified",
-        runtime: "headless",
-        publicKey: pubKeyB64url,
-        originatorInstanceId: home,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      }],
-    }),
-  });
-  if (!insertRes.ok) {
-    // Roll back the key files we just wrote — nothing left behind locally
-    // on a failed grant.
-    for (const p of [privPath, pubPath]) {
-      try { const { unlinkSync } = await import("node:fs"); unlinkSync(p); } catch { /* best effort */ }
-    }
-    const text = await insertRes.text().catch(() => "");
-    throw new Error(`Failed to create Agent '${name}' via operations API (${insertRes.status}): ${text}`);
-  }
-
-  const clientId = `${issuer.replace(/\/+$/, "")}/MCPClientMetadata/${name}`;
-  const entry: McpClientManifestEntry = {
-    name,
-    agentId: name,
-    clientId,
-    keyFile: privPath,
-    pubKeyFile: pubPath,
-    issuer,
-    createdAt: nowIso,
-    status: "active",
+  const createdKeyFiles: Array<{ path: string; dev: number; ino: number }> = [];
+  const trackKeyFile = (path: string, identity: KeyFileIdentity) => {
+    createdKeyFiles.push({ path, dev: identity.dev, ino: identity.ino });
   };
-  writeMcpClientManifest(manifestPath, [...manifest, entry]);
+  // The row belongs to this grant only when the insert's result body confirms
+  // THIS id through the shared rule this grant's insert and delete use: a readable
+  // body names it in `inserted_hashes`, does not name it in `skipped_hashes`
+  // and carries no `error`. A 2xx alone does not: Harper answers 2xx with the
+  // id skipped when the row already exists, so a status read as a create could
+  // later delete an Agent this grant did not create. Until the body confirms
+  // it, no delete is safe: an error, a timeout, a transport failure or an
+  // unconfirmed result leaves existence unknown.
+  let insertState: "not-sent" | "sent" | "acknowledged" = "not-sent";
+  try {
+    createAgentKeyFile(privPath, Buffer.from(seed), trackKeyFile);
+    createAgentKeyFile(pubPath, Buffer.from(kp.publicKey), trackKeyFile);
 
-  const resource = `${issuer.replace(/\/+$/, "")}/mcp`;
-  const config = buildMcpGrantConfig({ name, resource, keyFile: privPath });
-  return { entry, config };
+    const nowIso = now();
+    // flair#2433 — the new Agent row's home is THIS instance's federation id,
+    // resolved through the one shared rule; a create stamps it.
+    const home = await resolveTargetInstanceId(agentHomeEndpoint(opsUrl, adminUser, adminPass, fetchImpl));
+    insertState = "sent";
+    const insertRes = await fetchImpl(opsUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: authHeader },
+      body: JSON.stringify({
+        operation: "insert",
+        database: "flair",
+        table: "Agent",
+        records: [{
+          id: name,
+          name,
+          type: "agent",
+          kind: "agent",
+          status: "active",
+          displayName: name,
+          admin: false,
+          defaultTrustTier: "unverified",
+          runtime: "headless",
+          publicKey: pubKeyB64url,
+          originatorInstanceId: home,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        }],
+      }),
+    });
+    if (!insertRes.ok) {
+      const text = await insertRes.text().catch(() => "");
+      throw new Error(`Failed to create Agent '${name}' via operations API (${insertRes.status}): ${text}`);
+    }
+    const insertBody = (await insertRes.json().catch(() => null)) as unknown;
+    if (!writeConfirmed(insertBody, "inserted_hashes", name)) {
+      throw new Error(
+        `Failed to create Agent '${name}' via operations API (${insertRes.status}): the result body did not confirm that this insert created the row`,
+      );
+    }
+    insertState = "acknowledged";
+
+    const clientId = `${issuer.replace(/\/+$/, "")}/MCPClientMetadata/${name}`;
+    const entry: McpClientManifestEntry = {
+      name,
+      agentId: name,
+      clientId,
+      keyFile: privPath,
+      pubKeyFile: pubPath,
+      issuer,
+      createdAt: nowIso,
+      status: "active",
+    };
+    writeMcpClientManifest(manifestPath, [...manifest, entry]);
+
+    const resource = `${issuer.replace(/\/+$/, "")}/mcp`;
+    const config = buildMcpGrantConfig({ name, resource, keyFile: privPath });
+    return { entry, config };
+  } catch (error) {
+    // File identity decides eligibility at the check: a path is removed (by path)
+    // only if, when checked, it still names the file this grant created. A path
+    // replaced between that check and the unlink can still be removed; a POSIX
+    // unlink by name cannot close that window. A path that no longer names the
+    // created file, or whose check or unlink fails with an error other than
+    // ENOENT, is named in the error; an absent path (ENOENT) is treated as
+    // already gone and not reported; a created file moved to another name is
+    // not tracked.
+    const cleanupCreatedKeyFiles = (): string[] => {
+      const leftBehind: string[] = [];
+      for (const created of createdKeyFiles) {
+        let current: Stats;
+        try {
+          current = (deps.lstatKeyFile ?? (lstatSync as (path: string) => Stats))(created.path);
+        } catch (statError) {
+          const code = (statError as NodeJS.ErrnoException).code;
+          if (code !== "ENOENT") {
+            leftBehind.push(`${created.path} (not removed: could not check it (${code ?? "lstat failed"}))`);
+          }
+          continue;
+        }
+        if (!current.isFile() || current.dev !== created.dev || current.ino !== created.ino) {
+          leftBehind.push(`${created.path} (not removed: the path no longer names the file this grant created)`);
+          continue;
+        }
+        try {
+          (deps.unlinkKeyFile ?? unlinkSync)(created.path);
+        } catch (cleanupError) {
+          const code = (cleanupError as NodeJS.ErrnoException).code;
+          if (code !== "ENOENT") leftBehind.push(`${created.path} (not removed: ${code ?? "unlink failed"})`);
+        }
+      }
+      return leftBehind;
+    };
+    const message = error instanceof Error ? error.message : String(error);
+    const advice = agentRowRemovalAdvice({
+      name,
+      publicKey: pubKeyB64url,
+      privPath,
+      pubPath,
+      target: grantAdviceTarget(params),
+    });
+    if (insertState === "acknowledged") {
+      let deleted = false;
+      try {
+        const delRes = await fetchImpl(opsUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: authHeader },
+          body: JSON.stringify({ operation: "delete", database: "flair", table: "Agent", ids: [name] }),
+        });
+        if (delRes.ok) {
+          const delBody = await delRes.json().catch(() => null);
+          deleted = writeConfirmed(delBody, "deleted_hashes", name);
+        }
+      } catch {
+        /* deletion not acknowledged */
+      }
+      if (!deleted) {
+        throw new Error(
+          `${message}; Agent '${name}' may exist on the server and its deletion was not acknowledged, ` +
+          `so the key files were kept. ${advice}.`,
+          { cause: error },
+        );
+      }
+      const leftBehind = cleanupCreatedKeyFiles();
+      const outcome = leftBehind.length === 0
+        ? `the Agent '${name}' was deleted and its key files were removed`
+        : `the Agent '${name}' was deleted but key file(s) were kept: ${leftBehind.join("; ")}`;
+      throw new Error(`${message}; ${outcome}`, { cause: error });
+    }
+    if (insertState === "sent") {
+      throw new Error(
+        `${message}; the insert of Agent '${name}' was sent but not acknowledged, so the outcome is unknown: ` +
+        `the Agent row may or may not exist, and it may belong to another principal. No delete was sent and the key files were kept. ${advice}.`,
+        { cause: error },
+      );
+    }
+    if (createdKeyFiles.length > 0) {
+      const leftBehind = cleanupCreatedKeyFiles();
+      const cleanup = leftBehind.length === 0
+        ? "removed the key paths that still named this call's files when checked"
+        : `could not remove key file(s): ${leftBehind.join("; ")}`;
+      throw new Error(`${message}; ${cleanup}`, { cause: error });
+    }
+    throw error;
+  }
 }
 
 export interface McpRevokeParams {
@@ -553,7 +793,16 @@ export function register(program: Command): void {
     .option("--json", "Print machine-readable JSON instead of a human summary")
     .action(async (opts) => {
       const agentId: string = opts.agentId;
-      const keyPath = resolveAgentKeyPath(agentId, opts.keysDir);
+      let keyPath: string | null;
+      try {
+        keyPath = resolveAgentKeyPath(agentId, opts.keysDir);
+      } catch (err) {
+        if (err instanceof AgentKeyPathRefusal) {
+          console.error(`Error: ${err.message}`);
+          process.exit(1);
+        }
+        throw err;
+      }
       if (!keyPath) {
         console.error(
           `Error: no private key found for agent '${agentId}'. Checked --keys-dir, FLAIR_KEY_DIR, ` +
@@ -685,6 +934,14 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
+      const keysDir: string = opts.keysDir ?? defaultKeysDir();
+      try {
+        preflightMcpGrantKeyPaths(name, keysDir);
+      } catch (err: any) {
+        console.error(`Error: ${err.message}`);
+        process.exit(1);
+      }
+
       // Workflow gate: proof `flair mcp enable` has actually run against this
       // instance — a live probe of the OAuth metadata endpoint (flair#756;
       // replaces the old DCR-gate-token presence check, which a CIMD-only
@@ -704,9 +961,40 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
-      const keysDir: string = opts.keysDir ?? defaultKeysDir();
       const manifestPath: string = opts.manifest ?? defaultMcpClientManifestPath();
+      const adminUser = resolveAdminUser(opts.adminUser);
       const opsPort = resolveOpsPort(opts);
+      // The recovery advice can name a --port only for the instance the grant
+      // writes through, so prove the pair names one local instance before any
+      // key or Agent record write (the check local-delete-instance uses for
+      // --port), and echo the proven port: an accepted noncanonical spelling
+      // such as `8123.0` compares equal but is not a valid URL. Without --port
+      // the advice names only the operations endpoint, so there is no pair to
+      // prove.
+      let provenHttpPort: string | undefined;
+      if (opts.port !== undefined) {
+        const authorization = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
+        let pair: LocalInstancePairProof;
+        try {
+          pair = await proveLocalInstancePair(opsPort, authorization);
+        } catch (err) {
+          console.error(
+            `Error: could not prove that --port ${opts.port} and the operations endpoint on ${opsPort} name one instance ` +
+              `(${err instanceof Error ? err.message : String(err)}); refusing the grant before any key or Agent record write.`,
+          );
+          process.exit(1);
+        }
+        if (pair.kind !== "proven" || pair.httpPort !== Number(opts.port)) {
+          const detail = pair.kind === "proven" ? `the operations endpoint records HTTP port ${pair.httpPort}` : pair.detail;
+          console.error(
+            `Error: --port ${opts.port} and the operations endpoint on ${opsPort} do not name one instance ` +
+              `(${detail}); refusing the grant before any key or Agent record write.` +
+              (pair.kind !== "proven" && pair.remedy ? ` ${pair.remedy}` : ""),
+          );
+          process.exit(1);
+        }
+        provenHttpPort = String(pair.httpPort);
+      }
 
       try {
         const { entry, config } = await grantMcpClient({
@@ -715,8 +1003,12 @@ export function register(program: Command): void {
           manifestPath,
           issuer,
           opsPortOrUrl: opsPort,
-          adminUser: resolveAdminUser(opts.adminUser),
+          adminUser,
           adminPass,
+          target: {
+            port: provenHttpPort,
+            opsPort: String(opsPort),
+          },
         });
 
         if (opts.json) {

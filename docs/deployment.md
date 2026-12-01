@@ -29,8 +29,6 @@ flair doctor
 
 `flair init` writes `~/Library/LaunchAgents/ai.tpsdev.flair.<hash>.plist` but starts Flair directly. Once the job is loaded, launchd starts it on login and restarts it on crash.
 
-On macOS after a fresh init, run `flair restart` before `flair stop` to hand the directly started process to launchd ([#3067](https://github.com/tpsdev-ai/flair/issues/3067)).
-
 ```bash
 # Manual control
 flair stop

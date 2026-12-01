@@ -96,8 +96,6 @@ flair uninstall --purge   # remove data, keys, secrets, schedulers, and client w
                           # (the npm package is left; `npm uninstall -g @tpsdev-ai/flair`)
 ```
 
-On macOS after a fresh init, run `flair restart` before `flair stop` to hand the directly started process to launchd ([#3067](https://github.com/tpsdev-ai/flair/issues/3067)).
-
 ### Upgrading
 
 `flair status` and `flair doctor` compare your installed version against the latest published release and print a nudge when you're behind:
@@ -313,20 +311,21 @@ Sign `agentId:timestamp:nonce:METHOD:<path+query>` with the agent's private key.
 
 The second front door, and the one to take if your code already runs on Harper.
 
-Flair *is* a Harper component. Deploy it into the instance your application already runs in and call its resources directly — `await h.post({ agentId, content })` is a **method call**, not a network call. No second service to operate, no HTTP round trip, and no key to distribute: a caller in the same process is already inside the trust boundary and names the agent it is acting as, per call.
+Flair *is* a Harper component. Deploy it into the instance your application already runs in and call its facade directly — `await agent.memory.write(...)` is a **method call**, not a network call. No second service to operate, no HTTP round trip, and no key to distribute: a caller in the same process is already inside the trust boundary and names the agent it is acting as, per call.
 
 Adding it takes nothing away. The HTTP surface keeps serving MCP clients and remote agents exactly as before.
 
 ```javascript
 import { server } from "harper";
-import { agentContext, collectionResource } from "@tpsdev-ai/flair/server";
+import { Flair } from "@tpsdev-ai/flair";
 
-// The RESOURCE — auth, read-scoping, visibility, embedding.
-// Registry keys carry no leading slash: get("Memory"), never get("/Memory").
-const Memory = server.resources.get("Memory").Resource;
+const flair = new Flair(server);
+const agent = flair.as("mybot");
 
-const h = await collectionResource(Memory, agentContext("mybot"));
-await h.post({ agentId: "mybot", content: "...", durability: "standard" });
+await agent.memory.write("deploy runs at 0200 UTC", { durability: "standard" });
+const hits = await agent.recall("deploy schedule", { limit: 5 });   // an array of hits
+const record = await agent.memory.get(hits[0].id);                  // the stored row, or null
+const recent = await agent.memory.search({ limit: 10 });           // an array of at most 10 rows
 ```
 
 `databases.flair.Memory` is the **table** (raw storage); the exported `Memory` class is the **resource**, where auth, read-scoping, visibility and embedding live. `new Memory(...)` is not a substitute for `collectionResource` — a create needs a collection-bound instance only Harper can produce. Both helpers refuse a missing agent id rather than defaulting it, because a resource invoked with no context resolves to Flair's trusted `internal` verdict and runs unfiltered across every agent.
@@ -334,8 +333,6 @@ await h.post({ agentId: "mybot", content: "...", durability: "standard" });
 **This path needs no key at all.** Keys are how an agent *outside* the process proves who it is. Code running inside the same Harper instance asserts identity through the call context instead — `agentContext("mybot")` — which Flair reads and acts on with no signature, no `Agent`-table lookup and no registration. That is deliberate: same-process code could write the storage tables directly, so demanding a signature from it would be theatre. It is also why that id must come from your own server-side state and never from request data.
 
 **→ [Embedding Flair in a Harper app](docs/embedding-in-a-harper-app.md)** — the whole in-process contract, measured against a real instance: resolving the resource, the table-vs-resource distinction that decides whether your memories are scoped at all, N agents in one process, and registering agents with no shell on the node.
-
-The `Flair` facade exported from `@tpsdev-ai/flair` currently returns `{ results: [...] }` from `recall()`, despite its array return type; `memory.get()` can return `{ error: "not found", status: 404 }` for an existing row, and `memory.search()` ignores `limit` ([#3068](https://github.com/tpsdev-ai/flair/issues/3068)).
 
 ### Auth across surfaces
 

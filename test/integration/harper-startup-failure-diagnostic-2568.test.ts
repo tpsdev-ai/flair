@@ -9,9 +9,9 @@
 // install dir (best effort there); this test checks that both the Harper pid
 // and the install dir are gone afterwards.
 //
-// Measured on harper 5.3.1: the harness's banner wait passes on the main
-// thread's "Domain socket listening on" line before the HTTP worker loads
-// components, so both failures surface in the readiness poll.
+// Measured on harper 5.3.1 (and still on harper 5.3.6): the harness's banner
+// wait passes on the main thread's "Domain socket listening on" line before the
+// HTTP worker loads components, so both failures surface in the readiness poll.
 //   - A worker that dies while loading components: Harper logs "HTTP worker
 //     slot 0 exited before ready (thread N, attempt N, phase loading
 //     components)" on every restart, then exits 1 when restarts run out.
@@ -25,6 +25,8 @@ import { join, resolve } from "node:path";
 import { startHarper, stopHarper } from "../helpers/harper-lifecycle";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
+// Harper exhausts its worker restart ladder in ~60 s on a 2-vCPU runner; leave headroom.
+const EXIT_CASE_READINESS_MS = 120_000;
 const componentDirs: string[] = [];
 
 afterAll(() => {
@@ -42,10 +44,14 @@ function probeComponent(name: string, resourcesJs: string): string {
 }
 
 /** Start Harper on `cwd`, expecting the start to fail; returns the error and the wall time. */
-async function failedStart(cwd: string, readinessTimeoutMs?: number): Promise<{ message: string; wallMs: number }> {
+async function failedStart(
+  cwd: string,
+  readinessTimeoutMs?: number,
+  raiseReadinessBudgetFor?: string,
+): Promise<{ message: string; wallMs: number }> {
   const t0 = Date.now();
   try {
-    const inst = await startHarper({ cwd, harperBinDir: REPO_ROOT, readinessTimeoutMs });
+    const inst = await startHarper({ cwd, harperBinDir: REPO_ROOT, readinessTimeoutMs, raiseReadinessBudgetFor });
     await stopHarper(inst);
   } catch (err) {
     // Harper colours parts of its console output (e.g. the pid); compare plain text.
@@ -86,7 +92,11 @@ describe("flair#2568: a real Harper's startup failure names its phase and elapse
     // removes it, the load error is swallowed, the start succeeds, and
     // failedStart throws — loudly, not as a silent pass.
     const cwd = probeComponent("exit", "process._realExit(3);\nexports.Never = class Never {};\n");
-    const { message, wallMs } = await failedStart(cwd);
+    const { message, wallMs } = await failedStart(
+      cwd,
+      EXIT_CASE_READINESS_MS,
+      "flair#2568 worker-exit case: Harper exhausts its restart ladder in about 60 s on a 2-vCPU runner",
+    );
 
     // Harper's actual diagnostic is in the captured output.
     expect(message).toMatch(/HTTP worker slot 0 exited before ready \(thread \d+, attempt \d+, phase loading components\)/);
@@ -101,7 +111,7 @@ describe("flair#2568: a real Harper's startup failure names its phase and elapse
     expect(elapsed).toBeGreaterThan(0);
     expect(elapsed).toBeLessThanOrEqual(wallMs);
     await expectHarperGone(message);
-  }, 150_000);
+  }, 180_000);
 
   test("a worker blocked while loading, before Harper logs any phase: the harness falls back to its own phase", async () => {
     // Blocks the worker thread for 30 s — far past the 8 s readiness deadline

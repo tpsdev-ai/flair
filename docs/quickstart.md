@@ -210,8 +210,6 @@ Soul entries and relevant memories, in one block sized to a token budget. Paste 
 
 ## If you change your mind
 
-On macOS after a fresh init, run `flair restart` before `flair stop` to hand the directly started process to launchd ([#3067](https://github.com/tpsdev-ai/flair/issues/3067)).
-
 ```bash
 flair stop              # stop the service, keep data
 flair restart           # restart

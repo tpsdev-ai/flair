@@ -9,7 +9,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tempDir } from "../helpers/temp-dir.ts";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -201,6 +201,65 @@ describe("parse / lede helpers", () => {
     expect(ledeForEntry(entry)).toBe(
       "n8n-nodes-flair's credential Base URL default now matches Flair's stock port",
     );
+  });
+});
+
+describe("flair#3077 operator fragment", () => {
+  const FRAGMENT = join(REPO_ROOT, ".changelog", "unreleased", "fixed-3077-prune-and-grant-custody.md");
+  /** The warning is scoped to the paths whose error prints the grant's key;
+   *  a lookup or pre-insert refusal prints none. Uncertain errors print the
+   *  expected id and publicKey on both paths; the local path adds `agent
+   *  remove`, which the advice permits only after the operator checks the
+   *  row's id and publicKey, and the URL path names the URL and keeps the
+   *  key files until the Agent row is confirmed absent. Pin the scope on
+   *  both the unreleased fragment and a promoted CHANGELOG entry. */
+  const SCOPED = "whose error says the Agent insert or its deletion was not acknowledged";
+
+  // The release cut promotes the unreleased fragments into a `## [X.Y.Z]` section
+  // and deletes them (scripts/changelog-fragments.mjs promote). On the release PR
+  // the fragment is gone, so read the promoted section that carries the entry.
+  function promotedSection(): { version: string; section: string } | null {
+    const lines = readFileSync(CHANGELOG, "utf8").split("\n");
+    const sections: { version: string; section: string }[] = [];
+    let version: string | null = null;
+    let body: string[] = [];
+    for (const line of lines) {
+      const header = /^## \[([^\]]+)\]/.exec(line);
+      if (header) {
+        if (version !== null) sections.push({ version, section: body.join("\n") });
+        version = header[1].trim();
+        body = [];
+        continue;
+      }
+      if (version !== null) body.push(line);
+    }
+    if (version !== null) sections.push({ version, section: body.join("\n") });
+    return (
+      sections.find(
+        (s) => s.section.includes("flair keys prune --apply") && s.section.includes("flair mcp grant"),
+      ) ?? null
+    );
+  }
+
+  test("release notes keep the recovery guidance and the chmod remedy", () => {
+    let notes: string;
+    if (existsSync(FRAGMENT)) {
+      const fragment = readFileSync(FRAGMENT, "utf8");
+      notes = renderReleaseNotes(`### Fixed\n\n${fragment}`, { version: "0.0.0" });
+      expect(notes).toContain(SCOPED);
+    } else {
+      const promoted = promotedSection();
+      if (!promoted) {
+        throw new Error(
+          `flair#3077 operator entry is missing from both ${FRAGMENT} and a CHANGELOG.md version section ` +
+            `(looked for the 'flair keys prune --apply' and 'flair mcp grant' text)`,
+        );
+      }
+      notes = renderReleaseNotes(promoted.section, { version: promoted.version });
+      expect(notes).toContain(SCOPED);
+    }
+    expect(notes).toContain("id and publicKey");
+    expect(notes).toContain("chmod 600");
   });
 });
 

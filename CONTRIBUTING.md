@@ -33,16 +33,16 @@ bun run test:unit --keep-going  # run every step; report all failures at the end
 bun run test:unit --fail-fast   # stop at the first failure, even when CI is set
 ```
 
-`bun run test` and `npm test` use this same runner. CI and the release script
-also call it. It builds `flair-client` before package consumers and runs each
+`bun run test` and `npm test` use this same runner. CI also calls it. It builds
+`flair-client` before package consumers and runs each
 `test/unit-isolated/` file in a fresh process. Locally the runner stops at the
 first failing step and prints it. In keep-going mode it attempts every later step until its time budget runs
 out, reports any step left unrun, and prints one final summary of every failed step, so a PR that breaks two steps
 surfaces both in a single round. Keep-going is on by default when `CI` holds a
 truthy value (nonblank after trimming, excluding `0` and `false` case-insensitively; GitHub Actions sets
 `CI=true`), and CI also passes `--keep-going` explicitly. `--keep-going` forces
-it anywhere; `--fail-fast` forces the first-failure stop even when `CI` is set,
-which is what the release script passes. In keep-going mode a step that runs
+it anywhere; `--fail-fast` forces the first-failure stop even when `CI` is set.
+In keep-going mode a step that runs
 past its time limit (150 s by default; 450 s for root unit shards and 360 s for n8n) is killed and
 counts as a failed step. The CI job has a 22-minute limit, with 120 s reserved
 for guards, reporting, and post-lane steps. Its budget is derived from
@@ -151,7 +151,7 @@ Releases are two-phase. **Phase 1** opens the version-bump PR; **phase 2** stage
 package to npm from CI — no local npm login. Full runbook: [docs/releasing.md](docs/releasing.md).
 
 ```bash
-# Phase 1 — open the release PR (bumps every workspace package, builds, tests)
+# Phase 1 — open the release PR (bumps versions, builds, smoke-checks the CLI)
 ./scripts/release.sh 0.7.0
 # ... review and merge the PR on GitHub ...
 
