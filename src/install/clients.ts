@@ -21,6 +21,32 @@
 
 export type ClientId = "claude-code" | "codex" | "gemini" | "cursor" | "antigravity" | "pi";
 
+/** Every client `flair init --client` can name, in the order its help lists them. */
+export const CLIENT_IDS: readonly ClientId[] = ["claude-code", "codex", "gemini", "cursor", "antigravity", "pi"];
+
+/**
+ * Parse `flair init --client` when its value is neither `all` nor `none`: one
+ * client id, or several separated by commas (flair#3200). Each entry is
+ * trimmed, and a repeated id is kept once, at its first position. An empty
+ * entry, an unknown id, or `all` / `none` inside a list is refused with the
+ * message the caller prints.
+ */
+export function parseClientList(value: string): { clients: ClientId[] } | { error: string } {
+  const clients: ClientId[] = [];
+  for (const raw of value.split(",")) {
+    const entry = raw.trim();
+    if (entry === "all" || entry === "none") {
+      return { error: `Client "${entry}" cannot be combined with other clients: pass flair init --client ${entry} on its own.` };
+    }
+    if (!(CLIENT_IDS as readonly string[]).includes(entry)) {
+      const shown = entry === "" ? "(empty entry)" : entry;
+      return { error: `Unknown client: ${shown}. Valid: claude-code, codex, gemini, cursor, antigravity, pi, all, none` };
+    }
+    if (!clients.includes(entry as ClientId)) clients.push(entry as ClientId);
+  }
+  return { clients };
+}
+
 /**
  * The env block every wire function writes into a client's MCP server config.
  * `FLAIR_CLIENT` (flair#718 authorship-provenance) is OPTIONAL and additive —

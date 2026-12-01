@@ -54,7 +54,9 @@ function allTestFiles(dir = join(REPO_ROOT, "test")): string[] {
 function ciTestTargetsFromText(text: string): { dirs: string[]; rootGlob: boolean } {
   const dirs = new Set<string>();
   let rootGlob = false;
-  for (const m of text.matchAll(/bun test ((?:[^\s|&;`\n]+\s*)+)/g)) {
+  // One line only: whitespace that spans a newline runs into a following
+  // comment and credits whatever directory the comment names.
+  for (const m of text.matchAll(/bun test ((?:[^\s|&;`\n]+[ \t]*)+)/g)) {
     for (const target of m[1].trim().split(/\s+/)) {
       if (target === "test/*.test.ts") rootGlob = true;
       else if (target.startsWith("test/")) dirs.add(target.replace(/\/$/, ""));
@@ -97,14 +99,14 @@ function sharedUnitFiles(text: string): Set<string> {
 /**
  * Detect file-by-file shell loops that run test files in isolated directories.
  *
- * Pattern: `for f in test/<dir>/*.test.ts; do bun test "$f"` (in workflows)
- *          `for f in "$ROOT"/test/<dir>/*.test.ts; do` (in release.sh)
+ * Pattern: a `for f in test/<dir>/*.test.ts; do` header in workflow text. The
+ * match is syntactic: it does not check that the line runs or that the loop
+ * body runs `bun test` (#3208).
  *
- * Returns the repo-relative directories these loops cover. This replaces the
- * hand-maintained `loopRun` allowlist (flair#1063) — coverage is now derived
- * from what CI actually does, not from a list someone must edit.
+ * Returns the repo-relative directories these loops cover. Only workflow text
+ * is read; release.sh is not a coverage source.
  */
-function loopRunDirsFromText(workflowText: string, releaseScriptText: string): string[] {
+function loopRunDirsFromText(workflowText: string): string[] {
   const dirs = new Set<string>();
 
   // Workflow: `for f in test/<dir>/*.test.ts; do` inside a YAML `run:` block
@@ -112,18 +114,11 @@ function loopRunDirsFromText(workflowText: string, releaseScriptText: string): s
     dirs.add(m[1]);
   }
 
-  // Release script: `for f in "$ROOT"/test/<dir>/*.test.ts; do`
-  for (const m of releaseScriptText.matchAll(/for f in "\$ROOT"\/(test\/[^\/]+)\/\*\.test\.ts; do/g)) {
-    dirs.add(m[1]);
-  }
-
   return [...dirs].sort();
 }
 
 function loopRunDirs(): string[] {
-  const wf = workflowText();
-  const rs = readFileSync(join(REPO_ROOT, "scripts", "release.sh"), "utf8");
-  return loopRunDirsFromText(wf, rs);
+  return loopRunDirsFromText(workflowText());
 }
 
 describe("every test file is reachable from a CI command", () => {
@@ -148,9 +143,8 @@ describe("every test file is reachable from a CI command", () => {
 
   test("no test file sits in a directory CI never runs", () => {
     // Directories run file-by-file in a shell loop (`bun test "$f"` per file)
-    // are detected by parsing the actual workflow and release script for
-    // `for f in <dir>/*.test.ts; do` constructs. No hand-maintained list
-    // (flair#1063).
+    // are detected by parsing the actual workflow for `for f in
+    // <dir>/*.test.ts; do` constructs. No hand-maintained list (flair#1063).
     const loopDirs = loopRunDirs();
     const covered = (f: string) =>
       sharedFiles.has(f) ||
@@ -191,7 +185,19 @@ describe("every test file is reachable from a CI command", () => {
     expect(sharedUnitFiles("      run: bun run test:unit --list\n      run: bun run test:unit --keep-going").size).toBeGreaterThan(100);
   });
 
-  test("loop directory parser detects file-by-file loops from workflow + release.sh", () => {
+  test("a following comment line is not parsed as a bun-test target", () => {
+    // The target parser must stop at the end of the line: a comment on the
+    // NEXT line names a directory in prose, and no loop runs it.
+    const syntheticWorkflow = `
+      run: bun test test/unit
+      # test/integration-isolated is not run by this command
+    `;
+    const { dirs } = ciTestTargetsFromText(syntheticWorkflow);
+    expect(dirs).toContain("test/unit");
+    expect(dirs).not.toContain("test/integration-isolated");
+  });
+
+  test("loop directory parser detects file-by-file loops in a workflow", () => {
     // Proves the parser sees the actual loop constructs, not a hand-maintained list.
     // Using synthetic text so the assertion is self-contained and cannot be
     // invalidated by workflow refactors that move the loops elsewhere.
@@ -204,20 +210,16 @@ describe("every test file is reachable from a CI command", () => {
           bun test "$f" || exit 1
         done
     `;
-    const syntheticRelease = `
-      for f in "$ROOT"/test/unit-isolated/*.test.ts; do
-        bun test "$f"
-      done
-    `;
-    const detected = loopRunDirsFromText(syntheticWorkflow, syntheticRelease);
+    const detected = loopRunDirsFromText(syntheticWorkflow);
     expect(detected).toContain("test/unit-isolated");
     expect(detected).toContain("test/integration-isolated");
   });
 
   test("dangerous staleness: removing a loop from CI leaves orphans (the guard fails)", () => {
     // This is the core invariant that flair#1063 fixes. If a loop is removed
-    // from the workflow/release.sh but the directory still contains test files,
-    // the coverage guard MUST report them as orphans — not silently pass.
+    // from the workflow but the directory still contains test files, the
+    // coverage guard reports them as orphans when no other parsed `bun test`
+    // target, shared runner or loop covers them.
     //
     // We prove this with synthetic text that omits one loop. The test files
     // we enumerate come from the real filesystem (allTestFiles()), so the
@@ -233,31 +235,11 @@ describe("every test file is reachable from a CI command", () => {
             bun test "$f" || exit 1
           done
     `;
-    const releaseScriptWithBothLoops = `
-      for f in "$ROOT"/test/unit-isolated/*.test.ts; do
-        bun test "$f"
-      done
-      for f in "$ROOT"/test/integration-isolated/*.test.ts; do
-        bun test "$f"
-      done
-    `;
-
-    // Parse the synthetic workflow (missing integration-isolated loop) but keep
-    // release.sh with it — simulates workflow CI was trimmed but release script
-    // still has it. Files in test/integration-isolated/ are still covered via
-    // release.sh, so we need a scenario where NEITHER source has the loop.
-
-    // Better: remove the loop from BOTH sources to prove the dangerous case.
-    const releaseScriptAlsoMissing = `
-      for f in "$ROOT"/test/unit-isolated/*.test.ts; do
-        bun test "$f"
-      done
-    `;
 
     const { dirs: _dirs, rootGlob: _rootGlob } = ciTestTargetsFromText(workflowWithMissingLoop);
-    const loopDirs = loopRunDirsFromText(workflowWithMissingLoop, releaseScriptAlsoMissing);
+    const loopDirs = loopRunDirsFromText(workflowWithMissingLoop);
 
-    // test/integration-isolated/ must NOT be in loopDirs (the loop was removed from both sources)
+    // test/integration-isolated/ must NOT be in loopDirs (the loop was removed)
     expect(loopDirs).not.toContain("test/integration-isolated");
 
     // But the directory still has real test files on disk
