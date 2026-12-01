@@ -45,8 +45,12 @@ Python-only releases; `workflow_dispatch` remains the manual fallback.
 
 This assembles the changelog, bumps the lockstep release packages (listed in
 `scripts/release.sh`) to the version, aligns internal deps, refreshes `bun.lock`, builds,
-tests, and opens a `release: v0.11.0` PR. The Cursor workspaces (`packages/cursor-flair`
+smoke-checks that the built CLI reports the version, and opens a `release: v0.11.0` PR.
+The Cursor workspaces (`packages/cursor-flair`
 and `packages/cursor-wake-runner`) keep their own versions.
+The test gate is CI: it runs on the release PR and again on the merged `main`
+commit. Release auto-tag tags after that run succeeds; its nightly recovery
+pass can also tag when the only failed check is an allowlisted advisory one.
 Review and merge it (CI green + K&S approval) the same as any other PR.
 
 **Nothing about the version is bumped by hand.** The version is declared outside

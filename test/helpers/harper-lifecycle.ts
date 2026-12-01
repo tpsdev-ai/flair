@@ -263,6 +263,15 @@ const MAX_SPAWN_ATTEMPTS = 3;
 export const HARPER_STARTUP_BUDGET_MS = 60_000;
 
 /**
+ * The most a caller may raise the readiness budget to when it opts in with
+ * `StartHarperOptions.raiseReadinessBudgetFor`. The default ceiling stays
+ * `HARPER_STARTUP_BUDGET_MS`; this named cap exists for the one case that
+ * genuinely needs longer than the harness budget (flair#2568's worker-exit
+ * case, where Harper's restart ladder takes ~60 s on a 2-vCPU runner).
+ */
+export const RAISED_READINESS_CAP_MS = 120_000;
+
+/**
  * The hook allowance for a `beforeAll`/`beforeEach` that calls `startHarper`
  * once: the 120 s those hooks already used, named. It is an allowance, not a
  * sum of the stage ceilings — install (60 s), the startup-banner wait (45 s)
@@ -1055,9 +1064,21 @@ export interface StartHarperOptions {
    * diagnostic itself (test/integration/harper-startup-failure-diagnostic-2568
    * .test.ts), which need a real stalled Harper to fail in seconds rather than
    * a minute. `startHarper` refuses a value that is not a positive number at
-   * most `HARPER_STARTUP_BUDGET_MS`, so it cannot give a slow boot more time.
+   * most `HARPER_STARTUP_BUDGET_MS` — UNLESS `raiseReadinessBudgetFor` supplies
+   * a non-empty reason, in which case the ceiling becomes
+   * `RAISED_READINESS_CAP_MS`.
    */
   readinessTimeoutMs?: number;
+  /**
+   * Explicit, narrow opt-in to raise `readinessTimeoutMs` above
+   * `HARPER_STARTUP_BUDGET_MS`, up to `RAISED_READINESS_CAP_MS`. The value must
+   * be a non-empty reason; an empty or whitespace-only string refuses. Above
+   * `RAISED_READINESS_CAP_MS` `startHarper` still refuses. Without this field
+   * the default rule is unchanged: `readinessTimeoutMs` may only lower the
+   * budget to a positive value at most `HARPER_STARTUP_BUDGET_MS`, with the
+   * same refusal message as before.
+   */
+  raiseReadinessBudgetFor?: string;
   /**
    * When false, skip the #1450 orphan-exit preload so a SIGKILL of this
    * parent leaves Harper alive (the #1372 reap-on-start known-answer).
@@ -1107,13 +1128,27 @@ export function buildHarperServerEnv(
 }
 
 export async function startHarper(opts: StartHarperOptions = {}): Promise<HarperInstance> {
+  const raisingBudget = opts.raiseReadinessBudgetFor !== undefined;
+  if (raisingBudget && opts.raiseReadinessBudgetFor!.trim().length === 0) {
+    throw new Error(
+      `startHarper: raiseReadinessBudgetFor refused — it needs a non-empty reason to raise the readiness budget ` +
+      `above HARPER_STARTUP_BUDGET_MS = ${HARPER_STARTUP_BUDGET_MS}.`,
+    );
+  }
   if (
     opts.readinessTimeoutMs !== undefined &&
-    !(Number.isFinite(opts.readinessTimeoutMs) && opts.readinessTimeoutMs > 0 && opts.readinessTimeoutMs <= HARPER_STARTUP_BUDGET_MS)
+    !(
+      Number.isFinite(opts.readinessTimeoutMs) &&
+      opts.readinessTimeoutMs > 0 &&
+      opts.readinessTimeoutMs <= (raisingBudget ? RAISED_READINESS_CAP_MS : HARPER_STARTUP_BUDGET_MS)
+    )
   ) {
     throw new Error(
-      `startHarper: readinessTimeoutMs ${opts.readinessTimeoutMs} refused — it may only lower the readiness budget ` +
-      `(a positive number at most HARPER_STARTUP_BUDGET_MS = ${HARPER_STARTUP_BUDGET_MS}).`,
+      raisingBudget
+        ? `startHarper: readinessTimeoutMs ${opts.readinessTimeoutMs} refused — raiseReadinessBudgetFor allows at most ` +
+          `RAISED_READINESS_CAP_MS = ${RAISED_READINESS_CAP_MS}.`
+        : `startHarper: readinessTimeoutMs ${opts.readinessTimeoutMs} refused — it may only lower the readiness budget ` +
+          `(a positive number at most HARPER_STARTUP_BUDGET_MS = ${HARPER_STARTUP_BUDGET_MS}).`,
     );
   }
   const cwd = opts.cwd ?? process.cwd();
