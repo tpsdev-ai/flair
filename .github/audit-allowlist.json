@@ -1347,6 +1347,38 @@
       "added": "2026-12-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge outside this advisory's affected range (<=1.4.3), or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-25mm-r35j-6hgm",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (>=7.5.22 <8.0.0).",
+      "added": "2026-12-01",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside >=7.5.22 <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-25mm-r35j-6hgm",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.22 <8.0.0).",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (>=7.5.22 <8.0.0), or the flair-bench consumer install no longer reports this advisory"
     }
   ]
 }
