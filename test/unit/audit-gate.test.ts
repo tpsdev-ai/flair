@@ -262,7 +262,8 @@ describe("the four added consumer-install inputs, stand-in tools (flair#2757)", 
   });
   const entry = (sources: string[], extra: Record<string, unknown> = {}) => ({
     ghsa: GHSA, package: "hono", severity: "high", class: "remediation-available", sources,
-    approvedBy: "fixture", introducedBy: "fixture -> hono", reason: "Fixture entry.",
+    approvedBy: "fixture", introducedBy: "@tpsdev-ai/flair -> hono", reason: "Fixture entry.",
+    version: "4.0.0",
     added: "2026-10-01", expires: "2026-11-01", removeWhen: "the fixture tree resolves hono >= 4.0.1",
     ...extra,
   });

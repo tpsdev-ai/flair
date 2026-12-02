@@ -1,0 +1,338 @@
+// flair#3222 slice 1 — the scope of a root npm-install exception: it admits an
+// advisory only on the node its declared chain resolves to, at the exact
+// version it states, and only inside the install prefix.
+import { describe, it, expect } from "bun:test";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+// @ts-expect-error — plain .mjs helper, no type declarations by design.
+import { validateAllowlist, lifetimeCapsFromPolicy } from "../../scripts/audit-gate.mjs";
+import {
+  ALLOWLIST,
+  pkg,
+  runGate,
+  summary,
+} from "../helpers/audit-npm-install-fixture.ts";
+
+const TAR_NODE = "node_modules/tar";
+const VALIDATE_NODE = "node_modules/harper/node_modules/validate.js";
+const TAR_GHSA = "GHSA-25mm-r35j-6hgm";
+const VALIDATE_GHSA = "GHSA-rv73-9c8w-jp4c";
+
+const advisory = (ghsa: string, pkgName: string, severity: string, nodes: string[]) => ({
+  vulnerabilities: {
+    [pkgName]: {
+      nodes,
+      via: [{ url: `https://github.com/advisories/${ghsa}`, title: ghsa, severity, range: "<8.0.0" }],
+    },
+  },
+});
+const bunAdvisory = (ghsa: string, pkgName: string, severity: string) => ({
+  [pkgName]: [{ id: 1, url: `https://github.com/advisories/${ghsa}`, title: ghsa, severity, vulnerable_versions: "<8.0.0" }],
+});
+
+interface Subject {
+  name: string;
+  ghsa: string;
+  pkgName: string;
+  severity: string;
+  node: string;
+  version: string;
+  otherVersion: string;
+  chain: string;
+  deps: Record<string, string>;
+  tree: [string, Record<string, unknown>][];
+  bun: Record<string, object[]>;
+  npm: object;
+  extraNode: string;
+  extraTree: [string, Record<string, unknown>][];
+  firstLink?: string;
+}
+
+const SUBJECTS: Subject[] = [
+  {
+    name: "tar",
+    ghsa: TAR_GHSA,
+    pkgName: "tar",
+    severity: "high",
+    node: TAR_NODE,
+    version: "7.5.24",
+    otherVersion: "7.5.22",
+    chain: "@tpsdev-ai/flair -> tar",
+    deps: { tar: "^7.5.22" },
+    tree: [[TAR_NODE, pkg("tar", "7.5.24")]],
+    bun: bunAdvisory(TAR_GHSA, "tar", "high"),
+    npm: advisory(TAR_GHSA, "tar", "high", [TAR_NODE]),
+    extraNode: "node_modules/unreviewed-dep/node_modules/tar",
+    extraTree: [
+      ["node_modules/unreviewed-dep", pkg("unreviewed-dep", "1.0.0", ["tar"])],
+      ["node_modules/unreviewed-dep/node_modules/tar", pkg("tar", "7.5.23")],
+    ],
+  },
+  {
+    name: "validate.js",
+    ghsa: VALIDATE_GHSA,
+    pkgName: "validate.js",
+    severity: "moderate",
+    node: VALIDATE_NODE,
+    version: "0.13.1",
+    otherVersion: "0.13.0",
+    chain: "@tpsdev-ai/flair -> harper -> validate.js",
+    deps: { harper: "5.3.6" },
+    tree: [
+      ["node_modules/harper", pkg("harper", "5.3.6", ["validate.js"])],
+      [VALIDATE_NODE, pkg("validate.js", "0.13.1")],
+    ],
+    bun: bunAdvisory(VALIDATE_GHSA, "validate.js", "moderate"),
+    npm: advisory(VALIDATE_GHSA, "validate.js", "moderate", [VALIDATE_NODE]),
+    extraNode: "node_modules/other-dep/node_modules/validate.js",
+    extraTree: [
+      ["node_modules/other-dep", pkg("other-dep", "1.0.0", ["validate.js"])],
+      ["node_modules/other-dep/node_modules/validate.js", pkg("validate.js", "0.13.0")],
+    ],
+    firstLink: "node_modules/harper",
+  },
+];
+
+function baseEntry(subject: Subject): Record<string, any> {
+  const found = ALLOWLIST.entries.find(
+    (e: any) => e.ghsa === subject.ghsa && e.package === subject.pkgName,
+  );
+  if (!found) throw new Error(`no committed entry for ${subject.ghsa} / ${subject.pkgName}`);
+  return found;
+}
+
+function npmEntry(subject: Subject): Record<string, any> {
+  return {
+    ...baseEntry(subject),
+    sources: ["npm-install"],
+    version: subject.version,
+    introducedBy: subject.chain,
+    reason: "Fixture npm-install exception for the binding-scope tests.",
+    removeWhen: baseEntry(subject).removeWhen,
+  };
+}
+
+function bunEntry(subject: Subject): Record<string, any> {
+  return { ...baseEntry(subject), sources: ["bun"] };
+}
+
+describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
+  const pathKinds = [
+    { name: "single path", entries: () => [npmEntry(subject)], bun: () => ({}) },
+    { name: "sibling path", entries: () => [bunEntry(subject), npmEntry(subject)], bun: () => subject.bun },
+  ];
+
+  for (const path of pathKinds) {
+    const run = (over: {
+      entries?: object[];
+      tree?: [string, Record<string, unknown>][];
+      npm?: object;
+      after?: (root: string, prefixes: Record<string, string>) => void;
+    } = {}) =>
+      runGate({
+        entries: over.entries ?? path.entries(),
+        bun: path.bun(),
+        npm: { "npm-install": over.npm ?? subject.npm },
+        deps: { "npm-install": subject.deps },
+        trees: { "npm-install": over.tree ?? subject.tree },
+        after: over.after,
+      });
+
+    describe(path.name, () => {
+      it("allows the reviewed tree", () => {
+        const res = run();
+        console.log(`[${subject.name}/${path.name}] control`, res.status, summary(res));
+        expect(res.status).toBe(0);
+        expect(res.stdout).toContain("PASS —");
+      }, 30_000);
+
+      it("refuses a second copy reported outside the declared chain", () => {
+        const res = run({
+          tree: [...subject.tree, ...subject.extraTree],
+          npm: advisory(subject.ghsa, subject.pkgName, subject.severity, [subject.node, subject.extraNode]),
+        });
+        console.log(`[${subject.name}/${path.name}] extra node`, res.status, summary(res));
+        expect(res.status).toBe(1);
+        expect(res.stdout).not.toContain("PASS —");
+        expect(res.stdout).toContain(subject.extraNode);
+        expect(res.stdout).toContain("Maintainer:");
+      }, 30_000);
+
+      it("refuses the resolved node at another version", () => {
+        const otherTree = subject.tree.map(([node, manifest]) =>
+          node === subject.node
+            ? [node, pkg(subject.pkgName, subject.otherVersion, Object.keys((manifest as any).dependencies ?? {}))]
+            : [node, manifest],
+        );
+        const res = run({ tree: otherTree as [string, Record<string, unknown>][] });
+        console.log(`[${subject.name}/${path.name}] other version`, res.status, summary(res));
+        expect(res.status).toBe(1);
+        expect(res.stdout).not.toContain("PASS —");
+      }, 30_000);
+
+      it("refuses a lock row at another version than the manifest and the entry", () => {
+        const res = run({
+          after: (_root, prefixes) => {
+            const lockPath = join(prefixes["npm-install"]!, "package-lock.json");
+            const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+            lock.packages[subject.node].version = subject.otherVersion;
+            writeFileSync(lockPath, JSON.stringify(lock));
+          },
+        });
+        console.log(`[${subject.name}/${path.name}] lock mismatch`, res.status, summary(res));
+        expect(res.status).toBe(1);
+        expect(res.stdout).not.toContain("PASS —");
+      }, 30_000);
+
+      it("refuses an advisory with no reported nodes", () => {
+        const res = run({ npm: advisory(subject.ghsa, subject.pkgName, subject.severity, []) });
+        console.log(`[${subject.name}/${path.name}] no nodes`, res.status, summary(res));
+        expect(res.status).toBe(1);
+        expect(res.stdout).not.toContain("PASS —");
+      }, 30_000);
+
+      it("refuses an exception with no version", () => {
+        const entry = { ...npmEntry(subject), version: undefined };
+        const res = run({ entries: path.name === "single path" ? [entry] : [bunEntry(subject), entry] });
+        console.log(`[${subject.name}/${path.name}] absent version`, res.status, summary(res));
+        expect(res.status).toBe(1);
+        expect(res.stdout).not.toContain("PASS —");
+      }, 30_000);
+
+      it("refuses an exception with a non-string version", () => {
+        const entry = { ...npmEntry(subject), version: 7.5 };
+        const res = run({ entries: path.name === "single path" ? [entry] : [bunEntry(subject), entry] });
+        console.log(`[${subject.name}/${path.name}] non-string version`, res.status, summary(res));
+        expect(res.status).toBe(1);
+        expect(res.stdout).not.toContain("PASS —");
+      }, 30_000);
+
+      it("refuses a broken dependency chain", () => {
+        const entry = { ...npmEntry(subject), introducedBy: `@tpsdev-ai/flair -> missing-dep -> ${subject.pkgName}` };
+        const res = run({ entries: path.name === "single path" ? [entry] : [bunEntry(subject), entry] });
+        console.log(`[${subject.name}/${path.name}] broken chain`, res.status, summary(res));
+        expect(res.status).toBe(1);
+        expect(res.stdout).not.toContain("PASS —");
+      }, 30_000);
+
+      it("refuses an unreadable node package.json", () => {
+        const res = run({
+          after: (root, prefixes) => {
+            const manifest = join(prefixes["npm-install"]!, subject.node, "package.json");
+            rmSync(manifest);
+            symlinkSync(join(root, "missing-manifest"), manifest);
+          },
+        });
+        console.log(`[${subject.name}/${path.name}] unreadable manifest`, res.status, summary(res));
+        expect(res.status).toBe(1);
+        expect(res.stdout).not.toContain("PASS —");
+      }, 30_000);
+
+      it("refuses a malformed node package.json", () => {
+        const res = run({
+          after: (_root, prefixes) => {
+            writeFileSync(join(prefixes["npm-install"]!, subject.node, "package.json"), "{invalid");
+          },
+        });
+        console.log(`[${subject.name}/${path.name}] malformed manifest`, res.status, summary(res));
+        expect(res.status).toBe(1);
+        expect(res.stdout).not.toContain("PASS —");
+      }, 30_000);
+
+      it("refuses an absent package-lock row for the node", () => {
+        const res = run({
+          after: (_root, prefixes) => {
+            const lockPath = join(prefixes["npm-install"]!, "package-lock.json");
+            const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+            delete lock.packages[subject.node];
+            writeFileSync(lockPath, JSON.stringify(lock));
+          },
+        });
+        console.log(`[${subject.name}/${path.name}] absent lock row`, res.status, summary(res));
+        expect(res.status).toBe(1);
+        expect(res.stdout).not.toContain("PASS —");
+      }, 30_000);
+
+      it("refuses a final node that is a symlink outside the install prefix", () => {
+        const res = run({
+          after: (root, prefixes) => {
+            const outside = join(root, "outside-final");
+            mkdirSync(outside, { recursive: true });
+            writeFileSync(join(outside, "package.json"), JSON.stringify(pkg(subject.pkgName, subject.version)));
+            rmSync(join(prefixes["npm-install"]!, subject.node), { recursive: true, force: true });
+            symlinkSync(outside, join(prefixes["npm-install"]!, subject.node), "dir");
+          },
+        });
+        console.log(`[${subject.name}/${path.name}] final symlink`, res.status, summary(res));
+        expect(res.status).toBe(1);
+        expect(res.stdout).not.toContain("PASS —");
+      }, 30_000);
+
+      if (subject.firstLink) {
+        it("refuses a first link that is a symlink outside the install prefix", () => {
+          const res = run({
+            after: (root, prefixes) => {
+              const outside = join(root, "outside-first");
+              mkdirSync(outside, { recursive: true });
+              writeFileSync(join(outside, "package.json"), JSON.stringify(pkg("harper", "5.3.6", ["validate.js"])));
+              mkdirSync(join(outside, "node_modules", "validate.js"), { recursive: true });
+              writeFileSync(join(outside, "node_modules", "validate.js", "package.json"), JSON.stringify(pkg("validate.js", "0.13.1")));
+              rmSync(join(prefixes["npm-install"]!, subject.firstLink!), { recursive: true, force: true });
+              symlinkSync(outside, join(prefixes["npm-install"]!, subject.firstLink!), "dir");
+            },
+          });
+          console.log(`[${subject.name}/${path.name}] first symlink`, res.status, summary(res));
+          expect(res.status).toBe(1);
+          expect(res.stdout).not.toContain("PASS —");
+        }, 30_000);
+      }
+    });
+  }
+});
+
+describe("the npm-install binding predicate is deny-by-default", () => {
+  const base = (): Record<string, any> => ({
+    ...npmEntry(SUBJECTS[0]!),
+    class: "future-class",
+    version: undefined,
+  });
+  const problemsFor = (entry: object) => {
+    const allowlist = { policy: ALLOWLIST.policy, entries: [entry] };
+    const caps = lifetimeCapsFromPolicy(allowlist, []);
+    return validateAllowlist(allowlist, new Date("2026-12-02"), caps).join("\n");
+  };
+
+  it("requires the exact version of an npm-install record with a class added later", () => {
+    const problems = problemsFor(base());
+    expect(problems).toContain('must declare the exact "version"');
+    expect(problems).toContain('unknown class "future-class"');
+  });
+
+  it("refuses a non-vendor-pinned npm-install record with no version", () => {
+    const problems = problemsFor({ ...npmEntry(SUBJECTS[0]!), version: undefined });
+    expect(problems).toContain('must declare the exact "version"');
+  });
+
+  it("refuses a non-vendor-pinned npm-install record with two chains", () => {
+    const problems = problemsFor({
+      ...npmEntry(SUBJECTS[0]!),
+      introducedBy: "@tpsdev-ai/flair -> tar; @tpsdev-ai/flair -> other -> tar",
+    });
+    expect(problems).toContain("exactly one dependency chain");
+  });
+
+  it("refuses a record that still names the bun source alongside npm-install", () => {
+    const problems = problemsFor({ ...npmEntry(SUBJECTS[0]!), sources: ["bun", "npm-install"] });
+    expect(problems).toContain('sources exactly ["npm-install"]');
+  });
+
+  it("leaves a vendor-pinned npm-install record exempt", () => {
+    const problems = problemsFor({
+      ...npmEntry(SUBJECTS[0]!),
+      class: "vendor-pinned",
+      version: undefined,
+      introducedBy: "@tpsdev-ai/flair -> tar; @tpsdev-ai/flair -> other -> tar",
+    });
+    expect(problems).not.toContain("npm-install exception");
+  });
+});
