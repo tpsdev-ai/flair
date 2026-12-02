@@ -362,7 +362,10 @@ flair init --agent mybot --port 19926
 # A TLS proxy on this host publishes them on other ports:
 #   https :443 -> 127.0.0.1:19926, https :8443 -> 127.0.0.1:19925
 
-# On each client — use the remote instance's admin credential
+# On each client, once, with an agent id of its own (an id that is already
+# registered is refused). This step needs the remote instance's admin credential,
+# which grants instance-wide administrator access: run it only on hosts the
+# operator controls, and delete the file once the agent is added.
 flair agent add otherbot --target https://your-server \
   --ops-target https://your-server:8443 --admin-pass-file ./remote-admin-pass
 ```
