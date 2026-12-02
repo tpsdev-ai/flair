@@ -73,7 +73,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
@@ -1498,9 +1498,15 @@ function resolveConsumerChain(npmPrefix, entry, input, advPackage) {
       throw new Error(`${manifest.name} does not depend on ${pkg}`);
     }
     let search = parent;
-    while (!existsSync(join(search, "node_modules", pkg, "package.json"))) {
-      if (search === prefix) throw new Error(`cannot resolve ${pkg}`);
-      search = dirname(search);
+    for (;;) {
+      try {
+        lstatSync(join(search, "node_modules", pkg, "package.json"));
+        break;
+      } catch (e) {
+        if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
+        if (search === prefix) throw new Error(`cannot resolve ${pkg}`);
+        search = dirname(search);
+      }
     }
     parent = join(search, "node_modules", pkg);
     links.push({ pkg, dir: parent });
@@ -1595,9 +1601,10 @@ function consumerInstallVersionProblems(adv, npmPrefix, entry, node) {
 
 /**
  * Why a non-vendor-pinned npm-install entry does not admit this advisory under
- * its declared chain and version, as a list of refusals. Each refusal names the
- * source, GHSA, package, chain, node, expected and observed version, and the
- * remedy. Empty means the binding holds.
+ * its declared chain and version, as a list of refusals. Each binding refusal
+ * names the source, GHSA, package, chain, node (or none), the expected version
+ * and the observed value or condition, and the remedy. Empty means the binding
+ * holds.
  */
 function npmInstallBindingProblems(adv, npmPrefix, entry, input) {
   const remedy = "Maintainer: restore the reviewed install, fix the dependency, or reproduce the install and submit a reviewed replacement exception.";
@@ -2104,11 +2111,13 @@ async function main() {
     ) {
       // A vendor-pinned entry starts at harper; a bound npm-install entry
       // starts at the consumer root, whose next link is harper.
-      const chain = String(entry.introducedBy ?? "").split(" -> ");
-      if (chain[0] !== "harper" && chain[1] !== "harper") {
+      const intro = String(entry.introducedBy ?? "");
+      const bound = npmInstallBindingRequired(entry);
+      const expectedPrefix = bound ? "@tpsdev-ai/flair -> harper -> " : "harper -> ";
+      if (!intro.startsWith(expectedPrefix)) {
         fail(
-          `${namedPkg} is vendor-pinned under harper but its ` +
-            `introducedBy ("${entry.introducedBy}") does not start with "harper -> ". Fix it.`,
+          `${namedPkg} is ${bound ? "a bound npm-install exception" : "vendor-pinned"} under harper but its ` +
+            `introducedBy ("${entry.introducedBy}") does not start with "${expectedPrefix}". Fix it.`,
         );
         return false;
       }

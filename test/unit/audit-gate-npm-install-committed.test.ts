@@ -65,7 +65,7 @@ function run(over: {
   });
 }
 
-/** The bun-only record's `introducedBy`, which carries more than one chain. */
+/** The bun-only record's introducedBy (several chains for tar; one harper-rooted chain for validate.js). */
 function bunChainFor(ghsa: string, packageName: string): string | undefined {
   return ALLOWLIST.entries.find(
     (e: any) => e.ghsa === ghsa && e.package === packageName && e.sources?.includes("bun"),

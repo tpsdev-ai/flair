@@ -1,1 +1,1 @@
-- **The audit gate admits a root npm-install exception only on the installed copy its dependency chain resolves to, at the version the exception states** (#3222).
+- **The audit gate admits a non-vendor-pinned root npm-install exception only on the installed copy its dependency chain resolves to, at the version the exception states** (#3222).
