@@ -5,8 +5,10 @@
  * The block is read out of the doc after the `<!-- downgrade-procedure -->`
  * marker and only its three assignment lines are replaced. `flair` and `npm`
  * resolve to stub executables that append their argv to a log and exit with
- * the code the case sets; `lsof` is stubbed the same way except in the
- * real-lsof case; `bash`, `tar`, `mktemp`, `mv` and `date` are the real tools.
+ * the code the case sets; `lsof` is stubbed the same way (also printing any
+ * listing or stderr text the case sets) except in the not-installed and
+ * real-lsof cases; `bash`, `tar`, `mktemp`, `mv`, `date` and `find` are the
+ * real tools.
  * The snapshot is made by the REAL `createDataSnapshot()` (the same function
  * `flair upgrade` uses: Node tar, cwd = the data dir, entries "./...",
  * preservePaths: true), so the test exercises the archive the product
@@ -25,6 +27,7 @@ import {
   readdirSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -162,6 +165,8 @@ exit "$NPM_EXIT"
 
 const LSOF_STUB = `#!/bin/sh
 printf 'lsof %s\\n' "$*" >> "$STUB_LOG"
+if [ -n "$LSOF_STDOUT" ]; then printf '%s\\n' "$LSOF_STDOUT"; fi
+if [ -n "$LSOF_STDERR" ]; then printf '%s\\n' "$LSOF_STDERR" >&2; fi
 exit "$LSOF_EXIT"
 `;
 
@@ -217,6 +222,12 @@ interface ExitCodes {
   lsof?: number;
 }
 
+/** What the stub lsof prints before it exits; both default to nothing. */
+interface LsofOutput {
+  stdout?: string;
+  stderr?: string;
+}
+
 type LsofMode = "stub" | "none" | "real";
 
 async function setup(lsofMode: LsofMode = "stub"): Promise<Fixture> {
@@ -246,7 +257,7 @@ async function setup(lsofMode: LsofMode = "stub"): Promise<Fixture> {
   installStub(stubDir, "flair", FLAIR_STUB);
   installStub(stubDir, "npm", NPM_STUB);
   if (lsofMode === "stub") installStub(stubDir, "lsof", LSOF_STUB);
-  for (const name of ["tar", "mktemp", "mv", "date", "gzip"]) {
+  for (const name of ["tar", "mktemp", "mv", "date", "gzip", "find"]) {
     const real = realTool(name);
     symlinkSync(real, join(toolsDir, name));
   }
@@ -267,7 +278,18 @@ async function setup(lsofMode: LsofMode = "stub"): Promise<Fixture> {
   };
 }
 
-function runBlock(fixture: Fixture, codes: ExitCodes = {}) {
+/**
+ * Move the live data dir to `real-data` in the temp HOME and leave
+ * ~/.flair/data as a symlink to it; returns the target's path.
+ */
+function symlinkDataDir(fixture: Fixture): string {
+  const target = join(fixture.home, "real-data");
+  renameSync(fixture.dataDir, target);
+  symlinkSync(target, fixture.dataDir);
+  return target;
+}
+
+function runBlock(fixture: Fixture, codes: ExitCodes = {}, lsofOutput: LsofOutput = {}) {
   const scriptPath = join(fixture.home, "block.sh");
   writeFileSync(scriptPath, prepareScript(documentedBlock(), fixture.snapshotPath));
   const env = {
@@ -279,6 +301,8 @@ function runBlock(fixture: Fixture, codes: ExitCodes = {}) {
     FLAIR_EXIT: String(codes.flair ?? 0),
     NPM_EXIT: String(codes.npm ?? 0),
     LSOF_EXIT: String(codes.lsof ?? 1),
+    LSOF_STDOUT: lsofOutput.stdout ?? "",
+    LSOF_STDERR: lsofOutput.stderr ?? "",
   };
   return spawnSync(BASH, [scriptPath], { encoding: "utf-8", env, timeout: 20_000 });
 }
@@ -314,7 +338,7 @@ describe("docs/upgrade.md downgrade procedure", () => {
     // that start ran after both renames.
     expect(logLines(fixture.logPath)).toEqual([
       "flair stop",
-      `lsof +D ${join(fixture.home, ".flair", "data")}`,
+      `lsof -w +D ${join(fixture.home, ".flair", "data")}`,
       `npm install -g @tpsdev-ai/flair@${PREVIOUS}`,
       `flair start --port ${PORT}`,
       "flair status",
@@ -337,9 +361,11 @@ describe("docs/upgrade.md downgrade procedure", () => {
   test("(c) corrupt snapshot: the live data dir is untouched", async () => {
     const fixture = await setup();
     const archive = readFileSync(fixture.snapshotPath);
-    // Cut inside the gzip stream: tar can recover entries up to the cut, so a
-    // direct extraction into the live directory would write partial state
-    // before failing. The block's readability check must stop it first.
+    // Cut inside the gzip stream. bsdtar 3.5.3 (macOS) rejects this archive at
+    // open and extracts nothing; a tar that extracts the entries before the cut
+    // could write partial state into a direct extraction into the live
+    // directory. Either way the live directory must stay untouched, and the
+    // block's readability check stops it before any extraction.
     writeFileSync(fixture.snapshotPath, archive.subarray(0, Math.floor(archive.length * 0.8)));
 
     const result = runBlock(fixture);
@@ -453,6 +479,209 @@ describe("docs/upgrade.md downgrade procedure", () => {
       expect(manifest(fixture.dataDir)).toEqual(fixture.snapshotManifest);
       const allowedLog = logLines(fixture.logPath);
       expect(allowedLog.some((line) => line.startsWith("npm "))).toBe(true);
+    },
+    30_000,
+  );
+
+  test("(i) lsof exits 1 with output on stderr: the live data dir is untouched", async () => {
+    const fixture = await setup();
+    // Under -w a clean probe leaves stderr empty. For a path it cannot stat,
+    // lsof -w exits 1 with an empty listing and prints only its usage text on
+    // stderr (lsof 4.91 shown); any stderr text on exit 1 must refuse.
+    const result = runBlock(
+      fixture,
+      { lsof: 1 },
+      { stderr: "lsof 4.91\n usage: [-?abhlnNoOPRtUvVX] [+|-c c] [+|-d s] [+D D] [+|-f[cgG]]" },
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(manifest(fixture.dataDir)).toEqual(fixture.newerManifest);
+    const log = logLines(fixture.logPath);
+    expect(log.filter((line) => line.startsWith("npm "))).toEqual([]);
+    expect(log.filter((line) => line.startsWith("flair start"))).toEqual([]);
+    expect(newerDirs(fixture.home)).toEqual([]);
+    expect(result.stderr).toContain("the lsof probe of ~/.flair/data failed");
+    expect(result.stderr).toContain(join(fixture.home, "flair-lsof-err-"));
+  }, 30_000);
+
+  test("(j) the data dir is missing: the block refuses before lsof runs", async () => {
+    const fixture = await setup();
+    rmSync(fixture.dataDir, { recursive: true, force: true });
+    const result = runBlock(fixture);
+
+    expect(result.status).not.toBe(0);
+    // Nothing was created in its place: no data, staging or data.newer-* dir.
+    expect(readdirSync(join(fixture.home, ".flair"))).toEqual(["upgrade-snapshots"]);
+    const log = logLines(fixture.logPath);
+    expect(log.filter((line) => line.startsWith("lsof "))).toEqual([]);
+    expect(log.filter((line) => line.startsWith("npm "))).toEqual([]);
+    expect(log.filter((line) => line.startsWith("flair start"))).toEqual([]);
+    expect(result.stderr).toContain("~/.flair/data is missing, not a directory, or not readable and searchable");
+  }, 30_000);
+
+  // Root reads and searches a mode-000 directory, so the case means nothing there.
+  test.skipIf(process.getuid?.() === 0)(
+    "(j2) the data dir is not readable: the block refuses before lsof runs",
+    async () => {
+      const fixture = await setup();
+      const mode = lstatSync(fixture.dataDir).mode & 0o777;
+      chmodSync(fixture.dataDir, 0o000);
+      let result: ReturnType<typeof runBlock>;
+      try {
+        result = runBlock(fixture);
+      } finally {
+        // Restore the mode wherever the directory ended up, so the tree can be
+        // read and removed even when a broken block moved it aside.
+        for (const name of readdirSync(join(fixture.home, ".flair"))) {
+          if (name === "data" || name.startsWith("data.newer-")) {
+            chmodSync(join(fixture.home, ".flair", name), mode);
+          }
+        }
+      }
+
+      expect(result.status).not.toBe(0);
+      expect(manifest(fixture.dataDir)).toEqual(fixture.newerManifest);
+      const log = logLines(fixture.logPath);
+      expect(log.filter((line) => line.startsWith("lsof "))).toEqual([]);
+      expect(log.filter((line) => line.startsWith("npm "))).toEqual([]);
+      expect(log.filter((line) => line.startsWith("flair start"))).toEqual([]);
+      expect(newerDirs(fixture.home)).toEqual([]);
+      expect(result.stderr).toContain("~/.flair/data is missing, not a directory, or not readable and searchable");
+    },
+    30_000,
+  );
+
+  test("(j3) the data path is a file, not a directory: the block refuses before lsof runs", async () => {
+    const fixture = await setup();
+    rmSync(fixture.dataDir, { recursive: true, force: true });
+    writeFileSync(fixture.dataDir, "not a directory\n");
+    const result = runBlock(fixture);
+
+    expect(result.status).not.toBe(0);
+    expect(lstatSync(fixture.dataDir).isFile()).toBe(true);
+    expect(readFileSync(fixture.dataDir, "utf8")).toBe("not a directory\n");
+    // Nothing was created beside it: no staging or data.newer-* dir.
+    expect(readdirSync(join(fixture.home, ".flair")).sort()).toEqual(["data", "upgrade-snapshots"]);
+    const log = logLines(fixture.logPath);
+    expect(log.filter((line) => line.startsWith("lsof "))).toEqual([]);
+    expect(log.filter((line) => line.startsWith("npm "))).toEqual([]);
+    expect(log.filter((line) => line.startsWith("flair start"))).toEqual([]);
+    expect(result.stderr).toContain("~/.flair/data is missing, not a directory, or not readable and searchable");
+  }, 30_000);
+
+  test("(k) lsof exits 1 with a listing that names a file under the data dir: the live data dir is untouched", async () => {
+    const fixture = await setup();
+    // Real lsof +D can exit 1 and still list an open file below the directory.
+    const listing = [
+      "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME",
+      `sleep    4242 user    0r   REG   1,18       16 4242 ${join(fixture.dataDir, "secret.txt")}`,
+    ].join("\n");
+    const result = runBlock(fixture, { lsof: 1 }, { stdout: listing });
+
+    expect(result.status).not.toBe(0);
+    expect(manifest(fixture.dataDir)).toEqual(fixture.newerManifest);
+    const log = logLines(fixture.logPath);
+    expect(log.filter((line) => line.startsWith("npm "))).toEqual([]);
+    expect(log.filter((line) => line.startsWith("flair start"))).toEqual([]);
+    expect(newerDirs(fixture.home)).toEqual([]);
+    expect(result.stderr).toContain("a process still has ~/.flair/data open");
+  }, 30_000);
+
+  // Root reads and searches a mode-000 directory, so the case means nothing there.
+  test.skipIf(process.getuid?.() === 0)(
+    "(l) a directory under the data dir is not readable: the block refuses before lsof runs",
+    async () => {
+      const fixture = await setup();
+      const locked = join(fixture.dataDir, "locked");
+      mkdirSync(locked);
+      const before = manifest(fixture.dataDir);
+      const mode = lstatSync(locked).mode & 0o777;
+      chmodSync(locked, 0o000);
+      let result: ReturnType<typeof runBlock>;
+      try {
+        result = runBlock(fixture);
+      } finally {
+        // Restore the mode wherever the directory ended up, so the tree can be
+        // read and removed even when a broken block moved it aside.
+        for (const name of readdirSync(join(fixture.home, ".flair"))) {
+          if (name === "data" || name.startsWith("data.newer-")) {
+            try {
+              chmodSync(join(fixture.home, ".flair", name, "locked"), mode);
+            } catch {
+              // not in this directory
+            }
+          }
+        }
+      }
+
+      expect(result.status).not.toBe(0);
+      expect(manifest(fixture.dataDir)).toEqual(before);
+      const log = logLines(fixture.logPath);
+      expect(log.filter((line) => line.startsWith("lsof "))).toEqual([]);
+      expect(log.filter((line) => line.startsWith("npm "))).toEqual([]);
+      expect(log.filter((line) => line.startsWith("flair start"))).toEqual([]);
+      expect(newerDirs(fixture.home)).toEqual([]);
+      expect(result.stderr).toContain("a directory under ~/.flair/data cannot be read");
+      // find names the directory it could not read.
+      expect(result.stderr).toContain(locked);
+    },
+    30_000,
+  );
+
+  test("(m) ~/.flair/data is a symlink and lsof lists a file under its target: the target is untouched", async () => {
+    const fixture = await setup();
+    const target = symlinkDataDir(fixture);
+    // For a symlinked directory, lsof on macOS printed the target's path, so
+    // the listing does not contain ~/.flair/data at all.
+    const held = join(target, "secret.txt");
+    expect(held).not.toContain(join(".flair", "data"));
+    const listing = [
+      "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME",
+      `sleep    4242 user    0r   REG   1,18       16 4242 ${held}`,
+    ].join("\n");
+    const result = runBlock(fixture, { lsof: 1 }, { stdout: listing });
+
+    expect(result.status).not.toBe(0);
+    expect(lstatSync(fixture.dataDir).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(fixture.dataDir)).toBe(target);
+    expect(manifest(target)).toEqual(fixture.newerManifest);
+    const log = logLines(fixture.logPath);
+    expect(log.filter((line) => line.startsWith("npm "))).toEqual([]);
+    expect(log.filter((line) => line.startsWith("flair start"))).toEqual([]);
+    expect(newerDirs(fixture.home)).toEqual([]);
+    expect(result.stderr).toContain("a process still has ~/.flair/data open");
+  }, 30_000);
+
+  // Root reads and searches a mode-000 directory, so the case means nothing there.
+  test.skipIf(process.getuid?.() === 0)(
+    "(m2) ~/.flair/data is a symlink whose target holds an unreadable directory: the block refuses before lsof runs",
+    async () => {
+      const fixture = await setup();
+      const target = symlinkDataDir(fixture);
+      const locked = join(target, "locked");
+      mkdirSync(locked);
+      const before = manifest(target);
+      const mode = lstatSync(locked).mode & 0o777;
+      chmodSync(locked, 0o000);
+      let result: ReturnType<typeof runBlock>;
+      try {
+        result = runBlock(fixture);
+      } finally {
+        // The block only ever moves the link, so the target stays where it is.
+        chmodSync(locked, mode);
+      }
+
+      expect(result.status).not.toBe(0);
+      expect(lstatSync(fixture.dataDir).isSymbolicLink()).toBe(true);
+      expect(manifest(target)).toEqual(before);
+      const log = logLines(fixture.logPath);
+      expect(log.filter((line) => line.startsWith("lsof "))).toEqual([]);
+      expect(log.filter((line) => line.startsWith("npm "))).toEqual([]);
+      expect(log.filter((line) => line.startsWith("flair start"))).toEqual([]);
+      expect(newerDirs(fixture.home)).toEqual([]);
+      expect(result.stderr).toContain("a directory under ~/.flair/data cannot be read");
+      // find names the directory it could not read, through the link.
+      expect(result.stderr).toContain(join(fixture.dataDir, "locked"));
     },
     30_000,
   );

@@ -712,26 +712,43 @@ PREVIOUS=<previous-version>
 PORT=<port>
 ( set -euo pipefail
 flair stop
-# Continue only when lsof exits 1 and its listing names no file under the
-# data directory. Exit 1 alone is not enough: lsof +D exits 1 whenever any
-# file in the tree is not open, and it still lists the ones that are. Exit 0,
-# or a listing that names the directory, means a process still holds it; any
-# other status means lsof failed (not installed, or an error). All refuse.
+# lsof cannot see into a directory it cannot read, so refuse first unless
+# the data directory exists and is readable and searchable.
+if ! { [ -d ~/.flair/data ] && [ -r ~/.flair/data ] && [ -x ~/.flair/data ]; }; then
+  echo "~/.flair/data is missing, not a directory, or not readable and searchable; check the path and its permissions before restoring" >&2
+  exit 1
+fi
+# The same holds below it: lsof +D exits 1 with an empty listing when it
+# cannot read a directory in the tree, and the -w it runs with suppresses the
+# warning that says so. find fails on, and names, any directory it cannot read;
+# -H makes it walk the target when ~/.flair/data is a symlink (without -H it
+# does not descend into the link).
+if ! find -H ~/.flair/data > /dev/null; then
+  echo "a directory under ~/.flair/data cannot be read, so lsof cannot check it; make the directory find named above readable and searchable before restoring" >&2
+  exit 1
+fi
+# Continue only when lsof exits 1 with an empty listing and nothing on stderr.
+# lsof +D lists only open instances of the directory and of what it contains,
+# so any listing refuses, whatever path it prints: for a symlinked data
+# directory, lsof on macOS printed the link target's path, not ~/.flair/data.
+# Exit 1 alone is not enough: it can carry such a listing. -w suppresses lsof's
+# warnings, both the permission-denied one above and the nsfs one it printed
+# on a Docker host even for a readable directory, so with -w anything on
+# stderr is an error. Exit 0 or any listing means a process still holds the
+# directory; any other status, or any stderr output, means the probe failed.
+# All refuse.
 LSOF_OUT=$(mktemp "${TMPDIR:-/tmp}/flair-lsof-out-XXXXXX")
 LSOF_ERR=$(mktemp "${TMPDIR:-/tmp}/flair-lsof-err-XXXXXX")
 lsof_rc=0
-lsof +D ~/.flair/data > "$LSOF_OUT" 2> "$LSOF_ERR" || lsof_rc=$?
-lsof_lists_data=0
-if [ "$lsof_rc" -eq 1 ]; then
-  case "$(<"$LSOF_OUT")" in
-    *"$HOME/.flair/data"*) lsof_lists_data=1 ;;
-  esac
-fi
-if [ "$lsof_rc" -eq 0 ] || [ "$lsof_lists_data" -eq 1 ]; then
+lsof -w +D ~/.flair/data > "$LSOF_OUT" 2> "$LSOF_ERR" || lsof_rc=$?
+if [ "$lsof_rc" -eq 0 ] || [ -s "$LSOF_OUT" ]; then
   echo "a process still has ~/.flair/data open; stop it before restoring" >&2
   exit 1
 elif [ "$lsof_rc" -ne 1 ]; then
   echo "lsof failed (exit $lsof_rc); see $LSOF_ERR. Install lsof, or confirm no process has ~/.flair/data open, before restoring" >&2
+  exit 1
+elif [ -s "$LSOF_ERR" ]; then
+  echo "the lsof probe of ~/.flair/data failed (exit 1 with output on stderr); see $LSOF_ERR. Fix what it reports, or confirm no process has ~/.flair/data open, before restoring" >&2
   exit 1
 fi
 tar -tzf "$SNAPSHOT" > /dev/null # the archive is readable
@@ -746,9 +763,9 @@ flair doctor
 )
 ```
 
-The block stops at the first failed step: until the two `mv` lines run, `~/.flair/data` is unchanged, and Flair starts only after the swap. The one non-zero result it accepts is `lsof`'s exit 1 with no file under `~/.flair/data` in its listing.
+The block stops at the first failed step: until the two `mv` lines run, `~/.flair/data` is unchanged, and Flair starts only after the swap. Before `lsof` runs, `find -H` must read every directory under `~/.flair/data` (under its target, when it is a symlink), because `lsof -w` says nothing about a directory it cannot read. The one non-zero result it accepts is `lsof`'s exit 1 with an empty listing and nothing on stderr.
 
-`test/unit/downgrade-procedure-doc.test.ts` runs this block against a snapshot made by `flair upgrade`'s own snapshot code, including the failure paths it handles: a failed `flair stop`, a truncated archive, a failed `npm install`, and an `lsof` that reports the directory open, exits with an error, is not installed, or is the real `lsof` while a process holds a file under the directory open.
+`test/unit/downgrade-procedure-doc.test.ts` runs this block against a snapshot made by `flair upgrade`'s own snapshot code, including the failure paths it handles: a failed `flair stop`, a truncated archive, a failed `npm install`, a `~/.flair/data` that is missing, is a file, is unreadable, or holds an unreadable directory (directly or behind a symlink), and an `lsof` that reports the directory open, exits 1 with a listing (naming a file under `~/.flair/data`, or under the target of a symlinked `~/.flair/data`), exits 1 with output on stderr, exits 2, is not installed, or is the real `lsof` while a process holds a file under the directory open.
 
 This downgrade procedure covers the default `~/.flair/data` instance only.
 
