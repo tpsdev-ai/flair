@@ -16,14 +16,12 @@
  *      MQTT_DISABLED_SET_CONFIGURATION (`mqtt.network.port` and
  *      `mqtt.network.securePort` null, `mqtt.webSocket` false), sent with the
  *      deploy's Basic credential to the operations API URL the caller
- *      resolved, replicated to the cluster's nodes when the deploy is. A node
- *      whose replicated entry carries this refusal — the forwarded requestId
- *      rejected as a config parameter — is set through its own operations API
- *      without `replicated`, then every node's configuration is read back and
- *      must read off; any other refusal or a transport failure stops the
- *      deploy before anything is deployed, and its message quotes a config
- *      refusal's reason. A standalone instance (no replication) is set on its
- *      own.
+ *      resolved, replicated to the cluster's nodes when the deploy is. The
+ *      origin refusing it, or a node the replicated answer names as failed,
+ *      stops the deploy before anything is deployed: when the node refused
+ *      the forwarded requestId, the stop says to make the change on that node
+ *      through its own operations API. A standalone instance (no
+ *      replication) is set on its own.
  *
  *   2. After the deploy's restart — completeMqttOff. Harper applies a changed
  *      `mqtt` section when the HTTP worker threads that start the MQTT
@@ -73,12 +71,12 @@
  *
  * Output: the errors and progress lines of these steps quote a remote
  * answer's HTTP status code, a restart job's id (only when it is a plain token)
- * and state (only Harper's ERROR, PENDING or IN_PROGRESS), a replicated peer's
- * config-refusal reason (only when it is short printable text naming a config
- * refusal), and cluster node names as its answers give them (only when they
- * are valid host names or IP addresses); never its body, reason phrase, a
- * job's message, a configuration value or a transport error's text. This
- * covers only these steps: the Harper
+ * and state (only Harper's ERROR, PENDING or IN_PROGRESS), a config refusal's
+ * reason (only when it matches Harper's config-refusal text and is 300
+ * printable ASCII characters or fewer), and cluster node names as its answers
+ * give them (only when they are valid host names or IP addresses); never any
+ * other part of its body, a reason phrase, a job's message, a configuration
+ * value or a transport error's text. This covers only these steps: the Harper
  * deploy between them (deploy() runs Harper's CLI) streams that child's output
  * as it comes.
  */
@@ -265,24 +263,16 @@ function nodeName(value: unknown): string {
  * operations URL has a path.
  */
 export function peerOpsUrl(opsUrl: string, node: string): string {
-  const url = peerOpsUrlRaw(opsUrl, node);
-  return url === null ? "that node's operations API" : safeUrl(url);
-}
-
-/**
- * The operations API URL of cluster node `node` as a request target, or null
- * when `node` is not a host name or address, or the operations URL has a path
- * that the node's address would lose.
- */
-function peerOpsUrlRaw(opsUrl: string, node: unknown): string | null {
-  if (!isNodeHost(node)) return null;
+  if (!isNodeHost(node)) return "that node's operations API";
   try {
     const parsed = new URL(opsUrl);
-    if (parsed.pathname !== "/" && parsed.pathname !== "") return null;
+    // A node's address is built from the scheme and port only; an operations
+    // URL with a path would lose it, so none is built.
+    if (parsed.pathname !== "/" && parsed.pathname !== "") return "that node's operations API";
     const host = isIP(node) === 6 ? `[${node}]` : node;
-    return `${parsed.protocol}//${host}${parsed.port ? `:${parsed.port}` : ""}`;
+    return safeUrl(`${parsed.protocol}//${host}${parsed.port ? `:${parsed.port}` : ""}`);
   } catch {
-    return null;
+    return "that node's operations API";
   }
 }
 
@@ -305,10 +295,21 @@ export function configRefusalQuote(reason: unknown): string | null {
   return typeof reason === "string" && CONFIG_REFUSAL_REASON.test(reason) && QUOTABLE_REASON.test(reason) ? reason : null;
 }
 
-/** Whether `reason` is the peer refusing the forwarded `requestId` as a config parameter. */
+/** Whether `reason` is Harper's text for a rejected config parameter (quotable or not). */
+function isConfigRefusalReason(reason: unknown): boolean {
+  return typeof reason === "string" && CONFIG_REFUSAL_REASON.test(reason);
+}
+
+/** The parameter name in Harper's `unrecognized config parameter: <name>` refusal, or null. */
+function refusedConfigParameter(reason: string): string | null {
+  const match = /unrecognized config parameters?:\s*([^\s;,]+)/i.exec(reason);
+  return match ? match[1] : null;
+}
+
+/** Whether `reason` names the forwarded `requestId` as THE rejected config parameter. */
 export function isForwardedRequestIdRefusal(reason: unknown): boolean {
   const quote = configRefusalQuote(reason);
-  return quote !== null && /unrecognized config parameters?\b[^]*\brequestId\b/i.test(quote);
+  return quote !== null && refusedConfigParameter(quote) === "requestId";
 }
 
 /** A Harper job id as printed: a plain token, else a fixed placeholder. */
@@ -370,29 +371,6 @@ export function replicatedNodes(answer: unknown): string[] {
   return replicatedEntries(answer).map(entryName);
 }
 
-/** A node a replicated answer names, with the name as the answer gives it. */
-interface PeerNode {
-  name: string;
-  raw: unknown;
-}
-
-/** The nodes a replicated answer names, once each (later entries keep the first name). */
-function replicatedNodeRefs(answer: unknown): PeerNode[] {
-  const nodes = new Map<string, PeerNode>();
-  for (const p of replicatedEntries(answer)) {
-    const raw = p.node ?? p.name ?? p.hostname;
-    const name = nodeName(raw);
-    if (!nodes.has(name)) nodes.set(name, { name, raw });
-  }
-  return [...nodes.values()];
-}
-
-/** A replicated peer the answer names as failed for a config refusal, with its reason quoted. */
-interface PeerRefusal extends PeerNode {
-  quote: string;
-  forwardedRequestId: boolean;
-}
-
 function parseJson(text: string): unknown {
   try { return text ? JSON.parse(text) : null; } catch { return null; }
 }
@@ -410,12 +388,10 @@ function opsHost(opsUrl: string): string {
  * Step 1: send the MQTT-off configuration to the operations API at `url`.
  * Throws, naming the endpoint and the HTTP status (never the answer's text),
  * when the origin does not accept it, and naming the nodes the replicated
- * answer reports as failed without a config refusal, with the request to send
- * to each; nothing has been deployed when it throws. A node whose entry carries
- * the forwarded-requestId config refusal is set through its own operations API
- * and every cluster node's configuration is read back
- * (setMqttOffOnRefusedPeers). Answers the cluster nodes the replicated answer
- * names.
+ * answer reports as failed, with the request to send to each; nothing has been
+ * deployed when it throws. A node that refused the forwarded requestId is
+ * named with the change to make on that node through its own operations API.
+ * Answers the cluster nodes the replicated answer names.
  */
 export async function applyMqttOffConfiguration(o: OpsTarget & {
   replicated: boolean;
@@ -448,14 +424,17 @@ export async function applyMqttOffConfiguration(o: OpsTarget & {
     );
   }
   const parsed = parseJson(answer.text);
-  // A node the answer names as failed is either unreached (no config refusal
-  // to quote), refused for another config reason, or refused the forwarded
-  // requestId. Only the last is set through the node's own operations API.
-  const failedEntries = replicatedEntries(parsed).filter((p) => {
-    const reason = peerFailureReason(p);
-    return (reason != null && reason !== "") || p.status === "failed";
-  });
-  const unreached = failedEntries.filter((p) => configRefusalQuote(peerFailureReason(p)) === null).map(entryName);
+  // A node the answer names as failed is either unreached (no config refusal),
+  // refused with a reason that cannot be quoted, or refused a config
+  // parameter. Each kind stops the deploy before anything is deployed, with
+  // one message per kind.
+  const failed = replicatedEntries(parsed)
+    .filter((p) => {
+      const reason = peerFailureReason(p);
+      return (reason != null && reason !== "") || p.status === "failed";
+    })
+    .map((p) => ({ name: entryName(p), reason: peerFailureReason(p) }));
+  const unreached = failed.filter((f) => !isConfigRefusalReason(f.reason)).map((f) => f.name);
   if (unreached.length > 0) {
     throw new Error(
       `flair deploy: the MQTT-off configuration did not reach ${unreached.join(", ")}, so nothing was deployed. ` +
@@ -464,21 +443,27 @@ export async function applyMqttOffConfiguration(o: OpsTarget & {
         `or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`,
     );
   }
-  const refusals: PeerRefusal[] = failedEntries.map((p) => {
-    const raw = p.node ?? p.name ?? p.hostname;
-    const reason = peerFailureReason(p);
-    return { name: nodeName(raw), raw, quote: configRefusalQuote(reason) as string, forwardedRequestId: isForwardedRequestIdRefusal(reason) };
-  });
-  const otherRefusals = refusals.filter((r) => !r.forwardedRequestId);
-  if (otherRefusals.length > 0) {
+  const unprintable = failed.filter((f) => configRefusalQuote(f.reason) === null).map((f) => f.name);
+  if (unprintable.length > 0) {
     throw new Error(
-      `flair deploy: ${otherRefusals.map((r) => `${r.name} (${JSON.stringify(r.quote)})`).join(", ")} refused the replicated MQTT-off configuration, so nothing was deployed. ` +
+      `flair deploy: ${unprintable.join(", ")} refused the replicated MQTT-off configuration, so nothing was deployed. ` +
         `The configuration was already applied on ${shown}. Fix the cause, or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`,
     );
   }
-  const requestIdRefusals = refusals.filter((r) => r.forwardedRequestId);
-  if (requestIdRefusals.length > 0) {
-    await setMqttOffOnRefusedPeers(o, parsed, requestIdRefusals, shown);
+  const requestId = failed.filter((f) => isForwardedRequestIdRefusal(f.reason)).map((f) => f.name);
+  if (requestId.length > 0) {
+    const one = requestId.length === 1;
+    throw new Error(
+      `flair deploy: ${requestId.join(", ")} refused the replicated MQTT-off configuration: Harper forwarded an internal requestId that ${one ? "the node" : "the nodes"} rejected as a config parameter, so nothing was deployed. ` +
+        `The configuration was already applied on ${shown}. Make the same change on ${one ? "that node" : "those nodes"} through ${one ? "its" : "their"} own operations API (set_configuration without replicated), then re-run the deploy with --keep-mqtt-config.`,
+    );
+  }
+  const refusals = failed.map((f) => `${f.name} (${JSON.stringify(configRefusalQuote(f.reason))})`);
+  if (refusals.length > 0) {
+    throw new Error(
+      `flair deploy: ${refusals.join(", ")} refused the replicated MQTT-off configuration, so nothing was deployed. ` +
+        `The configuration was already applied on ${shown}. Fix the cause, or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`,
+    );
   }
   // Step 1 accepts an answer without a node list (the origin's own answer still
   // confirms the write); our replicated restart-job check rejects a result
@@ -488,86 +473,6 @@ export async function applyMqttOffConfiguration(o: OpsTarget & {
   const peers = replicated ? replicatedNodes(parsed) : [];
   o.onProgress?.(`MQTT listeners set off in the configuration of ${shown}${peers.length > 0 ? " and its cluster nodes" : ""}`);
   return { peers };
-}
-
-/**
- * Set the MQTT-off configuration on each peer that refused the forwarded
- * requestId, through that node's own operations API and without `replicated`,
- * then read the configuration back from the origin and every cluster node the
- * answer names and require MQTT off on each. Any failure throws before
- * anything is deployed: a transport failure names the node as unreachable, a
- * refusal or a configuration that does not read off does not.
- */
-async function setMqttOffOnRefusedPeers(o: OpsTarget & { onProgress?: (msg: string) => void }, answer: unknown, refusals: PeerRefusal[], origin: string): Promise<void> {
-  for (const refusal of refusals) {
-    const url = peerOpsUrlRaw(o.url, refusal.raw);
-    if (url === null) {
-      throw new Error(
-        `flair deploy: ${refusal.name} refused the replicated MQTT-off configuration (${JSON.stringify(refusal.quote)}), but a request cannot be sent to its operations API from its name, so nothing was deployed. ` +
-          `The configuration was already applied on ${origin}. Send ${JSON.stringify(buildMqttOffOperation(false))} to that node's operations API with a Basic admin credential, then restart its worker threads, or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`,
-      );
-    }
-    o.onProgress?.(`${refusal.name} refused the replicated request (${JSON.stringify(refusal.quote)}); setting the MQTT-off configuration through its own operations API`);
-    let set: { status: number; ok: boolean; text: string };
-    try {
-      set = await postOperation({ ...o, url }, buildMqttOffOperation(false));
-    } catch (err) {
-      throw new Error(
-        `flair deploy: ${refusal.name} refused the replicated MQTT-off configuration (${JSON.stringify(refusal.quote)}), and setting it through that node's own operations API failed (${transportFailure(err)}), so nothing was deployed. ` +
-          `The configuration was already applied on ${origin}. Re-run the deploy once ${refusal.name} is reachable, or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`,
-      );
-    }
-    if (!set.ok) {
-      throw new Error(
-        `flair deploy: ${refusal.name} refused the replicated MQTT-off configuration (${JSON.stringify(refusal.quote)}), and setting it through that node's own operations API was refused (${httpAnswer(set.status)}), so nothing was deployed. ` +
-          `The configuration was already applied on ${origin}. Fix the cause, or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`,
-      );
-    }
-  }
-  const targets: Array<{ name: string; url: string }> = [{ name: origin, url: o.url }];
-  for (const node of replicatedNodeRefs(answer)) {
-    const url = peerOpsUrlRaw(o.url, node.raw);
-    if (url === null) {
-      throw new Error(
-        `flair deploy: the MQTT-off configuration was set on the nodes that refused the replicated request, but the configuration of ${node.name} cannot be read back from its name, so nothing was deployed. ` +
-          `The configuration was already applied on ${origin}. Read that node's mqtt section with get_configuration and pass --keep-mqtt-config if it does not read off.`,
-      );
-    }
-    targets.push({ name: node.name, url });
-  }
-  const firstRefusal = refusals[0];
-  for (const target of targets) {
-    const shown = target.url === o.url ? origin : peerOpsUrl(o.url, target.name);
-    let read: { status: number; ok: boolean; text: string };
-    try {
-      read = await postOperation({ ...o, url: target.url }, { operation: "get_configuration" });
-    } catch (err) {
-      throw mqttOffPeerRefusalFailure(origin, firstRefusal, `the configuration read back from ${shown} failed (${transportFailure(err)})`, true);
-    }
-    if (!read.ok) {
-      throw mqttOffPeerRefusalFailure(origin, firstRefusal, `the configuration read back from ${shown} was refused (${httpAnswer(read.status)})`, false);
-    }
-    const configuration = parseJson(read.text);
-    const notRoot = rootConfigurationProblem(configuration);
-    if (notRoot) {
-      throw mqttOffPeerRefusalFailure(origin, firstRefusal, `the configuration answer of ${shown} is not a recognizable root configuration (${notRoot})`, false);
-    }
-    const notOff = mqttOffConfirmed(configuration);
-    if (notOff) {
-      throw mqttOffPeerRefusalFailure(origin, firstRefusal, `the configuration read back from ${shown} does not read off: ${notOff}`, false);
-    }
-  }
-}
-
-/** The error of a failed per-node fallback: the node, its refusal, what failed, and whether it was unreachable. */
-function mqttOffPeerRefusalFailure(origin: string, refusal: PeerRefusal, what: string, unreachable: boolean): Error {
-  return new Error(
-    `flair deploy: ${refusal.name} refused the replicated MQTT-off configuration (${JSON.stringify(refusal.quote)}), and ${what}, so nothing was deployed. ` +
-      `The configuration was already applied on ${origin}. ` +
-      (unreachable
-        ? `Re-run the deploy once ${refusal.name} is reachable, or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`
-        : `Fix the cause, or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`),
-  );
 }
 
 /** The restart an operator sends when the channel's own restart request failed or was not made. */
