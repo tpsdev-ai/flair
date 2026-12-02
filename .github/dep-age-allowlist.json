@@ -13,5 +13,14 @@
     "otherwise checked version be age-checked. Re-read the reason before re-dating; removing the entry",
     "once the version has aged past the window is the normal outcome."
   ],
-  "entries": []
+  "entries": [
+    {
+      "package": "cross-spawn",
+      "version": "7.1.2",
+      "ghsa": "GHSA-ghv9-86vm-4v8m",
+      "added": "2026-12-01",
+      "expires": "2026-12-10",
+      "reason": "Root override pins cross-spawn 7.1.2, outside the affected range (>=7.0.0 <7.1.0) of GHSA-ghv9-86vm-4v8m (critical), which blocks the Dependency Audit gate. Its consumers in the lockfile are @modelcontextprotocol/sdk 1.32.0 (^7.0.5), cross-env 10.1.0 and node-llama-cpp 3.22.3 (^7.0.6), which the pin satisfies, and @earendil-works/pi-coding-agent 0.84.2 (exactly 7.0.6; a devDependency of @tpsdev-ai/pi-flair), for which the override replaces 7.0.6 with 7.1.2 in the same major. Windows is not excluded: neither flair's nor harper 5.3.6's package.json restricts os, and both carry win32 code paths (flair's src/lib/home.ts, harper's dist/security/spawnPidFile.js). 7.1.2 was published 2026-11-29T03:57:00.653Z, inside the 7-day bake window; it reaches the bake age at 2026-12-06T03:57:00.653Z; remove this entry after that and before it expires."
+    }
+  ]
 }
