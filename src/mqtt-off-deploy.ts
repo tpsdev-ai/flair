@@ -388,10 +388,10 @@ function opsHost(opsUrl: string): string {
  * Step 1: send the MQTT-off configuration to the operations API at `url`.
  * Throws, naming the endpoint and the HTTP status (never the answer's text),
  * when the origin does not accept it, and naming the nodes the replicated
- * answer reports as failed, with the request to send to each; nothing has been
- * deployed when it throws. A node that refused the forwarded requestId is
- * named with the change to make on that node through its own operations API.
- * Answers the cluster nodes the replicated answer names.
+ * answer reports as failed; nothing has been deployed when it throws. A node
+ * that refused the forwarded requestId is named with the change to make on
+ * that node through its own operations API. Answers the cluster nodes the
+ * replicated answer names.
  */
 export async function applyMqttOffConfiguration(o: OpsTarget & {
   replicated: boolean;
