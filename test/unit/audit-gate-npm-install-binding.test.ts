@@ -1,4 +1,4 @@
-// flair#3222 slice 1 — the scope of a root npm-install exception: it admits an
+// flair#3222 slice 1 — the scope of a non-vendor-pinned root npm-install exception: it admits an
 // advisory only on the node its declared chain resolves to, at the exact
 // version it states, and only inside the install prefix.
 import { describe, it, expect } from "bun:test";
@@ -126,7 +126,8 @@ type GateResult = ReturnType<typeof runGate>;
 function expectBindingRefusal(
   res: GateResult,
   subject: Subject,
-  fields: { node?: string; version?: string; chain?: string } = {},
+  observed: string,
+  fields: { node?: string; version?: unknown; chain?: string } = {},
 ) {
   expect(res.status).toBe(1);
   expect(res.stdout).not.toContain("PASS —");
@@ -135,7 +136,10 @@ function expectBindingRefusal(
   expect(res.stdout).toContain(subject.pkgName);
   expect(res.stdout).toContain(fields.chain ?? subject.chain);
   expect(res.stdout).toContain(`node ${fields.node ?? subject.node}`);
-  expect(res.stdout).toContain(`expected ${JSON.stringify(fields.version ?? subject.version)}`);
+  expect(res.stdout).toContain(
+    `expected ${JSON.stringify(fields.version === undefined ? subject.version : fields.version)}`,
+  );
+  expect(res.stdout).toContain(observed);
   expect(res.stdout).toContain("Maintainer:");
 }
 
@@ -175,7 +179,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           npm: advisory(subject.ghsa, subject.pkgName, subject.severity, [subject.node, subject.extraNode]),
         });
         console.log(`[${subject.name}/${path.name}] extra node`, res.status, summary(res));
-        expectBindingRefusal(res, subject, { node: subject.extraNode });
+        expectBindingRefusal(res, subject, subject.extraNode, { node: subject.extraNode });
       }, 30_000);
 
       it("refuses the resolved node at another version", () => {
@@ -186,7 +190,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
         );
         const res = run({ tree: otherTree as [string, Record<string, unknown>][] });
         console.log(`[${subject.name}/${path.name}] other version`, res.status, summary(res));
-        expectBindingRefusal(res, subject);
+        expectBindingRefusal(res, subject, `package-lock records ${subject.otherVersion}`);
       }, 30_000);
 
       it("refuses a lock row at another version than the manifest and the entry", () => {
@@ -199,7 +203,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           },
         });
         console.log(`[${subject.name}/${path.name}] lock mismatch`, res.status, summary(res));
-        expectBindingRefusal(res, subject);
+        expectBindingRefusal(res, subject, `package-lock records ${subject.otherVersion}`);
       }, 30_000);
 
       it("refuses a version the audit report supplies for the resolved node", () => {
@@ -210,7 +214,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           },
         });
         console.log(`[${subject.name}/${path.name}] audit version`, res.status, summary(res));
-        expectBindingRefusal(res, subject);
+        expectBindingRefusal(res, subject, `audit reports ${JSON.stringify(subject.otherVersion)}`);
         expect(res.stdout).toContain(subject.otherVersion);
       }, 30_000);
 
@@ -224,7 +228,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           },
         });
         console.log(`[${subject.name}/${path.name}] empty lock row`, res.status, summary(res));
-        expectBindingRefusal(res, subject);
+        expectBindingRefusal(res, subject, `records no version for ${subject.node}`);
       }, 30_000);
 
       it("refuses a package-lock row with an empty version", () => {
@@ -237,7 +241,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           },
         });
         console.log(`[${subject.name}/${path.name}] empty lock version`, res.status, summary(res));
-        expectBindingRefusal(res, subject);
+        expectBindingRefusal(res, subject, `records no version for ${subject.node}`);
       }, 30_000);
 
       it("refuses an installed package.json with no version", () => {
@@ -250,13 +254,26 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           },
         });
         console.log(`[${subject.name}/${path.name}] manifest without version`, res.status, summary(res));
-        expectBindingRefusal(res, subject);
+        expectBindingRefusal(res, subject, `has no version`);
+      }, 30_000);
+
+      it("refuses the resolved node's installed package.json at another version", () => {
+        const res = run({
+          after: (_root, prefixes) => {
+            const manifestPath = join(prefixes["npm-install"]!, subject.node, "package.json");
+            const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+            manifest.version = subject.otherVersion;
+            writeFileSync(manifestPath, JSON.stringify(manifest));
+          },
+        });
+        console.log(`[${subject.name}/${path.name}] manifest version`, res.status, summary(res));
+        expectBindingRefusal(res, subject, `installed package.json has ${subject.otherVersion}`);
       }, 30_000);
 
       it("refuses an advisory with no reported nodes", () => {
         const res = run({ npm: advisory(subject.ghsa, subject.pkgName, subject.severity, []) });
         console.log(`[${subject.name}/${path.name}] no nodes`, res.status, summary(res));
-        expectBindingRefusal(res, subject, { node: "none" });
+        expectBindingRefusal(res, subject, "npm audit reported no nodes", { node: "none" });
       }, 30_000);
 
       it("refuses an exception with no version", () => {
@@ -279,7 +296,10 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
         const entry = { ...npmEntry(subject), introducedBy: `@tpsdev-ai/flair -> missing-dep -> ${subject.pkgName}` };
         const res = run({ entries: path.name === "single path" ? [entry] : [bunEntry(subject), entry] });
         console.log(`[${subject.name}/${path.name}] broken chain`, res.status, summary(res));
-        expectBindingRefusal(res, subject, { node: "none", chain: `@tpsdev-ai/flair -> missing-dep -> ${subject.pkgName}` });
+        expectBindingRefusal(res, subject, "does not depend on missing-dep", {
+          node: "none",
+          chain: `@tpsdev-ai/flair -> missing-dep -> ${subject.pkgName}`,
+        });
       }, 30_000);
 
       it("refuses an unreadable node package.json", () => {
@@ -291,7 +311,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           },
         });
         console.log(`[${subject.name}/${path.name}] unreadable manifest`, res.status, summary(res));
-        expectBindingRefusal(res, subject, { node: "none" });
+        expectBindingRefusal(res, subject, "cannot resolve the dependency chain", { node: "none" });
       }, 30_000);
 
       it("refuses a malformed node package.json", () => {
@@ -301,7 +321,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           },
         });
         console.log(`[${subject.name}/${path.name}] malformed manifest`, res.status, summary(res));
-        expectBindingRefusal(res, subject, { node: "none" });
+        expectBindingRefusal(res, subject, "cannot resolve the dependency chain", { node: "none" });
       }, 30_000);
 
       it("refuses an absent package-lock row for the node", () => {
@@ -314,7 +334,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           },
         });
         console.log(`[${subject.name}/${path.name}] absent lock row`, res.status, summary(res));
-        expectBindingRefusal(res, subject);
+        expectBindingRefusal(res, subject, `has no row for ${subject.node}`);
       }, 30_000);
 
       it("refuses a final node that is a symlink outside the install prefix", () => {
@@ -328,7 +348,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           },
         });
         console.log(`[${subject.name}/${path.name}] final symlink`, res.status, summary(res));
-        expectBindingRefusal(res, subject);
+        expectBindingRefusal(res, subject, "outside-final");
       }, 30_000);
 
       it("refuses a first link that is a symlink outside the install prefix", () => {
@@ -344,7 +364,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           },
         });
         console.log(`[${subject.name}/${path.name}] first link symlink`, res.status, summary(res));
-        expectBindingRefusal(res, subject);
+        expectBindingRefusal(res, subject, "outside-first-link");
       }, 30_000);
 
       if (subject.intermediateLink) {
@@ -361,7 +381,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
             },
           });
           console.log(`[${subject.name}/${path.name}] intermediate symlink`, res.status, summary(res));
-          expectBindingRefusal(res, subject);
+          expectBindingRefusal(res, subject, "outside-first");
         }, 30_000);
       }
 
@@ -381,7 +401,38 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
             symlinkSync(join(root, "missing-nested-manifest"), manifest);
           });
           console.log(`[${subject.name}/${path.name}] dangling nested manifest`, res.status, summary(res));
-          expectBindingRefusal(res, subject, { node: "none" });
+          expectBindingRefusal(res, subject, "cannot resolve the dependency chain", { node: "none" });
+        }, 30_000);
+
+        const hoistedTree = (): [string, Record<string, unknown>][] => [
+          ["node_modules/harper", pkg("harper", "5.3.6", ["validate.js"])],
+          [hoisted, pkg(subject.pkgName, subject.version)],
+        ];
+
+        it("admits a hoisted validate.js when the nested candidate is absent", () => {
+          const res = run({
+            tree: hoistedTree(),
+            npm: advisory(subject.ghsa, subject.pkgName, subject.severity, [hoisted]),
+          });
+          console.log(`[${subject.name}/${path.name}] hoisted admission`, res.status, summary(res));
+          expect(res.status).toBe(0);
+          expect(res.stdout).toContain("PASS —");
+        }, 30_000);
+
+        it("refuses a hoisted validate.js at another version", () => {
+          const res = run({
+            tree: hoistedTree(),
+            npm: advisory(subject.ghsa, subject.pkgName, subject.severity, [hoisted]),
+            after: (_root, prefixes) => {
+              const manifestPath = join(prefixes["npm-install"]!, hoisted, "package.json");
+              const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+              manifest.version = subject.otherVersion;
+              writeFileSync(manifestPath, JSON.stringify(manifest));
+            },
+          });
+          console.log(`[${subject.name}/${path.name}] hoisted other version`, res.status, summary(res));
+          expectBindingRefusal(res, subject, `installed package.json has ${subject.otherVersion}`, { node: hoisted });
+          expect(res.stdout).toContain(subject.otherVersion);
         }, 30_000);
 
         if (typeof process.getuid !== "function" || process.getuid() !== 0) {
@@ -397,7 +448,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
                 symlinkSync(target, manifest);
               });
               console.log(`[${subject.name}/${path.name}] unreadable nested candidate`, res.status, summary(res));
-              expectBindingRefusal(res, subject, { node: "none" });
+              expectBindingRefusal(res, subject, "cannot resolve the dependency chain", { node: "none" });
             } finally {
               chmodSync(unreadable, 0o755);
               rmSync(unreadable, { recursive: true, force: true });
@@ -450,8 +501,35 @@ describe("the harper-under-harper naming check stays strict", () => {
       trees: { "npm-install": subject.tree },
     });
     console.log("[naming] bound", res.status, summary(res));
-    expectBindingRefusal(res, subject, { node: "none", chain: "other -> harper -> validate.js" });
+    expectBindingRefusal(res, subject, "invalid @tpsdev-ai/flair dependency chain", {
+      node: "none",
+      chain: "other -> harper -> validate.js",
+    });
     expect(res.stdout).toContain("invalid @tpsdev-ai/flair dependency chain");
+  }, 30_000);
+
+  it("refuses a bound entry whose resolved chain routes through a wrapper", () => {
+    const entry = {
+      ...npmEntry(subject),
+      introducedBy: "@tpsdev-ai/flair -> wrapper -> harper -> validate.js",
+    };
+    const res = runGate({
+      entries: [entry],
+      bun: {},
+      npm: { "npm-install": subject.npm },
+      deps: { "npm-install": { wrapper: "1.0.0" } },
+      trees: {
+        "npm-install": [
+          ["node_modules/wrapper", pkg("wrapper", "1.0.0", ["harper"])],
+          ["node_modules/harper", pkg("harper", "5.3.6", ["validate.js"])],
+          [VALIDATE_NODE, pkg("validate.js", "0.13.1")],
+        ],
+      },
+    });
+    console.log("[naming] bound via wrapper", res.status, summary(res));
+    expect(res.status).toBe(1);
+    expect(res.stdout).not.toContain("PASS —");
+    expect(res.stdout).toContain('does not start with "@tpsdev-ai/flair -> harper -> "');
   }, 30_000);
 });
 
