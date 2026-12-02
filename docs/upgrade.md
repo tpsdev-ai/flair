@@ -574,7 +574,7 @@ if you want to see it scripted end-to-end.
   between Flair versions.
 - **Config:** init rewrites `~/.flair/config.yaml` with `port`, `opsPort`, `opsBind`, and `httpBind`; other keys are dropped. Uninstall removes this file.
 - **Harper 5.2:** Starting with the release that pins Harper 5.2.0 (see CHANGELOG). This upgrade is **forward-only** — Harper 5.2 writes LZ4-compressed storage
-  that Harper 5.1.x cannot read. If you need to roll back, restore the pre-upgrade snapshot: `flair snapshot restore <path>` (use `flair snapshot list` to find available snapshots). Install the previous package before restoring (see [Downgrade](#downgrade)). This is the physical engine snapshot restore, distinct from `flair restore` which replays a logical JSON export and cannot recover a 5.1-incompatible data directory. Installing an older Harper version will not boot against a
+  that Harper 5.1.x cannot read. If you need to roll back, install the previous package and restore the pre-upgrade snapshot following [Downgrade](#downgrade) (use `flair snapshot list` to find available snapshots). This is the physical engine snapshot restore, distinct from `flair restore` which replays a logical JSON export and cannot recover a 5.1-incompatible data directory. Installing an older Harper version will not boot against a
   5.2-written data directory. When upgrading Flair with an existing data directory, a Harper version change or unknown target engine forces a pre-upgrade snapshot unless `--no-engine-snapshot` is passed. Real snapshots for production datasets run hundreds of
   megabytes — plan disk capacity accordingly. Cleanup of old engine snapshots is manual;
   `flair snapshot list` shows available snapshots, and you can delete entries you no longer
