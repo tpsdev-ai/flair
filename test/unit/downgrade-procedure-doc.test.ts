@@ -3,21 +3,24 @@
  * (docs/upgrade.md, "### Procedure") exactly as published.
  *
  * The block is read out of the doc after the `<!-- downgrade-procedure -->`
- * marker and only its three assignment lines are replaced. `flair`, `npm` and
- * `lsof` resolve to stub executables that append their argv to a log and exit
- * with the code the case sets; `bash`, `tar`, `mktemp`, `mv` and `date` are the
- * real tools. The snapshot is made by the REAL `createDataSnapshot()` (the
- * same function `flair upgrade` uses: Node tar, cwd = the data dir, entries
- * "./...", preservePaths: true), so the test exercises the archive the product
+ * marker and only its three assignment lines are replaced. `flair` and `npm`
+ * resolve to stub executables that append their argv to a log and exit with
+ * the code the case sets; `lsof` is stubbed the same way except in the
+ * real-lsof case; `bash`, `tar`, `mktemp`, `mv` and `date` are the real tools.
+ * The snapshot is made by the REAL `createDataSnapshot()` (the same function
+ * `flair upgrade` uses: Node tar, cwd = the data dir, entries "./...",
+ * preservePaths: true), so the test exercises the archive the product
  * actually writes through the system `tar` command the doc names.
  */
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  closeSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   readlinkSync,
@@ -183,6 +186,20 @@ function realTool(name: string): string {
   throw new Error(`real ${name} not found on PATH`);
 }
 
+function tryRealTool(name: string): string | null {
+  try {
+    return realTool(name);
+  } catch {
+    return null;
+  }
+}
+
+/** Real lsof, or null when the host has none (case (h) is skipped then). */
+const REAL_LSOF = tryRealTool("lsof");
+if (!REAL_LSOF) {
+  console.warn("SKIPPED (h): lsof is not installed on this host");
+}
+
 interface Fixture {
   home: string;
   dataDir: string;
@@ -200,7 +217,9 @@ interface ExitCodes {
   lsof?: number;
 }
 
-async function setup(): Promise<Fixture> {
+type LsofMode = "stub" | "none" | "real";
+
+async function setup(lsofMode: LsofMode = "stub"): Promise<Fixture> {
   const home = tempDir("flair-downgrade-doc-");
   const dataDir = join(home, ".flair", "data");
   const snapshotRoot = join(home, ".flair", "upgrade-snapshots");
@@ -226,10 +245,14 @@ async function setup(): Promise<Fixture> {
   mkdirSync(toolsDir, { recursive: true });
   installStub(stubDir, "flair", FLAIR_STUB);
   installStub(stubDir, "npm", NPM_STUB);
-  installStub(stubDir, "lsof", LSOF_STUB);
+  if (lsofMode === "stub") installStub(stubDir, "lsof", LSOF_STUB);
   for (const name of ["tar", "mktemp", "mv", "date", "gzip"]) {
     const real = realTool(name);
     symlinkSync(real, join(toolsDir, name));
+  }
+  if (lsofMode === "real") {
+    if (!REAL_LSOF) throw new Error("real lsof not found on PATH");
+    symlinkSync(REAL_LSOF, join(toolsDir, "lsof"));
   }
 
   return {
@@ -350,4 +373,87 @@ describe("docs/upgrade.md downgrade procedure", () => {
     expect(log.filter((line) => line.startsWith("flair start"))).toEqual([]);
     expect(newerDirs(fixture.home)).toEqual([]);
   }, 30_000);
+
+  test("(f) lsof exits with an error: the live data dir is untouched", async () => {
+    const fixture = await setup();
+    const result = runBlock(fixture, { lsof: 2 });
+
+    expect(result.status).not.toBe(0);
+    expect(manifest(fixture.dataDir)).toEqual(fixture.newerManifest);
+    const log = logLines(fixture.logPath);
+    expect(log.filter((line) => line.startsWith("npm "))).toEqual([]);
+    expect(log.filter((line) => line.startsWith("flair start"))).toEqual([]);
+    expect(newerDirs(fixture.home)).toEqual([]);
+    expect(result.stderr).toContain("exit 2");
+  }, 30_000);
+
+  test("(g) lsof is not installed: the live data dir is untouched", async () => {
+    const fixture = await setup("none");
+
+    // The block's PATH holds only the stub and tool directories; confirm no
+    // lsof exists in either of them.
+    for (const dir of [fixture.stubDir, fixture.toolsDir]) {
+      expect(readdirSync(dir)).not.toContain("lsof");
+    }
+
+    const result = runBlock(fixture);
+
+    expect(result.status).not.toBe(0);
+    expect(manifest(fixture.dataDir)).toEqual(fixture.newerManifest);
+    const log = logLines(fixture.logPath);
+    expect(log.filter((line) => line.startsWith("npm "))).toEqual([]);
+    expect(log.filter((line) => line.startsWith("flair start"))).toEqual([]);
+    expect(newerDirs(fixture.home)).toEqual([]);
+    expect(result.stderr).toContain("exit 127");
+  }, 30_000);
+
+  test.skipIf(!REAL_LSOF)(
+    "(h) real lsof: a child holding a file open makes the block refuse; with the child gone the block proceeds",
+    async () => {
+      if (!REAL_LSOF) throw new Error("real lsof not found on PATH");
+      const fixture = await setup("real");
+
+      const fd = openSync(join(fixture.dataDir, "secret.txt"), "r");
+      const holder = spawn("sleep", ["30"], { stdio: [fd, "ignore", "ignore"], timeout: 20_000 });
+      closeSync(fd);
+      try {
+        // Bounded wait: the child must be visible to lsof before the block runs.
+        const deadline = Date.now() + 10_000;
+        for (;;) {
+          const probe = spawnSync(REAL_LSOF, ["+D", fixture.dataDir], { encoding: "utf-8", timeout: 5_000 });
+          if (probe.status === 0) break;
+          if (probe.status === 1) {
+            if (probe.stdout.includes(fixture.dataDir)) break;
+          } else {
+            throw new Error(`lsof probe failed with exit ${probe.status}: ${probe.stderr}`);
+          }
+          if (Date.now() >= deadline) throw new Error("the child never appeared as an open file under the data dir");
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+
+        const blocked = runBlock(fixture);
+        expect(blocked.status).not.toBe(0);
+        expect(manifest(fixture.dataDir)).toEqual(fixture.newerManifest);
+        const blockedLog = logLines(fixture.logPath);
+        expect(blockedLog.filter((line) => line.startsWith("npm "))).toEqual([]);
+        expect(blockedLog.filter((line) => line.startsWith("flair start"))).toEqual([]);
+        expect(newerDirs(fixture.home)).toEqual([]);
+      } finally {
+        holder.kill("SIGTERM");
+        await new Promise<void>((resolve) => {
+          if (holder.exitCode !== null) resolve();
+          else holder.once("exit", () => resolve());
+        });
+      }
+
+      // The child is gone: lsof's listing is empty, so the block reaches npm.
+      writeFileSync(fixture.logPath, "");
+      const allowed = runBlock(fixture);
+      expect(allowed.status).toBe(0);
+      expect(manifest(fixture.dataDir)).toEqual(fixture.snapshotManifest);
+      const allowedLog = logLines(fixture.logPath);
+      expect(allowedLog.some((line) => line.startsWith("npm "))).toBe(true);
+    },
+    30_000,
+  );
 });

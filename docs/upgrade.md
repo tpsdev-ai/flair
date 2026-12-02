@@ -712,11 +712,26 @@ PREVIOUS=<previous-version>
 PORT=<port>
 ( set -euo pipefail
 flair stop
-# On macOS, continue only if `flair stop` succeeded and no Harper process still
-# holds the data directory. The `if` keeps a clean lsof exit status 1 (nothing
-# open) from tripping set -e.
-if lsof +D ~/.flair/data >/dev/null 2>&1; then
+# Continue only when lsof exits 1 and its listing names no file under the
+# data directory. Exit 1 alone is not enough: lsof +D exits 1 whenever any
+# file in the tree is not open, and it still lists the ones that are. Exit 0,
+# or a listing that names the directory, means a process still holds it; any
+# other status means lsof failed (not installed, or an error). All refuse.
+LSOF_OUT=$(mktemp "${TMPDIR:-/tmp}/flair-lsof-out-XXXXXX")
+LSOF_ERR=$(mktemp "${TMPDIR:-/tmp}/flair-lsof-err-XXXXXX")
+lsof_rc=0
+lsof +D ~/.flair/data > "$LSOF_OUT" 2> "$LSOF_ERR" || lsof_rc=$?
+lsof_lists_data=0
+if [ "$lsof_rc" -eq 1 ]; then
+  case "$(<"$LSOF_OUT")" in
+    *"$HOME/.flair/data"*) lsof_lists_data=1 ;;
+  esac
+fi
+if [ "$lsof_rc" -eq 0 ] || [ "$lsof_lists_data" -eq 1 ]; then
   echo "a process still has ~/.flair/data open; stop it before restoring" >&2
+  exit 1
+elif [ "$lsof_rc" -ne 1 ]; then
+  echo "lsof failed (exit $lsof_rc); see $LSOF_ERR. Install lsof, or confirm no process has ~/.flair/data open, before restoring" >&2
   exit 1
 fi
 tar -tzf "$SNAPSHOT" > /dev/null # the archive is readable
@@ -731,9 +746,9 @@ flair doctor
 )
 ```
 
-The block stops at the first failed command: until the two `mv` lines run, `~/.flair/data` is unchanged, and Flair starts only after the swap.
+The block stops at the first failed step: until the two `mv` lines run, `~/.flair/data` is unchanged, and Flair starts only after the swap. The one non-zero result it accepts is `lsof`'s exit 1 with no file under `~/.flair/data` in its listing.
 
-`test/unit/downgrade-procedure-doc.test.ts` runs this block against a snapshot made by `flair upgrade`'s own snapshot code, including its failure paths.
+`test/unit/downgrade-procedure-doc.test.ts` runs this block against a snapshot made by `flair upgrade`'s own snapshot code, including the failure paths it handles: a failed `flair stop`, a truncated archive, a failed `npm install`, and an `lsof` that reports the directory open, exits with an error, is not installed, or is the real `lsof` while a process holds a file under the directory open.
 
 This downgrade procedure covers the default `~/.flair/data` instance only.
 
