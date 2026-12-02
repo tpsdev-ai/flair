@@ -55,7 +55,8 @@ cat ~/.flair/data/log/hdb.log | tail -50     # Harper ≤ 5.1 only (see below)
 cat ~/.flair/data/log/system.log | tail -50   # Harper 5.2+ (live log)
 
 # Check logs (Linux)
-tail -50 ~/.flair/data/log/system.log
+tail -50 ~/.flair/data/log/hdb.log       # Harper ≤ 5.1 only (see below)
+tail -50 ~/.flair/data/log/system.log    # Harper 5.2+ (live log)
 ```
 
 ### "Semantic search DEGRADED — embeddings not loaded"

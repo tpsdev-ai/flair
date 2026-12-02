@@ -357,13 +357,14 @@ Data stays on your machine. A single Harper process — no Docker, no cloud, no 
 Run Flair on a VPS or cloud instance; agents connect over HTTPS.
 
 ```bash
-# On the server
-flair init --agent mybot --port 19926 --http-bind 0.0.0.0
-# Proxy HTTP :19926 and the ops API :19925 through TLS.
+# On the server: HTTP :19926 and the ops API :19925 stay on loopback (the default)
+flair init --agent mybot --port 19926
+# A TLS proxy on this host publishes them on other ports:
+#   https :443 -> 127.0.0.1:19926, https :8443 -> 127.0.0.1:19925
 
 # On each client — use the remote instance's admin credential
-flair agent add otherbot --target https://your-server:19926 \
-  --ops-target https://your-ops-server:19925 --admin-pass-file ./remote-admin-pass
+flair agent add otherbot --target https://your-server \
+  --ops-target https://your-server:8443 --admin-pass-file ./remote-admin-pass
 ```
 
 `--ops-target` names the operations API explicitly when it differs from the URL derived from `--target`.
