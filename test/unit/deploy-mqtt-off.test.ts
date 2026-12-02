@@ -48,6 +48,8 @@ interface Received {
 }
 
 let server: ReturnType<typeof Bun.serve>;
+/** The second node's operations API stand-in (node-b). */
+let peerServer: ReturnType<typeof Bun.serve>;
 /** The operations API stand-in. */
 let opsUrl: string;
 /** Its host and port, as the report names it. */
@@ -55,8 +57,10 @@ let opsHost: string;
 /** The deploy target whose operations API is derived as `opsUrl` (port + 1, flair's port-1 convention). */
 let target: string;
 let received: Received[] = [];
+let peerReceived: Received[] = [];
 type Handler = (body: any) => Response;
 let handlers: Record<string, Handler> = {};
+let peerHandlers: Record<string, Handler> = {};
 let harperRanMarker = "";
 const temps: string[] = [];
 
@@ -87,6 +91,18 @@ beforeAll(() => {
       return handler ? handler(body) : new Response(JSON.stringify({ error: `unexpected operation ${body?.operation}` }), { status: 400 });
     },
   });
+  peerServer = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const text = await req.text();
+      let body: any = null;
+      try { body = JSON.parse(text); } catch { body = text; }
+      peerReceived.push({ body, authorization: req.headers.get("authorization"), harperHadRun: existsSync(harperRanMarker) });
+      const handler = peerHandlers[body?.operation];
+      return handler ? handler(body) : new Response(JSON.stringify({ error: `unexpected operation ${body?.operation}` }), { status: 400 });
+    },
+  });
   opsUrl = `http://127.0.0.1:${server.port}`;
   opsHost = `127.0.0.1:${server.port}`;
   target = `http://127.0.0.1:${Number(server.port) + 1}`;
@@ -94,8 +110,24 @@ beforeAll(() => {
 
 afterAll(() => {
   server.stop(true);
+  peerServer.stop(true);
   while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true });
 });
+
+/**
+ * A fetch that resolves the cluster node name `node-b` to the second
+ * operations API stand-in, at the port its own operations URL would carry.
+ * Every other URL (the origin's) is fetched as given.
+ */
+const clusterFetch = (async (input: any, init?: any) => {
+  const url = new URL(String(input));
+  if (url.hostname === "node-b") {
+    url.hostname = "127.0.0.1";
+    url.port = String(peerServer.port);
+    return fetch(url.toString(), init);
+  }
+  return fetch(input, init);
+}) as typeof fetch;
 
 /** A deployable package root whose `harper` binary writes a marker and exits 0. */
 function synthPkgRoot(): string {
@@ -148,6 +180,16 @@ function reset(over: Record<string, Handler> = {}): void {
   received = [];
   lastRestartWasReplicated = false;
   handlers = { ...defaults(), ...over };
+}
+
+const peerDefaults = (): Record<string, Handler> => ({
+  set_configuration: () => Response.json({ message: "Configuration successfully set." }),
+  get_configuration: () => Response.json(rootConfig()),
+});
+
+function resetPeer(over: Record<string, Handler> = {}): void {
+  peerReceived = [];
+  peerHandlers = { ...peerDefaults(), ...over };
 }
 
 const ops = () => received.map((r) => r.body?.operation);
@@ -257,6 +299,93 @@ describe("step 1: deploy() sends the MQTT-off configuration before Harper deploy
     reset();
     await deploy(base({ dryRun: true }));
     expect(received).toEqual([]);
+  }, 60_000);
+});
+
+const REQUEST_ID_REFUSAL = "Error: HdbError: Unable to update config, unrecognized config parameter: requestId";
+
+describe("step 1: a node that refuses the forwarded requestId is set through its own operations API", () => {
+  test("the step sets node-b directly without replicated, reads both nodes' configurations back, and deploys", async () => {
+    reset({
+      set_configuration: () => Response.json({
+        message: "Configuration successfully set.",
+        replicated: [{ node: "node-b", status: "failed", reason: REQUEST_ID_REFUSAL }],
+      }),
+    });
+    resetPeer();
+    const progress: string[] = [];
+    const result = await deploy(base({ operationsFetch: clusterFetch, onProgress: (m) => progress.push(m) }));
+
+    expect(result.dryRun).toBe(false);
+    // The replicated request went to the origin only; node-b got its own, with no replicated flag.
+    expect(received.find((r) => r.body?.operation === "set_configuration")!.body).toMatchObject({ replicated: true });
+    expect(peerReceived.map((r) => r.body?.operation)).toEqual(["set_configuration", "get_configuration"]);
+    expect(peerReceived[0].body).toEqual({ operation: "set_configuration", ...MQTT_DISABLED_SET_CONFIGURATION });
+    expect(peerReceived[0].body.replicated).toBeUndefined();
+    expect(peerReceived[0].authorization).toBe(`Basic ${Buffer.from("deploy-admin:not-a-real-password").toString("base64")}`);
+    // Both configurations were read back before Harper deployed.
+    expect(peerReceived[1].harperHadRun).toBe(false);
+    expect(received.filter((r) => r.body?.operation === "get_configuration").length).toBe(2);
+    expect(existsSync(harperRanMarker), "Harper deployed").toBe(true);
+    expect(progress.join("\n")).toContain("node-b refused the replicated request");
+    expect(progress.join("\n")).toContain("MQTT listeners configured off on");
+    expect(progress.join("\n")).toContain("node-b");
+  }, 60_000);
+
+  test("another config refusal still stops, naming the node and quoting its reason, without asking for reachability", async () => {
+    reset({
+      set_configuration: () => Response.json({
+        message: "Configuration successfully set.",
+        replicated: [{ node: "node-b", status: "failed", reason: "Error: HdbError: Unable to update config, unrecognized config parameter: someOtherField" }],
+      }),
+    });
+    resetPeer();
+    let thrown: Error | undefined;
+    try { await deploy(base({ operationsFetch: clusterFetch })); } catch (err) { thrown = err as Error; }
+    expect(thrown?.message).toContain("node-b (\"Error: HdbError: Unable to update config, unrecognized config parameter: someOtherField\") refused the replicated MQTT-off configuration");
+    expect(thrown?.message).toContain(`The configuration was already applied on ${opsUrl}`);
+    expect(thrown?.message).not.toContain("reachable");
+    expect(peerReceived).toEqual([]);
+    expect(existsSync(harperRanMarker), "Harper ran after a refusal").toBe(false);
+  }, 60_000);
+
+  test("a transport failure to node-b still stops, quoting the refusal and saying node-b is unreachable", async () => {
+    reset({
+      set_configuration: () => Response.json({
+        message: "Configuration successfully set.",
+        replicated: [{ node: "node-b", status: "failed", reason: REQUEST_ID_REFUSAL }],
+      }),
+    });
+    resetPeer();
+    const unreachableNode = (async (input: any, init?: any) => {
+      const url = new URL(String(input));
+      if (url.hostname === "node-b") throw Object.assign(new Error("connect ECONNREFUSED 10.0.0.9:9925"), { code: "ECONNREFUSED" });
+      return clusterFetch(input, init);
+    }) as typeof fetch;
+    let thrown: Error | undefined;
+    try { await deploy(base({ operationsFetch: unreachableNode })); } catch (err) { thrown = err as Error; }
+    expect(thrown?.message).toContain(REQUEST_ID_REFUSAL);
+    expect(thrown?.message).toContain("setting it through that node's own operations API failed (the request failed (ECONNREFUSED))");
+    expect(thrown?.message).toContain(`The configuration was already applied on ${opsUrl}`);
+    expect(thrown?.message).toContain("Re-run the deploy once node-b is reachable");
+    expect(thrown?.message).not.toContain("10.0.0.9");
+    expect(existsSync(harperRanMarker)).toBe(false);
+  }, 60_000);
+
+  test("a read-back that shows MQTT still on stops before Harper deploys", async () => {
+    reset({
+      set_configuration: () => Response.json({
+        message: "Configuration successfully set.",
+        replicated: [{ node: "node-b", status: "failed", reason: REQUEST_ID_REFUSAL }],
+      }),
+    });
+    resetPeer({ get_configuration: () => Response.json(rootConfig({ mqtt: { ...MQTT_OFF, webSocket: true } })) });
+    let thrown: Error | undefined;
+    try { await deploy(base({ operationsFetch: clusterFetch })); } catch (err) { thrown = err as Error; }
+    expect(thrown?.message).toContain("the configuration read back from http://node-b:" + server.port + " does not read off: mqtt.webSocket is not false");
+    expect(thrown?.message).toContain(`The configuration was already applied on ${opsUrl}`);
+    expect(thrown?.message).not.toContain("reachable");
+    expect(existsSync(harperRanMarker), "Harper ran after a failed read-back").toBe(false);
   }, 60_000);
 });
 
