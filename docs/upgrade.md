@@ -709,22 +709,23 @@ flair stop
 npm install -g @tpsdev-ai/flair@<previous-version>
 ```
 
-On macOS, continue only if `flair stop` succeeds. Move this instance's plist out of `~/Library/LaunchAgents` before restoring, and check that `lsof +D ~/.flair/data` shows no Harper process. Older restore commands can load a plist they find while stopping Flair.
+On macOS, continue only if `flair stop` succeeds, and check that `lsof +D ~/.flair/data` shows no Harper process.
 
 ```bash
-# 3. Restore before starting the previous engine against the data
-FLAIR_ADMIN_PASS="${FLAIR_ADMIN_PASS:-${HDB_ADMIN_PASSWORD:-$(cat ~/.flair/admin-pass)}}" flair snapshot restore --data-dir ~/.flair/data --port <port> ~/.flair/upgrade-snapshots/flair-data-<timestamp>.tar.gz
+# 3. Restore the product-layout snapshot into ~/.flair/data
+mv ~/.flair/data ~/.flair/data.newer-$(date +%Y%m%d%H%M%S)
+mkdir -p ~/.flair/data
+tar -xzf ~/.flair/upgrade-snapshots/flair-data-<timestamp>.tar.gz -C ~/.flair/data
 
-# 4. Verify
+# 4. Start the previous engine and verify
+flair start --port <port>
 flair status
 flair doctor
 ```
 
-`flair snapshot restore` confirms before replacing the data directory unless you pass `--yes`.
+CI's engine-change downgrade lane restores a snapshot in this layout this way and starts the previous release against it whenever the Harper engine version differs between the previous release and the change under test.
 
-This downgrade procedure covers the default `~/.flair/data` instance only. Older CLI releases can ignore `--data-dir` when the snapshot restore stops and restarts Flair, so it does not cover a custom data directory.
-
-On macOS, after verification, run `flair init` with the `--port` this instance uses, to recreate its launchd plist, then `flair restart` to load it.
+This downgrade procedure covers the default `~/.flair/data` instance only.
 
 The only full rollback is restoring the pre-upgrade physical data-directory snapshot.
 `flair backup`/`restore` logically exports/imports only Agent, Memory and Soul rows
