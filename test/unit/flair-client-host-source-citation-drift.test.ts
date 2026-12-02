@@ -6,8 +6,10 @@
  * `resources/host-source-citation.ts`, so `recall-provenance.ts` carries
  * verbatim copies of their constants, pair set and id grammar. This test runs
  * both sides over one corpus: the copies must be equal, a server-accepted
- * pointer must render identically, and a pointer the server refuses must
- * render nothing on the client.
+ * pointer must render identically, and a pointer the server refuses for its
+ * version, pair, id or field types must render nothing on the client. The client
+ * does not check url or unknown keys (the server refuses those at write); a test
+ * shows that neither reaches the rendered text.
  */
 import { describe, expect, test } from "bun:test";
 import * as serverCite from "../../resources/host-source-citation.js";
@@ -27,6 +29,9 @@ const VALID: Array<{ v: 1; host: string; kind: string; id: string; url?: string 
 
 /** Values the server's validator refuses; the client must render none. */
 const INVALID: Array<{ what: string; value: Record<string, unknown> }> = [
+  { what: "v of 2", value: { v: 2, host: "openclaw", kind: "run", id: "run-1a2b3c4d" } },
+  { what: "v absent", value: { host: "openclaw", kind: "run", id: "run-1a2b3c4d" } },
+  { what: "v as a string", value: { v: "1", host: "openclaw", kind: "run", id: "run-1a2b3c4d" } },
   { what: "id containing ]", value: { v: 1, host: "openclaw", kind: "run", id: "run-1a2b]]" } },
   { what: "id containing a space", value: { v: 1, host: "openclaw", kind: "run", id: "run 1a2b" } },
   { what: "id containing a newline", value: { v: 1, host: "openclaw", kind: "run", id: "run-1a2b\nc4d" } },
@@ -59,10 +64,23 @@ describe("flair#1940 — the client citation does not drift from the server", ()
   });
 
   test("withheld, null and undefined render identically on both sides", () => {
-    for (const value of ["withheld", null, undefined] as const) {
+    for (const value of ["withheld", client.HOST_SOURCE_WITHHELD_CITATION, null, undefined] as const) {
       expect(client.formatHostSourceCitation(value), String(value)).toBe(
         serverCite.formatHostSourceCitation(value),
       );
+    }
+  });
+
+  test("fields the client does not check never reach the text", () => {
+    const base = { v: 1 as const, host: "openclaw", kind: "run", id: "run-1a2b3c4d" };
+    const withUrl = { ...base, url: "http://user:pw@bad.invalid/x" };
+    const withExtraKey = { ...withUrl, note: "INJECTED-NOTE" };
+    const expected = "[via openclaw/run run-1a2b (unverified)]";
+    for (const value of [withUrl, withExtraKey]) {
+      const rendered = client.formatHostSourceCitation(value as any);
+      expect(rendered).toBe(expected);
+      expect(rendered).not.toContain("bad.invalid");
+      expect(rendered).not.toContain("INJECTED-NOTE");
     }
   });
 

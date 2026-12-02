@@ -5,9 +5,11 @@
  * PURE: it imports only this package's own agent-id rule. The stdio MCP
  * adapter renders these strings into model context, so every part of a
  * rendered value comes from a checked vocabulary: an author must pass the
- * agent-id rule, the id must match the A2 grammar, and (host, kind) must be
- * one of the A2 pairs. A newer server's pair renders as nothing on an older
- * client, so an unrecognised value is never placed in the text.
+ * agent-id rule, and a pointer renders only when its v is 1, its (host, kind)
+ * is one of the A2 pairs and its id matches the A2 grammar. A newer server's
+ * pair or pointer version renders as nothing on an older client. The client
+ * does not check a pointer's url or any other field, and none of them is
+ * placed in the text.
  *
  * The constants below are verbatim copies of the server's
  * resources/host-source-citation.ts and resources/host-source.ts;
@@ -51,16 +53,18 @@ export type RenderedHostSource =
 /**
  * Render the citation for one server-returned pointer value, or null when
  * there is nothing the client can safely render. `"withheld"` renders the
- * withheld marker. An object renders only when (host, kind) is in the copied
- * pair set and id matches the copied grammar; any other value, including an
- * object from a vocabulary this client does not know, renders nothing.
+ * withheld marker. An object renders only when v is 1, (host, kind) is in the
+ * copied pair set and id matches the copied grammar; otherwise it renders
+ * nothing. The preformatted withheld marker renders itself, as on the server.
+ * A pointer's url and other fields are not checked and never rendered.
  */
 export function formatHostSourceCitation(value: RenderedHostSource): string | null {
   if (value === "withheld" || value === HOST_SOURCE_WITHHELD_CITATION) {
     return HOST_SOURCE_WITHHELD_CITATION;
   }
   if (!value || typeof value !== "object") return null;
-  const { host, kind, id } = value as { host?: unknown; kind?: unknown; id?: unknown };
+  const { v, host, kind, id } = value as { v?: unknown; host?: unknown; kind?: unknown; id?: unknown };
+  if (v !== 1) return null;
   if (typeof host !== "string" || typeof kind !== "string" || typeof id !== "string") return null;
   if (!PAIR_KEYS.has(`${host}/${kind}`)) return null;
   if (!HOST_SOURCE_ID_RE.test(id)) return null;
