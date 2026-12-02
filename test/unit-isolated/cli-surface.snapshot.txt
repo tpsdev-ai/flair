@@ -67,7 +67,7 @@ flair init
       description: Skip interactive personality setup
       attr: skipSoul
     --client <client>
-      description: Client(s) to wire: claude-code, codex, gemini, cursor, antigravity, pi (native extension), all, or none
+      description: Client(s) to wire, comma-separated: claude-code, codex, gemini, cursor, antigravity, pi (native extension); or all, or none
       attr: client
     --no-mcp
       description: Skip MCP client wiring (instance + agent only)
@@ -3166,9 +3166,9 @@ Options:
   --skip-start                 Do not start Harper; with --agent, defer
                                registration (ignored with --target/--ops-target)
   --skip-soul                  Skip interactive personality setup
-  --client <client>            Client(s) to wire: claude-code, codex, gemini,
-                               cursor, antigravity, pi (native extension), all,
-                               or none
+  --client <client>            Client(s) to wire, comma-separated: claude-code,
+                               codex, gemini, cursor, antigravity, pi (native
+                               extension); or all, or none
   --no-mcp                     Skip MCP client wiring (instance + agent only)
   --skip-smoke                 Skip the MCP smoke test
   --skip-claude-md             Skip appending the Flair bootstrap line to

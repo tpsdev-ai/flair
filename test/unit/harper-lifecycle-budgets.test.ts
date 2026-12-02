@@ -20,6 +20,7 @@ import ts from "typescript";
 import {
   HARPER_STARTUP_BUDGET_MS,
   HarperStopTimeoutError,
+  RAISED_READINESS_CAP_MS,
   harperStartupPhase,
   startHarper,
   stopHarper,
@@ -32,6 +33,13 @@ const TEST_DIR = resolve(import.meta.dir, "..");
 const PROJECT_ROOT = resolve(TEST_DIR, "..");
 const HELPER = join(TEST_DIR, "helpers", "harper-lifecycle.ts");
 const STUB = join(TEST_DIR, "helpers", "harper-stop-stub.ts");
+
+// The whole message, anchored at both ends, so a change to its wording or to
+// the limit it names fails the test (flair#3201).
+function wholeMessage(text: string): RegExp {
+  const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${escaped}$`);
+}
 
 // ─── 1. One documented startup budget ────────────────────────────────────────
 
@@ -52,7 +60,91 @@ describe("flair#2568: one readiness budget", () => {
     const nowhere = join(tmpdir(), "flair-2568-no-harper-here");
     for (const bad of [HARPER_STARTUP_BUDGET_MS + 1, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
       await expect(startHarper({ readinessTimeoutMs: bad, cwd: nowhere, harperBinDir: nowhere })).rejects.toThrow(
-        `startHarper: readinessTimeoutMs ${bad} refused`,
+        wholeMessage(
+          `startHarper: readinessTimeoutMs ${bad} refused — it may only lower the readiness budget ` +
+            `(a positive number at most HARPER_STARTUP_BUDGET_MS = ${HARPER_STARTUP_BUDGET_MS}).`,
+        ),
+      );
+    }
+  });
+
+  test("raiseReadinessBudgetFor: a non-empty reason lifts the ceiling to the named cap, and no further", async () => {
+    // Option validation only: the paths point nowhere, so a value that passes
+    // the guard reaches install and fails there — it never boots a Harper.
+    const nowhere = join(tmpdir(), "flair-2568-no-harper-here");
+    // The accepted call runs in a child process whose environment has neither
+    // HARPER_HTTP_URL nor HARPER_OPS_URL. The helper reads HARPER_HTTP_URL when
+    // it loads, and with it set startHarper takes the external-service path and
+    // waits for a server instead of failing at install (flair#3201).
+    const dir = mkdtempSync(join(tmpdir(), "flair-3201-cap-"));
+    try {
+      const script = join(dir, "accepted-cap-3201.ts");
+      writeFileSync(
+        script,
+        `import { RAISED_READINESS_CAP_MS, startHarper } from ${JSON.stringify(HELPER)};
+try {
+  await startHarper({
+    readinessTimeoutMs: RAISED_READINESS_CAP_MS,
+    raiseReadinessBudgetFor: "the readiness-failure case needs the full cap",
+    cwd: ${JSON.stringify(nowhere)},
+    harperBinDir: ${JSON.stringify(nowhere)},
+  });
+  console.log("RESULT " + JSON.stringify({ resolved: true }));
+} catch (e) {
+  console.log("RESULT " + JSON.stringify({ message: String((e as Error)?.message ?? e) }));
+}
+`,
+      );
+      const env: Record<string, string | undefined> = { ...process.env, HOME: dir };
+      delete env.HARPER_HTTP_URL;
+      delete env.HARPER_OPS_URL;
+      const res = spawnSync(process.execPath, [script], { cwd: dir, env, encoding: "utf8", timeout: 30_000 });
+      const line = (res.stdout ?? "").split("\n").find((l) => l.startsWith("RESULT "));
+      // The child's own status rides along so a spawn failure or timeout reads
+      // as that, not as a missing line.
+      expect(`${line ?? ""} [child status=${res.status} signal=${res.signal} error=${res.error?.message ?? "none"}]`).toStartWith(
+        "RESULT ",
+      );
+      const result = JSON.parse(line!.slice("RESULT ".length)) as { resolved?: true; message?: string };
+      // It got past the readiness guard: the child exits normally and reports
+      // an install-side error, not either readiness-budget refusal.
+      expect(res.status).toBe(0);
+      expect(result.message).toBeDefined();
+      expect(result.message).not.toMatch(/^startHarper: (?:readinessTimeoutMs|raiseReadinessBudgetFor)\b/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    await expect(
+      startHarper({
+        readinessTimeoutMs: RAISED_READINESS_CAP_MS + 1,
+        raiseReadinessBudgetFor: "one millisecond past the cap",
+        cwd: nowhere,
+        harperBinDir: nowhere,
+      }),
+    ).rejects.toThrow(
+      wholeMessage(
+        `startHarper: readinessTimeoutMs ${RAISED_READINESS_CAP_MS + 1} refused — raiseReadinessBudgetFor allows at most ` +
+          `RAISED_READINESS_CAP_MS = ${RAISED_READINESS_CAP_MS}.`,
+      ),
+    );
+  }, 60_000);
+
+  test("raiseReadinessBudgetFor: an empty or whitespace reason refuses", async () => {
+    const nowhere = join(tmpdir(), "flair-2568-no-harper-here");
+    for (const blank of ["", "   "]) {
+      await expect(
+        startHarper({
+          readinessTimeoutMs: RAISED_READINESS_CAP_MS,
+          raiseReadinessBudgetFor: blank,
+          cwd: nowhere,
+          harperBinDir: nowhere,
+        }),
+      ).rejects.toThrow(
+        wholeMessage(
+          `startHarper: raiseReadinessBudgetFor refused — it needs a non-empty reason to raise the readiness budget ` +
+            `above HARPER_STARTUP_BUDGET_MS = ${HARPER_STARTUP_BUDGET_MS}.`,
+        ),
       );
     }
   });
