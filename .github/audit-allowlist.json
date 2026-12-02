@@ -1698,15 +1698,30 @@
       "severity": "high",
       "class": "remediation-available",
       "sources": [
-        "bun",
-        "npm-install"
+        "bun"
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.0).",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). 7.5.22 is in this advisory's affected range (<8.0.0).",
       "added": "2026-12-02",
       "expires": "2026-12-22",
       "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-9hmx-4f52-v64x",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar",
+      "reason": "An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). 7.5.24 is in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "an npm install of flair resolves tar outside <8.0.0, or the reviewed node or version changes, with its dependents tested."
     },
     {
       "ghsa": "GHSA-9hmx-4f52-v64x",
@@ -2215,15 +2230,30 @@
       "severity": "high",
       "class": "remediation-available",
       "sources": [
-        "bun",
-        "npm-install"
+        "bun"
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.0).",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). 7.5.22 is in this advisory's affected range (<8.0.0).",
       "added": "2026-12-02",
       "expires": "2026-12-22",
       "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-xm6h-2993-3ch9",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar",
+      "reason": "An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). 7.5.24 is in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "an npm install of flair resolves tar outside <8.0.0, or the reviewed node or version changes, with its dependents tested."
     },
     {
       "ghsa": "GHSA-xm6h-2993-3ch9",
