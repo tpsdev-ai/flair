@@ -718,7 +718,7 @@ if ! { [ -d ~/.flair/data ] && [ -r ~/.flair/data ] && [ -x ~/.flair/data ]; }; 
   echo "~/.flair/data is missing, not a directory, or not readable and searchable; check the path and its permissions before restoring" >&2
   exit 1
 fi
-# The same holds below it: lsof +D exits 1 with an empty listing when it
+# The same holds below it: lsof +D can exit 1 with an empty listing when it
 # cannot read a directory in the tree, and the -w it runs with suppresses the
 # warning that says so. find fails on, and names, any directory it cannot read;
 # -H makes it walk the target when ~/.flair/data is a symlink (without -H it
