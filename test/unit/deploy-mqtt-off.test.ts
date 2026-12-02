@@ -115,12 +115,13 @@ afterAll(() => {
 });
 
 /**
- * A fetch that routes the cluster node name `node-b` to 127.0.0.1 at the
- * second operations API stand-in's port. All other URLs are fetched as given.
+ * A fetch that routes the cluster node names `node-b` and `node-c` to
+ * 127.0.0.1 at the second operations API stand-in's port. All other URLs are
+ * fetched as given.
  */
 const clusterFetch = (async (input: any, init?: any) => {
   const url = new URL(String(input));
-  if (url.hostname === "node-b") {
+  if (url.hostname === "node-b" || url.hostname === "node-c") {
     url.hostname = "127.0.0.1";
     url.port = String(peerServer.port);
     return fetch(url.toString(), init);
@@ -266,10 +267,10 @@ describe("step 1: deploy() sends the MQTT-off configuration before Harper deploy
     });
     let thrown: Error | undefined;
     try { await deploy(base()); } catch (err) { thrown = err as Error; }
-    expect(thrown?.message).toContain("node-b did not apply the change and its own log has the reason");
+    expect(thrown?.message).toContain("Harper reported a failure for node-b");
     expect(thrown?.message).toContain("so nothing was deployed");
     expect(thrown?.message).toContain(`The configuration was already applied on ${opsUrl}`);
-    expect(thrown?.message).toContain("Resolve each listed node before re-running the deploy.");
+    expect(thrown?.message).toContain("Check the target's replication result and the configuration of each listed node before re-running the deploy.");
     expect(thrown?.message).not.toContain("--keep-mqtt-config");
     expect(thrown?.message).not.toContain("node-c");
     expect(thrown?.message).not.toContain("connection closed"); // a node's error text is never printed
@@ -283,7 +284,7 @@ describe("step 1: deploy() sends the MQTT-off configuration before Harper deploy
     });
     let thrown: Error | undefined;
     try { await deploy(base()); } catch (err) { thrown = err as Error; }
-    expect(thrown?.message).toContain("(a node whose name is not a host name or address) did not apply the change and its own log has the reason");
+    expect(thrown?.message).toContain("Harper reported a failure for (a node whose name is not a host name or address)");
     expect(thrown?.message).not.toContain("private-value");
   }, 60_000);
 
@@ -305,7 +306,7 @@ const REQUEST_ID_REFUSAL = "Error: HdbError: Unable to update config, unrecogniz
 
 describe("step 1: a failed node's class is judged from its whole reason, and no reason text is printed", () => {
   /** A deploy whose replicated answer names `nodes` as failed, and the error it throws. */
-  async function refusalFor(nodes: Array<{ node: string; reason?: string; status?: string }>): Promise<Error> {
+  async function refusalFor(nodes: Array<{ node: string; reason?: string; status?: string; error?: unknown }>): Promise<Error> {
     reset({ set_configuration: () => Response.json({ message: "Configuration successfully set.", replicated: nodes }) });
     resetPeer();
     let thrown: Error | undefined;
@@ -340,7 +341,7 @@ describe("step 1: a failed node's class is judged from its whole reason, and no 
         expect(thrown.message).toContain("Make the same change on node-b");
         expect(thrown.message).toContain("--keep-mqtt-config");
       } else {
-        expect(thrown.message).toContain("node-b did not apply the change and its own log has the reason");
+        expect(thrown.message).toContain("Harper reported a failure for node-b");
         expect(thrown.message).not.toContain("--keep-mqtt-config");
         expect(thrown.message).not.toContain("requestId");
         expect(thrown.message).not.toMatch(/refused the replicated/);
@@ -362,7 +363,7 @@ describe("step 1: a failed node's class is judged from its whole reason, and no 
     ];
     for (const { reason, absent } of cases) {
       const thrown = await refusalFor([{ node: "node-b", status: "failed", reason }]);
-      expect(thrown.message).toContain("node-b did not apply the change and its own log has the reason");
+      expect(thrown.message).toContain("Harper reported a failure for node-b");
       for (const text of absent) expect(thrown.message).not.toContain(text);
       expect(thrown.message).not.toMatch(/reach/i);
       expect(thrown.message).not.toMatch(/refused the replicated/);
@@ -377,10 +378,10 @@ describe("step 1: a failed node's class is judged from its whole reason, and no 
       { node: "node-b", status: "failed", reason: "connection closed" },
       { node: "node-c", status: "failed", reason: REQUEST_ID_REFUSAL },
     ]);
-    expect(thrown.message).toContain("node-b did not apply the change and its own log has the reason");
+    expect(thrown.message).toContain("Harper reported a failure for node-b");
     expect(thrown.message).toContain("node-c refused the replicated MQTT-off configuration");
     expect(thrown.message).toContain("Make the same change on node-c through its own operations API (set_configuration without replicated)");
-    expect(thrown.message).toContain("Resolve each listed node before re-running the deploy.");
+    expect(thrown.message).toContain("Check the target's replication result and the configuration of each listed node before re-running the deploy.");
     expect(thrown.message).not.toContain("--keep-mqtt-config");
     expect(thrown.message).not.toContain("connection closed");
     expect(peerReceived.length).toBe(0);
@@ -397,6 +398,54 @@ describe("step 1: a failed node's class is judged from its whole reason, and no 
     expect(thrown.message).toContain("--keep-mqtt-config");
     expect(peerReceived.length).toBe(0);
     expect(existsSync(harperRanMarker)).toBe(false);
+  }, 60_000);
+
+  test("T6: a peer's `error` result is read like a failed status", async () => {
+    const OTHER_ERROR = "Error: Unable to update config; password=s3cr3t";
+    // (i) an error-only peer whose error is the exact requestId refusal is class (a).
+    {
+      const thrown = await refusalFor([{ node: "node-b", error: REQUEST_ID_REFUSAL }]);
+      expect(thrown).toBeInstanceOf(Error);
+      expect(thrown.message).toContain("node-b refused the replicated MQTT-off configuration");
+      expect(thrown.message).toContain("Make the same change on node-b through its own operations API (set_configuration without replicated)");
+      expect(thrown.message).toContain("then re-run the deploy with --keep-mqtt-config");
+      expect(thrown.message).not.toContain("Harper reported a failure for");
+      expect(thrown.message).not.toContain(REQUEST_ID_REFUSAL);
+      expect(peerReceived.length, "a cluster node's operations API received a request").toBe(0);
+      expect(existsSync(harperRanMarker), "Harper ran after the refusal").toBe(false);
+      expect(ops()).toEqual(["set_configuration"]);
+    }
+    // (ii) an error-only peer with any other error is class (b), and its text is not printed.
+    {
+      const thrown = await refusalFor([{ node: "node-b", error: OTHER_ERROR }]);
+      expect(thrown).toBeInstanceOf(Error);
+      expect(thrown.message).toContain("Harper reported a failure for node-b");
+      expect(thrown.message).not.toContain(OTHER_ERROR);
+      expect(thrown.message).not.toContain("s3cr3t");
+      expect(thrown.message).not.toContain("--keep-mqtt-config");
+      expect(thrown.message).not.toMatch(/refused the replicated/);
+      expect(peerReceived.length, "a cluster node's operations API received a request").toBe(0);
+      expect(existsSync(harperRanMarker), "Harper ran after a failed peer").toBe(false);
+      expect(ops()).toEqual(["set_configuration"]);
+    }
+    // (iii) mixed: node-b error-only is class (b), node-c status/reason is class (a).
+    {
+      const thrown = await refusalFor([
+        { node: "node-b", error: OTHER_ERROR },
+        { node: "node-c", status: "failed", reason: REQUEST_ID_REFUSAL },
+      ]);
+      expect(thrown).toBeInstanceOf(Error);
+      expect(thrown.message).toContain("Harper reported a failure for node-b");
+      expect(thrown.message).toContain("node-c refused the replicated MQTT-off configuration");
+      expect(thrown.message).toContain("Make the same change on node-c through its own operations API (set_configuration without replicated)");
+      expect(thrown.message).toContain("Check the target's replication result and the configuration of each listed node before re-running the deploy.");
+      expect(thrown.message).not.toContain("--keep-mqtt-config");
+      expect(thrown.message).not.toContain(OTHER_ERROR);
+      expect(thrown.message).not.toContain("s3cr3t");
+      expect(peerReceived.length, "node-b's or node-c's operations API received a request").toBe(0);
+      expect(existsSync(harperRanMarker), "Harper ran after failed peers").toBe(false);
+      expect(ops()).toEqual(["set_configuration"]);
+    }
   }, 60_000);
 });
 

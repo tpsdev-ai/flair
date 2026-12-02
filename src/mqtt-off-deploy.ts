@@ -21,9 +21,10 @@
  *      stops the deploy before anything is deployed: one stop message names
  *      every failed node with its class. A node that refused the forwarded
  *      requestId is told to make the same change on that node; every other
- *      failed node is reported as not having applied the change, with the
- *      reason in its own log. A standalone instance (no
- *      replication) is set on its own.
+ *      failed peer is named as one Harper reported a failure for, with the
+ *      advice to check the target's replication result and that node's
+ *      configuration. A standalone instance (no replication) is set on its
+ *      own.
  *
  *   2. After the deploy's restart — completeMqttOff. Harper applies a changed
  *      `mqtt` section when the HTTP worker threads that start the MQTT
@@ -420,7 +421,7 @@ export async function applyMqttOffConfiguration(o: OpsTarget & {
     const others = failed.filter((f) => !isForwardedRequestIdRefusal(f.reason)).map((f) => f.name);
     const parts: string[] = [];
     if (others.length > 0) {
-      parts.push(others.map((n) => `${n} did not apply the change and its own log has the reason`).join("; "));
+      parts.push(`Harper reported a failure for ${others.join(", ")}`);
     }
     if (requestId.length > 0) {
       parts.push(
@@ -429,11 +430,11 @@ export async function applyMqttOffConfiguration(o: OpsTarget & {
     }
     const remedy =
       requestId.length === 0
-        ? "Resolve each listed node before re-running the deploy."
+        ? "Check the target's replication result and the configuration of each listed node before re-running the deploy."
         : `Make the same change on ${requestId.length === 1 ? requestId[0] : `each of ${requestId.join(", ")}`} through its own operations API (set_configuration without replicated)` +
           (requestId.length === failed.length
             ? ", then re-run the deploy with --keep-mqtt-config."
-            : ". Resolve each listed node before re-running the deploy.");
+            : ". Check the target's replication result and the configuration of each listed node before re-running the deploy.");
     throw new Error(
       `flair deploy: ${parts.join("; ")}, so nothing was deployed. ` +
         `The configuration was already applied on ${shown}. ${remedy}`,
