@@ -5,11 +5,11 @@
  * import the repo's `resources/host-source.ts` or
  * `resources/host-source-citation.ts`, so `recall-provenance.ts` carries
  * verbatim copies of their constants, pair set and id grammar. This test runs
- * both sides over one corpus: the copies must be equal, a server-accepted
- * pointer must render identically, and a pointer the server refuses for its
- * version, pair, id or field types must render nothing on the client. The client
- * does not check url or unknown keys (the server refuses those at write); a test
- * shows that neither reaches the rendered text.
+ * both sides over one corpus: the copies must be equal, and a server-accepted
+ * pointer must render identically. Within this corpus, pointers refused for v,
+ * host, kind or id render nothing on the client. The server validates optional
+ * URLs and rejects unknown keys at write. The client ignores URL and extra-field
+ * values, and tests show neither reaches the rendered text.
  */
 import { describe, expect, test } from "bun:test";
 import * as serverCite from "../../resources/host-source-citation.js";
