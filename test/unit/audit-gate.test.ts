@@ -2242,6 +2242,7 @@ describe("the committed allowlist", () => {
     // uuid has one entry per copy (the vertexai and gtoken chains).
     expect(adk.map((e) => e.ghsa).sort()).toEqual([
       "GHSA-3g3m-2fjr-6pw4",
+      "GHSA-c859-jr93-m5j4",
       "GHSA-g3hv-75wg-m249",
       "GHSA-w5hq-g745-h8pq",
       "GHSA-w5hq-g745-h8pq",
