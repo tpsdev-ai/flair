@@ -18,9 +18,11 @@
  *      deploy's Basic credential to the operations API URL the caller
  *      resolved, replicated to the cluster's nodes when the deploy is. The
  *      origin refusing it, or a node the replicated answer names as failed,
- *      stops the deploy before anything is deployed: when the node refused
- *      the forwarded requestId, the stop says to make the change on that node
- *      through its own operations API. A standalone instance (no
+ *      stops the deploy before anything is deployed: one stop message names
+ *      every failed node with its class. A node that refused the forwarded
+ *      requestId is told to make the same change on that node; every other
+ *      failed node is reported as not having applied the change, with the
+ *      reason in its own log. A standalone instance (no
  *      replication) is set on its own.
  *
  *   2. After the deploy's restart — completeMqttOff. Harper applies a changed
@@ -71,14 +73,11 @@
  *
  * Output: the errors and progress lines of these steps quote a remote
  * answer's HTTP status code, a restart job's id (only when it is a plain token)
- * and state (only Harper's ERROR, PENDING or IN_PROGRESS), a config refusal's
- * reason (only when it matches Harper's config-refusal text and is 300
- * printable ASCII characters or fewer), and cluster node names as its answers
- * give them (only when they are valid host names or IP addresses); never any
- * other part of its body, a reason phrase, a job's message, a configuration
- * value or a transport error's text. This covers only these steps: the Harper
- * deploy between them (deploy() runs Harper's CLI) streams that child's output
- * as it comes.
+ * and state (only Harper's ERROR, PENDING or IN_PROGRESS), and cluster node
+ * names as its answers give them (only when they are valid host names or IP
+ * addresses); never any other part of its body. This covers only these steps:
+ * the Harper deploy between them (deploy() runs Harper's CLI) streams that
+ * child's output as it comes.
  */
 import { isIP } from "node:net";
 import { MQTT_DISABLED_SET_CONFIGURATION, mqttOffConfirmed, rootConfigurationProblem } from "./lib/mqtt-config.js";
@@ -281,35 +280,18 @@ function peerFailureReason(p: Record<string, unknown>): unknown {
   return p.error ?? (p.status === "failed" ? p.reason : undefined);
 }
 
-/** Harper's config refusal: the reason text a peer gives when it rejects a config parameter. */
-const CONFIG_REFUSAL_REASON = /Unable to update config|unrecognized config parameter/i;
-/** A reason that may be quoted: short printable ASCII, with no control characters. */
-const QUOTABLE_REASON = /^[\x20-\x7E]{1,300}$/;
-
 /**
- * A replicated peer's config-refusal reason as the deploy quotes it, or null
- * when the reason is absent or is not a short printable config refusal (a
- * transport failure's text, or anything else, is never quoted).
+ * Harper's single-parameter refusal naming the forwarded `requestId`, anchored
+ * to the whole reason: the parameter name is last, followed only by an optional
+ * period and whitespace. A reason naming any other parameter, or more than one,
+ * does not match.
  */
-export function configRefusalQuote(reason: unknown): string | null {
-  return typeof reason === "string" && CONFIG_REFUSAL_REASON.test(reason) && QUOTABLE_REASON.test(reason) ? reason : null;
-}
+const FORWARDED_REQUEST_ID_REFUSAL =
+  /^(?:Error: HdbError: Unable to update config, )?unrecognized config parameter: requestId\.?\s*$/;
 
-/** Whether `reason` is Harper's text for a rejected config parameter (quotable or not). */
-function isConfigRefusalReason(reason: unknown): boolean {
-  return typeof reason === "string" && CONFIG_REFUSAL_REASON.test(reason);
-}
-
-/** The parameter name in Harper's `unrecognized config parameter: <name>` refusal, or null. */
-function refusedConfigParameter(reason: string): string | null {
-  const match = /unrecognized config parameters?:\s*([^\s;,]+)/i.exec(reason);
-  return match ? match[1] : null;
-}
-
-/** Whether `reason` names the forwarded `requestId` as THE rejected config parameter. */
+/** Whether the whole of `reason` is Harper's refusal of the forwarded `requestId`. */
 export function isForwardedRequestIdRefusal(reason: unknown): boolean {
-  const quote = configRefusalQuote(reason);
-  return quote !== null && refusedConfigParameter(quote) === "requestId";
+  return typeof reason === "string" && FORWARDED_REQUEST_ID_REFUSAL.test(reason);
 }
 
 /** A Harper job id as printed: a plain token, else a fixed placeholder. */
@@ -424,45 +406,37 @@ export async function applyMqttOffConfiguration(o: OpsTarget & {
     );
   }
   const parsed = parseJson(answer.text);
-  // A node the answer names as failed is either unreached (no config refusal),
-  // refused with a reason that cannot be quoted, or refused a config
-  // parameter. Each kind stops the deploy before anything is deployed, with
-  // one message per kind.
+  // A node the answer names as failed stops the deploy before anything is
+  // deployed. One message names every failed node with its class: a node that
+  // refused the forwarded requestId, or every other failure.
   const failed = replicatedEntries(parsed)
     .filter((p) => {
       const reason = peerFailureReason(p);
       return (reason != null && reason !== "") || p.status === "failed";
     })
     .map((p) => ({ name: entryName(p), reason: peerFailureReason(p) }));
-  const unreached = failed.filter((f) => !isConfigRefusalReason(f.reason)).map((f) => f.name);
-  if (unreached.length > 0) {
+  if (failed.length > 0) {
+    const requestId = failed.filter((f) => isForwardedRequestIdRefusal(f.reason)).map((f) => f.name);
+    const others = failed.filter((f) => !isForwardedRequestIdRefusal(f.reason)).map((f) => f.name);
+    const parts: string[] = [];
+    if (others.length > 0) {
+      parts.push(others.map((n) => `${n} did not apply the change and its own log has the reason`).join("; "));
+    }
+    if (requestId.length > 0) {
+      parts.push(
+        `${requestId.join(", ")} refused the replicated MQTT-off configuration: Harper forwarded an internal requestId that ${requestId.length === 1 ? "the node" : "the nodes"} rejected as a config parameter`,
+      );
+    }
+    const remedy =
+      requestId.length === 0
+        ? "Resolve each listed node before re-running the deploy."
+        : `Make the same change on ${requestId.length === 1 ? requestId[0] : `each of ${requestId.join(", ")}`} through its own operations API (set_configuration without replicated)` +
+          (requestId.length === failed.length
+            ? ", then re-run the deploy with --keep-mqtt-config."
+            : ". Resolve each listed node before re-running the deploy.");
     throw new Error(
-      `flair deploy: the MQTT-off configuration did not reach ${unreached.join(", ")}, so nothing was deployed. ` +
-        `Re-run the deploy once ${unreached.length === 1 ? "that node is" : "those nodes are"} reachable, or send ` +
-        `${JSON.stringify(buildMqttOffOperation(false))} (Basic admin credential) to ${unreached.map((n) => peerOpsUrl(o.url, n)).join(", ")} and restart ${unreached.length === 1 ? "its" : "their"} worker threads, ` +
-        `or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`,
-    );
-  }
-  const unprintable = failed.filter((f) => configRefusalQuote(f.reason) === null).map((f) => f.name);
-  if (unprintable.length > 0) {
-    throw new Error(
-      `flair deploy: ${unprintable.join(", ")} refused the replicated MQTT-off configuration, so nothing was deployed. ` +
-        `The configuration was already applied on ${shown}. Fix the cause, or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`,
-    );
-  }
-  const requestId = failed.filter((f) => isForwardedRequestIdRefusal(f.reason)).map((f) => f.name);
-  if (requestId.length > 0) {
-    const one = requestId.length === 1;
-    throw new Error(
-      `flair deploy: ${requestId.join(", ")} refused the replicated MQTT-off configuration: Harper forwarded an internal requestId that ${one ? "the node" : "the nodes"} rejected as a config parameter, so nothing was deployed. ` +
-        `The configuration was already applied on ${shown}. Make the same change on ${one ? "that node" : "those nodes"} through ${one ? "its" : "their"} own operations API (set_configuration without replicated), then re-run the deploy with --keep-mqtt-config.`,
-    );
-  }
-  const refusals = failed.map((f) => `${f.name} (${JSON.stringify(configRefusalQuote(f.reason))})`);
-  if (refusals.length > 0) {
-    throw new Error(
-      `flair deploy: ${refusals.join(", ")} refused the replicated MQTT-off configuration, so nothing was deployed. ` +
-        `The configuration was already applied on ${shown}. Fix the cause, or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`,
+      `flair deploy: ${parts.join("; ")}, so nothing was deployed. ` +
+        `The configuration was already applied on ${shown}. ${remedy}`,
     );
   }
   // Step 1 accepts an answer without a node list (the origin's own answer still
