@@ -71,6 +71,26 @@ describe("flair#1940 — the client citation does not drift from the server", ()
     }
   });
 
+  test("values that are neither a pointer object nor the withheld forms render nothing on both sides", () => {
+    for (const value of [
+      "openclaw/run run-1a2b",
+      "[via openclaw/run run-1a2b (unverified)]",
+      "",
+      "WITHHELD",
+      0,
+      1,
+      true,
+      false,
+      [],
+      ["withheld"],
+    ] as const) {
+      expect(client.formatHostSourceCitation(value as any), JSON.stringify(value)).toBeNull();
+      expect(client.formatHostSourceCitation(value as any), JSON.stringify(value)).toBe(
+        serverCite.formatHostSourceCitation(value as any),
+      );
+    }
+  });
+
   test("fields the client does not check never reach the text", () => {
     const base = { v: 1 as const, host: "openclaw", kind: "run", id: "run-1a2b3c4d" };
     const withUrl = { ...base, url: "http://user:pw@bad.invalid/x" };
