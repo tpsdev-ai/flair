@@ -703,27 +703,37 @@ flair#637 pre-upgrade snapshot exists for.
 # 1. Find the snapshot (the exact path/command `flair upgrade --snapshot` printed
 #    when it ran, or list them yourself):
 flair snapshot list
-
-# 2. Stop the current engine, then install the previous version
-flair stop
-npm install -g @tpsdev-ai/flair@<previous-version>
 ```
 
-On macOS, continue only if `flair stop` succeeds, and check that `lsof +D ~/.flair/data` shows no Harper process.
-
+<!-- downgrade-procedure -->
 ```bash
-# 3. Restore the product-layout snapshot into ~/.flair/data
+SNAPSHOT=~/.flair/upgrade-snapshots/flair-data-<timestamp>.tar.gz
+PREVIOUS=<previous-version>
+PORT=<port>
+( set -euo pipefail
+flair stop
+# On macOS, continue only if `flair stop` succeeded and no Harper process still
+# holds the data directory. The `if` keeps a clean lsof exit status 1 (nothing
+# open) from tripping set -e.
+if lsof +D ~/.flair/data >/dev/null 2>&1; then
+  echo "a process still has ~/.flair/data open; stop it before restoring" >&2
+  exit 1
+fi
+tar -tzf "$SNAPSHOT" > /dev/null # the archive is readable
+STAGE=$(mktemp -d ~/.flair/data.restore-XXXXXX)
+tar -xzf "$SNAPSHOT" -C "$STAGE" # extract beside, never into, the live directory
+npm install -g "@tpsdev-ai/flair@$PREVIOUS"
 mv ~/.flair/data ~/.flair/data.newer-$(date +%Y%m%d%H%M%S)
-mkdir -p ~/.flair/data
-tar -xzf ~/.flair/upgrade-snapshots/flair-data-<timestamp>.tar.gz -C ~/.flair/data
-
-# 4. Start the previous engine and verify
-flair start --port <port>
+mv "$STAGE" ~/.flair/data
+flair start --port "$PORT"
 flair status
 flair doctor
+)
 ```
 
-CI's engine-change downgrade lane restores a snapshot in this layout this way and starts the previous release against it whenever the Harper engine version differs between the previous release and the change under test.
+The block stops at the first failed command: until the two `mv` lines run, `~/.flair/data` is unchanged, and Flair starts only after the swap.
+
+`test/unit/downgrade-procedure-doc.test.ts` runs this block against a snapshot made by `flair upgrade`'s own snapshot code, including its failure paths.
 
 This downgrade procedure covers the default `~/.flair/data` instance only.
 
@@ -761,7 +771,8 @@ snapshot exists at the named path. Restoring it returns the store to a working s
 **Patch-level break inside 5.2:** Harper 5.2.7 writes LZ4-compressed RocksDB that
 Harper 5.2.0 cannot open (`LZ4 not supported in this build`). Downgrade from a
 5.2.7-written store to the npm-published 5.2.0 pin is forward-only — same
-recovery as the 5.1 → 5.2 break: `flair snapshot restore <path>`. The
+recovery as the 5.1 → 5.2 break: restore the pre-upgrade snapshot with the
+[procedure above](#procedure). The
 `downgrade-boot` suite treats that Harper crash as the loud-refusal branch of
 the flair#1050 invariant (it boots Harper via `startHarper`, so the CLI stamp
 phrasing is not on that path).
@@ -769,7 +780,7 @@ phrasing is not on that path).
 **Engine-version break: Harper 5.2 → 5.3.** This release attempts to write an `engine-version.txt` stamp into
 `ROOTPATH` (or `~/.flair/data` when unset) at boot; the write is best effort. With a readable, nonempty stamp and a known installed Harper version, an older guarded Flair refuses before Harper opens the store if the stamp is newer or the versions cannot be compared. A failed write can leave a stale stamp.
 The only full rollback is restoring the pre-upgrade physical data-directory snapshot
-(`flair snapshot restore <path>`). `flair backup`/`restore` logically exports/imports
+with the [procedure above](#procedure). `flair backup`/`restore` logically exports/imports
 only Agent, Memory and Soul rows through a running server into a fresh compatible
 instance; it does not restore the physical store or other tables.
 
