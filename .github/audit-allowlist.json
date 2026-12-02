@@ -1410,7 +1410,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.5 <8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (>=7.5.5 <8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.5 <8.0.0)"
     },
     {
       "ghsa": "GHSA-4pf9-5fpx-xmr6",
@@ -1442,7 +1442,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.5 <8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (>=7.5.5 <8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.5 <8.0.0)"
     },
     {
       "ghsa": "GHSA-6wwr-g865-f46r",
@@ -1474,7 +1474,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.22 <8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (>=7.5.22 <8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.22 <8.0.0)"
     },
     {
       "ghsa": "GHSA-72fp-85cc-g945",
@@ -1506,7 +1506,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.22 <8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (>=7.5.22 <8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.22 <8.0.0)"
     },
     {
       "ghsa": "GHSA-7c32-79xj-j3jp",
@@ -1538,7 +1538,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.2).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.2), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.2)"
     },
     {
       "ghsa": "GHSA-98v3-7xjr-fg83",
@@ -1570,7 +1570,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.22 <8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (>=7.5.22 <8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.22 <8.0.0)"
     },
     {
       "ghsa": "GHSA-ffhw-4r4q-5cwv",
@@ -1602,7 +1602,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
     },
     {
       "ghsa": "GHSA-gvrf-jx37-rjv5",
@@ -1634,7 +1634,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
     },
     {
       "ghsa": "GHSA-hqgx-p3r3-2cfg",
@@ -1666,7 +1666,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
     },
     {
       "ghsa": "GHSA-jmj2-9c5q-vw73",
@@ -1698,7 +1698,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.5 <8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (>=7.5.5 <8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.5 <8.0.0)"
     },
     {
       "ghsa": "GHSA-mhqm-9wj8-w7r4",
@@ -1730,7 +1730,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
     },
     {
       "ghsa": "GHSA-mpg7-vg3p-wc3m",
@@ -1762,7 +1762,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
     },
     {
       "ghsa": "GHSA-p96f-8xj2-g85p",
@@ -1794,7 +1794,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.0.0 <8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (>=7.0.0 <8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.0.0 <8.0.0)"
     },
     {
       "ghsa": "GHSA-ph3c-p786-j4rp",
@@ -1841,7 +1841,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
     },
     {
       "ghsa": "GHSA-rgjp-p5j7-w36x",
@@ -1873,7 +1873,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.0 <8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (>=7.5.0 <8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.0 <8.0.0)"
     },
     {
       "ghsa": "GHSA-wpwg-r92p-fjjh",
@@ -1905,7 +1905,7 @@
       "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
       "added": "2026-12-02",
       "expires": "2027-01-16",
-      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
     }
   ]
 }
