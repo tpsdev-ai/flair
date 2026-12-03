@@ -179,7 +179,12 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           npm: advisory(subject.ghsa, subject.pkgName, subject.severity, [subject.node, subject.extraNode]),
         });
         console.log(`[${subject.name}/${path.name}] extra node`, res.status, summary(res));
-        expectBindingRefusal(res, subject, subject.extraNode, { node: subject.extraNode });
+        expectBindingRefusal(
+          res,
+          subject,
+          `npm audit reports ${JSON.stringify(subject.extraNode)}, which is not the resolved node ${JSON.stringify(subject.node)}`,
+          { node: subject.extraNode },
+        );
       }, 30_000);
 
       it("refuses the resolved node at another version", () => {
