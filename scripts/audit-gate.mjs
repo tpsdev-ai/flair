@@ -53,10 +53,11 @@
  *      resolves through this repository's root overrides.
  *   6c. NPM-INSTALL CHAIN BINDING — a non-vendor-pinned npm-install
  *      exception names one dependency chain and an exact version. The chain
- *      must resolve inside the install prefix, every node npm audit reports
- *      must be the node it resolves to, and the package-lock row and the
- *      installed package.json must both state that version. Any disagreement
- *      blocks.
+ *      must resolve inside the install prefix through package directories with
+ *      a package.json, in Node's node_modules search order (the tree npm
+ *      records and npm audit reports); every node npm audit reports must be
+ *      the node it resolves to, and the package-lock row and the installed
+ *      package.json must both state that version. Any disagreement blocks.
  *   7. FIXABILITY DRIFT — entries claiming `no-patch-published` are re-checked
  *      against the registry. If a patched version has since shipped, the stated
  *      justification is false and the entry BLOCKS.
@@ -1508,8 +1509,10 @@ function resolveConsumerChain(npmPrefix, entry, input, advPackage) {
     }
     let resolved = null;
     for (const searchDir of nodeModulesSearchPaths(parent, prefix)) {
-      // Node's LOAD_NODE_MODULES probes `<pkg>`, `<pkg>.js`, `<pkg>.json` and
-      // `<pkg>.node` as files, then `<pkg>` as a directory, at each level.
+      // The four names `<pkg>`, `<pkg>.js`, `<pkg>.json` and `<pkg>.node` are
+      // what Node's file step tries after package-exports resolution. The gate
+      // does not model that step: a present file among them, or a nearer
+      // `<pkg>` directory without a package.json, is refused.
       const names = [pkg, `${pkg}.js`, `${pkg}.json`, `${pkg}.node`];
       const exists = (path) => {
         try {
