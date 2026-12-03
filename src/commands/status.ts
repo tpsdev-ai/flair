@@ -338,12 +338,20 @@ export function isLocalhostUrl(url: string): boolean {
  * completes in <1.5s on a healthy box, faster on an unhealthy one.
  */
 
-export async function discoverLocalFlairPort(originalUrl: string): Promise<number | null> {
+export async function discoverLocalFlairPort(originalUrl: string, unauthorizedUrl?: string | null): Promise<number | null> {
   if (!isLocalhostUrl(originalUrl)) return null;
   let originalPort: number | null = null;
   try { originalPort = Number(new URL(originalUrl).port) || null; } catch { /* ignore */ }
+  // flair#3232: the port of the reported unauthorizedUrl is not offered as a
+  // Flair daemon. That is the URL probed (after a redirect the server that
+  // answered can be on another port); other local ports that answer 401 are
+  // still offered.
+  let unauthorizedPort: number | null = null;
+  if (unauthorizedUrl && isLocalhostUrl(unauthorizedUrl)) {
+    try { unauthorizedPort = Number(new URL(unauthorizedUrl).port) || null; } catch { /* ignore */ }
+  }
   for (const port of LOCAL_FLAIR_PROBE_PORTS) {
-    if (port === originalPort) continue;
+    if (port === originalPort || port === unauthorizedPort) continue;
     try {
       const res = await fetch(`http://127.0.0.1:${port}/Health`, { signal: AbortSignal.timeout(500) });
       // Treat 401 (auth required) the same as 200 — the daemon is alive,
@@ -412,7 +420,7 @@ const statusCmd = program
   .option("--agent <id>", "Agent ID for authenticated detail (or set FLAIR_AGENT_ID)")
   .action(async (opts) => {
     const { agentId: statusAgentId, source: statusSource } = resolveSigningAgentId(opts, "status");
-    const { healthy, baseUrl, healthData } = await fetchHealthDetail(opts, statusAgentId, statusSource);
+    const { healthy, baseUrl, healthData, unauthorizedUrl } = await fetchHealthDetail(opts, statusAgentId, statusSource);
 
     // Local ops-API bind (flair#852). `flair doctor` reads this from the same
     // harper-config.yaml; the two commands must not disagree. A bare ops port
@@ -425,7 +433,7 @@ const statusCmd = program
     // port with a fix recipe — better UX than just "unreachable."
     let discoveredPort: number | null = null;
     if (!healthy && isLocalhostUrl(baseUrl)) {
-      discoveredPort = await discoverLocalFlairPort(baseUrl);
+      discoveredPort = await discoverLocalFlairPort(baseUrl, unauthorizedUrl);
     }
 
     // Version-behind check (flair#587) — offline-tolerant + cached, so this
@@ -484,8 +492,15 @@ const statusCmd = program
     }
 
     if (!healthy) {
-      console.log(`Flair v${__pkgVersion} — 🔴 unreachable`);
-      console.log(`  URL:  ${baseUrl}`);
+      if (unauthorizedUrl) {
+        // flair#3232: a server answered, so this is not "unreachable".
+        console.log(`Flair v${__pkgVersion} — 🔴 /Health probe returned 401`);
+        console.log(`  Probed URL:  ${unauthorizedUrl}`);
+        console.log(`  A current Flair serves /Health without auth; this may be another server, a Flair older than public /Health, or a proxy that requires auth.`);
+      } else {
+        console.log(`Flair v${__pkgVersion} — 🔴 unreachable`);
+        console.log(`  URL:  ${baseUrl}`);
+      }
       for (const warning of localWarnings) console.log(`  ⚠ ${warning.message}`);
       if (registryNotice.line) console.log(`  ${registryNotice.line}`);
       if (registryNotice.error) console.log(`  ⚠ ${registryNotice.error}`);
@@ -497,7 +512,7 @@ const statusCmd = program
         })) {
           console.log(line);
         }
-      } else {
+      } else if (!unauthorizedUrl) {
         for (const line of formatPortDriftGuidance({
           baseUrl,
           discoveredPort: null,

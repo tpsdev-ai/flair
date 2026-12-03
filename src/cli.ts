@@ -5351,25 +5351,23 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
   healthy: boolean;
   baseUrl: string;
   healthData: any | null;
+  /** The base URL whose /Health probe got a 401 response, when no probed /Health succeeded. */
+  unauthorizedUrl: string | null;
 }> {
   const port = resolveHttpPort(opts);
   // --target takes precedence, then --url, then FLAIR_TARGET, then FLAIR_URL, then localhost
   let baseUrl = opts.target || opts.url || process.env.FLAIR_TARGET || (process.env.FLAIR_URL ?? `http://127.0.0.1:${port}`);
   let healthy = false;
   let healthData: any = null;
+  // flair#3232: /Health is public on a current Flair, so these requests carry
+  // no credential, and a 401 is not retried with one. A 401 is reported as
+  // a 401 only when no probed /Health succeeds.
+  let unauthorizedUrl: string | null = null;
 
   try {
-    let res = await fetch(`${baseUrl}/Health`, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok && res.status === 401) {
-      const adminPass = envAdminPass();
-      if (adminPass) {
-        res = await fetch(`${baseUrl}/Health`, {
-          headers: { Authorization: `Basic ${Buffer.from(`${resolveAdminUser(undefined)}:${adminPass}`).toString("base64")}` },
-          signal: AbortSignal.timeout(5000),
-        });
-      }
-    }
+    const res = await fetch(`${baseUrl}/Health`, { signal: AbortSignal.timeout(5000) });
     healthy = res.ok;
+    if (res.status === 401) unauthorizedUrl = baseUrl;
   } catch { /* unreachable */ }
 
   // flair#1719: the resolved URL for the default install comes from Harper's
@@ -5382,19 +5380,13 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
     if (altPort !== null) {
       const altUrl = `http://127.0.0.1:${altPort}`;
       try {
-        let res = await fetch(`${altUrl}/Health`, { signal: AbortSignal.timeout(5000) });
-        if (!res.ok && res.status === 401) {
-          const adminPass = envAdminPass();
-          if (adminPass) {
-            res = await fetch(`${altUrl}/Health`, {
-              headers: { Authorization: `Basic ${Buffer.from(`${resolveAdminUser(undefined)}:${adminPass}`).toString("base64")}` },
-              signal: AbortSignal.timeout(5000),
-            });
-          }
-        }
+        const res = await fetch(`${altUrl}/Health`, { signal: AbortSignal.timeout(5000) });
         if (res.ok) {
           baseUrl = altUrl;
           healthy = true;
+          unauthorizedUrl = null;
+        } else if (res.status === 401 && unauthorizedUrl === null) {
+          unauthorizedUrl = altUrl;
         }
       } catch { /* configured port also unreachable — fall through to the primary */ }
     }
@@ -5424,7 +5416,7 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
     }
   }
 
-  return { healthy, baseUrl, healthData };
+  return { healthy, baseUrl, healthData, unauthorizedUrl };
 }
 
 // ─── flair status ────────────────────────────────────────────────────────────
