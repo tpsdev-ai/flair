@@ -161,7 +161,10 @@ describe("the committed npm-install exceptions admit exactly the reviewed observ
     );
     const res = run({ entries: stripped });
     console.log("[committed] bindings stripped", res.status, summary(res));
-    expect(res.status).not.toBe(0);
+    expect(res.status).toBe(1);
+    expect(res.stdout).toContain(
+      'allowlist is malformed — entry[1] (GHSA-rv73-9c8w-jp4c / validate.js): an npm-install exception must declare the exact "version" it was reviewed at',
+    );
     expect(res.stdout).not.toContain("PASS —");
   }, 60_000);
 });

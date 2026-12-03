@@ -1,0 +1,1 @@
+- **The audit gate validates a bound npm-install record's `version` as an exact semver at validation, naming the record and the rejected value** ([#3229](https://github.com/tpsdev-ai/flair/issues/3229)).

@@ -73,9 +73,13 @@ export function declareDependencies(
 
 export function commitAllowlistHistory(root: string, date: string) {
   mkdirSync(join(root, "tmp"), { recursive: true });
+  mkdirSync(join(root, "home"), { recursive: true });
   const env = {
     ...process.env,
+    HOME: join(root, "home"),
     TMPDIR: join(root, "tmp"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_AUTHOR_NAME: "fixture",
     GIT_AUTHOR_EMAIL: "fixture@example.invalid",
     GIT_COMMITTER_NAME: "fixture",
@@ -83,7 +87,7 @@ export function commitAllowlistHistory(root: string, date: string) {
     GIT_AUTHOR_DATE: date,
     GIT_COMMITTER_DATE: date,
   };
-  for (const args of [["init", "-q"], ["add", ".github/audit-allowlist.json"], ["-c", "core.hooksPath=/dev/null", "commit", "--no-verify", "-q", "-m", "fixture allowlist"]]) {
+  for (const args of [["init", "-q"], ["add", ".github/audit-allowlist.json"], ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "commit", "--no-verify", "-q", "-m", "fixture allowlist"]]) {
     const res = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 20_000, env });
     if (res.status !== 0) throw new Error(`fixture git ${args[0]} failed (${res.status}): ${res.stderr}`);
   }
