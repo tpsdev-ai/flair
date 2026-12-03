@@ -3290,3 +3290,37 @@ describe("hoistedNode allowlist schema", () => {
     );
   });
 });
+
+// ─── a bound npm-install record's version is validated as an exact version ───
+
+describe("an npm-install record's version must be an exact version at validation (#3229)", () => {
+  const TODAY = new Date("2026-12-02");
+  const WHERE = "entry[0] (GHSA-rv73-9c8w-jp4c / validate.js)";
+  const base = ALLOWLIST.entries.find(
+    (e: any) =>
+      e.ghsa === "GHSA-rv73-9c8w-jp4c" &&
+      e.package === "validate.js" &&
+      Array.isArray(e.sources) &&
+      e.sources.includes("npm-install"),
+  );
+  const problemsFor = (version: unknown) =>
+    validateAllowlist(
+      { policy: ALLOWLIST.policy, entries: [{ ...base, class: "remediation-available", version }] },
+      TODAY,
+    ).join("\n");
+
+  for (const version of ["^7.5.22", ">=7.5.22", "7.5.22 || 7.5.23", "7.5", "7.5.x", "*", "v7.5.22", " 7.5.22"]) {
+    it(`refuses the non-exact version ${JSON.stringify(version)} and names the record and the rejected value`, () => {
+      const problems = problemsFor(version);
+      expect(problems).toContain(WHERE);
+      expect(problems).toContain('must declare the exact "version" it was reviewed at');
+      expect(problems).toContain(`not the value ${JSON.stringify(version)}`);
+    });
+  }
+
+  for (const version of ["7.5.22", "7.5.22-rc.1", "7.5.22+build.1", "7.5.22-rc.1+build.1"]) {
+    it(`accepts the exact version ${version}`, () => {
+      expect(problemsFor(version)).not.toContain('must declare the exact "version"');
+    });
+  }
+});
