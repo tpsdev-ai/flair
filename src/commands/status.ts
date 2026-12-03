@@ -412,7 +412,7 @@ const statusCmd = program
   .option("--agent <id>", "Agent ID for authenticated detail (or set FLAIR_AGENT_ID)")
   .action(async (opts) => {
     const { agentId: statusAgentId, source: statusSource } = resolveSigningAgentId(opts, "status");
-    const { healthy, baseUrl, healthData } = await fetchHealthDetail(opts, statusAgentId, statusSource);
+    const { healthy, baseUrl, healthData, unauthorizedUrl } = await fetchHealthDetail(opts, statusAgentId, statusSource);
 
     // Local ops-API bind (flair#852). `flair doctor` reads this from the same
     // harper-config.yaml; the two commands must not disagree. A bare ops port
@@ -484,8 +484,15 @@ const statusCmd = program
     }
 
     if (!healthy) {
-      console.log(`Flair v${__pkgVersion} — 🔴 unreachable`);
-      console.log(`  URL:  ${baseUrl}`);
+      if (unauthorizedUrl) {
+        // flair#3232: a server answered, so this is not "unreachable".
+        console.log(`Flair v${__pkgVersion} — 🔴 /Health answered 401`);
+        console.log(`  URL:  ${unauthorizedUrl}`);
+        console.log(`  A current Flair serves /Health without auth; this may be another server, a Flair older than public /Health, or a proxy that requires auth.`);
+      } else {
+        console.log(`Flair v${__pkgVersion} — 🔴 unreachable`);
+        console.log(`  URL:  ${baseUrl}`);
+      }
       for (const warning of localWarnings) console.log(`  ⚠ ${warning.message}`);
       if (registryNotice.line) console.log(`  ${registryNotice.line}`);
       if (registryNotice.error) console.log(`  ⚠ ${registryNotice.error}`);
@@ -497,7 +504,7 @@ const statusCmd = program
         })) {
           console.log(line);
         }
-      } else {
+      } else if (!unauthorizedUrl) {
         for (const line of formatPortDriftGuidance({
           baseUrl,
           discoveredPort: null,
