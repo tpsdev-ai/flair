@@ -1089,23 +1089,32 @@ function directoriesInsideHarper(harperDir, relPath, realHarper) {
 
 /**
  * The node_modules directories Node's resolver searches for a package required
+ * from `fromDir`, a real path at or below `realRoot`: walking from `fromDir` up
+ * to and including `realRoot`, each directory not itself named node_modules
+ * contributes its node_modules child.
+ */
+export function nodeModulesSearchPaths(fromDir, realRoot, unreachable = "a dependency search did not reach the root's directory") {
+  const paths = [];
+  let dir = fromDir;
+  while (true) {
+    if (basename(dir) !== "node_modules") paths.push(join(dir, "node_modules"));
+    if (dir === realRoot) return paths;
+    const parent = dirname(dir);
+    if (parent === dir) throw new Error(unreachable);
+    dir = parent;
+  }
+}
+
+/**
+ * The node_modules directories Node's resolver searches for a package required
  * from `fromDir`, a real path at or below `realHarper`, cut off at harper's
- * directory: walking from `fromDir` up to and including `realHarper`, each
- * directory not itself named node_modules contributes its node_modules child.
+ * directory.
  */
 export function harperSearchPaths(fromDir, realHarper) {
   if (fromDir !== realHarper && !fromDir.startsWith(`${realHarper}${sep}`)) {
     throw new Error("a dependency search started outside harper's installed tree");
   }
-  const paths = [];
-  let dir = fromDir;
-  while (true) {
-    if (basename(dir) !== "node_modules") paths.push(join(dir, "node_modules"));
-    if (dir === realHarper) return paths;
-    const parent = dirname(dir);
-    if (parent === dir) throw new Error("a dependency search did not reach harper's directory");
-    dir = parent;
-  }
+  return nodeModulesSearchPaths(fromDir, realHarper, "a dependency search did not reach harper's directory");
 }
 
 /** True for a dependency name shaped like an npm package name: `name` or `@scope/name`. */
@@ -1497,8 +1506,8 @@ function resolveConsumerChain(npmPrefix, entry, input, advPackage) {
     if (manifest && !Object.hasOwn(manifest.dependencies ?? {}, pkg)) {
       throw new Error(`${manifest.name} does not depend on ${pkg}`);
     }
-    let search = parent;
-    for (;;) {
+    let resolved = null;
+    for (const searchDir of nodeModulesSearchPaths(parent, prefix)) {
       // Node's LOAD_NODE_MODULES probes `<pkg>`, `<pkg>.js`, `<pkg>.json` and
       // `<pkg>.node` as files, then `<pkg>` as a directory, at each level.
       const names = [pkg, `${pkg}.js`, `${pkg}.json`, `${pkg}.node`];
@@ -1524,7 +1533,7 @@ function resolveConsumerChain(npmPrefix, entry, input, advPackage) {
           `${relative(prefix, path).split("\\").join("/")} is present where Node looks for ${pkg}; ` +
           `the gate binds only a package directory with a package.json and does not skip a nearer candidate`,
         );
-      const candidates = names.map((name) => join(search, "node_modules", name));
+      const candidates = names.map((name) => join(searchDir, name));
       const present = candidates.map((path) => exists(path));
       const [exact, ...suffixed] = candidates;
       const exactIsDirectory = present[0] && isDirectory(exact);
@@ -1536,13 +1545,15 @@ function resolveConsumerChain(npmPrefix, entry, input, advPackage) {
       for (const [index, path] of suffixed.entries()) {
         if (present[index + 1] && !isDirectory(path)) throw refuse(path);
       }
-      if (hasManifest) break;
-      // Every present name was a suffixed directory: this level has no
-      // candidate for `pkg`, so climb.
-      if (search === prefix) throw new Error(`cannot resolve ${pkg}`);
-      search = dirname(search);
+      if (hasManifest) {
+        resolved = searchDir;
+        break;
+      }
+      // Every present name was a suffixed directory: this directory has no
+      // candidate for `pkg`, so move to the next one in Node's search list.
     }
-    parent = join(search, "node_modules", pkg);
+    if (resolved === null) throw new Error(`cannot resolve ${pkg}`);
+    parent = join(resolved, pkg);
     links.push({ pkg, dir: parent });
     manifest = JSON.parse(readFileSync(join(parent, "package.json"), "utf8"));
     if (manifest.name !== pkg) throw new Error(`package name mismatch for ${pkg}`);
@@ -1556,14 +1567,15 @@ function consumerChainNode(npmPrefix, entry, input, advPackage) {
 }
 
 /**
- * Why a chain's package directories are not all inside the install prefix,
- * as real paths. Every link the resolver walked is checked, including the
- * first and the final node.
+ * Why a chain's package directories are not inside the install prefix at their
+ * listed paths, as real paths. Every link the resolver walked is checked,
+ * including the first and the final node.
  */
 function consumerChainContainmentProblems(npmPrefix, links) {
+  const prefix = resolve(npmPrefix);
   let realPrefix;
   try {
-    realPrefix = realpathSync(resolve(npmPrefix));
+    realPrefix = realpathSync(prefix);
   } catch (e) {
     return [`cannot resolve the install prefix's real path: ${e.message}`];
   }
@@ -1578,6 +1590,12 @@ function consumerChainContainmentProblems(npmPrefix, links) {
     }
     if (real !== realPrefix && !real.startsWith(realPrefix + sep)) {
       problems.push(`${pkg} (${dir}) resolves outside the install prefix ${realPrefix} to ${real}`);
+      continue;
+    }
+    const listed = relative(prefix, dir).split("\\").join("/");
+    const realListed = relative(realPrefix, real).split("\\").join("/");
+    if (realListed !== listed) {
+      problems.push(`${listed} is a link to ${realListed}; the gate binds only a chain installed without links`);
     }
   }
   return problems;

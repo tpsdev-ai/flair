@@ -3,7 +3,7 @@
 // version it states, and only inside the install prefix.
 import { describe, it, expect } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error — plain .mjs helper, no type declarations by design.
@@ -430,7 +430,12 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
         // Node's own answer for the package as required from harper, from a
         // spawned `node` child: BUN's in-process createRequire is the wrong
         // resolver under `bun test`.
-        const nodeAnswer = (root: string, prefixes: Record<string, string>): string | null => {
+        const nodeAnswer = (
+          root: string,
+          prefixes: Record<string, string>,
+          anchorNode = "node_modules/harper",
+          request = subject.pkgName,
+        ): string | null => {
           const script = join(root, "node-resolve.mjs");
           writeFileSync(
             script,
@@ -449,8 +454,8 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           );
           const run = spawnSync("node", [script], {
             input: JSON.stringify({
-              anchor: join(prefixes["npm-install"]!, "node_modules", "harper", "package.json"),
-              request: subject.pkgName,
+              anchor: join(prefixes["npm-install"]!, ...anchorNode.split("/"), "package.json"),
+              request,
             }),
             encoding: "utf8",
             timeout: 20_000,
@@ -463,8 +468,11 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
         };
 
         /** Hoisted admission setup, with `damage` applied at the nearer level. */
-        const nearer = (damage: (nestedDir: string) => void) => {
-          const observed = { answer: null as string | null, nestedDir: "" };
+        const nearer = (
+          damage: (nestedDir: string) => void,
+          expected?: (nestedDir: string) => string,
+        ) => {
+          const observed = { answer: null as string | null, nestedDir: "", expected: "" };
           const res = run({
             tree: hoistedTree(),
             npm: advisory(subject.ghsa, subject.pkgName, subject.severity, [hoisted]),
@@ -473,38 +481,45 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
               observed.nestedDir = nestedDir;
               mkdirSync(join(prefixes["npm-install"]!, "node_modules", "harper", "node_modules"), { recursive: true });
               damage(nestedDir);
+              if (expected) observed.expected = realpathSync(expected(nestedDir));
               observed.answer = nodeAnswer(root, prefixes);
             },
           });
-          return { res, answer: observed.answer, nestedDir: observed.nestedDir };
+          return { res, answer: observed.answer, nestedDir: observed.nestedDir, expected: observed.expected };
         };
 
         const nearerDetail = (path: string) =>
           `${path} is present where Node looks for ${subject.pkgName}; the gate binds only a package directory with a package.json and does not skip a nearer candidate`;
 
         it("refuses a nearer validate.js file that Node's resolver loads", () => {
-          const { res, answer, nestedDir } = nearer((dir) => {
-            writeFileSync(dir, "module.exports = {};\n");
-          });
+          const { res, answer, expected } = nearer(
+            (dir) => {
+              writeFileSync(dir, "module.exports = {};\n");
+            },
+            (dir) => dir,
+          );
           console.log(`[${subject.name}/${path.name}] nested file`, res.status, summary(res), `node -> ${answer}`);
-          expect(answer).toBe(nestedDir);
+          expect(answer).toBe(expected);
           expect(res.status).toBe(1);
           expectBindingRefusal(res, subject, nearerDetail(nestedNode), { node: "none" });
         }, 30_000);
 
         it("refuses a nearer validate.js directory with only index.js", () => {
-          const { res, answer, nestedDir } = nearer((dir) => {
-            mkdirSync(dir, { recursive: true });
-            writeFileSync(join(dir, "index.js"), "module.exports = {};\n");
-          });
+          const { res, answer, expected } = nearer(
+            (dir) => {
+              mkdirSync(dir, { recursive: true });
+              writeFileSync(join(dir, "index.js"), "module.exports = {};\n");
+            },
+            (dir) => join(dir, "index.js"),
+          );
           console.log(`[${subject.name}/${path.name}] nested index`, res.status, summary(res), `node -> ${answer}`);
-          expect(answer).toBe(join(nestedDir, "index.js"));
+          expect(answer).toBe(expected);
           expect(res.status).toBe(1);
           expectBindingRefusal(res, subject, nearerDetail(nestedNode), { node: "none" });
         }, 30_000);
 
         it("refuses an empty nearer directory even though Node loads the hoisted copy (fail closed)", () => {
-          const observed = { answer: null as string | null, hoistedIndex: "" };
+          const observed = { answer: null as string | null, hoistedIndex: "", expected: "" };
           const res = run({
             tree: hoistedTree(),
             npm: advisory(subject.ghsa, subject.pkgName, subject.severity, [hoisted]),
@@ -513,24 +528,32 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
               mkdirSync(join(prefix, ...nestedNode.split("/")), { recursive: true });
               observed.hoistedIndex = join(prefix, hoisted, "index.js");
               writeFileSync(observed.hoistedIndex, "module.exports = {};\n");
+              observed.expected = realpathSync(observed.hoistedIndex);
               observed.answer = nodeAnswer(root, prefixes);
             },
           });
           console.log(`[${subject.name}/${path.name}] empty nearer directory`, res.status, summary(res), `node -> ${observed.answer}`);
-          expect(observed.answer).toBe(observed.hoistedIndex);
+          expect(observed.answer).toBe(observed.expected);
           expect(res.status).toBe(1);
           expectBindingRefusal(res, subject, nearerDetail(nestedNode), { node: "none" });
         }, 30_000);
 
         it("refuses a sibling validate.js.js file beside a valid nearer package", () => {
-          const { res, answer, nestedDir } = nearer((dir) => {
-            mkdirSync(dir, { recursive: true });
-            writeFileSync(join(dir, "package.json"), JSON.stringify(pkg(subject.pkgName, subject.version)));
-            writeFileSync(join(dir, "index.js"), "module.exports = {};\n");
-            writeFileSync(`${dir}.js`, "module.exports = {};\n");
+          const observed = { answer: null as string | null, nestedDir: "", expected: "" };
+          const res = run({
+            tree: [...hoistedTree(), [nestedNode, pkg(subject.pkgName, subject.version)]],
+            npm: advisory(subject.ghsa, subject.pkgName, subject.severity, [nestedNode]),
+            after: (root, prefixes) => {
+              const nestedDir = join(prefixes["npm-install"]!, ...nestedNode.split("/"));
+              observed.nestedDir = nestedDir;
+              writeFileSync(join(nestedDir, "index.js"), "module.exports = {};\n");
+              writeFileSync(`${nestedDir}.js`, "module.exports = {};\n");
+              observed.expected = realpathSync(`${nestedDir}.js`);
+              observed.answer = nodeAnswer(root, prefixes);
+            },
           });
-          console.log(`[${subject.name}/${path.name}] sibling .js file`, res.status, summary(res), `node -> ${answer}`);
-          expect(answer).toBe(`${nestedDir}.js`);
+          console.log(`[${subject.name}/${path.name}] sibling .js file`, res.status, summary(res), `node -> ${observed.answer}`);
+          expect(observed.answer).toBe(observed.expected);
           expect(res.status).toBe(1);
           expectBindingRefusal(res, subject, nearerDetail(`${nestedNode}.js`), { node: "none" });
         }, 30_000);
@@ -566,6 +589,81 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           expect(observed.answer?.endsWith(join("node_modules", "harper", "node_modules", subject.pkgName, "index.js"))).toBe(true);
           expect(res.status).toBe(0);
           expect(res.stdout).toContain("PASS —");
+        }, 30_000);
+
+        // Node's search list holds the node_modules directories it looks in; a
+        // directory named node_modules contributes none. This fixture puts a
+        // valid copy at harper/node_modules/node_modules/validate.js, which a
+        // dirname climb reaches but Node never looks in.
+        it("resolves past a skipped node_modules/node_modules level to the hoisted copy, as Node does", () => {
+          const wrapper = "node_modules/harper/node_modules/nested-wrapper";
+          const skipped = "node_modules/harper/node_modules/node_modules/validate.js";
+          const chain = "@tpsdev-ai/flair -> harper -> nested-wrapper -> validate.js";
+          const expectedIndex = "node_modules/validate.js/index.js";
+          const observed = { answer: null as string | null, expected: "" };
+          const entry = { ...npmEntry(subject), introducedBy: chain };
+          const res = run({
+            entries: path.name === "single path" ? [entry] : [bunEntry(subject), entry],
+            tree: [
+              ["node_modules/harper", pkg("harper", "5.3.6", ["nested-wrapper"])],
+              [wrapper, pkg("nested-wrapper", "1.0.0", ["validate.js"])],
+              [hoisted, pkg(subject.pkgName, subject.version)],
+              [skipped, pkg(subject.pkgName, subject.version)],
+            ],
+            npm: advisory(subject.ghsa, subject.pkgName, subject.severity, [skipped]),
+            after: (root, prefixes) => {
+              const index = join(prefixes["npm-install"]!, ...expectedIndex.split("/"));
+              writeFileSync(index, "module.exports = {};\n");
+              observed.expected = realpathSync(index);
+              observed.answer = nodeAnswer(root, prefixes, wrapper, subject.pkgName);
+            },
+          });
+          console.log(`[${subject.name}/${path.name}] skipped level`, res.status, summary(res), `node -> ${observed.answer}`);
+          expect(observed.answer).toBe(observed.expected);
+          expect(observed.answer?.endsWith(join("node_modules", subject.pkgName, "index.js"))).toBe(true);
+          expect(res.status).toBe(1);
+          expectBindingRefusal(
+            res,
+            subject,
+            `npm audit reports ${JSON.stringify(skipped)}, which is not the resolved node ${JSON.stringify(hoisted)}`,
+            { node: skipped, chain },
+          );
+        }, 30_000);
+
+        // Node searches a loaded package's dependencies from its real path.
+        // The gate does not re-derive that search: it binds only a chain
+        // installed without links, and names the first link that is one.
+        it("refuses a linked chain link inside the prefix, naming the link", () => {
+          const store = "node_modules/.store/harper";
+          const storeNested = `${store}/node_modules/validate.js`;
+          const linkDetail =
+            "node_modules/harper is a link to node_modules/.store/harper; the gate binds only a chain installed without links";
+          const observed = { answer: null as string | null, expected: "" };
+          const res = run({
+            tree: [
+              [store, pkg("harper", "5.3.6", ["validate.js"])],
+              [storeNested, pkg(subject.pkgName, subject.version)],
+            ],
+            after: (root, prefixes) => {
+              const prefix = prefixes["npm-install"]!;
+              symlinkSync(join(prefix, ...store.split("/")), join(prefix, "node_modules", "harper"), "dir");
+              const index = join(prefix, ...storeNested.split("/"), "index.js");
+              writeFileSync(index, "module.exports = {};\n");
+              observed.expected = realpathSync(index);
+              const lockPath = join(prefix, "package-lock.json");
+              const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+              lock.packages["node_modules/harper"] = { version: "5.3.6", dependencies: { [subject.pkgName]: "*" } };
+              lock.packages[`node_modules/harper/node_modules/${subject.pkgName}`] = { version: subject.version };
+              writeFileSync(lockPath, JSON.stringify(lock));
+              observed.answer = nodeAnswer(root, prefixes);
+            },
+          });
+          console.log(`[${subject.name}/${path.name}] linked chain link`, res.status, summary(res), `node -> ${observed.answer}`);
+          expect(observed.answer).toBe(observed.expected);
+          expect(res.status).toBe(1);
+          expect(res.stdout).not.toContain("PASS —");
+          expect(res.stdout).toContain(linkDetail);
+          expect(res.stdout).toContain("Maintainer:");
         }, 30_000);
 
         it("refuses a hoisted validate.js at another version", () => {

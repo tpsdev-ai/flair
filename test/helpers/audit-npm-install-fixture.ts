@@ -30,7 +30,7 @@ export function readJson(path: string, fallback: Record<string, any>): Record<st
   }
 }
 
-/** Writes the install record an npm install of the packed tarball leaves in `prefix`. */
+/** Writes minimal fixture data shaped like the install record an npm install of the packed tarball produces in `prefix`. */
 export function writeInstallRecord(prefix: string, pkg: string, version = FIXTURE_VERSION) {
   const dir = join(prefix, "node_modules", pkg);
   mkdirSync(dir, { recursive: true });
@@ -45,7 +45,7 @@ export function writeInstallRecord(prefix: string, pkg: string, version = FIXTUR
   writeFileSync(join(prefix, "package-lock.json"), JSON.stringify({ ...lock, packages }));
 }
 
-/** Makes `root` the packed workspace for every input and writes each input's install record. */
+/** Makes `root` the packed workspace for every input and writes each input's minimal install-record fixture data. */
 export function writeIdentities(root: string, prefixOf: (source: string) => string) {
   for (const input of CONSUMER_INPUTS) {
     mkdirSync(join(root, input.dir), { recursive: true });
@@ -93,7 +93,7 @@ export function commitAllowlistHistory(root: string, date: string) {
 export const pkg = (name: string, version: string, deps: string[] = []) =>
   ({ name, version, dependencies: Object.fromEntries(deps.map((d) => [d, "*"])) });
 
-/** Writes each tree node's manifest and its package-lock row, as npm install records them. */
+/** Writes each tree node's manifest and its package-lock row as minimal fixture data shaped like npm's records. */
 export function writeTree(prefix: string, rows: [string, Record<string, unknown>][]) {
   const lockPath = join(prefix, "package-lock.json");
   const lock = readJson(lockPath, { lockfileVersion: 3 });
