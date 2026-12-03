@@ -199,7 +199,7 @@ function changedListener(
   return null;
 }
 
-/** The basename of a command line's first argument (never the arguments). */
+/** A diagnostic program label derived from the first NUL-separated field, or the first whitespace-delimited token. */
 function programName(commandLine: string): string {
   const first = commandLine.includes("\u0000") ? commandLine.split("\u0000")[0] : commandLine.trim().split(/\s+/)[0];
   return first.split("/").pop() || "unknown program";
