@@ -192,7 +192,7 @@ export interface SearchResult {
   hostSource?: HostSource | "withheld";
   /** flair#1940 — the originating session id, when the writer set one. */
   sessionId?: string;
-  /** Not returned by search() today: the server's default search projection omits provenance; read it via get()/list(). */
+  /** flair#2446 — search selects provenance on every request and the client maps it onto each hit. */
   provenance?: string;
 }
 

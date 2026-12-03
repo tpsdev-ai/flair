@@ -262,7 +262,8 @@ describe("the four added consumer-install inputs, stand-in tools (flair#2757)", 
   });
   const entry = (sources: string[], extra: Record<string, unknown> = {}) => ({
     ghsa: GHSA, package: "hono", severity: "high", class: "remediation-available", sources,
-    approvedBy: "fixture", introducedBy: "fixture -> hono", reason: "Fixture entry.",
+    approvedBy: "fixture", introducedBy: "@tpsdev-ai/flair -> hono", reason: "Fixture entry.",
+    version: "4.0.0",
     added: "2026-10-01", expires: "2026-11-01", removeWhen: "the fixture tree resolves hono >= 4.0.1",
     ...extra,
   });
@@ -1461,6 +1462,52 @@ describe("cumulative allowlist lifetime (#2897)", () => {
     }
   });
 
+  it("requires the full GHSA id shape in allowlist entries (#2993)", () => {
+    for (const badGhsa of [
+      "GHSA-a",
+      "GHSA-aaaa-bbbb",
+      "GHSA-aaa-bbbb-cccc",
+      "GHSA-aaaa-bbb-cccc",
+      "GHSA-aaaa-bbbb-ccc",
+      "GHSA-aaaaa-bbbb-cccc",
+      "GHSA-aaaa-bbbbb-cccc",
+      "GHSA-aaaa-bbbb-ccccc",
+      "GHSA-aaaa-bbbb-cccc-",
+      "GHSA-aaaa-bbbb-cccc-dddd",
+      "GHSA_aaaa_bbbb_cccc",
+      "GHSA-aaaa_bbbb-cccc",
+      "GHSA-aaaa-bbbb_cccc",
+      "GHSA-aa_a-bbbb-cccc",
+      "GHSA-aaaa-bb_b-cccc",
+      "GHSA-aaaa-bbbb-cc_c",
+      "xGHSA-aaaa-bbbb-cccc",
+      "GHSA-aaaa-bbbb-ccccx",
+      "GHSA-aaaa-bbbb-ccc!",
+    ]) {
+      const problems = validateAllowlist(
+        { policy, entries: [entry({ ghsa: badGhsa })] },
+        new Date("2026-09-21"),
+      ).join("\n");
+      expect(problems).toContain('"ghsa" must be a GHSA id');
+    }
+
+    for (const badCasing of [
+      "ghsa-aaaa-bbbb-cccc",
+      "GHSA-Aaaa-bbbb-cccc",
+      "GHSA-aaaa-Bbbb-cccc",
+      "GHSA-aaaa-bbbb-Cccc",
+      "GHSA-AAAA-BBBB-CCCC",
+    ]) {
+      const problems = validateAllowlist(
+        { policy, entries: [entry({ ghsa: badCasing })] },
+        new Date("2026-09-21"),
+      ).join("\n");
+      expect(problems).toContain('"ghsa" must use canonical casing (uppercase GHSA- prefix, lowercase remainder)');
+    }
+
+    expect(validateAllowlist(ALLOWLIST, ALLOWLIST_AS_OF)).toEqual([]);
+  });
+
   it("finds a canonical GHSA whose first history commit used different casing", () => {
     const root = historyRepo([
       { date: "2026-09-01T12:00:00Z", entries: [{ ghsa: GHSA.toUpperCase() }] },
@@ -2196,6 +2243,7 @@ describe("the committed allowlist", () => {
     // uuid has one entry per copy (the vertexai and gtoken chains).
     expect(adk.map((e) => e.ghsa).sort()).toEqual([
       "GHSA-3g3m-2fjr-6pw4",
+      "GHSA-c859-jr93-m5j4",
       "GHSA-g3hv-75wg-m249",
       "GHSA-w5hq-g745-h8pq",
       "GHSA-w5hq-g745-h8pq",
@@ -3241,4 +3289,38 @@ describe("hoistedNode allowlist schema", () => {
       '"hoistedNode" must name this package\'s hoisted install-relative node ("node_modules/pkg-a")',
     );
   });
+});
+
+// ─── a bound npm-install record's version is validated as an exact version ───
+
+describe("an npm-install record's version must be an exact version at validation (#3229)", () => {
+  const TODAY = new Date("2026-12-02");
+  const WHERE = "entry[0] (GHSA-rv73-9c8w-jp4c / validate.js)";
+  const base = ALLOWLIST.entries.find(
+    (e: any) =>
+      e.ghsa === "GHSA-rv73-9c8w-jp4c" &&
+      e.package === "validate.js" &&
+      Array.isArray(e.sources) &&
+      e.sources.includes("npm-install"),
+  );
+  const problemsFor = (version: unknown) =>
+    validateAllowlist(
+      { policy: ALLOWLIST.policy, entries: [{ ...base, class: "remediation-available", version }] },
+      TODAY,
+    ).join("\n");
+
+  for (const version of ["^7.5.22", ">=7.5.22", "7.5.22 || 7.5.23", "7.5", "7.5.x", "*", "v7.5.22", " 7.5.22"]) {
+    it(`refuses the non-exact version ${JSON.stringify(version)} and names the record and the rejected value`, () => {
+      const problems = problemsFor(version);
+      expect(problems).toContain(WHERE);
+      expect(problems).toContain('must declare the exact "version" it was reviewed at');
+      expect(problems).toContain(`not the value ${JSON.stringify(version)}`);
+    });
+  }
+
+  for (const version of ["7.5.22", "7.5.22-rc.1", "7.5.22+build.1", "7.5.22-rc.1+build.1"]) {
+    it(`accepts the exact version ${version}`, () => {
+      expect(problemsFor(version)).not.toContain('must declare the exact "version"');
+    });
+  }
 });

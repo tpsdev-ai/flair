@@ -45,12 +45,12 @@
  * Trust boundary: the gate reads bun.lock as written. For checked ranged
  * declarations, the gate age-checks the versions selected from bun.lock. The
  * same CI job then runs `bun install
- * --frozen-lockfile`, which with bun 1.3.10 refused a `workspaces` array, a
- * workspace entry with no `name`, a missing workspace entry and a wrong
- * workspace `name` (exit 1), and, for a lock recording a workspace's range at
- * a version outside that range, installed the recorded version, the one the
- * gate checks; it does not check a recorded version against its declared
- * range, nor a recorded peer (flair#1936). The test suite "bun install
+ * --frozen-lockfile`, which with bun 1.4.5 refuses a `workspaces` array, a
+ * workspace entry with no `name`, a missing workspace entry, a wrong
+ * workspace `name`, and a lock recording a workspace's range at a version
+ * outside that range, reporting "lockfile had changes, but lockfile is
+ * frozen" (exit 1); it does not check a recorded peer against its declared
+ * range (flair#1936). The test suite "bun install
  * --frozen-lockfile on the locks the gate reads" measures these cases.
  */
 

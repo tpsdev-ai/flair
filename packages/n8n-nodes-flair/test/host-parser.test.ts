@@ -28,7 +28,7 @@ import { join } from "node:path";
 const PACKAGE_DIR = join(import.meta.dir, "..");
 const WORKSPACE_ROOT = join(PACKAGE_DIR, "..", "..");
 const CLIENT_DIR = join(WORKSPACE_ROOT, "packages", "flair-client");
-const N8N_WORKFLOW_VERSION = "1.119.0";
+const N8N_WORKFLOW_VERSION = "1.120.37";
 /**
  * The host parser versions this release was measured against.
  * `FLAIR_N8N_HOST_CORE_VERSIONS` selects the set when this file is run

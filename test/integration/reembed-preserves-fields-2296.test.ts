@@ -183,7 +183,7 @@ async function seedRows(rows: Record<string, unknown>[]): Promise<Map<string, an
   return before;
 }
 
-function runReembed(args: string[], opts: { admin?: boolean } = {}): { code: number | null; out: string } {
+function runReembed(args: string[], opts: { admin?: boolean; env?: Record<string, string> } = {}): { code: number | null; out: string } {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
   const admin = opts.admin !== false
     ? { FLAIR_OPS_PORT: new URL(harper.opsURL).port, FLAIR_ADMIN_USER: harper.admin.username, FLAIR_ADMIN_PASS: harper.admin.password }
@@ -192,6 +192,7 @@ function runReembed(args: string[], opts: { admin?: boolean } = {}): { code: num
     ...env,
     HOME: home,
     ...admin,
+    ...(opts.env ?? {}),
   };
   const r = spawnSync(nodeBin({ env: childEnv }), [CLI, "reembed", "--port", new URL(harper.httpURL).port, ...args], {
     encoding: "utf-8",
@@ -257,6 +258,12 @@ beforeAll(async () => {
   }
   const keysDir = join(home, ".flair", "keys");
   mkdirSync(keysDir, { recursive: true });
+  // This fixture records the instance's port pair in config so the all-agent
+  // run addresses this instance.
+  writeFileSync(
+    join(home, ".flair", "config.yaml"),
+    `port: ${new URL(harper.httpURL).port}\nopsPort: ${new URL(harper.opsURL).port}\n`,
+  );
   for (const agent of [agentA, agentB, agentC, agentE, unregistered]) {
     writeFileSync(join(keysDir, `${agent.id}.key`), agent.secretKey.slice(0, 32), { mode: 0o600 });
   }
@@ -281,23 +288,24 @@ describe("flair#2296: flair reembed", () => {
     expect(Object.keys(fixtureRow("x", "y")).sort()).toEqual([...MEMORY_ATTRIBUTES].sort());
   });
 
-  test("all-agents path; --dry-run writes nothing; a refused row is counted as an error", async () => {
+  test("all-agents path; --dry-run writes nothing; an owner with no Agent row is re-embedded", async () => {
     const before = await seedRows([fixtureRow("all-a", agentA.id), fixtureRow("all-b", agentB.id)]);
-    const refused = await seedRows([fixtureRow("all-d", unregistered.id)]);
+    const noAgentRow = await seedRows([fixtureRow("all-d", unregistered.id)]);
 
     const dry = runReembed(["--dry-run"]);
     expect(dry.code, dry.out).toBe(0);
     expect(dry.out).toContain(`Agent 1/3: ${agentA.id}`);
-    for (const row of [...before.values(), ...refused.values()]) expect(await read(row.id)).toEqual(row);
+    for (const row of [...before.values(), ...noAgentRow.values()]) expect(await read(row.id)).toEqual(row);
 
     const r = runReembed(["--batch-size", "1", "--delay-ms", "0"]);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain(`✅ Agent ${agentA.id}: 1 updated, 0 errors`);
     expect(r.out).toContain(`✅ Agent ${agentB.id}: 1 updated, 0 errors`);
-    expect(r.out).toContain(`✅ Agent ${unregistered.id}: 0 updated, 1 errors`);
-    expect(r.out).toContain("Re-embedding complete: 2 updated, 1 errors");
+    expect(r.out).toContain(`✅ Agent ${unregistered.id}: 1 updated, 0 errors`);
+    expect(r.out).toContain("✅ Re-embedding complete: 3 updated, 0 errors");
+    expect(r.out).not.toContain("row(s) update unconfirmed");
     for (const row of before.values()) await expectOnlyEmbeddingChanged(row);
-    for (const row of refused.values()) expect(await read(row.id)).toEqual(row);
+    for (const row of noAgentRow.values()) await expectOnlyEmbeddingChanged(row);
   }, 240_000);
 
   test("single-agent path, including a skill row; --dry-run writes nothing", async () => {
@@ -316,10 +324,10 @@ describe("flair#2296: flair reembed", () => {
   test("single-agent path without administrator credentials, including a skill row", async () => {
     // Listed through POST /SemanticSearch as the agent, which returns rows that
     // are not archived; each re-embedded row's model is read with a signed GET.
-    const live = { archived: false, archivedAt: null, archivedBy: null, validTo: null };
+    const live = { archived: false, archivedAt: null, archivedBy: null, validTo: null, expiresAt: null };
     const before = await seedRows([
       fixtureRow("one-e", agentE.id, live),
-      { ...skillFixtureRow("one-e-skill", agentE.id) },
+      { ...skillFixtureRow("one-e-skill", agentE.id), expiresAt: null },
     ]);
     const r = runReembed(["--agent", agentE.id, "--batch-size", "1", "--delay-ms", "0"], { admin: false });
     expect(r.code, r.out).toBe(0);
@@ -341,5 +349,28 @@ describe("flair#2296: flair reembed", () => {
     });
     expect(anonymous.status, await anonymous.clone().text()).toBe(401);
     expect(await read("owned-a")).toEqual(before.get("owned-a"));
+  }, 240_000);
+
+  // flair#3093: the updated credential reads treat empty FLAIR_ADMIN_PASS as
+  // unset and fall back to HDB_ADMIN_PASSWORD on both paths.
+  test("empty FLAIR_ADMIN_PASS falls back to HDB_ADMIN_PASSWORD on all-agents and single-agent paths (#3093)", async () => {
+    const fallbackEnv = {
+      FLAIR_ADMIN_PASS: "",
+      HDB_ADMIN_PASSWORD: harper.admin.password,
+    };
+
+    // 1. All-agents path
+    const beforeAll = await seedRows([fixtureRow("fallback-all", agentA.id)]);
+    const rAll = runReembed(["--batch-size", "1", "--delay-ms", "0"], { env: fallbackEnv });
+    expect(rAll.code, rAll.out).toBe(0);
+    expect(rAll.out).not.toContain("Admin password required");
+    for (const row of beforeAll.values()) await expectOnlyEmbeddingChanged(row);
+
+    // 2. Single-agent path (reads adminPassSingle)
+    const beforeSingle = await seedRows([fixtureRow("fallback-single", agentC.id)]);
+    const rSingle = runReembed(["--agent", agentC.id, "--batch-size", "1", "--delay-ms", "0"], { env: fallbackEnv });
+    expect(rSingle.code, rSingle.out).toBe(0);
+    expect(rSingle.out).not.toContain("Admin password required");
+    for (const row of beforeSingle.values()) await expectOnlyEmbeddingChanged(row);
   }, 240_000);
 });

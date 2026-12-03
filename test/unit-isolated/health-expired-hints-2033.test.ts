@@ -131,7 +131,7 @@ mock.module("../../src/lib/instance-identity-row.js", () => ({
 }));
 mock.module("../../resources/Federation.js", () => ({ readAllInstanceRows: async () => [] }));
 mock.module("../../src/rem/scheduler.js", () => ({ queryActiveStateAsync: async () => active }));
-mock.module("../../src/lib/auth-resolve.js", () => ({ resolveAdminUser: () => "fixture" }));
+mock.module("../../src/lib/auth-resolve.js", () => ({ resolveAdminUser: () => "fixture", envAdminPass: () => process.env.FLAIR_ADMIN_PASS || process.env.HDB_ADMIN_PASSWORD || undefined }));
 mock.module("../../src/version-check.js", () => ({
   checkVersion: async () => ({}), formatVersionNudge: () => null, FLAIR_PKG_NAME: "fixture",
 }));
@@ -245,7 +245,9 @@ for (const scenario of cases) {
         const parsed = JSON.parse(output) as Record<string, any>;
         expect(expiryWarning(parsed)).toBe(warning);
       } else {
-        expect(output).toContain(warning);
+        // Human status escapes control code points in stored warning text, so
+        // this multi-line warning reaches the terminal as one escaped line.
+        expect(output).toContain(warning.replace(/\n/g, "\\u{0a}"));
         expect(output.split("memories have expired validTo")).toHaveLength(2);
       }
     }
