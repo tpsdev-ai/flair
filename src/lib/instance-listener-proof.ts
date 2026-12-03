@@ -1,24 +1,26 @@
 /**
  * instance-listener-proof.ts — the credential-free check that a loopback HTTP
  * endpoint and a loopback ops endpoint are served by one running process with
- * a recognized Harper command line, at the addresses a send will connect to
- * (flair#3232). It sends nothing to either endpoint.
+ * a recognized Harper command line, listening on each address a send will
+ * connect to or on the wildcard of that address's family (flair#3232). It
+ * sends nothing to either endpoint.
  *
  * {@link proveInstanceListeners} (once per command):
  *   1. reads the OS listener table for both ports in one read
  *      (`readTcpListenerSockets`: `/proc` on Linux, `/usr/sbin/lsof` elsewhere)
  *      and requires, on each port, exactly one listening process, one of whose
- *      sockets accepts connections to the endpoint's address
- *      ({@link socketAccepts}): the address and its family are kept, not only
- *      the port;
- *   2. requires each listener's command line to be a recognized Harper one
+ *      sockets counts for the endpoint's address ({@link socketAccepts}): the
+ *      address and its family are kept, not only the port;
+ *   2. requires the two listeners to be one pid (when they are two, it first
+ *      refuses one whose command line is not a recognized Harper one), and
+ *      reads that pid's birth identity (pid plus start time: `/proc/<pid>/stat`
+ *      on Linux, `/bin/ps -o lstart=` elsewhere);
+ *   3. then requires its command line to be a recognized Harper one
  *      (`isHarperProcessCommandLine`), so a port forwarder such as docker-proxy
  *      or ssh -L is refused;
- *   3. requires the two listeners to be one pid, and reads its birth identity
- *      (pid plus start time: `/proc/<pid>/stat` on Linux, `/bin/ps -o lstart=`
- *      elsewhere);
  *   4. reads the listener table and the birth identity again and requires the
- *      same pid on both ports and an unchanged birth identity.
+ *      same pid on both ports and an unchanged birth identity, so the
+ *      command-line check falls between the two birth reads.
  * {@link recheckInstanceListeners} (before each send): one listener-table read
  * for both ports, the same per-port rule against the proven pid, and one birth
  * read compared with the proven birth.
@@ -66,14 +68,13 @@ export type ListenerProof =
 const RESTARTING_REMEDY = "Re-run this command once the instance is running and not restarting.";
 
 /**
- * Whether a LISTEN socket accepts connections to `endpoint`'s address: the
- * same address and family, the wildcard of its family, or the IPv6 wildcard
- * `::`, taken as dual-stack and so accepting IPv4 too.
+ * Whether a LISTEN socket counts for `endpoint`'s address: it has the
+ * endpoint's family and is bound to that address or to that family's wildcard
+ * (`0.0.0.0`, `::`). A socket of the other family never counts.
  */
 export function socketAccepts(socket: Pick<ListenerSocket, "address" | "family">, endpoint: Pick<LoopbackEndpoint, "address" | "family">): boolean {
-  if (socket.family === 6 && socket.address === "::") return true;
   if (socket.family !== endpoint.family) return false;
-  return socket.address === endpoint.address || (socket.family === 4 && socket.address === "0.0.0.0");
+  return socket.address === endpoint.address || socket.address === (socket.family === 4 ? "0.0.0.0" : "::");
 }
 
 function refusal(actor: string, state: string, remedy: string): ListenerRefusal {
@@ -100,7 +101,7 @@ function soleAcceptingListener(sockets: ListenerSocket[], endpoint: LoopbackEndp
   }
   if (!onPort.some((s) => socketAccepts(s, endpoint))) {
     return refusal(`process ${pids[0]}, listening on ${where}`,
-      `is bound to ${describeSockets(onPort)}, which does not accept connections to ${endpoint.address} (IPv${endpoint.family}), the address this command connects to`,
+      `is bound to ${describeSockets(onPort)}, not to ${endpoint.address} or the IPv${endpoint.family} wildcard; this command connects to ${endpoint.address} (IPv${endpoint.family})`,
       `Point this command at an address that process listens on, or bind Harper's ${endpoint.label} listener to ${endpoint.address}, then re-run it.`);
   }
   return pids[0];
@@ -142,15 +143,17 @@ export function proveInstanceListeners(
 ): ListenerProof {
   const first = observeOwners(http, ops, io);
   if ("kind" in first) return first;
-  const forwarder = notHarper(first.ops, ops, io) ?? (first.http === first.ops ? null : notHarper(first.http, http, io));
-  if (forwarder !== null) return forwarder;
   if (first.http !== first.ops) {
+    const forwarder = notHarper(first.ops, ops, io) ?? notHarper(first.http, http, io);
+    if (forwarder !== null) return forwarder;
     return refusal(`HTTP port ${http.port} (process ${first.http}) and ops port ${ops.port} (process ${first.ops})`,
       "are held by different processes, so they are not one running instance",
       "Point this command's HTTP and ops endpoints at the same instance, then re-run it.");
   }
   const birth = readBirth(first.http, io);
   if (typeof birth !== "string") return birth;
+  const forwarder = notHarper(first.http, ops, io);
+  if (forwarder !== null) return forwarder;
 
   const second = observeOwners(http, ops, io);
   if ("kind" in second) return second;

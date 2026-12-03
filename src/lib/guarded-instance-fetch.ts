@@ -16,6 +16,8 @@
  *    - A loopback destination (127.0.0.0/8, `[::1]`, `localhost`, which is
  *      read as 127.0.0.1) must be plain http, and must pass rule 2 whatever
  *      the source.
+ *    - An IPv4-mapped IPv6 host (`[::ffff:a.b.c.d]`) is refused, naming its
+ *      IPv4 form.
  * 2. For a loopback destination, the listener proof
  *    (src/lib/instance-listener-proof.ts): the full proof once per guard, then
  *    before each send one listener-table read for both ports and one
@@ -23,10 +25,11 @@
  *    send through the same guard. A loopback send connects to the proven
  *    literal address, never to a host name.
  *
- * Every send also: must target the HTTP or ops endpoint the guard was given,
- * and goes out with `redirect: "error"`. A refusal throws
- * {@link InstanceGuardRefusal} before the fetch is called; its message names
- * the actor, its state and the remedy.
+ * Every send also: must be an absolute http or https URL on the HTTP or ops
+ * endpoint the guard was given, and goes out with `redirect: "error"`. A
+ * loopback send is refused while HTTP_PROXY, HTTPS_PROXY or ALL_PROXY (either
+ * case) is non-empty. A refusal throws {@link InstanceGuardRefusal} before the
+ * fetch is called; its message names the actor, its state and the remedy.
  *
  * What it does not establish: the checks read OS state, and the connect happens
  * afterwards, so a listener that changes in that window is not detected. It is
@@ -65,6 +68,17 @@ export type CredentialDestinationDecision =
   | { kind: "prove-local"; http: LoopbackEndpoint; ops: LoopbackEndpoint }
   | { kind: "remote"; httpOrigin: string; opsOrigin: string }
   | { kind: "refused"; destination: string; actor: string; state: string; remedy: string };
+
+/** Proxy variables a runtime's fetch may route a request through. */
+const PROXY_VARIABLES = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] as const;
+
+/** The IPv4 form of an IPv4-mapped IPv6 URL host (URL writes `[::ffff:127.0.0.1]` as `[::ffff:7f00:1]`), or null. */
+function ipv4MappedForm(hostname: string): string | null {
+  const m = /^\[::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(hostname);
+  if (m === null) return null;
+  const [high, low] = [Number.parseInt(m[1], 16), Number.parseInt(m[2], 16)];
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join(".");
+}
 
 /** The loopback address a URL host names, or null. `localhost` is read as 127.0.0.1. */
 function loopbackAddress(hostname: string): { address: string; family: 4 | 6 } | null {
@@ -111,6 +125,10 @@ function parseEndpoint(label: "HTTP" | "ops", raw: string): ParsedEndpoint | Ref
   }
   if (url.search !== "" || url.hash !== "" || /[?#]$/.test(raw)) {
     return refused(url.origin, `${actor} ${url.origin}`, "has a query or fragment", `Remove the query and fragment from the ${label} endpoint.`);
+  }
+  const mapped = ipv4MappedForm(url.hostname);
+  if (mapped !== null) {
+    return refused(url.origin, `${actor} ${url.origin}`, "names an IPv4-mapped IPv6 address", `Write the ${label} endpoint's host as ${mapped}.`);
   }
   return { label, url, port: effectivePort(url), loopback: loopbackAddress(url.hostname) };
 }
@@ -179,10 +197,11 @@ export class InstanceGuardRefusal extends Error {
   }
 }
 
-/** Injectable seams for tests; production uses the global `fetch` and the absolute-path OS readers. */
+/** Injectable seams for tests; production uses the global `fetch`, the absolute-path OS readers and `process.env`. */
 export interface GuardedInstanceFetchDeps {
   fetchImpl?: typeof fetch;
   io?: Partial<AbsoluteToolIo>;
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 /** A fetch whose every call goes through the guard. */
@@ -209,7 +228,18 @@ export function createGuardedInstanceFetch(
     if (decision.kind === "refused") {
       throw new InstanceGuardRefusal("credential_destination_refused", decision.destination, decision.actor, decision.state, decision.remedy);
     }
-    const url = new URL(input);
+    let url: URL;
+    try {
+      url = new URL(input);
+    } catch {
+      // The input itself is not echoed: it may carry anything.
+      throw new InstanceGuardRefusal("credential_destination_refused", "an unreadable request URL", "this request's URL",
+        "is not an absolute URL", "Send the request to the HTTP or ops endpoint this guard was given, as an absolute http:// or https:// URL.");
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw new InstanceGuardRefusal("credential_destination_refused", "this request's URL", "this request's URL",
+        `uses ${url.protocol}, not http or https`, "Send the request to the HTTP or ops endpoint this guard was given, as an http:// or https:// URL.");
+    }
     if (url.username !== "" || url.password !== "") {
       throw new InstanceGuardRefusal("credential_destination_refused", url.origin, `this request's URL ${url.origin}`,
         "carries a user name or password", "Remove them from the request URL.");
@@ -223,6 +253,12 @@ export function createGuardedInstanceFetch(
       const endpoint = [decision.http, decision.ops].find((e) =>
         loopback !== null && e.address === loopback.address && e.family === loopback.family && e.port === effectivePort(url));
       if (endpoint === undefined) throw strayRequest(url, decision.http.origin, decision.ops.origin);
+      const env = deps.env ?? process.env;
+      const proxies = PROXY_VARIABLES.filter((name) => (env[name] ?? "") !== "");
+      if (proxies.length > 0) {
+        throw new InstanceGuardRefusal("credential_destination_refused", endpoint.origin, "this command's environment",
+          `sets ${proxies.join(", ")}, so fetch may send the request through a proxy`, `Unset ${proxies.join(", ")} for this command, then re-run it.`);
+      }
       if (sticky !== undefined) throw sticky;
       proof ??= proveInstanceListeners(decision.http, decision.ops, io);
       const failure = proof.kind === "unproven" ? proof : recheckInstanceListeners(proof, io);

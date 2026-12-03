@@ -311,7 +311,8 @@ export function readProcessBirth(pid: number, io: Partial<ListenerTableIo> = {})
 //
 // The readers above name the processes listening on a port. The reader below
 // also keeps each socket's bound local address and its family, so a caller can
-// require that the address it connects to is one the proven process listens on.
+// require a socket of the destination's family bound to the destination address
+// or to that family's wildcard.
 // It reads several ports in one pass, and it runs lsof and ps by absolute path
 // (LSOF_PATH, PS_PATH), never through a PATH lookup.
 
@@ -467,7 +468,9 @@ export function parseProcNetTcpListenSockets(
     if (cols.length < 10) return null;
     const colon = cols[1].lastIndexOf(":");
     if (colon < 0) return null;
-    const port = Number.parseInt(cols[1].slice(colon + 1), 16);
+    const portHex = cols[1].slice(colon + 1);
+    if (!/^[0-9A-Fa-f]{4}$/.test(portHex)) return null;
+    const port = Number.parseInt(portHex, 16);
     if (cols[3] !== "0A" || !ports.includes(port)) continue;
     if (!/^[0-9]+$/.test(cols[9])) return null;
     const address = decodeProcNetAddress(cols[1].slice(0, colon), family, order);

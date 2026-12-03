@@ -7,12 +7,16 @@
  *
  * The OS is a fake host with a clock: its lsof and ps answer from a table of
  * processes and sockets (macOS shape) or its /proc does (Linux shape), and every
- * program run is recorded. fetch is a recorder. One case runs the real readers
- * in a child process against its own ephemeral 127.0.0.1 listeners.
+ * program run is recorded. fetch is a recorder, except in the cases that run
+ * real fetch against local servers. Some cases run the real readers: one in a
+ * child process against its own ephemeral 127.0.0.1 listeners, one against
+ * IPv6-only sockets this process opens.
  */
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { connect, createServer, type AddressInfo, type Server } from "node:net";
 import { join } from "node:path";
 import {
   AMBIENT_SOURCES,
@@ -22,6 +26,7 @@ import {
   decideCredentialDestination,
   type AdminCredentialSource,
 } from "../../src/lib/guarded-instance-fetch.js";
+import { proveInstanceListeners, type LoopbackEndpoint } from "../../src/lib/instance-listener-proof.js";
 import {
   LSOF_PATH,
   PS_PATH,
@@ -39,6 +44,24 @@ const HARPER = "node /opt/flair/node_modules/harper/dist/bin/harper.js";
 const DOCKER_PROXY = "/usr/bin/docker-proxy -proto tcp -host-ip 127.0.0.1 -host-port 19926 -container-ip 172.17.0.2 -container-port 9926";
 const HTTP_PORT = 19926;
 const OPS_PORT = 19925;
+const REMOTE = { httpUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925" };
+
+// The guard reads these from process.env; every case here runs without them
+// unless it sets one itself.
+const PROXY_NAMES = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] as const;
+const hostProxyEnv = new Map<string, string | undefined>();
+beforeAll(() => {
+  for (const name of PROXY_NAMES) {
+    hostProxyEnv.set(name, process.env[name]);
+    delete process.env[name];
+  }
+});
+afterAll(() => {
+  for (const [name, value] of hostProxyEnv) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
 
 // ─── A fake host: processes, sockets and a clock ─────────────────────────────
 
@@ -73,12 +96,16 @@ function expandIpv6(address: string): number[] {
 const TCP_HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
 
 class FakeHost {
-  /** The clock, in epoch seconds. */
-  now = Date.UTC(2026, 11, 3, 10, 0, 0) / 1000;
+  /** The clock, in epoch seconds, starting at the real time. */
+  now = Math.floor(Date.now() / 1000);
   readonly procs = new Map<number, { cmdline: string; startedAt: number }>();
   sockets: ListenerSocket[] = [];
   readonly runs: Array<{ file: string; args: string[] }> = [];
   readonly reads: string[] = [];
+  /** Linux: pids whose /proc/<pid>/fd this user may not read. */
+  readonly hiddenFd = new Set<number>();
+  /** Called after each program run (`<file> <args>`) or /proc read (`<path>`) has been answered. */
+  after: ((event: string) => void) | undefined;
 
   start(pid: number, cmdline: string): this {
     this.procs.set(pid, { cmdline, startedAt: this.now });
@@ -86,9 +113,10 @@ class FakeHost {
   }
 
   /** The process exits and another starts under the same pid, later. */
-  replace(pid: number): void {
+  replace(pid: number, cmdline?: string): void {
     this.now += 5;
-    this.procs.set(pid, { ...this.procs.get(pid)!, startedAt: this.now });
+    const proc = this.procs.get(pid)!;
+    this.procs.set(pid, { cmdline: cmdline ?? proc.cmdline, startedAt: this.now });
   }
 
   listen(pid: number, port: number, address: string, family: 4 | 6): this {
@@ -111,13 +139,19 @@ class FakeHost {
       platform: "darwin",
       run: (file, args) => {
         this.runs.push({ file, args });
-        if (file === LSOF_PATH) return this.lsof(args);
-        if (file === PS_PATH && args.includes("lstart=")) return this.ps(Number(args[args.indexOf("-p") + 1]), (p) => lstart(p.startedAt));
-        if (file === PS_PATH && args.includes("command=")) return this.ps(Number(args[args.indexOf("-p") + 1]), (p) => p.cmdline);
-        throw Object.assign(new Error(`spawn ${file} ENOENT`), { code: "ENOENT" });
+        const out = this.answer(file, args);
+        this.after?.(`${file} ${args.join(" ")}`);
+        return out;
       },
       readFile: (path) => { throw new Error(`the macOS readers must not read ${path}`); },
     };
+  }
+
+  private answer(file: string, args: string[]): string {
+    if (file === LSOF_PATH) return this.lsof(args);
+    if (file === PS_PATH && args.includes("lstart=")) return this.ps(Number(args[args.indexOf("-p") + 1]), (p) => lstart(p.startedAt));
+    if (file === PS_PATH && args.includes("command=")) return this.ps(Number(args[args.indexOf("-p") + 1]), (p) => p.cmdline);
+    throw Object.assign(new Error(`spawn ${file} ENOENT`), { code: "ENOENT" });
   }
 
   private lsof(args: string[]): string {
@@ -149,6 +183,15 @@ class FakeHost {
     const table = (family: 4 | 6) => [TCP_HEADER, ...this.sockets.filter((s) => s.family === family).map((s, i) =>
       `   ${i}: ${procHex(s.address, family)}:${s.port.toString(16).toUpperCase().padStart(4, "0")} ${"0".repeat(family === 4 ? 8 : 32)}:0000 0A ` +
       `00000000:00000000 00:00000000 00000000  1000        0 ${inode(s)} 1 0000000000000000 100 0 0 10 0`), ""].join("\n");
+    const readProc = (path: string): string => {
+      if (path === "/proc/net/tcp") return table(4);
+      if (path === "/proc/net/tcp6") return table(6);
+      const m = /^\/proc\/([0-9]+)\/(stat|cmdline)$/.exec(path);
+      const proc = m ? this.procs.get(Number(m[1])) : undefined;
+      if (!m || !proc) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+      if (m[2] === "cmdline") return `${proc.cmdline.split(" ").join("\u0000")}\u0000`;
+      return `${m[1]} (node) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 11 0 ${proc.startedAt * 100} 0 0`;
+    };
     return {
       platform: "linux",
       endianness: "LE",
@@ -158,18 +201,15 @@ class FakeHost {
       },
       readFile: (path) => {
         this.reads.push(path);
-        if (path === "/proc/net/tcp") return table(4);
-        if (path === "/proc/net/tcp6") return table(6);
-        const m = /^\/proc\/([0-9]+)\/(stat|cmdline)$/.exec(path);
-        const proc = m ? this.procs.get(Number(m[1])) : undefined;
-        if (!m || !proc) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
-        if (m[2] === "cmdline") return `${proc.cmdline.split(" ").join("\u0000")}\u0000`;
-        return `${m[1]} (node) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 11 0 ${proc.startedAt * 100} 0 0`;
+        const out = readProc(path);
+        this.after?.(path);
+        return out;
       },
       readDir: (path) => {
         if (path === "/proc") return [...this.procs.keys()].map(String);
         const m = /^\/proc\/([0-9]+)\/fd$/.exec(path);
         if (!m) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+        if (this.hiddenFd.has(Number(m[1]))) throw Object.assign(new Error(`EACCES: ${path}`), { code: "EACCES" });
         return this.sockets.filter((s) => s.pid === Number(m[1])).map((s) => inode(s));
       },
       readLink: (path) => `socket:[${path.split("/").pop()}]`,
@@ -198,6 +238,52 @@ async function refusalOf(send: Promise<Response>): Promise<InstanceGuardRefusal>
     throw err;
   }
   throw new Error("the guarded fetch sent the request");
+}
+
+/** The two loopback endpoints the intent rule derives for `host`. */
+function endpoints(host = "127.0.0.1"): { http: LoopbackEndpoint; ops: LoopbackEndpoint } {
+  const decision = decideCredentialDestination("--admin-pass", local(host));
+  if (decision.kind !== "prove-local") throw new Error(`expected a loopback decision, got ${decision.kind}`);
+  return decision;
+}
+
+/** A local HTTP server on an ephemeral 127.0.0.1 port that records each request. */
+async function recordingServer(handler?: (req: IncomingMessage, res: ServerResponse) => void) {
+  const requests: Array<{ url: string; authorization: boolean }> = [];
+  const server = createHttpServer((req, res) => {
+    requests.push({ url: req.url ?? "", authorization: req.headers.authorization !== undefined });
+    if (handler) handler(req, res);
+    else res.end("{}");
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const close = () => new Promise<void>((resolve) => {
+    server.closeAllConnections();
+    server.close(() => resolve());
+  });
+  return { port: (server.address() as AddressInfo).port, requests, close };
+}
+
+/** How a TCP connect to `host`:`port` ends: "connected" or the error code. */
+function connectOutcome(host: string, port: number): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port });
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolve("timeout");
+    }, 5_000);
+    socket.once("connect", () => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve("connected");
+    });
+    socket.once("error", (err: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      resolve(err.code ?? "error");
+    });
+  });
 }
 
 // ─── The listener table keeps each socket's address and family ───────────────
@@ -238,6 +324,14 @@ describe("listener table: sockets with their bound address", () => {
     expect(parseProcNetTcpListenSockets(table, [19903], 6, "LE")).toEqual([]);
   });
 
+  test("a /proc/net/tcp row whose port field is not exactly four hex digits makes the table unusable", () => {
+    const table = (port: string) =>
+      `${TCP_HEADER}\n   0: 0100007F:${port} 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 777 1 0 100 0 0 10 0\n`;
+    expect(parseProcNetTcpListenSockets(table("4DBE"), [19902], 4, "LE")).toEqual([{ inode: "777", port: 19902, address: "127.0.0.1", family: 4 }]);
+    expect(parseProcNetTcpListenSockets(table("4DBEx"), [19902], 4, "LE")).toBeNull();
+    expect(parseProcNetTcpListenSockets(table("4DB"), [1243], 4, "LE")).toBeNull();
+  });
+
   test("one lsof run, at its absolute path, reads both ports", () => {
     const host = FakeHost.harper();
     const read = readTcpListenerSockets([HTTP_PORT, OPS_PORT], host.darwin());
@@ -268,8 +362,16 @@ describe("a send connects to exactly the address the proof covered", () => {
     const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
     const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
     expect(refusal.code).toBe("unproven_local_instance");
-    expect(refusal.state).toContain("does not accept connections to 127.0.0.1 (IPv4)");
+    expect(refusal.state).toBe("is bound to 127.0.0.2 (IPv4), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)");
     expect(calls).toEqual([]);
+  });
+
+  test("127.0.0.2 is a loopback destination, proven against a listener on 127.0.0.2 and sent to that address", async () => {
+    const host = FakeHost.harper("127.0.0.2");
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local("127.0.0.2"), { fetchImpl, io: host.darwin() });
+    await send(`http://127.0.0.2:${HTTP_PORT}/Agent`, AUTH);
+    expect(calls.map((c) => c.url)).toEqual([`http://127.0.0.2:${HTTP_PORT}/Agent`]);
   });
 
   test("an IPv4 listener does not accept an IPv6 destination, and an IPv6 loopback listener does not accept IPv4", async () => {
@@ -281,7 +383,7 @@ describe("a send connects to exactly the address the proof covered", () => {
       const { calls, fetchImpl } = recorder();
       const send = createGuardedInstanceFetch("--admin-pass-file", local(url), { fetchImpl, io: host.darwin() });
       const refusal = await refusalOf(send(`http://${url}:${HTTP_PORT}/Agent`, AUTH));
-      expect(refusal.state).toContain("does not accept connections to");
+      expect(refusal.state).toContain(family === 4 ? "not to ::1 or the IPv6 wildcard" : "not to 127.0.0.1 or the IPv4 wildcard");
       expect(calls).toEqual([]);
     }
   });
@@ -294,13 +396,50 @@ describe("a send connects to exactly the address the proof covered", () => {
     expect(calls.map((c) => c.url)).toEqual([`http://[::1]:${HTTP_PORT}/Agent`]);
   });
 
-  test("localhost is proven and sent as 127.0.0.1; an IPv6 wildcard listener accepts it", async () => {
-    const host = FakeHost.harper("::", 6);
+  test("localhost is proven against an IPv4 wildcard listener and sent as 127.0.0.1", async () => {
+    const host = FakeHost.harper("0.0.0.0", 4);
     const { calls, fetchImpl } = recorder();
     const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local("localhost"), { fetchImpl, io: host.darwin() });
     await send(`http://localhost:${HTTP_PORT}/Agent?x=1`, AUTH);
     expect(calls.map((c) => c.url)).toEqual([`http://127.0.0.1:${HTTP_PORT}/Agent?x=1`]);
   });
+
+  test("an IPv6 wildcard listener counts for [::1], not for 127.0.0.1 or localhost", async () => {
+    const { calls, fetchImpl } = recorder();
+    const v6 = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local("[::1]"), { fetchImpl, io: FakeHost.harper("::", 6).darwin() });
+    await v6(`http://[::1]:${HTTP_PORT}/Agent`, AUTH);
+    expect(calls.map((c) => c.url)).toEqual([`http://[::1]:${HTTP_PORT}/Agent`]);
+    for (const name of ["127.0.0.1", "localhost"]) {
+      const v4 = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(name), { fetchImpl, io: FakeHost.harper("::", 6).darwin() });
+      const refusal = await refusalOf(v4(`http://${name}:${HTTP_PORT}/Agent`, AUTH));
+      expect(refusal.state).toBe("is bound to :: (IPv6), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)");
+    }
+    expect(calls.length).toBe(1);
+  });
+
+  test("real IPv6-only sockets on :: do not count for 127.0.0.1, and do count for [::1]", async () => {
+    const listen = () => new Promise<Server>((resolve, reject) => {
+      const server = createServer();
+      server.once("error", reject);
+      server.listen({ host: "::", ipv6Only: true, port: 0 }, () => resolve(server));
+    });
+    const servers: Server[] = [];
+    try {
+      servers.push(await listen(), await listen());
+      const [httpPort, opsPort] = servers.map((s) => (s.address() as AddressInfo).port);
+      // IPv6-only: nothing accepts a connection to 127.0.0.1 on that port.
+      expect(await connectOutcome("127.0.0.1", httpPort)).toBe("ECONNREFUSED");
+      const ep = (label: "HTTP" | "ops", port: number, address: string, family: 4 | 6): LoopbackEndpoint =>
+        ({ label, origin: `http://${family === 6 ? `[${address}]` : address}:${port}`, port, address, family });
+      const v4 = proveInstanceListeners(ep("HTTP", httpPort, "127.0.0.1", 4), ep("ops", opsPort, "127.0.0.1", 4));
+      expect(v4.kind === "unproven" && v4.state).toBe("is bound to :: (IPv6), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)");
+      // For [::1] the same sockets pass the address rule; this test process is not Harper, so the command-line check refuses it.
+      const v6 = proveInstanceListeners(ep("HTTP", httpPort, "::1", 6), ep("ops", opsPort, "::1", 6));
+      expect(v6.kind === "unproven" && v6.state).toContain("does not have a recognized Harper command line");
+    } finally {
+      for (const server of servers) server.close();
+    }
+  }, 20_000);
 
   test("a path that starts with // stays on the proven address", async () => {
     const host = FakeHost.harper();
@@ -428,6 +567,97 @@ describe("a listener that changes between the proof and a send", () => {
   });
 });
 
+// ─── The initial proof ─────────────────────────────────────────────────────────
+
+describe("the initial proof", () => {
+  test("two Harper processes, one on each port, are refused with no request made", async () => {
+    const host = new FakeHost().start(4242, HARPER).start(5151, HARPER)
+      .listen(4242, HTTP_PORT, "127.0.0.1", 4).listen(5151, OPS_PORT, "127.0.0.1", 4);
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
+    const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+    expect(refusal.actor).toBe(`HTTP port ${HTTP_PORT} (process 4242) and ops port ${OPS_PORT} (process 5151)`);
+    expect(refusal.state).toBe("are held by different processes, so they are not one running instance");
+    expect(calls).toEqual([]);
+  });
+
+  test("Harper on the ops port and another program on the HTTP port: the HTTP listener's command line is refused", async () => {
+    const host = new FakeHost().start(4242, HARPER).start(700, DOCKER_PROXY)
+      .listen(700, HTTP_PORT, "127.0.0.1", 4).listen(4242, OPS_PORT, "127.0.0.1", 4);
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
+    const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+    expect(refusal.actor).toBe(`process 700 (docker-proxy), listening on HTTP port ${HTTP_PORT}`);
+    expect(refusal.state).toContain("does not have a recognized Harper command line");
+    expect(calls).toEqual([]);
+  });
+
+  test("two processes listening on one port are refused with no request made", async () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      const host = FakeHost.harper("0.0.0.0").start(5151, "/usr/bin/nc -l 127.0.0.1 19926").listen(5151, HTTP_PORT, "127.0.0.1", 4);
+      const { calls, fetchImpl } = recorder();
+      const io = platform === "darwin" ? host.darwin() : host.linux();
+      const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io });
+      const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+      expect(refusal.state).toBe("has several listening processes (4242, 5151), so the one serving it cannot be named");
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test("a process that replaces the owner under the same pid after its command line is read is refused", () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      const host = FakeHost.harper();
+      host.after = (event) => {
+        if (!event.endsWith("command=") && !event.endsWith("/cmdline")) return;
+        host.after = undefined;
+        host.replace(4242, "/usr/bin/nc -l 127.0.0.1 19926");
+      };
+      const { http, ops } = endpoints();
+      const proof = proveInstanceListeners(http, ops, platform === "darwin" ? host.darwin() : host.linux());
+      expect(proof.kind === "unproven" && proof.state).toStartWith("changed since this command checked it");
+    }
+  });
+
+  test("a port taken by another process between the proof's two listener reads is refused", () => {
+    const host = FakeHost.harper();
+    host.after = (event) => {
+      if (!event.endsWith("command=")) return;
+      host.after = undefined;
+      host.start(5151, HARPER);
+      host.sockets = host.sockets.map((s) => (s.port === OPS_PORT ? { ...s, pid: 5151 } : s));
+    };
+    const { http, ops } = endpoints();
+    const proof = proveInstanceListeners(http, ops, host.darwin());
+    expect(proof.kind === "unproven" && proof.state).toBe("is now held by process 5151, not process 4242, which this command checked");
+  });
+});
+
+describe("Linux: a listening socket whose owner cannot be inspected", () => {
+  const withHiddenListener = () => {
+    const host = new FakeHost().start(6000, "/usr/bin/nc -l 127.0.0.1 19926").listen(6000, HTTP_PORT, "127.0.0.1", 4);
+    host.hiddenFd.add(6000);
+    return host;
+  };
+
+  test("makes the listener table unavailable, alone or beside an inspectable Harper listener", () => {
+    const alone = withHiddenListener();
+    const beside = withHiddenListener().start(4242, HARPER).listen(4242, HTTP_PORT, "0.0.0.0", 4).listen(4242, OPS_PORT, "0.0.0.0", 4);
+    for (const host of [alone, beside]) {
+      const read = readTcpListenerSockets([HTTP_PORT, OPS_PORT], host.linux());
+      expect(read.kind === "unavailable" && read.reason).toContain("whose owner could not be found or inspected");
+    }
+  });
+
+  test("refuses the send with no request made", async () => {
+    const host = withHiddenListener().start(4242, HARPER).listen(4242, HTTP_PORT, "0.0.0.0", 4).listen(4242, OPS_PORT, "0.0.0.0", 4);
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.linux() });
+    const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+    expect(refusal.actor).toBe("the OS listener table");
+    expect(calls).toEqual([]);
+  });
+});
+
 // ─── The intent rule: each credential source against each destination class ──
 
 type Outcome = "sent" | "refused";
@@ -508,6 +738,40 @@ describe("intent rule: credential source x destination", () => {
     expect(withUser.kind === "refused" && withUser.state).toBe("carries a user name or password in its URL");
     expect(JSON.stringify(withUser)).not.toContain("pw");
   });
+
+  test("an ops endpoint with the wrong scheme is refused before any request: remote http ops, loopback https ops", async () => {
+    for (const destination of [
+      { httpUrl: "https://host-a.example", opsUrl: "http://host-a.example:9925" },
+      { httpUrl: `http://127.0.0.1:${HTTP_PORT}`, opsUrl: `https://127.0.0.1:${OPS_PORT}` },
+    ]) {
+      const decision = decideCredentialDestination("--admin-pass", destination);
+      expect(decision.kind === "refused" && decision.actor).toBe(`the ops endpoint ${new URL(destination.opsUrl).origin}`);
+      const host = FakeHost.harper();
+      const { calls, fetchImpl } = recorder();
+      const send = createGuardedInstanceFetch("--admin-pass", destination, { fetchImpl, io: host.darwin() });
+      await refusalOf(send(`${destination.httpUrl}/Agent`, AUTH));
+      expect(calls).toEqual([]);
+      expect(host.runs).toEqual([]);
+    }
+  });
+
+  test("an IPv4-mapped IPv6 host is refused for either credential class, naming its IPv4 form", async () => {
+    for (const source of ["--admin-pass-file", "FLAIR_ADMIN_PASS"] as const) {
+      for (const [scheme, mapped, plain] of [
+        ["https", "[::ffff:127.0.0.1]", "127.0.0.1"],
+        ["http", "[::ffff:127.0.0.1]", "127.0.0.1"],
+        ["https", "[::ffff:10.0.0.1]", "10.0.0.1"],
+      ]) {
+        const destination = { httpUrl: `${scheme}://${mapped}:${HTTP_PORT}`, opsUrl: `${scheme}://${mapped}:${OPS_PORT}` };
+        const decision = decideCredentialDestination(source, destination);
+        expect(decision.kind === "refused" && decision.state).toBe("names an IPv4-mapped IPv6 address");
+        expect(decision.kind === "refused" && decision.remedy).toBe(`Write the HTTP endpoint's host as ${plain}.`);
+        const { calls, fetchImpl } = recorder();
+        await refusalOf(createGuardedInstanceFetch(source, destination, { fetchImpl })(`${destination.httpUrl}/Agent`, AUTH));
+        expect(calls).toEqual([]);
+      }
+    }
+  });
 });
 
 // ─── The seam itself ──────────────────────────────────────────────────────────
@@ -535,6 +799,66 @@ describe("guarded fetch", () => {
     expect(calls).toEqual([]);
   });
 
+  test("a request input that is not an absolute URL is refused without echoing it", async () => {
+    const host = FakeHost.harper();
+    const { calls, fetchImpl } = recorder();
+    for (const send of [
+      createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() }),
+      createGuardedInstanceFetch("--admin-pass", REMOTE, { fetchImpl }),
+    ]) {
+      const refusal = await refusalOf(send("/Agent?marker-a", AUTH));
+      expect(refusal.state).toBe("is not an absolute URL");
+      expect(refusal.message).not.toContain("marker-a");
+    }
+    expect(calls).toEqual([]);
+    expect(host.runs).toEqual([]);
+  });
+
+  test("a request URL that is not http or https is refused, even when its origin is an endpoint's", async () => {
+    const { calls, fetchImpl } = recorder();
+    const remote = createGuardedInstanceFetch("--admin-pass", REMOTE, { fetchImpl });
+    expect((await refusalOf(remote("blob:https://host-a.example/id-a", AUTH))).state).toBe("uses blob:, not http or https");
+    expect((await refusalOf(remote("http://host-a.example/Agent", AUTH))).actor).toBe("this request's destination http://host-a.example");
+    const loopback = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: FakeHost.harper().darwin() });
+    await refusalOf(loopback(`blob:http://127.0.0.1:${HTTP_PORT}/id-a`, AUTH));
+    await refusalOf(loopback(`https://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+    expect(calls).toEqual([]);
+  });
+
+  test("a request URL carrying a user name or password is refused without repeating the password", async () => {
+    const { calls, fetchImpl } = recorder();
+    const remote = createGuardedInstanceFetch("--admin-pass", REMOTE, { fetchImpl });
+    const refusal = await refusalOf(remote("https://user-a:pw-a@host-a.example/Agent", AUTH));
+    expect(refusal.state).toBe("carries a user name or password");
+    expect(refusal.message).not.toContain("pw-a");
+    expect(calls).toEqual([]);
+  });
+
+  test("real fetch: a 302 from the instance fails the send, and the redirect target receives no request", async () => {
+    const target = await recordingServer();
+    const redirecting = await recordingServer((_req, res) => {
+      res.writeHead(302, { Location: `http://127.0.0.1:${target.port}/landing` });
+      res.end();
+    });
+    try {
+      const host = new FakeHost().start(4242, HARPER).listen(4242, redirecting.port, "127.0.0.1", 4).listen(4242, OPS_PORT, "127.0.0.1", 4);
+      const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS",
+        { httpUrl: `http://127.0.0.1:${redirecting.port}`, opsUrl: `http://127.0.0.1:${OPS_PORT}` }, { io: host.darwin(), env: {} });
+      let outcome: unknown = "resolved";
+      try {
+        await send(`http://127.0.0.1:${redirecting.port}/Agent`, { ...AUTH, redirect: "follow" });
+      } catch (err) {
+        outcome = err;
+      }
+      expect(outcome).not.toBe("resolved");
+      expect(outcome).not.toBeInstanceOf(InstanceGuardRefusal);
+      expect(redirecting.requests).toEqual([{ url: "/Agent", authorization: true }]);
+      expect(target.requests).toEqual([]);
+    } finally {
+      await Promise.all([target.close(), redirecting.close()]);
+    }
+  }, 20_000);
+
   test("a refused proof refuses every later send without reading the OS again", async () => {
     const host = new FakeHost();
     const { calls, fetchImpl } = recorder();
@@ -550,4 +874,49 @@ describe("guarded fetch", () => {
     expect(host.runs.length).toBe(runs);
     expect(calls).toEqual([]);
   });
+});
+
+// ─── Proxy variables ──────────────────────────────────────────────────────────
+
+describe("proxy variables", () => {
+  test("each proxy variable, in either case, refuses a loopback send, naming the variable and not its value", async () => {
+    for (const name of PROXY_NAMES) {
+      const host = FakeHost.harper();
+      const { calls, fetchImpl } = recorder();
+      const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin(), env: { [name]: "http://proxy-a.example:3128" } });
+      const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+      expect(refusal.actor).toBe("this command's environment");
+      expect(refusal.state).toBe(`sets ${name}, so fetch may send the request through a proxy`);
+      expect(refusal.remedy).toBe(`Unset ${name} for this command, then re-run it.`);
+      expect(refusal.message).not.toContain("proxy-a.example");
+      expect(calls).toEqual([]);
+      expect(host.runs).toEqual([]);
+    }
+  });
+
+  test("a remote https send with an operator-supplied credential is not refused for a proxy variable", async () => {
+    const env = Object.fromEntries(PROXY_NAMES.map((name) => [name, "http://proxy-a.example:3128"]));
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("--admin-pass", REMOTE, { fetchImpl, env });
+    await send("https://host-a.example/Agent", AUTH);
+    expect(calls.map((c) => c.url)).toEqual(["https://host-a.example/Agent"]);
+  });
+
+  test("real fetch with HTTP_PROXY set in process.env: the send is refused, and neither the proxy nor the instance receives a request", async () => {
+    const proxy = await recordingServer();
+    const target = await recordingServer();
+    process.env.HTTP_PROXY = `http://127.0.0.1:${proxy.port}`;
+    try {
+      const host = new FakeHost().start(4242, HARPER).listen(4242, target.port, "127.0.0.1", 4).listen(4242, OPS_PORT, "127.0.0.1", 4);
+      const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS",
+        { httpUrl: `http://127.0.0.1:${target.port}`, opsUrl: `http://127.0.0.1:${OPS_PORT}` }, { io: host.darwin() });
+      const refusal = await refusalOf(send(`http://127.0.0.1:${target.port}/Agent`, AUTH));
+      expect(refusal.remedy).toBe("Unset HTTP_PROXY for this command, then re-run it.");
+    } finally {
+      delete process.env.HTTP_PROXY;
+      await Promise.all([proxy.close(), target.close()]);
+    }
+    expect(proxy.requests).toEqual([]);
+    expect(target.requests).toEqual([]);
+  }, 20_000);
 });
