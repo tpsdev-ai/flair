@@ -10,6 +10,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import type { FlairClient } from "@tpsdev-ai/flair-client";
+import { formatAuthorAttribution, formatHostSourceCitation } from "@tpsdev-ai/flair-client";
 import { encodeRecordId } from "./record-id-path.js";
 import {
   STDIO_TOOL_DESCRIPTORS,
@@ -48,7 +49,7 @@ function errorResult(err: unknown, flairUrl: string): ToolResult {
   return { content: [{ type: "text", text: classifyError(err, flairUrl) }], isError: true };
 }
 
-const memory_search: StdioHandler = async ({ query, limit }, { flair, heartbeat }) => {
+const memory_search: StdioHandler = async ({ query, limit }, { flair, heartbeat, agentId }) => {
   heartbeat();
   try {
     const results = await flair.memory.search(query, { limit: limit ?? 5 });
@@ -60,7 +61,11 @@ const memory_search: StdioHandler = async ({ query, limit }, { flair, heartbeat 
         const date = r.createdAt ? r.createdAt.slice(0, 10) : "";
         const idStr = r.id ? `id:${r.id}` : "";
         const meta = [date, r.type, idStr].filter(Boolean).join(", ");
-        return `${i + 1}. ${r.content}${meta ? ` (${meta})` : ""}`;
+        const attribution = formatAuthorAttribution(r.author, agentId);
+        const citation = formatHostSourceCitation(r.hostSource);
+        const prefix = attribution ? `${attribution} ` : "";
+        const suffix = citation ? ` ${citation}` : "";
+        return `${i + 1}. ${prefix}${r.content}${meta ? ` (${meta})` : ""}${suffix}`;
       })
       .join("\n");
     return { content: [{ type: "text", text: withCiteNudge(text) }] };
@@ -243,12 +248,19 @@ const memory_update: StdioHandler = async (
   }
 };
 
-const memory_get: StdioHandler = async ({ id }, { flair, heartbeat }) => {
+const memory_get: StdioHandler = async ({ id }, { flair, heartbeat, agentId }) => {
   heartbeat();
   try {
     const mem = await flair.memory.get(id);
     if (!mem) return { content: [{ type: "text", text: `Memory ${id} not found.` }] };
-    return { content: [{ type: "text", text: `${mem.content}\n\n(type: ${mem.type}, durability: ${mem.durability}, created: ${mem.createdAt})` }] };
+    const provenance = [
+      formatAuthorAttribution(mem.agentId, agentId),
+      formatHostSourceCitation(mem.hostSource),
+    ]
+      .filter((part): part is string => part !== null)
+      .join(" ");
+    const provenanceLine = provenance ? `\n${provenance}` : "";
+    return { content: [{ type: "text", text: `${mem.content}\n\n(type: ${mem.type}, durability: ${mem.durability}, created: ${mem.createdAt})${provenanceLine}` }] };
   } catch (err) {
     return errorResult(err, flair.url);
   }

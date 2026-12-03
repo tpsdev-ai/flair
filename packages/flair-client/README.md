@@ -82,6 +82,9 @@ with the writer's authenticated agent id; Flair does not verify it. A `hostSourc
 written with admin Basic auth (not an agent's Ed25519 signature) is stored with
 no author and is never shown to any reader.
 
+`formatAuthorAttribution(author, readerAgentId)` and `formatHostSourceCitation(value)`
+render those fields for a model-facing surface, returning a checked value, a fixed marker or null.
+
 ## Soul API
 
 Soul writes require operator credentials. `flair.soul.set(...)` signs with
