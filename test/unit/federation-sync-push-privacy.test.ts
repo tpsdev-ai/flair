@@ -48,7 +48,7 @@ const testKp = nacl.sign.keyPair();
 const SINCE = "2025-01-01T00:00:00.000Z";
 
 describe("federation sync push — private-visibility filter", () => {
-  let capturedCalls: Array<{ url: string; body?: any; method?: string }> = [];
+  let capturedCalls: Array<{ url: string; body?: any; method?: string; authorization?: string }> = [];
 
   beforeEach(() => {
     capturedCalls = [];
@@ -67,19 +67,19 @@ describe("federation sync push — private-visibility filter", () => {
    * other query (Memory's null-updatedAt query, and all of Soul/Agent/
    * Relationship) is empty.
    */
-  function installMock(memoryRows: any[]) {
+  function installMock(memoryRows: any[], instanceId = "spoke-alpha") {
     const retryRows = new Map<string, any>();
     globalThis.fetch = mock(async (urlInput: string | URL | Request, init?: RequestInit) => {
       const url = typeof urlInput === "string" ? urlInput : urlInput.toString();
       const method = init?.method ?? "GET";
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      capturedCalls.push({ url, body, method });
+      capturedCalls.push({ url, body, method, authorization: (init?.headers as any)?.Authorization ?? (init?.headers as any)?.authorization });
 
       if (method === "GET" && url.includes("/FederationPeers")) {
         return res(true, 200, { peers: [{ id: "hub-1", role: "hub", status: "connected", endpoint: "http://hub:9926", lastSyncAt: SINCE }] });
       }
       if (method === "GET" && url.includes("/FederationInstance")) {
-        return res(true, 200, { id: "spoke-alpha", publicKey: Buffer.from(testKp.publicKey).toString("base64url"), role: "spoke" });
+        return res(true, 200, { id: instanceId, publicKey: Buffer.from(testKp.publicKey).toString("base64url"), role: "spoke" });
       }
       if (body?.operation === "search_by_conditions") {
         if (body.table === "FederationRetry") {
@@ -104,7 +104,7 @@ describe("federation sync push — private-visibility filter", () => {
           }]);
         }
         // loadInstanceSecretKey DB fallback (keystore is empty in test env)
-        return res(true, 200, [{ id: "spoke-alpha", _keySeed: Buffer.from(testKp.secretKey.slice(0, 32)).toString("base64url") }]);
+        return res(true, 200, [{ id: instanceId, _keySeed: Buffer.from(testKp.secretKey.slice(0, 32)).toString("base64url") }]);
       }
       if (body?.operation === "update" || body?.operation === "upsert") {
         if (body.table === "FederationRetry") {
@@ -309,6 +309,41 @@ describe("federation sync push — private-visibility filter", () => {
     expect(isPrivateVisibility("shared")).toBe(false);
     expect(isPrivateVisibility(null)).toBe(false);
     expect(isPrivateVisibility(undefined)).toBe(false);
+  });
+
+  it("an explicit empty adminPass does not fall back to either env password at the signing-key read", async () => {
+    installMock([], "spoke-alpha-3105");
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const home = mkdtempSync(join(tmpdir(), "flair-3105-federation-"));
+    const savedHome = process.env.HOME;
+    const savedProfile = process.env.USERPROFILE;
+    const savedFlair = process.env.FLAIR_ADMIN_PASS;
+    const savedHdb = process.env.HDB_ADMIN_PASSWORD;
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    process.env.FLAIR_ADMIN_PASS = "flair-sync-pass";
+    process.env.HDB_ADMIN_PASSWORD = "hdb-sync-pass";
+    try {
+      const { runFederationSyncOnce } = await import("../../src/cli");
+      const result = await runFederationSyncOnce({ adminPass: "", opsPort: "9925" });
+      expect(result.error).toBeUndefined();
+      const keyRead = capturedCalls.find((c) => c.body?.operation === "search_by_value" && c.body.table === "Instance");
+      expect(keyRead).toBeDefined();
+      expect(keyRead!.authorization?.startsWith("Basic ")).toBe(true);
+      const decoded = Buffer.from(keyRead!.authorization!.slice(6), "base64").toString("utf-8");
+      const password = decoded.slice(decoded.indexOf(":") + 1);
+      expect(password).not.toBe("flair-sync-pass");
+      expect(password).not.toBe("hdb-sync-pass");
+      expect(password).toBe("");
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+      if (savedProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = savedProfile;
+      if (savedFlair === undefined) delete process.env.FLAIR_ADMIN_PASS; else process.env.FLAIR_ADMIN_PASS = savedFlair;
+      if (savedHdb === undefined) delete process.env.HDB_ADMIN_PASSWORD; else process.env.HDB_ADMIN_PASSWORD = savedHdb;
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   // ─── flair#1940 A1'' item 8 (f1-out): the outbound Memory read projects the

@@ -458,6 +458,33 @@ test("the bootstrap table escapes the agent id it measured", async () => {
   }
 });
 
+test("the bootstrap request keeps main's HDB-first credential when both env passwords are set", async () => {
+  agentRows = [{ id: "agent-a" }];
+  memoryRows = [];
+  process.env.HDB_ADMIN_PASSWORD = "hdb-fixture-pass";
+  process.env.FLAIR_ADMIN_PASS = "flair-fixture-pass";
+  const fetchSpy = globalThis.fetch as any;
+  const authHeaders: string[] = [];
+  fetchSpy.mockImplementation(async (_url: unknown, init?: RequestInit) => {
+    const auth = new Headers(init?.headers).get("Authorization");
+    if (auth) authHeaders.push(auth);
+    return new Response("{}", { status: 200 });
+  });
+  try {
+    const detail: any = await new HealthDetail().get();
+    const output = await statusOutput(detail, ["deep", "--bootstrap"]);
+    expect(output).toContain("Bootstrap context");
+    const hdbAuth = `Basic ${Buffer.from("fixture:hdb-fixture-pass").toString("base64")}`;
+    const flairAuth = `Basic ${Buffer.from("fixture:flair-fixture-pass").toString("base64")}`;
+    expect(authHeaders).toContain(hdbAuth);
+    expect(authHeaders).not.toContain(flairAuth);
+  } finally {
+    delete process.env.HDB_ADMIN_PASSWORD;
+    delete process.env.FLAIR_ADMIN_PASS;
+    fetchSpy.mockClear();
+  }
+});
+
 // ── An incomplete Memory scan reports unknown, never partial (flair#3082 item 2) ──
 test("a Memory scan that yields a row then throws: every displayed per-agent value reads unknown, plain and deep", async () => {
   agentRows = [{ id: "agent-a" }];
