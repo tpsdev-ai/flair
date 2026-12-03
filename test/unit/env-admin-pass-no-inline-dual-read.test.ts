@@ -648,5 +648,46 @@ describe("source scanner: envAdminPass allowlist (#3093)", () => {
       expect(violations.length).toBeGreaterThanOrEqual(1);
       expect(violations.some((v) => v.message?.includes("Unexpected ambient read") || v.message?.includes("authorized"))).toBe(true);
     });
+
+    test("refuses a redistribution that keeps the total but breaks per-entry counts", () => {
+      const allowlist: AllowedRead[] = [
+        {
+          file: "commands/custom.ts",
+          pattern: /process\.env\.FLAIR_ADMIN_PASS/,
+          reads: 1,
+          reason: "fixture entry one allows one FLAIR_ADMIN_PASS read",
+        },
+        {
+          file: "commands/custom.ts",
+          pattern: /process\.env\.HDB_ADMIN_PASSWORD/,
+          reads: 1,
+          reason: "fixture entry two allows one HDB_ADMIN_PASSWORD read",
+        },
+      ];
+
+      const baseline = `
+        const first = process.env.FLAIR_ADMIN_PASS;
+        const second = process.env.HDB_ADMIN_PASSWORD;
+      `;
+      expect(scanFileLines("commands/custom.ts", baseline, allowlist)).toEqual([]);
+
+      // Same total read count (two) and every read matches an entry's pattern, but the
+      // second entry's read moved onto the first entry's pattern.
+      const redistributed = `
+        const first = process.env.FLAIR_ADMIN_PASS;
+        const second = process.env.FLAIR_ADMIN_PASS;
+      `;
+      const violations = scanFileLines("commands/custom.ts", redistributed, allowlist);
+
+      expect(violations).toHaveLength(2);
+      expect(violations.map((v) => v.message)).toEqual(
+        expect.arrayContaining([
+          "Allowlist pattern (fixture entry one allows one FLAIR_ADMIN_PASS read) authorized 2 read(s) in AST; expected exactly 1.",
+          "Allowlist pattern (fixture entry two allows one HDB_ADMIN_PASSWORD read) authorized 0 read(s) in AST; expected exactly 1.",
+        ])
+      );
+      expect(violations.some((v) => v.message?.includes("in syntax tree"))).toBe(false);
+      expect(violations.some((v) => v.message?.includes("Unexpected ambient read"))).toBe(false);
+    });
   });
 });
