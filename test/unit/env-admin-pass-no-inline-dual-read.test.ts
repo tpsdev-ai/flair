@@ -1,12 +1,16 @@
 /**
  * env-admin-pass-no-inline-dual-read.test.ts — Issue #3093.
  *
- * Asserts that the listed exceptions are the only places in src/ allowed to read
- * the admin password variables (FLAIR_ADMIN_PASS or HDB_ADMIN_PASSWORD) directly.
+ * Lists the only places in src/ allowed to read the admin password variables
+ * (FLAIR_ADMIN_PASS or HDB_ADMIN_PASSWORD) directly, and checks counted reads
+ * against them.
  * The scanner counts the listed process.env reads per file, walking the TypeScript
  * AST for property access and string-literal element access through parentheses
- * and type assertions (as, satisfies, <Type>, !), and checks each read against the
- * allowlist's listed expressions.
+ * and type assertions (as, satisfies, <Type>, !). A read is authorized when the
+ * source text of the read, or of an enclosing node up to the nearest block or
+ * function, matches an allowlist entry's source-text pattern. Because it matches
+ * source text, a pattern can also match comment text inside that span; matching
+ * the read's own syntax is a follow-up.
  *
  * Other forms (destructuring process.env, an alias such as const env = process.env,
  * or a computed key that is not a literal) are not counted.
@@ -15,8 +19,8 @@
  * allowed read counts, and each allowlist entry to authorize exactly its expected
  * number of AST reads.
  *
- * Each exception names the exact expression it allows, how many AST reads it
- * accounts for, and its rationale:
+ * Each exception names a source-text pattern for the expression it allows, how
+ * many AST reads it accounts for, and its rationale:
  *   - lib/auth-resolve.ts:
  *       - Definition of the envAdminPass() helper itself (reads: 2)
  *       - Diagnostic recording of adminPassEnvVar for FLAIR_ADMIN_PASS (reads: 1)
@@ -419,7 +423,7 @@ export function scanFileLines(
     });
   }
 
-  // 2. Check each AST read against the allowlist's listed expressions.
+  // 2. Check each AST read's enclosing source text against the allowlist's source-text patterns.
   const readsAuthorizedPerEntry = new Map<AllowedRead, number>();
   for (const entry of fileEntries) {
     readsAuthorizedPerEntry.set(entry, 0);
@@ -451,7 +455,7 @@ export function scanFileLines(
         file: relPath,
         line: 0,
         text: entry.pattern.source,
-        message: `Allowed expression (${entry.reason}) authorized ${actualReads} read(s) in AST; expected exactly ${expectedReads}.`,
+        message: `Allowlist pattern (${entry.reason}) authorized ${actualReads} read(s) in AST; expected exactly ${expectedReads}.`,
       });
     }
   }
