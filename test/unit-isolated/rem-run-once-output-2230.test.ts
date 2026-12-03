@@ -78,7 +78,9 @@ test("rem run-once with an explicit empty adminPass does not fall back to an env
   const savedAdmin = process.env.FLAIR_ADMIN_PASS;
   const savedHdb = process.env.HDB_ADMIN_PASSWORD;
   const savedToken = process.env.FLAIR_TOKEN;
+  const savedPause = process.env.FLAIR_REM_PAUSE;
   delete process.env.FLAIR_TOKEN;
+  delete process.env.FLAIR_REM_PAUSE;
   process.env.FLAIR_ADMIN_PASS = "flair-rem-pass";
   process.env.HDB_ADMIN_PASSWORD = "hdb-rem-pass";
   const adminCredentials: string[] = [];
@@ -119,6 +121,7 @@ test("rem run-once with an explicit empty adminPass does not fall back to an env
     if (savedAdmin === undefined) delete process.env.FLAIR_ADMIN_PASS; else process.env.FLAIR_ADMIN_PASS = savedAdmin;
     if (savedHdb === undefined) delete process.env.HDB_ADMIN_PASSWORD; else process.env.HDB_ADMIN_PASSWORD = savedHdb;
     if (savedToken === undefined) delete process.env.FLAIR_TOKEN; else process.env.FLAIR_TOKEN = savedToken;
+    if (savedPause === undefined) delete process.env.FLAIR_REM_PAUSE; else process.env.FLAIR_REM_PAUSE = savedPause;
     log.mockRestore();
     fetchSpy.mockRestore();
     mock.restore();

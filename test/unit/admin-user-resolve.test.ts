@@ -297,6 +297,8 @@ describe("agent list — explicit empty adminPass does not fall back to env (#31
     }
     const handler = (agentList as any)._actionHandler;
     const savedHdb = process.env.HDB_ADMIN_PASSWORD;
+    const savedAgentId = process.env.FLAIR_AGENT_ID;
+    delete process.env.FLAIR_AGENT_ID;
     process.env.FLAIR_ADMIN_PASS = "flair-agent-list-pass";
     process.env.HDB_ADMIN_PASSWORD = "hdb-agent-list-pass";
     const auths: string[] = [];
@@ -318,6 +320,8 @@ describe("agent list — explicit empty adminPass does not fall back to env (#31
       globalThis.fetch = origFetch;
       if (savedHdb === undefined) delete process.env.HDB_ADMIN_PASSWORD;
       else process.env.HDB_ADMIN_PASSWORD = savedHdb;
+      if (savedAgentId === undefined) delete process.env.FLAIR_AGENT_ID;
+      else process.env.FLAIR_AGENT_ID = savedAgentId;
     }
     const decodedPasswords = auths
       .filter((auth) => auth.startsWith("Basic "))
