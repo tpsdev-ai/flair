@@ -3,7 +3,7 @@
 #
 # Runs after the repository is checked out. Prepares everything the standard
 # dev loop needs (CONTRIBUTING.md / docs/quickstart.md):
-#   * Bun 1.3.10          — the pinned package manager + test runner (`bun test`),
+#   * Bun 1.4.5           — the pinned package manager + test runner (`bun test`),
 #     installed from the sha256-pinned official release archive (no curl | bash).
 #   * A Harper-compatible Node (^22.18 || >=24) — Harper 5.2 refuses to boot on
 #     older Node, and the cloud harness injects an older `node` ahead of the
@@ -20,9 +20,9 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-BUN_VERSION="1.3.10"                               # package.json "packageManager"
-# sha256 of bun-linux-x64.zip @ bun-v1.3.10, from the release's SHASUMS256.txt.
-BUN_SHA256="f57bc0187e39623de716ba3a389fda5486b2d7be7131a980ba54dc7b733d2e08"
+BUN_VERSION="1.4.5"                                # package.json "packageManager"
+# sha256 of bun-linux-x64.zip @ bun-v1.4.5, from the release's SHASUMS256.txt.
+BUN_SHA256="94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb"
 NODE_FALLBACK_VERSION="v22.23.2"                   # only used if no compatible node exists
 # sha256 of node-<ver>-linux-x64.tar.xz @ NODE_FALLBACK_VERSION, from nodejs.org SHASUMS256.txt.
 NODE_FALLBACK_SHA256="d60acfe00a2932254bb0ad20e01b0d74397a0875595de719654b214f4b03f307"
