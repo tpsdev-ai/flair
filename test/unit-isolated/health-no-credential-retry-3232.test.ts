@@ -1,14 +1,16 @@
 /**
  * flair#3232 slice 0: `flair status` reads /Health with no Authorization
- * header and does not retry a 401 with the admin credential. A 401 is reported
- * as a 401, not as "unreachable".
+ * header and does not retry a 401 with the admin credential. When no probed
+ * /Health succeeds, a 401 is reported as a 401, not as "unreachable", and the
+ * port that returned it is not offered as a Flair daemon.
  *
  * Drives the real `flair status` action and the real health check from
  * src/cli.ts in-process, against HTTP servers on 127.0.0.1 (Bun.serve,
  * ephemeral ports) that record each request's path and Authorization header.
- * A fetch guard passes requests for those servers only and refuses every other
- * fetch target. HOME is a scratch directory. mock.module is process-global,
- * hence unit-isolated.
+ * A fetch guard refuses any request whose URL is not one of those servers,
+ * except one discovery port that one case maps onto a fake server; the fake
+ * servers do not redirect. HOME is a scratch directory. mock.module is
+ * process-global, hence unit-isolated.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -58,6 +60,10 @@ type Fake = { url: string; port: number; seen: Seen[] };
 
 const realFetch = globalThis.fetch;
 const allowedPorts = new Set<string>();
+/** Fixed local port -> fake server port, for a fixed port the test does not bind. */
+const mappedPorts = new Map<string, string>();
+/** One of the ports status.ts probes for a Flair daemon on another port. */
+const DISCOVERY_PORT = 19926;
 const servers: Array<ReturnType<typeof Bun.serve>> = [];
 let refused: string[] = [];
 let home = "";
@@ -77,6 +83,11 @@ function fakeServer(respond: (path: string) => Response): Fake {
   servers.push(server);
   allowedPorts.add(String(server.port));
   return { url: `http://127.0.0.1:${server.port}`, port: server.port as number, seen };
+}
+
+function writeConfigPort(port: number): void {
+  mkdirSync(join(home, ".flair"), { recursive: true });
+  writeFileSync(join(home, ".flair", "config.yaml"), `port: ${port}\n`);
 }
 
 /** A port whose listener was just stopped; the fetch guard refuses it as well. */
@@ -129,6 +140,11 @@ beforeEach(() => {
   spyOn(globalThis, "fetch").mockImplementation((async (input: any, init?: any) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname === "127.0.0.1" && allowedPorts.has(url.port)) return realFetch(input, init);
+    const mapped = url.hostname === "127.0.0.1" && !(input instanceof Request) ? mappedPorts.get(url.port) : undefined;
+    if (mapped !== undefined) {
+      url.port = mapped;
+      return realFetch(url.href, init);
+    }
     refused.push(url.href);
     throw new TypeError(`test fetch guard refused ${url.href}`);
   }) as typeof fetch);
@@ -138,6 +154,7 @@ afterEach(() => {
   mock.restore();
   for (const server of servers.splice(0)) server.stop(true);
   allowedPorts.clear();
+  mappedPorts.clear();
   for (const key of ["FLAIR_ADMIN_PASS", "HDB_ADMIN_PASSWORD"] as const) {
     if (savedPass[key] === undefined) delete process.env[key];
     else process.env[key] = savedPass[key];
@@ -152,8 +169,8 @@ describe("flair#3232: status sends no credential to /Health", () => {
     const { output, exitCode } = await runStatus(["--url", fake.url]);
 
     expect(fake.seen).toEqual([{ path: "/Health", authorization: null }]);
-    expect(output).toContain("/Health answered 401");
-    expect(output).toContain(`URL:  ${fake.url}`);
+    expect(output).toContain("/Health probe returned 401");
+    expect(output).toContain(`Probed URL:  ${fake.url}`);
     expect(output).not.toMatch(/unreachable|nothing answered/i);
     expect(exitCode).toBe(1);
   }, 20_000);
@@ -161,15 +178,14 @@ describe("flair#3232: status sends no credential to /Health", () => {
   test("a 401 from the configured alternate port is not retried with a credential and is reported as a 401", async () => {
     const alt = fakeServer(() => new Response("auth required", { status: 401 }));
     const primaryPort = closedPort();
-    mkdirSync(join(home, ".flair"), { recursive: true });
-    writeFileSync(join(home, ".flair", "config.yaml"), `port: ${alt.port}\n`);
+    writeConfigPort(alt.port);
 
     const { output, exitCode } = await runStatus(["--port", String(primaryPort)]);
 
     expect(refused).toContain(`http://127.0.0.1:${primaryPort}/Health`);
     expect(alt.seen).toEqual([{ path: "/Health", authorization: null }]);
-    expect(output).toContain("/Health answered 401");
-    expect(output).toContain(`URL:  ${alt.url}`);
+    expect(output).toContain("/Health probe returned 401");
+    expect(output).toContain(`Probed URL:  ${alt.url}`);
     expect(output).not.toMatch(/unreachable|nothing answered/i);
     expect(exitCode).toBe(1);
   }, 20_000);
@@ -184,7 +200,43 @@ describe("flair#3232: status sends no credential to /Health", () => {
 
     expect(fake.seen.filter((r) => r.path === "/Health")).toEqual([{ path: "/Health", authorization: null }]);
     expect(output).toContain("running");
-    expect(output).not.toMatch(/unreachable|answered 401/i);
+    expect(output).not.toMatch(/unreachable|returned 401/i);
     expect(exitCode).toBeNull();
+  }, 20_000);
+
+  test("a 401 at the resolved port and a 200 at the configured alternate port reports running and exits 0", async () => {
+    const primary = fakeServer(() => new Response("auth required", { status: 401 }));
+    const alt = fakeServer((path) =>
+      path === "/Health"
+        ? Response.json({ ok: true, version: "0.0.0-fixture" })
+        : new Response("auth required", { status: 401 }));
+    writeConfigPort(alt.port);
+
+    const { output, exitCode } = await runStatus(["--port", String(primary.port)]);
+
+    expect(primary.seen).toEqual([{ path: "/Health", authorization: null }]);
+    expect(alt.seen.filter((r) => r.path === "/Health")).toEqual([{ path: "/Health", authorization: null }]);
+    expect(output).toContain("running");
+    expect(output).toContain(alt.url);
+    expect(output).not.toMatch(/unreachable|returned 401/i);
+    expect(exitCode).toBeNull();
+    expect(process.exitCode ?? 0).toBe(0);
+  }, 20_000);
+
+  test("a 401 on a discovery port that is the configured port is not offered as a Flair daemon", async () => {
+    const listener = fakeServer(() => new Response("auth required", { status: 401 }));
+    mappedPorts.set(String(DISCOVERY_PORT), String(listener.port));
+    const primaryPort = closedPort();
+    writeConfigPort(DISCOVERY_PORT);
+
+    const { output, exitCode } = await runStatus(["--port", String(primaryPort)]);
+
+    expect(output).toContain("/Health probe returned 401");
+    expect(output).toContain(`Probed URL:  http://127.0.0.1:${DISCOVERY_PORT}`);
+    expect(output).not.toContain("Found a Flair daemon");
+    expect(refused).toContain("http://127.0.0.1:19925/Health");
+    expect(listener.seen.filter((r) => r.authorization !== null)).toEqual([]);
+    expect(output).not.toMatch(/unreachable|nothing answered/i);
+    expect(exitCode).toBe(1);
   }, 20_000);
 });

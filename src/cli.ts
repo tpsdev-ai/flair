@@ -5351,7 +5351,7 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
   healthy: boolean;
   baseUrl: string;
   healthData: any | null;
-  /** The base URL whose /Health answered 401, when no /Health answered ok. */
+  /** The base URL whose /Health probe got a 401 response, when no probed /Health succeeded. */
   unauthorizedUrl: string | null;
 }> {
   const port = resolveHttpPort(opts);
