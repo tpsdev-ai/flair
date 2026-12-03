@@ -167,6 +167,26 @@ describe("check-exact-overrides — the narrowed scope", () => {
     expect(r.stderr).toContain('pin "3.25.67"');
   }, 15000);
 
+  test("a nested override with an exact first child and a ranged second child FAILS, naming the second", () => {
+    const root = buildFixture({
+      overrides: { "n8n-workflow": { zod: "3.25.67", other: "^1.0.0" } },
+      workspaces: [{ dir: "adapter", json: { devDependencies: { "n8n-workflow": "1.120.37" } } }],
+      packages: {
+        "n8n-workflow": res("n8n-workflow", "1.120.37"),
+        "n8n-workflow/zod": res("zod", "3.25.67"),
+        "n8n-workflow/other": res("other", "1.0.0"),
+        zod: res("zod", "4.6.7"),
+      },
+    });
+    expect(findExactOverrideViolations(root)).toEqual([
+      { name: "n8n-workflow > other", declared: "^1.0.0", exact: "1.0.0" },
+    ]);
+    const r = runCli(root);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("n8n-workflow > other");
+    expect(r.stderr).toContain("^1.0.0");
+  }, 15000);
+
   test("a nested override with no children is refused", () => {
     const root = buildFixture({
       overrides: { "n8n-workflow": {} },

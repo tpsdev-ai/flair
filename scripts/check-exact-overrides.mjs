@@ -269,10 +269,11 @@ export function findExactOverrideViolations(repoRoot, { staged = false } = {}) {
     // A plain-object value without a "." key is a nested override
     // (`"a": { "b": "1.2.3" }`), a different construct from a direct
     // override: it scopes a version for a dependency of `a`, not for a
-    // workspace dependency name. It must still pin exactly: every child
-    // value is checked by the same exactness rule as a direct override, and
-    // an object with no children is refused. The `"."` self-override form
-    // stays a direct value and must be a string.
+    // workspace dependency name. When `a` is a workspace dependency (the
+    // reachability rule a direct override has), it must still pin exactly:
+    // every child value is checked by the same exactness rule as a direct
+    // override, and an object with no children is refused. The `"."`
+    // self-override form stays a direct value and must be a string.
     if (isPlainObject(declared) && !Object.hasOwn(declared, ".")) {
       const children = Object.entries(declared);
       if (children.length === 0) {
