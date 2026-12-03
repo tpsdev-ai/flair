@@ -3291,9 +3291,9 @@ describe("hoistedNode allowlist schema", () => {
   });
 });
 
-// ─── a bound npm-install record's version is validated as an exact semver ───
+// ─── a bound npm-install record's version is validated as an exact version ───
 
-describe("an npm-install record's version must be an exact semver at validation (#3229)", () => {
+describe("an npm-install record's version must be an exact version at validation (#3229)", () => {
   const TODAY = new Date("2026-12-02");
   const WHERE = "entry[0] (GHSA-rv73-9c8w-jp4c / validate.js)";
   const base = ALLOWLIST.entries.find(
@@ -3309,11 +3309,12 @@ describe("an npm-install record's version must be an exact semver at validation 
       TODAY,
     ).join("\n");
 
-  for (const version of ["^7.5.22", ">=7.5.22", "7.5", "7.5.x", "v7.5.22", " 7.5.22"]) {
-    it(`refuses the non-exact version ${JSON.stringify(version)} and names the record`, () => {
+  for (const version of ["^7.5.22", ">=7.5.22", "7.5.22 || 7.5.23", "7.5", "7.5.x", "*", "v7.5.22", " 7.5.22"]) {
+    it(`refuses the non-exact version ${JSON.stringify(version)} and names the record and the rejected value`, () => {
       const problems = problemsFor(version);
       expect(problems).toContain(WHERE);
       expect(problems).toContain('must declare the exact "version" it was reviewed at');
+      expect(problems).toContain(`not the value ${JSON.stringify(version)}`);
     });
   }
 

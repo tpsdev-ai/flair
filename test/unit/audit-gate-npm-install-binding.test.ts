@@ -921,6 +921,8 @@ describe("dependency chain names may not be `.` or `..` (#3229)", () => {
     "@tpsdev-ai/flair -> . -> validate.js",
     "@tpsdev-ai/flair -> @scope/.. -> validate.js",
     "@tpsdev-ai/flair -> @../x -> validate.js",
+    "@tpsdev-ai/flair -> @./x -> validate.js",
+    "@tpsdev-ai/flair -> @scope/. -> validate.js",
   ];
   const GOOD = [
     "@tpsdev-ai/flair -> @scope/pkg -> validate.js",
