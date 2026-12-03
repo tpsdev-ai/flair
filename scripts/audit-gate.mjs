@@ -51,6 +51,13 @@
  *      single-entry matching path; the class rule in 6b applies to it too.
  *   6b. CLASS PER SOURCE — `vendor-pinned` is refused on `bun`: bun.lock
  *      resolves through this repository's root overrides.
+ *   6c. NPM-INSTALL CHAIN BINDING — a non-vendor-pinned npm-install
+ *      exception names one dependency chain and an exact version. The chain
+ *      must resolve inside the install prefix through package directories with
+ *      a package.json, in Node's node_modules search order; every node npm
+ *      audit reports must be the node it resolves to, and the resolved advisory
+ *      node's package-lock row and installed package.json must both state that
+ *      version. Any disagreement blocks.
  *   7. FIXABILITY DRIFT — entries claiming `no-patch-published` are re-checked
  *      against the registry. If a patched version has since shipped, the stated
  *      justification is false and the entry BLOCKS.
@@ -67,7 +74,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
@@ -123,10 +130,10 @@ const VALID_SOURCES = new Set(["bun", ...CONSUMER_INSTALLS.map((input) => input.
 
 /**
  * Sources where at most one entry per (ghsa, package) may cover an advisory.
- * `bun audit` reports no location, and the root npm-install observation is
- * checked against harper's shipped evidence per entry, not per chain. On every
- * other consumer-install source an advisory may be split across entries, one
- * per dependency chain, each covering the node its chain resolves to.
+ * `bun audit` reports no location, and the root npm-install observation binds
+ * each non-vendor-pinned entry to the one chain it declares. On every other
+ * consumer-install source an advisory may be split across entries, one per
+ * dependency chain, each covering the node its chain resolves to.
  */
 const SINGLE_ENTRY_SOURCES = new Set(["bun", "npm-install"]);
 
@@ -925,6 +932,25 @@ export function validateAllowlist(allowlist, today, enforcedCaps) {
         );
       }
     }
+    if (npmInstallBindingRequired(entry)) {
+      if (!Array.isArray(entry.sources) || entry.sources.length !== 1 || entry.sources[0] !== "npm-install") {
+        problems.push(
+          `${where}: an npm-install exception must have sources exactly ["npm-install"]; ` +
+            `give the bun copy its own entry.`,
+        );
+      }
+      if (typeof entry.version !== "string" || !entry.version.trim()) {
+        problems.push(`${where}: an npm-install exception must declare the exact "version" it was reviewed at`);
+      } else if (!isExactVersion(entry.version)) {
+        problems.push(
+          `${where}: an npm-install exception must declare the exact "version" it was reviewed at, ` +
+            `not the value ${JSON.stringify(entry.version)}`,
+        );
+      }
+      if (!isSingleConsumerChain(entry.introducedBy)) {
+        problems.push(`${where}: an npm-install exception must declare exactly one dependency chain in "introducedBy"`);
+      }
+    }
     if (entry.hoistedNode !== undefined) {
       if (entry.class !== "vendor-pinned") {
         problems.push(`${where}: "hoistedNode" is only valid on a vendor-pinned entry`);
@@ -1069,23 +1095,32 @@ function directoriesInsideHarper(harperDir, relPath, realHarper) {
 
 /**
  * The node_modules directories Node's resolver searches for a package required
+ * from `fromDir`, a real path at or below `realRoot`: walking from `fromDir` up
+ * to and including `realRoot`, each directory not itself named node_modules
+ * contributes its node_modules child.
+ */
+export function nodeModulesSearchPaths(fromDir, realRoot, unreachable = "a dependency search did not reach the root's directory") {
+  const paths = [];
+  let dir = fromDir;
+  while (true) {
+    if (basename(dir) !== "node_modules") paths.push(join(dir, "node_modules"));
+    if (dir === realRoot) return paths;
+    const parent = dirname(dir);
+    if (parent === dir) throw new Error(unreachable);
+    dir = parent;
+  }
+}
+
+/**
+ * The node_modules directories Node's resolver searches for a package required
  * from `fromDir`, a real path at or below `realHarper`, cut off at harper's
- * directory: walking from `fromDir` up to and including `realHarper`, each
- * directory not itself named node_modules contributes its node_modules child.
+ * directory.
  */
 export function harperSearchPaths(fromDir, realHarper) {
   if (fromDir !== realHarper && !fromDir.startsWith(`${realHarper}${sep}`)) {
     throw new Error("a dependency search started outside harper's installed tree");
   }
-  const paths = [];
-  let dir = fromDir;
-  while (true) {
-    if (basename(dir) !== "node_modules") paths.push(join(dir, "node_modules"));
-    if (dir === realHarper) return paths;
-    const parent = dirname(dir);
-    if (parent === dir) throw new Error("a dependency search did not reach harper's directory");
-    dir = parent;
-  }
+  return nodeModulesSearchPaths(fromDir, realHarper, "a dependency search did not reach harper's directory");
 }
 
 /** True for a dependency name shaped like an npm package name: `name` or `@scope/name`. */
@@ -1434,39 +1469,241 @@ export function vendorPinnedNodeProblems(adv, npmPrefix, entry = undefined) {
   return problems;
 }
 
+const PACKAGE_NAME_PATTERN = /^(?:@([a-z0-9._-]+)\/)?([a-z0-9._-]+)$/;
+
 /**
- * The install-relative node that `entry.introducedBy` resolves to in the
- * consumer install at `npmPrefix` for `input`. The chain must start at the
- * input's package (then its `vendor`, when set) and end at `advPackage`; each
- * later link must be a declared dependency of the one before it and resolve on
- * disk, found by walking up from the requiring package's directory. Throws on
- * any break in the chain.
+ * True when `value` names a package, in the chain's lowercase `name` or
+ * `@scope/name` shape, whose scope and unscoped parts are not `.` or `..`.
+ * The unscoped part is joined onto a `node_modules` (or `@scope`) path, where
+ * `.` names that directory itself and `..` steps out of it. This guard refuses
+ * the same values as a scope too.
  */
-function consumerChainNode(npmPrefix, entry, input, advPackage) {
+function isChainPackageName(value) {
+  const match = typeof value === "string" ? PACKAGE_NAME_PATTERN.exec(value) : null;
+  if (!match) return false;
+  const [, scope, unscoped] = match;
+  return scope !== "." && scope !== ".." && unscoped !== "." && unscoped !== "..";
+}
+
+/**
+ * True when an entry is bound to a consumer chain: an npm-install record that
+ * is not vendor-pinned. Vendor-pinned records carry their own shrinkwrap or
+ * bundle evidence; every other class, including one added later, must name a
+ * chain and an exact version. Deny by default, never by listing classes.
+ */
+export function npmInstallBindingRequired(entry) {
+  return Array.isArray(entry?.sources) && entry.sources.includes("npm-install") && entry?.class !== "vendor-pinned";
+}
+
+/** A string naming exactly one dependency chain, with no `;`-separated alternatives. */
+function isSingleConsumerChain(value) {
+  if (typeof value !== "string" || value.includes(";")) return false;
+  const chain = value.split(" -> ");
+  return chain.length >= 2 && chain.every((pkg) => isChainPackageName(pkg));
+}
+
+/**
+ * The chain `entry.introducedBy` resolves to in the consumer install at
+ * `npmPrefix`, and every package directory the resolver walked. The chain must
+ * start at the input's package (then its `vendor`, when set) and end at
+ * `advPackage`; each later link must be a declared dependency of the one before
+ * it and resolve on disk, found by walking up from the requiring package's
+ * directory. Throws on any break in the chain.
+ */
+export function resolveConsumerChain(npmPrefix, entry, input, advPackage) {
   const chain = entry.introducedBy.split(" -> ");
   if (chain.length < 2 || chain[0] !== input.package ||
       (input.vendor !== undefined && chain[1] !== input.vendor) ||
       chain.at(-1) !== advPackage ||
-      !chain.every((pkg) => /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(pkg))) {
+      !chain.every((pkg) => isChainPackageName(pkg))) {
     throw new Error(`invalid ${input.package} dependency chain`);
   }
   const prefix = resolve(npmPrefix);
   let parent = prefix;
   let manifest;
+  const links = [];
   for (const pkg of chain) {
     if (manifest && !Object.hasOwn(manifest.dependencies ?? {}, pkg)) {
       throw new Error(`${manifest.name} does not depend on ${pkg}`);
     }
-    let search = parent;
-    while (!existsSync(join(search, "node_modules", pkg, "package.json"))) {
-      if (search === prefix) throw new Error(`cannot resolve ${pkg}`);
-      search = dirname(search);
+    let resolved = null;
+    for (const searchDir of nodeModulesSearchPaths(parent, prefix)) {
+      // The four names `<pkg>`, `<pkg>.js`, `<pkg>.json` and `<pkg>.node` are
+      // what Node's file step tries after package-exports resolution. The gate
+      // does not model that step: a present file among them, or a nearer
+      // `<pkg>` directory without a package.json, is refused.
+      const names = [pkg, `${pkg}.js`, `${pkg}.json`, `${pkg}.node`];
+      const exists = (path) => {
+        try {
+          lstatSync(path);
+          return true;
+        } catch (e) {
+          if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
+          return false;
+        }
+      };
+      const isDirectory = (path) => {
+        try {
+          return statSync(path).isDirectory();
+        } catch (e) {
+          if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
+          return false;
+        }
+      };
+      const refuse = (path) =>
+        new Error(
+          `${relative(prefix, path).split("\\").join("/")} is present where Node looks for ${pkg}; ` +
+          `the gate binds only a package directory with a package.json and does not skip a nearer candidate`,
+        );
+      const candidates = names.map((name) => join(searchDir, name));
+      const present = candidates.map((path) => exists(path));
+      const [exact, ...suffixed] = candidates;
+      const exactIsDirectory = present[0] && isDirectory(exact);
+      if (present[0] && !exactIsDirectory) throw refuse(exact);
+      const hasManifest = exactIsDirectory && exists(join(exact, "package.json"));
+      if (exactIsDirectory && !hasManifest) throw refuse(exact);
+      // A `.js`/`.json`/`.node` name that is a directory is a different
+      // package: Node's file step skips it, so it neither supplies nor blocks.
+      for (const [index, path] of suffixed.entries()) {
+        if (present[index + 1] && !isDirectory(path)) throw refuse(path);
+      }
+      if (hasManifest) {
+        resolved = searchDir;
+        break;
+      }
+      // Every present name was a suffixed directory: this directory has no
+      // candidate for `pkg`, so move to the next one in Node's search list.
     }
-    parent = join(search, "node_modules", pkg);
+    if (resolved === null) throw new Error(`cannot resolve ${pkg}`);
+    parent = join(resolved, pkg);
+    links.push({ pkg, dir: parent });
     manifest = JSON.parse(readFileSync(join(parent, "package.json"), "utf8"));
     if (manifest.name !== pkg) throw new Error(`package name mismatch for ${pkg}`);
   }
-  return relative(prefix, parent).split("\\").join("/");
+  return { node: relative(prefix, parent).split("\\").join("/"), links };
+}
+
+/** The install-relative node that `entry.introducedBy` resolves to. */
+function consumerChainNode(npmPrefix, entry, input, advPackage) {
+  return resolveConsumerChain(npmPrefix, entry, input, advPackage).node;
+}
+
+/**
+ * Why a chain's package directories are not inside the install prefix at their
+ * listed paths, as real paths. Every link the resolver walked is checked,
+ * including the first and the final node.
+ */
+function consumerChainContainmentProblems(npmPrefix, links) {
+  const prefix = resolve(npmPrefix);
+  let realPrefix;
+  try {
+    realPrefix = realpathSync(prefix);
+  } catch (e) {
+    return [`cannot resolve the install prefix's real path: ${e.message}`];
+  }
+  const problems = [];
+  for (const { pkg, dir } of links) {
+    let real;
+    try {
+      real = realpathSync(dir);
+    } catch (e) {
+      problems.push(`${pkg} (${dir}) has no readable real path: ${e.message}`);
+      continue;
+    }
+    if (real !== realPrefix && !real.startsWith(realPrefix + sep)) {
+      problems.push(`${pkg} (${dir}) resolves outside the install prefix ${realPrefix} to ${real}`);
+      continue;
+    }
+    const listed = relative(prefix, dir).split("\\").join("/");
+    const realListed = relative(realPrefix, real).split("\\").join("/");
+    if (realListed !== listed) {
+      problems.push(`${listed} is a link to ${realListed}; the gate binds only a chain installed without links`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * Why `node`'s version is not the exact version the entry states, as a list.
+ * The version comes from the consumer's package-lock row and from the
+ * installed package.json; both must equal the entry's `version`. An
+ * audit-reported version, when present, must equal it too.
+ */
+function consumerInstallVersionProblems(adv, npmPrefix, entry, node) {
+  const prefix = resolve(npmPrefix);
+  const problems = [];
+  let lockVersion;
+  try {
+    const lock = JSON.parse(readFileSync(join(prefix, "package-lock.json"), "utf8"));
+    const row = lock?.packages?.[node];
+    if (!row || typeof row !== "object") {
+      problems.push(`the consumer package-lock has no row for ${node}`);
+    } else if (typeof row.version !== "string" || !row.version.trim()) {
+      problems.push(`the consumer package-lock records no version for ${node}`);
+    } else {
+      lockVersion = row.version;
+    }
+  } catch (e) {
+    problems.push(`cannot read the consumer package-lock: ${e.message}`);
+  }
+  let manifestVersion;
+  try {
+    manifestVersion = JSON.parse(readFileSync(join(prefix, node, "package.json"), "utf8"))?.version;
+    if (typeof manifestVersion !== "string" || !manifestVersion.trim()) {
+      problems.push(`the installed ${node}/package.json has no version`);
+      manifestVersion = undefined;
+    }
+  } catch (e) {
+    problems.push(`cannot read the installed ${node}/package.json: ${e.message}`);
+  }
+  if (typeof entry.version !== "string" || !entry.version.trim()) {
+    problems.push("missing or invalid allowlist version");
+  } else {
+    if (lockVersion !== undefined && lockVersion !== entry.version) {
+      problems.push(`package-lock records ${lockVersion}, allowlist states ${entry.version}`);
+    }
+    if (manifestVersion !== undefined && manifestVersion !== entry.version) {
+      problems.push(`installed package.json has ${manifestVersion}, allowlist states ${entry.version}`);
+    }
+    const reported = adv.nodeVersions?.[node];
+    if (reported !== undefined && reported !== entry.version) {
+      problems.push(`audit reports ${JSON.stringify(reported)}, allowlist states ${entry.version}`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * Why a non-vendor-pinned npm-install entry does not admit this advisory under
+ * its declared chain and version, as a list of refusals. Each binding refusal
+ * names the source, GHSA, package, chain, node (or none), the expected version
+ * and the observed value or condition, and the remedy. Empty means the binding
+ * holds.
+ */
+function npmInstallBindingProblems(adv, npmPrefix, entry, input) {
+  const remedy = "Maintainer: restore the reviewed install, fix the dependency, or reproduce the install and submit a reviewed replacement exception.";
+  const refusal = (detail, node) =>
+    `${adv.ghsa} (${adv.package}): ${adv.source} exception for ${entry.introducedBy} ` +
+    `(node ${node || "none"}, expected ${JSON.stringify(entry.version ?? null)}) — ${detail}. ${remedy}`;
+  const nodes = Array.isArray(adv.nodes) ? adv.nodes : [];
+  if (nodes.length === 0) return [refusal("npm audit reported no nodes", "none")];
+  let resolved;
+  try {
+    resolved = resolveConsumerChain(npmPrefix, entry, input, adv.package);
+  } catch (e) {
+    return [refusal(`cannot resolve the dependency chain: ${e.message}`, "none")];
+  }
+  const containment = consumerChainContainmentProblems(npmPrefix, resolved.links);
+  if (containment.length) return containment.map((detail) => refusal(detail, resolved.node));
+  const problems = [];
+  for (const node of nodes) {
+    if (node !== resolved.node) {
+      problems.push(refusal(`npm audit reports ${JSON.stringify(node)}, which is not the resolved node ${JSON.stringify(resolved.node)}`, node));
+      continue;
+    }
+    problems.push(...consumerInstallVersionProblems(adv, npmPrefix, entry, node).map((detail) => refusal(detail, node)));
+  }
+  return problems;
 }
 
 /**
@@ -1922,6 +2159,19 @@ async function main() {
       }
     }
 
+    if (npmInstallBindingRequired(entry) && adv.source === "npm-install" && !chainChecked) {
+      const nodeProblems = npmInstallBindingProblems(
+        adv,
+        prefixes.get(adv.source),
+        entry,
+        CONSUMER_INSTALLS.find((input) => input.source === adv.source),
+      );
+      if (nodeProblems.length) {
+        for (const problem of nodeProblems) fail(problem);
+        return false;
+      }
+    }
+
     // Classification — vendor-pinned under harper. An entry whose advisory the
     // npm observation reports under node_modules/harper/ must say so. Only an
     // entry classed vendor-pinned has its nodes checked against harper's
@@ -1933,10 +2183,15 @@ async function main() {
       adv.source === "npm-install" &&
       (adv.nodes ?? []).some((n) => n.includes("node_modules/harper/") || n === entry.hoistedNode)
     ) {
-      if (!String(entry.introducedBy ?? "").startsWith("harper -> ")) {
+      // A vendor-pinned entry starts at harper; a bound npm-install entry
+      // starts at the consumer root, whose next link is harper.
+      const intro = String(entry.introducedBy ?? "");
+      const bound = npmInstallBindingRequired(entry);
+      const expectedPrefix = bound ? "@tpsdev-ai/flair -> harper -> " : "harper -> ";
+      if (!intro.startsWith(expectedPrefix)) {
         fail(
-          `${namedPkg} is vendor-pinned under harper but its ` +
-            `introducedBy ("${entry.introducedBy}") does not start with "harper -> ". Fix it.`,
+          `${namedPkg} is ${bound ? "a bound npm-install exception" : "vendor-pinned"} under harper but its ` +
+            `introducedBy ("${entry.introducedBy}") does not start with "${expectedPrefix}". Fix it.`,
         );
         return false;
       }
@@ -2017,7 +2272,22 @@ async function main() {
       }
       const { entry, index } = named[0];
       cover(index, adv.source);
-      if (admit(adv, entry, false, index)) allow(adv, entry);
+      let locationChecked = false;
+      if (npmInstallBindingRequired(entry) && adv.source === "npm-install") {
+        const nodeProblems = npmInstallBindingProblems(
+          adv,
+          prefixes.get(adv.source),
+          entry,
+          CONSUMER_INSTALLS.find((input) => input.source === adv.source),
+        );
+        if (nodeProblems.length) {
+          for (const problem of nodeProblems) fail(problem);
+          blocked.push(adv);
+          continue;
+        }
+        locationChecked = true;
+      }
+      if (admit(adv, entry, locationChecked, index)) allow(adv, entry);
       else blocked.push(adv);
       continue;
     }
