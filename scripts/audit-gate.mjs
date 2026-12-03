@@ -1475,10 +1475,8 @@ const PACKAGE_NAME_PATTERN = /^(?:@([a-z0-9._-]+)\/)?([a-z0-9._-]+)$/;
  * True when `value` names a package, in the chain's lowercase `name` or
  * `@scope/name` shape, whose scope and unscoped parts are not `.` or `..`.
  * The unscoped part is joined onto a `node_modules` (or `@scope`) path, where
- * `.` names that directory itself and `..` steps out of it; the same values
- * are refused as a scope too, so malformed `@.` and `@..` names are rejected.
- * Defense in depth: not reachable as an admission today, because the parent
- * manifest must declare the link and the directory's manifest name must match.
+ * `.` names that directory itself and `..` steps out of it. This guard refuses
+ * the same values as a scope too.
  */
 function isChainPackageName(value) {
   const match = typeof value === "string" ? PACKAGE_NAME_PATTERN.exec(value) : null;

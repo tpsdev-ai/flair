@@ -3318,7 +3318,7 @@ describe("an npm-install record's version must be an exact version at validation
     });
   }
 
-  for (const version of ["7.5.22", "7.5.22-rc.1"]) {
+  for (const version of ["7.5.22", "7.5.22-rc.1", "7.5.22+build.1", "7.5.22-rc.1+build.1"]) {
     it(`accepts the exact version ${version}`, () => {
       expect(problemsFor(version)).not.toContain('must declare the exact "version"');
     });
