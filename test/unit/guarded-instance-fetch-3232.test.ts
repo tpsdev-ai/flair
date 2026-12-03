@@ -362,6 +362,16 @@ describe("a send connects to exactly the address the proof covered", () => {
     const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
     const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
     expect(refusal.code).toBe("unproven_local_instance");
+    expect(refusal.state).toBe("is bound to 127.0.0.2 (IPv4), not to 127.0.0.1 exactly; this command connects to 127.0.0.1 (IPv4)");
+    expect(refusal.state).not.toContain("wildcard");
+    expect(calls).toEqual([]);
+  });
+
+  test("Linux: the other-address refusal names the IPv4 wildcard as accepted", async () => {
+    const host = new FakeHost().start(4242, HARPER).listen(4242, HTTP_PORT, "127.0.0.2", 4).listen(4242, OPS_PORT, "127.0.0.1", 4);
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.linux() });
+    const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
     expect(refusal.state).toBe("is bound to 127.0.0.2 (IPv4), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)");
     expect(calls).toEqual([]);
   });
@@ -383,7 +393,7 @@ describe("a send connects to exactly the address the proof covered", () => {
       const { calls, fetchImpl } = recorder();
       const send = createGuardedInstanceFetch("--admin-pass-file", local(url), { fetchImpl, io: host.darwin() });
       const refusal = await refusalOf(send(`http://${url}:${HTTP_PORT}/Agent`, AUTH));
-      expect(refusal.state).toContain(family === 4 ? "not to ::1 or the IPv6 wildcard" : "not to 127.0.0.1 or the IPv4 wildcard");
+      expect(refusal.state).toContain(family === 4 ? "not to ::1 exactly" : "not to 127.0.0.1 exactly");
       expect(calls).toEqual([]);
     }
   });
@@ -414,7 +424,9 @@ describe("a send connects to exactly the address the proof covered", () => {
         const host = FakeHost.harper("::", 6);
         const v4 = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(name), { fetchImpl, io: platform === "darwin" ? host.darwin() : host.linux() });
         const refusal = await refusalOf(v4(`http://${name}:${HTTP_PORT}/Agent`, AUTH));
-        expect(refusal.state).toBe("is bound to :: (IPv6), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)");
+        expect(refusal.state).toBe(platform === "linux"
+          ? "is bound to :: (IPv6), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)"
+          : "is bound to :: (IPv6), not to 127.0.0.1 exactly; this command connects to 127.0.0.1 (IPv4)");
       }
     }
     expect(calls.length).toBe(1);
@@ -446,7 +458,9 @@ describe("a send connects to exactly the address the proof covered", () => {
       const ep = (label: "HTTP" | "ops", port: number, address: string, family: 4 | 6): LoopbackEndpoint =>
         ({ label, origin: `http://${family === 6 ? `[${address}]` : address}:${port}`, port, address, family });
       const v4 = proveInstanceListeners(ep("HTTP", httpPort, "127.0.0.1", 4), ep("ops", opsPort, "127.0.0.1", 4));
-      expect(v4.kind === "unproven" && v4.state).toBe("is bound to :: (IPv6), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)");
+      expect(v4.kind === "unproven" && v4.state).toBe(process.platform === "linux"
+        ? "is bound to :: (IPv6), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)"
+        : "is bound to :: (IPv6), not to 127.0.0.1 exactly; this command connects to 127.0.0.1 (IPv4)");
       // For [::1], on Linux the same sockets pass the address rule and this test process, not Harper, is refused by
       // the command-line check; on every other platform the address rule refuses the wildcard first.
       const v6 = proveInstanceListeners(ep("HTTP", httpPort, "::1", 6), ep("ops", opsPort, "::1", 6));

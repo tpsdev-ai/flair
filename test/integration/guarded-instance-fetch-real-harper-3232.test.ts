@@ -172,7 +172,7 @@ describe("flair#3232: the listener proof and the guarded fetch against Harper's 
       }
       expect(refusal).toBeInstanceOf(InstanceGuardRefusal);
       const address = other === 4 ? "127.0.0.1" : "::1";
-      expect((refusal as InstanceGuardRefusal).state).toContain(`not to ${address} or the IPv${other} wildcard`);
+      expect((refusal as InstanceGuardRefusal).state).toContain(LINUX ? `not to ${address} or the IPv${other} wildcard` : `not to ${address} exactly`);
       expect(calls).toEqual([]);
     }
   }, 60_000);

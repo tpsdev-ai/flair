@@ -137,8 +137,9 @@ function soleAcceptingListener(sockets: ListenerSocket[], endpoint: LoopbackEndp
         `is bound to the IPv${endpoint.family} wildcard (${wildcard}); on this platform (${platform}) only a listener bound to ${endpoint.address} exactly is accepted, and this command connects to ${endpoint.address} (IPv${endpoint.family})`,
         bindExactlyRemedy(endpoint));
     }
+    const accepts = platform === "linux" ? `${endpoint.address} or the IPv${endpoint.family} wildcard` : `${endpoint.address} exactly`;
     return refusal(`process ${pids[0]}, listening on ${where}`,
-      `is bound to ${describeSockets(onPort)}, not to ${endpoint.address} or the IPv${endpoint.family} wildcard; this command connects to ${endpoint.address} (IPv${endpoint.family})`,
+      `is bound to ${describeSockets(onPort)}, not to ${accepts}; this command connects to ${endpoint.address} (IPv${endpoint.family})`,
       `Point this command at an address that process listens on, or bind Harper's ${endpoint.label} listener to ${endpoint.address}, then re-run it.`);
   }
   return pids[0];
