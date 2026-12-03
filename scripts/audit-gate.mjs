@@ -73,7 +73,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
@@ -1499,14 +1499,27 @@ function resolveConsumerChain(npmPrefix, entry, input, advPackage) {
     }
     let search = parent;
     for (;;) {
+      const candidate = join(search, "node_modules", pkg);
+      let isDirectory = false;
       try {
-        lstatSync(join(search, "node_modules", pkg, "package.json"));
-        break;
+        isDirectory = statSync(candidate).isDirectory();
       } catch (e) {
         if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
+      }
+      if (!isDirectory) {
         if (search === prefix) throw new Error(`cannot resolve ${pkg}`);
         search = dirname(search);
+        continue;
       }
+      try {
+        lstatSync(join(candidate, "package.json"));
+      } catch (e) {
+        if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
+        throw new Error(
+          `${relative(prefix, candidate).split("\\").join("/")} exists without a package.json; Node would load it, not the hoisted copy`,
+        );
+      }
+      break;
     }
     parent = join(search, "node_modules", pkg);
     links.push({ pkg, dir: parent });

@@ -3,6 +3,7 @@
 // version it states, and only inside the install prefix.
 import { describe, it, expect } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error — plain .mjs helper, no type declarations by design.
@@ -422,6 +423,29 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           console.log(`[${subject.name}/${path.name}] hoisted admission`, res.status, summary(res));
           expect(res.status).toBe(0);
           expect(res.stdout).toContain("PASS —");
+        }, 30_000);
+
+        it("refuses a nearer package directory without a manifest rather than the hoisted copy", () => {
+          const nestedNode = `node_modules/harper/node_modules/${subject.pkgName}`;
+          const resolved: string[] = [];
+          const res = run({
+            tree: hoistedTree(),
+            npm: advisory(subject.ghsa, subject.pkgName, subject.severity, [hoisted]),
+            after: (_root, prefixes) => {
+              const dir = join(prefixes["npm-install"]!, ...nestedNode.split("/"));
+              mkdirSync(dir, { recursive: true });
+              writeFileSync(join(dir, "index.js"), "module.exports = {};\n");
+              const harperDir = join(prefixes["npm-install"]!, "node_modules", "harper");
+              resolved.push(createRequire(join(harperDir, "package.json")).resolve(subject.pkgName));
+              console.log(`[${subject.name}/${path.name}] real resolver -> ${resolved[0]}`);
+            },
+          });
+          console.log(`[${subject.name}/${path.name}] manifestless nested directory`, res.status, summary(res));
+          expect(resolved[0]!.endsWith(join("node_modules", "harper", "node_modules", subject.pkgName, "index.js"))).toBe(true);
+          expect(res.status).toBe(1);
+          expectBindingRefusal(res, subject, `${nestedNode} exists without a package.json; Node would load it, not the hoisted copy`, {
+            node: "none",
+          });
         }, 30_000);
 
         it("refuses a hoisted validate.js at another version", () => {
