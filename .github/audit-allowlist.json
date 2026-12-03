@@ -14,8 +14,8 @@
     "Adding an entry is a REVIEWED act, not a way to get green. Each one must carry the",
     "advisory id, what pulls it in, why it cannot be fixed from this repo, a hard expiry",
     "date, and the concrete condition that retires it. The gate checks: required fields",
-    "present and non-blank (all fields but sources are strings); a GHSA- id of letters,",
-    "digits and hyphens in canonical casing (uppercase prefix, lowercase rest); no",
+    "present and non-blank (all fields but sources are strings); a full GHSA- id (three",
+    "four-character groups) in canonical casing (uppercase prefix, lowercase rest); no",
     "duplicate entry for an advisory (same package, sources, introducedBy); a known class",
     "and a non-empty array of known sources; at most one entry per advisory and package",
     "naming bun or npm-install;",
@@ -636,7 +636,7 @@
       "removeWhen": "harper ships a build resolving stream-json > 3.5.0, or flair stops depending on harper; re-check this entry if harper moves to a stream-json major that includes the JSONC parser."
     },
     {
-      "ghsa": "GHSA-86w9-cpqp-85rv",
+      "ghsa": "GHSA-2g46-22mc-6gwp",
       "package": "node-forge",
       "severity": "high",
       "class": "vendor-pinned",
@@ -645,10 +645,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "Re-classed 2026-11-01 from no-patch-published: node-forge 1.4.1, published 2026-10-27, is the first release outside the affected range (<=1.4.0). harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "Replaces GHSA-86w9-cpqp-85rv, which GitHub withdrew on 2026-12-01 as a duplicate of this advisory (affected <=1.4.0, first patched 1.4.1); added and overCapApproval carry over from that entry. harper 5.3.6, the version flair pins (package.json:69), bundles node-forge at node_modules/harper/node_modules/node-forge in an npm install of flair. bun.lock resolves node-forge 1.4.4 through the root override. flair does not import node-forge.",
       "added": "2026-10-02",
       "expires": "2027-01-16",
-      "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
         "reason": "harper 5.4.1 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
@@ -758,7 +758,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -779,7 +779,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -800,7 +800,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -821,7 +821,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -842,7 +842,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -863,7 +863,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -878,7 +878,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -893,7 +893,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -908,7 +908,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -923,7 +923,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -938,7 +938,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1049,6 +1049,52 @@
       "removeWhen": "a @google/adk release's dependency tree resolves glob outside this advisory's affected range (>=9.0.0 <=14.0.1), or the ADK consumer install no longer reports this advisory"
     },
     {
+      "ghsa": "GHSA-qxr8-q827-836c",
+      "package": "glob",
+      "severity": "moderate",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
+      "reason": "Added 2026-12-01. bun.lock resolves glob 13.0.6, pulled by harper's @fastify/static 9.3.0 (^13.0.0) and by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair. 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5), and so is 13.0.7, the newest 13.x release on 2026-12-01, so no newer 13.x release available on 2026-12-01 clears it. Patched releases exist (14.0.6 and later), and a root override could move bun.lock's copy to one, but those are outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob.",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "A dependency PR moves bun.lock's glob to a release outside this advisory's affected range (>=13.0.5 <=14.0.5) with its dependents tested, or every bun.lock dependent declares a patched glob range."
+    },
+    {
+      "ghsa": "GHSA-qxr8-q827-836c",
+      "package": "glob",
+      "severity": "moderate",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> @fastify/static -> glob",
+      "reason": "Added 2026-12-01. harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries glob 13.0.6 at node_modules/harper/node_modules/glob in an npm install of flair (pulled by @fastify/static 9.3.0, ^13.0.0). 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5); the patched releases (14.0.6 and later) are outside @fastify/static's ^13.0.0. harper 5.4.2 and 5.4.3 also bundle glob 13.0.6. flair does not import glob.",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves glob outside this advisory's affected range (>=13.0.5 <=14.0.5), whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-37g9-w4hg-h9qr",
+      "package": "ws",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> ws",
+      "reason": "An npm install of flair resolves ws 8.21.3 at node_modules/ws, pulled by harper 5.3.6's exact dependency on ws 8.21.3. 8.21.3 is in this advisory's affected range (>=8.0.0 <8.23.0).",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves ws outside this advisory's affected range (>=8.0.0 <8.23.0), or flair stops depending on harper.",
+      "hoistedNode": "node_modules/ws"
+    },
+    {
       "ghsa": "GHSA-g3hv-75wg-m249",
       "package": "minimatch",
       "severity": "moderate",
@@ -1095,6 +1141,52 @@
       "removeWhen": "a @google/adk release's dependency tree resolves minimatch outside this advisory's affected range (<11.0.1), or the ADK consumer install no longer reports this advisory"
     },
     {
+      "ghsa": "GHSA-c859-jr93-m5j4",
+      "package": "minimatch",
+      "severity": "moderate",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> minimatch; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> minimatch; harper -> @fastify/static -> glob -> minimatch",
+      "reason": "bun.lock resolves minimatch 10.2.6, pulled by openclaw 2026.9.6 (minimatch 10.2.6), and minimatch 10.2.5, pulled by @earendil-works/pi-coding-agent 0.84.2 (minimatch 10.2.5) and glob 13.0.6 (^10.2.2). Both are in this advisory's affected range (>=7.4.0 <=11.0.7).",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "A dependency PR moves bun.lock's minimatch copies outside this advisory's affected range (>=7.4.0 <=11.0.7) with their dependents tested, or the bun.lock dependents declare a patched minimatch range."
+    },
+    {
+      "ghsa": "GHSA-c859-jr93-m5j4",
+      "package": "minimatch",
+      "severity": "moderate",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> @fastify/static -> glob -> minimatch",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), bundles minimatch 10.2.4 at node_modules/harper/node_modules/minimatch in an npm install of flair, pulled by glob 13.0.6 (^10.2.2). 10.2.4 is in this advisory's affected range (>=7.4.0 <=11.0.7).",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves minimatch outside this advisory's affected range (>=7.4.0 <=11.0.7), or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-c859-jr93-m5j4",
+      "package": "minimatch",
+      "version": "9.0.9",
+      "severity": "moderate",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-adk"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/adk-flair -> @google/adk -> @opentelemetry/resource-detector-gcp -> gcp-metadata -> gaxios -> rimraf -> glob -> minimatch",
+      "reason": "The ADK consumer install resolves minimatch 9.0.9 at node_modules/minimatch, pulled by @google/adk 2.5.0 through @opentelemetry/resource-detector-gcp 0.58.0, gcp-metadata 8.1.4, gaxios 7.1.3, rimraf 5.0.10 and glob 10.5.0 (^9.0.4). 9.0.9 is in this advisory's affected range (>=7.4.0 <=11.0.7).",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "a @google/adk release's dependency tree resolves minimatch outside this advisory's affected range (>=7.4.0 <=11.0.7), or the ADK consumer install no longer reports this advisory"
+    },
+    {
       "ghsa": "GHSA-rhr8-3pm8-cq29",
       "package": "node-forge",
       "severity": "high",
@@ -1104,7 +1196,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -1125,7 +1217,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -1146,7 +1238,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.3, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1161,7 +1253,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.3, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1176,7 +1268,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.3, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1191,7 +1283,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1206,7 +1298,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.3, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1221,7 +1313,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1236,10 +1328,663 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
-      "reason": "harper's npm-shrinkwrap pins node-forge 1.4.0 in its installed tree: harper 5.3.1, the version flair pins (package.json:69), places it at node_modules/harper/node_modules/node-forge in an npm install of flair, and npm honours that pin over root overrides. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.3, inside harper's declared ^1.3.1, resolves 1.4.3 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
+    },
+    {
+      "ghsa": "GHSA-w73w-hhm4-q25p",
+      "package": "node-forge",
+      "severity": "low",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> node-forge",
+      "reason": "harper 5.3.6, the version flair pins (package.json:69), bundles node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. 1.4.0 is in this advisory's affected range (<=1.4.3).",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge outside this advisory's affected range (<=1.4.3), or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-25mm-r35j-6hgm",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (>=7.5.22 <8.0.0).",
+      "added": "2026-12-01",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside >=7.5.22 <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-25mm-r35j-6hgm",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.22 <8.0.0).",
+      "added": "2026-12-01",
+      "expires": "2027-01-16",
+      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (>=7.5.22 <8.0.0), or the flair-bench consumer install no longer reports this advisory"
+    },
+    {
+      "ghsa": "GHSA-3wwj-8j6r-q339",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (>=7.5.5 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside >=7.5.5 <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-3wwj-8j6r-q339",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.5 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.5 <8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-4pf9-5fpx-xmr6",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (>=7.5.5 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside >=7.5.5 <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-4pf9-5fpx-xmr6",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.5 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.5 <8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-6wwr-g865-f46r",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (>=7.5.22 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside >=7.5.22 <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-6wwr-g865-f46r",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.22 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.22 <8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-72fp-85cc-g945",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (>=7.5.22 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside >=7.5.22 <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-72fp-85cc-g945",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.22 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.22 <8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-7c32-79xj-j3jp",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.2).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.2, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-7c32-79xj-j3jp",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.2).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.2)"
+    },
+    {
+      "ghsa": "GHSA-98v3-7xjr-fg83",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (>=7.5.22 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside >=7.5.22 <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-98v3-7xjr-fg83",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.22 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.22 <8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-9hmx-4f52-v64x",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-9hmx-4f52-v64x",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+    },
+    {
+      "ghsa": "GHSA-ffhw-4r4q-5cwv",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-ffhw-4r4q-5cwv",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-gvrf-jx37-rjv5",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-gvrf-jx37-rjv5",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-hqgx-p3r3-2cfg",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-hqgx-p3r3-2cfg",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-jmj2-9c5q-vw73",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (>=7.5.5 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside >=7.5.5 <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-jmj2-9c5q-vw73",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.5 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.5 <8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-mhqm-9wj8-w7r4",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-mhqm-9wj8-w7r4",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-mpg7-vg3p-wc3m",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-mpg7-vg3p-wc3m",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-p96f-8xj2-g85p",
+      "package": "tar",
+      "severity": "moderate",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (>=7.0.0 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside >=7.0.0 <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-p96f-8xj2-g85p",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "moderate",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.0.0 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.0.0 <8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-ph3c-p786-j4rp",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). 7.5.22 is in this advisory's affected range (>=7.0.0 <7.5.24).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "bun.lock resolves a tar release outside >=7.0.0 <7.5.24, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-qv2w-fc3h-pm27",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-qv2w-fc3h-pm27",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-rgjp-p5j7-w36x",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (>=7.5.0 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside >=7.5.0 <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-rgjp-p5j7-w36x",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (>=7.5.0 <8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (>=7.5.0 <8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-wpwg-r92p-fjjh",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-wpwg-r92p-fjjh",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.0)"
+    },
+    {
+      "ghsa": "GHSA-xm6h-2993-3ch9",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun",
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). Both are in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2026-12-22",
+      "removeWhen": "flair's tar dependency and bun.lock resolve a release outside <8.0.0, with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-xm6h-2993-3ch9",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0).",
+      "added": "2026-12-02",
+      "expires": "2027-01-16",
+      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+    },
+    {
+      "ghsa": "GHSA-vpcf-gvg4-6qwr",
+      "package": "n8n-workflow",
+      "severity": "critical",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/n8n-nodes-flair -> n8n-workflow",
+      "added": "2026-12-02",
+      "expires": "2027-01-01",
+      "reason": "Dev-only. packages/n8n-nodes-flair declares n8n-workflow 1.119.0 as a devDependency for its build and tests, and the two host tests install the same version into a scratch prefix; the published package ships dist/ and declares n8n-workflow as a peer, so the user's n8n supplies its own copy and this one does not reach users. Each fixed release checked on 2026-12-02 needs zod 3.25.x: 1.120.9, 1.120.10, 1.120.12, 1.120.15, 1.120.20, 1.120.25, 1.120.30, 1.120.37, 2.10.1 and 2.12.0 depend on zod 3.25.67, and 3.0.0 and 3.5.0 peer zod 3.25.76. 1.120.37 fails at import under the root override, zod 4.6.7 (Invalid discriminated union option at index 0), and 1.120.9, 1.120.12, 1.120.15, 1.120.20, 1.120.25 and 1.120.30 contain the same zod/v4 discriminated union in dist/cjs/execution-context-establishment-hooks.js. The root override pins zod 4.6.7 for GHSA-mrhx-c7xc-m3w5, and the Bun that CI pins, 1.3.10, cannot give one package its own zod (it ignores nested overrides and path resolutions; verified 2026-12-02). Bun 1.4.4 honours the nested override, so the fix is the dependency PR tracked in flair#3226. The advisory is an escape from n8n's expression sandbox. The package's code and tests do not invoke n8n's expression evaluator directly: node parameters, including FlairWrite's expression default, are read through the host's getNodeParameter, which the host tests stub. This bun-source record is matched by advisory, package and source.",
+      "removeWhen": "flair#3226 lands: CI's pinned Bun honours nested overrides and n8n-workflow moves to 1.120.37 or later with its own zod 3.25.x, or an n8n-workflow release that clears this advisory loads under zod 4.6.6 or later, or the n8n package stops depending on n8n-workflow at build and test time."
     }
   ]
 }

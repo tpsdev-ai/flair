@@ -19,7 +19,7 @@ There are two things you might be upgrading:
 ```bash
 # 1. Back up first, always
 #    --admin-pass-file keeps the secret out of ps and shell history.
-#    --output is required — the archive goes to a file, not stdout.
+#    --output is optional; default: ~/.flair/backups/flair-backup-<timestamp>.json.
 flair backup \
   --output ~/flair-backup-$(date +%Y%m%d).json \
   --admin-pass-file ~/.flair/admin-pass
@@ -304,9 +304,7 @@ Snapshotting data before upgrade...
    Pruned 1 older snapshot (keeping last 3)
 ```
 
-If you omit `--snapshot` (the default) and a data directory exists, `flair upgrade`
-prints a non-blocking recommendation instead of silently skipping it — it never
-prompts or blocks, so scripted/non-interactive upgrades are unaffected:
+When a data directory exists and no snapshot is selected, `flair upgrade` prints a recommendation:
 
 ```
 No pre-upgrade snapshot will be taken.
@@ -329,7 +327,7 @@ To capture one first: `flair snapshot create` (physical) or `flair backup` (logi
   or had indeterminate liveness has a short stop/start blip even with
   `--no-restart`; that flag controls the restart *after* the upgrade. (A native
   Harper backup operation, `get_backup`, was evaluated and rejected here — see the code comment
-  above `createDataSnapshot` in `src/cli.ts` for why: it backs up one table/schema at a
+  above `createDataSnapshot` in `src/commands/upgrade.ts` for why: it backs up one table/schema at a
   time over the running HTTP API, not the whole data directory, and would be strictly
   less complete than a plain file copy.)
 - **Failure is a hard stop when requested:** if you passed `--snapshot` and the
@@ -421,7 +419,7 @@ prove the boot-keyed re-embed actually finished. A Fabric instance that
 stayed split for days after 0.30.0 was the incident this closes.
 
 `--no-verify` skips this check together with the served-API check.
-`--verify-timeout` covers both. Token-only auth skips the stamp check
+`flair deploy --verify-timeout` covers both checks; `flair upgrade` exposes no timeout override. Token-only auth skips the stamp check
 (it needs Basic admin to read `/HealthDetail`) and says so.
 
 ### Post-deploy fleet verify
@@ -542,24 +540,23 @@ Two situations require a re-embed pass, and `flair doctor` will flag both:
   with the same embedding model, stored vectors may need to be regenerated to match
   what the new Harper build expects.
 
-`flair doctor` reports the counts:
+`flair doctor` reports a mixed embedding space as:
 
 ```
-⚠️  49 memories have hash-fallback embeddings (512-dim)
-   Current model produces 768-dim vectors
-   Run: flair reembed
+a non-current embedding model stamp was observed — the embedding leg is refused
+Reconcile to one space with: flair reembed --stale-only
 ```
 
 Fix with:
 
 ```bash
-flair reembed                 # all agents, all stale rows
-flair reembed --stale-only    # only mismatched-model-tag rows
-flair reembed --agent <id>    # scope to one agent
-flair reembed --dry-run       # show the count without writing
+FLAIR_ADMIN_PASS="${FLAIR_ADMIN_PASS:-${HDB_ADMIN_PASSWORD:-$(cat ~/.flair/admin-pass)}}" flair reembed # re-embed fetched rows
+FLAIR_ADMIN_PASS="${FLAIR_ADMIN_PASS:-${HDB_ADMIN_PASSWORD:-$(cat ~/.flair/admin-pass)}}" flair reembed --stale-only
+FLAIR_ADMIN_PASS="${FLAIR_ADMIN_PASS:-${HDB_ADMIN_PASSWORD:-$(cat ~/.flair/admin-pass)}}" flair reembed --agent <id> # scope to one agent
+FLAIR_ADMIN_PASS="${FLAIR_ADMIN_PASS:-${HDB_ADMIN_PASSWORD:-$(cat ~/.flair/admin-pass)}}" flair reembed --agent <id> --dry-run # show the count without writing
 ```
 
-This runs in the background — the server stays available while it re-embeds. This is
+The CLI waits for the batched re-embed loop; the server stays available. This is
 also the step CI's `upgrade-smoke` job exercises directly: it upgrades a running
 instance from the latest published version to the candidate build, then runs
 `flair reembed` before asserting old memories are still searchable and new writes
@@ -575,13 +572,10 @@ if you want to see it scripted end-to-end.
   for any called-out breaking change before a major jump.
 - **Keys:** Ed25519 keypairs are version-independent. No key migration is ever needed
   between Flair versions.
-- **Config:** `~/.flair/config.yaml` format is additive — new options fall back to
-  defaults when absent, old options aren't removed out from under you.
+- **Config:** init rewrites `~/.flair/config.yaml` with `port`, `opsPort`, `opsBind`, and `httpBind`; other keys are dropped. Uninstall removes this file.
 - **Harper 5.2:** Starting with the release that pins Harper 5.2.0 (see CHANGELOG). This upgrade is **forward-only** — Harper 5.2 writes LZ4-compressed storage
-  that Harper 5.1.x cannot read. If you need to roll back, restore the pre-upgrade snapshot: `flair snapshot restore <path>` (use `flair snapshot list` to find available snapshots). Note this is the physical engine snapshot restore, distinct from `flair restore` which replays a logical JSON export and cannot recover a 5.1-incompatible data directory. Installing an older Harper version will not boot against a
-  5.2-written data directory. Flair automatically takes a snapshot when the Harper engine
-  minor version changes, so a valid snapshot will exist if you
-  upgraded via `flair upgrade`. Real snapshots for production datasets run hundreds of
+  that Harper 5.1.x cannot read. If you need to roll back, install the previous package and restore the pre-upgrade snapshot following [Downgrade](#downgrade) (use `flair snapshot list` to find available snapshots). This is the physical engine snapshot restore, distinct from `flair restore` which replays a logical JSON export and cannot recover a 5.1-incompatible data directory. Installing an older Harper version will not boot against a
+  5.2-written data directory. When upgrading Flair with an existing data directory, a Harper version change or unknown target engine forces a pre-upgrade snapshot unless `--no-engine-snapshot` is passed. Real snapshots for production datasets run hundreds of
   megabytes — plan disk capacity accordingly. Cleanup of old engine snapshots is manual;
   `flair snapshot list` shows available snapshots, and you can delete entries you no longer
   need (e.g. `rm ~/.flair/upgrade-snapshots/flair-data-<old>.tar.gz`).
@@ -595,9 +589,11 @@ If an upgrade causes problems immediately after upgrading (code-level, not data)
 npm install -g @tpsdev-ai/flair@<previous-version>
 flair restart
 
-# If data looks wrong, restore from your pre-upgrade backup
-flair restore ~/flair-backup-<date>.json
+# If data looks wrong, keep the pre-upgrade archive and its .sha256 sidecar together
+FLAIR_ADMIN_PASS="${FLAIR_ADMIN_PASS:-${HDB_ADMIN_PASSWORD:-$(cat ~/.flair/admin-pass)}}" flair restore ~/flair-backup-<date>.json
 ```
+
+A legacy logical backup without a `.sha256` sidecar needs [local approval](standalone-local.md#restoring-an-archive-written-before-digest-sidecars) before restore.
 
 `flair upgrade` selects automatic rollback after post-restart verification only
 when the result is neither `ok` nor `healthy-unverified` and a nonempty previous
@@ -707,23 +703,71 @@ flair#637 pre-upgrade snapshot exists for.
 # 1. Find the snapshot (the exact path/command `flair upgrade --snapshot` printed
 #    when it ran, or list them yourself):
 flair snapshot list
-
-# 2. Restore it — this stops Flair, replaces ~/.flair/data, and restarts:
-flair snapshot restore ~/.flair/upgrade-snapshots/flair-data-<timestamp>.tar.gz
-
-# 3. Install the previous version
-npm install -g @tpsdev-ai/flair@<previous-version>
-flair restart
-
-# 4. Verify
-flair status
-flair doctor
 ```
 
-`flair snapshot restore` does the stop/replace/restart in one step (confirming before
-the destructive replace unless you pass `--yes`); the equivalent by hand is `flair
-stop && rm -rf ~/.flair/data && mkdir -p ~/.flair/data && tar -xzf
-<snapshot> -C ~/.flair/data && flair start`, in case you'd rather not use the command.
+<!-- downgrade-procedure -->
+```bash
+SNAPSHOT=~/.flair/upgrade-snapshots/flair-data-<timestamp>.tar.gz
+PREVIOUS=<previous-version>
+PORT=<port>
+( set -euo pipefail
+flair stop
+# lsof cannot see into a directory it cannot read, so refuse first unless
+# the data directory exists and is readable and searchable.
+if ! { [ -d ~/.flair/data ] && [ -r ~/.flair/data ] && [ -x ~/.flair/data ]; }; then
+  echo "~/.flair/data is missing, not a directory, or not readable and searchable; check the path and its permissions before restoring" >&2
+  exit 1
+fi
+# The same holds below it: lsof +D can exit 1 with an empty listing when it
+# cannot read a directory in the tree, and the -w it runs with suppresses the
+# warning that says so. find fails on, and names, any directory it cannot read;
+# -H makes it walk the target when ~/.flair/data is a symlink (without -H it
+# does not descend into the link).
+if ! find -H ~/.flair/data > /dev/null; then
+  echo "a directory under ~/.flair/data cannot be read, so lsof cannot check it; make the directory find named above readable and searchable before restoring" >&2
+  exit 1
+fi
+# Continue only when lsof exits 1 with an empty listing and nothing on stderr.
+# lsof +D lists only open instances of the directory and of what it contains,
+# so any listing refuses, whatever path it prints: for a symlinked data
+# directory, lsof on macOS printed the link target's path, not ~/.flair/data.
+# Exit 1 alone is not enough: it can carry such a listing. -w suppresses lsof's
+# warnings, both the permission-denied one above and the nsfs one it printed
+# on a Docker host even for a readable directory, so with -w anything on
+# stderr is an error. Exit 0 or any listing means a process still holds the
+# directory; any other status, or any stderr output, means the probe failed.
+# All refuse.
+LSOF_OUT=$(mktemp "${TMPDIR:-/tmp}/flair-lsof-out-XXXXXX")
+LSOF_ERR=$(mktemp "${TMPDIR:-/tmp}/flair-lsof-err-XXXXXX")
+lsof_rc=0
+lsof -w +D ~/.flair/data > "$LSOF_OUT" 2> "$LSOF_ERR" || lsof_rc=$?
+if [ "$lsof_rc" -eq 0 ] || [ -s "$LSOF_OUT" ]; then
+  echo "a process still has ~/.flair/data open; stop it before restoring" >&2
+  exit 1
+elif [ "$lsof_rc" -ne 1 ]; then
+  echo "lsof failed (exit $lsof_rc); see $LSOF_ERR. Install lsof, or confirm no process has ~/.flair/data open, before restoring" >&2
+  exit 1
+elif [ -s "$LSOF_ERR" ]; then
+  echo "the lsof probe of ~/.flair/data failed (exit 1 with output on stderr); see $LSOF_ERR. Fix what it reports, or confirm no process has ~/.flair/data open, before restoring" >&2
+  exit 1
+fi
+tar -tzf "$SNAPSHOT" > /dev/null # the archive is readable
+STAGE=$(mktemp -d ~/.flair/data.restore-XXXXXX)
+tar -xzf "$SNAPSHOT" -C "$STAGE" # extract beside, never into, the live directory
+npm install -g "@tpsdev-ai/flair@$PREVIOUS"
+mv ~/.flair/data ~/.flair/data.newer-$(date +%Y%m%d%H%M%S)
+mv "$STAGE" ~/.flair/data
+flair start --port "$PORT"
+flair status
+flair doctor
+)
+```
+
+The block stops at the first failed step: until the two `mv` lines run, `~/.flair/data` is unchanged, and Flair starts only after the swap. Before `lsof` runs, `find -H` must read every directory under `~/.flair/data` (under its target, when it is a symlink), because `lsof -w` says nothing about a directory it cannot read. The one non-zero result it accepts is `lsof`'s exit 1 with an empty listing and nothing on stderr.
+
+`test/unit/downgrade-procedure-doc.test.ts` runs this block against a snapshot made by `flair upgrade`'s own snapshot code, including the failure paths it handles: a failed `flair stop`, a truncated archive, a failed `npm install`, a `~/.flair/data` that is missing, is a file, is unreadable, or holds an unreadable directory (directly or behind a symlink), and an `lsof` that reports the directory open, exits 1 with a listing (naming a file under `~/.flair/data`, or under the target of a symlinked `~/.flair/data`), exits 1 with output on stderr, exits 2, is not installed, or is the real `lsof` while a process holds a file under the directory open.
+
+This downgrade procedure covers the default `~/.flair/data` instance only.
 
 The only full rollback is restoring the pre-upgrade physical data-directory snapshot.
 `flair backup`/`restore` logically exports/imports only Agent, Memory and Soul rows
@@ -759,7 +803,8 @@ snapshot exists at the named path. Restoring it returns the store to a working s
 **Patch-level break inside 5.2:** Harper 5.2.7 writes LZ4-compressed RocksDB that
 Harper 5.2.0 cannot open (`LZ4 not supported in this build`). Downgrade from a
 5.2.7-written store to the npm-published 5.2.0 pin is forward-only — same
-recovery as the 5.1 → 5.2 break: `flair snapshot restore <path>`. The
+recovery as the 5.1 → 5.2 break: restore the pre-upgrade snapshot with the
+[procedure above](#procedure). The
 `downgrade-boot` suite treats that Harper crash as the loud-refusal branch of
 the flair#1050 invariant (it boots Harper via `startHarper`, so the CLI stamp
 phrasing is not on that path).
@@ -767,7 +812,7 @@ phrasing is not on that path).
 **Engine-version break: Harper 5.2 → 5.3.** This release attempts to write an `engine-version.txt` stamp into
 `ROOTPATH` (or `~/.flair/data` when unset) at boot; the write is best effort. With a readable, nonempty stamp and a known installed Harper version, an older guarded Flair refuses before Harper opens the store if the stamp is newer or the versions cannot be compared. A failed write can leave a stale stamp.
 The only full rollback is restoring the pre-upgrade physical data-directory snapshot
-(`flair snapshot restore <path>`). `flair backup`/`restore` logically exports/imports
+with the [procedure above](#procedure). `flair backup`/`restore` logically exports/imports
 only Agent, Memory and Soul rows through a running server into a fresh compatible
 instance; it does not restore the physical store or other tables.
 
