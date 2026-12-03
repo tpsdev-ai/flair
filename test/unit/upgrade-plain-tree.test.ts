@@ -744,7 +744,9 @@ describe("apply + restore (injected pack/install)", () => {
     const pkg = join(src, "package");
     writeFlairTree(pkg, { version });
     writeFileSync(join(pkg, "README.md"), `flair ${version}\n`);
-    const tgz = join(tmp, `tpsdev-ai-flair-${version}.tgz`);
+    // Keep the tarball out of the pack destination: npm pack copies it there,
+    // and Bun 1.4.5 refuses to cpSync a file onto itself.
+    const tgz = join(src, `tpsdev-ai-flair-${version}.tgz`);
     await tarCreate({ gzip: true, cwd: src, file: tgz, portable: true }, ["package"]);
     return tgz;
   }

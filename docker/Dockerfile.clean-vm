@@ -23,7 +23,7 @@ WORKDIR /app
 
 # Install bun (pinned to match bun.lock version — bump together).
 RUN apt-get update && apt-get install -y --no-install-recommends curl unzip ca-certificates && \
-    curl -fsSL https://bun.sh/install | bash -s "bun-v1.3.10" && \
+    curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5" && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 ENV PATH="/root/.bun/bin:$PATH"
