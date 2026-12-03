@@ -54,10 +54,10 @@
  *   6c. NPM-INSTALL CHAIN BINDING — a non-vendor-pinned npm-install
  *      exception names one dependency chain and an exact version. The chain
  *      must resolve inside the install prefix through package directories with
- *      a package.json, in Node's node_modules search order (the tree npm
- *      records and npm audit reports); every node npm audit reports must be
- *      the node it resolves to, and the package-lock row and the installed
- *      package.json must both state that version. Any disagreement blocks.
+ *      a package.json, in Node's node_modules search order; every node npm
+ *      audit reports must be the node it resolves to, and the resolved advisory
+ *      node's package-lock row and installed package.json must both state that
+ *      version. Any disagreement blocks.
  *   7. FIXABILITY DRIFT — entries claiming `no-patch-published` are re-checked
  *      against the registry. If a patched version has since shipped, the stated
  *      justification is false and the entry BLOCKS.

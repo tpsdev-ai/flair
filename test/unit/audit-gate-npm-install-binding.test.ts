@@ -1,8 +1,7 @@
 // flair#3222 slice 1 — the scope of a non-vendor-pinned root npm-install exception: it admits an
 // advisory only on the node its declared chain resolves to through package
-// directories with a package.json, in Node's node_modules search order (the
-// tree npm records and npm audit reports), at the exact version it states, and
-// only inside the install prefix.
+// directories with a package.json, in Node's node_modules search order, at the
+// exact version it states, and only inside the install prefix.
 import { describe, it, expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -278,6 +277,19 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
         expectBindingRefusal(res, subject, `installed package.json has ${subject.otherVersion}`);
       }, 30_000);
 
+      it("refuses an installed package.json whose name is not the package name", () => {
+        const res = run({
+          after: (_root, prefixes) => {
+            const manifestPath = join(prefixes["npm-install"]!, subject.node, "package.json");
+            const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+            manifest.name = "another-package";
+            writeFileSync(manifestPath, JSON.stringify(manifest));
+          },
+        });
+        console.log(`[${subject.name}/${path.name}] manifest name`, res.status, summary(res));
+        expectBindingRefusal(res, subject, `package name mismatch for ${subject.pkgName}`, { node: "none" });
+      }, 30_000);
+
       it("refuses an advisory with no reported nodes", () => {
         const res = run({ npm: advisory(subject.ghsa, subject.pkgName, subject.severity, []) });
         console.log(`[${subject.name}/${path.name}] no nodes`, res.status, summary(res));
@@ -490,13 +502,14 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           return { res, answer: observed.answer, nestedDir: observed.nestedDir, expected: observed.expected };
         };
 
-        // npm's tree (Arborist) resolves a dependency by package directories with
-        // a package.json in the node_modules search order, never by entry points.
-        // A nearer package directory with a package.json but no loadable entry is
-        // therefore the resolved node, even when Node's loader skips it for the
-        // hoisted copy. The gate binds the npm tree's node, not Node's runtime
-        // entry; the test spawns Node first and records its answer.
-        it("binds the package directory npm's tree resolves, not Node's runtime entry", () => {
+        // The gate resolves a chain by package directories with a package.json in the
+        // node_modules search order, never by entry points. A nearer package directory
+        // with a package.json but no loadable entry is therefore the resolved node, even
+        // when Node's loader skips it for the hoisted copy. The npm audit reports below
+        // are SYNTHETIC (hand-selected nodes, not a real npm run): the case shows the gate
+        // admits only a report naming the resolved node and refuses one naming the copy
+        // Node loads. Node is spawned first and its answer recorded.
+        it("binds the package directory its own search resolves, not Node's runtime entry (synthetic audit reports)", () => {
           const hoistedVersion = subject.otherVersion;
           const both = (): [string, Record<string, unknown>][] => [
             ["node_modules/harper", pkg("harper", "5.3.6", ["validate.js"])],
@@ -526,7 +539,7 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           expect(observed[0]?.answer).toBe(observed[0]?.expected);
           expect(offChain.status).toBe(1);
           expectBindingRefusal(offChain, subject, `npm audit reports ${JSON.stringify(hoisted)}, which is not the resolved node ${JSON.stringify(nestedNode)}`, { node: hoisted });
-          // (ii) audit reports the nested package directory npm's tree resolves.
+          // (ii) audit reports the nested package directory its own search resolves.
           const admitted = runWith([nestedNode]);
           console.log(`[${subject.name}/${path.name}] npm-tree dir vs Node entry, nested reported`, admitted.status, summary(admitted), `node -> ${observed[1]?.answer}`);
           expect(observed[1]?.answer).toBe(observed[1]?.expected);
