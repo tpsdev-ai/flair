@@ -543,7 +543,7 @@ describe("Codex shape boundaries", () => {
 // The fixture checks below use the runtime's own TOML parser as an oracle. The Bun version the repo
 // pins (packageManager) decodes no \U escapes and accepts a redefined table, so each check runs only
 // where the parser implements that part of TOML 1.0; the refusal itself is asserted on every runtime.
-// Bun 1.3.10 (CI's pin) rejects TOML 1.0's one or two extra quotes before a multiline closer; later Bun accepts them.
+// Bun 1.3.10 rejects TOML 1.0's one or two extra quotes before a multiline closer; later Bun releases accept them (CI now pins 1.4.5).
 const TOML_ACCEPTS_EXTRA_CLOSING_QUOTES = (() => {
   try { return (Bun.TOML.parse('x = """a""""') as any).x === 'a"'; } catch { return false; }
 })();

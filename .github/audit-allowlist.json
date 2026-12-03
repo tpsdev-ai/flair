@@ -1972,19 +1972,19 @@
       "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
     },
     {
-      "ghsa": "GHSA-vpcf-gvg4-6qwr",
-      "package": "n8n-workflow",
-      "severity": "critical",
+      "ghsa": "GHSA-mrhx-c7xc-m3w5",
+      "package": "zod",
+      "severity": "high",
       "class": "remediation-available",
       "sources": [
         "bun"
       ],
       "approvedBy": "tps-flint",
-      "introducedBy": "@tpsdev-ai/n8n-nodes-flair -> n8n-workflow",
-      "added": "2026-12-02",
-      "expires": "2027-01-01",
-      "reason": "Dev-only. packages/n8n-nodes-flair declares n8n-workflow 1.119.0 as a devDependency for its build and tests, and the two host tests install the same version into a scratch prefix; the published package ships dist/ and declares n8n-workflow as a peer, so the user's n8n supplies its own copy and this one does not reach users. Each fixed release checked on 2026-12-02 needs zod 3.25.x: 1.120.9, 1.120.10, 1.120.12, 1.120.15, 1.120.20, 1.120.25, 1.120.30, 1.120.37, 2.10.1 and 2.12.0 depend on zod 3.25.67, and 3.0.0 and 3.5.0 peer zod 3.25.76. 1.120.37 fails at import under the root override, zod 4.6.7 (Invalid discriminated union option at index 0), and 1.120.9, 1.120.12, 1.120.15, 1.120.20, 1.120.25 and 1.120.30 contain the same zod/v4 discriminated union in dist/cjs/execution-context-establishment-hooks.js. The root override pins zod 4.6.7 for GHSA-mrhx-c7xc-m3w5, and the Bun that CI pins, 1.3.10, cannot give one package its own zod (it ignores nested overrides and path resolutions; verified 2026-12-02). Bun 1.4.4 honours the nested override, so the fix is the dependency PR tracked in flair#3226. The advisory is an escape from n8n's expression sandbox. The package's code and tests do not invoke n8n's expression evaluator directly: node parameters, including FlairWrite's expression default, are read through the host's getNodeParameter, which the host tests stub. This bun-source record is matched by advisory, package and source.",
-      "removeWhen": "flair#3226 lands: CI's pinned Bun honours nested overrides and n8n-workflow moves to 1.120.37 or later with its own zod 3.25.x, or an n8n-workflow release that clears this advisory loads under zod 4.6.6 or later, or the n8n package stops depending on n8n-workflow at build and test time."
+      "introducedBy": "@tpsdev-ai/n8n-nodes-flair -> n8n-workflow -> zod",
+      "added": "2026-12-03",
+      "expires": "2027-02-01",
+      "reason": "Dev-only. The n8n package declares n8n-workflow 1.120.37 as a devDependency for its build and tests, and the two host tests install the same version into a scratch prefix; the published package ships dist/ and declares n8n-workflow as a peer, so the user's n8n supplies its own copy and this one does not reach users. n8n-workflow 1.120.37 needs zod 3.25.x: the nested override gives it its own zod 3.25.67, below the fixed 4.6.6, while the root override keeps every other zod, including the n8n package's own zod dependency, at 4.6.7. Introduced when flair#3226 moved n8n-workflow to 1.120.37 under a nested override. The expiry is the longest the 60-day high-severity cap permits; GHSA-mrhx-c7xc-m3w5 affects zod before 4.6.6.",
+      "removeWhen": "an n8n-workflow release that loads under zod 4.6.6 or later is taken, or the n8n package stops depending on n8n-workflow at build and test time"
     }
   ]
 }
