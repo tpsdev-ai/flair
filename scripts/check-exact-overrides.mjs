@@ -266,6 +266,12 @@ export function findExactOverrideViolations(repoRoot, { staged = false } = {}) {
   const violations = [];
   for (const [name, declared] of Object.entries(overrides)) {
     if (!reachable.has(name)) continue;
+    // A plain-object value without a "." key is a nested override
+    // (`"a": { "b": "1.2.3" }`), a different construct from a direct
+    // override: it scopes a version for a dependency of `a`, not for a
+    // workspace dependency name. The direct-key exactness rule does not apply.
+    // The `"."` self-override form stays a direct value and must be a string.
+    if (isPlainObject(declared) && !Object.hasOwn(declared, ".")) continue;
     if (typeof declared !== "string") {
       throw new Error(
         `${join(repoRoot, "package.json")} override "${name}" is not a version string (${JSON.stringify(declared)}). ` +

@@ -129,6 +129,16 @@ describe("check-exact-overrides — the narrowed scope", () => {
     expect(runCli(root).status).toBe(0);
   }, 15000);
 
+  test("(g) a nested override object for a workspace-declared package PASSES (not a direct key)", () => {
+    const root = buildFixture({
+      overrides: { "@x/dep": { "@x/inner": "1.2.3" } },
+      workspaces: [declares("dependencies", { "@x/dep": "^1.2.3" })],
+      packages: { "@x/dep": res("@x/dep", "1.2.3") },
+    });
+    expect(findExactOverrideViolations(root)).toEqual([]);
+    expect(runCli(root).status).toBe(0);
+  }, 15000);
+
   test("a range override reaching a devDependency or optionalDependency also FAILS", () => {
     for (const kind of ["devDependencies", "optionalDependencies"]) {
       const root = buildFixture({
