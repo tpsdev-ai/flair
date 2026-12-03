@@ -572,7 +572,7 @@ export function register(program: Command): void {
       if (shouldShowInlineSecretWarning(opts.inlineAdminPass, false, new Set(["--admin-pass"]), "--admin-pass")) {
         console.error(INLINE_ADMIN_PASS_WARNING);
       }
-      const adminPass: string = opts.adminPass || envAdminPass() || "";
+      const adminPass: string = opts.adminPass ?? envAdminPass() ?? "";
       const mode = render.resolveOutputMode(opts);
       let agents: any[];
       if (adminPass) {

@@ -111,7 +111,7 @@ mock.module("../../src/lib/instance-identity-row.js", () => ({
 }));
 mock.module("../../resources/Federation.js", () => ({ readAllInstanceRows: async () => [] }));
 mock.module("../../src/rem/scheduler.js", () => ({ queryActiveStateAsync: async () => false }));
-mock.module("../../src/lib/auth-resolve.js", () => ({ resolveAdminUser: () => "fixture", envAdminPass: () => process.env.FLAIR_ADMIN_PASS || process.env.HDB_ADMIN_PASSWORD || undefined }));
+mock.module("../../src/lib/auth-resolve.js", () => ({ resolveAdminUser: () => "fixture" }));
 mock.module("../../src/version-check.js", () => ({
   checkVersion: async () => ({}), formatVersionNudge: () => null, FLAIR_PKG_NAME: "fixture",
 }));
@@ -454,6 +454,33 @@ test("the bootstrap table escapes the agent id it measured", async () => {
     expect(output.includes("\x1b")).toBe(false);
   } finally {
     delete process.env.HDB_ADMIN_PASSWORD;
+    fetchSpy.mockClear();
+  }
+});
+
+test("the bootstrap request keeps main's HDB-first credential when both env passwords are set", async () => {
+  agentRows = [{ id: "agent-a" }];
+  memoryRows = [];
+  process.env.HDB_ADMIN_PASSWORD = "hdb-fixture-pass";
+  process.env.FLAIR_ADMIN_PASS = "flair-fixture-pass";
+  const fetchSpy = globalThis.fetch as any;
+  const authHeaders: string[] = [];
+  fetchSpy.mockImplementation(async (_url: unknown, init?: RequestInit) => {
+    const auth = new Headers(init?.headers).get("Authorization");
+    if (auth) authHeaders.push(auth);
+    return new Response("{}", { status: 200 });
+  });
+  try {
+    const detail: any = await new HealthDetail().get();
+    const output = await statusOutput(detail, ["deep", "--bootstrap"]);
+    expect(output).toContain("Bootstrap context");
+    const hdbAuth = `Basic ${Buffer.from("fixture:hdb-fixture-pass").toString("base64")}`;
+    const flairAuth = `Basic ${Buffer.from("fixture:flair-fixture-pass").toString("base64")}`;
+    expect(authHeaders).toContain(hdbAuth);
+    expect(authHeaders).not.toContain(flairAuth);
+  } finally {
+    delete process.env.HDB_ADMIN_PASSWORD;
+    delete process.env.FLAIR_ADMIN_PASS;
     fetchSpy.mockClear();
   }
 });

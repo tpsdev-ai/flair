@@ -26,6 +26,8 @@
  *       - Diagnostic recording of adminPassEnvVar for FLAIR_ADMIN_PASS (reads: 1)
  *       - Diagnostic recording of adminPassEnvVar for HDB_ADMIN_PASSWORD (reads: 1)
  *       - Target disambiguation in resolveLocalAdminPass() (reads: 2)
+ *   - commands/status.ts:
+ *       - status --bootstrap keeps main's HDB-first order (#3105 review) (reads: 2)
  *   - commands/service.ts:
  *       - Direct start: HDB_ADMIN_PASSWORD takes precedence as Harper's bootstrap variable (reads: 2)
  *       - Service status: inspects HDB_ADMIN_PASSWORD for server status check (reads: 1)
@@ -265,6 +267,13 @@ export const ALLOWED_READS: AllowedRead[] = [
     pattern: /if \(!agentId && !process\.env\.FLAIR_ADMIN_PASS\) \{/,
     reads: 1,
     reason: "test guard condition intentionally checks only FLAIR_ADMIN_PASS",
+  },
+  // 8. status --bootstrap keeps main's HDB-first order
+  {
+    file: "commands/status.ts",
+    pattern: /const adminPass = process\.env\.HDB_ADMIN_PASSWORD \|\| process\.env\.FLAIR_ADMIN_PASS;/,
+    reads: 2,
+    reason: "status --bootstrap keeps main's HDB-first order (#3105 review)",
   },
 ];
 
@@ -509,7 +518,7 @@ describe("source scanner: envAdminPass allowlist (#3093)", () => {
       const original = readFileSync(join(SRC_DIR, "commands", "agent.ts"), "utf-8");
       // Swapping the helper call at agent list back to a bare read
       const mutated = original.replace(
-        "opts.adminPass || envAdminPass() || \"\"",
+        "opts.adminPass ?? envAdminPass() ?? \"\"",
         "opts.adminPass || process.env.FLAIR_ADMIN_PASS || \"\""
       );
       expect(mutated).not.toBe(original);
@@ -535,7 +544,7 @@ describe("source scanner: envAdminPass allowlist (#3093)", () => {
       const original = readFileSync(join(SRC_DIR, "commands", "rem.ts"), "utf-8");
       // Swapping the helper call at rem nightly back to a bare read
       const mutated = original.replace(
-        "opts.adminPass || envAdminPass() || \"\"",
+        "opts.adminPass ?? envAdminPass() ?? \"\"",
         "opts.adminPass || process.env.FLAIR_ADMIN_PASS || \"\""
       );
       expect(mutated).not.toBe(original);
@@ -611,7 +620,7 @@ describe("source scanner: envAdminPass allowlist (#3093)", () => {
       expect(scanFileLines("commands/agent.ts", original, ALLOWED_READS)).toEqual([]);
 
       const mutated = original.replace(
-        "opts.adminPass || envAdminPass() || \"\"",
+        "opts.adminPass ?? envAdminPass() ?? \"\"",
         "opts.adminPass || (process.env).FLAIR_ADMIN_PASS || \"\""
       );
       expect(mutated).not.toBe(original);
@@ -625,7 +634,7 @@ describe("source scanner: envAdminPass allowlist (#3093)", () => {
       expect(scanFileLines("commands/agent.ts", original, ALLOWED_READS)).toEqual([]);
 
       const mutated = original.replace(
-        "opts.adminPass || envAdminPass() || \"\"",
+        "opts.adminPass ?? envAdminPass() ?? \"\"",
         'opts.adminPass || (process.env as NodeJS.ProcessEnv)["HDB_ADMIN_PASSWORD"] || ""'
       );
       expect(mutated).not.toBe(original);

@@ -69,3 +69,62 @@ test("flair rem nightly run-once prints guard refusals and rejects malformed ref
     mock.restore();
   }
 });
+
+test("rem run-once with an explicit empty adminPass does not fall back to an env admin pass", async () => {
+  const output: string[] = [];
+  const log = spyOn(console, "log").mockImplementation((...args: unknown[]) => { output.push(args.map(String).join(" ")); });
+  const exit = spyOn(process, "exit").mockImplementation((() => {}) as never);
+  const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(new Response("[]"));
+  const savedAdmin = process.env.FLAIR_ADMIN_PASS;
+  const savedHdb = process.env.HDB_ADMIN_PASSWORD;
+  const savedToken = process.env.FLAIR_TOKEN;
+  delete process.env.FLAIR_TOKEN;
+  process.env.FLAIR_ADMIN_PASS = "flair-rem-pass";
+  process.env.HDB_ADMIN_PASSWORD = "hdb-rem-pass";
+  const adminCredentials: string[] = [];
+  bindCli({
+    api: async (method: string, path: string, _body?: unknown, options?: { explicitAdminPass?: string }) => {
+      if (options?.explicitAdminPass !== undefined) {
+        adminCredentials.push(Buffer.from(`admin:${options.explicitAdminPass}`).toString("base64"));
+      }
+      if (method === "GET") return [];
+      if (path === "/MemoryMaintenance") return { archived: 0, expired: 0 };
+      if (path === "/ReflectMemories") throw new ApiHttpError(503, JSON.stringify({
+        error: "No generative backend configured. See the models configuration docs.",
+      }));
+      if (path === "/MemoryDedupStats") return { clusterCount: 0, largestClusterSize: 0, totalMemoriesInClusters: 0, computedAt: "fixture" };
+      throw new Error("unexpected route " + path);
+    },
+    resolveOpsPort: () => 1, addSharedCredentialOptions: (command) => command,
+    readPortFromConfig: () => null, resolveHttpPort: () => 1, resolveOpsUrlFromTarget: () => { throw new Error("unused"); }, resolveAgentHomeTarget: () => ({ httpPort: 1, opsPort: 1 }), INSTANCE_TARGET_REMEDY: "", humanBytes: String, relativeTime: String,
+    DEFAULT_PORT: 1, pkgVersion: "fixture",
+  });
+  try {
+    const program = new Command();
+    register(program);
+    let runOnce: any = program;
+    for (const name of ["rem", "nightly", "run-once"]) {
+      runOnce = runOnce.commands.find((c: any) => c.name() === name);
+      if (!runOnce) throw new Error(`command not found: ${name}`);
+    }
+    const handler = (runOnce as any)._actionHandler;
+    runOnce.setOptionValue("adminPass", "");
+    runOnce.setOptionValue("agent", "fixture");
+    runOnce.setOptionValue("opsPort", "1");
+    runOnce.setOptionValue("dryRun", false);
+    await handler([]);
+    expect(exit).not.toHaveBeenCalled();
+    expect(output.join("\n")).toContain("Status:     completed");
+  } finally {
+    if (savedAdmin === undefined) delete process.env.FLAIR_ADMIN_PASS; else process.env.FLAIR_ADMIN_PASS = savedAdmin;
+    if (savedHdb === undefined) delete process.env.HDB_ADMIN_PASSWORD; else process.env.HDB_ADMIN_PASSWORD = savedHdb;
+    if (savedToken === undefined) delete process.env.FLAIR_TOKEN; else process.env.FLAIR_TOKEN = savedToken;
+    log.mockRestore();
+    fetchSpy.mockRestore();
+    mock.restore();
+  }
+  const flairCred = Buffer.from("admin:flair-rem-pass").toString("base64");
+  const hdbCred = Buffer.from("admin:hdb-rem-pass").toString("base64");
+  expect(adminCredentials).not.toContain(flairCred);
+  expect(adminCredentials).not.toContain(hdbCred);
+});

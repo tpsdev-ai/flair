@@ -13,6 +13,8 @@ import { authedRequest, envAdminPass } from "../../src/lib/auth-resolve.js";
 
 const savedFlairPass = process.env.FLAIR_ADMIN_PASS;
 const savedHdbPass = process.env.HDB_ADMIN_PASSWORD;
+const savedFlairToken = process.env.FLAIR_TOKEN;
+const savedFlairAdminUser = process.env.FLAIR_ADMIN_USER;
 
 afterEach(() => {
   if (savedFlairPass === undefined) delete process.env.FLAIR_ADMIN_PASS;
@@ -20,6 +22,12 @@ afterEach(() => {
 
   if (savedHdbPass === undefined) delete process.env.HDB_ADMIN_PASSWORD;
   else process.env.HDB_ADMIN_PASSWORD = savedHdbPass;
+
+  if (savedFlairToken === undefined) delete process.env.FLAIR_TOKEN;
+  else process.env.FLAIR_TOKEN = savedFlairToken;
+
+  if (savedFlairAdminUser === undefined) delete process.env.FLAIR_ADMIN_USER;
+  else process.env.FLAIR_ADMIN_USER = savedFlairAdminUser;
 });
 
 describe("envAdminPass helper truth table (#3093)", () => {
@@ -80,6 +88,8 @@ describe("envAdminPass helper truth table (#3093)", () => {
 
 describe("authedRequest tier 2 — empty FLAIR_ADMIN_PASS fallback (#3093)", () => {
   test("treats empty FLAIR_ADMIN_PASS as unset and falls back to HDB_ADMIN_PASSWORD", async () => {
+    delete process.env.FLAIR_TOKEN;
+    process.env.FLAIR_ADMIN_USER = "admin";
     process.env.FLAIR_ADMIN_PASS = "";
     process.env.HDB_ADMIN_PASSWORD = "hdb-fallback-pass";
 
@@ -101,6 +111,8 @@ describe("authedRequest tier 2 — empty FLAIR_ADMIN_PASS fallback (#3093)", () 
   });
 
   test("uses FLAIR_ADMIN_PASS when non-empty even if HDB_ADMIN_PASSWORD is set", async () => {
+    delete process.env.FLAIR_TOKEN;
+    process.env.FLAIR_ADMIN_USER = "admin";
     process.env.FLAIR_ADMIN_PASS = "flair-preferred-pass";
     process.env.HDB_ADMIN_PASSWORD = "hdb-fallback-pass";
 

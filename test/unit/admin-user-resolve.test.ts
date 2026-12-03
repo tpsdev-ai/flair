@@ -281,3 +281,51 @@ describe("--admin-user flag wiring (flair#1345)", () => {
     expect(WIRED.length).toBe(26);
   });
 });
+
+// ─── agent list keeps an explicit empty adminPass (S1 #3105 review) ───────────
+//
+// main read `opts.adminPass ?? env…`; the #3093 refactor made it `||`, so an
+// explicit empty value would fall through to FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD.
+// Drive the real agent list action with explicit "" and both env passwords set;
+// no request may carry either env password.
+describe("agent list — explicit empty adminPass does not fall back to env (#3105)", () => {
+  test("an explicit empty adminPass sends no env admin credential", async () => {
+    let agentList: any = program;
+    for (const name of ["agent", "list"]) {
+      agentList = agentList.commands.find((c: any) => c.name() === name);
+      if (!agentList) throw new Error(`command not found: agent ${name}`);
+    }
+    const handler = (agentList as any)._actionHandler;
+    const savedHdb = process.env.HDB_ADMIN_PASSWORD;
+    process.env.FLAIR_ADMIN_PASS = "flair-agent-list-pass";
+    process.env.HDB_ADMIN_PASSWORD = "hdb-agent-list-pass";
+    const auths: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get("Authorization");
+      if (auth) auths.push(auth);
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      agentList.setOptionValue("adminPass", "");
+      agentList.setOptionValue("port", "19926");
+      agentList.setOptionValue("opsPort", "19925");
+      await handler([]);
+    } finally {
+      console.log = origLog;
+      globalThis.fetch = origFetch;
+      if (savedHdb === undefined) delete process.env.HDB_ADMIN_PASSWORD;
+      else process.env.HDB_ADMIN_PASSWORD = savedHdb;
+    }
+    const decodedPasswords = auths
+      .filter((auth) => auth.startsWith("Basic "))
+      .map((auth) => {
+        const decoded = Buffer.from(auth.slice(6), "base64").toString("utf-8");
+        return decoded.slice(decoded.indexOf(":") + 1);
+      });
+    expect(decodedPasswords).not.toContain("flair-agent-list-pass");
+    expect(decodedPasswords).not.toContain("hdb-agent-list-pass");
+  });
+});
