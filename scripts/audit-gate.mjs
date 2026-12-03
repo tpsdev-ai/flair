@@ -1499,27 +1499,48 @@ function resolveConsumerChain(npmPrefix, entry, input, advPackage) {
     }
     let search = parent;
     for (;;) {
-      const candidate = join(search, "node_modules", pkg);
-      let isDirectory = false;
-      try {
-        isDirectory = statSync(candidate).isDirectory();
-      } catch (e) {
-        if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
-      }
-      if (!isDirectory) {
-        if (search === prefix) throw new Error(`cannot resolve ${pkg}`);
-        search = dirname(search);
-        continue;
-      }
-      try {
-        lstatSync(join(candidate, "package.json"));
-      } catch (e) {
-        if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
-        throw new Error(
-          `${relative(prefix, candidate).split("\\").join("/")} exists without a package.json; Node would load it, not the hoisted copy`,
+      // Node's LOAD_NODE_MODULES probes `<pkg>`, `<pkg>.js`, `<pkg>.json` and
+      // `<pkg>.node` as files, then `<pkg>` as a directory, at each level.
+      const names = [pkg, `${pkg}.js`, `${pkg}.json`, `${pkg}.node`];
+      const exists = (path) => {
+        try {
+          lstatSync(path);
+          return true;
+        } catch (e) {
+          if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
+          return false;
+        }
+      };
+      const isDirectory = (path) => {
+        try {
+          return statSync(path).isDirectory();
+        } catch (e) {
+          if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
+          return false;
+        }
+      };
+      const refuse = (path) =>
+        new Error(
+          `${relative(prefix, path).split("\\").join("/")} is present where Node looks for ${pkg}; ` +
+          `the gate binds only a package directory with a package.json and does not skip a nearer candidate`,
         );
+      const candidates = names.map((name) => join(search, "node_modules", name));
+      const present = candidates.map((path) => exists(path));
+      const [exact, ...suffixed] = candidates;
+      const exactIsDirectory = present[0] && isDirectory(exact);
+      if (present[0] && !exactIsDirectory) throw refuse(exact);
+      const hasManifest = exactIsDirectory && exists(join(exact, "package.json"));
+      if (exactIsDirectory && !hasManifest) throw refuse(exact);
+      // A `.js`/`.json`/`.node` name that is a directory is a different
+      // package: Node's file step skips it, so it neither supplies nor blocks.
+      for (const [index, path] of suffixed.entries()) {
+        if (present[index + 1] && !isDirectory(path)) throw refuse(path);
       }
-      break;
+      if (hasManifest) break;
+      // Every present name was a suffixed directory: this level has no
+      // candidate for `pkg`, so climb.
+      if (search === prefix) throw new Error(`cannot resolve ${pkg}`);
+      search = dirname(search);
     }
     parent = join(search, "node_modules", pkg);
     links.push({ pkg, dir: parent });
