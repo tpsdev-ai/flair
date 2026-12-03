@@ -342,8 +342,10 @@ export async function discoverLocalFlairPort(originalUrl: string, unauthorizedUr
   if (!isLocalhostUrl(originalUrl)) return null;
   let originalPort: number | null = null;
   try { originalPort = Number(new URL(originalUrl).port) || null; } catch { /* ignore */ }
-  // flair#3232: a local port whose /Health probe just got a 401 is not offered
-  // as a Flair daemon.
+  // flair#3232: the port of the reported unauthorizedUrl is not offered as a
+  // Flair daemon. That is the URL probed (after a redirect the server that
+  // answered can be on another port); other local ports that answer 401 are
+  // still offered.
   let unauthorizedPort: number | null = null;
   if (unauthorizedUrl && isLocalhostUrl(unauthorizedUrl)) {
     try { unauthorizedPort = Number(new URL(unauthorizedUrl).port) || null; } catch { /* ignore */ }

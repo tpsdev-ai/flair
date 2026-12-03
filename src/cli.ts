@@ -5360,7 +5360,8 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
   let healthy = false;
   let healthData: any = null;
   // flair#3232: /Health is public on a current Flair, so these requests carry
-  // no credential, and a 401 is reported as a 401 rather than retried.
+  // no credential, and a 401 is not retried with one. A 401 is reported as
+  // a 401 only when no probed /Health succeeds.
   let unauthorizedUrl: string | null = null;
 
   try {

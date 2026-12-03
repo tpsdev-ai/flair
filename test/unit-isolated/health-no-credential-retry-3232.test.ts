@@ -2,7 +2,7 @@
  * flair#3232 slice 0: `flair status` reads /Health with no Authorization
  * header and does not retry a 401 with the admin credential. When no probed
  * /Health succeeds, a 401 is reported as a 401, not as "unreachable", and the
- * port that returned it is not offered as a Flair daemon.
+ * port of the reported URL is not offered as a Flair daemon.
  *
  * Drives the real `flair status` action and the real health check from
  * src/cli.ts in-process, against HTTP servers on 127.0.0.1 (Bun.serve,
