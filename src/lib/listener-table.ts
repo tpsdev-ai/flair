@@ -24,6 +24,9 @@
  */
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { isIPv4, isIPv6 } from "node:net";
+import { endianness } from "node:os";
+import { isAbsolute } from "node:path";
 import { parseProcStatStartTime } from "./daemon-liveness.js";
 
 /** What the listener table says about one TCP port. `pids` are distinct and sorted. */
@@ -171,6 +174,30 @@ function readFromProc(port: number, io: ListenerTableIo): ListenerRead {
   }
   if (inodes.size === 0) return { kind: "listeners", pids: [] };
 
+  const owners = findSocketOwners(inodes, io);
+  if (!(owners instanceof Map)) return owners;
+  const unowned = [...inodes].filter((inode) => !owners.has(inode));
+  if (unowned.length > 0) {
+    return {
+      kind: "unavailable",
+      reason: `TCP port ${port} has a listening socket (inode ${unowned.join(", ")}) whose owner could not be found or inspected in /proc/<pid>/fd (the process may have exited, or this user may not inspect it)`,
+      remedy: LISTENER_VISIBILITY_REMEDY,
+    };
+  }
+  const pids = new Set<number>();
+  for (const set of owners.values()) for (const pid of set) pids.add(pid);
+  return { kind: "listeners", pids: [...pids].sort((a, b) => a - b) };
+}
+
+/**
+ * The processes holding each of `inodes`, found through the `socket:[<inode>]`
+ * links under `/proc/<pid>/fd`. An inode no process this user may inspect holds
+ * is absent from the map; the callers refuse it.
+ */
+function findSocketOwners(
+  inodes: ReadonlySet<string>,
+  io: Pick<ListenerTableIo, "readDir" | "readLink">,
+): Map<string, Set<number>> | { kind: "unavailable"; reason: string; remedy: string } {
   const owners = new Map<string, Set<number>>();
   let entries: string[];
   try {
@@ -188,7 +215,7 @@ function readFromProc(port: number, io: ListenerTableIo): ListenerRead {
     try {
       fds = io.readDir(`/proc/${entry}/fd`);
     } catch {
-      continue; // a process this user may not inspect, or one that exited: its sockets stay unowned below
+      continue; // a process this user may not inspect, or one that exited: its sockets stay unowned
     }
     for (const fd of fds) {
       let target: string;
@@ -204,17 +231,7 @@ function readFromProc(port: number, io: ListenerTableIo): ListenerRead {
       owners.set(match[1], set);
     }
   }
-  const unowned = [...inodes].filter((inode) => !owners.has(inode));
-  if (unowned.length > 0) {
-    return {
-      kind: "unavailable",
-      reason: `TCP port ${port} has a listening socket (inode ${unowned.join(", ")}) whose owner could not be found or inspected in /proc/<pid>/fd (the process may have exited, or this user may not inspect it)`,
-      remedy: LISTENER_VISIBILITY_REMEDY,
-    };
-  }
-  const pids = new Set<number>();
-  for (const set of owners.values()) for (const pid of set) pids.add(pid);
-  return { kind: "listeners", pids: [...pids].sort((a, b) => a - b) };
+  return owners;
 }
 
 /**
@@ -288,4 +305,309 @@ export function readProcessBirth(pid: number, io: Partial<ListenerTableIo> = {})
     return { kind: "unavailable", reason: `\`${command}\` printed a start time this check cannot read`, remedy: `Run \`${command}\` yourself and check its output.` };
   }
   return { kind: "birth", id: `${pid}@${started}` };
+}
+
+// ─── Listening sockets with their bound address (flair#3232) ─────────────────
+//
+// The readers above name the processes listening on a port. The reader below
+// also keeps each socket's bound local address and its family, so a caller can
+// require that the address it connects to is one the proven process listens on.
+// It reads several ports in one pass, and it runs lsof and ps by absolute path
+// (LSOF_PATH, PS_PATH), never through a PATH lookup.
+
+/** One LISTEN socket: its port, the process holding it, and the local address it is bound to. */
+export interface ListenerSocket {
+  port: number;
+  pid: number;
+  /** The bound address without brackets: `127.0.0.1`, `0.0.0.0` (IPv4 wildcard), `::1`, `::` (IPv6 wildcard). */
+  address: string;
+  family: 4 | 6;
+}
+
+/** What the listener table says about a set of TCP ports, socket by socket. */
+export type ListenerSocketsRead =
+  | { kind: "sockets"; sockets: ListenerSocket[] }
+  | { kind: "unavailable"; reason: string; remedy: string };
+
+/** The lsof the address-aware reader runs (macOS ships it here). */
+export const LSOF_PATH = "/usr/sbin/lsof";
+/** The ps the absolute-path process readers run (macOS ships it here). */
+export const PS_PATH = "/bin/ps";
+
+/** The I/O the address-aware reader and the absolute-path process readers use; tests replace parts of it. */
+export interface AbsoluteToolIo {
+  platform: NodeJS.Platform;
+  /** Run the program at absolute path `file` with `args` and return its stdout; throws as `execFileSync` does. */
+  run: (file: string, args: string[]) => string;
+  readFile: (path: string) => string;
+  readDir: (path: string) => string[];
+  readLink: (path: string) => string;
+  /** The byte order of the address words in `/proc/net/tcp` and `tcp6`: the host's own. */
+  endianness: "LE" | "BE";
+}
+
+export const ABSOLUTE_TOOL_IO: AbsoluteToolIo = {
+  platform: process.platform,
+  run: (file, args) => {
+    if (!isAbsolute(file)) throw new Error(`refusing to run ${file}: this reader runs programs by absolute path only`);
+    return execFileSync(file, args, {
+      encoding: "utf-8",
+      timeout: 5_000,
+      killSignal: "SIGKILL",
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { LC_ALL: "C" },
+    });
+  },
+  readFile: (path) => readFileSync(path, "utf-8"),
+  readDir: (path) => readdirSync(path),
+  readLink: (path) => readlinkSync(path),
+  endianness: endianness(),
+};
+
+/** The lsof arguments that list the LISTEN sockets on `ports`, with each socket's type and name. */
+export function lsofListenerSocketArgs(ports: readonly number[]): string[] {
+  return ["-nP", `-iTCP:${ports.join(",")}`, "-sTCP:LISTEN", "-Fptn"];
+}
+
+/** An IPv6 address in its canonical compressed form, or null when it is not one. */
+function canonicalIpv6(address: string): string | null {
+  if (!isIPv6(address)) return null;
+  try {
+    return new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  } catch {
+    return address.toLowerCase(); // a zone-qualified address (URL refuses it): kept as written, so it equals no destination address
+  }
+}
+
+/** Parse an lsof socket name (`127.0.0.1:9926`, `[::1]:9926`, `*:9926`) of a socket of `family`. */
+function parseLsofSocketName(name: string, family: 4 | 6): { address: string; port: number } | null {
+  if (name.includes("->")) return null;
+  const colon = name.lastIndexOf(":");
+  if (colon <= 0) return null;
+  const host = name.slice(0, colon);
+  const portText = name.slice(colon + 1);
+  if (!/^[0-9]{1,5}$/.test(portText)) return null;
+  const port = Number(portText);
+  if (port < 1 || port > 65535) return null;
+  if (host === "*") return { address: family === 4 ? "0.0.0.0" : "::", port };
+  if (family === 4) return isIPv4(host) ? { address: host, port } : null;
+  if (!host.startsWith("[") || !host.endsWith("]")) return null;
+  const address = canonicalIpv6(host.slice(1, -1));
+  return address === null ? null : { address, port };
+}
+
+/**
+ * Parse `lsof -Fptn` output into LISTEN sockets. A `p` line starts a process,
+ * an `f` line a file, `t` gives the file's family (`IPv4`/`IPv6`) and `n` its
+ * name; other field lines are ignored. A line that cannot be read makes the
+ * whole output unusable (null): the caller refuses rather than guessing.
+ */
+export function parseLsofListenerSockets(output: string): ListenerSocket[] | null {
+  const sockets: ListenerSocket[] = [];
+  let pid: number | null = null;
+  let type: string | null = null;
+  for (const raw of output.split("\n")) {
+    const line = raw.trim();
+    if (line === "") continue;
+    const value = line.slice(1);
+    switch (line[0]) {
+      case "p": {
+        const parsed = Number(value);
+        if (!/^[0-9]+$/.test(value) || !Number.isSafeInteger(parsed) || parsed <= 0) return null;
+        pid = parsed;
+        type = null;
+        break;
+      }
+      case "f":
+        type = null;
+        break;
+      case "t":
+        type = value;
+        break;
+      case "n": {
+        const family = type === "IPv4" ? 4 : type === "IPv6" ? 6 : null;
+        if (pid === null || family === null) return null;
+        const name = parseLsofSocketName(value, family);
+        if (name === null) return null;
+        sockets.push({ port: name.port, pid, address: name.address, family });
+        break;
+      }
+    }
+  }
+  return sockets;
+}
+
+/** Decode a `/proc/net/tcp` (8 hex digits) or `tcp6` (32) local address written in `order`. */
+export function decodeProcNetAddress(hex: string, family: 4 | 6, order: "LE" | "BE"): string | null {
+  if (!/^[0-9A-Fa-f]+$/.test(hex) || hex.length !== (family === 4 ? 8 : 32)) return null;
+  const bytes = Buffer.from(hex, "hex");
+  if (order === "LE") for (let i = 0; i < bytes.length; i += 4) bytes.subarray(i, i + 4).reverse();
+  if (family === 4) return [...bytes].join(".");
+  const groups: string[] = [];
+  for (let i = 0; i < 16; i += 2) groups.push(bytes.readUInt16BE(i).toString(16));
+  return canonicalIpv6(groups.join(":"));
+}
+
+/**
+ * Parse one `/proc/net/tcp` (family 4) or `/proc/net/tcp6` (family 6) table
+ * into its LISTEN (`0A`) rows on `ports`, each with its socket inode and bound
+ * address. Inode 0 (no owning socket) is skipped. A row this check cannot read
+ * makes the table unusable (null).
+ */
+export function parseProcNetTcpListenSockets(
+  table: string,
+  ports: readonly number[],
+  family: 4 | 6,
+  order: "LE" | "BE",
+): Array<{ inode: string; port: number; address: string; family: 4 | 6 }> | null {
+  const rows: Array<{ inode: string; port: number; address: string; family: 4 | 6 }> = [];
+  for (const row of table.split("\n").slice(1)) {
+    const cols = row.trim().split(/\s+/);
+    if (cols.length === 1 && cols[0] === "") continue;
+    if (cols.length < 10) return null;
+    const colon = cols[1].lastIndexOf(":");
+    if (colon < 0) return null;
+    const port = Number.parseInt(cols[1].slice(colon + 1), 16);
+    if (cols[3] !== "0A" || !ports.includes(port)) continue;
+    if (!/^[0-9]+$/.test(cols[9])) return null;
+    const address = decodeProcNetAddress(cols[1].slice(0, colon), family, order);
+    if (address === null) return null;
+    if (cols[9] !== "0") rows.push({ inode: cols[9], port, address, family });
+  }
+  return rows;
+}
+
+/**
+ * The LISTEN sockets on `ports`, each with its owning process and bound
+ * address, in one read: on Linux one pass over `/proc/net/tcp`, `tcp6` and
+ * `/proc/<pid>/fd` (no external tool); elsewhere one `lsof` run, by absolute
+ * path. The visibility limits in the module comment apply.
+ */
+export function readTcpListenerSockets(ports: readonly number[], io: Partial<AbsoluteToolIo> = {}): ListenerSocketsRead {
+  const full: AbsoluteToolIo = { ...ABSOLUTE_TOOL_IO, ...io };
+  return full.platform === "linux" ? readSocketsFromProc(ports, full) : readSocketsFromLsof(ports, full);
+}
+
+function readSocketsFromLsof(ports: readonly number[], io: AbsoluteToolIo): ListenerSocketsRead {
+  const args = lsofListenerSocketArgs(ports);
+  const command = `${LSOF_PATH} ${args.join(" ")}`;
+  let output: string;
+  try {
+    output = io.run(LSOF_PATH, args);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") {
+      return {
+        kind: "unavailable",
+        reason: `${LSOF_PATH} does not exist, and this check reads the listener table with \`${command}\` (never a PATH lookup)`,
+        remedy: `Run this command on a host with lsof at ${LSOF_PATH} (macOS ships it there), or on Linux, which reads /proc.`,
+      };
+    }
+    // lsof exits 1 with no output when no socket matches.
+    if (err?.status === 1 && String(err?.stdout ?? "").trim() === "") return { kind: "sockets", sockets: [] };
+    const how = err?.signal ? `was stopped by ${err.signal}` : `exited ${err?.status ?? err?.code ?? "abnormally"}`;
+    return {
+      kind: "unavailable",
+      reason: `\`${command}\` ${how}`,
+      remedy: `Run \`${command}\` yourself to see why it fails, fix that, and re-run this command.`,
+    };
+  }
+  const sockets = parseLsofListenerSockets(output);
+  if (sockets === null) {
+    return { kind: "unavailable", reason: `\`${command}\` printed a line this check cannot read`, remedy: `Run \`${command}\` yourself and check its output.` };
+  }
+  return { kind: "sockets", sockets: sockets.filter((s) => ports.includes(s.port)) };
+}
+
+function readSocketsFromProc(ports: readonly number[], io: AbsoluteToolIo): ListenerSocketsRead {
+  const rows: Array<{ inode: string; port: number; address: string; family: 4 | 6 }> = [];
+  for (const [table, family] of [["/proc/net/tcp", 4], ["/proc/net/tcp6", 6]] as const) {
+    let text: string;
+    try {
+      text = io.readFile(table);
+    } catch (err: any) {
+      // A host with IPv6 disabled has no tcp6 table; the IPv4 table is required.
+      if (table === "/proc/net/tcp6" && err?.code === "ENOENT") continue;
+      return {
+        kind: "unavailable",
+        reason: `this check reads the listener table from ${table}, which cannot be read (${err?.code ?? err?.message})`,
+        remedy: "Run this command on a Linux host with /proc mounted, as the user that runs Harper.",
+      };
+    }
+    const found = parseProcNetTcpListenSockets(text, ports, family, io.endianness);
+    if (found === null) {
+      return { kind: "unavailable", reason: `${table} has a row this check cannot parse`, remedy: `Check ${table}; this check reads its LISTEN rows.` };
+    }
+    rows.push(...found);
+  }
+  if (rows.length === 0) return { kind: "sockets", sockets: [] };
+
+  const owners = findSocketOwners(new Set(rows.map((r) => r.inode)), io);
+  if (!(owners instanceof Map)) return owners;
+  const unowned = rows.filter((r) => !owners.has(r.inode));
+  if (unowned.length > 0) {
+    return {
+      kind: "unavailable",
+      reason: `TCP port ${unowned[0].port} has a listening socket (inode ${unowned[0].inode}) whose owner could not be found or inspected in /proc/<pid>/fd (the process may have exited, or this user may not inspect it)`,
+      remedy: LISTENER_VISIBILITY_REMEDY,
+    };
+  }
+  const sockets: ListenerSocket[] = [];
+  for (const row of rows) {
+    for (const pid of [...owners.get(row.inode)!].sort((a, b) => a - b)) {
+      sockets.push({ port: row.port, pid, address: row.address, family: row.family });
+    }
+  }
+  return { kind: "sockets", sockets };
+}
+
+/**
+ * A process's birth identity, as {@link readProcessBirth} reads it, through
+ * {@link AbsoluteToolIo}: Linux reads `/proc/<pid>/stat`; elsewhere it runs
+ * `ps -o lstart= -p <pid>` at {@link PS_PATH}.
+ */
+export function readProcessBirthAbsolute(pid: number, io: Partial<AbsoluteToolIo> = {}): BirthRead {
+  const full: AbsoluteToolIo = { ...ABSOLUTE_TOOL_IO, ...io };
+  if (full.platform === "linux") return readProcessBirth(pid, { platform: "linux", readFile: full.readFile });
+  const args = psStartArgs(pid);
+  const command = `${PS_PATH} ${args.join(" ")}`;
+  let output: string;
+  try {
+    output = full.run(PS_PATH, args);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") {
+      return {
+        kind: "unavailable",
+        reason: `${PS_PATH} does not exist, and this check reads a process's start time with \`${command}\` (never a PATH lookup)`,
+        remedy: `Run this command on a host with ps at ${PS_PATH} (macOS ships it there), or on Linux, which reads /proc.`,
+      };
+    }
+    return {
+      kind: "unavailable",
+      reason: `\`${command}\` found no start time (exit ${err?.status ?? err?.code ?? "abnormal"}); process ${pid} may have exited`,
+      remedy: "Re-run this command once the instance is running and not restarting.",
+    };
+  }
+  const started = parsePsLstart(output);
+  if (started === null) {
+    return { kind: "unavailable", reason: `\`${command}\` printed a start time this check cannot read`, remedy: `Run \`${command}\` yourself and check its output.` };
+  }
+  return { kind: "birth", id: `${pid}@${started}` };
+}
+
+/**
+ * A process's command line: `/proc/<pid>/cmdline` on Linux (NUL-separated),
+ * elsewhere `ps -p <pid> -o command=` at {@link PS_PATH}. Null when it cannot
+ * be read or is empty.
+ */
+export function readProcessCommandLineAbsolute(pid: number, io: Partial<AbsoluteToolIo> = {}): string | null {
+  const full: AbsoluteToolIo = { ...ABSOLUTE_TOOL_IO, ...io };
+  try {
+    const text = full.platform === "linux"
+      ? full.readFile(`/proc/${pid}/cmdline`)
+      : full.run(PS_PATH, ["-p", String(pid), "-o", "command="]);
+    const trimmed = full.platform === "linux" ? text.replace(/\u0000+$/, "") : text.trim();
+    return trimmed === "" ? null : trimmed;
+  } catch {
+    return null;
+  }
 }

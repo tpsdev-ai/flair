@@ -1,0 +1,553 @@
+/**
+ * guarded-instance-fetch-3232.test.ts — flair#3232 slice 1a: the listener
+ * proof that keeps each socket's address and family
+ * (src/lib/instance-listener-proof.ts, the address-aware reader in
+ * src/lib/listener-table.ts), the intent rule and the guarded fetch seam
+ * (src/lib/guarded-instance-fetch.ts).
+ *
+ * The OS is a fake host with a clock: its lsof and ps answer from a table of
+ * processes and sockets (macOS shape) or its /proc does (Linux shape), and every
+ * program run is recorded. fetch is a recorder. One case runs the real readers
+ * in a child process against its own ephemeral 127.0.0.1 listeners.
+ */
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  AMBIENT_SOURCES,
+  InstanceGuardRefusal,
+  OPERATOR_SUPPLIED_SOURCES,
+  createGuardedInstanceFetch,
+  decideCredentialDestination,
+  type AdminCredentialSource,
+} from "../../src/lib/guarded-instance-fetch.js";
+import {
+  LSOF_PATH,
+  PS_PATH,
+  decodeProcNetAddress,
+  lsofListenerSocketArgs,
+  parseLsofListenerSockets,
+  parseProcNetTcpListenSockets,
+  readTcpListenerSockets,
+  type AbsoluteToolIo,
+  type ListenerSocket,
+} from "../../src/lib/listener-table.js";
+import { tempDir } from "../helpers/temp-dir.ts";
+
+const HARPER = "node /opt/flair/node_modules/harper/dist/bin/harper.js";
+const DOCKER_PROXY = "/usr/bin/docker-proxy -proto tcp -host-ip 127.0.0.1 -host-port 19926 -container-ip 172.17.0.2 -container-port 9926";
+const HTTP_PORT = 19926;
+const OPS_PORT = 19925;
+
+// ─── A fake host: processes, sockets and a clock ─────────────────────────────
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** `ps -o lstart=` under LC_ALL=C for a start time in epoch seconds. */
+function lstart(seconds: number): string {
+  const d = new Date(seconds * 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${DAYS[d.getUTCDay()]} ${MONTHS[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, " ")} ` +
+    `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:${two(d.getUTCSeconds())} ${d.getUTCFullYear()}`;
+}
+
+/** An address as it appears in /proc/net/tcp{,6} on a little-endian host. */
+function procHex(address: string, family: 4 | 6): string {
+  const bytes = family === 4
+    ? Buffer.from(address.split(".").map(Number))
+    : Buffer.from(expandIpv6(address).map((g) => [g >> 8, g & 0xff]).flat());
+  for (let i = 0; i < bytes.length; i += 4) bytes.subarray(i, i + 4).reverse();
+  return bytes.toString("hex").toUpperCase();
+}
+
+function expandIpv6(address: string): number[] {
+  const [head, tail] = address.split("::");
+  const parse = (s: string | undefined) => (s ? s.split(":").map((g) => Number.parseInt(g, 16)) : []);
+  const h = parse(head);
+  const t = tail === undefined ? [] : parse(tail);
+  return [...h, ...new Array(8 - h.length - t.length).fill(0), ...t];
+}
+
+const TCP_HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
+
+class FakeHost {
+  /** The clock, in epoch seconds. */
+  now = Date.UTC(2026, 11, 3, 10, 0, 0) / 1000;
+  readonly procs = new Map<number, { cmdline: string; startedAt: number }>();
+  sockets: ListenerSocket[] = [];
+  readonly runs: Array<{ file: string; args: string[] }> = [];
+  readonly reads: string[] = [];
+
+  start(pid: number, cmdline: string): this {
+    this.procs.set(pid, { cmdline, startedAt: this.now });
+    return this;
+  }
+
+  /** The process exits and another starts under the same pid, later. */
+  replace(pid: number): void {
+    this.now += 5;
+    this.procs.set(pid, { ...this.procs.get(pid)!, startedAt: this.now });
+  }
+
+  listen(pid: number, port: number, address: string, family: 4 | 6): this {
+    this.sockets.push({ pid, port, address, family });
+    return this;
+  }
+
+  /** One Harper process listening on both ports at `address`. */
+  static harper(address = "127.0.0.1", family: 4 | 6 = 4, pid = 4242): FakeHost {
+    return new FakeHost().start(pid, HARPER).listen(pid, HTTP_PORT, address, family).listen(pid, OPS_PORT, address, family);
+  }
+
+  count(file: string, flag?: string): number {
+    return this.runs.filter((r) => r.file === file && (flag === undefined || r.args.includes(flag))).length;
+  }
+
+  /** macOS: lsof and ps answer from the tables; any other program is absent. */
+  darwin(): Partial<AbsoluteToolIo> {
+    return {
+      platform: "darwin",
+      run: (file, args) => {
+        this.runs.push({ file, args });
+        if (file === LSOF_PATH) return this.lsof(args);
+        if (file === PS_PATH && args.includes("lstart=")) return this.ps(Number(args[args.indexOf("-p") + 1]), (p) => lstart(p.startedAt));
+        if (file === PS_PATH && args.includes("command=")) return this.ps(Number(args[args.indexOf("-p") + 1]), (p) => p.cmdline);
+        throw Object.assign(new Error(`spawn ${file} ENOENT`), { code: "ENOENT" });
+      },
+      readFile: (path) => { throw new Error(`the macOS readers must not read ${path}`); },
+    };
+  }
+
+  private lsof(args: string[]): string {
+    const ports = args.find((a) => a.startsWith("-iTCP:"))!.slice(6).split(",").map(Number);
+    const lines: string[] = [];
+    let fd = 10;
+    for (const pid of [...new Set(this.sockets.map((s) => s.pid))]) {
+      const mine = this.sockets.filter((s) => s.pid === pid && ports.includes(s.port));
+      if (mine.length === 0) continue;
+      lines.push(`p${pid}`);
+      for (const s of mine) {
+        const host = s.address === "0.0.0.0" || s.address === "::" ? "*" : s.family === 6 ? `[${s.address}]` : s.address;
+        lines.push(`f${fd++}`, `tIPv${s.family}`, `n${host}:${s.port}`);
+      }
+    }
+    if (lines.length === 0) throw Object.assign(new Error("exit 1"), { status: 1, stdout: "" });
+    return `${lines.join("\n")}\n`;
+  }
+
+  private ps(pid: number, field: (p: { cmdline: string; startedAt: number }) => string): string {
+    const proc = this.procs.get(pid);
+    if (!proc) throw Object.assign(new Error("exit 1"), { status: 1 });
+    return `${field(proc)}\n`;
+  }
+
+  /** Linux: /proc answers from the tables; running any program fails the test. */
+  linux(): Partial<AbsoluteToolIo> {
+    const inode = (s: ListenerSocket) => String(50_000 + this.sockets.indexOf(s));
+    const table = (family: 4 | 6) => [TCP_HEADER, ...this.sockets.filter((s) => s.family === family).map((s, i) =>
+      `   ${i}: ${procHex(s.address, family)}:${s.port.toString(16).toUpperCase().padStart(4, "0")} ${"0".repeat(family === 4 ? 8 : 32)}:0000 0A ` +
+      `00000000:00000000 00:00000000 00000000  1000        0 ${inode(s)} 1 0000000000000000 100 0 0 10 0`), ""].join("\n");
+    return {
+      platform: "linux",
+      endianness: "LE",
+      run: (file, args) => {
+        this.runs.push({ file, args });
+        throw new Error(`the Linux readers must not run ${file}`);
+      },
+      readFile: (path) => {
+        this.reads.push(path);
+        if (path === "/proc/net/tcp") return table(4);
+        if (path === "/proc/net/tcp6") return table(6);
+        const m = /^\/proc\/([0-9]+)\/(stat|cmdline)$/.exec(path);
+        const proc = m ? this.procs.get(Number(m[1])) : undefined;
+        if (!m || !proc) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+        if (m[2] === "cmdline") return `${proc.cmdline.split(" ").join("\u0000")}\u0000`;
+        return `${m[1]} (node) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 11 0 ${proc.startedAt * 100} 0 0`;
+      },
+      readDir: (path) => {
+        if (path === "/proc") return [...this.procs.keys()].map(String);
+        const m = /^\/proc\/([0-9]+)\/fd$/.exec(path);
+        if (!m) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+        return this.sockets.filter((s) => s.pid === Number(m[1])).map((s) => inode(s));
+      },
+      readLink: (path) => `socket:[${path.split("/").pop()}]`,
+    };
+  }
+}
+
+/** A fetch that records each call and answers 200. */
+function recorder() {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    return new Response("{}", { status: 200 });
+  }) as unknown as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+const AUTH: RequestInit = { method: "POST", headers: { Authorization: "Basic YWRtaW46eA==" } };
+const local = (host = "127.0.0.1") => ({ httpUrl: `http://${host}:${HTTP_PORT}`, opsUrl: `http://${host}:${OPS_PORT}` });
+
+async function refusalOf(send: Promise<Response>): Promise<InstanceGuardRefusal> {
+  try {
+    await send;
+  } catch (err) {
+    if (err instanceof InstanceGuardRefusal) return err;
+    throw err;
+  }
+  throw new Error("the guarded fetch sent the request");
+}
+
+// ─── The listener table keeps each socket's address and family ───────────────
+
+// Captured from macOS `/usr/sbin/lsof -nP -iTCP:<four ports> -sTCP:LISTEN -Fptn`
+// against one process listening on 127.0.0.1, [::1], [::] and 0.0.0.0.
+const LSOF_FOUR = "p16102\nf12\ntIPv4\nn127.0.0.1:53531\nf13\ntIPv6\nn[::1]:53532\nf14\ntIPv6\nn*:53533\nf15\ntIPv4\nn*:53534\n";
+
+describe("listener table: sockets with their bound address", () => {
+  test("lsof -Fptn output yields each socket's port, pid, address and family", () => {
+    expect(parseLsofListenerSockets(LSOF_FOUR)).toEqual([
+      { port: 53531, pid: 16102, address: "127.0.0.1", family: 4 },
+      { port: 53532, pid: 16102, address: "::1", family: 6 },
+      { port: 53533, pid: 16102, address: "::", family: 6 },
+      { port: 53534, pid: 16102, address: "0.0.0.0", family: 4 },
+    ]);
+  });
+
+  test("lsof output with a name and no family, or a pid that is not a number, is unusable", () => {
+    expect(parseLsofListenerSockets("p1\nf3\nn127.0.0.1:80\n")).toBeNull();
+    expect(parseLsofListenerSockets("px\nf3\ntIPv4\nn127.0.0.1:80\n")).toBeNull();
+    expect(parseLsofListenerSockets("p1\nf3\ntIPv6\nn::1:80\n")).toBeNull();
+  });
+
+  test("/proc/net/tcp and tcp6 addresses decode to the bound address (little-endian host)", () => {
+    expect(decodeProcNetAddress("0100007F", 4, "LE")).toBe("127.0.0.1");
+    expect(decodeProcNetAddress("00000000", 4, "LE")).toBe("0.0.0.0");
+    expect(decodeProcNetAddress("00000000000000000000000001000000", 6, "LE")).toBe("::1");
+    expect(decodeProcNetAddress("00000000000000000000000000000000", 6, "LE")).toBe("::");
+    expect(decodeProcNetAddress("0000000000000000FFFF00000100007F", 6, "LE")).toBe("::ffff:7f00:1");
+    expect(decodeProcNetAddress("7F000001", 4, "BE")).toBe("127.0.0.1");
+    expect(decodeProcNetAddress("0100007", 4, "LE")).toBeNull();
+  });
+
+  test("a /proc/net/tcp6 LISTEN row keeps its inode, port and address", () => {
+    const table = `${TCP_HEADER}\n   0: 00000000000000000000000001000000:4DBE 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 777 1 0 100 0 0 10 0\n`;
+    expect(parseProcNetTcpListenSockets(table, [19902], 6, "LE")).toEqual([{ inode: "777", port: 19902, address: "::1", family: 6 }]);
+    expect(parseProcNetTcpListenSockets(table, [19903], 6, "LE")).toEqual([]);
+  });
+
+  test("one lsof run, at its absolute path, reads both ports", () => {
+    const host = FakeHost.harper();
+    const read = readTcpListenerSockets([HTTP_PORT, OPS_PORT], host.darwin());
+    expect(host.runs).toEqual([{ file: LSOF_PATH, args: lsofListenerSocketArgs([HTTP_PORT, OPS_PORT]) }]);
+    expect(lsofListenerSocketArgs([HTTP_PORT, OPS_PORT])).toEqual(["-nP", `-iTCP:${HTTP_PORT},${OPS_PORT}`, "-sTCP:LISTEN", "-Fptn"]);
+    expect(read.kind === "sockets" && read.sockets.length).toBe(2);
+  });
+
+  test("on Linux one pass over /proc reads both ports and names each socket's owner and address", () => {
+    const host = FakeHost.harper("::1", 6);
+    expect(readTcpListenerSockets([HTTP_PORT, OPS_PORT], host.linux())).toEqual({
+      kind: "sockets",
+      sockets: [
+        { port: HTTP_PORT, pid: 4242, address: "::1", family: 6 },
+        { port: OPS_PORT, pid: 4242, address: "::1", family: 6 },
+      ],
+    });
+    expect(host.runs).toEqual([]);
+  });
+});
+
+// ─── The proof threads the address and family through to the send ───────────
+
+describe("a send connects to exactly the address the proof covered", () => {
+  test("a listener bound to another address on the port is refused before any request", async () => {
+    const host = new FakeHost().start(4242, HARPER).listen(4242, HTTP_PORT, "127.0.0.2", 4).listen(4242, OPS_PORT, "127.0.0.1", 4);
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
+    const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+    expect(refusal.code).toBe("unproven_local_instance");
+    expect(refusal.state).toContain("does not accept connections to 127.0.0.1 (IPv4)");
+    expect(calls).toEqual([]);
+  });
+
+  test("an IPv4 listener does not accept an IPv6 destination, and an IPv6 loopback listener does not accept IPv4", async () => {
+    for (const [listener, family, url] of [
+      ["0.0.0.0", 4, "[::1]"],
+      ["::1", 6, "127.0.0.1"],
+    ] as const) {
+      const host = FakeHost.harper(listener, family);
+      const { calls, fetchImpl } = recorder();
+      const send = createGuardedInstanceFetch("--admin-pass-file", local(url), { fetchImpl, io: host.darwin() });
+      const refusal = await refusalOf(send(`http://${url}:${HTTP_PORT}/Agent`, AUTH));
+      expect(refusal.state).toContain("does not accept connections to");
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test("[::1] is a loopback destination, proven against an IPv6 listener and sent to [::1]", async () => {
+    const host = FakeHost.harper("::1", 6);
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local("[::1]"), { fetchImpl, io: host.darwin() });
+    await send(`http://[::1]:${HTTP_PORT}/Agent`, AUTH);
+    expect(calls.map((c) => c.url)).toEqual([`http://[::1]:${HTTP_PORT}/Agent`]);
+  });
+
+  test("localhost is proven and sent as 127.0.0.1; an IPv6 wildcard listener accepts it", async () => {
+    const host = FakeHost.harper("::", 6);
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local("localhost"), { fetchImpl, io: host.darwin() });
+    await send(`http://localhost:${HTTP_PORT}/Agent?x=1`, AUTH);
+    expect(calls.map((c) => c.url)).toEqual([`http://127.0.0.1:${HTTP_PORT}/Agent?x=1`]);
+  });
+
+  test("a path that starts with // stays on the proven address", async () => {
+    const host = FakeHost.harper();
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
+    await send(`http://127.0.0.1:${HTTP_PORT}//host-b.example/Agent`, AUTH);
+    expect(new URL(calls[0].url).host).toBe(`127.0.0.1:${HTTP_PORT}`);
+  });
+});
+
+// ─── lsof and ps by absolute path ─────────────────────────────────────────────
+
+describe("lsof and ps run by absolute path", () => {
+  test("every program the proof and its rechecks run is /usr/sbin/lsof or /bin/ps", async () => {
+    const host = FakeHost.harper();
+    const { fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
+    await send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH);
+    await send(`http://127.0.0.1:${OPS_PORT}/`, AUTH);
+    expect(host.runs.length).toBeGreaterThan(0);
+    expect([...new Set(host.runs.map((r) => r.file))].sort()).toEqual([PS_PATH, LSOF_PATH].sort());
+  });
+
+  test("the real readers, in a process whose PATH puts its own lsof and ps first, never run them", () => {
+    const dir = tempDir("flair-3232-path-");
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const marker = join(dir, "path-tool-ran");
+    for (const tool of ["lsof", "ps"]) {
+      writeFileSync(join(bin, tool), `#!/bin/sh\necho ${tool} >> "${marker}"\nexit 1\n`, { mode: 0o755 });
+    }
+    // A Harper-shaped entry path, so the real command-line check passes for this child.
+    const entryDir = join(dir, "node_modules", "harper", "dist", "bin");
+    mkdirSync(entryDir, { recursive: true });
+    const entry = join(entryDir, "harper.js");
+    const proofModule = join(import.meta.dir, "..", "..", "src", "lib", "instance-listener-proof.ts");
+    writeFileSync(entry, [
+      `import { createServer } from "node:net";`,
+      `import { proveInstanceListeners } from ${JSON.stringify(proofModule)};`,
+      `const listen = () => new Promise((resolve) => { const s = createServer(); s.listen(0, "127.0.0.1", () => resolve(s)); });`,
+      `const [h, o] = [await listen(), await listen()];`,
+      `const ep = (label, s) => ({ label, origin: "http://127.0.0.1:" + s.address().port, port: s.address().port, address: "127.0.0.1", family: 4 });`,
+      `const proof = proveInstanceListeners(ep("HTTP", h), ep("ops", o));`,
+      `console.log(JSON.stringify({ pid: process.pid, proof }));`,
+      `h.close(); o.close();`,
+    ].join("\n"));
+    const run = spawnSync(process.execPath, [entry], {
+      argv0: "bun",
+      env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, FLAIR_TEST_ALLOW_BUN_HARPER: "listener proof readers under a shadowed PATH, flair#3232" },
+      encoding: "utf-8",
+      timeout: 30_000,
+    });
+    expect(run.status, run.stderr).toBe(0);
+    let ran = "";
+    try {
+      ran = readFileSync(marker, "utf-8");
+    } catch (err: any) {
+      if (err?.code !== "ENOENT") throw err;
+    }
+    expect(ran).toBe("");
+    const { pid, proof } = JSON.parse(run.stdout.trim());
+    expect(proof.kind, JSON.stringify(proof)).toBe("proven");
+    expect(proof.pid).toBe(pid);
+  }, 40_000);
+});
+
+// ─── Cadence: one full proof per guard, one read per send ─────────────────────
+
+describe("cadence", () => {
+  const SENDS = 10;
+
+  test("macOS: one full proof, then each send runs lsof once (both ports) and ps once (birth)", async () => {
+    const host = FakeHost.harper();
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
+    await send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH);
+    const afterFirst = host.runs.length;
+    for (let i = 1; i < SENDS; i++) await send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH);
+    expect(calls.length).toBe(SENDS);
+    expect((host.runs.length - afterFirst) / (SENDS - 1)).toBe(2);
+    expect(host.count(LSOF_PATH)).toBe(2 + SENDS);
+    expect(host.count(PS_PATH, "lstart=")).toBe(2 + SENDS);
+    expect(host.count(PS_PATH, "command=")).toBe(1);
+  });
+
+  test("Linux: no program runs; one full proof, then one listener-table read per send", async () => {
+    const host = FakeHost.harper();
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("HDB_ADMIN_PASSWORD", local(), { fetchImpl, io: host.linux() });
+    for (let i = 0; i < SENDS; i++) await send(`http://127.0.0.1:${OPS_PORT}/`, AUTH);
+    expect(calls.length).toBe(SENDS);
+    expect(host.runs).toEqual([]);
+    expect(host.reads.filter((p) => p === "/proc/net/tcp").length).toBe(2 + SENDS);
+    expect(host.reads.filter((p) => p.endsWith("/cmdline")).length).toBe(1);
+  });
+});
+
+// ─── A listener that changes after the proof ──────────────────────────────────
+
+describe("a listener that changes between the proof and a send", () => {
+  test("a new process under the same pid (a later start time) refuses that send and every later one", async () => {
+    const host = FakeHost.harper();
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
+    await send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH);
+    host.replace(4242);
+    const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+    expect(refusal.state).toContain("changed since this command checked it");
+    const runs = host.runs.length;
+    await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+    expect(host.runs.length).toBe(runs);
+    expect(calls.length).toBe(1);
+  });
+
+  test("a port taken over by another process refuses the send", async () => {
+    const host = FakeHost.harper();
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("--admin-pass", local(), { fetchImpl, io: host.linux() });
+    await send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH);
+    host.start(5151, HARPER);
+    host.sockets = host.sockets.map((s) => (s.port === OPS_PORT ? { ...s, pid: 5151 } : s));
+    const refusal = await refusalOf(send(`http://127.0.0.1:${OPS_PORT}/`, AUTH));
+    expect(refusal.state).toBe("is now held by process 5151, not process 4242, which this command checked");
+    expect(calls.length).toBe(1);
+  });
+});
+
+// ─── The intent rule: each credential source against each destination class ──
+
+type Outcome = "sent" | "refused";
+
+const CLASSES: Array<{ name: string; destination: { httpUrl: string; opsUrl: string }; host: () => FakeHost; operator: Outcome; ambient: Outcome }> = [
+  { name: "loopback, one Harper process", destination: local(), host: () => FakeHost.harper(), operator: "sent", ambient: "sent" },
+  {
+    name: "non-loopback http",
+    destination: { httpUrl: "http://host-a.example:9926", opsUrl: "http://host-a.example:9925" },
+    host: () => new FakeHost(), operator: "refused", ambient: "refused",
+  },
+  {
+    name: "non-loopback https, ops on the same host",
+    destination: { httpUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925" },
+    host: () => new FakeHost(), operator: "sent", ambient: "refused",
+  },
+  {
+    name: "non-loopback https, ops on another host",
+    destination: { httpUrl: "https://host-a.example", opsUrl: "https://host-b.example:9925" },
+    host: () => new FakeHost(), operator: "refused", ambient: "refused",
+  },
+  {
+    name: "loopback port published by docker-proxy",
+    destination: local(),
+    host: () => new FakeHost().start(700, DOCKER_PROXY).listen(700, HTTP_PORT, "127.0.0.1", 4).listen(700, OPS_PORT, "127.0.0.1", 4),
+    operator: "refused", ambient: "refused",
+  },
+];
+
+const SOURCES: AdminCredentialSource[] = [...OPERATOR_SUPPLIED_SOURCES, ...AMBIENT_SOURCES];
+
+describe("intent rule: credential source x destination", () => {
+  for (const cls of CLASSES) {
+    for (const source of SOURCES) {
+      const operator = (OPERATOR_SUPPLIED_SOURCES as readonly string[]).includes(source);
+      const expected = operator ? cls.operator : cls.ambient;
+      test(`${source} to ${cls.name}: ${expected}`, async () => {
+        const host = cls.host();
+        const { calls, fetchImpl } = recorder();
+        const send = createGuardedInstanceFetch(source, cls.destination, { fetchImpl, io: host.darwin() });
+        const target = `${cls.destination.httpUrl}/Agent`;
+        if (expected === "sent") {
+          await send(target, AUTH);
+          expect(calls.length).toBe(1);
+          expect((calls[0].init.headers as Record<string, string>).Authorization).toBe("Basic YWRtaW46eA==");
+          return;
+        }
+        const refusal = await refusalOf(send(target, AUTH));
+        expect(calls).toEqual([]);
+        for (const part of [refusal.actor, refusal.state, refusal.remedy]) {
+          expect(part.length).toBeGreaterThan(0);
+          expect(refusal.message).toContain(part);
+        }
+        if (!operator && cls.name.startsWith("non-loopback")) {
+          expect(refusal.remedy).toBe("Give this command the remote instance's admin password with --admin-pass-file <path>.");
+        }
+      });
+    }
+  }
+
+  test("the rule itself: loopback needs the proof, operator-supplied https is remote, ambient non-loopback is refused", () => {
+    expect(decideCredentialDestination("--admin-pass", local()).kind).toBe("prove-local");
+    expect(decideCredentialDestination("--admin-pass-file", { httpUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925" }))
+      .toEqual({ kind: "remote", httpOrigin: "https://host-a.example", opsOrigin: "https://host-a.example:9925" });
+    const ambient = decideCredentialDestination("~/.flair/admin-pass", { httpUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925" });
+    expect(ambient.kind === "refused" && ambient.actor).toBe("the admin credential from ~/.flair/admin-pass");
+  });
+
+  test("a source outside the two command-line flags counts as ambient", () => {
+    const decision = decideCredentialDestination("--ops-target" as AdminCredentialSource, { httpUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925" });
+    expect(decision.kind).toBe("refused");
+  });
+
+  test("a loopback endpoint over https, two endpoints on one port, and a URL with a user name are refused", () => {
+    expect(decideCredentialDestination("--admin-pass", { httpUrl: "https://127.0.0.1:9926", opsUrl: "http://127.0.0.1:9925" }).kind).toBe("refused");
+    expect(decideCredentialDestination("--admin-pass", { httpUrl: "http://127.0.0.1:9926", opsUrl: "http://127.0.0.1:9926" }).kind).toBe("refused");
+    const withUser = decideCredentialDestination("--admin-pass", { httpUrl: "https://user-a:pw@host-a.example", opsUrl: "https://host-a.example:9925" });
+    expect(withUser.kind === "refused" && withUser.state).toBe("carries a user name or password in its URL");
+    expect(JSON.stringify(withUser)).not.toContain("pw");
+  });
+});
+
+// ─── The seam itself ──────────────────────────────────────────────────────────
+
+describe("guarded fetch", () => {
+  test("every send goes out with redirect: error, whatever the caller passed", async () => {
+    const host = FakeHost.harper();
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
+    await send(`http://127.0.0.1:${HTTP_PORT}/Agent`, { ...AUTH, redirect: "follow" });
+    const remote = createGuardedInstanceFetch("--admin-pass", { httpUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925" }, { fetchImpl });
+    await remote("https://host-a.example/Agent", { ...AUTH, redirect: "manual" });
+    expect(calls.map((c) => c.init.redirect)).toEqual(["error", "error"]);
+  });
+
+  test("a request to an origin other than the guard's two endpoints is refused", async () => {
+    const { calls, fetchImpl } = recorder();
+    const remote = createGuardedInstanceFetch("--admin-pass", { httpUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925" }, { fetchImpl });
+    const refusal = await refusalOf(remote("https://host-b.example/Agent", AUTH));
+    expect(refusal.actor).toBe("this request's destination https://host-b.example");
+    const host = FakeHost.harper();
+    const loopback = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
+    await refusalOf(loopback("http://127.0.0.1:9999/Agent", AUTH));
+    expect(host.runs).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  test("a refused proof refuses every later send without reading the OS again", async () => {
+    const host = new FakeHost();
+    const { calls, fetchImpl } = recorder();
+    const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
+    const first = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+    expect(first.actor).toBe(`HTTP port ${HTTP_PORT}`);
+    expect(first.state).toBe("has no listening process this CLI can see");
+    expect(first.message).toBe(
+      `unproven_local_instance: refusing to send the admin credential to http://127.0.0.1:${HTTP_PORT}: ${first.actor} ${first.state}. ${first.remedy}`,
+    );
+    const runs = host.runs.length;
+    await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+    expect(host.runs.length).toBe(runs);
+    expect(calls).toEqual([]);
+  });
+});
