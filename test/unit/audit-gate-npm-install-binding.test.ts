@@ -503,12 +503,21 @@ describe.each(SUBJECTS)("root npm-install binding — $name", (subject) => {
           expectBindingRefusal(res, subject, nearerDetail(nestedNode), { node: "none" });
         }, 30_000);
 
-        it("refuses an empty nearer directory rather than admitting the hoisted copy", () => {
-          const { res, answer } = nearer((dir) => {
-            mkdirSync(dir, { recursive: true });
+        it("refuses an empty nearer directory even though Node loads the hoisted copy (fail closed)", () => {
+          const observed = { answer: null as string | null, hoistedIndex: "" };
+          const res = run({
+            tree: hoistedTree(),
+            npm: advisory(subject.ghsa, subject.pkgName, subject.severity, [hoisted]),
+            after: (root, prefixes) => {
+              const prefix = prefixes["npm-install"]!;
+              mkdirSync(join(prefix, ...nestedNode.split("/")), { recursive: true });
+              observed.hoistedIndex = join(prefix, hoisted, "index.js");
+              writeFileSync(observed.hoistedIndex, "module.exports = {};\n");
+              observed.answer = nodeAnswer(root, prefixes);
+            },
           });
-          console.log(`[${subject.name}/${path.name}] empty nearer directory`, res.status, summary(res), `node -> ${answer}`);
-          expect(answer).toBe(null);
+          console.log(`[${subject.name}/${path.name}] empty nearer directory`, res.status, summary(res), `node -> ${observed.answer}`);
+          expect(observed.answer).toBe(observed.hoistedIndex);
           expect(res.status).toBe(1);
           expectBindingRefusal(res, subject, nearerDetail(nestedNode), { node: "none" });
         }, 30_000);
