@@ -366,7 +366,7 @@ describe("flair#2296: flair reembed", () => {
     expect(rAll.out).not.toContain("Admin password required");
     for (const row of beforeAll.values()) await expectOnlyEmbeddingChanged(row);
 
-    // 2. Single-agent path (reads adminPassSingle ~ line 378)
+    // 2. Single-agent path (reads adminPassSingle)
     const beforeSingle = await seedRows([fixtureRow("fallback-single", agentC.id)]);
     const rSingle = runReembed(["--agent", agentC.id, "--batch-size", "1", "--delay-ms", "0"], { env: fallbackEnv });
     expect(rSingle.code, rSingle.out).toBe(0);
