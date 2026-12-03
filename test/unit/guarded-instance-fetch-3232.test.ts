@@ -529,8 +529,8 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
       expect(proof.kind === "unproven" && proof.actor).toBe(`process 4242, listening on ops port ${OPS_PORT}`);
       expect(proof.kind === "unproven" && proof.state).toStartWith(`is bound to the IPv${family} wildcard (${opsListener}); on this platform (darwin)`);
       expect(proof.kind === "unproven" && proof.remedy).toBe(
-        `Bind Harper's ops listener to ${httpAddress} (flair init --ops-bind ${httpAddress}, persisted in config.yaml as opsBind) ` +
-        `and point this command at ${httpAddress}, then re-run it.`);
+        `Bind Harper's ops listener to ${httpAddress}: run flair init --ops-bind ${httpAddress} (persisted as opsBind), ` +
+        `make sure FLAIR_OPS_BIND is not set to a wider address, then flair restart, and point this command at ${httpAddress}.`);
     }
   });
 

@@ -82,10 +82,11 @@ function wildcardOf(family: 4 | 6): string {
  * the endpoint's family and is bound to that exact address, or, on Linux only,
  * to that family's wildcard (`0.0.0.0`, `::`). A socket of the other family
  * never counts. Why it splits by platform: on Linux the listener table lists
- * every socket, and a socket whose owner cannot be inspected already refuses
- * the whole read; on every other platform (macOS included) the table shows
- * only this user's sockets, so a wildcard listener there cannot prove it is
- * the only listener that would receive the connection.
+ * every socket in this CLI's network namespace, and a socket whose owner
+ * cannot be inspected already refuses the whole read; on every other platform
+ * (macOS included) `lsof` may omit sockets the caller cannot inspect, so a
+ * wildcard listener there cannot prove it is the only listener that would
+ * receive the connection.
  */
 export function socketAccepts(
   socket: Pick<ListenerSocket, "address" | "family">,
@@ -108,10 +109,12 @@ function describeSockets(sockets: ListenerSocket[]): string {
 
 /** The remedy for a listener that is not bound to `endpoint`'s exact address. */
 function bindExactlyRemedy(endpoint: LoopbackEndpoint): string {
-  const how = endpoint.label === "ops"
-    ? ` (flair init --ops-bind ${endpoint.address}, persisted in config.yaml as opsBind)`
-    : "";
-  return `Bind Harper's ${endpoint.label} listener to ${endpoint.address}${how} and point this command at ${endpoint.address}, then re-run it.`;
+  const a = endpoint.address;
+  if (endpoint.label === "ops") {
+    return `Bind Harper's ops listener to ${a}: run flair init --ops-bind ${a} (persisted as opsBind), ` +
+      `make sure FLAIR_OPS_BIND is not set to a wider address, then flair restart, and point this command at ${a}.`;
+  }
+  return `Bind Harper's HTTP listener to ${a} and point this command at ${a}, then re-run it.`;
 }
 
 /**
