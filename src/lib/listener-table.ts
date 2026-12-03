@@ -312,7 +312,7 @@ export function readProcessBirth(pid: number, io: Partial<ListenerTableIo> = {})
 // The readers above name the processes listening on a port. The reader below
 // also keeps each socket's bound local address and its family, so a caller can
 // require a socket of the destination's family bound to the destination address
-// or to that family's wildcard.
+// (instance-listener-proof.ts also counts that family's wildcard, on Linux only).
 // It reads several ports in one pass, and it runs lsof and ps by absolute path
 // (LSOF_PATH, PS_PATH), never through a PATH lookup.
 

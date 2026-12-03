@@ -1096,6 +1096,14 @@ export interface StartHarperOptions {
    * TLS MQTT listeners (1883/8883, shared ports) stay off either way.
    */
   mqttWebSocket?: boolean;
+  /**
+   * Bind the operations API to this exact address (`OPERATIONSAPI_NETWORK_PORT`
+   * as `host:port`, the shape a production spawn writes) instead of the bare
+   * port, which Harper binds on its wildcard. Default unset: the bare port, as
+   * for every existing call site. Only `127.0.0.1`, so the returned `opsURL`
+   * stays the address the listener is bound to. Refused in external mode.
+   */
+  opsBindHost?: "127.0.0.1";
 }
 
 export function applyMultiWorkerUnsafeSpawnOption(
@@ -1170,6 +1178,9 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
     }
     if (opts.multiWorkerUnsafe === false) {
       throw new Error("[harper-lifecycle] refused fixture requires local spawn; external HARPER_HTTP_URL cannot honor multiWorkerUnsafe: false");
+    }
+    if (opts.opsBindHost !== undefined) {
+      throw new Error(`[harper-lifecycle] refused fixture requires local spawn; external HARPER_HTTP_URL cannot honor opsBindHost: ${opts.opsBindHost}`);
     }
     const httpURL = HARPER_HTTP_URL;
     const opsURL = HARPER_OPS_URL_ENV ?? httpURL.replace(/:(\d+)($|\/)/, (_, port, rest) => `:${Number(port) - 1}${rest}`);
@@ -1336,7 +1347,7 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
     const [httpPort, opsPort] = await getFreePorts(2);
     const env: Record<string, string> = {
       ...baseEnv,
-      OPERATIONSAPI_NETWORK_PORT: String(opsPort),
+      OPERATIONSAPI_NETWORK_PORT: opts.opsBindHost === undefined ? String(opsPort) : `${opts.opsBindHost}:${opsPort}`,
       // ops-nv9d slice 2: the HTTP bind is host-qualified (host:port), the same
       // shape a production spawn writes. Loopback so the ephemeral test-Harper
       // is reachable at the 127.0.0.1 URL this helper probes.
