@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error — plain .mjs helper, no type declarations by design.
-import { validateAllowlist, lifetimeCapsFromPolicy } from "../../scripts/audit-gate.mjs";
+import { validateAllowlist, lifetimeCapsFromPolicy, resolveConsumerChain } from "../../scripts/audit-gate.mjs";
 import {
   ALLOWLIST,
   pkg,
@@ -894,4 +894,57 @@ describe("the npm-install binding predicate is deny-by-default", () => {
     });
     expect(problems).not.toContain("npm-install exception");
   });
+});
+
+describe("dependency chain names may not be `.` or `..` (#3229)", () => {
+  const entryFor = (chain: string) => ({ ...npmEntry(SUBJECTS[1]!), introducedBy: chain });
+  const problemsFor = (chain: string) => {
+    const allowlist = { policy: ALLOWLIST.policy, entries: [entryFor(chain)] };
+    const caps = lifetimeCapsFromPolicy(allowlist, []);
+    return validateAllowlist(allowlist, new Date("2026-12-02"), caps).join("\n");
+  };
+  const input = { package: "@tpsdev-ai/flair" };
+  // The chain check validates the names before touching the install tree, so a
+  // prefix that does not exist still distinguishes `invalid ... dependency chain`
+  // from the resolution failure the accepted names reach.
+  const chainError = (chain: string) => {
+    try {
+      resolveConsumerChain("/nonexistent-fixture-prefix", entryFor(chain), input, "validate.js");
+      return "";
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
+
+  const BAD = [
+    "@tpsdev-ai/flair -> .. -> validate.js",
+    "@tpsdev-ai/flair -> . -> validate.js",
+    "@tpsdev-ai/flair -> @scope/.. -> validate.js",
+    "@tpsdev-ai/flair -> @../x -> validate.js",
+    "@tpsdev-ai/flair -> @./x -> validate.js",
+    "@tpsdev-ai/flair -> @scope/. -> validate.js",
+  ];
+  const GOOD = [
+    "@tpsdev-ai/flair -> @scope/pkg -> validate.js",
+    "@tpsdev-ai/flair -> a.b -> validate.js",
+    "@tpsdev-ai/flair -> a..b -> validate.js",
+  ];
+
+  for (const chain of BAD) {
+    it(`refuses ${JSON.stringify(chain)} at validation`, () => {
+      expect(problemsFor(chain)).toContain("exactly one dependency chain");
+    });
+    it(`refuses ${JSON.stringify(chain)} at the chain check`, () => {
+      expect(chainError(chain)).toContain("invalid @tpsdev-ai/flair dependency chain");
+    });
+  }
+
+  for (const chain of GOOD) {
+    it(`accepts ${JSON.stringify(chain)} at validation`, () => {
+      expect(problemsFor(chain)).not.toContain("exactly one dependency chain");
+    });
+    it(`accepts ${JSON.stringify(chain)} at the chain check`, () => {
+      expect(chainError(chain)).not.toContain("invalid @tpsdev-ai/flair dependency chain");
+    });
+  }
 });

@@ -941,6 +941,11 @@ export function validateAllowlist(allowlist, today, enforcedCaps) {
       }
       if (typeof entry.version !== "string" || !entry.version.trim()) {
         problems.push(`${where}: an npm-install exception must declare the exact "version" it was reviewed at`);
+      } else if (!isExactVersion(entry.version)) {
+        problems.push(
+          `${where}: an npm-install exception must declare the exact "version" it was reviewed at, ` +
+            `not the value ${JSON.stringify(entry.version)}`,
+        );
       }
       if (!isSingleConsumerChain(entry.introducedBy)) {
         problems.push(`${where}: an npm-install exception must declare exactly one dependency chain in "introducedBy"`);
@@ -1464,7 +1469,21 @@ export function vendorPinnedNodeProblems(adv, npmPrefix, entry = undefined) {
   return problems;
 }
 
-const PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/;
+const PACKAGE_NAME_PATTERN = /^(?:@([a-z0-9._-]+)\/)?([a-z0-9._-]+)$/;
+
+/**
+ * True when `value` names a package, in the chain's lowercase `name` or
+ * `@scope/name` shape, whose scope and unscoped parts are not `.` or `..`.
+ * The unscoped part is joined onto a `node_modules` (or `@scope`) path, where
+ * `.` names that directory itself and `..` steps out of it. This guard refuses
+ * the same values as a scope too.
+ */
+function isChainPackageName(value) {
+  const match = typeof value === "string" ? PACKAGE_NAME_PATTERN.exec(value) : null;
+  if (!match) return false;
+  const [, scope, unscoped] = match;
+  return scope !== "." && scope !== ".." && unscoped !== "." && unscoped !== "..";
+}
 
 /**
  * True when an entry is bound to a consumer chain: an npm-install record that
@@ -1480,7 +1499,7 @@ export function npmInstallBindingRequired(entry) {
 function isSingleConsumerChain(value) {
   if (typeof value !== "string" || value.includes(";")) return false;
   const chain = value.split(" -> ");
-  return chain.length >= 2 && chain.every((pkg) => PACKAGE_NAME_PATTERN.test(pkg));
+  return chain.length >= 2 && chain.every((pkg) => isChainPackageName(pkg));
 }
 
 /**
@@ -1491,12 +1510,12 @@ function isSingleConsumerChain(value) {
  * it and resolve on disk, found by walking up from the requiring package's
  * directory. Throws on any break in the chain.
  */
-function resolveConsumerChain(npmPrefix, entry, input, advPackage) {
+export function resolveConsumerChain(npmPrefix, entry, input, advPackage) {
   const chain = entry.introducedBy.split(" -> ");
   if (chain.length < 2 || chain[0] !== input.package ||
       (input.vendor !== undefined && chain[1] !== input.vendor) ||
       chain.at(-1) !== advPackage ||
-      !chain.every((pkg) => PACKAGE_NAME_PATTERN.test(pkg))) {
+      !chain.every((pkg) => isChainPackageName(pkg))) {
     throw new Error(`invalid ${input.package} dependency chain`);
   }
   const prefix = resolve(npmPrefix);
