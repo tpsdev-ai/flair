@@ -375,6 +375,19 @@ describe("flair#3068 — memory.get() rejects on an error response", () => {
 });
 
 describe("flair#3236 — admin.principal() rejects when the Agent read fails", () => {
+  const ENV = "FLAIR_ADMIN_AGENTS";
+  let savedAdminAgents: string | undefined;
+
+  beforeEach(() => {
+    savedAdminAgents = process.env[ENV];
+    delete process.env[ENV];
+  });
+
+  afterEach(() => {
+    if (savedAdminAgents === undefined) delete process.env[ENV];
+    else process.env[ENV] = savedAdminAgents;
+  });
+
   it("rejects a 503 Response instead of reporting an absent row", async () => {
     const server = fakeServer({
       Agent: agentReadStub(() => new Response(JSON.stringify({ error: "unavailable" }), { status: 503 })),

@@ -262,37 +262,63 @@ async function facadePrincipal(agentId) {
 }
 
 /**
- * flair#3236 — the package-root exports must BE the functions Flair's auth
- * path loaded, not wrapper copies. Runs inside the Harper process: the package
- * root is the import an embedding application uses, while the auth-path and
- * principal-status modules are the built files Flair's own component loaded
- * (relative paths bypass the package `exports` gate, as the /mcp ops above do).
+ * flair#3236 — the package root re-exports the same implementations Flair's
+ * auth path uses. Harper loads the component's own module instance, so the
+ * package root and the auth path are not one module cache; the test compares
+ * their answers row by row instead of comparing function objects. Runs inside
+ * the Harper process under Node: the package root is the import an embedding
+ * application uses, while the auth-path and principal-status modules are the
+ * built files Flair's own component loaded.
  */
 async function packagePredicateIdentity() {
-  // Bun keeps a bare package specifier's module cache separate from the files a
-  // component loads, so comparing the bare import against Flair's own modules
-  // would compare two copies of the same build. Resolve the package's `main` as
-  // a file through this application's node_modules and compare it with the
-  // modules Flair's auth path loaded (the component's real paths).
-  const pkgUrl = new URL("../node_modules/@tpsdev-ai/flair/dist/resources/in-process-api.js", import.meta.url).href;
-  const realPkgUrl = import.meta.resolve("@tpsdev-ai/flair");
-  const authUrl = new URL("./agent-auth.js", realPkgUrl).href;
-  const statusUrl = new URL("../src/lib/principal-status.js", realPkgUrl).href;
-  const pkg = await import(pkgUrl);
-  const authPath = await import(authUrl);
-  const statusPath = await import(statusUrl);
-  return {
-    adminType: typeof agentIsAdmin,
-    deactivatedType: typeof isPrincipalDeactivated,
-    adminIdentity: pkg.agentIsAdmin === authPath.agentIsAdmin,
-    deactivatedIdentity: pkg.isPrincipalDeactivated === statusPath.isPrincipalDeactivated,
-  };
+  const pkgUrl = import.meta.resolve("@tpsdev-ai/flair");
+  const authPath = await import(new URL("./agent-auth.js", pkgUrl).href);
+  const statusPath = await import(new URL("../src/lib/principal-status.js", pkgUrl).href);
+
+  const configuredId = "package-parity-configured-admin";
+  const saved = process.env.FLAIR_ADMIN_AGENTS;
+  process.env.FLAIR_ADMIN_AGENTS = configuredId;
+  let admin;
+  try {
+    const rows = [
+      { label: "role admin", id: "package-parity-1", row: { role: "admin" }, expected: true },
+      { label: "admin mirror without role", id: "package-parity-2", row: { role: "researcher", admin: true }, expected: false },
+      { label: "configured id, plain row", id: configuredId, row: { role: "researcher" }, expected: true },
+      { label: "plain row not named", id: "package-parity-3", row: { role: "researcher" }, expected: false },
+    ];
+    admin = rows.map(({ label, id, row, expected }) => ({
+      label,
+      expected,
+      bare: agentIsAdmin(id, row),
+      loaded: authPath.agentIsAdmin(id, row),
+    }));
+  } finally {
+    if (saved === undefined) delete process.env.FLAIR_ADMIN_AGENTS;
+    else process.env.FLAIR_ADMIN_AGENTS = saved;
+  }
+
+  const deactivated = [
+    { label: "active", row: { status: "active" }, expected: false },
+    { label: "deactivated", row: { status: "deactivated" }, expected: true },
+    { label: "suspended", row: { status: "suspended" }, expected: true },
+    { label: "null status", row: { status: null }, expected: true },
+    { label: "absent status", row: {}, expected: false },
+  ].map(({ label, row, expected }) => ({
+    label,
+    expected,
+    bare: isPrincipalDeactivated(row),
+    loaded: statusPath.isPrincipalDeactivated(row),
+  }));
+
+  return { admin, deactivated };
 }
 
 /**
  * flair#3236 — a failed Agent read must reject `principal()`, not resolve to an
- * absent verdict. Wraps the real registry so only the Agent resource fails; the
- * facade still resolves against this Harper's registry and contexts.
+ * absent verdict. This substitutes a failing `Agent` class through
+ * `server.resources`: it proves the built facade resolves "Agent" through
+ * `server.resources` and rejects, with no verdict, when that resource's read
+ * fails. It does NOT fault the real Agent resource.
  */
 async function facadePrincipalWithFailedAgentRead(agentId) {
   const real = server.resources;

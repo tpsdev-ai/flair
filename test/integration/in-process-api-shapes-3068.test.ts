@@ -10,12 +10,12 @@
  *       absent id;
  *   (c) `memory.search({ limit })` resolves to at most `limit` rows when more
  *       match;
- *   (d) the package root exports `agentIsAdmin` and `isPrincipalDeactivated`
- *       as the same function objects Flair's auth path loaded;
+ *   (d) the package root re-exports the same implementations Flair's auth
+ *       path uses, answering every row alike;
  *   (e) `admin.principal(id)` resolves to Flair's `{ exists, admin, active }`
  *       verdict (flair#3236);
- *   (f) `admin.principal(id)` rejects, with no verdict, when the Agent read
- *       fails.
+ *   (f) `admin.principal(id)` rejects, with no verdict, when the Agent
+ *       resource it resolves through fails its read.
  *
  * Build prerequisite: dist/resources/*.js (`bun run build`).
  */
@@ -138,12 +138,16 @@ describe("flair#3068 — the facade's read methods return what they document", (
     expect(page.count, `memory.search({ limit: 2 }) returned ${page.count} rows: ${JSON.stringify(page.ids)}`).toBe(2);
   }, 120_000);
 
-  test("(d) the package root exports the functions Flair's auth path loaded", async () => {
-    const identity = await fleet("packagePredicateIdentity");
-    expect(identity.adminType).toBe("function");
-    expect(identity.deactivatedType).toBe("function");
-    expect(identity.adminIdentity, "the package main's agentIsAdmin is not the auth path's function object").toBe(true);
-    expect(identity.deactivatedIdentity, "the package main's isPrincipalDeactivated is not the auth path's function object").toBe(true);
+  test("(d) the package root re-exports the same implementations Flair's auth path uses", async () => {
+    const parity = await fleet("packagePredicateIdentity");
+    for (const row of parity.admin) {
+      expect(row.bare, `the package root's agentIsAdmin disagrees with the auth path on: ${row.label}`).toBe(row.loaded);
+      expect(row.bare, `agentIsAdmin(${row.label})`).toBe(row.expected);
+    }
+    for (const row of parity.deactivated) {
+      expect(row.bare, `the package root's isPrincipalDeactivated disagrees with the principal-status module on: ${row.label}`).toBe(row.loaded);
+      expect(row.bare, `isPrincipalDeactivated(${row.label})`).toBe(row.expected);
+    }
   }, 120_000);
 
   test("(e) admin.principal() resolves to Flair's verdict for a missing, admin, non-admin, deactivated and suspended agent", async () => {
@@ -171,7 +175,7 @@ describe("flair#3068 — the facade's read methods return what they document", (
     expect(await fleet("facadePrincipal", { agentId: suspended }), "suspended agent").toEqual({ exists: true, admin: false, active: false });
   }, 120_000);
 
-  test("(f) admin.principal() rejects, with no verdict, when the Agent read fails", async () => {
+  test("(f) admin.principal() rejects, with no verdict, when the Agent resource's read fails", async () => {
     const result = await fleet("facadePrincipalFailedRead", { agentId: AGENT });
     expect(result.rejected, `principal() resolved to ${JSON.stringify(result.value)} instead of rejecting`).toBe(true);
     expect(result.message).toMatch(/Agent\.get\(.*\) failed with HTTP 503/);
