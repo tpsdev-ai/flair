@@ -111,7 +111,7 @@ function describeSockets(sockets: ListenerSocket[]): string {
 function bindExactlyRemedy(endpoint: LoopbackEndpoint): string {
   const a = endpoint.address;
   if (endpoint.label === "ops") {
-    return `Bind that instance's ops listener to ${a} and restart it (FLAIR_OPS_BIND, if set in its environment, takes precedence over the configured bind and must not be wider), then point this command at ${a}.`;
+    return `Bind that instance's ops listener to ${a} and restart it, then point this command at ${a}.`;
   }
   return `Bind Harper's HTTP listener to ${a} and point this command at ${a}, then re-run it.`;
 }
