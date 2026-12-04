@@ -457,7 +457,7 @@ describe("flair#3236 — admin.principal() classifies the Agent read result", ()
     { label: "plain id", agentId: "plain", configured: false },
   ] as const;
 
-  it("maps every read-result shape to a row, an absent verdict, or a rejection", async () => {
+  it("maps each read-result shape to a row, an absent verdict, or a rejection", async () => {
     for (const identity of identities) {
       if (identity.configured) process.env[ENV] = identity.agentId;
       else delete process.env[ENV];
