@@ -11,7 +11,7 @@
  *   (c) `memory.search({ limit })` resolves to at most `limit` rows when more
  *       match;
  *   (d) the package root re-exports the same implementations Flair's auth
- *       path uses, answering every row alike;
+ *       path uses, answering each matrix row alike;
  *   (e) `admin.principal(id)` resolves to Flair's `{ exists, admin, active }`
  *       verdict (flair#3236);
  *   (f) `admin.principal(id)` rejects, with no verdict, when the Agent
