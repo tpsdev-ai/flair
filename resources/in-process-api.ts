@@ -146,12 +146,16 @@ export interface PrincipalVerdict {
  *
  *  - A ROW: a non-null object that is not an array, an `Error` or a `Response`,
  *    whose `id` is a string equal to the requested id and that carries no
- *    `error` field. Only a row resolves; the caller sees `exists: true`.
+ *    `error` field. Resolves to the row.
  *  - ABSENT: `null`, `undefined`, a 404 `Response`, or an `{ error, status: 404 }`
- *    object. Resolves to `null`; the caller sees `exists: false`.
+ *    object. Resolves to `null`.
  *  - Anything else throws, so no caller can mistake it for a missing record:
  *    an array, a primitive, an object with a missing or different `id`, an
  *    object carrying `error` with any other status, or a non-404 `Response`.
+ *
+ * Callers map these outcomes themselves: `admin.principal()` turns a row into
+ * `exists: true` and `null` into `exists: false`; the memory `get()` methods
+ * return the row or `null`.
  *
  * Harper record instances may carry their own prototype, so this does not
  * require `Object.prototype`.
