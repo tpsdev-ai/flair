@@ -64,9 +64,10 @@ export type { CallContext };
 // ─── Co-hosted identity rules (flair#3236) ───────────────────────────────────
 //
 // A component that runs inside the same Harper as Flair needs Flair's own
-// admin and lockout answers. These are re-exports of the authorities, so a
-// co-hosted decision is the same function object the auth path calls and
-// cannot drift from it.
+// admin and deactivation answers. These re-export the predicate
+// implementations Flair's auth path uses — the same function objects — so both
+// apply the same rule to the row they are given. A current decision needs the
+// current row.
 export { agentIsAdmin, isPrincipalDeactivated };
 
 // ─── Types ───────────────────────────────────────────────────────────────────

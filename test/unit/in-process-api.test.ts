@@ -11,7 +11,7 @@
 // which imports from "@tpsdev-ai/flair" (the package name) and therefore
 // proves that `main` and `exports` in package.json resolve correctly.
 
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { Flair, AgentHandle, AdminHandle, InternalHandle, InProcessContextError } from "../../resources/in-process-api.ts";
 
 // A minimal fake server that looks enough like Harper's Server to satisfy
@@ -171,6 +171,16 @@ describe("Flair (public in-process API)", () => {
 function memoryReadStub(getImpl: (id: string, ctx: any) => any) {
   return fakeResourceEntry(
     class MemoryStub {
+      static async get(id: string, ctx: any) {
+        return getImpl(id, ctx);
+      }
+    },
+  );
+}
+
+function agentReadStub(getImpl: (id: string, ctx: any) => any) {
+  return fakeResourceEntry(
+    class AgentStub {
       static async get(id: string, ctx: any) {
         return getImpl(id, ctx);
       }
@@ -361,6 +371,87 @@ describe("flair#3068 — memory.get() rejects on an error response", () => {
     const flair = new Flair(server);
     await expect(flair.as("planner").memory.get("m-1")).rejects.toThrow(/storage unavailable/);
     await expect(flair.admin.memory.get("m-1")).rejects.toThrow(/storage unavailable/);
+  });
+});
+
+describe("flair#3236 — admin.principal() rejects when the Agent read fails", () => {
+  it("rejects a 503 Response instead of reporting an absent row", async () => {
+    const server = fakeServer({
+      Agent: agentReadStub(() => new Response(JSON.stringify({ error: "unavailable" }), { status: 503 })),
+    });
+    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/Agent\.get\(planner\) failed with HTTP 503/);
+  });
+
+  it("rejects an { error, status } object instead of resolving to it", async () => {
+    const server = fakeServer({
+      Agent: agentReadStub(() => ({ error: "unavailable", status: 503 })),
+    });
+    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/Agent\.get\(planner\) failed with HTTP 503: unavailable/);
+  });
+
+  it("rejects when the Agent read throws", async () => {
+    const server = fakeServer({
+      Agent: agentReadStub(() => {
+        throw new Error("storage unavailable");
+      }),
+    });
+    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/storage unavailable/);
+  });
+
+  it("resolves the absent verdict for a 404 Response", async () => {
+    const server = fakeServer({
+      Agent: agentReadStub(() => new Response(JSON.stringify({ error: "not found" }), { status: 404 })),
+    });
+    await expect(new Flair(server).admin.principal("planner")).resolves.toEqual({ exists: false, admin: false, active: false });
+  });
+
+  it("resolves the absent verdict for a null read", async () => {
+    const server = fakeServer({ Agent: agentReadStub(() => null) });
+    await expect(new Flair(server).admin.principal("planner")).resolves.toEqual({ exists: false, admin: false, active: false });
+  });
+});
+
+describe("flair#3236 — admin.principal() uses both shared rules", () => {
+  const ENV = "FLAIR_ADMIN_AGENTS";
+  let savedAdminAgents: string | undefined;
+
+  beforeEach(() => {
+    savedAdminAgents = process.env[ENV];
+    delete process.env[ENV];
+  });
+
+  afterEach(() => {
+    if (savedAdminAgents === undefined) delete process.env[ENV];
+    else process.env[ENV] = savedAdminAgents;
+  });
+
+  const verdictOf = (row: any, id = "planner") =>
+    new Flair(fakeServer({ Agent: agentReadStub(() => row) })).admin.principal(id);
+
+  it("does not treat a row that only mirrors admin: true as admin", async () => {
+    await expect(verdictOf({ role: "researcher", admin: true, status: "active" })).resolves.toEqual({ exists: true, admin: false, active: true });
+  });
+
+  it("admits a configured id with no row, as absent and inactive", async () => {
+    process.env[ENV] = "planner";
+    await expect(verdictOf(null)).resolves.toEqual({ exists: false, admin: true, active: false });
+  });
+
+  it("admits a configured id with a plain row", async () => {
+    process.env[ENV] = "planner";
+    await expect(verdictOf({ role: "researcher", status: "active" })).resolves.toEqual({ exists: true, admin: true, active: true });
+  });
+
+  it("reports status \"suspended\" as inactive", async () => {
+    await expect(verdictOf({ role: "researcher", status: "suspended" })).resolves.toEqual({ exists: true, admin: false, active: false });
+  });
+
+  it("reports an explicit null status as inactive", async () => {
+    await expect(verdictOf({ role: "researcher", status: null })).resolves.toEqual({ exists: true, admin: false, active: false });
+  });
+
+  it("reports an absent status as active", async () => {
+    await expect(verdictOf({ role: "researcher" })).resolves.toEqual({ exists: true, admin: false, active: true });
   });
 });
 

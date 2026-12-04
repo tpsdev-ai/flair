@@ -10,8 +10,12 @@
  *       absent id;
  *   (c) `memory.search({ limit })` resolves to at most `limit` rows when more
  *       match;
- *   (d) `admin.principal(id)` resolves to Flair's `{ exists, admin, active }`
- *       verdict (flair#3236).
+ *   (d) the package root exports `agentIsAdmin` and `isPrincipalDeactivated`
+ *       as the same function objects Flair's auth path loaded;
+ *   (e) `admin.principal(id)` resolves to Flair's `{ exists, admin, active }`
+ *       verdict (flair#3236);
+ *   (f) `admin.principal(id)` rejects, with no verdict, when the Agent read
+ *       fails.
  *
  * Build prerequisite: dist/resources/*.js (`bun run build`).
  */
@@ -21,7 +25,6 @@ import { cp, mkdir, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
-import { agentIsAdmin, isPrincipalDeactivated } from "../../resources/in-process-api.ts";
 
 let harper: HarperInstance;
 let appDir = "";
@@ -135,28 +138,43 @@ describe("flair#3068 — the facade's read methods return what they document", (
     expect(page.count, `memory.search({ limit: 2 }) returned ${page.count} rows: ${JSON.stringify(page.ids)}`).toBe(2);
   }, 120_000);
 
-  test("(d) the facade exports Flair's admin and lockout rules", () => {
-    expect(typeof agentIsAdmin).toBe("function");
-    expect(typeof isPrincipalDeactivated).toBe("function");
-  });
+  test("(d) the package root exports the functions Flair's auth path loaded", async () => {
+    const identity = await fleet("packagePredicateIdentity");
+    expect(identity.adminType).toBe("function");
+    expect(identity.deactivatedType).toBe("function");
+    expect(identity.adminIdentity, "the package main's agentIsAdmin is not the auth path's function object").toBe(true);
+    expect(identity.deactivatedIdentity, "the package main's isPrincipalDeactivated is not the auth path's function object").toBe(true);
+  }, 120_000);
 
-  test("(e) admin.principal() resolves to Flair's verdict for a missing, admin, non-admin and deactivated agent", async () => {
+  test("(e) admin.principal() resolves to Flair's verdict for a missing, admin, non-admin, deactivated and suspended agent", async () => {
     const missing = `facade-principal-missing-${sfx}`;
     const admin = `facade-principal-admin-${sfx}`;
     const plain = `facade-principal-plain-${sfx}`;
     const off = `facade-principal-off-${sfx}`;
+    const suspended = `facade-principal-suspended-${sfx}`;
 
-    for (const id of [admin, plain, off]) expect(await fleet("register", { id })).toBe(id);
+    for (const id of [admin, plain, off, suspended]) expect(await fleet("register", { id })).toBe(id);
     await fleet("putAgent", {
       record: { id: admin, name: admin, displayName: admin, publicKey: "pending", runtime: "headless", status: "active", role: "admin" },
     });
     await fleet("putAgent", {
       record: { id: off, name: off, displayName: off, publicKey: "pending", runtime: "headless", status: "deactivated" },
     });
+    await fleet("putAgent", {
+      record: { id: suspended, name: suspended, displayName: suspended, publicKey: "pending", runtime: "headless", status: "suspended" },
+    });
 
     expect(await fleet("facadePrincipal", { agentId: missing }), "missing agent").toEqual({ exists: false, admin: false, active: false });
     expect(await fleet("facadePrincipal", { agentId: admin }), "admin agent").toEqual({ exists: true, admin: true, active: true });
     expect(await fleet("facadePrincipal", { agentId: plain }), "plain agent").toEqual({ exists: true, admin: false, active: true });
     expect(await fleet("facadePrincipal", { agentId: off }), "deactivated agent").toEqual({ exists: true, admin: false, active: false });
+    expect(await fleet("facadePrincipal", { agentId: suspended }), "suspended agent").toEqual({ exists: true, admin: false, active: false });
+  }, 120_000);
+
+  test("(f) admin.principal() rejects, with no verdict, when the Agent read fails", async () => {
+    const result = await fleet("facadePrincipalFailedRead", { agentId: AGENT });
+    expect(result.rejected, `principal() resolved to ${JSON.stringify(result.value)} instead of rejecting`).toBe(true);
+    expect(result.message).toMatch(/Agent\.get\(.*\) failed with HTTP 503/);
+    expect(result).not.toHaveProperty("value");
   }, 120_000);
 });

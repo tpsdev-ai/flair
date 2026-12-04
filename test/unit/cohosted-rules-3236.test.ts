@@ -1,10 +1,11 @@
 /**
- * cohosted-rules-3236.test.ts — the identity and lockout rules Flair exports
+ * cohosted-rules-3236.test.ts — the identity and deactivation rules Flair exports
  * for a co-hosted component (flair#3236).
  *
- * The package root must re-export the AUTHORITIES themselves, so a co-hosted
- * decision is the same function object Flair's auth path calls and cannot
- * drift. The per-value cases pin the rules those functions apply.
+ * The package root must re-export the same predicate implementations Flair's
+ * auth path uses, so both apply the same rule. These are functions of the row
+ * they are given: a current decision needs the current row. The per-value
+ * cases pin the rules those functions apply.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { agentIsAdmin, isPrincipalDeactivated } from "../../resources/in-process-api.ts";
@@ -22,7 +23,7 @@ afterEach(() => {
   else process.env.FLAIR_ADMIN_AGENTS = savedAdminAgents;
 });
 
-describe("flair#3236 — exported predicates are the authorities", () => {
+describe("flair#3236 — exported predicates are the shared implementations", () => {
   it("agentIsAdmin is resources/agent-admin.ts's function object (re-exported by agent-auth)", () => {
     expect(agentIsAdmin).toBe(authorityAgentIsAdmin);
   });
@@ -61,7 +62,7 @@ describe("flair#3236 — isPrincipalDeactivated", () => {
   ];
 
   for (const [principal, expected, label] of cases) {
-    it(`${label} → ${expected ? "locked out" : "active"}`, () => {
+    it(`${label} → ${expected ? "deactivated" : "not deactivated"}`, () => {
       expect(isPrincipalDeactivated(principal as any)).toBe(expected);
     });
   }

@@ -26,7 +26,7 @@ import { agentContext, adminContext, internalContext, collectionResource } from 
 // The public facade (package root). flair#3068: these ops drive it the way
 // an embedding application would, so the test can assert what each method
 // RETURNS against a real Harper resource rather than against a fake.
-import { Flair } from "@tpsdev-ai/flair";
+import { Flair, agentIsAdmin, isPrincipalDeactivated } from "@tpsdev-ai/flair";
 
 /**
  * Resolve a Flair RESOURCE by its REST path.
@@ -259,6 +259,63 @@ async function facadeSearch(agentId, opts) {
 /** flair#3236 — `admin.principal()` returns Flair's verdict, not the stored row. */
 async function facadePrincipal(agentId) {
   return new Flair(server).admin.principal(agentId);
+}
+
+/**
+ * flair#3236 — the package-root exports must BE the functions Flair's auth
+ * path loaded, not wrapper copies. Runs inside the Harper process: the package
+ * root is the import an embedding application uses, while the auth-path and
+ * principal-status modules are the built files Flair's own component loaded
+ * (relative paths bypass the package `exports` gate, as the /mcp ops above do).
+ */
+async function packagePredicateIdentity() {
+  // Bun keeps a bare package specifier's module cache separate from the files a
+  // component loads, so comparing the bare import against Flair's own modules
+  // would compare two copies of the same build. Resolve the package's `main` as
+  // a file through this application's node_modules and compare it with the
+  // modules Flair's auth path loaded (the component's real paths).
+  const pkgUrl = new URL("../node_modules/@tpsdev-ai/flair/dist/resources/in-process-api.js", import.meta.url).href;
+  const realPkgUrl = import.meta.resolve("@tpsdev-ai/flair");
+  const authUrl = new URL("./agent-auth.js", realPkgUrl).href;
+  const statusUrl = new URL("../src/lib/principal-status.js", realPkgUrl).href;
+  const pkg = await import(pkgUrl);
+  const authPath = await import(authUrl);
+  const statusPath = await import(statusUrl);
+  return {
+    adminType: typeof agentIsAdmin,
+    deactivatedType: typeof isPrincipalDeactivated,
+    adminIdentity: pkg.agentIsAdmin === authPath.agentIsAdmin,
+    deactivatedIdentity: pkg.isPrincipalDeactivated === statusPath.isPrincipalDeactivated,
+  };
+}
+
+/**
+ * flair#3236 — a failed Agent read must reject `principal()`, not resolve to an
+ * absent verdict. Wraps the real registry so only the Agent resource fails; the
+ * facade still resolves against this Harper's registry and contexts.
+ */
+async function facadePrincipalWithFailedAgentRead(agentId) {
+  const real = server.resources;
+  const failingAgent = {
+    Resource: class AgentReadFails {
+      static async get() {
+        return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+      }
+    },
+  };
+  const failingServer = {
+    resources: {
+      get: (name) => (name === "Agent" ? failingAgent : real.get(name)),
+      getMatch: (name) => (name === "Agent" ? failingAgent : real.getMatch?.(name)),
+      keys: () => real.keys(),
+    },
+  };
+  try {
+    const value = await new Flair(failingServer).admin.principal(agentId);
+    return { rejected: false, value };
+  } catch (e) {
+    return { rejected: true, message: String(e?.message ?? e) };
+  }
 }
 
 /** A single record by id, scoped to `agentId` — another agent's private record reads as absent. */
@@ -599,6 +656,10 @@ export class AgentFleet extends Resource {
         return run(() => facadeSearch(body.agentId, body.opts));
       case "facadePrincipal":
         return run(() => facadePrincipal(body.agentId));
+      case "packagePredicateIdentity":
+        return run(() => packagePredicateIdentity());
+      case "facadePrincipalFailedRead":
+        return run(() => facadePrincipalWithFailedAgentRead(body.agentId));
       default:
         return new Response(JSON.stringify({ error: `unknown op '${op}'` }), { status: 400 });
     }
