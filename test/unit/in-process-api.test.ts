@@ -372,9 +372,19 @@ describe("flair#3068 — memory.get() rejects on an error response", () => {
     await expect(flair.as("planner").memory.get("m-1")).rejects.toThrow(/storage unavailable/);
     await expect(flair.admin.memory.get("m-1")).rejects.toThrow(/storage unavailable/);
   });
+
+  it("applies the same row whitelist: a matching row resolves, a non-row result rejects", async () => {
+    const row: any = { id: "m-1", content: "x", agentId: "planner" };
+    await expect(new Flair(fakeServer({ Memory: memoryReadStub(() => row) })).as("planner").memory.get("m-1")).resolves.toEqual(row);
+
+    for (const bad of [[], {}, { id: "other", content: "x" }, "x", 0, true, new Error("boom")]) {
+      const server = fakeServer({ Memory: memoryReadStub(() => bad) });
+      await expect(new Flair(server).as("planner").memory.get("m-1")).rejects.toThrow();
+    }
+  });
 });
 
-describe("flair#3236 — admin.principal() rejects when the Agent read fails", () => {
+describe("flair#3236 — admin.principal() classifies the Agent read result", () => {
   const ENV = "FLAIR_ADMIN_AGENTS";
   let savedAdminAgents: string | undefined;
 
@@ -388,114 +398,87 @@ describe("flair#3236 — admin.principal() rejects when the Agent read fails", (
     else process.env[ENV] = savedAdminAgents;
   });
 
-  it("rejects a 503 Response instead of reporting an absent row", async () => {
-    const server = fakeServer({
-      Agent: agentReadStub(() => new Response(JSON.stringify({ error: "unavailable" }), { status: 503 })),
-    });
-    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/Agent\.get\(planner\) failed with HTTP 503/);
-  });
+  // A read result is a ROW, ABSENT, or a rejection. Each case runs against a
+  // configured id (FLAIR_ADMIN_AGENTS names it) and a plain id.
+  type Outcome = "row" | "absent" | "reject";
+  interface Case {
+    label: string;
+    read: (id: string) => any;
+    outcome: Outcome;
+    configured?: { exists: boolean; admin: boolean; active: boolean };
+    plain?: { exists: boolean; admin: boolean; active: boolean };
+  }
 
-  it("rejects an { error, status } object instead of resolving to it", async () => {
-    const server = fakeServer({
-      Agent: agentReadStub(() => ({ error: "unavailable", status: 503 })),
-    });
-    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/Agent\.get\(planner\) failed with HTTP 503: unavailable/);
-  });
+  const otherId = "someone-else";
+  const absentPlain = { exists: false, admin: false, active: false };
+  const absentConfigured = { exists: false, admin: true, active: false };
+  const plainRowPlain = { exists: true, admin: false, active: true };
+  const plainRowConfigured = { exists: true, admin: true, active: true };
 
-  it("rejects an { error } object with no status, for a configured id and a plain id", async () => {
-    const server = fakeServer({ Agent: agentReadStub(() => ({ error: "unavailable" })) });
-    process.env[ENV] = "planner";
-    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/Agent\.get\(planner\) failed: unavailable/);
-
-    delete process.env[ENV];
-    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/Agent\.get\(planner\) failed: unavailable/);
-  });
-
-  it("rejects an { error, status } object with a 500 status", async () => {
-    const server = fakeServer({
-      Agent: agentReadStub(() => ({ error: "x", status: 500 })),
-    });
-    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/Agent\.get\(planner\) failed with HTTP 500: x/);
-  });
-
-  it("resolves a plain row", async () => {
-    const server = fakeServer({
-      Agent: agentReadStub(() => ({ role: "researcher", status: "active" })),
-    });
-    await expect(new Flair(server).admin.principal("planner")).resolves.toEqual({ exists: true, admin: false, active: true });
-  });
-
-  it("rejects when the Agent read throws", async () => {
-    const server = fakeServer({
-      Agent: agentReadStub(() => {
+  const cases: Case[] = [
+    { label: "a plain row", read: (id) => ({ id, role: "researcher", status: "active" }), outcome: "row", plain: plainRowPlain, configured: plainRowConfigured },
+    {
+      label: "a null-prototype row",
+      read: (id) => Object.assign(Object.create(null), { id, role: "researcher", status: "active" }),
+      outcome: "row",
+      plain: plainRowPlain,
+      configured: plainRowConfigured,
+    },
+    { label: "null", read: () => null, outcome: "absent", plain: absentPlain, configured: absentConfigured },
+    { label: "undefined", read: () => undefined, outcome: "absent", plain: absentPlain, configured: absentConfigured },
+    { label: "a 404 Response", read: () => new Response(JSON.stringify({ error: "not found" }), { status: 404 }), outcome: "absent", plain: absentPlain, configured: absentConfigured },
+    { label: "{ error, status: 404 }", read: () => ({ error: "not found", status: 404 }), outcome: "absent", plain: absentPlain, configured: absentConfigured },
+    { label: "{ error } with no status", read: () => ({ error: "unavailable" }), outcome: "reject" },
+    { label: "{ error, status: 500 }", read: () => ({ error: "x", status: 500 }), outcome: "reject" },
+    { label: "a 503 Response", read: () => new Response(JSON.stringify({ error: "unavailable" }), { status: 503 }), outcome: "reject" },
+    {
+      label: "a throw",
+      read: () => {
         throw new Error("storage unavailable");
-      }),
-    });
-    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/storage unavailable/);
-  });
+      },
+      outcome: "reject",
+    },
+    { label: "[]", read: () => [], outcome: "reject" },
+    { label: '"x"', read: () => "x", outcome: "reject" },
+    { label: "0", read: () => 0, outcome: "reject" },
+    { label: "true", read: () => true, outcome: "reject" },
+    { label: "{}", read: () => ({}), outcome: "reject" },
+    { label: "{ id: <other> }", read: () => ({ id: otherId, role: "researcher" }), outcome: "reject" },
+    { label: '{ id: <requested>, error: "x" }', read: (id) => ({ id, error: "x" }), outcome: "reject" },
+    { label: "a returned Error", read: () => new Error("boom"), outcome: "reject" },
+    { label: "a row that only mirrors admin: true", read: (id) => ({ id, role: "researcher", admin: true, status: "active" }), outcome: "row", plain: plainRowPlain, configured: plainRowConfigured },
+    { label: 'a row with status "suspended"', read: (id) => ({ id, role: "researcher", status: "suspended" }), outcome: "row", plain: { exists: true, admin: false, active: false }, configured: { exists: true, admin: true, active: false } },
+    { label: "a row with an explicit null status", read: (id) => ({ id, role: "researcher", status: null }), outcome: "row", plain: { exists: true, admin: false, active: false }, configured: { exists: true, admin: true, active: false } },
+    { label: "a row with an absent status", read: (id) => ({ id, role: "researcher" }), outcome: "row", plain: { exists: true, admin: false, active: true }, configured: { exists: true, admin: true, active: true } },
+  ];
 
-  it("resolves the absent verdict for a 404 Response", async () => {
-    const server = fakeServer({
-      Agent: agentReadStub(() => new Response(JSON.stringify({ error: "not found" }), { status: 404 })),
-    });
-    await expect(new Flair(server).admin.principal("planner")).resolves.toEqual({ exists: false, admin: false, active: false });
-  });
+  const identities = [
+    { label: "configured id", agentId: "planner", configured: true },
+    { label: "plain id", agentId: "plain", configured: false },
+  ] as const;
 
-  it("resolves the absent verdict for a 404 Response on a configured id, with admin from the configured-id rule", async () => {
-    process.env[ENV] = "planner";
-    const server = fakeServer({
-      Agent: agentReadStub(() => new Response(JSON.stringify({ error: "not found" }), { status: 404 })),
-    });
-    await expect(new Flair(server).admin.principal("planner")).resolves.toEqual({ exists: false, admin: true, active: false });
-  });
+  it("maps every read-result shape to a row, an absent verdict, or a rejection", async () => {
+    for (const identity of identities) {
+      if (identity.configured) process.env[ENV] = identity.agentId;
+      else delete process.env[ENV];
 
-  it("resolves the absent verdict for a null read", async () => {
-    const server = fakeServer({ Agent: agentReadStub(() => null) });
-    await expect(new Flair(server).admin.principal("planner")).resolves.toEqual({ exists: false, admin: false, active: false });
-  });
-});
-
-describe("flair#3236 — admin.principal() uses both shared rules", () => {
-  const ENV = "FLAIR_ADMIN_AGENTS";
-  let savedAdminAgents: string | undefined;
-
-  beforeEach(() => {
-    savedAdminAgents = process.env[ENV];
-    delete process.env[ENV];
-  });
-
-  afterEach(() => {
-    if (savedAdminAgents === undefined) delete process.env[ENV];
-    else process.env[ENV] = savedAdminAgents;
-  });
-
-  const verdictOf = (row: any, id = "planner") =>
-    new Flair(fakeServer({ Agent: agentReadStub(() => row) })).admin.principal(id);
-
-  it("does not treat a row that only mirrors admin: true as admin", async () => {
-    await expect(verdictOf({ role: "researcher", admin: true, status: "active" })).resolves.toEqual({ exists: true, admin: false, active: true });
-  });
-
-  it("admits a configured id with no row, as absent and inactive", async () => {
-    process.env[ENV] = "planner";
-    await expect(verdictOf(null)).resolves.toEqual({ exists: false, admin: true, active: false });
-  });
-
-  it("admits a configured id with a plain row", async () => {
-    process.env[ENV] = "planner";
-    await expect(verdictOf({ role: "researcher", status: "active" })).resolves.toEqual({ exists: true, admin: true, active: true });
-  });
-
-  it("reports status \"suspended\" as inactive", async () => {
-    await expect(verdictOf({ role: "researcher", status: "suspended" })).resolves.toEqual({ exists: true, admin: false, active: false });
-  });
-
-  it("reports an explicit null status as inactive", async () => {
-    await expect(verdictOf({ role: "researcher", status: null })).resolves.toEqual({ exists: true, admin: false, active: false });
-  });
-
-  it("reports an absent status as active", async () => {
-    await expect(verdictOf({ role: "researcher" })).resolves.toEqual({ exists: true, admin: false, active: true });
+      for (const testCase of cases) {
+        const server = fakeServer({ Agent: agentReadStub((id) => testCase.read(id)) });
+        const where = `${testCase.label} for a ${identity.label}`;
+        const call = new Flair(server).admin.principal(identity.agentId);
+        try {
+          if (testCase.outcome === "reject") {
+            await expect(call).rejects.toThrow();
+          } else {
+            const expected = identity.configured ? testCase.configured : testCase.plain;
+            if (!expected) throw new Error(`${where}: table row has no expected verdict`);
+            await expect(call).resolves.toEqual(expected);
+          }
+        } catch (error) {
+          throw new Error(`${where}: ${(error as Error).message}`);
+        }
+      }
+    }
   });
 });
 

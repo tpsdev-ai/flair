@@ -10,8 +10,9 @@
  *       absent id;
  *   (c) `memory.search({ limit })` resolves to at most `limit` rows when more
  *       match;
- *   (d) the package root re-exports the same implementations Flair's auth
- *       path uses, answering each matrix row alike;
+ *   (d) the package-root predicates answer each matrix row identically to the
+ *       built ./agent-auth.js and ../src/lib/principal-status.js modules
+ *       loaded through the package URL;
  *   (e) `admin.principal(id)` resolves to Flair's `{ exists, admin, active }`
  *       verdict (flair#3236);
  *   (f) `admin.principal(id)` rejects, with no verdict, when the Agent
@@ -138,14 +139,14 @@ describe("flair#3068 — the facade's read methods return what they document", (
     expect(page.count, `memory.search({ limit: 2 }) returned ${page.count} rows: ${JSON.stringify(page.ids)}`).toBe(2);
   }, 120_000);
 
-  test("(d) the package root re-exports the same implementations Flair's auth path uses", async () => {
+  test("(d) the package-root predicates answer each matrix row identically to the built modules loaded through the package URL", async () => {
     const parity = await fleet("packagePredicateIdentity");
     for (const row of parity.admin) {
-      expect(row.bare, `the package root's agentIsAdmin disagrees with the auth path on: ${row.label}`).toBe(row.loaded);
+      expect(row.bare, `the package-root agentIsAdmin disagrees with ./agent-auth.js on: ${row.label}`).toBe(row.loaded);
       expect(row.bare, `agentIsAdmin(${row.label})`).toBe(row.expected);
     }
     for (const row of parity.deactivated) {
-      expect(row.bare, `the package root's isPrincipalDeactivated disagrees with the principal-status module on: ${row.label}`).toBe(row.loaded);
+      expect(row.bare, `the package-root isPrincipalDeactivated disagrees with ../src/lib/principal-status.js on: ${row.label}`).toBe(row.loaded);
       expect(row.bare, `isPrincipalDeactivated(${row.label})`).toBe(row.expected);
     }
   }, 120_000);
