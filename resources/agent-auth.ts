@@ -19,7 +19,7 @@
 import { databases } from "harper";
 import { WINDOW_MS, importEd25519Key, b64ToArrayBuffer, parseTpsEd25519Header } from "./ed25519-auth.js";
 import { isKnownAgentReplay, claimAgentNonce } from "./replay-store.js";
-import { agentRecordIsAdmin, configuredAdminAgentIds } from "./agent-admin.js";
+import { agentIsAdmin } from "./agent-admin.js";
 import { isPrincipalDeactivated } from "../src/lib/principal-status.js";
 import { isProtocolLayerContext } from "./protocol-context.js";
 import { isDeliberateInternalVerdict } from "./internal-authority.js";
@@ -101,12 +101,12 @@ export async function readCredentialedPrincipal(
 /**
  * THE admin decision for an agent: its id is in the configured
  * FLAIR_ADMIN_AGENTS set, or `row` (that agent's stored Agent row) carries the
- * admin role. Pure: it reads no table. A verifier passes the row it checked the
- * request's key against; a null or absent row leaves only the configured ids.
+ * admin role. Defined in resources/agent-admin.ts beside the two halves it
+ * unions, and re-exported here so the auth path's import site is unchanged and
+ * the public facade can re-export the same implementation without loading
+ * `harper`.
  */
-export function agentIsAdmin(agentId: string, row: unknown): boolean {
-  return configuredAdminAgentIds().has(agentId) || agentRecordIsAdmin(row);
-}
+export { agentIsAdmin };
 
 /**
  * The admin decision for an agent id when no row is in hand: reads the agent's
