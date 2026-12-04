@@ -262,11 +262,10 @@ async function facadePrincipal(agentId) {
 }
 
 /**
- * flair#3236 — compare the two copies these imports reach: the package-root
- * copy exported above against the built modules loaded through the package
- * URL (`./agent-auth.js` and `../src/lib/principal-status.js`). Neither is the
- * module instance Flair's own component loaded. Answers are compared row by
- * row rather than by function object.
+ * flair#3236 — compare the package-root copy (`agentIsAdmin` and
+ * `isPrincipalDeactivated`, exported above) against the built modules loaded
+ * through the package URL (`./agent-auth.js` and
+ * `../src/lib/principal-status.js`), row by row rather than by function object.
  */
 async function packagePredicateIdentity() {
   const pkgUrl = import.meta.resolve("@tpsdev-ai/flair");
