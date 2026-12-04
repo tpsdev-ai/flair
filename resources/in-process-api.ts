@@ -65,8 +65,8 @@ export type { CallContext };
 //
 // A component that runs inside the same Harper as Flair needs Flair's own
 // admin and deactivation answers. These re-export the implementations Flair's
-// auth path uses, so both apply the same rule to the row they are given. A
-// current decision needs the current row.
+// auth path uses, so both apply the same rule. A configured id decides admin
+// with no row; a role-based admin decision and `active` need the current row.
 export { agentIsAdmin, isPrincipalDeactivated };
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -384,7 +384,11 @@ export class AdminHandle {
    *
    * Applies {@link agentIsAdmin} and {@link isPrincipalDeactivated} to the
    * stored row and returns only the three answers; the row itself is not
-   * returned. A read that fails throws rather than reporting an absent row.
+   * returned. It rejects with no verdict when the Agent read throws, or
+   * answers with an error response or an error object other than 404, and
+   * resolves `{ exists: false, admin: false, active: false }` on a 404 or a
+   * null read. This PR does not assert what a real Harper read failure
+   * returns.
    *
    * ```ts
    * const { exists, admin, active } = await flair.admin.principal("planner");

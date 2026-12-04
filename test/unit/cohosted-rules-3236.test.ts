@@ -4,8 +4,9 @@
  *
  * The package root must re-export the same predicate implementations Flair's
  * auth path uses, so both apply the same rule. These are functions of the row
- * they are given: a current decision needs the current row. The per-value
- * cases pin the rules those functions apply.
+ * they are given, though `agentIsAdmin` also decides a configured id with no
+ * row; a role-based admin decision and `active` need the current row. The
+ * per-value cases pin the rules those functions apply.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { agentIsAdmin, isPrincipalDeactivated } from "../../resources/in-process-api.ts";

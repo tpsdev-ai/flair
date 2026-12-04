@@ -336,7 +336,7 @@ const recent = await agent.memory.search({ limit: 10 });           // an array o
 
 ### Co-hosted components
 
-When another component runs in the same Harper as Flair, Flair owns its own admin and deactivation rules. For the operations the in-process facade (`new Flair(server).as(id)`) provides, use it rather than `databases.flair.*` directly; the host application still authenticates its own caller. For Flair's admin and deactivation answers, use the exported rules or the facade verdict:
+When another component runs in the same Harper as Flair, Flair owns its own admin and deactivation rules. Use the in-process facade (`new Flair(server).as(id)`) for its operations rather than `databases.flair.*` directly. For Flair's admin and deactivation answers, use the exported rules or the facade verdict:
 
 ```javascript
 import { agentIsAdmin, isPrincipalDeactivated, Flair } from "@tpsdev-ai/flair";
@@ -345,7 +345,7 @@ const flair = new Flair(server);
 const { exists, admin, active } = await flair.admin.principal("mybot");
 ```
 
-`agentIsAdmin(agentId, row)` and `isPrincipalDeactivated(row)` are the predicate implementations Flair's own auth path uses — both re-export the same implementations — so they apply the same rule. Each is a function of the row you pass: a current decision needs the current row. Admin is the configured `FLAIR_ADMIN_AGENTS` set or `role: "admin"` on the row; the `admin` Boolean is a mirror that Flair's write paths reconcile, not the authority (a stale or raw-written row can differ). `isPrincipalDeactivated(row)` returns true when `status` is present and not exactly `"active"`; that is what the verdict's `active` field reports, and an existing Bearer token is not revoked by it. `principal()` reads the Agent row through Flair and returns `{ exists, admin, active }`; `active` is true only for an existing principal that is not deactivated. It never returns the row itself.
+`agentIsAdmin(agentId, row)` and `isPrincipalDeactivated(row)` are the predicate implementations Flair's own auth path uses — both re-export the same implementations — so they apply the same rule. A configured id decides admin with no row; a role-based admin decision and `active` need the current row. Admin is the configured `FLAIR_ADMIN_AGENTS` set or `role: "admin"` on the row; the `admin` Boolean is a stored mirror, not the authority (a stale or raw-written row can differ). `isPrincipalDeactivated(row)` returns true when `status` is present and not exactly `"active"`; that is what the deactivation check reports. `principal()` reads the Agent row through Flair and returns `{ exists, admin, active }`; `active` is `exists && !isPrincipalDeactivated(row)`, so it is true only for an existing row the deactivation check does not flag, not the predicate's own result. It never returns the row itself.
 
 ### Auth across surfaces
 

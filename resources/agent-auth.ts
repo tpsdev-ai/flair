@@ -103,7 +103,7 @@ export async function readCredentialedPrincipal(
  * FLAIR_ADMIN_AGENTS set, or `row` (that agent's stored Agent row) carries the
  * admin role. Defined in resources/agent-admin.ts beside the two halves it
  * unions, and re-exported here so the auth path's import site is unchanged and
- * the public facade can re-export the same function object without loading
+ * the public facade can re-export the same implementation without loading
  * `harper`.
  */
 export { agentIsAdmin };
