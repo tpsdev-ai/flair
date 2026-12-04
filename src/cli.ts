@@ -2568,10 +2568,17 @@ function resolveEffectiveOpsUrl(opts: { target?: string; opsTarget?: string }): 
   return undefined;
 }
 
+/** The --ops-port / --ops-target a command was given (flair#3232). */
+export interface OpsFlags {
+  opsPort?: string | number;
+  opsTarget?: string;
+}
+
 // The --ops-port and --ops-target this command was given, recorded by the
 // program's preAction hook, so the ops endpoint credentialOpsUrl derives is
-// the one the command resolves (flair#3232).
-let commandOpsFlags: { opsPort?: string; opsTarget?: string } = {};
+// the one the command resolves (flair#3232). A function that takes its own
+// --ops-port / --ops-target options passes those to api() as opsFlags.
+let commandOpsFlags: OpsFlags = {};
 
 /** Test hook: forget the --ops-port / --ops-target an earlier in-process command recorded. */
 export function resetCommandOpsFlags(): void {
@@ -2586,9 +2593,9 @@ export function resetCommandOpsFlags(): void {
  * only from a record whose HTTP port is `httpPort`, so a base URL that names
  * another instance is not paired with the configured instance's ops port.
  */
-function credentialOpsPort(httpPort: number): number {
-  if (commandOpsFlags.opsPort !== undefined || process.env.FLAIR_OPS_PORT) {
-    return resolveOpsPort({ opsPort: commandOpsFlags.opsPort }, httpPort);
+function credentialOpsPort(httpPort: number, flags: OpsFlags): number {
+  if (flags.opsPort !== undefined || process.env.FLAIR_OPS_PORT) {
+    return resolveOpsPort({ opsPort: flags.opsPort }, httpPort);
   }
   const harper = readHarperConfig(defaultDataDir());
   const harperOps = harperPortValue(harper?.operationsApi?.network?.port);
@@ -2604,10 +2611,11 @@ function credentialOpsPort(httpPort: number): number {
  * base (127.0.0.0/8, `[::1]`, `localhost`), the same host on
  * `credentialOpsPort`'s port; otherwise the derivation `--target` uses
  * (`resolveOpsUrlFromTarget`). Undefined when none can be derived, and the
- * guard then refuses a credentialed request.
+ * guard then refuses a credentialed request. `flags` are the --ops-port /
+ * --ops-target to use: by default the running command's.
  */
-export function credentialOpsUrl(baseUrl: string): string | undefined {
-  const opsTarget = resolveOpsTarget(commandOpsFlags);
+export function credentialOpsUrl(baseUrl: string, flags: OpsFlags = commandOpsFlags): string | undefined {
+  const opsTarget = resolveOpsTarget(flags);
   if (opsTarget) return opsTarget.replace(/\/$/, "");
   let url: URL;
   try {
@@ -2617,7 +2625,7 @@ export function credentialOpsUrl(baseUrl: string): string | undefined {
   }
   if (isLoopbackHostname(url.hostname)) {
     const port = url.port !== "" ? Number(url.port) : 80;
-    return `http://${url.hostname}:${credentialOpsPort(port)}`;
+    return `http://${url.hostname}:${credentialOpsPort(port, flags)}`;
   }
   try {
     return resolveOpsUrlFromTarget(baseUrl);
@@ -2873,7 +2881,7 @@ function b64url(bytes: Uint8Array): string {
  * / disabling authorizeLocal there) is tracked separately in flair#654 and is
  * out of scope for this HTTP/REST auth path.
  */
-async function api(method: string, path: string, body?: any, options?: { baseUrl?: string; opsUrl?: string; keysDir?: string; agentId?: string | null; agentIdSource?: SigningIdentitySource; explicitAdminPass?: string; adminUser?: string; signedOnly?: boolean; refuseRedirects?: boolean; deadlineMs?: number; deadlineSource?: RequestDeadlineSource; tolerateUnparsedSuccessBody?: boolean }): Promise<any> {
+async function api(method: string, path: string, body?: any, options?: { baseUrl?: string; opsUrl?: string; opsFlags?: OpsFlags; keysDir?: string; agentId?: string | null; agentIdSource?: SigningIdentitySource; explicitAdminPass?: string; adminUser?: string; signedOnly?: boolean; refuseRedirects?: boolean; deadlineMs?: number; deadlineSource?: RequestDeadlineSource; tolerateUnparsedSuccessBody?: boolean }): Promise<any> {
   // Resolve port via the canonical path (flair#1129): options.baseUrl > FLAIR_URL > resolveHttpPort.
   // api() callers mean the default install, so resolveHttpPort({}) with no --data-dir is correct.
   const hasExplicitBase = !!(options?.baseUrl || process.env.FLAIR_URL);
@@ -2899,8 +2907,10 @@ async function api(method: string, path: string, body?: any, options?: { baseUrl
 
   const requestOptions = {
     baseUrl: base,
-    // flair#3232: the ops endpoint the credential guard checks with the HTTP one.
-    opsUrl: options?.opsUrl ?? credentialOpsUrl(base),
+    // flair#3232: the ops endpoint the credential guard checks with the HTTP
+    // one. A caller that holds its own --ops-port / --ops-target passes them
+    // in opsFlags; otherwise the running command's are used.
+    opsUrl: options?.opsUrl ?? credentialOpsUrl(base, options?.opsFlags ?? commandOpsFlags),
     agentId,
     keysDir: options?.keysDir,
     explicitAdminPass: options?.explicitAdminPass,
@@ -2943,7 +2953,7 @@ async function api(method: string, path: string, body?: any, options?: { baseUrl
     if (altPort !== null && (isConnectPhaseFailure(err) || unserved)) {
       const altUrl = `http://127.0.0.1:${altPort}`;
       try {
-        return await authedRequest(method, path, body, { ...requestOptions, baseUrl: altUrl, opsUrl: credentialOpsUrl(altUrl) });
+        return await authedRequest(method, path, body, { ...requestOptions, baseUrl: altUrl, opsUrl: credentialOpsUrl(altUrl, options?.opsFlags ?? commandOpsFlags) });
       } catch (altErr) {
         throw describeApiConnectFailure(altErr, altUrl);
       }
@@ -8152,6 +8162,63 @@ interface PreparedLaunchdRepair {
 }
 
 /**
+ * `flair doctor --fix`'s credential step for a launchd repair (flair#1685):
+ * prove the environment's admin credential against the running instance on
+ * `port`, through the credential check (flair#3232) for its HTTP port and the
+ * ops endpoint `config` names, then write it 0600 to the admin-pass file.
+ * Returns the refusal, and writes no file, when the environment holds no
+ * credential, when the check refuses the instance, or when the instance
+ * rejects the credential; null after the file is written.
+ */
+export async function materializeRepairAdminPass(
+  port: number,
+  config: Record<string, any>,
+  resolvedPlistPath: string,
+): Promise<LaunchdRepairResult | null> {
+  const adminPassPath = defaultAdminPassPath();
+  const untouched = "Nothing was stopped, unloaded or rewritten.";
+  const candidate = envAdminPass();
+  if (!candidate) {
+    return {
+      kind: "refused",
+      reason: "missing-credential",
+      detail:
+        `refusing to repair the launchd plist: ${adminPassPath} must be written from a credential, ` +
+        "but no credential is available in the environment.",
+      plistPath: resolvedPlistPath,
+    };
+  }
+  let proof: string | null;
+  try {
+    const opsPortValue = config.operationsApi?.network?.port;
+    proof = await proveAdminPassAgainstInstance(port, candidate,
+      loopbackOpsUrl(opsPortValue === undefined || opsPortValue === null ? undefined : String(opsPortValue)));
+  } catch (err) {
+    if (!(err instanceof InstanceGuardRefusal)) throw err;
+    return {
+      kind: "refused",
+      reason: "missing-credential",
+      detail: `refusing to repair the launchd plist: ${err.message} ${untouched}`,
+      plistPath: resolvedPlistPath,
+    };
+  }
+  if (proof) {
+    return {
+      kind: "refused",
+      reason: "missing-credential",
+      detail:
+        "refusing to repair the launchd plist: the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
+        `does not authenticate against the running instance (${proof}), so writing it to ` +
+        `${adminPassPath} would create a pass file the instance rejects. Run 'flair init' to provision ` +
+        "the correct credential.",
+      plistPath: resolvedPlistPath,
+    };
+  }
+  writeAdminPassFile(adminPassPath, candidate);
+  return null;
+}
+
+/**
  * Phase 1 of the repair: every check that can be made without stopping the
  * running instance or changing launchd. Returns a refusal/failure or the
  * prepared repair. Every UNKNOWN answer here refuses (flair#2040): a check
@@ -8263,44 +8330,8 @@ async function prepareLaunchdRepair(
   // with no plist and no bounce, when nothing proves.
   const adminPassPath = defaultAdminPassPath();
   if (plan.credential.writeAdminPassFile) {
-    const candidate = envAdminPass();
-    if (!candidate) {
-      return {
-        kind: "refused",
-        reason: "missing-credential",
-        detail:
-          `refusing to repair the launchd plist: ${adminPassPath} must be written from a credential, ` +
-          "but no credential is available in the environment.",
-        plistPath: resolvedPlistPath,
-      };
-    }
-    let proof: string | null;
-    try {
-      const opsPortValue = config.operationsApi?.network?.port;
-      proof = await proveAdminPassAgainstInstance(port, candidate,
-        loopbackOpsUrl(opsPortValue === undefined || opsPortValue === null ? undefined : String(opsPortValue)));
-    } catch (err) {
-      if (!(err instanceof InstanceGuardRefusal)) throw err;
-      return {
-        kind: "refused",
-        reason: "missing-credential",
-        detail: `refusing to repair the launchd plist: ${err.message} ${untouched}`,
-        plistPath: resolvedPlistPath,
-      };
-    }
-    if (proof) {
-      return {
-        kind: "refused",
-        reason: "missing-credential",
-        detail:
-          "refusing to repair the launchd plist: the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
-          `does not authenticate against the running instance (${proof}), so writing it to ` +
-          `${adminPassPath} would create a pass file the instance rejects. Run 'flair init' to provision ` +
-          "the correct credential.",
-        plistPath: resolvedPlistPath,
-      };
-    }
-    writeAdminPassFile(adminPassPath, candidate);
+    const refused = await materializeRepairAdminPass(port, config, resolvedPlistPath);
+    if (refused) return refused;
   }
   // Validate the pass file against the launcher's OWN read contract before any
   // plist names it: an existing file that drifted to 0644 must refuse here,

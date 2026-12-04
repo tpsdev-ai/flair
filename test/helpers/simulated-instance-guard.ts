@@ -16,9 +16,19 @@ import { LSOF_PATH, PS_PATH, type AbsoluteToolIo } from "../../src/lib/listener-
 
 const PID = 24_600;
 const COMMAND_LINE = "node /simulated/node_modules/harper/dist/bin/harper.js run .";
+const FORWARDER_COMMAND_LINE = "/usr/bin/socat TCP-LISTEN:9,fork TCP:198.51.100.7:9";
 
 /** A simulated host whose one Harper-shaped process listens on every port it is asked about, on `address`. */
 export function provableLoopbackIo(address: "127.0.0.1" | "::1" = "127.0.0.1"): Partial<AbsoluteToolIo> {
+  return loopbackIo(COMMAND_LINE, address);
+}
+
+/** A simulated host whose one process listens on every port it is asked about, with a command line that is not Harper's. */
+export function foreignLoopbackIo(address: "127.0.0.1" | "::1" = "127.0.0.1"): Partial<AbsoluteToolIo> {
+  return loopbackIo(FORWARDER_COMMAND_LINE, address);
+}
+
+function loopbackIo(commandLine: string, address: "127.0.0.1" | "::1"): Partial<AbsoluteToolIo> {
   const host = address === "::1" ? "[::1]" : address;
   return {
     platform: "darwin",
@@ -30,7 +40,7 @@ export function provableLoopbackIo(address: "127.0.0.1" | "::1" = "127.0.0.1"): 
         return `${lines.join("\n")}\n`;
       }
       if (file === PS_PATH && args.includes("lstart=")) return "Tue Oct 13 06:46:06 2026\n";
-      if (file === PS_PATH && args.includes("command=")) return `${COMMAND_LINE}\n`;
+      if (file === PS_PATH && args.includes("command=")) return `${commandLine}\n`;
       throw Object.assign(new Error(`spawn ${file} ENOENT`), { code: "ENOENT" });
     },
     readFile: (path) => { throw new Error(`the macOS readers must not read ${path}`); },

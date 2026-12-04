@@ -13,14 +13,14 @@
  * line is not Harper's. A provable endpoint is a Harper-shaped child
  * (test/helpers/harper-shaped-instance.ts) listening on both ports.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InstanceGuardRefusal, resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
-import { proveAdminPassAgainstInstance, writeInitLaunchdPlist } from "../../src/cli.ts";
+import { proveAdminPassAgainstInstance, resetCommandOpsFlags, writeInitLaunchdPlist } from "../../src/cli.ts";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
 import { freeAdjacentPortPair, startHarperShapedInstance, type HarperShapedInstance } from "../helpers/harper-shaped-instance.ts";
@@ -139,7 +139,7 @@ function runCli(args: string[], env: Record<string, string>): Promise<{ stdout: 
 }
 
 const REFUSED = "unproven_local_instance: refusing to send the admin credential to";
-const withAuth = (requests: Array<{ scheme: string }>) => requests.filter((r) => r.scheme !== "");
+const withAuth = <T extends { scheme: string }>(requests: T[]): T[] => requests.filter((r) => r.scheme !== "");
 
 describe("api(): the request's own endpoint", () => {
   test("a foreign HTTP endpoint receives no request; the command names the refusal", async () => {
@@ -203,6 +203,43 @@ describe("api(): the alternate configured port gets its own guard", () => {
   }, 40_000);
 });
 
+describe("--ops-port names the ops endpoint the check pairs with the HTTP one", () => {
+  /** A Harper-shaped instance whose ops port is not its HTTP port minus one, so only --ops-port names it. */
+  async function harperShapedApart(): Promise<HarperShapedInstance> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const instance = await harperShaped();
+      if (instance.opsPort !== instance.httpPort - 1) return instance;
+    }
+    throw new Error("five Harper-shaped instances in a row had adjacent ports");
+  }
+
+  test("the instance serving that ops port receives the request with the admin credential", async () => {
+    ensureCliBuild();
+    const instance = await harperShapedApart();
+    const result = await runCli(["idp", "test", "idp-a", "--ops-port", String(instance.opsPort)], {
+      HOME: home(), FLAIR_URL: `http://127.0.0.1:${instance.httpPort}`, FLAIR_ADMIN_PASS: "stub-pass",
+    });
+    const detail = JSON.stringify(result);
+    expect(withAuth(instance.requests()).map((r) => [r.method, r.path, r.scheme]), detail).toEqual([["GET", "/IdpConfig/idp-a", "Basic"]]);
+  }, 40_000);
+
+  test("another instance's ops port is refused, and neither instance receives a request", async () => {
+    ensureCliBuild();
+    const target = await harperShapedApart();
+    const other = await harperShapedApart();
+    const result = await runCli(["idp", "test", "idp-a", "--ops-port", String(other.opsPort)], {
+      HOME: home(), FLAIR_URL: `http://127.0.0.1:${target.httpPort}`, FLAIR_ADMIN_PASS: "stub-pass",
+    });
+    const detail = JSON.stringify(result);
+    expect(result.code, detail).toBe(1);
+    expect(result.stderr, detail).toContain(`${REFUSED} http://127.0.0.1:${target.httpPort}`);
+    expect(result.stderr, detail).toContain("are held by different processes, so they are not one running instance");
+    expect(result.stderr, detail).not.toContain("stub-pass");
+    expect(withAuth(target.requests()), detail).toEqual([]);
+    expect(withAuth(other.requests()), detail).toEqual([]);
+  }, 40_000);
+});
+
 describe("/HealthDetail", () => {
   test("a foreign endpoint gets the public /Health probe and no credentialed request", async () => {
     ensureCliBuild();
@@ -263,6 +300,9 @@ describe("bootstrap", () => {
 
 describe("the launchd credential check", () => {
   const savedOpsPort = process.env.FLAIR_OPS_PORT;
+  // These cases name the ops port in FLAIR_OPS_PORT, outside any command, so
+  // no --ops-port an earlier in-process command recorded applies.
+  beforeEach(() => resetCommandOpsFlags());
   afterEach(() => {
     if (savedOpsPort === undefined) delete process.env.FLAIR_OPS_PORT;
     else process.env.FLAIR_OPS_PORT = savedOpsPort;

@@ -823,13 +823,17 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
   // Same allowAdmin listing as federation verify — flag/file admin pass
   // must reach GET /FederationPeers and /FederationInstance, not just the
   // ops-API Basic header used later in this function.
-  const apiOpts = (baseUrl || opts.adminPass || opts.adminUser)
-    ? {
-      ...(baseUrl ? { baseUrl } : {}),
-      ...(opts.adminPass ? { explicitAdminPass: opts.adminPass as string } : {}),
-      ...(opts.adminUser ? { adminUser: opts.adminUser as string } : {}),
-    }
-    : undefined;
+  // The credential guard (flair#3232) checks the ops endpoint these options
+  // name, not one an earlier command in this process recorded.
+  const apiOpts = {
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(opts.adminPass ? { explicitAdminPass: opts.adminPass as string } : {}),
+    ...(opts.adminUser ? { adminUser: opts.adminUser as string } : {}),
+    opsFlags: {
+      ...(typeof opts.opsPort === "string" || typeof opts.opsPort === "number" ? { opsPort: opts.opsPort } : {}),
+      ...(typeof opts.opsTarget === "string" && opts.opsTarget !== "" ? { opsTarget: opts.opsTarget } : {}),
+    },
+  };
   let totalMerged = 0;
   let totalSkipped = 0;
   try {
