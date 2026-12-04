@@ -145,7 +145,9 @@ export interface PrincipalVerdict {
  * binds the id before `get()` runs. Resolves to the stored row, or `null` when
  * the resource reports the id absent: a 404 `Response` from a scoped read, or an
  * absent row for an unfiltered one. Any other failure throws rather than
- * resolving to a value a caller could mistake for a missing record.
+ * resolving to a value a caller could mistake for a missing record. An error
+ * object is a failure whether or not it carries a `status`; only a plain
+ * record (no `error` field) is a row.
  */
 async function readRowById(Cls: any, label: string, id: string, context: CallContext): Promise<any> {
   const result = await Cls.get(id, context);
@@ -153,9 +155,13 @@ async function readRowById(Cls: any, label: string, id: string, context: CallCon
     if (result.status === 404) return null;
     throw new Error(`${label}.get(${id}) failed with HTTP ${result.status}`);
   }
-  if (result && typeof result === "object" && "error" in result && "status" in result) {
-    if ((result as any).status === 404) return null;
-    throw new Error(`${label}.get(${id}) failed with HTTP ${(result as any).status}: ${(result as any).error}`);
+  if (result && typeof result === "object" && "error" in result) {
+    const status = (result as any).status;
+    if (status === 404) return null;
+    if (status === undefined) {
+      throw new Error(`${label}.get(${id}) failed: ${(result as any).error}`);
+    }
+    throw new Error(`${label}.get(${id}) failed with HTTP ${status}: ${(result as any).error}`);
   }
   return result ?? null;
 }
@@ -385,10 +391,11 @@ export class AdminHandle {
    * Applies {@link agentIsAdmin} and {@link isPrincipalDeactivated} to the
    * stored row and returns only the three answers; the row itself is not
    * returned. It rejects with no verdict when the Agent read throws, or
-   * answers with an error response or an error object other than 404, and
-   * resolves `{ exists: false, admin: false, active: false }` on a 404 or a
-   * null read. This PR does not assert what a real Harper read failure
-   * returns.
+   * answers with a non-404 error response or an error object (with or without
+   * a `status`). On a 404 or a null read it resolves
+   * `{ exists: false, admin: agentIsAdmin(agentId, null), active: false }`, so
+   * `admin` still follows the configured-id rule. This PR does not assert what
+   * a real Harper read failure returns.
    *
    * ```ts
    * const { exists, admin, active } = await flair.admin.principal("planner");

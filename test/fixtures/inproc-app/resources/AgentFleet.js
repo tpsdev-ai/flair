@@ -262,13 +262,11 @@ async function facadePrincipal(agentId) {
 }
 
 /**
- * flair#3236 — the package root re-exports the same implementations Flair's
- * auth path uses. Harper loads the component's own module instance, so the
- * package root and the auth path are not one module cache; the test compares
- * their answers row by row instead of comparing function objects. Runs inside
- * the Harper process under Node: the package root is the import an embedding
- * application uses, while the auth-path and principal-status modules are the
- * built files Flair's own component loaded.
+ * flair#3236 — compare the two copies these imports reach: the package-root
+ * copy exported above against the built modules loaded through the package
+ * URL (`./agent-auth.js` and `../src/lib/principal-status.js`). Neither is the
+ * module instance Flair's own component loaded. Answers are compared row by
+ * row rather than by function object.
  */
 async function packagePredicateIdentity() {
   const pkgUrl = import.meta.resolve("@tpsdev-ai/flair");
@@ -314,11 +312,9 @@ async function packagePredicateIdentity() {
 }
 
 /**
- * flair#3236 — a failed Agent read must reject `principal()`, not resolve to an
- * absent verdict. This substitutes a failing `Agent` class through
- * `server.resources`: it proves the built facade resolves "Agent" through
- * `server.resources` and rejects, with no verdict, when that resource's read
- * fails. It does NOT fault the real Agent resource.
+ * flair#3236 — `principal()` rejects, with no verdict, when the `Agent` class
+ * it resolves through `server.resources` answers 503. The class is a
+ * substituted one answering 503; this does not fault the real Agent resource.
  */
 async function facadePrincipalWithFailedAgentRead(agentId) {
   const real = server.resources;

@@ -8,10 +8,21 @@
  * row; a role-based admin decision and `active` need the current row. The
  * per-value cases pin the rules those functions apply.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { agentIsAdmin, isPrincipalDeactivated } from "../../resources/in-process-api.ts";
-import { agentIsAdmin as authorityAgentIsAdmin } from "../../resources/agent-admin.ts";
-import { isPrincipalDeactivated as authorityIsPrincipalDeactivated } from "../../src/lib/principal-status.ts";
+import * as agentAdmin from "../../resources/agent-admin.ts";
+import * as principalStatus from "../../src/lib/principal-status.ts";
+
+// agent-auth.ts imports `databases` from harper, whose module chain opens the
+// data directory outside a Harper runtime. Mock it: this file only needs the
+// module's exported function identities. The shape matches the other unit
+// files' harper mock so a shared module registry stays consistent.
+mock.module("harper", () => ({
+  databases: { flair: { Agent: { get: async () => null, search: async function* () {} } } },
+  server: { http: () => {}, getUser: async () => null },
+  Resource: class {},
+}));
+const agentAuth = await import("../../resources/agent-auth.ts");
 
 const savedAdminAgents = process.env.FLAIR_ADMIN_AGENTS;
 
@@ -26,11 +37,13 @@ afterEach(() => {
 
 describe("flair#3236 — exported predicates are the shared implementations", () => {
   it("agentIsAdmin is resources/agent-admin.ts's function object (re-exported by agent-auth)", () => {
-    expect(agentIsAdmin).toBe(authorityAgentIsAdmin);
+    expect(agentIsAdmin).toBe(agentAdmin.agentIsAdmin);
+    expect(agentAuth.agentIsAdmin).toBe(agentAdmin.agentIsAdmin);
   });
 
   it("isPrincipalDeactivated is src/lib/principal-status.ts's function object", () => {
-    expect(isPrincipalDeactivated).toBe(authorityIsPrincipalDeactivated);
+    expect(isPrincipalDeactivated).toBe(principalStatus.isPrincipalDeactivated);
+    expect(agentAuth.isPrincipalDeactivated).toBe(principalStatus.isPrincipalDeactivated);
   });
 });
 

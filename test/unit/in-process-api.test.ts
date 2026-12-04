@@ -402,6 +402,29 @@ describe("flair#3236 — admin.principal() rejects when the Agent read fails", (
     await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/Agent\.get\(planner\) failed with HTTP 503: unavailable/);
   });
 
+  it("rejects an { error } object with no status, for a configured id and a plain id", async () => {
+    const server = fakeServer({ Agent: agentReadStub(() => ({ error: "unavailable" })) });
+    process.env[ENV] = "planner";
+    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/Agent\.get\(planner\) failed: unavailable/);
+
+    delete process.env[ENV];
+    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/Agent\.get\(planner\) failed: unavailable/);
+  });
+
+  it("rejects an { error, status } object with a 500 status", async () => {
+    const server = fakeServer({
+      Agent: agentReadStub(() => ({ error: "x", status: 500 })),
+    });
+    await expect(new Flair(server).admin.principal("planner")).rejects.toThrow(/Agent\.get\(planner\) failed with HTTP 500: x/);
+  });
+
+  it("resolves a plain row", async () => {
+    const server = fakeServer({
+      Agent: agentReadStub(() => ({ role: "researcher", status: "active" })),
+    });
+    await expect(new Flair(server).admin.principal("planner")).resolves.toEqual({ exists: true, admin: false, active: true });
+  });
+
   it("rejects when the Agent read throws", async () => {
     const server = fakeServer({
       Agent: agentReadStub(() => {
@@ -416,6 +439,14 @@ describe("flair#3236 — admin.principal() rejects when the Agent read fails", (
       Agent: agentReadStub(() => new Response(JSON.stringify({ error: "not found" }), { status: 404 })),
     });
     await expect(new Flair(server).admin.principal("planner")).resolves.toEqual({ exists: false, admin: false, active: false });
+  });
+
+  it("resolves the absent verdict for a 404 Response on a configured id, with admin from the configured-id rule", async () => {
+    process.env[ENV] = "planner";
+    const server = fakeServer({
+      Agent: agentReadStub(() => new Response(JSON.stringify({ error: "not found" }), { status: 404 })),
+    });
+    await expect(new Flair(server).admin.principal("planner")).resolves.toEqual({ exists: false, admin: true, active: false });
   });
 
   it("resolves the absent verdict for a null read", async () => {
