@@ -334,6 +334,19 @@ const recent = await agent.memory.search({ limit: 10 });           // an array o
 
 **→ [Embedding Flair in a Harper app](docs/embedding-in-a-harper-app.md)** — the whole in-process contract, measured against a real instance: resolving the resource, the table-vs-resource distinction that decides whether your memories are scoped at all, N agents in one process, and registering agents with no shell on the node.
 
+### Co-hosted components
+
+When another component runs in the same Harper as Flair, Flair is the authority for identity decisions. Go through the in-process facade (`new Flair(server).as(id)`) for every read and write; never use `databases.flair.*` directly. For admin and lockout decisions, use the exported rules or the facade verdict:
+
+```javascript
+import { agentIsAdmin, isPrincipalDeactivated, Flair } from "@tpsdev-ai/flair";
+
+const flair = new Flair(server);
+const { exists, admin, active } = await flair.admin.principal("mybot");
+```
+
+`agentIsAdmin(agentId, row)` and `isPrincipalDeactivated(row)` are re-exports of the functions Flair's own auth path calls, so a co-hosted decision cannot drift from Flair's. Admin is the configured `FLAIR_ADMIN_AGENTS` set or `role: "admin"` on the row; the `admin` Boolean is a server-maintained mirror, not the authority. A principal is locked out when its `status` is present and not exactly `"active"`. `principal()` reads the Agent row through Flair and returns `{ exists, admin, active }`; `active` is true only for an existing principal that is not deactivated. It never returns the row itself.
+
 ### Auth across surfaces
 
 Ordinary agents using Ed25519 keys sign network requests. They can write only their own records and read their own plus other agents' non-private memories. Administrator agent roles and administrator Basic credentials have broader authority, including access to private memories. Stdio MCP, Pi, LangGraph, and the wake runner can use administrator Basic auth when no signing key resolves; n8n requires a Harper administrator password in its credential; its node requests use FlairClient, which prefers a resolving Ed25519 key and otherwise uses the configured Basic credentials. See [SECURITY.md](SECURITY.md).

@@ -256,6 +256,11 @@ async function facadeSearch(agentId, opts) {
   return { kind: Array.isArray(rows) ? "array" : "iterable", count: out.length, ids: out.map((r) => r?.id) };
 }
 
+/** flair#3236 — `admin.principal()` returns Flair's verdict, not the stored row. */
+async function facadePrincipal(agentId) {
+  return new Flair(server).admin.principal(agentId);
+}
+
 /** A single record by id, scoped to `agentId` — another agent's private record reads as absent. */
 async function recallById(agentId, id) {
   const record = await flair("Memory").get(id, agentContext(agentId));
@@ -592,6 +597,8 @@ export class AgentFleet extends Resource {
         return run(() => facadeGet(body.agentId, body.id, body.asAdmin));
       case "facadeSearch":
         return run(() => facadeSearch(body.agentId, body.opts));
+      case "facadePrincipal":
+        return run(() => facadePrincipal(body.agentId));
       default:
         return new Response(JSON.stringify({ error: `unknown op '${op}'` }), { status: 400 });
     }

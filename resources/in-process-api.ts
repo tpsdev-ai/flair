@@ -38,6 +38,8 @@ import {
   InProcessContextError,
   type CallContext,
 } from "./in-process.js";
+import { agentIsAdmin } from "./agent-admin.js";
+import { isPrincipalDeactivated } from "../src/lib/principal-status.js";
 
 /**
  * Minimal structural interface for a Harper server — only the members the
@@ -58,6 +60,14 @@ export interface FlairServer {
 // ─── Re-export for the "./server" entry point ────────────────────────────────
 export { agentContext, adminContext, internalContext, collectionResource, InProcessContextError };
 export type { CallContext };
+
+// ─── Co-hosted identity rules (flair#3236) ───────────────────────────────────
+//
+// A component that runs inside the same Harper as Flair needs Flair's own
+// admin and lockout answers. These are re-exports of the authorities, so a
+// co-hosted decision is the same function object the auth path calls and
+// cannot drift from it.
+export { agentIsAdmin, isPrincipalDeactivated };
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -118,6 +128,16 @@ export interface SearchResult {
   [key: string]: unknown;
 }
 
+/** Flair's verdict for one principal (flair#3236). */
+export interface PrincipalVerdict {
+  /** Whether an Agent row exists for the id. */
+  exists: boolean;
+  /** {@link agentIsAdmin} against the stored row. */
+  admin: boolean;
+  /** True only for an existing principal {@link isPrincipalDeactivated} does not report deactivated. */
+  active: boolean;
+}
+
 // ─── Resource resolution ─────────────────────────────────────────────────────
 
 /**
@@ -127,17 +147,21 @@ export interface SearchResult {
  * absent row for an unfiltered one. Any other failure throws rather than
  * resolving to a value a caller could mistake for a missing record.
  */
-async function readMemoryById(Cls: any, id: string, context: CallContext): Promise<any> {
+async function readRowById(Cls: any, label: string, id: string, context: CallContext): Promise<any> {
   const result = await Cls.get(id, context);
   if (result instanceof Response) {
     if (result.status === 404) return null;
-    throw new Error(`Memory.get(${id}) failed with HTTP ${result.status}`);
+    throw new Error(`${label}.get(${id}) failed with HTTP ${result.status}`);
   }
   if (result && typeof result === "object" && "error" in result && "status" in result) {
     if ((result as any).status === 404) return null;
-    throw new Error(`Memory.get(${id}) failed with HTTP ${(result as any).status}: ${(result as any).error}`);
+    throw new Error(`${label}.get(${id}) failed with HTTP ${(result as any).status}: ${(result as any).error}`);
   }
   return result ?? null;
+}
+
+async function readMemoryById(Cls: any, id: string, context: CallContext): Promise<any> {
+  return readRowById(Cls, "Memory", id, context);
 }
 
 /**
@@ -353,6 +377,28 @@ export class AdminHandle {
   /** Memory operations with admin authority (unfiltered reads, cross-agent writes). */
   get memory(): AdminMemory {
     return new AdminMemory(this.#server, this.#ctx, this.agentId);
+  }
+
+  /**
+   * Flair's verdict for one principal, read through Flair's Agent resource.
+   *
+   * Applies {@link agentIsAdmin} and {@link isPrincipalDeactivated} to the
+   * stored row and returns only the three answers; the row itself is not
+   * returned. A read that fails throws rather than reporting an absent row.
+   *
+   * ```ts
+   * const { exists, admin, active } = await flair.admin.principal("planner");
+   * ```
+   */
+  async principal(agentId: string): Promise<PrincipalVerdict> {
+    const Cls = resolveResource(this.#server, "Agent");
+    const row = await readRowById(Cls, "Agent", agentId, this.#ctx);
+    const exists = row !== null;
+    return {
+      exists,
+      admin: agentIsAdmin(agentId, row),
+      active: exists && !isPrincipalDeactivated(row),
+    };
   }
 }
 

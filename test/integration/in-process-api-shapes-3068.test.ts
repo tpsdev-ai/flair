@@ -9,7 +9,9 @@
  *   (b) `memory.get(id)` resolves to the stored row, and to `null` for an
  *       absent id;
  *   (c) `memory.search({ limit })` resolves to at most `limit` rows when more
- *       match.
+ *       match;
+ *   (d) `admin.principal(id)` resolves to Flair's `{ exists, admin, active }`
+ *       verdict (flair#3236).
  *
  * Build prerequisite: dist/resources/*.js (`bun run build`).
  */
@@ -19,6 +21,7 @@ import { cp, mkdir, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
+import { agentIsAdmin, isPrincipalDeactivated } from "../../resources/in-process-api.ts";
 
 let harper: HarperInstance;
 let appDir = "";
@@ -130,5 +133,30 @@ describe("flair#3068 — the facade's read methods return what they document", (
     const page = await fleet("facadeSearch", { agentId: AGENT, opts: { limit: 2 } });
     expect(page.kind).toBe("array");
     expect(page.count, `memory.search({ limit: 2 }) returned ${page.count} rows: ${JSON.stringify(page.ids)}`).toBe(2);
+  }, 120_000);
+
+  test("(d) the facade exports Flair's admin and lockout rules", () => {
+    expect(typeof agentIsAdmin).toBe("function");
+    expect(typeof isPrincipalDeactivated).toBe("function");
+  });
+
+  test("(e) admin.principal() resolves to Flair's verdict for a missing, admin, non-admin and deactivated agent", async () => {
+    const missing = `facade-principal-missing-${sfx}`;
+    const admin = `facade-principal-admin-${sfx}`;
+    const plain = `facade-principal-plain-${sfx}`;
+    const off = `facade-principal-off-${sfx}`;
+
+    for (const id of [admin, plain, off]) expect(await fleet("register", { id })).toBe(id);
+    await fleet("putAgent", {
+      record: { id: admin, name: admin, displayName: admin, publicKey: "pending", runtime: "headless", status: "active", role: "admin" },
+    });
+    await fleet("putAgent", {
+      record: { id: off, name: off, displayName: off, publicKey: "pending", runtime: "headless", status: "deactivated" },
+    });
+
+    expect(await fleet("facadePrincipal", { agentId: missing }), "missing agent").toEqual({ exists: false, admin: false, active: false });
+    expect(await fleet("facadePrincipal", { agentId: admin }), "admin agent").toEqual({ exists: true, admin: true, active: true });
+    expect(await fleet("facadePrincipal", { agentId: plain }), "plain agent").toEqual({ exists: true, admin: false, active: true });
+    expect(await fleet("facadePrincipal", { agentId: off }), "deactivated agent").toEqual({ exists: true, admin: false, active: false });
   }, 120_000);
 });
