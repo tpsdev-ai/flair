@@ -521,7 +521,7 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
     }
   });
 
-  test("macOS: a wildcard ops listener beside an exact HTTP listener is refused on the ops port, with the --ops-bind remedy", () => {
+  test("macOS: a wildcard ops listener beside an exact HTTP listener is refused on the ops port, with the bind-and-restart remedy", () => {
     for (const [httpAddress, opsListener, family, name] of [["127.0.0.1", "0.0.0.0", 4, "127.0.0.1"], ["::1", "::", 6, "[::1]"]] as const) {
       const host = new FakeHost().start(4242, HARPER).listen(4242, HTTP_PORT, httpAddress, family).listen(4242, OPS_PORT, opsListener, family);
       const { http, ops } = endpoints(name);
@@ -529,8 +529,8 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
       expect(proof.kind === "unproven" && proof.actor).toBe(`process 4242, listening on ops port ${OPS_PORT}`);
       expect(proof.kind === "unproven" && proof.state).toStartWith(`is bound to the IPv${family} wildcard (${opsListener}); on this platform (darwin)`);
       expect(proof.kind === "unproven" && proof.remedy).toBe(
-        `Bind Harper's ops listener to ${httpAddress}: run flair init --ops-bind ${httpAddress} (persisted as opsBind), ` +
-        `make sure FLAIR_OPS_BIND is not set to a wider address, then flair restart, and point this command at ${httpAddress}.`);
+        `Bind that instance's ops listener to ${httpAddress} and restart it (FLAIR_OPS_BIND, if set in its environment, ` +
+        `takes precedence over the configured bind and must not be wider), then point this command at ${httpAddress}.`);
     }
   });
 

@@ -146,8 +146,8 @@ describe("flair#3232: the listener proof and the guarded fetch against Harper's 
       `is bound to the IPv${family} wildcard (${wildcard}); on this platform (${process.platform}) only a listener bound to ${address} exactly is accepted, ` +
       `and this command connects to ${address} (IPv${family})`);
     expect(r.remedy).toBe(
-      `Bind Harper's ops listener to ${address}: run flair init --ops-bind ${address} (persisted as opsBind), ` +
-      `make sure FLAIR_OPS_BIND is not set to a wider address, then flair restart, and point this command at ${address}.`);
+      `Bind that instance's ops listener to ${address} and restart it (FLAIR_OPS_BIND, if set in its environment, ` +
+      `takes precedence over the configured bind and must not be wider), then point this command at ${address}.`);
     expect(calls).toEqual([]);
   }, 60_000);
 
