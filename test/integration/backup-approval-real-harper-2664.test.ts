@@ -167,7 +167,8 @@ beforeAll(async () => {
   }
   if (process.env.HARPER_HTTP_URL) throw new Error("requires an isolated Harper; unset HARPER_HTTP_URL");
   for (let attempt = 1; ; attempt++) {
-    harper = await startHarper();
+    // An ops port the CLI cannot derive from the HTTP port is this file's subject.
+    harper = await startHarper({ opsPortLayout: "any-free-port" });
     running = harper;
     assertOwnInstance(harper);
     const http = Number(new URL(harper.httpURL).port);

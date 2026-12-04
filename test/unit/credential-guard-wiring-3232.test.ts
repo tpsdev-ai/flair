@@ -1,0 +1,353 @@
+/**
+ * credential-guard-wiring-3232.test.ts — flair#3232 slice 1b, in process:
+ * authedRequest sends a Basic or Bearer credential only through this
+ * command's guard (src/lib/guarded-instance-fetch.ts), one guard per
+ * credential source and endpoint pair; a refused ambient credential yields to
+ * an agent signature, a tier-1 password never does; and the ops endpoint a
+ * command derives keeps an `[::1]` host.
+ *
+ * The guard reads a fake host (its lsof and ps answer from a table, in the
+ * macOS shape) and sends through a recording fetch. The real readers and the
+ * built CLI are exercised by credential-guard-cli-3232.test.ts.
+ */
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  ApiRequestOutcomeUnknown,
+  applyAdminPassFile,
+  authedRequest,
+  resetIdentityOverrideNotices,
+  resetOperatorAdminPasses,
+} from "../../src/lib/auth-resolve.ts";
+import { forgetCommandInstanceGuards, InstanceGuardRefusal, resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
+import { LSOF_PATH, PS_PATH, type AbsoluteToolIo, type ListenerSocket } from "../../src/lib/listener-table.ts";
+import { credentialOpsUrl, resetCommandOpsFlags } from "../../src/cli.ts";
+import { tempDir } from "../helpers/temp-dir.ts";
+
+const AMBIENT = ["FLAIR_ADMIN_PASS", "HDB_ADMIN_PASSWORD", "FLAIR_TOKEN", "FLAIR_AGENT_ID", "FLAIR_OPS_PORT", "FLAIR_OPS_TARGET", "FLAIR_URL",
+  "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HOME"] as const;
+const saved = new Map<string, string | undefined>();
+let realFetch: typeof fetch;
+beforeEach(() => {
+  for (const name of AMBIENT) saved.set(name, process.env[name]);
+  for (const name of AMBIENT) if (name !== "HOME") delete process.env[name];
+  realFetch = globalThis.fetch;
+  resetCommandInstanceGuards();
+  resetOperatorAdminPasses();
+  resetCommandOpsFlags();
+  resetIdentityOverrideNotices();
+});
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  for (const [name, value] of saved) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  resetCommandInstanceGuards();
+  resetOperatorAdminPasses();
+  mock.restore();
+});
+
+// ─── A fake host: lsof and ps answer from a table (macOS shape) ──────────────
+
+const HARPER = "node /opt/flair/node_modules/harper/dist/bin/harper.js";
+const DOCKER_PROXY = "/usr/bin/docker-proxy -proto tcp -host-ip 127.0.0.1 -host-port 19926";
+const LSTART = "Tue Oct 13 06:46:06 2026";
+const HTTP_PORT = 19926;
+const OPS_PORT = 19925;
+const LOCAL = { baseUrl: `http://127.0.0.1:${HTTP_PORT}`, opsUrl: `http://127.0.0.1:${OPS_PORT}` };
+
+class FakeHost {
+  readonly procs = new Map<number, string>();
+  readonly sockets: ListenerSocket[] = [];
+  readonly runs: Array<{ file: string; args: string[] }> = [];
+
+  start(pid: number, cmdline: string): this {
+    this.procs.set(pid, cmdline);
+    return this;
+  }
+
+  listen(pid: number, port: number, address: string, family: 4 | 6): this {
+    this.sockets.push({ pid, port, address, family });
+    return this;
+  }
+
+  static harper(address = "127.0.0.1", family: 4 | 6 = 4): FakeHost {
+    return new FakeHost().start(4242, HARPER).listen(4242, HTTP_PORT, address, family).listen(4242, OPS_PORT, address, family);
+  }
+
+  count(file: string, flag?: string): number {
+    return this.runs.filter((r) => r.file === file && (flag === undefined || r.args.includes(flag))).length;
+  }
+
+  darwin(): Partial<AbsoluteToolIo> {
+    return {
+      platform: "darwin",
+      run: (file, args) => {
+        this.runs.push({ file, args });
+        if (file === LSOF_PATH) return this.lsof(args);
+        const pid = Number(args[args.indexOf("-p") + 1]);
+        const cmdline = this.procs.get(pid);
+        if (file !== PS_PATH || cmdline === undefined) throw Object.assign(new Error("exit 1"), { status: 1 });
+        return `${args.includes("lstart=") ? LSTART : cmdline}\n`;
+      },
+      readFile: (path) => { throw new Error(`the macOS readers must not read ${path}`); },
+    };
+  }
+
+  private lsof(args: string[]): string {
+    const ports = args.find((a) => a.startsWith("-iTCP:"))!.slice(6).split(",").map(Number);
+    const lines: string[] = [];
+    let fd = 10;
+    for (const pid of [...new Set(this.sockets.map((s) => s.pid))]) {
+      const mine = this.sockets.filter((s) => s.pid === pid && ports.includes(s.port));
+      if (mine.length === 0) continue;
+      lines.push(`p${pid}`);
+      for (const s of mine) {
+        const host = s.address === "0.0.0.0" || s.address === "::" ? "*" : s.family === 6 ? `[${s.address}]` : s.address;
+        lines.push(`f${fd++}`, `tIPv${s.family}`, `n${host}:${s.port}`);
+      }
+    }
+    if (lines.length === 0) throw Object.assign(new Error("exit 1"), { status: 1, stdout: "" });
+    return `${lines.join("\n")}\n`;
+  }
+}
+
+/** Replace globalThis.fetch with a recorder that answers 200 `{}`; the guard's sends reach it too. */
+function recordFetch(): Array<{ url: string; authorization: string | undefined }> {
+  const calls: Array<{ url: string; authorization: string | undefined }> = [];
+  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    calls.push({ url: String(input), authorization: headers.authorization ?? headers.Authorization });
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  return calls;
+}
+
+/** A raw 32-byte Ed25519 seed, the shape the key loader reads. */
+function writeAgentKey(dir: string, agentId: string): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${agentId}.key`), randomBytes(32), { mode: 0o600 });
+}
+
+async function refusalOf(request: Promise<unknown>): Promise<InstanceGuardRefusal> {
+  try {
+    await request;
+  } catch (err) {
+    if (err instanceof InstanceGuardRefusal) return err;
+    throw err;
+  }
+  throw new Error("the request was sent");
+}
+
+const scheme = (authorization: string | undefined) => (authorization ?? "").split(" ")[0];
+
+// ─── authedRequest: the guard, its source and what follows a refusal ──────────
+
+describe("authedRequest sends a Basic or Bearer credential only through the command's guard", () => {
+  test("one guard per command: three requests to one instance run the full proof once", async () => {
+    const host = FakeHost.harper();
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls = recordFetch();
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    for (let i = 0; i < 3; i++) await authedRequest("GET", "/Agent", undefined, { ...LOCAL, keysDir: tempDir("flair-3232-1b-keys-") });
+    expect(calls.map((c) => scheme(c.authorization))).toEqual(["Basic", "Basic", "Basic"]);
+    // The proof reads the listener table twice and the command line once; each send reads the table once more.
+    expect(host.count(LSOF_PATH)).toBe(5);
+    expect(host.count(PS_PATH, "command=")).toBe(1);
+  });
+
+  test("a new process on the instance's ports is refused, and checked afresh only after the command drops its guards", async () => {
+    const host = FakeHost.harper();
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls = recordFetch();
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const keysDir = tempDir("flair-3232-1b-keys-");
+    await authedRequest("GET", "/Agent", undefined, { ...LOCAL, keysDir });
+    // The instance restarts: another pid now holds both ports.
+    host.sockets.splice(0, host.sockets.length);
+    host.start(4343, HARPER).listen(4343, HTTP_PORT, "127.0.0.1", 4).listen(4343, OPS_PORT, "127.0.0.1", 4);
+    const refusal = await refusalOf(authedRequest("GET", "/Agent", undefined, { ...LOCAL, keysDir }));
+    expect(refusal.state).toBe("is now held by process 4343, not process 4242, which this command checked");
+    forgetCommandInstanceGuards();
+    await authedRequest("GET", "/Agent", undefined, { ...LOCAL, keysDir });
+    expect(calls.map((c) => scheme(c.authorization))).toEqual(["Basic", "Basic"]);
+  });
+
+  test("a request with no ops endpoint is refused before any OS read or send", async () => {
+    const host = FakeHost.harper();
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls = recordFetch();
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const refusal = await refusalOf(authedRequest("GET", "/Agent", undefined, { baseUrl: LOCAL.baseUrl, keysDir: tempDir("flair-3232-1b-keys-") }));
+    expect(refusal.state).toBe("names no ops endpoint, so the instance cannot be checked");
+    expect(calls).toEqual([]);
+    expect(host.runs).toEqual([]);
+  });
+
+  test("a refused write is a refusal, not an unknown outcome, and nothing is sent", async () => {
+    const host = new FakeHost().start(700, DOCKER_PROXY).listen(700, HTTP_PORT, "127.0.0.1", 4).listen(700, OPS_PORT, "127.0.0.1", 4);
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls = recordFetch();
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    let caught: unknown;
+    try {
+      await authedRequest("POST", "/MemoryPurge", { ids: ["m1"] }, { ...LOCAL, keysDir: tempDir("flair-3232-1b-keys-") });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(InstanceGuardRefusal);
+    expect(caught).not.toBeInstanceOf(ApiRequestOutcomeUnknown);
+    expect(calls).toEqual([]);
+  });
+
+  test("an ambient credential refused by the guard yields to the pinned agent's signature, with a warning", async () => {
+    const host = new FakeHost().start(700, DOCKER_PROXY).listen(700, HTTP_PORT, "127.0.0.1", 4).listen(700, OPS_PORT, "127.0.0.1", 4);
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls = recordFetch();
+    const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+    const home = tempDir("flair-3232-1b-home-");
+    process.env.HOME = home;
+    writeAgentKey(join(home, ".flair", "keys"), "agent-a");
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    await authedRequest("GET", "/Agent", undefined, { ...LOCAL, agentId: "agent-a", agentIdSource: "env", keysDir: join(home, ".flair", "keys") });
+    expect(calls.map((c) => scheme(c.authorization))).toEqual(["TPS-Ed25519"]);
+    const warned = stderr.mock.calls.map((c) => String(c[0])).join("");
+    expect(warned).toContain("unproven_local_instance: refusing to send the admin credential to http://127.0.0.1:19926");
+    expect(warned).toContain("is sent with an agent key's Ed25519 signature instead");
+    expect(warned).not.toContain("stub-pass");
+  });
+
+  test("with no agent key, the refused ambient credential's request is not sent at all", async () => {
+    const host = new FakeHost().start(700, DOCKER_PROXY).listen(700, HTTP_PORT, "127.0.0.1", 4).listen(700, OPS_PORT, "127.0.0.1", 4);
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls = recordFetch();
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const refusal = await refusalOf(authedRequest("GET", "/Agent", undefined, { ...LOCAL, keysDir: tempDir("flair-3232-1b-keys-") }));
+    expect(refusal.code).toBe("unproven_local_instance");
+    expect(calls).toEqual([]);
+  });
+
+  test("an HTTP port no visible process serves is refused without a signed retry", async () => {
+    const host = new FakeHost().start(4242, HARPER).listen(4242, OPS_PORT, "127.0.0.1", 4);
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls = recordFetch();
+    const home = tempDir("flair-3232-1b-home-");
+    process.env.HOME = home;
+    writeAgentKey(join(home, ".flair", "keys"), "agent-a");
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const refusal = await refusalOf(authedRequest("GET", "/Agent", undefined, { ...LOCAL, agentId: "agent-a", keysDir: join(home, ".flair", "keys") }));
+    expect(refusal.httpUnserved).toBe(true);
+    expect(refusal.state).toBe("has no listening process this CLI can see");
+    expect(calls).toEqual([]);
+  });
+
+  test("a credential the caller passed explicitly is refused and never yields to a signature", async () => {
+    const host = new FakeHost().start(700, DOCKER_PROXY).listen(700, HTTP_PORT, "127.0.0.1", 4).listen(700, OPS_PORT, "127.0.0.1", 4);
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls = recordFetch();
+    const keysDir = tempDir("flair-3232-1b-keys-");
+    writeAgentKey(keysDir, "agent-a");
+    const refusal = await refusalOf(authedRequest("GET", "/FederationPeers", undefined, { ...LOCAL, explicitAdminPass: "stub-pass", agentId: "agent-a", keysDir }));
+    expect(refusal.code).toBe("unproven_local_instance");
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("where an explicit admin password came from decides a remote destination", () => {
+  const REMOTE = { baseUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925" };
+
+  test("the value this command's --admin-pass-file gave is operator-supplied: a remote https request goes out", async () => {
+    const calls = recordFetch();
+    const file = join(tempDir("flair-3232-1b-pass-"), "admin-pass");
+    writeFileSync(file, "stub-pass\n", { mode: 0o600 });
+    const opts: { adminPass?: string; adminPassFile?: string } = { adminPassFile: file };
+    applyAdminPassFile(opts);
+    await authedRequest("GET", "/Agent", undefined, { ...REMOTE, explicitAdminPass: opts.adminPass, keysDir: tempDir("flair-3232-1b-keys-") });
+    expect(calls.map((c) => [c.url, scheme(c.authorization)])).toEqual([["https://host-a.example/Agent", "Basic"]]);
+  });
+
+  test("the same value taken from FLAIR_ADMIN_PASS is ambient: refused, naming --admin-pass-file", async () => {
+    const calls = recordFetch();
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const refusal = await refusalOf(authedRequest("GET", "/Agent", undefined, { ...REMOTE, explicitAdminPass: "stub-pass", keysDir: tempDir("flair-3232-1b-keys-") }));
+    expect(refusal.actor).toBe("the admin credential from FLAIR_ADMIN_PASS");
+    expect(refusal.remedy).toBe("Give this command the remote instance's admin password with --admin-pass-file <path>.");
+    expect(calls).toEqual([]);
+  });
+
+  test("FLAIR_TOKEN to a remote instance is refused before the Bearer header is sent", async () => {
+    const calls = recordFetch();
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    process.env.FLAIR_TOKEN = "stub-token";
+    const refusal = await refusalOf(authedRequest("GET", "/Agent", undefined, { ...REMOTE, keysDir: tempDir("flair-3232-1b-keys-") }));
+    expect(refusal.actor).toBe("the admin credential from FLAIR_TOKEN");
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("a macOS instance whose HTTP listener is bound to all interfaces", () => {
+  // Harper serves HTTP on 0.0.0.0 (an instance other hosts reach) and ops on 127.0.0.1.
+  const hub = () => new FakeHost().start(4242, HARPER).listen(4242, HTTP_PORT, "0.0.0.0", 4).listen(4242, OPS_PORT, "127.0.0.1", 4);
+
+  test("an admin credential is refused, naming the wildcard and the bind remedy", async () => {
+    resetCommandInstanceGuards({ io: hub().darwin() });
+    const calls = recordFetch();
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const refusal = await refusalOf(authedRequest("GET", "/Agent", undefined, { ...LOCAL, keysDir: tempDir("flair-3232-1b-keys-") }));
+    expect(refusal.actor).toBe(`process 4242, listening on HTTP port ${HTTP_PORT}`);
+    expect(refusal.state).toContain("is bound to the IPv4 wildcard (0.0.0.0)");
+    expect(refusal.remedy).toBe("Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.");
+    expect(calls).toEqual([]);
+  });
+
+  test("with an agent key, the request goes out signed and the Basic header never does", async () => {
+    resetCommandInstanceGuards({ io: hub().darwin() });
+    const calls = recordFetch();
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    const home = tempDir("flair-3232-1b-home-");
+    process.env.HOME = home;
+    writeAgentKey(join(home, ".flair", "keys"), "agent-a");
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    await authedRequest("GET", "/Agent", undefined, { ...LOCAL, agentId: "agent-a", agentIdSource: "env", keysDir: join(home, ".flair", "keys") });
+    expect(calls.map((c) => scheme(c.authorization))).toEqual(["TPS-Ed25519"]);
+  });
+});
+
+describe("[::1] is a loopback destination", () => {
+  test("the ops endpoint for an [::1] base keeps [::1] and takes FLAIR_OPS_PORT", () => {
+    process.env.FLAIR_OPS_PORT = "29000";
+    expect(credentialOpsUrl("http://[::1]:19926")).toBe("http://[::1]:29000");
+    expect(credentialOpsUrl("http://127.0.0.1:19926")).toBe("http://127.0.0.1:29000");
+    expect(credentialOpsUrl("https://host-a.example")).toBe("https://host-a.example:9925");
+  });
+
+  test("a configured ops port pairs only with its own HTTP port; another loopback base derives its port minus one", () => {
+    const home = tempDir("flair-3232-1b-pair-home-");
+    mkdirSync(join(home, ".flair"), { recursive: true });
+    writeFileSync(join(home, ".flair", "config.yaml"), "port: 19926\nopsPort: 19000\n");
+    process.env.HOME = home;
+    expect(credentialOpsUrl("http://127.0.0.1:19926")).toBe("http://127.0.0.1:19000");
+    expect(credentialOpsUrl("http://127.0.0.1:29926")).toBe("http://127.0.0.1:29925");
+  });
+
+  test("the local admin-pass file is used for an [::1] base, through the proof", async () => {
+    const host = new FakeHost().start(4242, HARPER).listen(4242, HTTP_PORT, "::1", 6).listen(4242, OPS_PORT, "::1", 6);
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls = recordFetch();
+    const home = tempDir("flair-3232-1b-home-");
+    process.env.HOME = home;
+    mkdirSync(join(home, ".flair"), { recursive: true });
+    writeFileSync(join(home, ".flair", "admin-pass"), "stub-pass\n", { mode: 0o600 });
+    await authedRequest("GET", "/Agent", undefined, {
+      baseUrl: `http://[::1]:${HTTP_PORT}`, opsUrl: `http://[::1]:${OPS_PORT}`, keysDir: tempDir("flair-3232-1b-keys-"),
+    });
+    expect(calls.map((c) => [c.url, scheme(c.authorization)])).toEqual([[`http://[::1]:${HTTP_PORT}/Agent`, "Basic"]]);
+    expect(host.count(LSOF_PATH)).toBe(3);
+  });
+});

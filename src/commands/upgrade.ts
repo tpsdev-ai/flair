@@ -15,6 +15,7 @@ import { renderFleetSweepTable, sweepFleet } from "../fleet-verify.js";
 import { resolveNpmGlobalPrefix } from "../install/global-bin-path.js";
 import { defaultKeysDir } from "../lib/auth-resolve.js";
 import { classifyDaemonState, type DaemonEvidence } from "../lib/daemon-liveness.js";
+import { forgetCommandInstanceGuards } from "../lib/guarded-instance-fetch.js";
 import { renderVerifiedSummary } from "../lib/doctor-run.js";
 import { isDetached, renderDetachedWarning } from "../lib/launchd-management.js";
 import { FLAIR_MCP_PACKAGE, clearFlairCliVersionCache } from "../lib/mcp-spec.js";
@@ -1820,6 +1821,8 @@ program
         if (treePlan && treePlan.systemdUnits.length > 0) {
           console.log(`  (restarting systemd unit: ${treePlan.systemdUnits.map((u) => u.name).join(", ")})`);
           restartSystemdUnits(treePlan.systemdUnits);
+          // flair#3232: the rolled-back instance is a new process; the next credentialed request checks it afresh.
+          forgetCommandInstanceGuards();
         } else {
           await restartAfterUpgrade(port, upgradeDataDir, rolledBackCli.ok ? rolledBackCli : null);
         }
@@ -1909,6 +1912,8 @@ program
       if (treePlan && treePlan.systemdUnits.length > 0) {
         console.log(`  (restarting systemd unit: ${treePlan.systemdUnits.map((u) => u.name).join(", ")})`);
         restartSystemdUnits(treePlan.systemdUnits);
+        // flair#3232: the upgraded instance is a new process; the next credentialed request checks it afresh.
+        forgetCommandInstanceGuards();
         restartWasDelegated = true;
         console.log("✅ Flair restarted (systemd unit)");
       } else {

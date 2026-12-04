@@ -18,6 +18,7 @@ Lose the key file and the agent is locked out (`flair agent rotate-key <id>` to 
 - The `--admin-pass-file <path>` option allows reading the password from a file (for pre-staged secrets).
 - The `--admin-pass <pass>` option is deprecated due to shell history exposure; use `--admin-pass-file` or environment variables instead. A warning is printed when this option is used.
 - Environment variables `FLAIR_ADMIN_PASS` and `HDB_ADMIN_PASSWORD` are also supported.
+- Before most CLI commands send the admin password or `FLAIR_TOKEN` to an instance, they check where it would go (#3232). A local instance must be one process with a Harper command line listening on the HTTP and ops ports, on the address the command connects to (on macOS, bound to that exact address). A remote instance gets only a password given on that command with `--admin-pass-file` or `--admin-pass`, over https. When the check refuses, nothing is sent; a password from the environment or `~/.flair/admin-pass` is replaced by an agent key's signature when one is available.
 - After the first start, Harper's persisted user hash is the source of truth. `HDB_ADMIN_PASSWORD` will not rotate it. Without `--reset-admin-pass`, supplied credentials are refused when no instance is running and an admin-pass file or persisted admin user exists, except that `--skip-start` can reuse an identical securely read credential.
 ## What Flair does *not* own: API keys, tokens, third-party credentials
 

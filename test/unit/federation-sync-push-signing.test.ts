@@ -1,4 +1,4 @@
-import { describe, it, expect, mock, afterEach, beforeAll, afterAll } from "bun:test";
+import { describe, it, expect, mock, afterEach, beforeAll, afterAll, beforeEach } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,13 @@ import nacl from "tweetnacl";
 import { canonicalize, verifyBodySignature } from "../../resources/federation-crypto";
 import { reconstructRecordVerifyBody } from "../../resources/federation-classify";
 import { keystore } from "../../src/keystore";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+
+// A Basic or Bearer header leaves only through the credential guard (flair#3232):
+// these in-process tests prove each loopback instance on a simulated listener table.
+let restoreGuards = (): void => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => restoreGuards());
 
 /**
  * federation-edge-hardening slice 3a.

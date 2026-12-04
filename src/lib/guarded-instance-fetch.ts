@@ -1,6 +1,9 @@
 /**
  * guarded-instance-fetch.ts — a fetch seam for requests that carry the admin
- * credential to a Flair instance (flair#3232). No caller uses it yet.
+ * credential to a Flair instance (flair#3232). `authedRequest`
+ * (src/lib/auth-resolve.ts) sends every Basic or Bearer request through it, via
+ * {@link commandInstanceGuard}: one guard per credential source and endpoint
+ * pair, for the life of the command.
  *
  * Before any request leaves, two rules decide whether it may go:
  *
@@ -26,7 +29,9 @@
  *    literal address, never to a host name.
  *
  * Every send also: must be an absolute http or https URL on the HTTP or ops
- * endpoint the guard was given, and goes out with `redirect: "error"`. A
+ * endpoint the guard was given, and is never redirected: it goes out with
+ * `redirect: "error"`, or `"manual"` when the caller asked for that, which
+ * hands the 3xx back without requesting its location (flair#2708). A
  * loopback send is refused while HTTP_PROXY, HTTPS_PROXY or ALL_PROXY (either
  * case) is non-empty. A refusal throws {@link InstanceGuardRefusal} before the
  * fetch is called; its message names the actor, its state and the remedy.
@@ -87,6 +92,14 @@ function loopbackAddress(hostname: string): { address: string; family: 4 | 6 } |
   // URL keeps an IPv6 host in brackets.
   if (hostname === "[::1]") return { address: "::1", family: 6 };
   return null;
+}
+
+/**
+ * Whether a URL's `hostname` is one this module treats as loopback: 127.0.0.0/8,
+ * `[::1]` (URL keeps the brackets) or `localhost`.
+ */
+export function isLoopbackHostname(hostname: string): boolean {
+  return loopbackAddress(hostname) !== null;
 }
 
 function effectivePort(url: URL): number {
@@ -192,6 +205,8 @@ export class InstanceGuardRefusal extends Error {
     readonly actor: string,
     readonly state: string,
     readonly remedy: string,
+    /** True when no listener this CLI can see holds the HTTP endpoint's port. */
+    readonly httpUnserved: boolean = false,
   ) {
     super(`${code}: refusing to send the admin credential to ${destination}: ${actor} ${state}. ${remedy}`);
   }
@@ -263,7 +278,8 @@ export function createGuardedInstanceFetch(
       proof ??= proveInstanceListeners(decision.http, decision.ops, io);
       const failure = proof.kind === "unproven" ? proof : recheckInstanceListeners(proof, io);
       if (failure !== null) {
-        sticky = new InstanceGuardRefusal("unproven_local_instance", endpoint.origin, failure.actor, failure.state, failure.remedy);
+        sticky = new InstanceGuardRefusal("unproven_local_instance", endpoint.origin, failure.actor, failure.state, failure.remedy,
+          failure.unserved === "HTTP");
         throw sticky;
       }
       // Connect to exactly the proven address; the path and query are kept.
@@ -271,7 +287,9 @@ export function createGuardedInstanceFetch(
       send.pathname = url.pathname;
       send.search = url.search;
     }
-    return fetchImpl(send.href, { ...init, redirect: "error" });
+    // Never followed. "manual" returns the 3xx unfollowed, so a caller that
+    // refuses redirects can name the status (flair#2708); anything else fails on one.
+    return fetchImpl(send.href, { ...init, redirect: init?.redirect === "manual" ? "manual" : "error" });
   };
 }
 
@@ -279,4 +297,46 @@ function strayRequest(url: URL, httpOrigin: string, opsOrigin: string): Instance
   return new InstanceGuardRefusal("credential_destination_refused", url.origin, `this request's destination ${url.origin}`,
     `is neither the HTTP endpoint ${httpOrigin} nor the ops endpoint ${opsOrigin} this guard was given`,
     "Send the request to one of those endpoints.");
+}
+
+// One guard per credential source and endpoint pair for the life of the
+// process (a CLI process runs one command), so the full proof runs once and
+// each later send pays only the per-send recheck.
+const commandGuards = new Map<string, GuardedInstanceFetch>();
+let commandGuardDeps: GuardedInstanceFetchDeps = {};
+
+/**
+ * This command's guard for `source` and `destination`, created on first use.
+ * An alternate destination (another port) is another key, so it gets its own
+ * guard and its own proof; a live guard's destination is never widened.
+ */
+export function commandInstanceGuard(source: AdminCredentialSource, destination: CredentialDestination): GuardedInstanceFetch {
+  const key = JSON.stringify([source, destination.httpUrl, destination.opsUrl]);
+  let guard = commandGuards.get(key);
+  if (guard === undefined) {
+    guard = createGuardedInstanceFetch(source, destination, {
+      // Read at send time, so a fetch a test installs after this guard exists is the one used.
+      fetchImpl: commandGuardDeps.fetchImpl ?? (((input: string | URL, init?: RequestInit) => globalThis.fetch(input, init)) as typeof fetch),
+      io: commandGuardDeps.io,
+      env: commandGuardDeps.env,
+    });
+    commandGuards.set(key, guard);
+  }
+  return guard;
+}
+
+/**
+ * Drop this command's guards because the command itself stopped or started the
+ * instance: the next credentialed send runs the full proof against whichever
+ * process then holds the ports. Only the CLI's own stop, start and restart
+ * paths call this; a refusal never does.
+ */
+export function forgetCommandInstanceGuards(): void {
+  commandGuards.clear();
+}
+
+/** Test hook: forget every guard (and its proof or refusal) and use `deps` for the guards created next. */
+export function resetCommandInstanceGuards(deps: GuardedInstanceFetchDeps = {}): void {
+  commandGuards.clear();
+  commandGuardDeps = deps;
 }

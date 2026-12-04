@@ -17,6 +17,7 @@ import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 const cliPath = join(import.meta.dirname, "..", "..", "src", "cli.ts");
 
@@ -33,6 +34,12 @@ interface Recorded {
   auth: string;
   operation?: string;
 }
+
+// The CLI's --target and --ops-target name a Harper-shaped front that relays
+// both ports to the stub, so the credential guard (flair#3232) proves the
+// instance the admin credential goes to.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
 
 let dir: string;
 let server: ReturnType<typeof Bun.serve>;
@@ -218,14 +225,19 @@ describe("federation token — --admin-pass-file (flair#1873)", () => {
 });
 
 describe("federation pair — --admin-pass-file (flair#1873)", () => {
+  let front: { url: string; opsUrl: string };
+  beforeEach(async () => {
+    front = await fronts.pair(`http://127.0.0.1:${server.port}`, `http://127.0.0.1:${server.port}`);
+  });
+
   const pairArgs = (extra: string[]) => [
     "federation",
     "pair",
     OPS_BASED(),
     "--target",
-    OPS_BASED(),
+    front.url,
     "--ops-target",
-    OPS_BASED(),
+    front.opsUrl,
     "--token-from",
     tripleFile(),
     ...extra,

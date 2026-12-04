@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tempDir } from "../helpers/temp-dir.ts";
 import { offlineDoctor } from "../helpers/offline-doctor.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { detectPersistedAdminUser, resolveInitAdminPasswordSource } from "../../src/lib/init-admin-pass.ts";
 
 const CLI = pathToFileURL(join(import.meta.dir, "../../src/cli.ts")).href;
@@ -74,6 +75,12 @@ function runInit(home: string, dataDir: string, source: typeof sources[number], 
     const init = await import(initPath);
     const bindCli = init.bindCli;
     mockSocketLimit.module(initPath, () => ({ ...init, bindCli: fns => bindCli({ ...fns, resolveInstanceServingPid: () => process.pid }) }));
+    `}
+    ${options.probeFailure === undefined ? '' : `
+    // The credential guard (flair#3232) proves the fixture instance on a simulated listener table.
+    const guard = await import(${JSON.stringify(new URL("../../src/lib/guarded-instance-fetch.ts", import.meta.url).href)});
+    const simulated = await import(${JSON.stringify(new URL("../helpers/simulated-instance-guard.ts", import.meta.url).href)});
+    guard.resetCommandInstanceGuards({ io: simulated.provableLoopbackIo() });
     `}
     const { program, setOccupiedListenerLookupForTests } = await import(${JSON.stringify(CLI)});
     ${options.probeFailure === undefined ? '' : `
@@ -380,6 +387,8 @@ test("the supplied-password probe pins admin despite FLAIR_ADMIN_USER", async ()
       || user === "admin" && pass === "fixture-admin-password";
     return Response.json({}, { status: accepted ? 200 : 401 });
   }) as typeof fetch;
+  // The credential guard (flair#3232) proves the instance on a simulated listener table.
+  const restoreGuards = simulateProvableInstances();
   try {
     expect(await proveAdminPassAgainstInstance(20991, "fixture-alternate-password")).not.toBeNull();
     expect(await proveAdminPassAgainstInstance(20991, "fixture-admin-password")).toBeNull();
@@ -388,6 +397,7 @@ test("the supplied-password probe pins admin despite FLAIR_ADMIN_USER", async ()
       { path: "/FederationPeers", user: "admin" },
     ]);
   } finally {
+    restoreGuards();
     globalThis.fetch = savedFetch;
     if (savedUser === undefined) delete process.env.FLAIR_ADMIN_USER;
     else process.env.FLAIR_ADMIN_USER = savedUser;

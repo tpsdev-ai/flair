@@ -85,9 +85,9 @@ export const ALLOWED_READS: AllowedRead[] = [
   // 2. Diagnostic recording of which ambient env var was used
   {
     file: "lib/auth-resolve.ts",
-    pattern: /adminPassEnvVar:\s*process\.env\.FLAIR_ADMIN_PASS/,
+    pattern: /adminPassEnvVar = process\.env\.FLAIR_ADMIN_PASS/,
     reads: 1,
-    reason: "Diagnostic recording of FLAIR_ADMIN_PASS ambient env var in auth resolution",
+    reason: "Diagnostic recording of FLAIR_ADMIN_PASS ambient env var in auth resolution (also names the credential guard's source, flair#3232)",
   },
   {
     file: "lib/auth-resolve.ts",

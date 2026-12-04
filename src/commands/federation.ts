@@ -12,6 +12,7 @@
  * non-strict entry into the strict check.
  */
 import { encodeRecordId } from "../lib/record-id-path.js";
+import { forgetCommandInstanceGuards } from "../lib/guarded-instance-fetch.js";
 import { normalizeHubUrl } from "../lib/hub-url.js";
 import { PEER_STATUS, isPeerMemberStatus } from "../lib/peer-status.js";
 import { protoSafeRecord } from "../lib/proto-safe-record.js";
@@ -1548,6 +1549,10 @@ export async function runFederationWatch(opts: any): Promise<void> {
   try {
     while (!stopped) {
       try {
+        // flair#3232: each sync is its own command for the credential guard, so
+        // an instance that restarted or came up since the last one is checked
+        // afresh rather than refused for the life of this loop.
+        forgetCommandInstanceGuards();
         const r = await runFederationSyncOnce(opts);
         const ts = new Date().toISOString();
         if (r.error) console.error(`[${ts}] sync error: ${r.error.message}`);

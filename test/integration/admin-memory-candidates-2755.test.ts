@@ -9,10 +9,11 @@
  * another agent's rows.
  *
  * The restore test starts two instances that hold the same `flair.Instance`
- * row and different MemoryCandidate rows. The restore is aimed at one, with
- * FLAIR_OPS_PORT naming the other's operations port. It must list and delete
- * on the target alone: the target loses its candidate, the other instance
- * keeps its own.
+ * row and different MemoryCandidate rows. Aimed at one with FLAIR_OPS_PORT
+ * naming the other's operations port, the restore's admin credential is
+ * refused before any request (flair#3232) and neither instance changes. Aimed
+ * at one with its own operations port, it lists and deletes on the target
+ * alone: the target loses its candidate, the other instance keeps its own.
  *
  * Harper's MemoryCandidate primary key stores an empty string or an array of
  * strings as given. A row with such an id that the route reads fails its
@@ -340,7 +341,7 @@ describe("flair#2755 — admin-only candidate listing", () => {
     }
   });
 
-  test("with two instances holding the same Instance row, a restore lists and deletes on its target only", async () => {
+  test("with two instances holding the same Instance row, a restore is refused when its ops port names the other, and lists and deletes on its target only", async () => {
     other = await startHarper();
     assertOwnInstance(other);
 
@@ -379,7 +380,16 @@ describe("flair#2755 — admin-only candidate listing", () => {
     });
     const stem = basename(created.path).replace(/\.tar\.gz$/, "");
 
-    const result = await runRestore(adminHarper, other, stem);
+    // FLAIR_OPS_PORT naming the other instance's operations port: the admin
+    // credential is refused before any request (flair#3232).
+    const refused = await runRestore(adminHarper, other, stem);
+    const refusedDetail = `stdout:\n${refused.stdout}\nstderr:\n${refused.stderr}`;
+    expect(refused.code, refusedDetail).not.toBe(0);
+    expect(refused.stdout, refusedDetail).toContain("are held by different processes, so they are not one running instance");
+    expect(await candidateIds(adminHarper, AGENT_ID)).toContain("c-on-target");
+    expect(await candidateIds(other, AGENT_ID)).toEqual(["c-on-other"]);
+
+    const result = await runRestore(adminHarper, adminHarper, stem);
     expect(result.code, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("Status:       completed");
 

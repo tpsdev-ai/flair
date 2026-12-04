@@ -143,6 +143,7 @@ import {
   authedRequest,
   type RequestDeadlineSource,
 } from "./lib/auth-resolve.js";
+import { forgetCommandInstanceGuards, InstanceGuardRefusal, isLoopbackHostname } from "./lib/guarded-instance-fetch.js";
 import {
   resolveSigningIdentity,
   emitSigningIdentityDebug,
@@ -2567,6 +2568,64 @@ function resolveEffectiveOpsUrl(opts: { target?: string; opsTarget?: string }): 
   return undefined;
 }
 
+// The --ops-port and --ops-target this command was given, recorded by the
+// program's preAction hook, so the ops endpoint credentialOpsUrl derives is
+// the one the command resolves (flair#3232).
+let commandOpsFlags: { opsPort?: string; opsTarget?: string } = {};
+
+/** Test hook: forget the --ops-port / --ops-target an earlier in-process command recorded. */
+export function resetCommandOpsFlags(): void {
+  commandOpsFlags = {};
+}
+
+/**
+ * The ops port the credential guard checks with loopback HTTP port `httpPort`
+ * (flair#3232): --ops-port or FLAIR_OPS_PORT when named; else the ops port
+ * recorded WITH that HTTP port (Harper's config in the default data directory,
+ * then ~/.flair/config.yaml); else `httpPort - 1`. A recorded ops port is used
+ * only from a record whose HTTP port is `httpPort`, so a base URL that names
+ * another instance is not paired with the configured instance's ops port.
+ */
+function credentialOpsPort(httpPort: number): number {
+  if (commandOpsFlags.opsPort !== undefined || process.env.FLAIR_OPS_PORT) {
+    return resolveOpsPort({ opsPort: commandOpsFlags.opsPort }, httpPort);
+  }
+  const harper = readHarperConfig(defaultDataDir());
+  const harperOps = harperPortValue(harper?.operationsApi?.network?.port);
+  if (harperOps !== null && harperPortValue(harper?.http?.port) === httpPort) return harperOps;
+  const configOps = readOpsPortFromConfig();
+  if (configOps !== null && readPortFromConfig() === httpPort) return configOps;
+  return httpPort - 1;
+}
+
+/**
+ * The ops endpoint of the instance at `baseUrl`, for the credential guard
+ * (flair#3232): --ops-target or FLAIR_OPS_TARGET when given; for a loopback
+ * base (127.0.0.0/8, `[::1]`, `localhost`), the same host on
+ * `credentialOpsPort`'s port; otherwise the derivation `--target` uses
+ * (`resolveOpsUrlFromTarget`). Undefined when none can be derived, and the
+ * guard then refuses a credentialed request.
+ */
+export function credentialOpsUrl(baseUrl: string): string | undefined {
+  const opsTarget = resolveOpsTarget(commandOpsFlags);
+  if (opsTarget) return opsTarget.replace(/\/$/, "");
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return undefined;
+  }
+  if (isLoopbackHostname(url.hostname)) {
+    const port = url.port !== "" ? Number(url.port) : 80;
+    return `http://${url.hostname}:${credentialOpsPort(port)}`;
+  }
+  try {
+    return resolveOpsUrlFromTarget(baseUrl);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Persist the instance coordinates other commands need to find and re-assert
  * this install (flair#863).
@@ -2814,7 +2873,7 @@ function b64url(bytes: Uint8Array): string {
  * / disabling authorizeLocal there) is tracked separately in flair#654 and is
  * out of scope for this HTTP/REST auth path.
  */
-async function api(method: string, path: string, body?: any, options?: { baseUrl?: string; keysDir?: string; agentId?: string | null; agentIdSource?: SigningIdentitySource; explicitAdminPass?: string; adminUser?: string; signedOnly?: boolean; refuseRedirects?: boolean; deadlineMs?: number; deadlineSource?: RequestDeadlineSource; tolerateUnparsedSuccessBody?: boolean }): Promise<any> {
+async function api(method: string, path: string, body?: any, options?: { baseUrl?: string; opsUrl?: string; keysDir?: string; agentId?: string | null; agentIdSource?: SigningIdentitySource; explicitAdminPass?: string; adminUser?: string; signedOnly?: boolean; refuseRedirects?: boolean; deadlineMs?: number; deadlineSource?: RequestDeadlineSource; tolerateUnparsedSuccessBody?: boolean }): Promise<any> {
   // Resolve port via the canonical path (flair#1129): options.baseUrl > FLAIR_URL > resolveHttpPort.
   // api() callers mean the default install, so resolveHttpPort({}) with no --data-dir is correct.
   const hasExplicitBase = !!(options?.baseUrl || process.env.FLAIR_URL);
@@ -2840,6 +2899,8 @@ async function api(method: string, path: string, body?: any, options?: { baseUrl
 
   const requestOptions = {
     baseUrl: base,
+    // flair#3232: the ops endpoint the credential guard checks with the HTTP one.
+    opsUrl: options?.opsUrl ?? credentialOpsUrl(base),
     agentId,
     keysDir: options?.keysDir,
     explicitAdminPass: options?.explicitAdminPass,
@@ -2874,11 +2935,15 @@ async function api(method: string, path: string, body?: any, options?: { baseUrl
     // flair#1719: the resolved port came from Harper's boot record, which can
     // be stale for the default install. Before surfacing a connect failure,
     // try the port the operator actually wrote in ~/.flair/config.yaml. Only a
-    // connect-phase failure qualifies (flair#2869).
-    if (altPort !== null && isConnectPhaseFailure(err)) {
+    // connect-phase failure qualifies (flair#2869), or a credential-guard
+    // refusal because nothing this CLI can see listens on the resolved port
+    // (flair#3232: nothing was sent). The alternate port is another instance
+    // endpoint, so it gets its own ops endpoint and its own guard.
+    const unserved = err instanceof InstanceGuardRefusal && err.httpUnserved;
+    if (altPort !== null && (isConnectPhaseFailure(err) || unserved)) {
       const altUrl = `http://127.0.0.1:${altPort}`;
       try {
-        return await authedRequest(method, path, body, { ...requestOptions, baseUrl: altUrl });
+        return await authedRequest(method, path, body, { ...requestOptions, baseUrl: altUrl, opsUrl: credentialOpsUrl(altUrl) });
       } catch (altErr) {
         throw describeApiConnectFailure(altErr, altUrl);
       }
@@ -5102,6 +5167,15 @@ program.configureHelp({ showGlobalOptions: true });
 // a richer version triple (CLI/installed, running, latest-published) plus
 // migration state, so a global hook nudge on top of that would be
 // redundant noise on the one command whose whole job is this exact report.
+// flair#3232: record this command's --ops-port / --ops-target for credentialOpsUrl.
+program.hook("preAction", (_thisCommand, actionCommand) => {
+  const opts = (actionCommand.optsWithGlobals?.() ?? {}) as { opsPort?: unknown; opsTarget?: unknown };
+  commandOpsFlags = {
+    ...(typeof opts.opsPort === "string" || typeof opts.opsPort === "number" ? { opsPort: String(opts.opsPort) } : {}),
+    ...(typeof opts.opsTarget === "string" && opts.opsTarget !== "" ? { opsTarget: opts.opsTarget } : {}),
+  };
+});
+
 program.hook("preAction", async (_thisCommand, actionCommand) => {
   if (actionCommand.name() === "doctor") return;
   // flair#2887: `help` only prints. Skip the handshake probe so showing help
@@ -5169,6 +5243,7 @@ bindInitCli({
   resolveHttpPort,
   writeAdminPassFile,
   proveAdminPassAgainstInstance,
+  loopbackOpsUrl,
   resolveOpsBindHost,
   resolveHttpBindFor,
   resolveOpsPort,
@@ -5405,14 +5480,18 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
     try {
       healthData = await authedRequest("GET", "/HealthDetail", undefined, {
         baseUrl,
+        opsUrl: credentialOpsUrl(baseUrl),
         agentId: signingAgentIdOverride !== undefined
           ? (signingAgentIdOverride ?? undefined)
           : (opts.agent || process.env.FLAIR_AGENT_ID),
         agentIdSource: signingAgentSource,
       });
-    } catch {
+    } catch (err) {
       // No credential tier resolved a verified read — healthData stays
-      // null; callers already render an "unauthenticated" / limited view.
+      // null; callers already render an "unauthenticated" / limited view. A
+      // credential the guard refused is named, so that view is not mistaken
+      // for an instance that rejected the credential (flair#3232).
+      if (err instanceof InstanceGuardRefusal) console.error(`Warning: ${err.message}`);
     }
   }
 
@@ -7029,18 +7108,28 @@ function resolveAdminPassAvailability(path: string): AdminPassAvailability {
   };
 }
 
+/**
+ * Check `adminPass` against the instance on loopback `port`: null when it
+ * authenticates, else why not. `opsUrl` is the instance's ops endpoint for the
+ * credential guard; omitted, `credentialOpsUrl` derives it. A guard refusal
+ * (flair#3232) is thrown as `InstanceGuardRefusal`, not returned: nothing was
+ * sent, so it says nothing about the credential.
+ */
 export async function proveAdminPassAgainstInstance(
   port: number,
   adminPass: string,
+  opsUrl?: string,
 ): Promise<string | null> {
   try {
     await api("GET", "/FederationPeers", undefined, {
       baseUrl: `http://127.0.0.1:${port}`,
+      ...(opsUrl !== undefined ? { opsUrl } : {}),
       explicitAdminPass: adminPass,
       adminUser: DEFAULT_ADMIN_USER,
     });
     return null;
   } catch (err) {
+    if (err instanceof InstanceGuardRefusal) throw err;
     if (err instanceof Error && err.cause instanceof ApiHttpError) err = err.cause;
     if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
       return `the supplied admin credential was rejected (HTTP ${err.status})`;
@@ -7098,8 +7187,12 @@ export interface WriteInitLaunchdPlistOptions {
 
 /** Dependencies `writeInitLaunchdPlist` accepts so tests need no real network. */
 export interface WriteInitLaunchdPlistDeps {
-  /** Prove a credential against the live instance; returns an error string, or null when proven. */
-  prove?: (port: number, credential: string) => Promise<string | null>;
+  /**
+   * Prove a credential against the live instance; returns an error string, or
+   * null when proven. `opsUrl` is the instance's ops endpoint for the
+   * credential guard, whose refusal is thrown (flair#3232).
+   */
+  prove?: (port: number, credential: string, opsUrl?: string) => Promise<string | null>;
   /** Filesystem hooks for the adopted-plist re-point's read, re-check and write (tests). */
   atomic?: AtomicWriteHooks;
 }
@@ -7153,6 +7246,21 @@ export type WriteInitLaunchdPlistResult =
  *      launcher argv cannot be satisfied.
  *
  */
+/**
+ * The loopback ops endpoint for a Harper `operationsApi.network.port` value
+ * ("host:port" or a bare port; see opsNetworkPortValue): the bind host when it
+ * is a loopback address, else 127.0.0.1. Undefined when it names no port.
+ */
+export function loopbackOpsUrl(opsNetworkPort: string | undefined): string | undefined {
+  if (!opsNetworkPort) return undefined;
+  const colon = opsNetworkPort.lastIndexOf(":");
+  const host = colon === -1 ? "" : opsNetworkPort.slice(0, colon);
+  const port = Number(colon === -1 ? opsNetworkPort : opsNetworkPort.slice(colon + 1));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  return `http://${isLoopbackHostname(urlHost) ? urlHost : "127.0.0.1"}:${port}`;
+}
+
 export async function writeInitLaunchdPlist(
   opts: WriteInitLaunchdPlistOptions,
   deps: WriteInitLaunchdPlistDeps = {},
@@ -7262,7 +7370,16 @@ export async function writeInitLaunchdPlist(
       };
     }
     if (opts.liveInstance !== false) {
-      const proof = await prove(opts.port, candidate);
+      let proof: string | null;
+      try {
+        proof = await prove(opts.port, candidate, loopbackOpsUrl(opts.opsNetworkPort));
+      } catch (err) {
+        if (!(err instanceof InstanceGuardRefusal)) throw err;
+        return {
+          kind: "refused",
+          detail: `refusing to write the launchd plist: ${err.message} No pass file was written to ${adminPassPath}.`,
+        };
+      }
       if (proof) {
         return {
           kind: "refused",
@@ -8157,7 +8274,20 @@ async function prepareLaunchdRepair(
         plistPath: resolvedPlistPath,
       };
     }
-    const proof = await proveAdminPassAgainstInstance(port, candidate);
+    let proof: string | null;
+    try {
+      const opsPortValue = config.operationsApi?.network?.port;
+      proof = await proveAdminPassAgainstInstance(port, candidate,
+        loopbackOpsUrl(opsPortValue === undefined || opsPortValue === null ? undefined : String(opsPortValue)));
+    } catch (err) {
+      if (!(err instanceof InstanceGuardRefusal)) throw err;
+      return {
+        kind: "refused",
+        reason: "missing-credential",
+        detail: `refusing to repair the launchd plist: ${err.message} ${untouched}`,
+        plistPath: resolvedPlistPath,
+      };
+    }
     if (proof) {
       return {
         kind: "refused",
@@ -8235,6 +8365,8 @@ interface RepairProgress {
 }
 
 async function commitLaunchdRepair(p: PreparedLaunchdRepair): Promise<LaunchdRepairResult> {
+  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
+  forgetCommandInstanceGuards();
   const done: RepairProgress = { unloadedPrior: false, stopped: false, wrotePlist: false, removedLegacy: false, wroteConfig: false, loaded: false };
   try {
     // 1. Unload whatever launchd holds for this instance FIRST, so KeepAlive
@@ -8471,6 +8603,8 @@ interface AdoptStopOutcome {
  * wait for exit — never kill -9.
  */
 async function stopDirectProcessForAdopt(port: number, dataDir: string): Promise<AdoptStopOutcome | null> {
+  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
+  forgetCommandInstanceGuards();
   const evidence = await gatherDaemonEvidence(port, dataDir);
   const state = classifyDaemonState(evidence, { port, dataDir });
   const stopDeadline = Date.now() + ADOPT_STOP_TIMEOUT_MS;
@@ -8599,6 +8733,8 @@ async function stopFlairProcess(
   dataDir: string,
   opts: StopFlairDeps = {},
 ): Promise<StopExitOutcome> {
+  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
+  forgetCommandInstanceGuards();
   const waitForExit = opts.waitForExit ?? waitForProcessExit;
   let launchdExitFailure: { pid: number; exited: false } | null = null;
   const fallbackOutcome = (outcome: StopExitOutcome): StopExitOutcome => {
@@ -8771,6 +8907,8 @@ function guardEngineNotBackwards(dataDir: string): void {
 }
 
 async function startFlairProcess(port: number, dataDir: string): Promise<void> {
+  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
+  forgetCommandInstanceGuards();
   // Before anything is spawned or launchd is touched: an older engine opening a
   // newer store fails at the storage layer with an error about compression
   // internals, minutes later and nowhere near the cause.
@@ -8844,6 +8982,8 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
  * does not answer within the startup budget.
  */
 async function startFlairDirect(port: number, dataDir: string): Promise<number | null> {
+  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
+  forgetCommandInstanceGuards();
   console.log("Starting...");
   const harper = resolveHarperBin(harperSearchRoots());
   if (!harper.path) {
@@ -9072,6 +9212,8 @@ async function restartAfterUpgrade(
   dataDir: string,
   newCliArg: { cliPath: string; version: string } | null,
 ): Promise<boolean> {
+  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
+  forgetCommandInstanceGuards();
   let newCli = newCliArg;
   if (newCli && resolve(dataDir) !== defaultDataDir()) {
     console.error(
@@ -9280,6 +9422,7 @@ registerSearch(program);
 bindBootstrapCli({
   resolveBaseUrl,
   resolveSigningAgentId,
+  credentialOpsUrl,
 });
 registerBootstrap(program);
 
@@ -9461,6 +9604,12 @@ async function runCli(): Promise<void> {
     // Report it exactly as `flair rem` does and exit 3 ("unknown"), so every
     // command that lets the error propagate gives the same answer.
     if (err instanceof ApiRequestOutcomeUnknown) exitUnknownOutcome(err);
+    // A credential-guard refusal (flair#3232) names the actor, state and
+    // remedy; nothing was sent.
+    if (err instanceof InstanceGuardRefusal) {
+      console.error(err.message);
+      process.exit(1);
+    }
     // Errors the API layer already translated (flair#1719) carry a sentence
     // naming the actor, state and remedy; print it without the undici stack.
     if (err && typeof err === "object" && err.flairFriendly === true) {

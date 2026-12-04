@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { childOverranDeadline } from "../helpers/child-deadline.js";
 import { startHarper, stopHarper, HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 const CHILD_DEADLINE_MS = 60_000;
 
@@ -126,7 +127,11 @@ describe("flair#3107 on a real Harper", () => {
       });
     });
     await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", () => r()));
-    const proxyUrl = `http://127.0.0.1:${(proxy.address() as any).port}`;
+    // The CLI talks to a Harper-shaped front that relays every request and
+    // answer to the proxy unchanged, so the credential guard (flair#3232)
+    // checks the endpoint the admin credential goes to.
+    const fronts = harperShapedFronts();
+    const proxyUrl = await fronts.front(`http://127.0.0.1:${(proxy.address() as any).port}`);
     const T = Date.now();
     const aRun = add("agent-3107-b", "memory A: written by session A", proxyUrl, T, "refused add A");
     try {
@@ -155,6 +160,7 @@ describe("flair#3107 on a real Harper", () => {
       // order, even when B or an assertion threw first.
       releaseA.fn();
       await aRun.catch(() => {});
+      await fronts.stopAll();
       await new Promise<void>((r) => proxy.close(() => r()));
     }
   }, 150_000);
