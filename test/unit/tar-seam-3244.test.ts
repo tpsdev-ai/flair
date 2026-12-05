@@ -3,10 +3,23 @@
 //
 // tar 8 caps decompression at 1000:1 unless `maxDecompressionRatio` is set, and
 // reports a missing create input as a warning unless `strict` is set.
-// The seam makes the cap and strictness unconditional; the source-level test
-// below parses every src/ file and fails on a non-type-only tar import, re-export,
-// require or dynamic import outside the helper, and on an unrecognized computed
-// import/require specifier.
+// The seam makes the cap and strictness unconditional.
+//
+// The source-level guard below parses a closed list of forms:
+//   - static import of "tar"/"tar/*", allowed only when the whole clause is
+//     type-only (`import type`, or no default binding, no namespace binding and
+//     every named specifier marked `type`)
+//   - static export from "tar"/"tar/*", allowed only when type-only
+//   - import-equals `require("tar...")`
+//   - side-effect `import "tar"`
+//   - `import()`/`require()` with a string literal or no-substitution template
+//     literal, after unwrapping as/type-assertion/parenthesized/non-null/
+//     satisfies expressions
+//   - a computed specifier fails closed, except the one exact DEFAULT_IMPORTER
+//     arrow shape in src/bridges/runtime/load-plugin.ts
+// Indirect loaders (createRequire, eval, new Function, a re-exported binding
+// from another module) are not checked; production reads are covered by
+// readTar's tests, not by this guard.
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import ts from "typescript";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, statSync } from "node:fs";
@@ -164,21 +177,7 @@ describe("source seam: only tar-limits.ts loads tar", () => {
     return out;
   }
 
-  // A computed `import(...)`/`require(...)` specifier cannot be checked statically,
-  // so it fails closed unless the file and enclosing declaration are allow-listed
-  // here. Find the entry by AST symbol name, not by line number.
-  interface ComputedSpecifierAllowance {
-    file: string;
-    symbol: string;
-    reason: string;
-  }
-  const COMPUTED_SPECIFIER_ALLOW: ComputedSpecifierAllowance[] = [
-    {
-      file: "src/bridges/runtime/load-plugin.ts",
-      symbol: "DEFAULT_IMPORTER",
-      reason: "loads a user-named bridge plugin package; not a tar entry point",
-    },
-  ];
+  const DEFAULT_IMPORTER_FILE = "src/bridges/runtime/load-plugin.ts";
 
   function isTarSpecifier(spec: string): boolean {
     return spec === "tar" || spec.startsWith("tar/");
@@ -188,11 +187,13 @@ describe("source seam: only tar-limits.ts loads tar", () => {
     const clause = decl.importClause;
     if (!clause) return false; // side-effect-only import
     if (clause.isTypeOnly) return true;
+    // A default binding is a value binding unless the whole clause is type-only.
+    if (clause.name) return false;
     const named = clause.namedBindings;
     if (named && ts.isNamedImports(named)) {
       return named.elements.length > 0 && named.elements.every((e) => e.isTypeOnly);
     }
-    return false;
+    return false; // namespace binding: a value binding
   }
 
   function isTypeOnlyExport(decl: ts.ExportDeclaration): boolean {
@@ -204,30 +205,49 @@ describe("source seam: only tar-limits.ts loads tar", () => {
     return false;
   }
 
-  function enclosingSymbolName(node: ts.Node): string | null {
-    let cur: ts.Node | undefined = node.parent;
-    while (cur) {
-      if (ts.isVariableDeclaration(cur) && ts.isIdentifier(cur.name)) return cur.name.text;
-      if (
-        (ts.isFunctionDeclaration(cur) || ts.isMethodDeclaration(cur) || ts.isClassDeclaration(cur)) &&
-        cur.name &&
-        ts.isIdentifier(cur.name)
-      ) {
-        return cur.name.text;
-      }
-      if (ts.isPropertyDeclaration(cur) && ts.isIdentifier(cur.name)) return cur.name.text;
-      cur = cur.parent;
+  function unwrapExpression(expr: ts.Expression): ts.Expression {
+    let cur = expr;
+    while (
+      ts.isAsExpression(cur) ||
+      ts.isTypeAssertionExpression(cur) ||
+      ts.isParenthesizedExpression(cur) ||
+      ts.isNonNullExpression(cur) ||
+      ts.isSatisfiesExpression(cur)
+    ) {
+      cur = cur.expression;
     }
-    return null;
+    return cur;
+  }
+
+  /**
+   * True only for the one allow-listed computed import: in
+   * src/bridges/runtime/load-plugin.ts, an arrow function bound to
+   * DEFAULT_IMPORTER whose single parameter is an identifier P and whose entire
+   * body is one import(P) call with P as the bare identifier argument.
+   */
+  function isDefaultImporterShape(fileRel: string, call: ts.CallExpression): boolean {
+    if (fileRel !== DEFAULT_IMPORTER_FILE) return false;
+    if (call.expression.kind !== ts.SyntaxKind.ImportKeyword) return false;
+    const arrow = call.parent;
+    if (!arrow || !ts.isArrowFunction(arrow) || arrow.body !== call) return false;
+    const decl = arrow.parent;
+    if (!decl || !ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name)) return false;
+    if (decl.name.text !== "DEFAULT_IMPORTER" || decl.initializer !== arrow) return false;
+    if (arrow.parameters.length !== 1) return false;
+    const param = arrow.parameters[0];
+    if (!ts.isIdentifier(param.name)) return false;
+    if (call.arguments.length !== 1) return false;
+    const arg = call.arguments[0];
+    return ts.isIdentifier(arg) && arg.text === param.name.text;
   }
 
   /**
    * Parse `text` and list every non-type-only tar load in it, as `file:line: what`.
-   * Forms checked: ImportDeclaration/ExportDeclaration with moduleSpecifier "tar"
-   * or "tar/*" (allowed when wholly type-only), ImportEqualsDeclaration wrapping
-   * require("tar..."), and CallExpression import(<arg>)/require(<arg>) whose
-   * argument is a string or no-substitution template literal. A computed argument
-   * fails closed unless its file and enclosing declaration are allow-listed above.
+   * The guard parses a closed list: static import/export of "tar"/"tar/*"
+   * (allowed only when wholly type-only), import-equals require("tar..."),
+   * side-effect import "tar", and import()/require() with a literal or wrapped
+   * literal specifier. A computed specifier fails closed except the exact
+   * DEFAULT_IMPORTER shape above. Indirect loaders are not checked.
    */
   function tarLoadsIn(fileRel: string, text: string): string[] {
     const sf = ts.createSourceFile(fileRel, text, ts.ScriptTarget.Latest, true);
@@ -260,16 +280,13 @@ describe("source seam: only tar-limits.ts loads tar", () => {
         if (isImportCall || isRequireCall) {
           const label = isImportCall ? "import()" : "require()";
           const arg = node.arguments[0];
-          if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) {
-            if (isTarSpecifier(arg.text) && !isHelper) {
-              out.push(`${fileRel}:${lineOf(node)}: ${label} of ${arg.text}`);
+          const unwrapped = arg ? unwrapExpression(arg) : undefined;
+          if (unwrapped && (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped))) {
+            if (isTarSpecifier(unwrapped.text) && !isHelper) {
+              out.push(`${fileRel}:${lineOf(node)}: ${label} of ${unwrapped.text}`);
             }
-          } else if (arg) {
-            const symbol = enclosingSymbolName(node);
-            const allowed = COMPUTED_SPECIFIER_ALLOW.some((a) => a.file === fileRel && a.symbol === symbol);
-            if (!allowed) {
-              out.push(`${fileRel}:${lineOf(node)}: ${label} with a computed specifier (fail closed)`);
-            }
+          } else if (arg && !isDefaultImporterShape(fileRel, node)) {
+            out.push(`${fileRel}:${lineOf(node)}: ${label} with a computed specifier (fail closed)`);
           }
         }
       }
@@ -293,7 +310,7 @@ describe("source seam: only tar-limits.ts loads tar", () => {
     expect(violations).toEqual([]);
   });
 
-  test("type-only tar imports pass; every value form fails", () => {
+  test("closed form list: type-only imports pass; listed value and computed forms fail", () => {
     const accepted = [
       'import type { ReadEntry } from "tar";',
       'import { type ReadEntry } from "tar";',
@@ -309,14 +326,28 @@ describe("source seam: only tar-limits.ts loads tar", () => {
       'import * as tar from "tar";',
       'import "tar";',
       'import { type ReadEntry, list } from "tar";',
+      'import tar, { type ReadEntry } from "tar";',
+      'import tar, * as t from "tar";',
       'export { list } from "tar";',
       'import x = require("tar");',
       'const a = await import("tar");',
       "const b = await import(`tar`);",
       'const c = require("tar/raw");',
       'import { list } from "tar/raw";',
+      'const d = await import(("tar"));',
+      'const e = await import("tar"!);',
     ];
     for (const src of refused) expect(tarLoadsIn("src/fixture.ts", src).length).toBeGreaterThan(0);
+
+    // The DEFAULT_IMPORTER exception covers only its bare-identifier shape.
+    const smuggled = [
+      'const DEFAULT_IMPORTER = (spec: string): Promise<unknown> => import("tar" as string);',
+      'const DEFAULT_IMPORTER = (spec: string) => { const a = import(spec); return import(spec); };',
+      'const OTHER = (spec: string) => import(spec);',
+    ];
+    for (const src of smuggled) {
+      expect(tarLoadsIn("src/bridges/runtime/load-plugin.ts", src).length).toBeGreaterThan(0);
+    }
 
     // A computed specifier is refused and names where it is.
     const computed = tarLoadsIn("src/elsewhere.ts", 'const p = "tar";\nconst m = await import(p);');
