@@ -34,7 +34,13 @@ const MANIFEST = JSON.parse(
 const ISSUER = "https://census.flair.internal";
 
 const STATES = {
-  disabled: { FLAIR_MCP_OAUTH: undefined, FLAIR_MCP_ISSUER: undefined },
+  disabled: {
+    FLAIR_MCP_OAUTH: undefined,
+    FLAIR_MCP_ISSUER: undefined,
+    OAUTH_GITHUB_CLIENT_ID: undefined,
+    OAUTH_GITHUB_CLIENT_SECRET: undefined,
+    OAUTH_GITHUB_REDIRECT_URI: undefined,
+  },
   enabled: {
     FLAIR_MCP_OAUTH: "true",
     FLAIR_MCP_ISSUER: ISSUER,
