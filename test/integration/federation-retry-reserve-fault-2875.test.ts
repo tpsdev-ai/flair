@@ -13,13 +13,14 @@
  * sender's ops endpoint and fails the second FederationRetry write of the run;
  * the proxy is test-only and nothing in the product enables it.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import nacl from "tweetnacl";
 import { keystore } from "../../src/keystore";
 import { retryEntryKey } from "../../src/lib/federation-retry-row";
 import { HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard";
 
 const SENDER_ID = "flair_spoke_a";
 const HUB_ID = "flair_hub_a";
@@ -200,12 +201,19 @@ beforeAll(async () => {
   });
 }, 240_000);
 
+// The sync's ops endpoint is the proxy above, a listener in this test process
+// rather than the sender's Harper. An admin credential leaves only through the
+// credential guard (flair#3232), which reads a simulated listener table here;
+// the sender and the proxy still receive every request.
+let restoreGuards: () => void = () => {};
 beforeEach(async () => {
   await clearTable("FederationRetry");
   await clearTable("Memory");
   retryWrites = 0;
   failWriteAt = 0;
+  restoreGuards = simulateProvableInstances();
 }, 180_000);
+afterEach(() => restoreGuards());
 
 afterAll(async () => {
   if (hub) hub.stop(true);

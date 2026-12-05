@@ -27,6 +27,13 @@ import { signBody, signBodyFresh } from "../../resources/federation-crypto.js";
 import { createFakeReplayNonceTable } from "../helpers/fake-replay-store.ts";
 import { installFakeHarperTransaction } from "../helpers/fake-harper-txn.ts";
 import { memoryLockDouble } from "../helpers/memory-lock-double.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+
+// A Basic or Bearer header leaves only through the credential guard (flair#3232):
+// these in-process tests prove each loopback instance on a simulated listener table.
+let restoreGuards = (): void => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => restoreGuards());
 
 const PEER_ID = "inst-remote";
 let peerStore: Map<string, any>;
@@ -300,7 +307,9 @@ describe("round 23 — sender projection through signed federation receive", () 
     }) as any;
     const { runFederationSyncOnce } = await import("../../src/cli.ts");
     const result = await runFederationSyncOnce({
-      target: "http://roundtrip-local:9926", opsTarget: "http://roundtrip-local:9925", adminPass: "fixture-password",
+      // A loopback instance: the admin credential is sent only to one the
+      // credential guard proves (flair#3232), here on a simulated listener table.
+      target: "http://127.0.0.1:9926", opsTarget: "http://127.0.0.1:9925", adminPass: "fixture-password",
     });
     expect(result.error).toBeUndefined();
     expect(result.pushed).toBe(1);

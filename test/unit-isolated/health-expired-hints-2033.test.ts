@@ -131,7 +131,12 @@ mock.module("../../src/lib/instance-identity-row.js", () => ({
 }));
 mock.module("../../resources/Federation.js", () => ({ readAllInstanceRows: async () => [] }));
 mock.module("../../src/rem/scheduler.js", () => ({ queryActiveStateAsync: async () => active }));
-mock.module("../../src/lib/auth-resolve.js", () => ({ resolveAdminUser: () => "fixture", envAdminPass: () => process.env.FLAIR_ADMIN_PASS || process.env.HDB_ADMIN_PASSWORD || undefined }));
+mock.module("../../src/lib/auth-resolve.js", () => ({ ApiHttpError: class ApiHttpError extends Error {}, resolveAdminUser: () => "fixture", envAdminPass: () => process.env.FLAIR_ADMIN_PASS || process.env.HDB_ADMIN_PASSWORD || undefined }));
+// flair#3232: status deep --bootstrap sends through this helper; this test does not run it.
+mock.module("../../src/lib/instance-credential-send.js", () => ({
+  instanceRestRequest: async () => { throw new Error("fixture: not used by this test"); },
+  SignedFallbackOtherAgent: class extends Error {},
+}));
 mock.module("../../src/version-check.js", () => ({
   checkVersion: async () => ({}), formatVersionNudge: () => null, FLAIR_PKG_NAME: "fixture",
 }));
@@ -200,7 +205,7 @@ async function statusOutput(detail: Record<string, any>, args: string[]): Promis
     resolveSigningAgentId: () => ({ agentId: "fixture-agent", source: "flag" }),
     sortSoulKeyEntries: () => [], defaultDataDir: () => HOME + "/data",
     readHarperConfig: () => null, readPortFromConfig: () => null, __pkgVersion: "fixture",
-    resolveHttpPort: () => 0, assessInstallTree: () => null,
+    resolveHttpPort: () => 0, assessInstallTree: () => null, credentialOpsUrl: () => undefined,
   });
   const program = new Command();
   register(program);

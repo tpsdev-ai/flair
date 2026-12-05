@@ -36,7 +36,7 @@ async function run(faults: Fault[] = [], backup: unknown = archive, flags: strin
       globalThis.fetch = async (url, options = {}) => {
         const path = new URL(String(url)).pathname;
         const method = options.method ?? "GET";
-        calls.push({ method, path, auth: options.headers.Authorization, body: options.body });
+        calls.push({ method, path, auth: new Headers(options.headers).get("authorization"), body: options.body });
         writeFileSync(${JSON.stringify(join(dir, "calls.json"))}, JSON.stringify(calls));
         const fault = faults.find(f => f.path === path && f.method === method);
         if (fault?.error) throw new Error(fault.error);
@@ -58,10 +58,14 @@ async function run(faults: Fault[] = [], backup: unknown = archive, flags: strin
         if (method !== "GET") return new Response(null, { status: 204 });
         return rows.has(key) ? Response.json(rows.get(key)) : new Response(null, { status: 404 });
       };
-      bindCli({ resolveHttpPort: () => { throw new Error("unexpected port lookup"); } });
+      bindCli({
+        // flair#3232: an https instance with its ops endpoint on the same host, the remote shape the guard sends --admin-pass to.
+        credentialOpsUrl: () => "https://restore.invalid:9925",
+        resolveHttpPort: () => { throw new Error("unexpected port lookup"); },
+      });
       const program = new Command();
       register(program);
-      await program.parseAsync(["restore", ${JSON.stringify(join(dir, "archive.json"))}, "--url", "http://restore.invalid", "--admin-pass", "fixture", ...${JSON.stringify(flags)}], { from: "user" });
+      await program.parseAsync(["restore", ${JSON.stringify(join(dir, "archive.json"))}, "--url", "https://restore.invalid", "--admin-pass", "fixture", ...${JSON.stringify(flags)}], { from: "user" });
     `);
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
     const child = Bun.spawn([process.execPath, join(dir, "driver.ts")], {
@@ -131,7 +135,7 @@ describe("restore confirms archived IDs (#2215)", () => {
   test("all-good merge confirms every ID with Basic auth, after souls precede memories", async () => {
     const result = await run();
     expect(result.exitCode).toBe(0);
-    expect(result.stderr).toBe("");
+    expect(result.stderr.replace(/^Notice: this command sends the admin credential given with --admin-pass to https:\/\/restore\.invalid[^\n]*\n/gm, "")).toBe("");
     expect(result.stdout).toContain("Restore complete");
     expect(result.calls.map(call => call.method)).toEqual([...Array(6).fill("PUT"), ...Array(6).fill("GET")]);
     expect(result.calls.slice(0, 6).map(call => call.path)).toEqual([

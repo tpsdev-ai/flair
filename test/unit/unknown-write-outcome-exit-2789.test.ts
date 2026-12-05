@@ -15,7 +15,7 @@
  * request; the real `/Peer/{id}` route requires admin auth and a live row
  * (flair#2868).
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
 import { nodeBin } from "../helpers/node-runtime.js";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 const CHILD_DEADLINE_MS = 20_000;
 const CLI_PATH = join(import.meta.dirname ?? __dirname, "..", "..", "dist", "cli.js");
@@ -91,6 +92,11 @@ async function startListener() {
   };
 }
 
+// An admin credential leaves only through the credential guard (flair#3232): the
+// CLI is pointed at a Harper-shaped front that relays to the listener unchanged.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
+
 let listener: Awaited<ReturnType<typeof startListener>>;
 let home: string;
 
@@ -125,7 +131,7 @@ describe("flair#2789 — a write with an unknown outcome exits 3", () => {
     listener.seen.length = 0;
     const result = await runCli(
       ["memory", "add", "--agent", "agent-a", "--admin-pass", "test-pass", "--content", "deadline probe"],
-      { HOME: home, FLAIR_URL: `http://127.0.0.1:${listener.port}`, FLAIR_REQUEST_TIMEOUT_MS: String(DEADLINE_MS), NO_COLOR: "1" },
+      { HOME: home, FLAIR_URL: await fronts.front(`http://127.0.0.1:${listener.port}`), FLAIR_REQUEST_TIMEOUT_MS: String(DEADLINE_MS), NO_COLOR: "1" },
     );
     const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
     expect(result.code, detail).toBe(3);

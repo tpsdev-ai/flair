@@ -63,6 +63,7 @@ import {
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
 import { nodeBin } from "../helpers/node-runtime.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 type Reply = { status: number; body: string };
 
@@ -301,6 +302,9 @@ describe("flair#2764 — code that classifies a failure reads the full body", ()
   test("the admin-password probe names a non-auth HTTP failure once, with the bounded reason", async () => {
     const routes: Record<string, Reply> = {};
     const own = await startListener((line) => routes[line] ?? { status: 404, body: `no route for ${line}` });
+    // The probe's admin credential leaves only through the credential guard
+    // (flair#3232), which proves this listener on a simulated listener table.
+    const restoreGuards = simulateProvableInstances();
     try {
       for (const [reply, expected] of [
         [{ status: 500, body: JSON.stringify({ error: "boom" }) }, "admin credential verification could not be completed (HTTP 500: boom)"],
@@ -311,6 +315,7 @@ describe("flair#2764 — code that classifies a failure reads the full body", ()
       }
       expect(own.seen).toEqual(["GET /FederationPeers", "GET /FederationPeers"]);
     } finally {
+      restoreGuards();
       await own.close();
     }
   });

@@ -34,6 +34,7 @@ import { classifyKeysDir, applyKeyPrune, program } from "../../src/cli.ts";
 import { PRUNED_DIR_NAME } from "../../src/doctor-client.ts";
 import { SEED_OWNER_SUFFIX } from "../../src/keystore.ts";
 import { makeReadInstanceIds } from "../../src/commands/keys.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 const BASE_URL = "http://127.0.0.1:19926";
 const CLI_SOURCE = join(__dirname, "..", "..", "src", "cli.ts");
@@ -294,10 +295,16 @@ describe("makeReadInstanceIds — the Instance rows are read only for the target
   });
 
   it("the targeted local instance with a credential → the rows are read", async () => {
-    globalThis.fetch = (async () => Response.json({ federation: { instance: { id: "flair_1111aaaa" } } })) as typeof fetch;
-    const b = build("http://127.0.0.1:9926");
-    expect((await b.read()).state).toBe("read");
-    expect(b.probes()).toBe(1);
+    // The /HealthDetail read goes through the credential guard (flair#3232); here it reads a simulated host.
+    const restoreGuards = simulateProvableInstances();
+    try {
+      globalThis.fetch = (async () => Response.json({ federation: { instance: { id: "flair_1111aaaa" } } })) as typeof fetch;
+      const b = build("http://127.0.0.1:9926");
+      expect((await b.read()).state).toBe("read");
+      expect(b.probes()).toBe(1);
+    } finally {
+      restoreGuards();
+    }
   });
 });
 

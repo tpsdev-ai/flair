@@ -8,7 +8,7 @@
  * `unresolved`, exit 3. The built CLI runs against a local HTTP listener with
  * `FLAIR_REQUEST_TIMEOUT_MS` short enough to expire during the first PUT.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
 import { nodeBin } from "../helpers/node-runtime.js";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 import { encodeRecordId } from "../../src/lib/record-id-path.js";
 import { createSnapshot } from "../../src/rem/snapshot.js";
 
@@ -122,11 +123,16 @@ afterAll(async () => {
   if (passDir) rmSync(passDir, { recursive: true, force: true });
 });
 
+// An admin credential leaves only through the credential guard (flair#3232): the
+// CLI is pointed at a Harper-shaped front that relays to the listener unchanged.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
+
 async function runCase(snapshotDate: string) {
   listener.reset();
   return runCli(
     ["rem", "restore", snapshotDate, "--agent", AGENT_ID, "--apply", "--admin-pass-file", join(passDir, "admin-pass")],
-    { HOME: home, FLAIR_URL: `http://127.0.0.1:${listener.port}`, FLAIR_REQUEST_TIMEOUT_MS: String(DEADLINE_MS), NO_COLOR: "1" },
+    { HOME: home, FLAIR_URL: await fronts.front(`http://127.0.0.1:${listener.port}`), FLAIR_REQUEST_TIMEOUT_MS: String(DEADLINE_MS), NO_COLOR: "1" },
   );
 }
 

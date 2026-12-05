@@ -34,6 +34,7 @@ import { createSnapshot } from "../../src/rem/snapshot.ts";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
 import { nodeBin } from "../helpers/node-runtime.js";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 const ADMIN_AUTH = `Basic ${Buffer.from("admin:stub-pass").toString("base64")}`;
 
@@ -75,6 +76,14 @@ async function serve(handler: (req: IncomingMessage, res: ServerResponse) => voi
 afterEach(() => {
   while (servers.length > 0) servers.pop()!.close();
 });
+
+// The built-CLI cases send an admin credential, which leaves only through the
+// credential guard (flair#3232): the CLI is pointed at a Harper-shaped front
+// that relays every request and answer to the stub unchanged.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
+/** The URL of a Harper-shaped front for `server`. */
+const frontUrl = (server: StubServer): Promise<string> => fronts.front(server.baseUrl);
 
 const neverAnswer = (_req: IncomingMessage, _res: ServerResponse) => { /* accept, never answer */ };
 const headersThenStall = (_req: IncomingMessage, res: ServerResponse) => {
@@ -626,7 +635,7 @@ describe("api() — a write with an unknown outcome is not replayed on the alter
     try {
       const result = await runCli(["rem", "light", "--agent", "agent-a"], {
         HOME: home,
-        FLAIR_URL: primary.baseUrl,
+        FLAIR_URL: await frontUrl(primary),
         FLAIR_ADMIN_PASS: "test-pass",
         FLAIR_REM_REQUEST_TIMEOUT_MS: "150",
         NO_COLOR: "1",
@@ -650,8 +659,8 @@ describe("api() — a write with an unknown outcome is not replayed on the alter
     const primary = await serve(neverAnswer);
     const alternate = await serve(answerSoon({ ok: true }, 0));
     const home = scratchHome(
-      Number(new URL(primary.baseUrl).port),
-      Number(new URL(alternate.baseUrl).port),
+      Number(new URL(await frontUrl(primary)).port),
+      Number(new URL(await frontUrl(alternate)).port),
     );
     try {
       const result = await runCli(memoryAdd, { HOME: home, FLAIR_REQUEST_TIMEOUT_MS: "150", NO_COLOR: "1" });
@@ -670,7 +679,9 @@ describe("api() — a write with an unknown outcome is not replayed on the alter
   test("a connect-refused first target falls back to the alternate configured port", async () => {
     ensureCliBuild();
     const alternate = await serve(answerSoon({ ok: true }, 0));
-    const home = scratchHome(await refusedPort(), Number(new URL(alternate.baseUrl).port));
+    // The front first, so the refused port is not one the front then takes.
+    const alternatePort = Number(new URL(await frontUrl(alternate)).port);
+    const home = scratchHome(await refusedPort(), alternatePort);
     try {
       const result = await runCli(memoryAdd, { HOME: home, FLAIR_REQUEST_TIMEOUT_MS: "150", NO_COLOR: "1" });
       const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
@@ -713,6 +724,7 @@ describe("api() — a write with an unknown outcome is not replayed on the alter
       res.writeHead(404);
       res.end("not found");
     });
+    const front = await fronts.pair(server.baseUrl, "");
     const home = mkdtempSync(join(tmpdir(), "flair-2789-unknown-"));
     const passDir = mkdtempSync(join(tmpdir(), "flair-2789-unknown-pass-"));
     try {
@@ -729,7 +741,7 @@ describe("api() — a write with an unknown outcome is not replayed on the alter
       const stem = created.path.split("/").pop()!.replace(/\.tar\.gz$/, "");
       const result = await runCli(
         ["rem", "restore", stem, "--agent", "agent-a", "--apply", "--admin-pass-file", passFile],
-        { HOME: home, FLAIR_URL: server.baseUrl, FLAIR_OPS_PORT: "1", FLAIR_REQUEST_TIMEOUT_MS: "150", NO_COLOR: "1" },
+        { HOME: home, FLAIR_URL: front.url, FLAIR_OPS_PORT: front.opsUrl.split(":").pop()!, FLAIR_REQUEST_TIMEOUT_MS: "150", NO_COLOR: "1" },
       );
       const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
       expect(result.code, detail).toBe(3);

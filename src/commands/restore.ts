@@ -6,7 +6,8 @@
  * (no require(), #1653). Compiled strictly via tsconfig.check.src.json.
  */
 import { Command } from "commander";
-import { addAdminPassOptions, isLocalBase, resolveAdminUser, sendJsonRequest } from "../lib/auth-resolve.js";
+import { addAdminPassOptions, adminPassSource, resolveAdminUser } from "../lib/auth-resolve.js";
+import { endCommandOnRefusal, instanceTerminalRestFetcher, instanceTerminalRestRequest, type InstanceCredential } from "../lib/instance-credential-send.js";
 import { readBackupArtifact } from "../lib/backup-artifact.js";
 import { loadApprovedArchive } from "../lib/backup-approval-store.js";
 import type { RestoreArchive } from "../lib/restore-archive.js";
@@ -19,6 +20,7 @@ import * as render from "../render.js";
 import { existsSync } from "node:fs";
 
 export type RestoreCli = {
+  credentialOpsUrl: (baseUrl: string) => string | undefined;
   resolveHttpPort: (...args: any[]) => any;
 };
 
@@ -119,14 +121,19 @@ addAdminPassOptions(
       for (const failure of failures) console.error(`Error: ${failure}`);
       process.exitCode = 1;
     }
-    const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
+    // The admin password goes only through this command's credential guard
+    // (flair#3232). restore writes as admin, so a refusal is not replaced by
+    // an agent signature, and the first refusal ends the command.
+    const credential: InstanceCredential = { scheme: "basic", user: adminUser, secret: adminPass, source: adminPassSource(adminPass) };
+    const endpoints = { httpUrl: baseUrl, opsUrl: cli.credentialOpsUrl(baseUrl) };
+    const send = endCommandOnRefusal(instanceTerminalRestFetcher(endpoints, credential));
     // Every preflight read and every restore write targets baseUrl and refuses
     // redirects, so a method-specific redirect is named instead of sent to a
     // location the preflight did not check. The read raises ApiHttpError for a
     // non-2xx reply, which is the shape the reused candidate-listing helper
     // turns into its route guidance.
-    const preflightCall: ApiCall = (method, path, body) =>
-      sendJsonRequest(new URL(`${baseUrl}${path}`), method, body, auth, isLocalBase(baseUrl), { refuseRedirects: true, withholdResponseBodyDebug: true });
+    const preflightCall: ApiCall = endCommandOnRefusal((method: string, path: string, body?: unknown) =>
+      instanceTerminalRestRequest(endpoints, credential, method, path, body, { refuseRedirects: true, withholdResponseBodyDebug: true }));
 
     console.log(`Restoring from: ${backupPath}`);
     console.log(`Archive SHA-256: ${admitted}`);
@@ -137,9 +144,9 @@ addAdminPassOptions(
 
     async function adminWrite(method: "PUT" | "DELETE", path: string, body?: unknown): Promise<{ status: number | undefined; error: string | undefined; redirected: boolean }> {
       try {
-        const res = await fetch(`${baseUrl}${path}`, {
+        const res = await send(`${baseUrl}${path}`, {
           method,
-          headers: { "Content-Type": "application/json", Authorization: auth },
+          headers: { "Content-Type": "application/json" },
           body: body === undefined ? undefined : JSON.stringify(body),
           redirect: "manual",
           signal: AbortSignal.timeout(10_000),
@@ -395,8 +402,7 @@ addAdminPassOptions(
           }
           let problem: string | undefined;
           try {
-            const res = await fetch(`${baseUrl}/Memory/${encodeRecordId(row.id)}`, {
-              headers: { Authorization: auth },
+            const res = await send(`${baseUrl}/Memory/${encodeRecordId(row.id)}`, {
               redirect: "manual",
               signal: AbortSignal.timeout(10_000),
             });
@@ -462,8 +468,7 @@ addAdminPassOptions(
         let restored: any;
         let redirect: number | undefined;
         try {
-          const res = await fetch(`${baseUrl}${path}`, {
-            headers: { Authorization: auth },
+          const res = await send(`${baseUrl}${path}`, {
             redirect: "manual",
             signal: AbortSignal.timeout(10_000),
           });

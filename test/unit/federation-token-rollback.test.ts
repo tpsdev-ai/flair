@@ -12,8 +12,12 @@
 
 import { describe, expect, test } from "bun:test";
 import { pairingTokenRollbackLine, rollbackPairingToken } from "../../src/commands/federation.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { redactTokenMessage } from "../../src/lib/redact-token-id.js";
 import { program } from "../../src/cli.js";
+import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.js";
+import { FakeHost, HTTP_PORT, LOCAL, replaceInstance } from "../helpers/fake-listener-host.ts";
+import { tempDir } from "../helpers/temp-dir.ts";
 
 // Long enough that its 8-character prefix is a strict prefix — a shorter id
 // would make "the whole id never appears" vacuous.
@@ -74,7 +78,7 @@ describe("pairing token rollback reporting (flair#1895)", () => {
       );
     }) as unknown as typeof fetch;
     try {
-      const line = await rollbackPairingToken("http://127.0.0.1:9925", "Basic x", TOKEN);
+      const line = await rollbackPairingToken("http://127.0.0.1:9925", (input, init) => globalThis.fetch(input, init), TOKEN);
       expect(bodies).toHaveLength(1);
       expect(bodies[0].operation).toBe("delete");
       expect(bodies[0].table).toBe("PairingToken");
@@ -94,7 +98,7 @@ describe("pairing token rollback reporting (flair#1895)", () => {
       return Promise.reject(new Error("ECONNREFUSED"));
     }) as unknown as typeof fetch;
     try {
-      const line = await rollbackPairingToken("http://127.0.0.1:9925", "Basic x", TOKEN);
+      const line = await rollbackPairingToken("http://127.0.0.1:9925", (input, init) => globalThis.fetch(input, init), TOKEN);
       expect(line).toContain("rollback FAILED");
       expect(line).not.toContain("Rolled back pairing token");
       expect(line).not.toContain(TOKEN);
@@ -118,6 +122,8 @@ describe("federation token — the persist failure redacts the id the error body
     const originalLog = console.log;
     const errors: string[] = [];
     let echoed: string | null = null;
+    // The loopback ops endpoint is proven against a simulated Harper listener (flair#3232).
+    const restoreGuards = simulateProvableInstances();
     // The token id is generated inside the action; learn it from the upsert body
     // and have the refusal echo it back — exactly what Harper's error body does.
     globalThis.fetch = (async (_url: any, init: any) => {
@@ -153,6 +159,7 @@ describe("federation token — the persist failure redacts the id the error body
       console.error = originalError;
       console.log = originalLog;
       process.exit = originalExit;
+      restoreGuards();
     }
     expect(echoed).not.toBeNull();
     const token = echoed as unknown as string;
@@ -160,5 +167,71 @@ describe("federation token — the persist failure redacts the id the error body
     expect(text).toContain("Failed to persist pairing token (400)");
     expect(text).toContain(token.slice(0, 8));
     expect(text).not.toContain(token);
+  });
+});
+
+// ── flair#3232: a refusal before add_user sends no rollback ───────────────────
+//
+// The instance is replaced between the PairingToken upsert and add_user, so the
+// credential check refuses add_user. Driven through the REAL `federation token`
+// action on a simulated listener table.
+
+describe("federation token — the credential check refuses add_user after the token was written (flair#3232)", () => {
+  test("no add_user and no rollback request is sent; stderr says the token was not rolled back, by its prefix only; exit 1 with the refusal", async () => {
+    const ENV = ["FLAIR_URL", "FLAIR_TARGET", "FLAIR_OPS_PORT", "FLAIR_OPS_TARGET", "FLAIR_ADMIN_PASS", "HDB_ADMIN_PASSWORD", "HOME"] as const;
+    const saved = new Map<string, string | undefined>(ENV.map((name) => [name, process.env[name]]));
+    for (const name of ENV) delete process.env[name];
+    process.env.HOME = tempDir("flair-3232-token-refusal-home-");
+    const host = FakeHost.harper();
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const originalFetch = globalThis.fetch;
+    const originalExit = process.exit;
+    const originalError = console.error;
+    const originalLog = console.log;
+    const errors: string[] = [];
+    const operations: string[] = [];
+    let token: string | null = null;
+    let exitCode: number | undefined;
+    globalThis.fetch = (async (_url: any, init: any) => {
+      const body = JSON.parse(String(init?.body));
+      operations.push(body.operation);
+      if (body.operation === "upsert") {
+        token = body.records?.[0]?.id ?? null;
+        // The process serving the instance changes before add_user.
+        replaceInstance(host, 4343);
+      }
+      return Response.json({ message: "ok" });
+    }) as unknown as typeof fetch;
+    console.error = (...a: any[]) => {
+      errors.push(a.map((x) => String(x)).join(" "));
+    };
+    console.log = () => {};
+    process.exit = ((code?: number) => {
+      exitCode = code ?? 0;
+      throw new Error(`process.exit(${code ?? 0})`);
+    }) as typeof process.exit;
+    try {
+      await program.parseAsync(["node", "flair", "federation", "token", "--port", String(HTTP_PORT), "--ops-target", LOCAL.opsUrl, "--admin-pass", "x"]);
+    } catch (e: any) {
+      if (!String(e?.message ?? "").includes("process.exit")) throw e;
+    } finally {
+      globalThis.fetch = originalFetch;
+      console.error = originalError;
+      console.log = originalLog;
+      process.exit = originalExit;
+      resetCommandInstanceGuards();
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    const text = errors.join("\n");
+    expect(operations, text).toEqual(["upsert"]);
+    expect(token).not.toBeNull();
+    const id = token as unknown as string;
+    expect(text).toContain(`Pairing token ${id.slice(0, 8)}… was written but not rolled back`);
+    expect(text).not.toContain(id);
+    expect(text).toContain("refusing to send the admin credential");
+    expect(exitCode).toBe(1);
   });
 });

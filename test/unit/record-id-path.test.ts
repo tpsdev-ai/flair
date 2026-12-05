@@ -107,9 +107,10 @@ const RECORD_SITES: Array<[string, string]> = [
   ["memory.ts", "const out = await api(\"PUT\", `/Memory/${encodeRecordId(memId)}`, body, { agentId, agentIdSource: source });"],
   ["init.ts", "encodeRecordId(`${agentId}:${key}`)"],
   ["idp.ts", "`/IdpConfig/${encodeRecordId(id)}`"],
-  ["import.ts", "new URL(`${baseUrl}/${table}/${encodeRecordId(row.id)}`)"],
-  ["import.ts", 'await writeRow(baseUrl, "Soul", soul, auth)'],
-  ["import.ts", 'await writeRow(baseUrl, "Memory", mem, auth)'],
+  // flair#3232: import's writes go through the credential helper, which takes the record path.
+  ["import.ts", "`/${table}/${encodeRecordId(row.id)}`"],
+  ["import.ts", 'await writeRow(endpoints, credential, "Soul", soul)'],
+  ["import.ts", 'await writeRow(endpoints, credential, "Memory", mem)'],
   ["quality.ts", "encodeRecordId(memId)"],
   ["rem.ts", "encodeRecordId(candidateId)"],
   ["federation.ts", "encodeRecordId(p.id)"],
