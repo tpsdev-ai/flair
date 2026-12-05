@@ -44,6 +44,7 @@ import { trackInitChild } from "../lib/init-spawn-attribution.js";
 import nacl from "tweetnacl";
 import { httpCorsAccessList } from "../lib/http-bind.js";
 import { resolveHome } from "../lib/home.js";
+import { buildInitDirectLaunch, initHarperSetConfig } from "../lib/init-launch-auth.js";
 import {
   foreignOccupiedListenerDetail,
   type OccupiedHarperListener,
@@ -1295,40 +1296,44 @@ addAdminPassOptions(
         // operationsApi (flair#670): loopback-only by default (buildOperationsApiConfig
         // — see its doc comment for the "host:port" bind mechanism and the
         // domainSocket schema path), escape hatch via --ops-bind/FLAIR_OPS_BIND.
-        const harperSetConfig = JSON.stringify({
-          rootPath: dataDir,
-          http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },
-          operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),
-          mqtt: MQTT_DISABLED_CONFIG,
-          localStudio: { enabled: false },
-          authentication: { authorizeLocal: false, enableSessions: true },
+        // The setConfig string and the launch environment are built together
+        // (init-launch-auth): the environment drops every inherited
+        // AUTHENTICATION_* variable and pins the block's values, so an ambient
+        // variable cannot change the launch authentication.
+        const launch = buildInitDirectLaunch({
+          config: {
+            rootPath: dataDir,
+            http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },
+            operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),
+            mqtt: MQTT_DISABLED_CONFIG,
+            localStudio: { enabled: false },
+          },
+          env: {
+            ...(process.env as Record<string, string>),
+            ROOTPATH: dataDir,
+            FLAIR_MODELS_DIR: modelsDir,
+            DEFAULTS_MODE: "dev",
+            HDB_ADMIN_USERNAME: adminUser,
+            HDB_ADMIN_PASSWORD: adminPass,
+            THREADS_COUNT: "1",
+            NODE_HOSTNAME: "localhost",
+            HTTP_PORT: httpBind.bindValue,
+            // flair#863: host-qualified, NOT a bare port. A bare value here is
+            // what Harper latches as `originalValues["operationsApi.network.port"]`
+            // when HARPER_SET_CONFIG force-sets the same key — and restores on the
+            // first later boot without HARPER_SET_CONFIG, re-widening the bind to
+            // all interfaces. See opsNetworkPortValue's doc comment.
+            OPERATIONSAPI_NETWORK_PORT: opsNetworkPortValue(opsBindHost, opsPort),
+            LOCAL_STUDIO: "false",
+            // flair#1586: same MQTT_* re-assert as buildDirectSpawnEnv / the
+            // launchd plist, so init cannot restore Harper's 1883/8883 defaults
+            // on a later boot that omits HARPER_SET_CONFIG.
+            MQTT_NETWORK_PORT: "null",
+            MQTT_NETWORK_SECUREPORT: "null",
+            MQTT_WEBSOCKET: "false",
+          },
         });
-
-        const env: Record<string, string> = {
-          ...(process.env as Record<string, string>),
-          ROOTPATH: dataDir,
-          FLAIR_MODELS_DIR: modelsDir,
-          HARPER_SET_CONFIG: harperSetConfig,
-          DEFAULTS_MODE: "dev",
-          HDB_ADMIN_USERNAME: adminUser,
-          HDB_ADMIN_PASSWORD: adminPass,
-          THREADS_COUNT: "1",
-          NODE_HOSTNAME: "localhost",
-          HTTP_PORT: httpBind.bindValue,
-          // flair#863: host-qualified, NOT a bare port. A bare value here is
-          // what Harper latches as `originalValues["operationsApi.network.port"]`
-          // when HARPER_SET_CONFIG force-sets the same key — and restores on the
-          // first later boot without HARPER_SET_CONFIG, re-widening the bind to
-          // all interfaces. See opsNetworkPortValue's doc comment.
-          OPERATIONSAPI_NETWORK_PORT: opsNetworkPortValue(opsBindHost, opsPort),
-          LOCAL_STUDIO: "false",
-          // flair#1586: same MQTT_* re-assert as buildDirectSpawnEnv / the
-          // launchd plist, so init cannot restore Harper's 1883/8883 defaults
-          // on a later boot that omits HARPER_SET_CONFIG.
-          MQTT_NETWORK_PORT: "null",
-          MQTT_NETWORK_SECUREPORT: "null",
-          MQTT_WEBSOCKET: "false",
-        };
+        const env = launch.env;
         // models (flair#504 Phase 1): the embedding backend registers itself
         // in-process at boot (resources/embeddings-boot.ts, loaded by
         // config.yaml's `jsResource` glob) — NOT via a config env var. See
@@ -1450,13 +1455,12 @@ addAdminPassOptions(
           // above; the launchd-managed process must not diverge from it.
           // operationsApi (flair#670): same buildOperationsApiConfig posture as the
           // initial spawn above — the launchd-managed process must not diverge.
-          const setConfig = JSON.stringify({
+          const setConfig = initHarperSetConfig({
             rootPath: dataDir,
             http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },
             operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),
             mqtt: MQTT_DISABLED_CONFIG,
             localStudio: { enabled: false },
-            authentication: { authorizeLocal: false, enableSessions: true },
           });
           // models (flair#504 Phase 1): no env var needed here — the
           // launchd-managed process loads the SAME dist/resources/*.js as any

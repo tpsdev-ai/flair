@@ -153,6 +153,7 @@ import { AgentKeyPathRefusal, agentKeyPath, agentPubKeyPath } from "./lib/key-di
 import { validateSnapshotArchive, extractSnapshotSafely } from "./lib/safe-snapshot-extract.js";
 import { entityFormatHint, parseEntitiesCsv } from "./lib/entity-vocab-cli.js";
 import { escapeXml, unescapeXml } from "./lib/xml-escape.js";
+import { authenticationEnvironment } from "./lib/init-launch-auth.js";
 import {
   assessLaunchdManagement,
   verifyLaunchdManagement,
@@ -694,7 +695,11 @@ export function buildLaunchdPlist(opts: LaunchdPlistOptions): string {
 
   // EnvironmentVariables: no HDB_ADMIN_PASSWORD (the secret is read from the
   // file by the launcher), plus HOME + PATH, which the launcher needs under
-  // launchd's minimal env to start Harper non-interactively.
+  // launchd's minimal env to start Harper non-interactively. The pinned
+  // AUTHENTICATION_* entries come from the same builder the S0 check evaluates.
+  const authenticationVariables = Object.entries(authenticationEnvironment())
+    .map(([key, value]) => `    <key>${e(key)}</key><string>${e(value)}</string>`)
+    .join("\n");
   const environmentVariables = `<dict>
     <key>ROOTPATH</key><string>${e(opts.dataDir)}</string>
     <key>FLAIR_MODELS_DIR</key><string>${e(opts.modelsDir)}</string>
@@ -711,6 +716,7 @@ export function buildLaunchdPlist(opts: LaunchdPlistOptions): string {
     <key>MQTT_WEBSOCKET</key><string>false</string>
     <key>HOME</key><string>${e(passFile.home)}</string>
     <key>PATH</key><string>${e(passFile.path)}</string>
+${authenticationVariables}
   </dict>`;
 
   // Umask 077 (decimal 63): Harper bind()s operations-server at

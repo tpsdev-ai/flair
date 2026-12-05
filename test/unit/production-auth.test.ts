@@ -1,15 +1,24 @@
-// The authentication block layered on every census and current-policy Harper
-// is the one `flair init` writes, and the drift checks name each key that
-// differs (test/helpers/production-auth.ts).
-import { describe, expect, test } from "bun:test";
+// The authentication `flair init` launches Harper with is resolved from the
+// real launch inputs (configuration + environment), not parsed from source, and
+// every launch path pins it so an inherited environment cannot change it
+// (test/helpers/production-auth.ts, src/lib/init-launch-auth.ts).
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  INIT_AUTHENTICATION,
+  buildInitDirectLaunch,
+  buildInitLaunchdLaunch,
+} from "../../src/lib/init-launch-auth";
 import {
   PRODUCTION_AUTHENTICATION,
   ProductionAuthError,
+  assertEffectiveLaunchAuthentication,
   authenticationDiffs,
-  initAuthentication,
+  effectiveLaunchAuthentication,
+  initLaunchInputs,
   repoInitAuthentication,
   withProductionAuth,
 } from "../helpers/production-auth";
+import type { LaunchInputs } from "../helpers/production-auth";
 
 const messageOf = (fn: () => unknown): string => {
   try {
@@ -20,10 +29,40 @@ const messageOf = (fn: () => unknown): string => {
   return "no error";
 };
 
+const BASE_CONFIG = {
+  rootPath: "/tmp/flair-s0",
+  http: { port: 9926, cors: true, corsAccessList: [] },
+  operationsApi: { network: { port: "127.0.0.1:9925" } },
+  mqtt: { network: { port: null, securePort: null }, webSocket: false },
+  localStudio: { enabled: false },
+};
+
+const launchdInputs = (): LaunchInputs => ({
+  path: "the launchd service",
+  ...buildInitLaunchdLaunch({
+    config: BASE_CONFIG,
+    dataDir: "/tmp/flair-s0",
+    modelsDir: "/tmp/flair-s0/models",
+    adminUser: "admin",
+    httpPort: 9926,
+    opsNetworkPort: "127.0.0.1:9925",
+    home: "/tmp/flair-s0-home",
+    path: "/usr/bin:/bin",
+  }),
+});
+
+afterEach(() => {
+  delete process.env.AUTHENTICATION_AUTHORIZELOCAL;
+  delete process.env.AUTHENTICATION_ENABLESESSIONS;
+  delete process.env.AUTHENTICATION_UNRELATED;
+  delete process.env.DEV_MODE;
+});
+
 describe("production authentication", () => {
-  test("the layered block is exactly the block flair init writes", () => {
+  test("the layered block is exactly the block flair init pins", () => {
     expect(authenticationDiffs(repoInitAuthentication(), PRODUCTION_AUTHENTICATION, "the layered block sets", true)).toEqual([]);
     expect(PRODUCTION_AUTHENTICATION).toEqual({ authorizeLocal: false, enableSessions: true });
+    expect(INIT_AUTHENTICATION).toEqual(PRODUCTION_AUTHENTICATION);
   });
 
   test("the serverEnv carries the block and removes ambient overrides", () => {
@@ -50,50 +89,116 @@ describe("production authentication", () => {
     ]);
   });
 
-  test("flair init's source is read literally, and every block in it must agree", () => {
-    const one = 'const a = JSON.stringify({ authentication: { authorizeLocal: false, enableSessions: true } });';
-    expect(initAuthentication(one, "i.ts")).toEqual({ authorizeLocal: false, enableSessions: true });
-    expect(messageOf(() => initAuthentication(`${one}\nconst b = { authentication: { authorizeLocal: true, enableSessions: true } };`, "i.ts"))).toContain(
-      "i.ts: authentication blocks differ: i.ts:1",
-    );
-    expect(messageOf(() => initAuthentication("const a = { http: { port: 1 } };", "i.ts"))).toContain("i.ts: no authentication block found");
-    expect(messageOf(() => initAuthentication("const a = { authentication: { authorizeLocal: flag } };", "i.ts"))).toContain("authentication value is not a literal: flag");
-    expect(messageOf(() => initAuthentication("const a = { authentication: base };", "i.ts"))).toContain("authentication is not an object literal");
-    expect(messageOf(() => initAuthentication("const a = { authentication: { ...base } };", "i.ts"))).toContain("authentication entry is not a literal property");
+  // (a) The check passes on the unchanged launch inputs and reports what it resolved.
+  test("the check passes on both unchanged launch paths and reports the effective values", () => {
+    const launches = initLaunchInputs();
+    expect(launches.map((l) => l.path)).toEqual(["the direct spawn", "the launchd service"]);
+    expect(effectiveLaunchAuthentication(launches)).toEqual([
+      { path: "the direct spawn", authentication: { authorizeLocal: false, enableSessions: true } },
+      { path: "the launchd service", authentication: { authorizeLocal: false, enableSessions: true } },
+    ]);
+    expect(assertEffectiveLaunchAuthentication(launches)).toEqual(effectiveLaunchAuthentication(launches));
+  });
+
+  // (b) One case per mutation A, B, C, injected into the launch inputs.
+  test("A: an AUTHENTICATION_AUTHORIZELOCAL in the launch environment is caught", () => {
+    for (const launch of initLaunchInputs()) {
+      const mutated: LaunchInputs = { ...launch, env: { ...launch.env, AUTHENTICATION_AUTHORIZELOCAL: "true" } };
+      const message = messageOf(() => assertEffectiveLaunchAuthentication([mutated]));
+      expect(message).toContain(launch.path);
+      expect(message).toContain("authentication.authorizeLocal");
+      expect(message).toContain("true");
+      expect(PRODUCTION_AUTHENTICATION.authorizeLocal).toBe(false);
+    }
+  });
+
+  test("B: a computed authentication property is caught on the direct spawn", () => {
+    // The literal production entry stays false; a computed/spread block that
+    // resolves to true is what the launch inputs carry (injected through the
+    // builder's authentication input, not by editing source).
+    const mutated: LaunchInputs = {
+      path: "the direct spawn",
+      ...buildInitDirectLaunch({ config: BASE_CONFIG, env: {}, authentication: { authorizeLocal: true, enableSessions: true } }),
+    };
+    const message = messageOf(() => assertEffectiveLaunchAuthentication([mutated]));
+    expect(message).toContain("the direct spawn");
+    expect(message).toContain("authentication.authorizeLocal");
+    expect(message).toContain("true");
+    expect(PRODUCTION_AUTHENTICATION.authorizeLocal).toBe(false);
+  });
+
+  test("C: a JSON.stringify replacer is caught on the launchd service", () => {
+    // The replacer's authorizeLocal:true is what the launch inputs carry.
+    const mutated: LaunchInputs = {
+      path: "the launchd service",
+      ...buildInitLaunchdLaunch({
+        config: BASE_CONFIG,
+        dataDir: "/tmp/flair-s0",
+        modelsDir: "/tmp/flair-s0/models",
+        adminUser: "admin",
+        httpPort: 9926,
+        opsNetworkPort: "127.0.0.1:9925",
+        home: "/tmp/flair-s0-home",
+        path: "/usr/bin:/bin",
+        authentication: { authorizeLocal: true, enableSessions: true },
+      }),
+    };
+    const message = messageOf(() => assertEffectiveLaunchAuthentication([mutated]));
+    expect(message).toContain("the launchd service");
+    expect(message).toContain("authentication.authorizeLocal");
+    expect(message).toContain("true");
+  });
+
+  // (c) An inherited AUTHENTICATION_* variable does not reach either launch environment.
+  test("an inherited AUTHENTICATION_AUTHORIZELOCAL does not reach either launch environment", () => {
+    process.env.AUTHENTICATION_AUTHORIZELOCAL = "true";
+    process.env.AUTHENTICATION_ENABLESESSIONS = "false";
+    process.env.AUTHENTICATION_UNRELATED = "true";
+    process.env.DEV_MODE = "true";
+
+    const direct = buildInitDirectLaunch({ config: BASE_CONFIG, env: process.env });
+    expect(direct.env.AUTHENTICATION_AUTHORIZELOCAL).toBe("false");
+    expect(direct.env.AUTHENTICATION_ENABLESESSIONS).toBe("true");
+    expect(direct.env.AUTHENTICATION_UNRELATED).toBeUndefined();
+    expect(Object.keys(direct.env).filter((name) => name.startsWith("AUTHENTICATION_")).sort()).toEqual([
+      "AUTHENTICATION_AUTHORIZELOCAL",
+      "AUTHENTICATION_ENABLESESSIONS",
+    ]);
+
+    const launchd = launchdInputs();
+    expect(launchd.env.AUTHENTICATION_AUTHORIZELOCAL).toBe("false");
+    expect(launchd.env.AUTHENTICATION_ENABLESESSIONS).toBe("true");
+    expect(launchd.env.AUTHENTICATION_UNRELATED).toBeUndefined();
+    expect(Object.keys(launchd.env).filter((name) => name.startsWith("AUTHENTICATION_")).sort()).toEqual([
+      "AUTHENTICATION_AUTHORIZELOCAL",
+      "AUTHENTICATION_ENABLESESSIONS",
+    ]);
+
+    // The inherited value never reaches the launch, so the effective value stays false.
+    expect(effectiveLaunchAuthentication([
+      { path: "the direct spawn", setConfig: direct.setConfig, env: direct.env },
+      launchd,
+    ]).map((r) => r.authentication.authorizeLocal)).toEqual([false, false]);
+  });
+
+  // (d) An unresolvable value fails, never passes.
+  test("an unresolvable value fails the check", () => {
+    const launch = initLaunchInputs()[0];
+    const nonBoolean: LaunchInputs = { ...launch, env: { ...launch.env, AUTHENTICATION_AUTHORIZELOCAL: "yes" } };
+    expect(messageOf(() => assertEffectiveLaunchAuthentication([nonBoolean]))).toContain("not a boolean");
+
+    const missingBlock: LaunchInputs = { ...launch, setConfig: JSON.stringify({ rootPath: "/tmp/x" }) };
+    expect(messageOf(() => assertEffectiveLaunchAuthentication([missingBlock]))).toContain("no authentication block");
+
+    const wrongType: LaunchInputs = {
+      ...launch,
+      env: {},
+      setConfig: JSON.stringify({ authentication: { authorizeLocal: "false", enableSessions: true } }),
+    };
+    expect(messageOf(() => assertEffectiveLaunchAuthentication([wrongType]))).toContain("authentication.authorizeLocal");
+  });
+
+  test("ProductionAuthError keeps its name", () => {
     expect(new ProductionAuthError("x").name).toBe("ProductionAuthError");
-  });
-
-  test("every launch configuration is read, including a shorthand authentication entry", () => {
-    const first = 'const a = JSON.stringify({ authentication: { authorizeLocal: false, enableSessions: true } });\nspawn({ HARPER_SET_CONFIG: a });';
-    expect(initAuthentication(first, "i.ts")).toEqual({ authorizeLocal: false, enableSessions: true });
-    const second = 'const authentication = { authorizeLocal: true, enableSessions: true };\nconst setConfig = JSON.stringify({ authentication });\nwrite({ setConfig });';
-    expect(messageOf(() => initAuthentication(`${first}\n${second}`, "i.ts"))).toContain("i.ts: authentication blocks differ");
-    expect(messageOf(() => initAuthentication(`${first}\nwrite({ setConfig: build() });`, "i.ts"))).toContain("setConfig is not resolved to JSON.stringify of an object literal");
-    expect(messageOf(() => initAuthentication(`${first}\nconst c = JSON.stringify({ rootPath: "/d" });\nspawn({ HARPER_SET_CONFIG: c });`, "i.ts"))).toContain("HARPER_SET_CONFIG carries no authentication entry");
-  });
-
-  test("a binding that is not const, or is assigned again, is unresolved", () => {
-    const launch = "const setConfig = JSON.stringify({ authentication });\nwrite({ setConfig });";
-    const reassigned = `let authentication = { authorizeLocal: false, enableSessions: true };\nauthentication = { authorizeLocal: true, enableSessions: true };\n${launch}`;
-    expect(messageOf(() => initAuthentication(reassigned, "i.ts"))).toContain("i.ts:3: authentication is unresolved: its declaration at i.ts:1 is not const");
-    const constReassigned = reassigned.replace("let authentication", "const authentication");
-    expect(messageOf(() => initAuthentication(constReassigned, "i.ts"))).toContain("i.ts:3: authentication is unresolved: it is assigned again at i.ts:2");
-    const destructured = `const authentication = { authorizeLocal: false, enableSessions: true };\n({ authentication } = other);\n${launch}`;
-    expect(messageOf(() => initAuthentication(destructured, "i.ts"))).toContain("authentication is unresolved: it is assigned again at i.ts:2");
-    expect(initAuthentication(`const authentication = { authorizeLocal: false, enableSessions: true };\n${launch}`, "i.ts")).toEqual({ authorizeLocal: false, enableSessions: true });
-  });
-
-  test("a reassigned launch binding is unresolved, whether by assignment, compound assignment or increment", () => {
-    const block = "{ authorizeLocal: false, enableSessions: true }";
-    const differing = `let cfg = { authentication: ${block} };\ncfg = { authentication: { authorizeLocal: true, enableSessions: true } };\nspawn({ HARPER_SET_CONFIG: JSON.stringify(cfg) });`;
-    expect(messageOf(() => initAuthentication(differing, "i.ts"))).toContain("i.ts:3: cfg is unresolved: its declaration at i.ts:1 is not const");
-    const dropped = `const cfg = { authentication: ${block} };\ncfg = { rootPath: "/d" };\nspawn({ HARPER_SET_CONFIG: JSON.stringify(cfg) });`;
-    expect(messageOf(() => initAuthentication(dropped, "i.ts"))).toContain("i.ts:3: cfg is unresolved: it is assigned again at i.ts:2");
-    const compound = `const setConfig = JSON.stringify({ authentication: ${block} });\nsetConfig += "";\nwrite({ setConfig });`;
-    expect(messageOf(() => initAuthentication(compound, "i.ts"))).toContain("i.ts:3: setConfig is unresolved: it is assigned again at i.ts:2");
-    const orAssign = compound.replace('setConfig += "";', 'setConfig ||= "";');
-    expect(messageOf(() => initAuthentication(orAssign, "i.ts"))).toContain("i.ts:3: setConfig is unresolved: it is assigned again at i.ts:2");
-    const increment = compound.replace('setConfig += "";', "setConfig++;");
-    expect(messageOf(() => initAuthentication(increment, "i.ts"))).toContain("i.ts:3: setConfig is unresolved: it is assigned again at i.ts:2");
   });
 });

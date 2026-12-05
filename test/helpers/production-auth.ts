@@ -1,34 +1,32 @@
 /**
- * The authentication configuration `flair init` writes, applied to every
- * Harper the census and current-policy checks start, and the checks that keep
- * the two equal.
+ * The authentication configuration `flair init` pins on every Harper it
+ * launches, and the checks that keep what it launches equal to that block.
  *
- * `flair init` (src/commands/init.ts) starts Harper, and writes the launchd
- * service, with HARPER_SET_CONFIG carrying an `authentication` block. These
- * checks layer the same block on the shared test Harper (startHarper) through
- * its serverEnv, and remove any ambient environment that would override it.
- * initAuthentication() reads every `authentication` entry in init.ts, written
- * out or shorthand, and requires each launch configuration init.ts sets
- * (HARPER_SET_CONFIG, setConfig) to carry one, so a change there that the
- * layered block does not follow fails, naming the key;
- * runningAuthentication() reads the started instance's own configuration, so
- * a layer that did not take effect fails the same way.
+ * `flair init` builds each Harper launch through the builders in
+ * src/lib/init-launch-auth.ts: a HARPER_SET_CONFIG string and the environment
+ * the process receives. These checks call those builders and resolve the
+ * EFFECTIVE authentication with Harper's precedence (environment over
+ * configuration over the default), so a computed, spread or environment value
+ * cannot hide behind an unchanged literal block. `assertProductionAuth` layers
+ * the same block on the shared test Harper and compares the running instance's
+ * own configuration.
  */
 
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import {
+  INIT_AUTHENTICATION,
+  buildInitDirectLaunch,
+  buildInitLaunchdLaunch,
+  type AuthValue,
+  type Authentication,
+} from "../../src/lib/init-launch-auth.js";
 import type { HarperInstance } from "./harper-lifecycle";
 
-export type AuthValue = string | number | boolean | null;
-export type Authentication = Record<string, AuthValue>;
+export type { AuthValue, Authentication };
 
 /** The `authentication` block `flair init` writes. */
 export const PRODUCTION_AUTHENTICATION: Readonly<Authentication> = Object.freeze({ authorizeLocal: false, enableSessions: true });
-
-/** Where `flair init` writes it, relative to the repository root. */
-export const INIT_SOURCE = join("src", "commands", "init.ts");
 
 /** The repository these helpers belong to. */
 const HELPER_REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -58,110 +56,155 @@ export function withProductionAuth(serverEnv: Record<string, string | undefined>
   return layered;
 }
 
-function literal(node: ts.Expression, sf: ts.SourceFile, at: string): AuthValue {
-  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
-  if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
-  if (node.kind === ts.SyntaxKind.NullKeyword) return null;
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
-  if (ts.isNumericLiteral(node)) return Number(node.text);
-  throw new ProductionAuthError(`${at}: authentication value is not a literal: ${node.getText(sf)}`);
+/** One `flair init` Harper launch: the configuration string and the environment it receives. */
+export interface LaunchInputs {
+  /** Human-readable launch path, named in failures. */
+  path: string;
+  /** The HARPER_SET_CONFIG value handed to Harper. */
+  setConfig: string;
+  /** The environment handed to Harper. */
+  env: Record<string, string | undefined>;
 }
 
-/** The properties that carry a launch configuration in init.ts: the env var, and the launchd writer's input. */
-const LAUNCH_CONFIG_KEYS = new Set(["HARPER_SET_CONFIG", "setConfig"]);
-
-function propertyName(n: ts.Node): string | undefined {
-  if (!(ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n))) return undefined;
-  return ts.isIdentifier(n.name) || ts.isStringLiteral(n.name) ? n.name.text : undefined;
+/** The effective authentication of one launch, with the launch path that resolved it. */
+export interface LaunchedAuthentication {
+  path: string;
+  authentication: Authentication;
 }
 
-/** The identifiers an assignment target writes, including destructuring targets. */
-function assignedNames(target: ts.Expression, out: ts.Identifier[]): void {
-  if (ts.isIdentifier(target)) out.push(target);
-  else if (ts.isParenthesizedExpression(target)) assignedNames(target.expression, out);
-  else if (ts.isArrayLiteralExpression(target)) target.elements.forEach((e) => assignedNames(ts.isSpreadElement(e) ? e.expression : e, out));
-  else if (ts.isObjectLiteralExpression(target)) {
-    for (const p of target.properties) {
-      if (ts.isShorthandPropertyAssignment(p)) out.push(p.name);
-      else if (ts.isPropertyAssignment(p)) assignedNames(p.initializer, out);
-      else if (ts.isSpreadAssignment(p)) assignedNames(p.expression, out);
-    }
+function parseBoolean(raw: string, at: string): boolean {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1") return true;
+  if (normalized === "false" || normalized === "0") return false;
+  throw new ProductionAuthError(`${at} is ${JSON.stringify(raw)}, not a boolean`);
+}
+
+function parseEnvValue(raw: string, expected: AuthValue, at: string): AuthValue {
+  if (typeof expected === "boolean") return parseBoolean(raw, at);
+  if (typeof expected === "number") {
+    const parsed = Number(raw);
+    if (raw.trim() === "" || Number.isNaN(parsed)) throw new ProductionAuthError(`${at} is ${JSON.stringify(raw)}, not a number`);
+    return parsed;
   }
+  if (expected === null) {
+    if (raw.trim().toLowerCase() === "null") return null;
+    throw new ProductionAuthError(`${at} is ${JSON.stringify(raw)}, not null`);
+  }
+  return raw;
+}
+
+/** Harper's default for a key when neither environment nor configuration carries it. */
+function harperDefault(key: string, env: Record<string, string | undefined>, path: string): AuthValue | undefined {
+  if (key === "authorizeLocal") {
+    return env.DEV_MODE === undefined ? false : parseBoolean(env.DEV_MODE, `${path}: DEV_MODE`);
+  }
+  if (key === "enableSessions") return true;
+  return undefined;
+}
+
+function resolveKey(
+  key: string,
+  expected: AuthValue | undefined,
+  authBlock: Record<string, unknown>,
+  env: Record<string, string | undefined>,
+  path: string,
+): AuthValue {
+  const envName = `AUTHENTICATION_${key.toUpperCase()}`;
+  const envValue = env[envName];
+  const hasConfig = Object.prototype.hasOwnProperty.call(authBlock, key);
+  const configValue = authBlock[key];
+
+  if (envValue !== undefined) {
+    if (expected === undefined) return envValue;
+    return parseEnvValue(envValue, expected, `${path}: ${envName}`);
+  }
+  if (hasConfig) {
+    if (configValue === null || !["string", "number", "boolean"].includes(typeof configValue)) {
+      throw new ProductionAuthError(`${path}: authentication.${key} is not a scalar value`);
+    }
+    if (expected !== undefined && configValue !== null && typeof configValue !== typeof expected) {
+      throw new ProductionAuthError(`${path}: authentication.${key} is ${typeof configValue}, not ${typeof expected}`);
+    }
+    return configValue as AuthValue;
+  }
+  const fallback = harperDefault(key, env, path);
+  if (fallback !== undefined) return fallback;
+  throw new ProductionAuthError(`${path}: authentication.${key} cannot be resolved: no environment value, no configuration value and no default`);
+}
+
+/** The EFFECTIVE authentication `launch` starts Harper with, resolved with Harper's precedence. */
+export function launchAuthentication(launch: LaunchInputs): Authentication {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(launch.setConfig);
+  } catch {
+    throw new ProductionAuthError(`${launch.path}: HARPER_SET_CONFIG is not JSON`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ProductionAuthError(`${launch.path}: HARPER_SET_CONFIG is not an object`);
+  }
+  const authBlock = (parsed as Record<string, unknown>).authentication;
+  if (!authBlock || typeof authBlock !== "object" || Array.isArray(authBlock)) {
+    throw new ProductionAuthError(`${launch.path}: HARPER_SET_CONFIG carries no authentication block`);
+  }
+  const block = authBlock as Record<string, unknown>;
+  const keys = [...new Set([...Object.keys(PRODUCTION_AUTHENTICATION), ...Object.keys(block)])];
+  const authentication: Authentication = {};
+  for (const key of keys) {
+    const expected = Object.prototype.hasOwnProperty.call(PRODUCTION_AUTHENTICATION, key) ? PRODUCTION_AUTHENTICATION[key] : undefined;
+    authentication[key] = resolveKey(key, expected, block, launch.env, launch.path);
+  }
+  return authentication;
+}
+
+/** Every launch's effective authentication, named by launch path. */
+export function effectiveLaunchAuthentication(launches: LaunchInputs[]): LaunchedAuthentication[] {
+  return launches.map((launch) => ({ path: launch.path, authentication: launchAuthentication(launch) }));
 }
 
 /**
- * The `authentication` block `flair init` writes, read from its source. Every
- * `authentication` entry in the file, written out or shorthand, must be the
- * same literal block, and every launch configuration it sets (a
- * HARPER_SET_CONFIG or setConfig property) must resolve to a
- * `JSON.stringify({ ... })` of an object with an `authentication` entry. A
- * binding the reader resolves through must be a `const` that is never assigned
- * again; any other binding is unresolved and throws.
+ * Fails, naming the launch path and each key, unless every launch resolves to
+ * exactly `PRODUCTION_AUTHENTICATION`. An unresolvable value also fails.
  */
-export function initAuthentication(source: string, file = INIT_SOURCE): Authentication {
-  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const lineOf = (n: ts.Node): string => `${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
-  const declared = new Map<string, ts.VariableDeclaration[]>();
-  const assigned = new Map<string, ts.Node[]>();
-  const collect = (n: ts.Node): void => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) declared.set(n.name.text, [...(declared.get(n.name.text) ?? []), n]);
-    const targets: ts.Identifier[] = [];
-    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) assignedNames(n.left, targets);
-    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) assignedNames(n.operand, targets);
-    for (const t of targets) assigned.set(t.text, [...(assigned.get(t.text) ?? []), n]);
-    ts.forEachChild(n, collect);
-  };
-  collect(sf);
-  const resolve = (e: ts.Expression, at: string): ts.Expression => {
-    if (!ts.isIdentifier(e)) return e;
-    const found = declared.get(e.text) ?? [];
-    if (found.length !== 1) throw new ProductionAuthError(`${at}: ${e.text} does not resolve to one declaration in ${file}`);
-    if (!(ts.getCombinedNodeFlags(found[0]) & ts.NodeFlags.Const)) throw new ProductionAuthError(`${at}: ${e.text} is unresolved: its declaration at ${lineOf(found[0])} is not const`);
-    const later = assigned.get(e.text);
-    if (later) throw new ProductionAuthError(`${at}: ${e.text} is unresolved: it is assigned again at ${later.map(lineOf).join(", ")}`);
-    return found[0].initializer!;
-  };
-  const blocks: { at: string; value: Authentication }[] = [];
-  const visit = (n: ts.Node): void => {
-    const name = propertyName(n);
-    const at = `${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
-    if (name === "authentication") {
-      const init = ts.isPropertyAssignment(n) ? n.initializer : resolve((n as ts.ShorthandPropertyAssignment).name, at);
-      if (!ts.isObjectLiteralExpression(init)) throw new ProductionAuthError(`${at}: authentication is not an object literal`);
-      const value: Authentication = {};
-      for (const p of init.properties) {
-        if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) {
-          throw new ProductionAuthError(`${at}: authentication entry is not a literal property: ${p.getText(sf)}`);
-        }
-        value[p.name.text] = literal(p.initializer, sf, at);
-      }
-      blocks.push({ at, value });
-    } else if (name !== undefined && LAUNCH_CONFIG_KEYS.has(name)) {
-      const value = resolve(ts.isPropertyAssignment(n) ? n.initializer : (n as ts.ShorthandPropertyAssignment).name, at);
-      const arg = ts.isCallExpression(value) && value.expression.getText(sf) === "JSON.stringify" && value.arguments[0] ? resolve(value.arguments[0], at) : undefined;
-      if (!arg || !ts.isObjectLiteralExpression(arg)) throw new ProductionAuthError(`${at}: ${name} is not resolved to JSON.stringify of an object literal`);
-      if (!arg.properties.some((p) => propertyName(p) === "authentication")) throw new ProductionAuthError(`${at}: ${name} carries no authentication entry`);
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  if (blocks.length === 0) throw new ProductionAuthError(`${file}: no authentication block found`);
-  const first = JSON.stringify(sortKeys(blocks[0].value));
-  for (const b of blocks.slice(1)) {
-    if (JSON.stringify(sortKeys(b.value)) !== first) {
-      throw new ProductionAuthError(`${file}: authentication blocks differ: ${blocks[0].at} ${first} and ${b.at} ${JSON.stringify(sortKeys(b.value))}`);
-    }
+export function assertEffectiveLaunchAuthentication(launches: LaunchInputs[]): LaunchedAuthentication[] {
+  const resolved = effectiveLaunchAuthentication(launches);
+  for (const { path, authentication } of resolved) {
+    const diffs = authenticationDiffs(PRODUCTION_AUTHENTICATION, authentication, `${path} starts Harper with`, true);
+    if (diffs.length > 0) throw new ProductionAuthError(`${path}: ${diffs.join("; ")}`);
   }
-  return blocks[0].value;
+  return resolved;
 }
 
-function sortKeys(a: Authentication): Authentication {
-  return Object.fromEntries(Object.keys(a).sort().map((k) => [k, a[k]]));
+/** The launch inputs the real init builders produce, for both launch paths. */
+export function initLaunchInputs(): LaunchInputs[] {
+  const config = {
+    rootPath: "/tmp/flair-s0",
+    http: { port: 9926, cors: true, corsAccessList: [] },
+    operationsApi: { network: { port: "127.0.0.1:9925" } },
+    mqtt: { network: { port: null, securePort: null }, webSocket: false },
+    localStudio: { enabled: false },
+  };
+  const direct = buildInitDirectLaunch({ config, env: process.env });
+  const launchd = buildInitLaunchdLaunch({
+    config,
+    dataDir: "/tmp/flair-s0",
+    modelsDir: "/tmp/flair-s0/models",
+    adminUser: "admin",
+    httpPort: 9926,
+    opsNetworkPort: "127.0.0.1:9925",
+    home: "/tmp/flair-s0-home",
+    path: "/usr/bin:/bin",
+  });
+  return [
+    { path: "the direct spawn", ...direct },
+    { path: "the launchd service", ...launchd },
+  ];
 }
 
-/** `flair init`'s authentication block, read from this repository's source. */
-export function repoInitAuthentication(repoRoot: string = HELPER_REPO): Authentication {
-  return initAuthentication(readFileSync(join(repoRoot, INIT_SOURCE), "utf8"));
+/** `flair init`'s authentication, resolved from the launch inputs it builds. */
+export function repoInitAuthentication(_repoRoot: string = HELPER_REPO): Authentication {
+  const [first] = assertEffectiveLaunchAuthentication(initLaunchInputs());
+  return first.authentication;
 }
 
 /**
@@ -210,3 +253,6 @@ export async function assertProductionAuth(h: Pick<HarperInstance, "opsURL" | "a
   ];
   if (diffs.length > 0) throw new ProductionAuthError(diffs.join("; "));
 }
+
+/** The block the builders pin, for tests that compare it with the harness block. */
+export const INIT_AUTHENTICATION_BLOCK = INIT_AUTHENTICATION;
