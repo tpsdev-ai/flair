@@ -1297,9 +1297,8 @@ addAdminPassOptions(
         // — see its doc comment for the "host:port" bind mechanism and the
         // domainSocket schema path), escape hatch via --ops-bind/FLAIR_OPS_BIND.
         // The setConfig string and the launch environment are built together
-        // (init-launch-auth): the environment drops every inherited
-        // AUTHENTICATION_* variable and pins the block's values, so an ambient
-        // variable cannot change the launch authentication.
+        // (init-launch-auth): the environment drops the variables
+        // isAuthenticationInput names and pins the block's values.
         const launch = buildInitDirectLaunch({
           config: {
             rootPath: dataDir,
@@ -1333,7 +1332,6 @@ addAdminPassOptions(
             MQTT_WEBSOCKET: "false",
           },
         });
-        const env = launch.env;
         // models (flair#504 Phase 1): the embedding backend registers itself
         // in-process at boot (resources/embeddings-boot.ts, loaded by
         // config.yaml's `jsResource` glob) — NOT via a config env var. See
@@ -1351,7 +1349,7 @@ addAdminPassOptions(
           // ~/.harperdb/hdb_boot_properties.file from an unrelated install
           // causes checkForExistingInstall to crash in Harper v5 beta.6+.
           // Only applied to install — run needs real HOME for npm/node resolution.
-          const installEnv = { ...env, HOME: join(dataDir, "..") };
+          const installEnv = { ...launch.env, HOME: join(dataDir, "..") };
           console.log("Installing Harper...");
           console.log("Downloading embedding model (nomic-embed-text-v1.5, ~80MB) — this may take a minute...");
           await new Promise<void>((resolve, reject) => {
@@ -1395,7 +1393,7 @@ addAdminPassOptions(
             }
             freeBeforeSpawn.add(port);
           }
-          const proc = spawn(process.execPath, [bin, "run", "."], { cwd: flairPackageDir(), env, detached: true, stdio: "ignore" });
+          const proc = spawn(process.execPath, [bin, "run", "."], { cwd: flairPackageDir(), env: launch.env, detached: true, stdio: "ignore" });
           ownChild = trackInitChild(proc);
           proc.unref();
           // flair#1454: write the identity sidecar immediately after spawn so

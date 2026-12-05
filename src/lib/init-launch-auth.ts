@@ -1,14 +1,10 @@
 /**
- * The Harper launch inputs `flair init` builds, and the authentication it pins
- * on them.
+ * The Harper launch inputs `flair init` builds, and the authentication block
+ * it pins on them.
  *
- * Harper resolves `authenticateLocal`/`authorizeLocal` as environment first,
- * then configuration, then the dev-mode default (harper
- * dist/security/auth.js:86). An inherited AUTHENTICATION_* variable therefore
- * changes the launch even when HARPER_SET_CONFIG carries the same literal
- * block, and a computed or spread property changes the value that is actually
- * launched. Building both the configuration string and the environment here
- * lets the S0 check evaluate the real launch inputs instead of parsing source.
+ * Each launch carries the block twice: in HARPER_SET_CONFIG and as one
+ * AUTHENTICATION_<KEY> variable per key. The environment builders keep no
+ * base-environment value of a variable isAuthenticationInput names.
  */
 
 import { protoSafeRecord } from "./proto-safe-record.js";
@@ -22,66 +18,54 @@ export const INIT_AUTHENTICATION: Readonly<Authentication> = Object.freeze({
   enableSessions: true,
 });
 
-/** The AUTHENTICATION_* variables that carry `authentication` exactly. */
-export function authenticationEnvironment(authentication: Readonly<Authentication> = INIT_AUTHENTICATION): Record<string, string> {
-  const env: Record<string, string> = Object.create(null);
-  for (const [key, value] of Object.entries(authentication)) {
-    Object.defineProperty(env, `AUTHENTICATION_${key.toUpperCase()}`, {
-      value: String(value),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-  }
-  return env;
+const AUTHENTICATION_INPUTS: ReadonlySet<string> = new Set(["HARPER_SET_CONFIG", "HARPER_CONFIG", "HARPER_DEFAULT_CONFIG", "DEV_MODE"]);
+
+/**
+ * Whether `name` is AUTHENTICATION_*, HARPER_SET_CONFIG, HARPER_CONFIG,
+ * HARPER_DEFAULT_CONFIG or DEV_MODE, compared case-insensitively.
+ */
+export function isAuthenticationInput(name: string): boolean {
+  const upper = name.toUpperCase();
+  return upper.startsWith("AUTHENTICATION_") || AUTHENTICATION_INPUTS.has(upper);
+}
+
+function setVariable(env: Record<string, string>, name: string, value: string): void {
+  Object.defineProperty(env, name, { value, enumerable: true, writable: true, configurable: true });
 }
 
 /**
- * `baseEnv` without any inherited AUTHENTICATION_* variable, plus the pinned
- * block. The pinned values are written last, so nothing in `baseEnv` can
- * change them.
+ * `baseEnv` without the variables isAuthenticationInput names, then
+ * HARPER_SET_CONFIG set to `setConfig` and one AUTHENTICATION_<KEY> per
+ * INIT_AUTHENTICATION entry. An exact-case HARPER_SET_CONFIG in `baseEnv`
+ * keeps its position and takes `setConfig` as its value.
  */
-export function closedAuthenticationEnvironment(
-  baseEnv: Record<string, string | undefined>,
-  authentication: Readonly<Authentication> = INIT_AUTHENTICATION,
-): Record<string, string> {
-  const copiedKeys = Object.keys(baseEnv).filter((key) => baseEnv[key] !== undefined && !key.startsWith("AUTHENTICATION_"));
+function closedLaunchEnvironment(baseEnv: Record<string, string | undefined>, setConfig: string): Record<string, string> {
+  const copiedKeys = Object.keys(baseEnv).filter(
+    (key) => baseEnv[key] !== undefined && (key === "HARPER_SET_CONFIG" || !isAuthenticationInput(key)),
+  );
   const env = protoSafeRecord(baseEnv, { keys: copiedKeys }) as Record<string, string>;
-  for (const [key, value] of Object.entries(authenticationEnvironment(authentication))) {
-    Object.defineProperty(env, key, { value, enumerable: true, writable: true, configurable: true });
+  setVariable(env, "HARPER_SET_CONFIG", setConfig);
+  for (const [key, value] of Object.entries(INIT_AUTHENTICATION)) {
+    setVariable(env, `AUTHENTICATION_${key.toUpperCase()}`, String(value));
   }
   return env;
 }
 
-/** The HARPER_SET_CONFIG string: `config` with the pinned authentication block last. */
-export function initHarperSetConfig(
-  config: Record<string, unknown>,
-  authentication: Readonly<Authentication> = INIT_AUTHENTICATION,
-): string {
-  return JSON.stringify({ ...config, authentication });
+/** The HARPER_SET_CONFIG string: `config` with INIT_AUTHENTICATION as its `authentication` entry. */
+export function initHarperSetConfig(config: Record<string, unknown>): string {
+  return JSON.stringify({ ...config, authentication: INIT_AUTHENTICATION });
 }
 
-/**
- * The direct-spawn launch inputs: HARPER_SET_CONFIG and the environment the
- * Harper process receives.
- */
+/** The direct spawn's HARPER_SET_CONFIG and launch environment. */
 export function buildInitDirectLaunch(input: {
   config: Record<string, unknown>;
   env: Record<string, string | undefined>;
-  authentication?: Readonly<Authentication>;
 }): { setConfig: string; env: Record<string, string> } {
-  const authentication = input.authentication ?? INIT_AUTHENTICATION;
-  const setConfig = initHarperSetConfig(input.config, authentication);
-  const env = closedAuthenticationEnvironment(input.env, authentication);
-  Object.defineProperty(env, "HARPER_SET_CONFIG", { value: setConfig, enumerable: true, writable: true, configurable: true });
-  return { setConfig, env };
+  const setConfig = initHarperSetConfig(input.config);
+  return { setConfig, env: closedLaunchEnvironment(input.env, setConfig) };
 }
 
-/**
- * The environment the launchd plist sets for init's Harper. launchd starts the
- * job with this dict alone, so there is nothing inherited to drop; the pinned
- * AUTHENTICATION_* values are still carried explicitly.
- */
+/** The EnvironmentVariables dict buildLaunchdPlist writes. */
 export function buildInitLaunchdEnvironment(input: {
   dataDir: string;
   modelsDir: string;
@@ -91,9 +75,8 @@ export function buildInitLaunchdEnvironment(input: {
   opsNetworkPort: string;
   home: string;
   path: string;
-  authentication?: Readonly<Authentication>;
 }): Record<string, string> {
-  return closedAuthenticationEnvironment(
+  return closedLaunchEnvironment(
     {
       ROOTPATH: input.dataDir,
       FLAIR_MODELS_DIR: input.modelsDir,
@@ -111,36 +94,6 @@ export function buildInitLaunchdEnvironment(input: {
       HOME: input.home,
       PATH: input.path,
     },
-    input.authentication ?? INIT_AUTHENTICATION,
+    input.setConfig,
   );
-}
-
-/** The launchd launch inputs: HARPER_SET_CONFIG and the plist environment. */
-export function buildInitLaunchdLaunch(input: {
-  config: Record<string, unknown>;
-  dataDir: string;
-  modelsDir: string;
-  adminUser: string;
-  httpPort: number | string;
-  opsNetworkPort: string;
-  home: string;
-  path: string;
-  authentication?: Readonly<Authentication>;
-}): { setConfig: string; env: Record<string, string> } {
-  const authentication = input.authentication ?? INIT_AUTHENTICATION;
-  const setConfig = initHarperSetConfig(input.config, authentication);
-  return {
-    setConfig,
-    env: buildInitLaunchdEnvironment({
-      dataDir: input.dataDir,
-      modelsDir: input.modelsDir,
-      setConfig,
-      adminUser: input.adminUser,
-      httpPort: input.httpPort,
-      opsNetworkPort: input.opsNetworkPort,
-      home: input.home,
-      path: input.path,
-      authentication,
-    }),
-  };
 }
