@@ -16,7 +16,10 @@ const TAR_GHSAS = [
   "GHSA-7c32-79xj-j3jp", "GHSA-98v3-7xjr-fg83", "GHSA-ffhw-4r4q-5cwv", "GHSA-gvrf-jx37-rjv5", "GHSA-hqgx-p3r3-2cfg",
   "GHSA-jmj2-9c5q-vw73", "GHSA-mhqm-9wj8-w7r4", "GHSA-mpg7-vg3p-wc3m", "GHSA-p96f-8xj2-g85p", "GHSA-qv2w-fc3h-pm27",
   "GHSA-rgjp-p5j7-w36x", "GHSA-wpwg-r92p-fjjh", "GHSA-9hmx-4f52-v64x", "GHSA-xm6h-2993-3ch9",
+  "GHSA-9239-v992-p74f",
 ];
+/** The day this observation was taken. */
+const OBSERVED_ON = "2026-12-05";
 const TAR_BUN_ONLY = ["GHSA-ph3c-p786-j4rp"];
 const severityOf = (ghsa: string) => (ghsa === "GHSA-p96f-8xj2-g85p" ? "moderate" : "high");
 const via = (ids: string[]) =>
@@ -62,6 +65,8 @@ function run(over: {
     npm: over.npm ?? { "npm-install": ROOT_NPM, "npm-install-bench": BENCH_NPM },
     deps: { "npm-install": { tar: "^7.5.22", harper: "5.3.6" }, "npm-install-bench": { "node-llama-cpp": "*" } },
     trees: { "npm-install": over.rootTree ?? ROOT_TREE, "npm-install-bench": BENCH_TREE },
+    today: OBSERVED_ON,
+    historyDate: `${OBSERVED_ON}T12:00:00Z`,
   });
 }
 
