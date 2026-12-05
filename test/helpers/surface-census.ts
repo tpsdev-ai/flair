@@ -53,6 +53,15 @@ export class SurfaceCensusError extends Error {
 /** The most tools/list pages the stdio census reads. */
 export const STDIO_LIST_PAGES = 50;
 
+/** The default budget for one stdio JSON-RPC request, in ms. */
+export const STDIO_REQUEST_TIMEOUT_MS = 30_000;
+
+/** How long a stdio server gets to exit after SIGTERM before SIGKILL, in ms. */
+export const STDIO_EXIT_TIMEOUT_MS = 5_000;
+
+/** The default deadline for reading one HTTP answer body, in ms. */
+export const ANSWER_READ_DEADLINE_MS = 10_000;
+
 /**
  * Every tool name the stdio server lists, following nextCursor. A page whose
  * `tools` is not an array, whose tool lacks a non-empty string name, or whose
@@ -646,6 +655,70 @@ export function eventStreamLabel(status: number, text: string): string {
   return `${rpcLabel(status, data.slice(5).trim())} (event-stream)`;
 }
 
+/** The outcome of a body read that the deadline ended before the server did. */
+export function answerDeadlineLabel(status: number, deadlineMs: number): string {
+  return `HTTP ${status} read deadline ${deadlineMs} ms`;
+}
+
+/** The outcome of an event-stream read that the deadline ended while the body was still open. */
+export function eventStreamDeadlineLabel(status: number, deadlineMs: number): string {
+  return `HTTP ${status} event-stream read deadline ${deadlineMs} ms`;
+}
+
+export interface AnswerBody {
+  status: number;
+  /** The bytes that arrived before the body ended or the deadline fired. */
+  text: string;
+  /** True when the deadline ended the read; `text` then holds a partial body. */
+  timedOut: boolean;
+}
+
+/**
+ * Read a response body with a deadline. A body that stays open (an SSE stream,
+ * for example) is cancelled at the deadline and returned with `timedOut: true`,
+ * so a caller reports a named outcome instead of waiting forever.
+ */
+export async function readAnswerBody(res: Response, deadlineMs = ANSWER_READ_DEADLINE_MS): Promise<AnswerBody> {
+  if (!res.body) return { status: res.status, text: "", timedOut: false };
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let readError: unknown;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reading = (async () => {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      text += decoder.decode(value, { stream: true });
+    }
+  })()
+    .catch((err) => {
+      readError = err;
+    })
+    .finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  const deadline = new Promise<"deadline">((resolve) => {
+    timer = setTimeout(() => resolve("deadline"), deadlineMs);
+  });
+  const outcome = await Promise.race([reading, deadline]);
+  if (outcome === "deadline") {
+    await reader.cancel().catch(() => undefined);
+    await reading;
+    return { status: res.status, text, timedOut: true };
+  }
+  if (readError !== undefined) throw readError;
+  return { status: res.status, text, timedOut: false };
+}
+
+/** Read an A2A answer, naming a stream that the deadline ended while it was still open. */
+export async function readEventStreamAnswer(res: Response, deadlineMs = ANSWER_READ_DEADLINE_MS): Promise<string> {
+  const body = await readAnswerBody(res, deadlineMs);
+  if (body.timedOut) return eventStreamDeadlineLabel(body.status, deadlineMs);
+  const contentType = res.headers.get("content-type") ?? "";
+  return contentType.startsWith("text/event-stream") ? eventStreamLabel(body.status, body.text) : rpcLabel(body.status, body.text);
+}
+
 /** The answer a tools/call that selects a registered tool gives a token without its scope: the tool and the scope it names. */
 export function selectionLabel(status: number, text: string): string {
   let body: any;
@@ -673,10 +746,11 @@ async function adminOp(h: HarperInstance, op: Record<string, unknown>): Promise<
 
 async function checkedOp(h: HarperInstance, op: Record<string, unknown>): Promise<any> {
   const res = await adminOp(h, op);
-  const text = await res.text();
-  if (res.status !== 200) throw new SurfaceCensusError("witness-unavailable", `${op.operation} on ${String(op.table)} answered ${res.status}: ${text.slice(0, 300)}`);
+  const body = await readAnswerBody(res, ANSWER_READ_DEADLINE_MS);
+  if (body.timedOut) throw new SurfaceCensusError("witness-unavailable", `${op.operation} on ${String(op.table)} answer body ended at the ${ANSWER_READ_DEADLINE_MS} ms read deadline`);
+  if (res.status !== 200) throw new SurfaceCensusError("witness-unavailable", `${op.operation} on ${String(op.table)} answered ${res.status}: ${body.text.slice(0, 300)}`);
   try {
-    return JSON.parse(text);
+    return JSON.parse(body.text);
   } catch {
     throw new SurfaceCensusError("witness-unavailable", `${op.operation} answered a body that is not JSON`);
   }
@@ -692,54 +766,201 @@ async function soulRows(h: HarperInstance, agentId: string): Promise<string> {
   return JSON.stringify(rows.map((r) => ({ ...r, __updatedtime__: undefined })).sort((a, b) => String(a.id).localeCompare(String(b.id))));
 }
 
-/** One line-delimited JSON-RPC client over a stdio MCP server's stdin/stdout. */
-class StdioRpc {
+/**
+ * The field a reply violates, or undefined when it is a valid reply to
+ * `expectedId`: `jsonrpc` is "2.0", `id` is the request's id, and exactly one of
+ * `result`/`error` is present.
+ */
+export function jsonRpcReplyProblem(msg: any, expectedId: number): string | undefined {
+  if (!msg || typeof msg !== "object" || Array.isArray(msg)) return `the reply is ${JSON.stringify(msg)}, not a JSON-RPC object`;
+  if (msg.jsonrpc !== "2.0") return `jsonrpc is ${JSON.stringify(msg.jsonrpc) ?? "absent"}, not "2.0"`;
+  if (msg.id !== expectedId) return `id is ${JSON.stringify(msg.id) ?? "absent"}, not the request id ${expectedId}`;
+  const hasResult = Object.prototype.hasOwnProperty.call(msg, "result");
+  const hasError = Object.prototype.hasOwnProperty.call(msg, "error");
+  if (hasResult && hasError) return "both result and error are present";
+  if (!hasResult && !hasError) return "neither result nor error is present";
+  return undefined;
+}
+
+interface StdioSessionOptions {
+  /** Budget for one request; default STDIO_REQUEST_TIMEOUT_MS. Each session owns its value. */
+  requestTimeoutMs?: number;
+  /** How long close waits after SIGTERM before SIGKILL; default STDIO_EXIT_TIMEOUT_MS. */
+  exitTimeoutMs?: number;
+}
+
+interface PendingRequest {
+  id: number;
+  method: string;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (msg: any) => void;
+  reject: (err: Error) => void;
+}
+
+/**
+ * One line-delimited JSON-RPC session over a stdio MCP server's stdin/stdout.
+ * A child that exits early rejects every waiting request with
+ * stdio-unavailable and its exit status; a malformed reply envelope is refused
+ * by field; and close() waits for the child to exit (SIGKILL after the deadline)
+ * so a caller can clean up after it without racing the child.
+ */
+export class StdioSession {
   private buf = "";
   private nextId = 1;
-  private waiting = new Map<number, (msg: any) => void>();
+  private waiting = new Map<number, PendingRequest>();
+  private exited: { status: number | null; signal: string | null } | undefined;
+  private exitWaiters: Array<() => void> = [];
+  private closing: Promise<void> | undefined;
+  private readonly requestTimeoutMs: number;
+  private readonly exitTimeoutMs: number;
   stderr = "";
-  constructor(private child: ChildProcessWithoutNullStreams) {
+
+  constructor(private child: ChildProcessWithoutNullStreams, opts: StdioSessionOptions = {}) {
+    this.requestTimeoutMs = opts.requestTimeoutMs ?? STDIO_REQUEST_TIMEOUT_MS;
+    this.exitTimeoutMs = opts.exitTimeoutMs ?? STDIO_EXIT_TIMEOUT_MS;
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      this.buf += chunk;
-      for (let nl = this.buf.indexOf("\n"); nl >= 0; nl = this.buf.indexOf("\n")) {
-        const line = this.buf.slice(0, nl).trim();
-        this.buf = this.buf.slice(nl + 1);
-        if (!line) continue;
-        let msg: any;
-        try {
-          msg = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        const cb = typeof msg?.id === "number" ? this.waiting.get(msg.id) : undefined;
-        if (cb) {
-          this.waiting.delete(msg.id);
-          cb(msg);
-        }
-      }
-    });
+    child.stdout.on("data", (chunk: string) => this.onData(chunk));
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (c: string) => {
       if (this.stderr.length < 20_000) this.stderr += c;
     });
+    // A child that exits early closes its stdin; the write's EPIPE must not crash the run.
+    child.stdin.on("error", () => undefined);
+    child.on("error", (err) => this.onExit(null, null, err));
+    child.on("exit", (status, signal) => this.onExit(status, signal));
   }
-  request(method: string, params: unknown, timeoutMs = 30_000): Promise<any> {
+
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
+  get pendingCount(): number {
+    return this.waiting.size;
+  }
+
+  get exitStatus(): { status: number | null; signal: string | null } | undefined {
+    return this.exited;
+  }
+
+  private onExit(status: number | null, signal: string | null, err?: Error): void {
+    if (!this.exited) this.exited = { status, signal };
+    const why = err
+      ? `stdio server failed: ${err.message}`
+      : `stdio server exited with status ${status ?? "none"}${signal ? ` (signal ${signal})` : ""}`;
+    for (const p of [...this.waiting.values()]) {
+      this.settle(p, new SurfaceCensusError("stdio-unavailable", `${why} before answering ${p.method}`));
+    }
+    for (const wake of this.exitWaiters.splice(0)) wake();
+  }
+
+  private settle(p: PendingRequest, err?: Error, msg?: any): void {
+    clearTimeout(p.timer);
+    this.waiting.delete(p.id);
+    if (err) p.reject(err);
+    else p.resolve(msg);
+  }
+
+  private onData(chunk: string): void {
+    this.buf += chunk;
+    for (let nl = this.buf.indexOf("\n"); nl >= 0; nl = this.buf.indexOf("\n")) {
+      const line = this.buf.slice(0, nl).trim();
+      this.buf = this.buf.slice(nl + 1);
+      if (!line) continue;
+      let msg: any;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      this.dispatch(msg);
+    }
+  }
+
+  private dispatch(msg: any): void {
+    // Server notifications carry no id and are not replies to a request.
+    if (!msg || typeof msg !== "object" || Array.isArray(msg) || !Object.prototype.hasOwnProperty.call(msg, "id")) return;
+    const pending = this.waiting.get(msg.id);
+    if (!pending) {
+      // A reply id no request owns: name it against the oldest request still waiting.
+      const oldest = [...this.waiting.values()].sort((a, b) => a.id - b.id)[0];
+      if (!oldest) return;
+      const problem = jsonRpcReplyProblem(msg, oldest.id) ?? "no reply id matched a request";
+      this.settle(oldest, new SurfaceCensusError("stdio-unavailable", `${oldest.method} reply: ${problem}`));
+      return;
+    }
+    const problem = jsonRpcReplyProblem(msg, pending.id);
+    if (problem) this.settle(pending, new SurfaceCensusError("stdio-unavailable", `${pending.method} reply: ${problem}`));
+    else this.settle(pending, undefined, msg);
+  }
+
+  request(method: string, params: unknown, timeoutMs = this.requestTimeoutMs): Promise<any> {
+    if (this.exited) {
+      const { status, signal } = this.exited;
+      return Promise.reject(
+        new SurfaceCensusError("stdio-unavailable", `stdio server exited with status ${status ?? "none"}${signal ? ` (signal ${signal})` : ""} before answering ${method}`),
+      );
+    }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const t = setTimeout(() => {
-        this.waiting.delete(id);
-        reject(new SurfaceCensusError("stdio-unavailable", `${method} got no answer in ${timeoutMs} ms; stderr: ${this.stderr.slice(-400)}`));
+      const timer = setTimeout(() => {
+        const p = this.waiting.get(id);
+        if (!p) return;
+        this.settle(p, new SurfaceCensusError("stdio-unavailable", `${method} got no answer in ${timeoutMs} ms; stderr: ${this.stderr.slice(-400)}`));
       }, timeoutMs);
-      this.waiting.set(id, (msg) => {
-        clearTimeout(t);
-        resolve(msg);
-      });
-      this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      this.waiting.set(id, { id, method, timer, resolve, reject });
+      try {
+        this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      } catch (err) {
+        const p = this.waiting.get(id);
+        if (p) this.settle(p, new SurfaceCensusError("stdio-unavailable", `${method} could not be written: ${(err as Error).message}`));
+      }
     });
   }
+
   notify(method: string): void {
-    this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method }) + "\n");
+    if (this.exited) return;
+    try {
+      this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method }) + "\n");
+    } catch {
+      // The exit handler reports the child's state to any waiting request.
+    }
+  }
+
+  /** Send SIGTERM and wait for exit, then SIGKILL and wait again. Idempotent. */
+  close(): Promise<void> {
+    if (!this.closing) this.closing = this.doClose();
+    return this.closing;
+  }
+
+  private async doClose(): Promise<void> {
+    for (const p of [...this.waiting.values()]) {
+      this.settle(p, new SurfaceCensusError("stdio-unavailable", `stdio session closed before answering ${p.method}`));
+    }
+    if (this.exited) return;
+    try {
+      this.child.kill("SIGTERM");
+    } catch {
+      // Already gone; the exit event (or the status below) is what matters.
+    }
+    if (await this.waitForExit(this.exitTimeoutMs)) return;
+    try {
+      this.child.kill("SIGKILL");
+    } catch {
+      // Already gone.
+    }
+    if (await this.waitForExit(this.exitTimeoutMs)) return;
+    throw new SurfaceCensusError("stdio-unavailable", `stdio server did not exit after SIGKILL within ${this.exitTimeoutMs} ms`);
+  }
+
+  private waitForExit(timeoutMs: number): Promise<boolean> {
+    if (this.exited) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), timeoutMs);
+      this.exitWaiters.push(() => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
   }
 }
 
@@ -801,7 +1022,21 @@ export interface ObserveSurfaceOptions {
   bases: Record<string, string>;
   /** A scratch directory the caller owns and removes. */
   scratch: string;
+  /** How long observeCensus waits for a settled snapshot; passed through to the lifecycle helper. */
   timeoutMs?: number;
+  /**
+   * Budget for one stdio JSON-RPC request in this observation; default
+   * STDIO_REQUEST_TIMEOUT_MS (30_000 ms). Each call to observeSurface builds
+   * its own session, so two observations in one run do not share a budget.
+   */
+  stdioRequestTimeoutMs?: number;
+  /**
+   * How long the stdio server gets to exit after SIGTERM before SIGKILL in this
+   * observation; default STDIO_EXIT_TIMEOUT_MS (5_000 ms).
+   */
+  stdioExitTimeoutMs?: number;
+  /** Deadline for reading one HTTP answer body in this observation; default ANSWER_READ_DEADLINE_MS (10_000 ms). */
+  readDeadlineMs?: number;
 }
 
 /**
@@ -809,8 +1044,8 @@ export interface ObserveSurfaceOptions {
  * enabled (with the registry observer), the same provider configuration with
  * MCP OAuth off, and no provider configured with MCP OAuth off — and observe
  * every surface. Before this returns or throws, it asks every instance it
- * started to stop and sends SIGTERM to the stdio server; it does not wait for
- * the stdio server to exit.
+ * started to stop and waits for the stdio server to exit (SIGTERM, then SIGKILL
+ * after its deadline), so no child outlives the observation.
  */
 export async function observeSurface(opts: ObserveSurfaceOptions): Promise<SurfaceObservation> {
   const sfx = Date.now().toString(36);
@@ -826,6 +1061,8 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
   const h = enabled.instance;
   let enabledRunning = true;
   let child: ChildProcessWithoutNullStreams | undefined;
+  let session: StdioSession | undefined;
+  const readDeadlineMs = opts.readDeadlineMs ?? ANSWER_READ_DEADLINE_MS;
   try {
     assertOwnInstance(h);
     const nt = enabled.snapshot.nativeTools;
@@ -887,7 +1124,9 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify(msg),
       });
-      return { status: res.status, text: await res.text() };
+      const body = await readAnswerBody(res, readDeadlineMs);
+      if (body.timedOut) throw new SurfaceCensusError("witness-unavailable", `${method} answer body ended at the ${readDeadlineMs} ms read deadline`);
+      return { status: res.status, text: body.text };
     };
 
     // Native: advertised per caller.
@@ -956,8 +1195,7 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
         headers: { "Content-Type": "application/json", Accept: accept, Authorization: basicAuthOf(h) },
         body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params: {} }),
       });
-      const text = await res.text();
-      return (res.headers.get("content-type") ?? "").startsWith("text/event-stream") ? eventStreamLabel(res.status, text) : rpcLabel(res.status, text);
+      return await readEventStreamAnswer(res, readDeadlineMs);
     };
     const a2aWitness: Record<string, string> = {};
     for (const m of a2aMethods) a2aWitness[m] = await a2a(m);
@@ -979,7 +1217,8 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
         body: verb === "POST" ? "{}" : undefined,
         redirect: "manual",
       });
-      return rpcLabel(res.status, await res.text());
+      const body = await readAnswerBody(res, readDeadlineMs);
+      return body.timedOut ? answerDeadlineLabel(res.status, readDeadlineMs) : rpcLabel(res.status, body.text);
     };
     for (const a of [...oauth.actions, "POST (unlisted)", "GET (unlisted)", "GET (root)"]) {
       oauthWitness[a] = { "enabled-state": await oauthCall(h, a) };
@@ -1006,7 +1245,8 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 300_000,
     });
-    const rpc = new StdioRpc(child);
+    const rpc = new StdioSession(child, { requestTimeoutMs: opts.stdioRequestTimeoutMs, exitTimeoutMs: opts.stdioExitTimeoutMs });
+    session = rpc;
     const init = await rpc.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "surface-census", version: "1" } });
     if (!init?.result) throw new SurfaceCensusError("stdio-unavailable", `initialize answered ${JSON.stringify(init).slice(0, 300)}; stderr: ${rpc.stderr.slice(-400)}`);
     rpc.notify("notifications/initialized");
@@ -1032,7 +1272,8 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
         stored: before === after ? "unchanged" : `changed: ${after.slice(0, 200)}`,
       };
     }
-    child.kill("SIGTERM");
+    await rpc.close();
+    session = undefined;
     child = undefined;
     enabledRunning = false;
     await stopHarper(h);
@@ -1058,7 +1299,8 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/list" }),
       });
-      methodWitness["(endpoint, disabled state)"] = rpcLabel(res.status, await res.text());
+      const body = await readAnswerBody(res, readDeadlineMs);
+      methodWitness["(endpoint, disabled state)"] = body.timedOut ? answerDeadlineLabel(res.status, readDeadlineMs) : rpcLabel(res.status, body.text);
     } finally {
       await stopHarper(disabled);
     }
@@ -1071,7 +1313,14 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
       refusals,
     };
   } catch (err) {
-    if (child) child.kill("SIGTERM");
+    if (session) await session.close().catch(() => undefined);
+    else if (child) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Already gone.
+      }
+    }
     if (enabledRunning) await stopHarper(h).catch(() => undefined);
     throw err;
   }

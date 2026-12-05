@@ -1,0 +1,2 @@
+- **The surface census harness reports a hung, crashed or malformed observation instead of a wedged or crashed run** ([#3248](https://github.com/tpsdev-ai/flair/issues/3248)).
+  Each observation now carries its own stdio request budget and answer read deadline, maps an early stdio exit to `stdio-unavailable` with its exit status, validates the JSON-RPC reply envelope, and waits for the stdio server to exit (SIGKILL after a deadline) before cleanup. This changes the test harness only.

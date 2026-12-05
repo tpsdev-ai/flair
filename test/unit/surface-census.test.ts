@@ -2,13 +2,18 @@
 // (test/helpers/surface-census.ts). The real-Harper and stdio comparison lives
 // in test/integration/surface-census.test.ts.
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import type { Socket } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   A2A_DISPATCH_SHAPES,
   NATIVE_DISPATCH_SHAPES,
   STDIO_LIST_PAGES,
   SURFACE_FORMS,
+  StdioSession,
   SurfaceCensusError,
   a2aDispatchMethods,
   compareSurface,
@@ -17,6 +22,7 @@ import {
   listStdioTools,
   nativeDispatchMethods,
   oauthDispatchActions,
+  readEventStreamAnswer,
   refusalCases,
   rpcLabel,
   selectionLabel,
@@ -483,4 +489,192 @@ describe("surface comparison", () => {
       "refusal-only stdio-tool:soul_set stdio-text as stdio-agent: stored state changed: [...]",
     ]);
   });
+});
+
+// ─── Stdio session and answer-read robustness ────────────────────────────────
+
+const STUB_SPAWN_TIMEOUT_MS = 10_000;
+
+/** A real child process that speaks just enough of the stdio protocol for one check. */
+function stubServer(script: string): ChildProcessWithoutNullStreams {
+  return spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "pipe"], timeout: STUB_SPAWN_TIMEOUT_MS });
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function errorOf(p: Promise<unknown>): Promise<any> {
+  return p.then(
+    () => {
+      throw new Error("the request resolved instead of failing");
+    },
+    (err) => err,
+  );
+}
+
+describe("stdio session robustness", () => {
+  test("a stdio server that exits early reports stdio-unavailable with its exit status", async () => {
+    const session = new StdioSession(stubServer("process.exit(7);"), { requestTimeoutMs: 1_000, exitTimeoutMs: 200 });
+    try {
+      const err = await errorOf(session.request("initialize", {}));
+      expect(err).toBeInstanceOf(SurfaceCensusError);
+      expect(err.code).toBe("stdio-unavailable");
+      expect(err.message).toContain("status 7");
+      expect(err.message).toContain("initialize");
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }, 10_000);
+
+  test("a reply without jsonrpc is refused before the listing page is read", async () => {
+    const session = new StdioSession(
+      stubServer(`process.stdin.once("data", () => process.stdout.write(JSON.stringify({ id: 1, result: { tools: [] } }) + "\\n")); setInterval(() => {}, 1000);`),
+      { requestTimeoutMs: 1_000, exitTimeoutMs: 200 },
+    );
+    try {
+      const err = await errorOf(listStdioTools(() => session.request("tools/list", {})));
+      expect(err).toBeInstanceOf(SurfaceCensusError);
+      expect(err.code).toBe("stdio-unavailable");
+      expect(err.message).toContain("jsonrpc is absent");
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }, 10_000);
+
+  test("a reply whose id is not the request id is refused by name", async () => {
+    const session = new StdioSession(
+      stubServer(`process.stdin.once("data", () => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { tools: [] } }) + "\\n")); setInterval(() => {}, 1000);`),
+      { requestTimeoutMs: 1_000, exitTimeoutMs: 200 },
+    );
+    try {
+      const err = await errorOf(listStdioTools(() => session.request("tools/list", {})));
+      expect(err).toBeInstanceOf(SurfaceCensusError);
+      expect(err.code).toBe("stdio-unavailable");
+      expect(err.message).toContain("id is 2, not the request id 1");
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }, 10_000);
+
+  test("a reply with both result and error is refused by name", async () => {
+    const session = new StdioSession(
+      stubServer(
+        `process.stdin.once("data", () => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] }, error: { code: -1, message: "both" } }) + "\\n")); setInterval(() => {}, 1000);`,
+      ),
+      { requestTimeoutMs: 1_000, exitTimeoutMs: 200 },
+    );
+    try {
+      const err = await errorOf(listStdioTools(() => session.request("tools/list", {})));
+      expect(err).toBeInstanceOf(SurfaceCensusError);
+      expect(err.code).toBe("stdio-unavailable");
+      expect(err.message).toContain("both result and error are present");
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }, 10_000);
+
+  test("two observations in one run do not share a request budget", async () => {
+    const slow = new StdioSession(stubServer("setInterval(() => {}, 1000);"), { requestTimeoutMs: 40, exitTimeoutMs: 200 });
+    const quick = new StdioSession(
+      stubServer(`process.stdin.once("data", () => setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }) + "\\n"), 80)); setInterval(() => {}, 1000);`),
+      { requestTimeoutMs: 500, exitTimeoutMs: 200 },
+    );
+    const started = Date.now();
+    try {
+      const slowError = await errorOf(slow.request("initialize", {}));
+      expect(slowError).toBeInstanceOf(SurfaceCensusError);
+      expect(slowError.code).toBe("stdio-unavailable");
+      // The slow session's 40 ms budget, not the quick session's 500 ms one.
+      expect(Date.now() - started).toBeLessThan(200);
+      const reply = await quick.request("initialize", {});
+      expect(reply.result).toEqual({ ok: true });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(70);
+    } finally {
+      await slow.close().catch(() => undefined);
+      await quick.close().catch(() => undefined);
+    }
+  }, 10_000);
+
+  test("a timed-out stdio observation is torn down before cleanup, leaving no rejection or child", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "flair-census-stub-"));
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    const session = new StdioSession(stubServer("setInterval(() => {}, 1000);"), { requestTimeoutMs: 50, exitTimeoutMs: 200 });
+    const pid = session.pid!;
+    try {
+      const err = await errorOf(session.request("initialize", {}));
+      expect(err).toBeInstanceOf(SurfaceCensusError);
+      expect(err.code).toBe("stdio-unavailable");
+      expect(err.message).toContain("no answer in 50 ms");
+      await session.close();
+      expect(session.pendingCount).toBe(0);
+      rmSync(scratch, { recursive: true, force: true });
+      expect(isAlive(pid)).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      rmSync(scratch, { recursive: true, force: true });
+      await session.close().catch(() => undefined);
+    }
+  }, 10_000);
+
+  test("close returns only after the stdio server has exited", async () => {
+    const child = stubServer("process.on('SIGTERM', () => setTimeout(() => process.exit(0), 100)); process.stdout.write('ready\\n'); setInterval(() => {}, 1000);");
+    await new Promise<void>((resolve) => child.stdout.once("data", () => resolve()));
+    const session = new StdioSession(child, { exitTimeoutMs: 1_000 });
+    const pid = session.pid!;
+    const started = Date.now();
+    await session.close();
+    expect(Date.now() - started).toBeGreaterThanOrEqual(80);
+    expect(isAlive(pid)).toBe(false);
+  }, 10_000);
+
+  test("close escalates to SIGKILL when the stdio server ignores SIGTERM", async () => {
+    const child = stubServer("process.on('SIGTERM', () => {}); process.stdout.write('ready\\n'); setInterval(() => {}, 1000);");
+    await new Promise<void>((resolve) => child.stdout.once("data", () => resolve()));
+    const session = new StdioSession(child, { exitTimeoutMs: 100 });
+    const pid = session.pid!;
+    const started = Date.now();
+    await session.close();
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(80);
+    expect(elapsed).toBeLessThan(3_000);
+    expect(isAlive(pid)).toBe(false);
+    expect(session.exitStatus).not.toBeUndefined();
+  }, 10_000);
+});
+
+describe("answer body read deadline", () => {
+  test("an SSE body that stays open ends at the deadline with a named outcome", async () => {
+    const sockets = new Set<Socket>();
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write('event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{}}\n\n');
+    });
+    server.on("connection", (socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/a2a`, { headers: { accept: "text/event-stream" } });
+      const started = Date.now();
+      const label = await readEventStreamAnswer(res, 120);
+      expect(label).toBe("HTTP 200 event-stream read deadline 120 ms");
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      for (const socket of [...sockets]) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 10_000);
 });
