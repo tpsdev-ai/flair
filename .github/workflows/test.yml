@@ -2429,10 +2429,16 @@ jobs:
       - run: sfw bun install --frozen-lockfile
       - name: Check workflows for direct native-package references
         run: node scripts/ci/check-llama-native-pin.mjs
-      # flair#3232: a request carrying an Authorization header is sent only by
-      # src/lib/auth-resolve.ts or src/lib/instance-credential-send.ts, or by a
-      # site scripts/ci/credentialed-sends.allowlist.json names with its class.
-      # It parses src/ with the lockfile's `typescript`, installed above.
+      # flair#3232: fails when a fetch-like call or sendJsonRequest in src/
+      # (.ts, .cts, .mts) outside src/lib/auth-resolve.ts and
+      # src/lib/instance-credential-send.ts carries an Authorization header in
+      # a form the script recognises, or such a header is built there and no
+      # such call in its file uses it, and
+      # scripts/ci/credentialed-sends.allowlist.json has no row for that site. The forms: an object property, a
+      # ["Authorization", value] tuple in an array, new Headers(...), and
+      # x.Authorization / x["authorization"] / x.set / x.append on a declared
+      # identifier; the script's header lists them in full. It parses src/
+      # with the lockfile's `typescript`, installed above.
       - name: Check credentialed sends go through the credential helper
         run: node scripts/ci/check-credentialed-sends.mjs
       - name: Fetch the base ref for the spawn-budget gate

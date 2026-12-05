@@ -111,7 +111,10 @@ mock.module("../../resources/Federation.js", () => ({ readAllInstanceRows: async
 mock.module("../../src/rem/scheduler.js", () => ({ queryActiveStateAsync: async () => { if (activeError) return absent(activeError); return activeState; } }));
 mock.module("../../src/lib/auth-resolve.js", () => ({ ApiHttpError: class ApiHttpError extends Error {}, resolveAdminUser: () => "fixture", envAdminPass: () => process.env.FLAIR_ADMIN_PASS || process.env.HDB_ADMIN_PASSWORD || undefined }));
 // flair#3232: status deep --bootstrap sends through this helper; this test does not run it.
-mock.module("../../src/lib/instance-credential-send.js", () => ({ instanceRestRequest: async () => { throw new Error("fixture: not used by this test"); } }));
+mock.module("../../src/lib/instance-credential-send.js", () => ({
+  instanceRestRequest: async () => { throw new Error("fixture: not used by this test"); },
+  SignedFallbackOtherAgent: class extends Error {},
+}));
 mock.module("../../src/version-check.js", () => ({
   checkVersion: async () => ({}), formatVersionNudge: () => null, FLAIR_PKG_NAME: "fixture",
 }));

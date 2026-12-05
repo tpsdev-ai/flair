@@ -12,6 +12,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { pairingTokenRollbackLine, rollbackPairingToken } from "../../src/commands/federation.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { redactTokenMessage } from "../../src/lib/redact-token-id.js";
 import { program } from "../../src/cli.js";
 
@@ -74,7 +75,7 @@ describe("pairing token rollback reporting (flair#1895)", () => {
       );
     }) as unknown as typeof fetch;
     try {
-      const line = await rollbackPairingToken("http://127.0.0.1:9925", "Basic x", TOKEN);
+      const line = await rollbackPairingToken("http://127.0.0.1:9925", (input, init) => globalThis.fetch(input, init), TOKEN);
       expect(bodies).toHaveLength(1);
       expect(bodies[0].operation).toBe("delete");
       expect(bodies[0].table).toBe("PairingToken");
@@ -94,7 +95,7 @@ describe("pairing token rollback reporting (flair#1895)", () => {
       return Promise.reject(new Error("ECONNREFUSED"));
     }) as unknown as typeof fetch;
     try {
-      const line = await rollbackPairingToken("http://127.0.0.1:9925", "Basic x", TOKEN);
+      const line = await rollbackPairingToken("http://127.0.0.1:9925", (input, init) => globalThis.fetch(input, init), TOKEN);
       expect(line).toContain("rollback FAILED");
       expect(line).not.toContain("Rolled back pairing token");
       expect(line).not.toContain(TOKEN);
@@ -118,6 +119,8 @@ describe("federation token — the persist failure redacts the id the error body
     const originalLog = console.log;
     const errors: string[] = [];
     let echoed: string | null = null;
+    // The loopback ops endpoint is proven against a simulated Harper listener (flair#3232).
+    const restoreGuards = simulateProvableInstances();
     // The token id is generated inside the action; learn it from the upsert body
     // and have the refusal echo it back — exactly what Harper's error body does.
     globalThis.fetch = (async (_url: any, init: any) => {
@@ -153,6 +156,7 @@ describe("federation token — the persist failure redacts the id the error body
       console.error = originalError;
       console.log = originalLog;
       process.exit = originalExit;
+      restoreGuards();
     }
     expect(echoed).not.toBeNull();
     const token = echoed as unknown as string;

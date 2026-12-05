@@ -172,6 +172,17 @@ describe("a REST send: a refused ambient credential yields to a signature, a giv
     expect(stderrText(stderr)).not.toContain("stub-pass");
   });
 
+  test("ambient credential, no ops endpoint, a loadable agent key: the signed request is sent and no Basic one, though Harper holds the HTTP port", async () => {
+    resetCommandInstanceGuards({ io: FakeHost.harper().darwin() });
+    const calls = recordFetch();
+    const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+    const keysDir = writeAgentKey("agent-a");
+    const body = await instanceRestRequest({ httpUrl: LOCAL.baseUrl, opsUrl: undefined }, AMBIENT, "GET", "/HealthDetail", undefined, { agentId: "agent-a", keysDir });
+    expect(body).toEqual({});
+    expect(calls.map((c) => [c.url, scheme(c.authorization)])).toEqual([[`${LOCAL.baseUrl}/HealthDetail`, "TPS-Ed25519"]]);
+    expect(stderrText(stderr)).not.toContain("stub-pass");
+  });
+
   test("a credential this command was given: refused and thrown, nothing sent, though an agent key is on hand", async () => {
     resetCommandInstanceGuards({ io: foreignHost().darwin() });
     const calls = recordFetch();

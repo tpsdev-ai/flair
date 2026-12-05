@@ -26,6 +26,7 @@
  *       - Diagnostic recording of adminPassEnvVar for FLAIR_ADMIN_PASS (reads: 1)
  *       - Diagnostic recording of adminPassEnvVar for HDB_ADMIN_PASSWORD (reads: 1)
  *       - Target disambiguation in resolveLocalAdminPass() (reads: 2)
+ *       - adminPassSource() names FLAIR_ADMIN_PASS or HDB_ADMIN_PASSWORD as a direct send's credential source (#3232) (reads: 4)
  *   - commands/status.ts:
  *       - status --bootstrap keeps main's HDB-first order (#3105 review) (reads: 2)
  *       - status --bootstrap names the variable its credential came from, for the credential check (#3232) (reads: 1)
@@ -97,6 +98,19 @@ export const ALLOWED_READS: AllowedRead[] = [
     pattern: /process\.env\.HDB_ADMIN_PASSWORD \? "HDB_ADMIN_PASSWORD" : undefined/,
     reads: 1,
     reason: "Diagnostic recording of HDB_ADMIN_PASSWORD ambient env var in auth resolution",
+  },
+  // 2b. Naming the variable a direct send's password came from (adminPassSource)
+  {
+    file: "lib/auth-resolve.ts",
+    pattern: /if \(process\.env\.FLAIR_ADMIN_PASS && pass === process\.env\.FLAIR_ADMIN_PASS\) return "FLAIR_ADMIN_PASS";/,
+    reads: 2,
+    reason: "adminPassSource names FLAIR_ADMIN_PASS as a direct send's credential source for the credential guard (flair#3232)",
+  },
+  {
+    file: "lib/auth-resolve.ts",
+    pattern: /if \(process\.env\.HDB_ADMIN_PASSWORD && pass === process\.env\.HDB_ADMIN_PASSWORD\) return "HDB_ADMIN_PASSWORD";/,
+    reads: 2,
+    reason: "adminPassSource names HDB_ADMIN_PASSWORD as a direct send's credential source for the credential guard (flair#3232)",
   },
   // 3. Local/remote target disambiguation
   {

@@ -3710,6 +3710,11 @@ interface OpsSeedRequest {
   /** Raw target URL (sanitised before it reaches any message). */
   url: string;
   auth?: string;
+  /**
+   * The fetch to send with: a credential helper's (src/lib/instance-credential-send.ts),
+   * which sets the Authorization header itself, so `auth` is then unset. Default: the global fetch.
+   */
+  fetchImpl?: (input: string, init: RequestInit) => Promise<Response>;
   body: unknown;
   /** Message label, e.g. "Agent" / "Federation Instance". */
   kind: string;
@@ -3769,8 +3774,9 @@ async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<void> {
     // A FRESH deadline per attempt; the response-body read runs under the SAME
     // signal, so it too is bounded by this attempt's timeout.
     const signal = AbortSignal.timeout(OPS_AGENT_SEED_TIMEOUT_MS);
+    const fetchFn = req.fetchImpl ?? fetch;
     try {
-      const res = await fetch(req.url, {
+      const res = await fetchFn(req.url, {
         method: "POST",
         headers,
         body: JSON.stringify(req.body),
@@ -3851,6 +3857,8 @@ export async function seedAgentViaOpsApi(
    * off the row.
    */
   homeInstanceId?: string | null,
+  /** A credential helper's fetch, which carries the admin credential itself; `adminPass` is then omitted. */
+  fetchImpl?: (input: string, init: RequestInit) => Promise<Response>,
 ): Promise<void> {
   // flair#2359 — the ONE agent-ID rule, before the operations-API insert. This
   // is the write path for `flair agent add`, `flair import` and `flair init`,
@@ -3897,6 +3905,7 @@ export async function seedAgentViaOpsApi(
   await opsSeedInsertWithRetry({
     url,
     auth,
+    ...(fetchImpl ? { fetchImpl } : {}),
     body,
     kind: "Agent",
     noun: "agent",
@@ -3904,7 +3913,7 @@ export async function seedAgentViaOpsApi(
     id: agentId,
     auth401Message: (text) => {
       if (!occupiedListener) {
-        return `Operations API insert failed (401): ${text}${opsAuth401Hint(auth === undefined ? undefined : adminUser)}`;
+        return `Operations API insert failed (401): ${text}${opsAuth401Hint(auth === undefined && fetchImpl === undefined ? undefined : adminUser)}`;
       }
       let after: OccupiedHarperListener;
       try {
@@ -3944,9 +3953,11 @@ export async function seedAgentWithLocalHome(
   adminUser: string,
   adminPass?: string,
   occupiedListener?: OperationsPortAttribution,
+  /** A credential helper's fetch for both requests, which carries the admin credential itself; `adminPass` is then omitted. */
+  fetchImpl?: (input: string, init: RequestInit) => Promise<Response>,
 ): Promise<void> {
-  const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPortOrUrl, adminUser, adminPass));
-  await seedAgentViaOpsApi(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass, occupiedListener, home);
+  const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPortOrUrl, adminUser, adminPass, fetchImpl as typeof fetch | undefined));
+  await seedAgentViaOpsApi(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass, occupiedListener, home, fetchImpl);
 }
 
 // ─── FederationInstance seed via ops API ──────────────────────────────────────
@@ -7752,35 +7763,43 @@ async function registerInitLaunchdService(input: {
   if (outcome.kind === "unchanged" && outcome.pinnedNode) out(`Launchd plist left as it is — ${outcome.pinnedNode}`);
 
   // The legacy job IS the serving instance: replace it and verify, or restore.
+  // flair#3232: either way the process serving the instance may have changed,
+  // so this command's cached credential checks are forgotten on every exit
+  // from this block, and init's next request through the credential guard
+  // (the soul wizard's api() writes) checks the serving process afresh.
   const legacyPid = legacyJob.pid!;
   try {
-    const gone = ensureLaunchdJobAbsent({ run: realLaunchctlCommand, domain, label: LEGACY_LAUNCHD_LABEL });
-    if (gone !== null) throw new Error(`could not unload the legacy job: ${gone}`);
-    await waitForProcessExit(legacyPid, STARTUP_TIMEOUT_MS);
-    unlinkSync(legacyPath);
-    const bounceAt = Date.now();
-    unlinkStaleOpsSocket(dataDir);
-    loadLaunchdJob({ run: realLaunchctlCommand, domain, label: write.label, plistPath: write.plistPath, strict: true });
-    await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
-    // STRICT: launchd's pid must be the IDENTIFIED serving pid (flair#2040).
-    const after = observeLaunchdManagement(dataDir, port);
-    const verdict = verifyLaunchdManagement(after);
-    if (!verdict.verified) throw new Error(after.detail);
-    await readyOpsSocketPostureAfterStart(dataDir, { notBeforeMs: bounceAt });
-    out(`Migrated launchd service off the legacy label (${LEGACY_LAUNCHD_LABEL}) → ${write.label}; ${verdict.detail} ✓`);
-    if (outcome.kind === "repointed") {
-      out(`   Its plist was re-pointed at this CLI's install tree before it was loaded (${outcome.detail}).`);
+    try {
+      const gone = ensureLaunchdJobAbsent({ run: realLaunchctlCommand, domain, label: LEGACY_LAUNCHD_LABEL });
+      if (gone !== null) throw new Error(`could not unload the legacy job: ${gone}`);
+      await waitForProcessExit(legacyPid, STARTUP_TIMEOUT_MS);
+      unlinkSync(legacyPath);
+      const bounceAt = Date.now();
+      unlinkStaleOpsSocket(dataDir);
+      loadLaunchdJob({ run: realLaunchctlCommand, domain, label: write.label, plistPath: write.plistPath, strict: true });
+      await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
+      // STRICT: launchd's pid must be the IDENTIFIED serving pid (flair#2040).
+      const after = observeLaunchdManagement(dataDir, port);
+      const verdict = verifyLaunchdManagement(after);
+      if (!verdict.verified) throw new Error(after.detail);
+      await readyOpsSocketPostureAfterStart(dataDir, { notBeforeMs: bounceAt });
+      out(`Migrated launchd service off the legacy label (${LEGACY_LAUNCHD_LABEL}) → ${write.label}; ${verdict.detail} ✓`);
+      if (outcome.kind === "repointed") {
+        out(`   Its plist was re-pointed at this CLI's install tree before it was loaded (${outcome.detail}).`);
+      }
+      return { kind: "managed", lines };
+    } catch (e: any) {
+      const cause = e?.message ?? String(e);
+      if (isProcessAlive(legacyPid) && existsSync(legacyPath) && (await probeHealth(port)).kind === "ok") {
+        // Nothing was stopped: the legacy job's process still serves.
+        restoreFile(write.plistPath, priorNew);
+        err(`⚠️  Launchd: not re-registered — ${cause}. The legacy job's process is still serving; its plist was left as it was.`);
+        return { kind: "skipped", lines };
+      }
+      return await restoreLegacyAfterFailedMigration({ dataDir, port, write, domain, legacyPath, priorNew, priorLegacy, cause, lines });
     }
-    return { kind: "managed", lines };
-  } catch (e: any) {
-    const cause = e?.message ?? String(e);
-    if (isProcessAlive(legacyPid) && existsSync(legacyPath) && (await probeHealth(port)).kind === "ok") {
-      // Nothing was stopped: the legacy job's process still serves.
-      restoreFile(write.plistPath, priorNew);
-      err(`⚠️  Launchd: not re-registered — ${cause}. The legacy job's process is still serving; its plist was left as it was.`);
-      return { kind: "skipped", lines };
-    }
-    return restoreLegacyAfterFailedMigration({ dataDir, port, write, domain, legacyPath, priorNew, priorLegacy, cause, lines });
+  } finally {
+    forgetCommandInstanceGuards();
   }
 }
 
@@ -9163,51 +9182,59 @@ export async function restartFlair(port: number, dataDir: string, deps: RestartF
   // cannot be read. A process that merely sits in some service's cgroup (a CI
   // runner agent's child: the unit's MainPID is another process) was started
   // directly and is restarted directly.
-  if ((deps.platform ?? process.platform) === "linux") {
-    const linuxRestart = deps.restartOnLinux ?? ((build: () => LinuxRestartDeps) => restartOnLinux(build()));
-    const how = await linuxRestart(() => {
-      const ev = localPidEvidence(dataDir, port);
-      return {
-        serving: resolveServingTree(dataDir, port, { local: true }),
-        pids: [...(ev.pidFile !== null ? [ev.pidFile] : []), ...(ev.listeners ?? [])],
-        procCgroup: readProcCgroup,
-        uid: typeof process.getuid === "function" ? process.getuid() : -1,
-        unitMainPid: systemdUnitMainPid,
-        systemctl: (args) => {
-          execFileSync("systemctl", args, { stdio: "pipe", timeout: args[1] === "restart" ? STARTUP_TIMEOUT_MS * 2 : 30_000 });
-        },
-        waitHealthy: () => waitForHealth(port, DEFAULT_ADMIN_USER, process.env.HDB_ADMIN_PASSWORD ?? "", STARTUP_TIMEOUT_MS),
-        unitState: systemdUserUnitState,
-        cwdOf: (pid) => {
-          try {
-            return realpathSync(`/proc/${pid}/cwd`);
-          } catch {
-            return null;
-          }
-        },
-        samePath: samePathCanonical,
-        beforeRestart: (s) => {
-          if (s.unitTree !== null && samePathCanonical(s.unitTree, flairPackageDir())) guardEngineNotBackwards(dataDir);
-        },
-        direct: async () => {
-          await stopForRestart();
-          await startReplacement(port, dataDir);
-        },
-        log: (line) => console.log(line),
-      };
-    });
-    if (how === "systemd") {
-      readyOpsSocketPosture(dataDir);
-      stampEngineVersionIfRunning(dataDir);
-    }
-  } else {
-    await stopForRestart();
-    await startReplacement(port, dataDir);
-  }
+  //
   // flair#3232: a restart, through a systemd unit or directly, replaces the
-  // process that serves the instance; this command's next credentialed request
-  // checks the replacement afresh.
-  forgetCommandInstanceGuards();
+  // process that serves the instance, so this command's next credentialed
+  // request checks the replacement afresh. The cached checks are forgotten in
+  // a `finally`: a restart that throws after the old process was stopped or
+  // replaced (a health wait that times out, say) has changed the serving
+  // process too, and a caller that carries on (doctor --fix) must not reuse
+  // the old process's proof.
+  try {
+    if ((deps.platform ?? process.platform) === "linux") {
+      const linuxRestart = deps.restartOnLinux ?? ((build: () => LinuxRestartDeps) => restartOnLinux(build()));
+      const how = await linuxRestart(() => {
+        const ev = localPidEvidence(dataDir, port);
+        return {
+          serving: resolveServingTree(dataDir, port, { local: true }),
+          pids: [...(ev.pidFile !== null ? [ev.pidFile] : []), ...(ev.listeners ?? [])],
+          procCgroup: readProcCgroup,
+          uid: typeof process.getuid === "function" ? process.getuid() : -1,
+          unitMainPid: systemdUnitMainPid,
+          systemctl: (args) => {
+            execFileSync("systemctl", args, { stdio: "pipe", timeout: args[1] === "restart" ? STARTUP_TIMEOUT_MS * 2 : 30_000 });
+          },
+          waitHealthy: () => waitForHealth(port, DEFAULT_ADMIN_USER, process.env.HDB_ADMIN_PASSWORD ?? "", STARTUP_TIMEOUT_MS),
+          unitState: systemdUserUnitState,
+          cwdOf: (pid) => {
+            try {
+              return realpathSync(`/proc/${pid}/cwd`);
+            } catch {
+              return null;
+            }
+          },
+          samePath: samePathCanonical,
+          beforeRestart: (s) => {
+            if (s.unitTree !== null && samePathCanonical(s.unitTree, flairPackageDir())) guardEngineNotBackwards(dataDir);
+          },
+          direct: async () => {
+            await stopForRestart();
+            await startReplacement(port, dataDir);
+          },
+          log: (line) => console.log(line),
+        };
+      });
+      if (how === "systemd") {
+        readyOpsSocketPosture(dataDir);
+        stampEngineVersionIfRunning(dataDir);
+      }
+    } else {
+      await stopForRestart();
+      await startReplacement(port, dataDir);
+    }
+  } finally {
+    forgetCommandInstanceGuards();
+  }
   // Bust the version-handshake cache so the next preAction nudge re-fetches
   // the LIVE version instead of the pre-restart cached one (the false
   // "server is running <old>" users hit for up to 60s post-upgrade+restart).
@@ -9558,6 +9585,7 @@ registerBackup(program);
 // Command registration lives in src/commands/restore.ts (flair#1636).
 // Bind shared cli-locals first so the extracted module never imports this file.
 bindRestoreCli({
+  credentialOpsUrl: (baseUrl: string) => credentialOpsUrl(baseUrl),
   resolveHttpPort,
 });
 registerRestore(program);
@@ -9575,6 +9603,7 @@ registerBackupApproval(program);
 // Command registration lives in src/commands/export.ts (flair#1636).
 // Bind shared cli-locals first so the extracted module never imports this file.
 bindExportCli({
+  credentialOpsUrl: (baseUrl: string) => credentialOpsUrl(baseUrl),
   privKeyPath,
   resolveHttpPort,
 });

@@ -50,10 +50,14 @@ async function run(backup: unknown, faults: Fault[] = [], flags: string[] = []) 
         if (method !== "GET") return new Response(null, { status: 204 });
         return rows.has(key) ? Response.json(rows.get(key)) : new Response(null, { status: 404 });
       };
-      bindCli({ resolveHttpPort: () => { throw new Error("unexpected port lookup"); } });
+      bindCli({
+        // flair#3232: an https instance with its ops endpoint on the same host, the remote shape the guard sends --admin-pass to.
+        credentialOpsUrl: () => "https://restore.invalid:9925",
+        resolveHttpPort: () => { throw new Error("unexpected port lookup"); },
+      });
       const program = new Command();
       register(program);
-      await program.parseAsync(["restore", ${JSON.stringify(join(dir, "archive.json"))}, "--url", "http://restore.invalid", "--admin-pass", "fixture", ...${JSON.stringify(flags)}], { from: "user" });
+      await program.parseAsync(["restore", ${JSON.stringify(join(dir, "archive.json"))}, "--url", "https://restore.invalid", "--admin-pass", "fixture", ...${JSON.stringify(flags)}], { from: "user" });
     `);
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
     const child = Bun.spawn([process.execPath, join(dir, "driver.ts")], {

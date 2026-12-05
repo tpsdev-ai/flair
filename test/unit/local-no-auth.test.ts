@@ -166,7 +166,7 @@ function startMockFederationServer(
   opts: { instanceStatus?: number; peersStatus?: number } = {},
 ): Promise<{ server: Server; url: string; requests: CapturedRequest[] }> {
   const requests: CapturedRequest[] = [];
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       requests.push({ method: req.method ?? "", path: req.url ?? "", authorization: req.headers.authorization });
       const status = req.url?.startsWith("/FederationPeers") ? (opts.peersStatus ?? 200) : (opts.instanceStatus ?? 200);
@@ -182,7 +182,13 @@ function startMockFederationServer(
     server.listen(0, "127.0.0.1", async () => {
       const addr = server.address();
       const port = typeof addr === "object" && addr ? addr.port : 0;
-      resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`), requests });
+      // A front that fails to start rejects the setup and closes the mock (nothing else owns it yet).
+      try {
+        resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`), requests });
+      } catch (err) {
+        server.close();
+        reject(err);
+      }
     });
   });
 }

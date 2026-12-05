@@ -47,7 +47,7 @@ const fronts = harperShapedFronts();
 afterEach(() => fronts.stopAll());
 
 function startMockServer(onRequest: (cap: Capture) => void): Promise<{ server: Server; url: string }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
       let body = "";
       req.on("data", (c) => (body += c));
@@ -61,7 +61,13 @@ function startMockServer(onRequest: (cap: Capture) => void): Promise<{ server: S
     });
     server.listen(0, "127.0.0.1", async () => {
       const port = (server.address() as any).port;
-      resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`) });
+      // A front that fails to start rejects the setup and closes the mock (nothing else owns it yet).
+      try {
+        resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`) });
+      } catch (err) {
+        server.close();
+        reject(err);
+      }
     });
   });
 }

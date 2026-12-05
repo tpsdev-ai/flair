@@ -37,6 +37,7 @@ import {
 } from "../../src/cli.ts";
 import { restartTreeUnits } from "../../src/commands/upgrade.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
+import { isConnectPhaseFailure } from "../../src/lib/connect-phase.ts";
 import { DOCKER_PROXY, FakeHost, HARPER, HTTP_PORT, LOCAL, OPS_PORT, replaceInstance } from "../helpers/fake-listener-host.ts";
 
 const AMBIENT = ["FLAIR_ADMIN_PASS", "HDB_ADMIN_PASSWORD", "FLAIR_TOKEN", "FLAIR_AGENT_ID", "FLAIR_OPS_PORT", "FLAIR_OPS_TARGET", "FLAIR_URL",
@@ -367,6 +368,54 @@ describe("with no pinned agent, a refused ambient credential yields to the keys 
   });
 });
 
+describe("a refused ambient credential whose signed requests cannot connect", () => {
+  test("every key's signed request fails to connect: that connect failure is thrown, not the refusal", async () => {
+    const host = new FakeHost().start(700, DOCKER_PROXY).listen(700, HTTP_PORT, "127.0.0.1", 4).listen(700, OPS_PORT, "127.0.0.1", 4);
+    resetCommandInstanceGuards({ io: host.darwin() });
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    const sent: string[] = [];
+    const connectFailure = () => Object.assign(new Error("fixture: connect refused"), { cause: { code: "ECONNREFUSED" } });
+    globalThis.fetch = (async (_input: string | URL, init?: RequestInit): Promise<Response> => {
+      sent.push(scheme(new Headers(init?.headers).get("authorization") ?? undefined));
+      throw connectFailure();
+    }) as unknown as typeof fetch;
+    process.env.HOME = tempDir("flair-3232-r3-home-");
+    const keysDir = tempDir("flair-3232-r3-keys-");
+    writeAgentKey(keysDir, "agent-a");
+    writeAgentKey(keysDir, "agent-b");
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    let thrown: unknown;
+    try {
+      await authedRequest("GET", "/Agent", undefined, { ...LOCAL, keysDir });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeDefined();
+    expect(thrown instanceof InstanceGuardRefusal).toBe(false);
+    expect(isConnectPhaseFailure(thrown)).toBe(true);
+    expect(sent).toEqual(["TPS-Ed25519", "TPS-Ed25519"]);
+  });
+
+  test("one key's request connects and is rejected, another's cannot connect: the refusal is the error", async () => {
+    const host = new FakeHost().start(700, DOCKER_PROXY).listen(700, HTTP_PORT, "127.0.0.1", 4).listen(700, OPS_PORT, "127.0.0.1", 4);
+    resetCommandInstanceGuards({ io: host.darwin() });
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    let n = 0;
+    globalThis.fetch = (async (): Promise<Response> => {
+      if (n++ === 0) return Response.json({ error: "unknown_agent" }, { status: 401 });
+      throw Object.assign(new Error("fixture: connect refused"), { cause: { code: "ECONNREFUSED" } });
+    }) as unknown as typeof fetch;
+    process.env.HOME = tempDir("flair-3232-r3-home-");
+    const keysDir = tempDir("flair-3232-r3-keys-");
+    writeAgentKey(keysDir, "agent-a");
+    writeAgentKey(keysDir, "agent-b");
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const refusal = await refusalOf(authedRequest("GET", "/Agent", undefined, { ...LOCAL, keysDir }));
+    expect(refusal.code).toBe("unproven_local_instance");
+    expect(n).toBe(2);
+  });
+});
+
 // ─── the ops endpoint the command derives ─────────────────────────────────────
 
 describe("the ops port in Harper's config pairs only with that config's HTTP port", () => {
@@ -548,6 +597,20 @@ describe("after a restart or stop this command ran, the next credentialed reques
         return how;
       },
     });
+    await send();
+    expect(calls).toEqual(["Basic", "Basic"]);
+    expect(host.count(PS_PATH, "command=")).toBe(2);
+  });
+
+  test("restartFlair on Linux whose restart throws after the process was replaced (a health wait that times out)", async () => {
+    const { host, calls, dataDir, send } = await sentOnce();
+    await expect(restartFlair(await freePort(), dataDir, {
+      platform: "linux",
+      restartOnLinux: async () => {
+        replaceInstance(host, 4343);
+        throw new Error("fixture: health wait timed out after the unit restarted");
+      },
+    })).rejects.toThrow("fixture: health wait timed out");
     await send();
     expect(calls).toEqual(["Basic", "Basic"]);
     expect(host.count(PS_PATH, "command=")).toBe(2);

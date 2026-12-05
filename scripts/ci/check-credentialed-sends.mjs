@@ -1,30 +1,41 @@
 #!/usr/bin/env node
 // check-credentialed-sends.mjs — flair#3232's one-seam gate for the CLI.
 //
-// WHAT IT ENFORCES. In the CLI source (src/**), a request whose headers carry
-// an Authorization value is sent only by src/lib/auth-resolve.ts (authedRequest
-// and its senders) or by src/lib/instance-credential-send.ts (the helper a
-// direct send uses). Every other such send is a SITE, and each site must have a
-// row in scripts/ci/credentialed-sends.allowlist.json naming its class and the
-// reason it is not sent through the helper. The allowlist shrinks by deletion:
-// a row whose site is gone fails the gate too, so it is removed with the site.
+// WHAT IT ENFORCES. In the CLI source (src/**/*.ts, *.cts, *.mts; not .js),
+// a request whose headers carry an Authorization value in one of the forms
+// below is sent only by src/lib/auth-resolve.ts (authedRequest and its
+// senders) or by src/lib/instance-credential-send.ts (the helper a direct send
+// uses). Each other such send is a SITE, and each site must have a row in
+// scripts/ci/credentialed-sends.allowlist.json naming its class and the reason
+// it is not sent through the helper. The allowlist shrinks by deletion: a row
+// whose site is gone fails the gate too, so it is removed with the site.
 //
 // WHAT COUNTS AS A SITE. Found with TypeScript's parser (the lockfile's
-// `typescript`, so the CI job installs dependencies first):
+// `typescript`, so the CI job installs dependencies first). These are the
+// forms it recognises; a header supplied any other way is not seen:
 //
-//   1. A call to `fetch`, to any callee whose name contains "fetch" (fetchImpl,
+//   1. A call to `fetch`, to a callee whose name contains "fetch" (fetchImpl,
 //      deps.fetch, globalThis.fetch), or to `sendJsonRequest`, when its request
 //      headers carry an Authorization value. For a fetch-like call that is its
 //      second argument's `headers`; for sendJsonRequest it is a fourth argument
-//      other than `undefined`. Headers are followed through object literals,
-//      spreads, conditionals, `new Headers(...)`, and identifiers and functions
-//      declared in the same file, including a later `x.Authorization = ...`,
-//      `x["authorization"] = ...` or `x.set("authorization", ...)` on that
-//      identifier.
-//   2. Any other place that builds an Authorization header (an object property
-//      named Authorization in any letter case, or one of those assignments)
-//      that no site of kind 1 in the same file uses. A header built in one place
-//      and sent by a wrapper elsewhere is still a site.
+//      other than `undefined`. A headers value is followed through:
+//        - object literals (a property named Authorization in any letter case)
+//          and their spreads;
+//        - array literals of `[name, value]` tuples whose name is the string
+//          "Authorization" in any letter case, and their spreads;
+//        - conditionals (`?:`, `&&`, `||`, `??`);
+//        - `new Headers(...)`;
+//        - an identifier, to the declaration visible where it is used (a
+//          parameter has no value here), including a later
+//          `x.Authorization = ...`, `x["authorization"] = ...`,
+//          `x.set("authorization", ...)` or `x.append("authorization", ...)`
+//          on that declaration;
+//        - a call to a function declared in the same file, to its return
+//          values.
+//   2. Any other node that builds an Authorization header in one of those
+//      forms (the object property, the tuple, or one of those assignments)
+//      that no site of kind 1 in the same file uses. A header built in one
+//      place and sent by a wrapper elsewhere is a site of this kind.
 //
 // A site's key is its file, its enclosing functions, the call (or the
 // property's object) normalized, and an ordinal among identical keys: never a
@@ -45,13 +56,17 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 /** The two files allowed to send a request with an Authorization header. */
 export const EXEMPT_FILES = ["src/lib/auth-resolve.ts", "src/lib/instance-credential-send.ts"];
 
-/** The classes an allowlist row may name (the ruling on flair#3238 round 2, R3 + R5). */
+/** The classes an allowlist row may name (the rulings on flair#3238 rounds 2 and 3). */
 export const CLASSES = [
-  "fixed loopback",
+  // A loopback host with a port a flag, an environment variable or a config file selects, and an
+  // ambient credential on at least one caller's path; moved onto the helper in a later slice (1b-2).
+  "loopback host, selectable port (deferred: slice 1b-2)",
+  // The instance-pair proof's own get_configuration request, sent only after the OS listener table
+  // shows one Harper-shaped listener on the ops port (src/lib/local-instance-pair.ts).
+  "pair proof (ops listener proven before send)",
   "explicit only",
   "cluster credential (1c)",
   "deferred (1c)",
-  "pending round 3",
   "not a Flair credential",
   // An Ed25519 agent signature (TPS-Ed25519): no admin credential is attached.
   "agent signature",
@@ -100,32 +115,69 @@ function unwrap(node) {
   return n;
 }
 
+/** A `[name, value]` header tuple whose name is a string literal "Authorization" in any letter case. */
+function isAuthorizationTuple(node) {
+  if (!ts.isArrayLiteralExpression(node) || node.elements.length !== 2) return false;
+  const first = unwrap(node.elements[0]);
+  return !!first && ts.isStringLiteralLike(first) && isAuthorizationName(first.text);
+}
+
 const collapse = (text) => text.replace(/\s+/g, " ").trim();
 
-/** One scanned file: its declarations by name, and its Authorization-building nodes. */
+/** A node that opens a scope for the declarations directly inside it. */
+function isScopeNode(n) {
+  return ts.isSourceFile(n) || ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseBlock(n) || ts.isFunctionLike(n)
+    || ts.isForStatement(n) || ts.isForInStatement(n) || ts.isForOfStatement(n) || ts.isCatchClause(n);
+}
+
+function enclosingScope(node, functionOnly) {
+  for (let n = node.parent; n; n = n.parent) {
+    if (functionOnly ? ts.isFunctionLike(n) || ts.isSourceFile(n) : isScopeNode(n)) return n;
+  }
+  return null;
+}
+
+const contains = (outer, inner) => inner.pos >= outer.pos && inner.end <= outer.end;
+
+/** One scanned file: its declarations with their scopes, and its Authorization-building nodes. */
 class FileScan {
   constructor(path, rel) {
     this.rel = rel;
     const text = readFileSync(path, "utf-8");
     this.sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-    this.decls = new Map(); // name -> initializer expressions / function bodies
+    this.decls = new Map(); // name -> [{ node, scope }]
     this.headerBuilders = []; // nodes that build an Authorization header
-    this.mutations = new Map(); // identifier name -> Authorization-building assignment nodes
+    this.mutations = []; // { name, ref, node }: an Authorization-building assignment to identifier `name` at `ref`
     this.collect(this.sf);
   }
 
-  addDecl(name, node) {
+  addDecl(name, node, scope) {
+    if (!scope) return;
     if (!this.decls.has(name)) this.decls.set(name, []);
-    this.decls.get(name).push(node);
+    this.decls.get(name).push({ node, scope });
+  }
+
+  /** The declarations of `name` visible at `ref`: those of the innermost enclosing scope that declares it. */
+  resolve(name, ref) {
+    const visible = (this.decls.get(name) ?? []).filter((d) => contains(d.scope, ref));
+    if (visible.length === 0) return [];
+    const width = Math.min(...visible.map((d) => d.scope.end - d.scope.pos));
+    return visible.filter((d) => d.scope.end - d.scope.pos === width);
   }
 
   collect(node) {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) this.addDecl(node.name.text, node.initializer);
-    if (ts.isFunctionDeclaration(node) && node.name) this.addDecl(node.name.text, node);
-    if ((ts.isPropertyAssignment(node) || ts.isPropertySignature?.(node)) && node.name && isAuthorizationName(propertyNameText(node.name) ?? "")) {
-      if (ts.isPropertyAssignment(node)) this.headerBuilders.push(node);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const list = node.parent;
+      const blockScoped = ts.isVariableDeclarationList(list) && (list.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) !== 0;
+      this.addDecl(node.name.text, node, enclosingScope(list, !blockScoped));
     }
+    if (ts.isFunctionDeclaration(node) && node.name) this.addDecl(node.name.text, node, enclosingScope(node, false));
+    // A parameter shadows an outer declaration of its name; it carries no value of its own here.
+    if (ts.isParameter(node) && ts.isIdentifier(node.name)) this.addDecl(node.name.text, node, node.parent);
+    if (ts.isPropertyAssignment(node) && node.name && isAuthorizationName(propertyNameText(node.name) ?? "")) this.headerBuilders.push(node);
     if (ts.isShorthandPropertyAssignment(node) && isAuthorizationName(node.name.text)) this.headerBuilders.push(node);
+    // ["Authorization", value], as new Headers([...]) or an init's headers take it
+    if (isAuthorizationTuple(node)) this.headerBuilders.push(node);
     // x.Authorization = ..., x["authorization"] = ...
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       const left = unwrap(node.left);
@@ -145,10 +197,7 @@ class FileScan {
   addMutation(target, node) {
     this.headerBuilders.push(node);
     const t = unwrap(target);
-    if (ts.isIdentifier(t)) {
-      if (!this.mutations.has(t.text)) this.mutations.set(t.text, []);
-      this.mutations.get(t.text).push(node);
-    }
+    if (ts.isIdentifier(t)) this.mutations.push({ name: t.text, ref: t, node });
   }
 
   line(node) {
@@ -171,6 +220,12 @@ function authorizationIn(scan, expr, seen = new Set(), depth = 0) {
     }
     return found;
   }
+  if (ts.isArrayLiteralExpression(e)) {
+    if (isAuthorizationTuple(e)) return [e];
+    const found = [];
+    for (const el of e.elements) found.push(...authorizationIn(scan, ts.isSpreadElement(el) ? el.expression : el, seen, depth + 1));
+    return found;
+  }
   if (ts.isConditionalExpression(e)) return [...authorizationIn(scan, e.whenTrue, seen, depth + 1), ...authorizationIn(scan, e.whenFalse, seen, depth + 1)];
   if (ts.isBinaryExpression(e) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind)) {
     return [...authorizationIn(scan, e.left, seen, depth + 1), ...authorizationIn(scan, e.right, seen, depth + 1)];
@@ -178,15 +233,15 @@ function authorizationIn(scan, expr, seen = new Set(), depth = 0) {
   if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "Headers" && e.arguments?.[0]) {
     return authorizationIn(scan, e.arguments[0], seen, depth + 1);
   }
-  if (ts.isIdentifier(e)) return identifierAuthorization(scan, e.text, seen, depth);
+  if (ts.isIdentifier(e)) return identifierAuthorization(scan, e.text, e, seen, depth);
   if (ts.isCallExpression(e) && ts.isIdentifier(e.expression)) {
     // A same-file function that returns the headers.
-    const name = e.expression.text;
-    if (seen.has(`fn:${name}`)) return [];
-    seen.add(`fn:${name}`);
     const found = [];
-    for (const d of scan.decls.get(name) ?? []) {
-      const fn = ts.isFunctionDeclaration(d) || ts.isArrowFunction(d) || ts.isFunctionExpression(d) ? d : null;
+    for (const d of scan.resolve(e.expression.text, e)) {
+      if (seen.has(d)) continue;
+      seen.add(d);
+      const fn = ts.isFunctionDeclaration(d.node) ? d.node
+        : d.node.initializer && (ts.isArrowFunction(d.node.initializer) || ts.isFunctionExpression(d.node.initializer)) ? d.node.initializer : null;
       if (!fn || !fn.body) continue;
       if (!ts.isBlock(fn.body)) found.push(...authorizationIn(scan, fn.body, seen, depth + 1));
       else {
@@ -202,12 +257,14 @@ function authorizationIn(scan, expr, seen = new Set(), depth = 0) {
   return [];
 }
 
-function identifierAuthorization(scan, name, seen, depth) {
-  if (seen.has(`id:${name}`)) return [];
-  seen.add(`id:${name}`);
-  const found = [...(scan.mutations.get(name) ?? [])];
-  for (const d of scan.decls.get(name) ?? []) {
-    if (!ts.isFunctionDeclaration(d)) found.push(...authorizationIn(scan, d, seen, depth + 1));
+/** The Authorization builders reaching identifier `name` at `ref`: its visible declaration's value and the assignments to it. */
+function identifierAuthorization(scan, name, ref, seen, depth) {
+  const found = [];
+  for (const d of scan.resolve(name, ref)) {
+    if (seen.has(d)) continue;
+    seen.add(d);
+    for (const m of scan.mutations) if (m.name === name && scan.resolve(name, m.ref).includes(d)) found.push(m.node);
+    if (ts.isVariableDeclaration(d.node)) found.push(...authorizationIn(scan, d.node.initializer, seen, depth + 1));
   }
   return found;
 }
@@ -220,17 +277,19 @@ function initHeaders(scan, init, seen = new Set(), depth = 0) {
     const found = [];
     for (const p of e.properties) {
       if (ts.isPropertyAssignment(p) && propertyNameText(p.name) === "headers") found.push(...authorizationIn(scan, p.initializer));
-      else if (ts.isShorthandPropertyAssignment(p) && p.name.text === "headers") found.push(...identifierAuthorization(scan, "headers", new Set(), 0));
+      else if (ts.isShorthandPropertyAssignment(p) && p.name.text === "headers") found.push(...identifierAuthorization(scan, "headers", p.name, new Set(), 0));
       else if (ts.isSpreadAssignment(p)) found.push(...initHeaders(scan, p.expression, seen, depth + 1));
     }
     return found;
   }
   if (ts.isConditionalExpression(e)) return [...initHeaders(scan, e.whenTrue, seen, depth + 1), ...initHeaders(scan, e.whenFalse, seen, depth + 1)];
   if (ts.isIdentifier(e)) {
-    if (seen.has(e.text)) return [];
-    seen.add(e.text);
     const found = [];
-    for (const d of scan.decls.get(e.text) ?? []) if (!ts.isFunctionDeclaration(d)) found.push(...initHeaders(scan, d, seen, depth + 1));
+    for (const d of scan.resolve(e.text, e)) {
+      if (seen.has(d)) continue;
+      seen.add(d);
+      if (ts.isVariableDeclaration(d.node)) found.push(...initHeaders(scan, d.node.initializer, seen, depth + 1));
+    }
     return found;
   }
   return [];
@@ -357,7 +416,7 @@ function main() {
     process.stderr.write(`check-credentialed-sends: ${problems.length} problem(s)\n\n${problems.join("\n\n")}\n`);
     return 1;
   }
-  process.stdout.write(`check-credentialed-sends: ${sites.length} allowlisted site(s); every other Authorization-carrying send in src/ goes through auth-resolve or the helper.\n`);
+  process.stdout.write(`check-credentialed-sends: ${sites.length} allowlisted site(s); no other send in src/ outside auth-resolve.ts and instance-credential-send.ts carries an Authorization header in a form this gate recognises.\n`);
   return 0;
 }
 

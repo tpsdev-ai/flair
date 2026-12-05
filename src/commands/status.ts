@@ -9,7 +9,7 @@
 import { Command } from "commander";
 import { ApiHttpError, resolveAdminUser } from "../lib/auth-resolve.js";
 import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
-import { instanceRestRequest, type InstanceCredential } from "../lib/instance-credential-send.js";
+import { instanceRestRequest, SignedFallbackOtherAgent, type InstanceCredential } from "../lib/instance-credential-send.js";
 import { opsApiBindFinding } from "../lib/ops-api-bind.js";
 import { agentKeyLocations, formatKeyModeFinding, keyModesUnsupported, KEY_MODES_UNSUPPORTED_MESSAGE, type KeyLocation, scanAgentKeyModes } from "../lib/key-dir.js";
 import { escapeTerminalText } from "../lib/terminal-text.js";
@@ -1015,8 +1015,9 @@ statusCmd
     // with admin auth (so we can measure on behalf of any agent without holding
     // their keys). 15s timeout per call — bootstrap can be expensive on cold
     // caches or large memory sets. The admin password goes only through the
-    // command's credential guard (flair#3232); a refused password yields to an
-    // agent key's signature, which an agent may use for its own bootstrap only.
+    // command's credential guard (flair#3232). A refused password yields to an
+    // agent key's signature for the signing agent's own bootstrap only; every
+    // other agent is reported not measured, and nothing is sent for it.
     const agentList: string[] =
       (Array.isArray(healthData?.agents?.names) && healthData.agents.names.length > 0
         ? healthData.agents.names
@@ -1024,6 +1025,9 @@ statusCmd
           ? healthData.agents.perAgent.map((r: any) => r.id).filter(Boolean)
           : []) as string[];
     const bootstrapBytes: Record<string, { bytes: number; tokenEstimate?: number; memoriesIncluded?: number; error?: string }> = {};
+    // Agents a signed fallback cannot measure (another agent's records), with the reason.
+    const bootstrapNotMeasured: Record<string, string> = {};
+    let signedAs: string | undefined;
     if (opts.bootstrap && agentList.length > 0) {
       const adminPass = process.env.HDB_ADMIN_PASSWORD || process.env.FLAIR_ADMIN_PASS;
       // The variable the credential came from, which the credential check names (flair#3232).
@@ -1046,6 +1050,8 @@ statusCmd
           try {
             const json = await instanceRestRequest(endpoints, credential, "POST", "/BootstrapMemories", { agentId, maxTokens }, {
               agentId: opts.agent || process.env.FLAIR_AGENT_ID,
+              ownRecordsOf: agentId,
+              onSignedFallback: (signer) => { signedAs = signer; },
               deadlineMs: 15000,
               // A body that is not JSON still has a size.
               tolerateUnparsedSuccessBody: true,
@@ -1055,6 +1061,11 @@ statusCmd
             const memoriesIncluded = typeof json?.memoriesIncluded === "number" ? json.memoriesIncluded : undefined;
             bootstrapBytes[agentId] = { bytes: Buffer.byteLength(text, "utf8"), tokenEstimate, memoriesIncluded };
           } catch (e: any) {
+            if (e instanceof SignedFallbackOtherAgent) {
+              signedAs = e.signer;
+              bootstrapNotMeasured[agentId] = `not measured: needs admin credentials (signed as ${e.signer})`;
+              continue;
+            }
             // A refusal with no signed fallback ends the command (flair#3232): no
             // request goes out for the remaining agents.
             if (e instanceof InstanceGuardRefusal) {
@@ -1078,6 +1089,7 @@ statusCmd
         ];
       }
       if (opts.bootstrap) out.bootstrapBytes = bootstrapBytes;
+      if (Object.keys(bootstrapNotMeasured).length > 0) out.bootstrapNotMeasured = bootstrapNotMeasured;
       console.log(JSON.stringify(out, null, 2));
       return;
     }
@@ -1159,10 +1171,14 @@ statusCmd
     console.log("\n═══ Bootstrap context ═══════════════════════════");
     if (!opts.bootstrap) {
       console.log("  (not measured — pass --bootstrap to fetch per-agent context bytes)");
-    } else if (Object.keys(bootstrapBytes).length === 0) {
+    } else if (Object.keys(bootstrapBytes).length === 0 && Object.keys(bootstrapNotMeasured).length === 0) {
       console.log("  (no agents found, or admin pass missing — see HDB_ADMIN_PASSWORD)");
     } else {
-      const idW = Math.max(5, ...Object.keys(bootstrapBytes).map((id) => id.length));
+      if (signedAs !== undefined) {
+        console.log(`  Limited to ${escapeTerminalText(signedAs)}'s own bootstrap: the admin password was refused, and requests are signed as ${escapeTerminalText(signedAs)}.`);
+      }
+      const ids = [...Object.keys(bootstrapBytes), ...Object.keys(bootstrapNotMeasured)];
+      const idW = Math.max(5, ...ids.map((id) => id.length));
       console.log(`  ${"agent".padEnd(idW)}  ${"bytes".padStart(9)}  ${"~tokens".padStart(7)}  ${"mems".padStart(4)}  status`);
       // Sort by bytes desc so heaviest bootstraps surface first.
       const sortedEntries = Object.entries(bootstrapBytes).sort(
@@ -1174,6 +1190,9 @@ statusCmd
         const mems = info.memoriesIncluded != null ? String(info.memoriesIncluded) : "—";
         const status = info.error ? escapeTerminalText(info.error.slice(0, 40)) : "ok";
         console.log(`  ${escapeTerminalText(agentId).padEnd(idW)}  ${bytesStr.padStart(9)}  ${tok.padStart(7)}  ${mems.padStart(4)}  ${status}`);
+      }
+      for (const [agentId, reason] of Object.entries(bootstrapNotMeasured)) {
+        console.log(`  ${escapeTerminalText(agentId).padEnd(idW)}  ${"—".padStart(9)}  ${"—".padStart(7)}  ${"—".padStart(4)}  ${escapeTerminalText(reason)}`);
       }
     }
 

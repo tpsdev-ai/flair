@@ -137,7 +137,12 @@ function tripleFile(): string {
 }
 
 describe("federation token — --admin-pass-file (flair#1873)", () => {
-  const tokenArgs = (extra: string[]) => ["federation", "token", "--ops-target", OPS_BASED(), ...extra];
+  let front: { url: string; opsUrl: string };
+  beforeEach(async () => {
+    front = await fronts.pair(OPS_BASED(), OPS_BASED());
+  });
+  const tokenArgs = (extra: string[]) =>
+    ["federation", "token", "--port", new URL(front.url).port, "--ops-target", front.opsUrl, ...extra];
 
   test("reads the password from an owner-only --admin-pass-file", async () => {
     const { stdout, stderr, exitCode } = await runCli(tokenArgs(["--admin-pass-file", passFile(0o600)]));

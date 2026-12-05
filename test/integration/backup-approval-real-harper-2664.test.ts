@@ -260,7 +260,9 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
     expect(archived.agents.find((a: any) => a.id === AGENT_ID)?.publicKey, "the archive already carries the rotated key").not.toBe(rotatedKey);
 
     const restoreArgs = ["restore", archive, "--url", harper.httpURL];
-    const restoreEnv = { FLAIR_ADMIN_PASS: harper.admin.password };
+    // restore has no --ops-port: the credential check (flair#3232) takes this
+    // instance's ops port, which is not its HTTP port minus one, from FLAIR_OPS_PORT.
+    const restoreEnv = { FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OPS_PORT: opsPort };
     const refused = await runCli(restoreArgs, home, restoreEnv);
     expect(refused.code).not.toBe(0);
     expect(refused.stderr).toContain(`flair backup-approval legacy-admit ${archive}`);
@@ -310,7 +312,7 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
 
     const admitted = await runCli(["backup-approval", "legacy-admit", archive, "--confirm-digest", digest, ...credentials()], home);
     expect(admitted.code).toBe(0);
-    const restored = await runCli(["restore", archive, "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+    const restored = await runCli(["restore", archive, "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OPS_PORT: opsPort });
     expect(restored.code).toBe(1);
     expect(restored.stdout).not.toContain("Restore complete");
     expect(restored.stderr.trimEnd().split("\n").sort()).toEqual([
@@ -334,7 +336,7 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
 
     const admitted = await runCli(["backup-approval", "legacy-admit", archive, "--confirm-digest", digest, ...credentials()], home);
     expect(admitted.code).toBe(0);
-    const restored = await runCli(["restore", archive, "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+    const restored = await runCli(["restore", archive, "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OPS_PORT: opsPort });
     expect(restored.code).toBe(1);
     expect(restored.stdout).not.toContain("Restore complete");
     expect(restored.stderr.trimEnd().split("\n").sort()).toEqual([

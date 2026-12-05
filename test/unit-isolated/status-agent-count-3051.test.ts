@@ -139,6 +139,7 @@ mock.module("../../src/lib/instance-credential-send.js", () => ({
     if (!res.ok) throw new FixtureApiHttpError(res.status);
     try { return JSON.parse(text); } catch { return undefined; }
   },
+  SignedFallbackOtherAgent: class extends Error {},
 }));
 mock.module("../../src/version-check.js", () => ({
   checkVersion: async () => ({}), formatVersionNudge: () => null, FLAIR_PKG_NAME: "fixture",

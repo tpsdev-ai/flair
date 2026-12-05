@@ -186,7 +186,15 @@ async function startStub(opts: { deleteStatus: number; deleteBody?: string; read
   // to the stub unchanged, so the credential guard (flair#3232) checks the
   // endpoint the admin credential goes to.
   const frontDir = mkdtempSync(join(tmpdir(), "flair-2868-front-"));
-  const front = await startHarperShapedFront(frontDir, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  let front: Awaited<ReturnType<typeof startHarperShapedFront>>;
+  try {
+    front = await startHarperShapedFront(frontDir, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  } catch (err) {
+    // No caller holds the stub yet, so a front that fails to start releases it here.
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(frontDir, { recursive: true, force: true });
+    throw err;
+  }
   return {
     url: front.url,
     id,

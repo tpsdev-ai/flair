@@ -37,7 +37,7 @@ afterEach(() => fronts.stopAll());
 
 function startMockServer(replies: Reply[]): Promise<{ server: Server; url: string; captures: Capture[] }> {
   const captures: Capture[] = [];
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
       let body = "";
       req.on("data", (c) => (body += c));
@@ -52,7 +52,13 @@ function startMockServer(replies: Reply[]): Promise<{ server: Server; url: strin
     });
     server.listen(0, "127.0.0.1", async () => {
       const port = (server.address() as any).port;
-      resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`), captures });
+      // A front that fails to start rejects the setup and closes the mock (nothing else owns it yet).
+      try {
+        resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`), captures });
+      } catch (err) {
+        server.close();
+        reject(err);
+      }
     });
   });
 }

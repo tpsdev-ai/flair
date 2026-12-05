@@ -47,8 +47,15 @@ function loopbackIo(commandLine: string, address: "127.0.0.1" | "::1"): Partial<
   };
 }
 
-/** Make this process's credential guards prove any loopback endpoint pair; returns the restore. */
-export function simulateProvableInstances(address: "127.0.0.1" | "::1" = "127.0.0.1"): () => void {
-  resetCommandInstanceGuards({ io: provableLoopbackIo(address) });
+/**
+ * Make this process's credential guards prove any loopback endpoint pair; returns the restore.
+ * The guards read `env` (default: none) instead of process.env, so a proxy variable the test
+ * process inherited does not decide the case.
+ */
+export function simulateProvableInstances(
+  address: "127.0.0.1" | "::1" = "127.0.0.1",
+  env: Readonly<Record<string, string | undefined>> = {},
+): () => void {
+  resetCommandInstanceGuards({ io: provableLoopbackIo(address), env });
   return () => resetCommandInstanceGuards();
 }

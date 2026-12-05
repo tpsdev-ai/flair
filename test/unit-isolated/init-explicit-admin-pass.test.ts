@@ -84,7 +84,7 @@ function runInit(home: string, dataDir: string, source: typeof sources[number], 
     // foreignListener a process whose command line is not Harper's.
     const guard = await import(${JSON.stringify(new URL("../../src/lib/guarded-instance-fetch.ts", import.meta.url).href)});
     const simulated = await import(${JSON.stringify(new URL("../helpers/simulated-instance-guard.ts", import.meta.url).href)});
-    guard.resetCommandInstanceGuards({ io: simulated.${options.foreignListener ? "foreignLoopbackIo" : "provableLoopbackIo"}() });
+    guard.resetCommandInstanceGuards({ io: simulated.${options.foreignListener ? "foreignLoopbackIo" : "provableLoopbackIo"}(), env: {} });
     `}
     const { program, setOccupiedListenerLookupForTests } = await import(${JSON.stringify(CLI)});
     ${options.probeFailure === undefined ? '' : `

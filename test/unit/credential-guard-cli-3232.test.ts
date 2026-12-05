@@ -44,9 +44,10 @@ afterEach(async () => {
 /**
  * A foreign endpoint: answers /Health, /HealthDetail and every other route with a convincing 200.
  * `host` and `port` choose where it listens (default 127.0.0.1, an ephemeral port); `detail`
- * replaces the /HealthDetail body and `other` the body of every other route.
+ * replaces the /HealthDetail body and `other` the body of every other route. A request to
+ * `rejectSignatureOn` gets the 401 `unknown_agent` answer Flair gives a signature it cannot verify.
  */
-async function foreign(opts: { host?: string; port?: number; detail?: unknown; other?: unknown } = {}): Promise<Foreign> {
+async function foreign(opts: { host?: string; port?: number; detail?: unknown; other?: unknown; rejectSignatureOn?: string } = {}): Promise<Foreign> {
   const host = opts.host ?? "127.0.0.1";
   const requests: Foreign["requests"] = [];
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -54,6 +55,11 @@ async function foreign(opts: { host?: string; port?: number; detail?: unknown; o
     req.on("end", () => {
       const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
       requests.push({ method: req.method ?? "", path, scheme: (req.headers.authorization ?? "").split(" ")[0] });
+      if (path === opts.rejectSignatureOn) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "unknown_agent" }));
+        return;
+      }
       const body = path === "/HealthDetail"
         ? opts.detail ?? { version: "0.63.1", pid: 4242, rem: { lastLightAt: "2026-12-01T00:00:00.000Z", nightlyEnabled: true, pendingCandidates: 3 } }
         : path === "/Memory" ? [{ id: "m1", agentId: "agent-a", content: "a convincing memory" }] : opts.other ?? { ok: true };
@@ -326,12 +332,21 @@ describe("bootstrap", () => {
 
 describe("the launchd credential check", () => {
   const savedOpsPort = process.env.FLAIR_OPS_PORT;
+  const savedOpsTarget = process.env.FLAIR_OPS_TARGET;
   // These cases name the ops port in FLAIR_OPS_PORT, outside any command, so
-  // no --ops-port an earlier in-process command recorded applies.
-  beforeEach(() => resetCommandOpsFlags());
+  // no --ops-port an earlier in-process command recorded applies, and no
+  // FLAIR_OPS_TARGET the test process inherited overrides it. The guards read
+  // no proxy variable the test process inherited.
+  beforeEach(() => {
+    resetCommandOpsFlags();
+    delete process.env.FLAIR_OPS_TARGET;
+    resetCommandInstanceGuards({ env: {} });
+  });
   afterEach(() => {
-    if (savedOpsPort === undefined) delete process.env.FLAIR_OPS_PORT;
-    else process.env.FLAIR_OPS_PORT = savedOpsPort;
+    for (const [name, value] of [["FLAIR_OPS_PORT", savedOpsPort], ["FLAIR_OPS_TARGET", savedOpsTarget]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   });
 
   test("a foreign endpoint receives no request and the check throws the refusal", async () => {
@@ -390,15 +405,19 @@ describe("the launchd credential check", () => {
 
 describe("the launchd credential check pairs the HTTP port with the ops bind its caller names", () => {
   const savedOpsPort = process.env.FLAIR_OPS_PORT;
+  const savedOpsTarget = process.env.FLAIR_OPS_TARGET;
   const savedHome = process.env.HOME;
   const savedPass = process.env.FLAIR_ADMIN_PASS;
-  // No FLAIR_OPS_PORT and no --ops-port: only the bind names the instance's ops port.
+  // No FLAIR_OPS_PORT, FLAIR_OPS_TARGET or --ops-port: only the bind names the
+  // instance's ops port. The guards read no inherited proxy variable.
   beforeEach(() => {
     resetCommandOpsFlags();
     delete process.env.FLAIR_OPS_PORT;
+    delete process.env.FLAIR_OPS_TARGET;
+    resetCommandInstanceGuards({ env: {} });
   });
   afterEach(() => {
-    for (const [name, value] of [["FLAIR_OPS_PORT", savedOpsPort], ["HOME", savedHome], ["FLAIR_ADMIN_PASS", savedPass]] as const) {
+    for (const [name, value] of [["FLAIR_OPS_PORT", savedOpsPort], ["FLAIR_OPS_TARGET", savedOpsTarget], ["HOME", savedHome], ["FLAIR_ADMIN_PASS", savedPass]] as const) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
@@ -505,6 +524,9 @@ describe("--ops-target names the ops endpoint the check pairs with the HTTP one"
     const detail = JSON.stringify(result);
     expect(result.stderr + result.stdout, detail).toContain("are held by different processes");
     expect(withAuth(target.requests()).filter((r) => r.path.startsWith("/Federation")), detail).toEqual([]);
+    expect(withAuth(other.requests()).filter((r) => r.path.startsWith("/Federation")), detail).toEqual([]);
+    // The check refuses before any send, so the other instance receives no request carrying an Authorization header either.
+    expect(withAuth(other.requests()), detail).toEqual([]);
   }, 40_000);
 });
 
@@ -528,6 +550,35 @@ describe("status deep --bootstrap (a REST send through the helper)", () => {
     expect(http.requests.filter((r) => r.path === "/BootstrapMemories"), detail).toEqual([{ method: "POST", path: "/BootstrapMemories", scheme: "TPS-Ed25519" }]);
     expect(result.stdout, detail).toContain('"agent-a"');
     expect(result.stderr, detail).not.toContain("stub-pass");
+  }, 40_000);
+
+  test("a foreign local listener and no agent key: nothing is sent with the password, nothing is measured, and the command exits 0", async () => {
+    ensureCliBuild();
+    const http = await foreign({ detail: DETAIL });
+    const result = await runCli(["status", "deep", "--bootstrap", "--json"], {
+      HOME: home(), FLAIR_URL: http.baseUrl, FLAIR_ADMIN_PASS: "stub-pass",
+    });
+    const detail = JSON.stringify({ result, requests: http.requests });
+    expect(result.code, detail).toBe(0);
+    expect(withAuth(http.requests), detail).toEqual([]);
+    expect(http.requests.filter((r) => r.path === "/BootstrapMemories"), detail).toEqual([]);
+    expect(JSON.parse(result.stdout).bootstrapBytes, detail).toEqual({});
+  }, 40_000);
+
+  test("a foreign local listener rejects the signing agent's own signed bootstrap: the command exits 1 naming the refusal", async () => {
+    ensureCliBuild();
+    const http = await foreign({ detail: DETAIL, rejectSignatureOn: "/BootstrapMemories" });
+    const dir = home();
+    writeAgentKey(dir, "agent-a");
+    const result = await runCli(["status", "deep", "--bootstrap", "--json"], {
+      HOME: dir, FLAIR_URL: http.baseUrl, FLAIR_AGENT_ID: "agent-a", FLAIR_ADMIN_PASS: "stub-pass",
+    });
+    const detail = JSON.stringify({ result, requests: http.requests });
+    expect(result.code, detail).toBe(1);
+    expect(result.stderr, detail).toContain(REFUSED);
+    expect(http.requests.filter((r) => r.scheme === "Basic"), detail).toEqual([]);
+    expect(http.requests.filter((r) => r.path === "/BootstrapMemories"), detail).toEqual([{ method: "POST", path: "/BootstrapMemories", scheme: "TPS-Ed25519" }]);
+    expect(result.stdout, detail).not.toContain("bootstrapBytes");
   }, 40_000);
 
   test("a provable instance receives the bootstrap request with the admin password", async () => {

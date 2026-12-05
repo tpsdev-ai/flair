@@ -1623,7 +1623,7 @@ export const CREDENTIAL_REJECTION_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /** True when the server answered 401 with one of its Ed25519 credential-rejection codes. */
-function isEd25519CredentialRejection(err: unknown): boolean {
+export function isEd25519CredentialRejection(err: unknown): boolean {
   if (!(err instanceof ApiHttpError) || err.status !== 401) return false;
   const raw = apiErrorRawBody(err);
   if (raw === undefined) return false;
@@ -1673,6 +1673,8 @@ export async function tryAgentKeyFloor(
     deadlineSource?: RequestDeadlineSource;
     tolerateUnparsedSuccessBody?: boolean;
     onBodyText?: (text: string) => void;
+    /** Filled in as the floor goes: how many signed requests it sent, and the connect-phase failures among them. */
+    attempts?: FloorAttempts;
   } = {},
 ): Promise<any> {
   let keyFiles: string[] = [];
@@ -1686,6 +1688,7 @@ export async function tryAgentKeyFloor(
   // before any key is loaded. A failure here is about the request itself, not
   // about any one candidate, so it is final.
   const target = requestTarget(url);
+  const { attempts: _attempts, ...sendTransport } = transport;
   for (const kf of keyFiles) {
     const agentId = kf.replace(/\.key$/, "");
     const keyPath = join(keysDir, kf);
@@ -1701,8 +1704,9 @@ export async function tryAgentKeyFloor(
     // The key loaded: a failure from here (nonce, signing) is not about this
     // key file and is thrown as itself, with no later key sent.
     const authHeader = buildEd25519AuthFromKey(agentId, method, target, privKey);
+    if (transport.attempts) transport.attempts.sent++;
     try {
-      return await sendJsonRequest(url, method, body, authHeader, isLocal, { ...transport, refuseRedirects: true });
+      return await sendJsonRequest(url, method, body, authHeader, isLocal, { ...sendTransport, refuseRedirects: true });
     } catch (err: unknown) {
       // A write whose outcome is unknown stops the floor. Trying the next key
       // would send the same write again — a blind replay of a request that may
@@ -1714,7 +1718,10 @@ export async function tryAgentKeyFloor(
       if (isEd25519CredentialRejection(err)) continue;
       // A connect-phase failure on an attempt that refuses redirects is the
       // existing network-blip case: another key may connect.
-      if (isConnectPhaseFailure(err)) continue;
+      if (isConnectPhaseFailure(err)) {
+        transport.attempts?.connectFailures.push(err);
+        continue;
+      }
       // A server answer is final — resending it as a different agent would hide
       // what the server said. Local request failures are rethrown as they are.
       throw err;
@@ -1723,6 +1730,12 @@ export async function tryAgentKeyFloor(
   // No key authenticated. Returning `undefined` lets the caller rethrow its
   // original no-credentials hint, which carries the operator's remedy.
   return undefined;
+}
+
+/** What `tryAgentKeyFloor`'s attempts ended in, for a caller that must tell "nothing connected" from "no key authenticated". */
+export interface FloorAttempts {
+  sent: number;
+  connectFailures: unknown[];
 }
 
 // ─── Named identity vs ambient credential: never a silent substitution ───────
@@ -2074,6 +2087,21 @@ export async function authedRequest(
 }
 
 /**
+ * Where an admin password a direct send resolved came from, as the guard's
+ * intent rule names it (flair#3232): the flag, when this command's own
+ * --admin-pass or --admin-pass-file gave it; else FLAIR_ADMIN_PASS or
+ * HDB_ADMIN_PASSWORD, when it equals that variable; else ~/.flair/admin-pass.
+ * Each answer other than a flag is an ambient source.
+ */
+export function adminPassSource(pass: string): AdminCredentialSource {
+  const flag = operatorAdminPasses.get(pass);
+  if (flag !== undefined) return flag;
+  if (process.env.FLAIR_ADMIN_PASS && pass === process.env.FLAIR_ADMIN_PASS) return "FLAIR_ADMIN_PASS";
+  if (process.env.HDB_ADMIN_PASSWORD && pass === process.env.HDB_ADMIN_PASSWORD) return "HDB_ADMIN_PASSWORD";
+  return "~/.flair/admin-pass";
+}
+
+/**
  * Where the Basic or Bearer credential authedRequest resolved came from, as
  * the guard's intent rule names it. A tier-1 value counts as operator-supplied
  * only when this command's own --admin-pass or --admin-pass-file gave it; one
@@ -2226,12 +2254,23 @@ export async function signInsteadOfAmbient(
       throw err;
     }
   }
+  const attempts: FloorAttempts = { sent: 0, connectFailures: [] };
   const floorResult = await tryAgentKeyFloor(url, method, body, keysDir, {
     deadlineMs: transport.deadlineMs,
     deadlineSource: transport.deadlineSource,
     tolerateUnparsedSuccessBody: transport.tolerateUnparsedSuccessBody,
     onBodyText: transport.onBodyText,
+    attempts,
   });
   if (floorResult !== undefined) return floorResult;
+  // Every signed request the floor sent failed to connect: the destination did
+  // not answer, which is not a credential decision. That failure is thrown, as
+  // the refused request's own connect failure was before flair#3232, so a
+  // caller that retries another endpoint on a connect failure (api()'s
+  // alternate configured port) still does. The refusal is thrown when no key
+  // loaded or any attempt reached the instance.
+  if (attempts.sent > 0 && attempts.connectFailures.length === attempts.sent) {
+    throw attempts.connectFailures[attempts.connectFailures.length - 1];
+  }
   throw refusal;
 }

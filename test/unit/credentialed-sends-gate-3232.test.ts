@@ -59,10 +59,59 @@ describe("check-credentialed-sends", () => {
     ["an injected fetch", `export async function f(deps: { fetchImpl: typeof fetch }, u: string, a: string) { return deps.fetchImpl(u, { headers: { ...(a ? { Authorization: a } : {}) } }); }\n`],
     ["sendJsonRequest with an Authorization value", `import { sendJsonRequest } from "../lib/auth-resolve.js";\nexport async function f(u: string, a: string) { return sendJsonRequest(u, "GET", undefined, a, false); }\n`],
     ["a header built here and sent elsewhere", `export function headersFor(a: string) { return { Authorization: a }; }\n`],
+    // flair#3238 round 3 (Gauge B3): header tuples, in any letter case.
+    ["a Headers object built from [name, value] tuples", `export async function f(u: string, a: string) { return fetch(u, { headers: new Headers([["Authorization", a]]) }); }\n`],
+    ["an init's headers as a lower-case tuple array", `export async function f(u: string, a: string) { const headers: [string, string][] = [["content-type", "x"], ["authorization", a]]; return fetch(u, { headers }); }\n`],
+    ["a tuple array spread into a Headers object", `export async function f(u: string, a: string) { const auth: [string, string][] = [["AUTHORIZATION", a]]; return fetch(u, { headers: new Headers([...auth]) }); }\n`],
+    ["a tuple built here and sent elsewhere", `export function headerPair(a: string): [string, string] { return ["Authorization", a]; }\n`],
   ])("%s is a site", (_name, source) => {
     const root = tree({ "src/commands/thing.ts": source });
     expect(siteKeys(root)).toHaveLength(1);
     expect(gate(root).code).toBe(1);
+  }, 30_000);
+
+  test("a tuple whose name is not Authorization, or that is not a pair, is not a site", () => {
+    const root = tree({
+      "src/commands/thing.ts": `export async function f(u: string, a: string) { return fetch(u, { headers: new Headers([["X-Trace", a], ["Accept", "json"]]) }); }
+export const REDACTED = ["authorization", "cookie", "x-api-key"];
+`,
+    });
+    expect(siteKeys(root)).toEqual([]);
+  }, 30_000);
+
+  // flair#3238 round 3 (thread ACifu): an identifier resolves to the declaration
+  // visible where it is used. Two sibling functions that each declare
+  // `headers` are two bindings: an allowlisted fetch in one does not mark the
+  // other's builder as used.
+  test("a builder in a sibling function with the same variable name is its own site", () => {
+    const root = tree({
+      "src/commands/thing.ts": `export async function allowed(u: string, a: string) { const headers = { Authorization: a }; return fetch(u, { headers }); }
+export async function other(transport: (h: unknown) => Promise<unknown>, a: string) { const headers = { Authorization: a }; return transport(headers); }
+`,
+    });
+    const keys = siteKeys(root);
+    expect(keys, keys.join("\n")).toEqual([
+      "src/commands/thing.ts | allowed | fetch(u) #1",
+      "src/commands/thing.ts | other | builds { Authorization: a } #1",
+    ]);
+  }, 30_000);
+
+  test("an outer declaration a nested function captures still reaches its send", () => {
+    const root = tree({
+      "src/commands/thing.ts": `export async function f(u: string, a: string) { const headers = { Authorization: a }; const send = () => fetch(u, { headers }); return send(); }
+`,
+    });
+    expect(siteKeys(root)).toEqual(["src/commands/thing.ts | f > send | fetch(u) #1"]);
+  }, 30_000);
+
+  test("a parameter named like an outer header object shadows it", () => {
+    const root = tree({
+      "src/commands/thing.ts": `const headers = { Authorization: "Basic x" };
+export async function f(u: string, headers: Record<string, string>) { return fetch(u, { headers }); }
+`,
+    });
+    // The fetch sends whatever its caller passes; the outer builder is a site of its own.
+    expect(siteKeys(root)).toEqual(['src/commands/thing.ts | <module> | builds { Authorization: "Basic x" } #1']);
   }, 30_000);
 
   test("the same send in auth-resolve or the helper is not a site", () => {
@@ -87,18 +136,18 @@ export async function readThing(baseUrl: string, opsUrl: string, pass: string) {
     const root = tree({ "src/commands/thing.ts": RAW });
     const [site] = siteKeys(root);
     expect(site).toBe("src/commands/thing.ts | readThing | fetch(`${baseUrl}/Thing`) #1");
-    expect(gate(tree({ "src/commands/thing.ts": RAW }, [{ site, class: "fixed loopback", reason: "fixture" }])).code).toBe(0);
+    expect(gate(tree({ "src/commands/thing.ts": RAW }, [{ site, class: "explicit only", reason: "fixture" }])).code).toBe(0);
     const badClass = gate(tree({ "src/commands/thing.ts": RAW }, [{ site, class: "trusted", reason: "fixture" }]));
     expect(badClass.code).toBe(1);
     expect(badClass.stderr).toContain(`names class "trusted"`);
-    const noReason = gate(tree({ "src/commands/thing.ts": RAW }, [{ site, class: "fixed loopback", reason: " " }]));
+    const noReason = gate(tree({ "src/commands/thing.ts": RAW }, [{ site, class: "explicit only", reason: " " }]));
     expect(noReason.code).toBe(1);
     expect(noReason.stderr).toContain("missing its site, class or reason");
   }, 30_000);
 
   test("a row whose site is gone fails the gate, so the list shrinks by deletion", () => {
     const root = tree({ "src/commands/thing.ts": "export const x = 1;\n" }, [
-      { site: "src/commands/thing.ts | readThing | fetch(`${baseUrl}/Thing`) #1", class: "pending round 3", reason: "fixture" },
+      { site: "src/commands/thing.ts | readThing | fetch(`${baseUrl}/Thing`) #1", class: "explicit only", reason: "fixture" },
     ]);
     const result = gate(root);
     expect(result.code).toBe(1);
@@ -111,8 +160,15 @@ export async function readThing(baseUrl: string, opsUrl: string, pass: string) {
     const allowlist = JSON.parse(readFileSync(join(ROOT, "scripts", "ci", "credentialed-sends.allowlist.json"), "utf-8"));
     const counts: Record<string, number> = {};
     for (const row of allowlist.sites) counts[row.class] = (counts[row.class] ?? 0) + 1;
-    // The sites this PR's next round moves onto the helper (flair#3232).
-    expect(counts["pending round 3"]).toBe(25);
+    // flair#3238 round 3 ruling (R3-2): the loopback-host sends whose port is
+    // selectable stay outside the guard, labelled, until slice 1b-2 moves them;
+    // no row is "fixed loopback" (no site has a constant host AND port), and no
+    // row is pending this PR.
+    expect(counts["loopback host, selectable port (deferred: slice 1b-2)"]).toBe(44);
+    expect(counts["pair proof (ops listener proven before send)"]).toBe(1);
+    expect(counts["fixed loopback"]).toBeUndefined();
+    expect(counts["pending round 3"]).toBeUndefined();
+    expect(allowlist.sites).toHaveLength(75);
   }, 30_000);
 
   test("CI runs the gate in the lint job that installs the lockfile's typescript", () => {
