@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, wri
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import {
-  ROOT, SHARDS, assignShards, coverageReport, listUnitFiles, shardFiles, verifyShards,
+  REQUIRED_UNIT_FILES, ROOT, SHARDS, assignShards, coverageReport, listUnitFiles, requiredFileProblems, shardFiles, verifyShards,
 } from "../../scripts/ci/unit-shards.mjs";
 import { unitPlan } from "../../scripts/test-unit.ts";
 import { testFilesUnder } from "../../scripts/ci/check-cli-spawn-budgets.mjs";
@@ -26,7 +26,7 @@ function fixtureRoot(): string {
   fixtures.push(root);
   mkdirSync(join(root, "scripts/ci"), { recursive: true });
   mkdirSync(join(root, "test/unit/nested"), { recursive: true });
-  for (const file of FIXTURE_FILES) writeFileSync(join(root, file), "");
+  for (const file of [...FIXTURE_FILES, ...REQUIRED_UNIT_FILES]) writeFileSync(join(root, file), "");
   writeFileSync(join(root, "test/unit/not-a-test.ts"), "");
   cpSync(join(ROOT, "scripts/ci/test-files.mjs"), join(root, "scripts/ci/test-files.mjs"));
   cpSync(join(ROOT, "scripts/ci/unit-shards.mjs"), join(root, "scripts/ci/unit-shards.mjs"));
@@ -53,7 +53,7 @@ describe("unit-shards — discovery", () => {
 
   test("includes every runner suffix and extension at both root boundaries", () => {
     const root = fixtureRoot();
-    const expected = [...FIXTURE_FILES].sort();
+    const expected = [...FIXTURE_FILES, ...REQUIRED_UNIT_FILES].sort();
     expect(listUnitFiles(root)).toEqual(expected);
     expect(testFilesUnder(root).map(file => relative(root, file))).toEqual(expected);
     const result = spawnSync("node", [join(root, "scripts/ci/unit-shards.mjs"), "--verify", "--of", "1"], {
@@ -125,6 +125,7 @@ describe("unit-shards — assignment", () => {
     test(`${of} shards partition the discovered files`, () => {
       expect(verifyShards(of, ALL)).toEqual({
         total: ALL.length, covered: ALL.length, missing: [], duplicated: [], unknown: [], empty: [],
+        requiredTotal: REQUIRED_UNIT_FILES.length, required: [],
       });
     });
   }
@@ -145,6 +146,64 @@ describe("unit-shards — assignment", () => {
     const dropped = shards[0][0];
     expect(coverageReport(ALL, shards.map((shard, i) => i === 0 ? shard.slice(1) : shard)).missing).toEqual([dropped]);
     expect(coverageReport(ALL, [...shards, [ALL[0]]]).duplicated).toEqual([ALL[0]]);
+  });
+});
+
+describe("unit-shards — required files", () => {
+  test("the six required files exist, are discovered and are each selected by exactly one shard", () => {
+    expect(REQUIRED_UNIT_FILES).toHaveLength(6);
+    expect(new Set(REQUIRED_UNIT_FILES).size).toBe(6);
+    const shards = assignShards(ALL, SHARDS);
+    for (const file of REQUIRED_UNIT_FILES) {
+      expect(ALL).toContain(file);
+      expect(shards.filter(shard => shard.includes(file))).toHaveLength(1);
+    }
+    expect(verifyShards(SHARDS).required).toEqual([]);
+  });
+
+  test("a required file selected twice or never is named by path", () => {
+    const [file] = REQUIRED_UNIT_FILES;
+    const shards = assignShards(ALL, SHARDS);
+    expect(requiredFileProblems([file], ALL, [...shards, [file]])).toEqual([`${file} is selected 2 times`]);
+    expect(requiredFileProblems([file], ALL, shards.map(shard => shard.filter(other => other !== file))))
+      .toEqual([`${file} is selected 0 times`]);
+  });
+
+  test("--verify fails by path when discovery drops a required file that still exists", () => {
+    const root = fixtureRoot();
+    const modulePath = join(root, "scripts/ci/unit-shards.mjs");
+    const file = "test/unit/required-refusals.test.ts";
+    const source = readFileSync(modulePath, "utf8");
+    expect(source.split("return found.sort();")).toHaveLength(2);
+    writeFileSync(modulePath, source.replace("return found.sort();", `return found.filter(found => found !== ${JSON.stringify(file)}).sort();`));
+    const result = spawnSync("node", [modulePath, "--verify"], { cwd: root, encoding: "utf8", timeout: 20_000 });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("0 missing, 0 duplicated");
+    expect(result.stderr).toContain(`required: ${file} is not discovered`);
+    expect(result.stderr).toContain(`required: ${file} is selected 0 times`);
+    expect(result.stderr).not.toContain("does not exist");
+  });
+
+  test("--verify fails by path when a required file does not exist", () => {
+    const root = fixtureRoot();
+    const file = "test/unit/production-auth.test.ts";
+    rmSync(join(root, file));
+    const result = spawnSync("node", [join(root, "scripts/ci/unit-shards.mjs"), "--verify"], { cwd: root, encoding: "utf8", timeout: 20_000 });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`required: ${file} does not exist`);
+    expect(result.stderr).toContain(`required: ${file} is not discovered`);
+  });
+
+  test("an ordinary new file is still discovered and assigned next to the required files", () => {
+    const root = fixtureRoot();
+    const added = "test/unit/nested/ordinary-added.test.ts";
+    writeFileSync(join(root, added), "");
+    const files = listUnitFiles(root);
+    expect(files).toContain(added);
+    expect(assignShards(files, SHARDS).filter(shard => shard.includes(added))).toHaveLength(1);
+    const result = spawnSync("node", [join(root, "scripts/ci/unit-shards.mjs"), "--verify"], { cwd: root, encoding: "utf8", timeout: 20_000 });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`${files.length}/${files.length} files covered, 0 missing, 0 duplicated, 6 required files checked, 0 required problems`);
   });
 });
 

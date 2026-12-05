@@ -3,7 +3,9 @@
 // The load-bearing assertion is coverage: the shards PARTITION the full file
 // list — the union is every file and no file is in two shards. A file that fell
 // out of the union would run in no shard and gate nothing, so that case fails
-// here and in the job's `--verify` step.
+// here and in the job's `--verify` step. A separate committed list of required
+// files must also exist, be discovered and be selected exactly once, so a
+// discovery change that drops one of them fails by path.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -13,10 +15,12 @@ import { join } from "node:path";
 
 import {
   DEFAULT_WEIGHT,
+  REQUIRED_INTEGRATION_FILES,
   ROOT,
   assignShards,
   listIntegrationFiles,
   loadWeights,
+  requiredFileProblems,
   secondsByFile,
   shardFiles,
   verifyShards,
@@ -352,6 +356,93 @@ describe("integration-shards — the weight updater over a bad existing table (#
       });
     }
   }
+});
+
+describe("integration-shards — required files", () => {
+  /** A scratch root holding the six required files, two ordinary files and a copy of the verifier. */
+  function requiredFixture(): string {
+    const root = scratch("flair-shard-required-");
+    mkdirSync(join(root, "scripts/ci"), { recursive: true });
+    mkdirSync(join(root, "test/integration/nested"), { recursive: true });
+    for (const file of [...REQUIRED_INTEGRATION_FILES, "test/integration/ordinary.test.ts", "test/integration/nested/ordinary-added.test.ts"]) {
+      writeFileSync(join(root, file), "");
+    }
+    cpSync(join(ROOT, "scripts/ci/integration-shards.mjs"), join(root, "scripts/ci/integration-shards.mjs"));
+    writeFileSync(join(root, "scripts/ci/integration-shard-weights.json"), '{"test/integration/ordinary.test.ts": 5}\n');
+    return root;
+  }
+
+  const verify = (root: string) =>
+    spawnSync("node", [join(root, "scripts/ci/integration-shards.mjs"), "--verify", "--of", "4"], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+
+  for (const of of [1, 2, 3, 4]) {
+    test(`--of ${of}: the six required files exist, are discovered and are each selected by exactly one shard`, () => {
+      expect(REQUIRED_INTEGRATION_FILES).toHaveLength(6);
+      expect(new Set(REQUIRED_INTEGRATION_FILES).size).toBe(6);
+      const shards = Array.from({ length: of }, (_, i) => shardFiles(i + 1, of, ALL));
+      for (const file of REQUIRED_INTEGRATION_FILES) {
+        expect(ALL).toContain(file);
+        expect(shards.filter((shard) => shard.includes(file))).toHaveLength(1);
+      }
+      const res = verifyShards(of);
+      expect(res.requiredTotal).toBe(6);
+      expect(res.required).toEqual([]);
+    });
+  }
+
+  test("a required file selected twice or never is named by path", () => {
+    const [file] = REQUIRED_INTEGRATION_FILES;
+    const shards = assignShards(ALL, 4);
+    expect(requiredFileProblems([file], ALL, [...shards, [file]])).toEqual([`${file} is selected 2 times`]);
+    expect(requiredFileProblems([file], ALL, shards.map((shard) => shard.filter((other) => other !== file)))).toEqual([
+      `${file} is selected 0 times`,
+    ]);
+  });
+
+  test("--verify passes and an ordinary new file is still discovered and assigned", () => {
+    const root = requiredFixture();
+    const r = verify(root);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("8/8 files covered, 0 missing, 0 duplicated, 6 required files checked, 0 required problems");
+    const listed = spawnSync("node", [join(root, "scripts/ci/integration-shards.mjs"), "--list-all"], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    expect(listed.stdout.split("\n")).toContain("test/integration/nested/ordinary-added.test.ts");
+  });
+
+  test("--verify fails by path when discovery drops a required file that still exists", () => {
+    const root = requiredFixture();
+    const modulePath = join(root, "scripts/ci/integration-shards.mjs");
+    const file = "test/integration/current-policy-streams.test.ts";
+    const source = readFileSync(modulePath, "utf8");
+    expect(source.split("return found.sort();")).toHaveLength(2);
+    writeFileSync(
+      modulePath,
+      source.replace("return found.sort();", `return found.filter((found) => found !== ${JSON.stringify(file)}).sort();`),
+    );
+    const r = verify(root);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain("7/7 files covered, 0 missing, 0 duplicated");
+    expect(r.stderr).toContain(`required: ${file} is not discovered`);
+    expect(r.stderr).toContain(`required: ${file} is selected 0 times`);
+    expect(r.stderr).not.toContain("does not exist");
+  });
+
+  test("--verify fails by path when a required file does not exist", () => {
+    const root = requiredFixture();
+    const file = "test/integration/registration-census.test.ts";
+    rmSync(join(root, file));
+    const r = verify(root);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`required: ${file} does not exist`);
+    expect(r.stderr).toContain(`required: ${file} is not discovered`);
+  });
 });
 
 describe("integration-shards — the CLI", () => {

@@ -765,6 +765,12 @@ jobs:
         run: bun run build && bun run build:cli
       - name: Build flair-client
         run: cd packages/flair-client && bun run build
+      # flair-mcp ships as its own package and is NOT built by the root scripts.
+      # The protocol surface census spawns its built stdio adapter and imports
+      # its compiled descriptor module, so build it before any shard runs.
+      - name: Build flair-mcp
+        run: bun run build
+        working-directory: packages/flair-mcp
       - name: Verify critical exports in dist
         run: |
           echo "Checking embeddings-provider exports..."
