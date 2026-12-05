@@ -683,16 +683,23 @@ export async function readAnswerBody(res: Response, deadlineMs = ANSWER_READ_DEA
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let text = "";
+  let deadlineHit = false;
+  let readFailed = false;
   let readError: unknown;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const reading = (async () => {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done) {
+        // A clean end flushes the decoder, so an incomplete trailing sequence becomes U+FFFD as in Response.text(); a read the deadline cancelled stays partial.
+        if (!deadlineHit) text += decoder.decode();
+        return;
+      }
       text += decoder.decode(value, { stream: true });
     }
   })()
     .catch((err) => {
+      readFailed = true;
       readError = err;
     })
     .finally(() => {
@@ -703,12 +710,13 @@ export async function readAnswerBody(res: Response, deadlineMs = ANSWER_READ_DEA
   });
   const outcome = await Promise.race([reading, deadline]);
   if (outcome === "deadline") {
+    deadlineHit = true;
     // Start cancelling without awaiting it: the pending read ends at once, but a source's own cancel may never settle.
     reader.cancel().catch(() => undefined);
     await reading;
     return { status: res.status, text, timedOut: true };
   }
-  if (readError !== undefined) throw readError;
+  if (readFailed) throw readError ?? new SurfaceCensusError("witness-unavailable", "the answer body read was rejected without a reason");
   return { status: res.status, text, timedOut: false };
 }
 
@@ -769,8 +777,9 @@ async function soulRows(h: HarperInstance, agentId: string, deadlineMs: number):
 
 /**
  * The field a reply violates, or undefined when it is a valid reply to
- * `expectedId`: `jsonrpc` is "2.0", `id` is the request's id, and exactly one of
- * `result`/`error` is present.
+ * `expectedId`: `jsonrpc` is "2.0", `id` is the request's id, exactly one of
+ * `result`/`error` is present, and an `error` is an object with an integer
+ * `code` and a string `message`.
  */
 export function jsonRpcReplyProblem(msg: any, expectedId: number): string | undefined {
   if (!msg || typeof msg !== "object" || Array.isArray(msg)) return `the reply is ${JSON.stringify(msg)}, not a JSON-RPC object`;
@@ -780,13 +789,19 @@ export function jsonRpcReplyProblem(msg: any, expectedId: number): string | unde
   const hasError = Object.prototype.hasOwnProperty.call(msg, "error");
   if (hasResult && hasError) return "both result and error are present";
   if (!hasResult && !hasError) return "neither result nor error is present";
+  if (hasError) {
+    const e = msg.error;
+    if (!e || typeof e !== "object" || Array.isArray(e)) return `error is ${JSON.stringify(e)}, not an object`;
+    if (!Number.isInteger(e.code)) return `error.code is ${JSON.stringify(e.code) ?? "absent"}, not an integer`;
+    if (typeof e.message !== "string") return `error.message is ${JSON.stringify(e.message) ?? "absent"}, not a string`;
+  }
   return undefined;
 }
 
 interface StdioSessionOptions {
   /** Budget for one request; default STDIO_REQUEST_TIMEOUT_MS. Each session owns its value. */
   requestTimeoutMs?: number;
-  /** How long close waits after SIGTERM before SIGKILL; default STDIO_EXIT_TIMEOUT_MS. */
+  /** How long close waits after SIGTERM before SIGKILL, and how long an exited child's stdout gets to close; default STDIO_EXIT_TIMEOUT_MS. */
   exitTimeoutMs?: number;
 }
 
@@ -811,6 +826,7 @@ export class StdioSession {
   private waiting = new Map<number, PendingRequest>();
   private exited: { status: number | null; signal: string | null } | undefined;
   private exitWaiters: Array<() => void> = [];
+  private closeWait: ReturnType<typeof setTimeout> | undefined;
   private closing: Promise<void> | undefined;
   private readonly requestTimeoutMs: number;
   private readonly exitTimeoutMs: number;
@@ -828,7 +844,13 @@ export class StdioSession {
     // A child that exits early closes its stdin; the write's EPIPE must not crash the run.
     child.stdin.on("error", () => undefined);
     child.on("error", (err) => this.onError(err));
-    child.on("exit", (status, signal) => this.onExit(status, signal));
+    // The session ends on close, emitted after the child's stdio streams close, so stdout data written before its exit is dispatched first.
+    child.on("close", (status, signal) => this.onExit(status, signal));
+    // A child whose stdout stays open after it exits still ends the session once the exit budget has passed.
+    child.on("exit", (status, signal) => {
+      if (this.exited || this.closeWait) return;
+      this.closeWait = setTimeout(() => this.onExit(status, signal), this.exitTimeoutMs);
+    });
   }
 
   get pid(): number | undefined {
@@ -857,6 +879,7 @@ export class StdioSession {
   }
 
   private onExit(status: number | null, signal: string | null, err?: Error): void {
+    clearTimeout(this.closeWait);
     if (!this.exited) this.exited = { status, signal };
     this.rejectWaiting(err ? `stdio server failed: ${err.message}` : `stdio server exited with status ${status ?? "none"}${signal ? ` (signal ${signal})` : ""}`);
     for (const wake of this.exitWaiters.splice(0)) wake();

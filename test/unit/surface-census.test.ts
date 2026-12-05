@@ -3,11 +3,13 @@
 // in test/integration/surface-census.test.ts.
 import { describe, expect, test } from "bun:test";
 import { spawn, ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 import {
   A2A_DISPATCH_SHAPES,
   NATIVE_DISPATCH_SHAPES,
@@ -23,6 +25,7 @@ import {
   nativeDispatchMethods,
   oauthDispatchActions,
   observeSurface,
+  readAnswerBody,
   readEventStreamAnswer,
   refusalCases,
   rpcLabel,
@@ -517,6 +520,18 @@ function isAlive(pid: number): boolean {
   }
 }
 
+/** A stand-in child process: the test writes its stdout and emits its exit and close events in the order it chooses. */
+function fakeChild(): ChildProcessWithoutNullStreams {
+  const child = Object.assign(new EventEmitter(), {
+    pid: -1,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: () => true,
+  });
+  return child as unknown as ChildProcessWithoutNullStreams;
+}
+
 function errorOf(p: Promise<unknown>): Promise<any> {
   return p.then(
     () => {
@@ -764,6 +779,113 @@ describe("stdio session robustness", () => {
       rmSync(scratch, { recursive: true, force: true });
     }
   }, 10_000);
+
+  test("an error reply without an integer code or a string message is refused by field, never classified as a refusal", async () => {
+    const invalid = "Invalid arguments for tool memory_search: query: expected string";
+    const errors: unknown[] = [
+      { message: invalid },
+      { code: 1.5, message: invalid },
+      { code: -32602 },
+      { code: -32602, message: 7 },
+      invalid,
+      null,
+      { code: -32602, message: invalid },
+    ];
+    const session = new StdioSession(
+      stubServer(
+        `const errors = ${JSON.stringify(errors)}; let n = 0; process.stdin.on("data", (d) => { for (const line of String(d).split("\\n").filter(Boolean)) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(line).id, error: errors[n++] }) + "\\n"); }); setInterval(() => {}, 1000);`,
+      ),
+      { requestTimeoutMs: 1_000, exitTimeoutMs: 200 },
+    );
+    try {
+      const outcomes: string[] = [];
+      for (let i = 0; i < errors.length; i++) {
+        outcomes.push(
+          await session.request("tools/call", { name: "memory_search", arguments: { query: 12345 } }).then(
+            (msg) => stdioSelectionLabel("memory_search", msg),
+            (err) => (err instanceof SurfaceCensusError ? err.message : `unexpected ${String(err)}`),
+          ),
+        );
+      }
+      const refused = (problem: string) => `surface census unavailable (stdio-unavailable): tools/call reply: ${problem}`;
+      expect(outcomes).toEqual([
+        refused("error.code is absent, not an integer"),
+        refused("error.code is 1.5, not an integer"),
+        refused("error.message is absent, not a string"),
+        refused("error.message is 7, not a string"),
+        refused(`error is ${JSON.stringify(invalid)}, not an object`),
+        refused("error is null, not an object"),
+        // A well-formed error reply still reaches the refusal classifier.
+        "invalid arguments refused",
+      ]);
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }, 10_000);
+
+  test("a reply written before the stdio server exits is received when its exit is reported first", async () => {
+    const child = fakeChild();
+    const session = new StdioSession(child, { requestTimeoutMs: 2_000, exitTimeoutMs: 1_000 });
+    const reply = { jsonrpc: "2.0", id: 1, result: { content: [] } };
+    try {
+      const answer = session.request("tools/call", { name: "memory_search", arguments: {} }).then(
+        (msg) => msg,
+        (err) => String(err?.message ?? err),
+      );
+      // A child's exit can be reported before the stdout data it wrote reaches the reader; close follows both.
+      child.emit("exit", 0, null);
+      const delivered = new Promise<void>((resolve) => child.stdout.once("data", () => resolve()));
+      (child.stdout as PassThrough).write(JSON.stringify(reply) + "\n");
+      await delivered;
+      child.emit("close", 0, null);
+      expect(await answer).toEqual(reply);
+      expect(session.exitStatus).toEqual({ status: 0, signal: null });
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }, 10_000);
+
+  test("a stdio server whose stdout stays open after it exits ends the session once the exit budget has passed", async () => {
+    const child = fakeChild();
+    const session = new StdioSession(child, { requestTimeoutMs: 5_000, exitTimeoutMs: 100 });
+    const started = Date.now();
+    try {
+      const waiting = errorOf(session.request("tools/list", {}));
+      child.emit("exit", 3, null);
+      const err = await waiting;
+      expect(err).toBeInstanceOf(SurfaceCensusError);
+      expect(err.code).toBe("stdio-unavailable");
+      expect(err.message).toContain("stdio server exited with status 3 before answering tools/list");
+      expect(Date.now() - started).toBeLessThan(2_000);
+      await session.close();
+      expect(session.exitStatus).toEqual({ status: 3, signal: null });
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }, 10_000);
+
+  test("a reply a real stdio server writes just before it exits is received, in each of 20 runs", async () => {
+    const outcomes: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      const session = new StdioSession(
+        stubServer(
+          `process.stdin.once("data", (d) => { const id = JSON.parse(String(d).split("\\n")[0]).id; require("node:fs").writeSync(1, JSON.stringify({ jsonrpc: "2.0", id, result: { ok: true } }) + "\\n"); process.exit(0); });`,
+        ),
+        { requestTimeoutMs: 2_000, exitTimeoutMs: 1_000 },
+      );
+      try {
+        outcomes.push(
+          await session.request("initialize", {}).then(
+            (msg) => JSON.stringify(msg.result),
+            (err) => String(err?.message ?? err),
+          ),
+        );
+      } finally {
+        await session.close().catch(() => undefined);
+      }
+    }
+    expect(outcomes).toEqual(Array.from({ length: 20 }, () => '{"ok":true}'));
+  }, 60_000);
 });
 
 describe("answer body read deadline", () => {
@@ -814,6 +936,36 @@ describe("answer body read deadline", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 10_000);
+
+  test("a body the deadline cancels inside a UTF-8 sequence keeps only the text decoded before it", async () => {
+    const res = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([0x5b, 0xe2, 0x82]));
+        },
+      }),
+    );
+    expect(await readAnswerBody(res, 100)).toEqual({ status: 200, text: "[", timedOut: true });
+  }, 10_000);
+});
+
+describe("answer body read failure", () => {
+  test("a body read rejected without a reason fails, never as the text read before it", async () => {
+    let pulls = 0;
+    const res = new Response(
+      new ReadableStream({
+        pull(controller) {
+          if (pulls++ === 0) controller.enqueue(new TextEncoder().encode("[]"));
+          else controller.error(undefined);
+        },
+      }),
+    );
+    const outcome = await readAnswerBody(res, 2_000).then(
+      (body) => `read ${JSON.stringify(body)}`,
+      (err) => (err instanceof SurfaceCensusError ? err.message : `unexpected ${String(err)}`),
+    );
+    expect(outcome).toBe("surface census unavailable (witness-unavailable): the answer body read was rejected without a reason");
+  }, 10_000);
 });
 
 // ─── Observation-level checks with a stand-in Harper ─────────────────────────
@@ -824,11 +976,11 @@ type StallRule = (where: "http" | "ops", path: string, msg: any, headers: Incomi
  * A stand-in Harper for observeSurface: an HTTP and an operations server on
  * 127.0.0.1 that answer every request the observation makes, and instances
  * that pass the own-instance check. A request `stall` picks gets its answer
- * written but never ended.
+ * written but never ended; `soulAnswer`, when given, is the body of every Soul read.
  */
-async function standInHarper(scratch: string, stall: StallRule): Promise<{ lifecycle: SurfaceLifecycle; close: () => Promise<void> }> {
+async function standInHarper(scratch: string, stall: StallRule, soulAnswer?: Buffer): Promise<{ lifecycle: SurfaceLifecycle; close: () => Promise<void> }> {
   const sockets = new Set<Socket>();
-  const serve = async (where: "http" | "ops", answer: (path: string, msg: any) => { status: number; body: string; contentType?: string }) => {
+  const serve = async (where: "http" | "ops", answer: (path: string, msg: any) => { status: number; body: string | Buffer; contentType?: string }) => {
     const server = createServer((req, res) => {
       let text = "";
       req.setEncoding("utf8");
@@ -871,7 +1023,7 @@ async function standInHarper(scratch: string, stall: StallRule): Promise<{ lifec
   });
   const ops = await serve("ops", (_path, msg) => {
     if (msg?.operation === "get_configuration") return { status: 200, body: JSON.stringify({ authentication: PRODUCTION_AUTHENTICATION }) };
-    if (msg?.operation === "search_by_value") return { status: 200, body: "[]" };
+    if (msg?.operation === "search_by_value") return { status: 200, body: soulAnswer ?? "[]" };
     return { status: 200, body: JSON.stringify({ message: "inserted 1 of 1 records" }) };
   });
   const instance = (): HarperInstance => ({
@@ -969,12 +1121,14 @@ async function observeWithStandIns(o: {
   readDeadlineMs?: number;
   /** Every child kill fails during the observation, the way Node reports one it cannot deliver. */
   failKill?: boolean;
+  /** The body of every Soul read. */
+  soulAnswer?: Buffer;
 }): Promise<StandInOutcome> {
   const scratch = mkdtempSync(join(tmpdir(), "flair-census-observe-"));
   let harper: Awaited<ReturnType<typeof standInHarper>> | undefined;
   let pid: number | undefined;
   try {
-    harper = await standInHarper(scratch, o.stall ?? (() => false));
+    harper = await standInHarper(scratch, o.stall ?? (() => false), o.soulAnswer);
     const root = join(scratch, "root");
     const sources: Array<[string, string]> = [
       ["dist/resources/mcp-handler.js", NATIVE],
@@ -1192,5 +1346,13 @@ describe("observation budget, teardown and read deadlines (stand-in Harper)", ()
     expect(error).toBeInstanceOf(SurfaceCensusError);
     expect(error.code).toBe("stdio-unavailable");
     expect(error.message).toContain("did not exit after SIGKILL within 200 ms");
+  }, 20_000);
+
+  test("a Soul read whose body ends inside a UTF-8 sequence fails the observation, never as an empty Soul snapshot", async () => {
+    const { observation, error } = await observeWithStandIns({ soulAnswer: Buffer.from([0x5b, 0x5d, 0xe2, 0x82]) });
+    expect(observation).toBeUndefined();
+    expect(error).toBeInstanceOf(SurfaceCensusError);
+    expect(error.code).toBe("witness-unavailable");
+    expect(error.message).toContain("search_by_value answered a body that is not JSON");
   }, 20_000);
 });
