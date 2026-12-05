@@ -2,7 +2,7 @@
 //
 // Same class as fleet-verify / flair#988: couldn't-check ≠ verified-wrong.
 // Everything here mocks api/sync/fetch — no real network, no spawned Harper.
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import {
   classifyMissingAfterWindow,
   classifyProbeHttpStatus,
@@ -23,6 +23,13 @@ import {
 } from "../../src/federation-verify";
 import { ApiRequestOutcomeUnknown } from "../../src/lib/auth-resolve";
 import { assertVisibilityAllowedForDurability } from "../../resources/memory-visibility";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+
+// A Basic or Bearer header leaves only through the credential guard (flair#3232):
+// these in-process tests prove each loopback instance on a simulated listener table.
+let restoreGuards = (): void => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => restoreGuards());
 
 function makePeer(overrides: Partial<FederationPeerResult> = {}): FederationPeerResult {
   return {

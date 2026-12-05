@@ -21,6 +21,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { resolveAdminUser, DEFAULT_ADMIN_USER, authedRequest } from "../../src/lib/auth-resolve.js";
 import { seedAgentViaOpsApi, seedFederationInstanceViaOpsApi, program } from "../../src/cli.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 // ─── Env save/restore ─────────────────────────────────────────────────────────
 
@@ -183,12 +184,18 @@ describe("ops-API seed 401 hint (flair#1345)", () => {
 // ─── authedRequest Basic tiers honor FLAIR_ADMIN_USER ────────────────────────
 
 describe("authedRequest Basic tiers use resolveAdminUser (flair#1345)", () => {
+  // The Basic header leaves only through the credential guard (flair#3232):
+  // a loopback instance the guard proves on a simulated listener table.
+  let restoreGuards: () => void;
+  beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+  afterEach(() => restoreGuards());
+
   test("tier 2 (FLAIR_ADMIN_PASS env) sends FLAIR_ADMIN_USER, not hardcoded 'admin'", async () => {
     process.env.FLAIR_ADMIN_PASS = "envpass";
     process.env.FLAIR_ADMIN_USER = "customuser";
     const { captured, restore } = stubFetch(200, "{}");
     try {
-      await authedRequest("GET", "/Health", undefined, { baseUrl: "http://127.0.0.1:1" });
+      await authedRequest("GET", "/Health", undefined, { baseUrl: "http://127.0.0.1:1", opsUrl: "http://127.0.0.1:2" });
     } finally {
       restore();
     }
@@ -199,7 +206,7 @@ describe("authedRequest Basic tiers use resolveAdminUser (flair#1345)", () => {
     process.env.FLAIR_ADMIN_PASS = "envpass";
     const { captured, restore } = stubFetch(200, "{}");
     try {
-      await authedRequest("GET", "/Health", undefined, { baseUrl: "http://127.0.0.1:1" });
+      await authedRequest("GET", "/Health", undefined, { baseUrl: "http://127.0.0.1:1", opsUrl: "http://127.0.0.1:2" });
     } finally {
       restore();
     }
@@ -212,6 +219,7 @@ describe("authedRequest Basic tiers use resolveAdminUser (flair#1345)", () => {
     try {
       await authedRequest("GET", "/Health", undefined, {
         baseUrl: "http://127.0.0.1:1",
+        opsUrl: "http://127.0.0.1:2",
         explicitAdminPass: "flagpass",
         adminUser: "flaguser",
       });

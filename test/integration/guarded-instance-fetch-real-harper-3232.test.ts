@@ -8,7 +8,7 @@
  * a Harper that startHarper() runs. Each endpoint is written as the loopback
  * address of the family its listener reports, and then as the other family's.
  *
- * The helper's Harper binds its ops listener to the wildcard (`::`). A wildcard
+ * The first instance binds its ops listener to the wildcard (`::`). A wildcard
  * listener counts only on Linux, so there that instance is proven unchanged; on
  * every other platform (macOS included) it is refused with the remedy to bind
  * the ops listener to the endpoint's exact address, and the proven-send case
@@ -24,7 +24,7 @@ import { startHarper, stopHarpers, type HarperInstance, HARPER_STOP_BUDGET_MS } 
 
 const LINUX = process.platform === "linux";
 
-/** The helper's default instance: HTTP on 127.0.0.1, ops on the wildcard. */
+/** HTTP on 127.0.0.1, ops on the wildcard (`opsBindHost: "all-interfaces"`). */
 let harper: HarperInstance;
 let httpPort = 0;
 let opsPort = 0;
@@ -57,7 +57,7 @@ const portsOf = (h: HarperInstance) => ({ http: Number(new URL(h.httpURL).port),
 
 beforeAll(async () => {
   if (process.env.HARPER_HTTP_URL) throw new Error("requires an isolated Harper; unset HARPER_HTTP_URL");
-  harper = await startHarper();
+  harper = await startHarper({ opsBindHost: "all-interfaces" });
   assertOwnInstance(harper);
   ({ http: httpPort, ops: opsPort } = portsOf(harper));
   if (!LINUX) {

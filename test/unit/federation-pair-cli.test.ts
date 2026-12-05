@@ -20,6 +20,13 @@ import { randomBytes } from "node:crypto";
 // Import the function under test
 import { parseTokenFromFile, program } from "../../src/cli.js";
 import { keystore } from "../../src/keystore.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+
+// A Basic or Bearer header leaves only through the credential guard (flair#3232):
+// these in-process tests prove each loopback instance on a simulated listener table.
+let restoreGuards = (): void => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => restoreGuards());
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -710,7 +717,9 @@ describe("federation pair — spoke credential checked before the hub (flair#187
     ]);
     expect(exit).toBe("process.exit(1)");
     const text = stderr.join("\n");
-    expect(text).toContain("answered 500 to user_info");
+    // The credential guard (flair#3232) refuses an ops endpoint that carries
+    // user info before the admin credential is sent anywhere.
+    expect(text).toContain("carries a user name or password in its URL");
     expect(text).not.toContain("sekret-user");
     expect(text).not.toContain("sekret-pass");
   });
@@ -734,7 +743,9 @@ describe("federation pair — spoke credential checked before the hub (flair#187
     ]);
     expect(exit).toBe("process.exit(1)");
     const text = stderr.join("\n");
-    expect(text).toContain("answered 500 to user_info");
+    // The credential guard (flair#3232) refuses an ops endpoint with a query
+    // before the admin credential is sent anywhere.
+    expect(text).toContain("has a query or fragment");
     expect(text).not.toContain("token=abc");
   });
 

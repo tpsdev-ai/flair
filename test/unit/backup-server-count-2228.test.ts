@@ -5,8 +5,12 @@ import { tempDir } from "../helpers/temp-dir.ts";
 
 const cliPath = join(import.meta.dirname, "../../src/cli.ts");
 
-const restOrigin = "http://backup.invalid";
-const opsOrigin = "http://backup.invalid:19925";
+// A remote instance is reached over https, with the ops endpoint on the same
+// host: the only remote shape the credential guard sends a password given on
+// this command to (flair#3232).
+const restOrigin = "https://backup.invalid";
+const opsOrigin = "https://backup.invalid:9925"; // the Fabric ops port an https target without a port derives
+const guardHelper = join(import.meta.dirname, "../helpers/simulated-instance-guard.ts");
 
 const agents = [{ id: "flint", name: "Flint" }, { id: "kern", name: "Kern" }];
 const memories = agents.flatMap(a => [
@@ -73,7 +77,7 @@ AbortSignal.timeout = (ms) => { requests.timeouts.push(ms); return nativeTimeout
 let abortCause;
 const opsCalls = {};
 globalThis.fetch = async (url, init) => {
-  if (init.headers.Authorization !== "Basic YWRtaW46dGVzdC1wYXNz") throw new Error("incorrect auth");
+  if (new Headers(init.headers).get("authorization") !== "Basic YWRtaW46dGVzdC1wYXNz") throw new Error("incorrect auth");
   if (!init.signal) throw new Error("missing timeout signal");
   const u = new URL(url);
   requests.targets.push(u.origin);
@@ -116,6 +120,11 @@ globalThis.fetch = async (url, init) => {
   return reply.raw !== undefined ? new Response(reply.raw, { status: reply.status ?? 200 })
     : Response.json(reply.body, { status: reply.status ?? 200 });
 };
+// A loopback endpoint pair is proven against a simulated Harper listener.
+const { simulateProvableInstances } = await import(${JSON.stringify(guardHelper)});
+simulateProvableInstances();
+// A guard refusal ends the command with process.exit(1); record what was sent.
+process.on("exit", () => fs.writeFileSync(${JSON.stringify(join(home, "requests.json"))}, JSON.stringify(requests)));
 const { program } = await import(${JSON.stringify(cliPath)});
 try { await program.parseAsync(process.argv); }
 catch (error) {
@@ -380,11 +389,16 @@ describe("backup verifies received rows against an independent server count (fla
     expect(result.requests.targets).not.toContain("http://127.0.0.1:19925");
   });
 
-  test("explicit ops target overrides the explicit port pair", async () => {
+  // flair#3232: backup derives one ops endpoint (an explicit target, the
+  // --port pair, --url, else the configured port) and the guard checks it with
+  // the HTTP endpoint. A loopback HTTP endpoint paired with a remote ops
+  // endpoint is refused before any request, and that first refusal ends the
+  // command: no other derivation is tried.
+  test("explicit ops target overrides the explicit port pair, and the mixed pair is refused before any request", async () => {
     const result = await runBackup({ port: "29926", opsTarget: "http://explicit.invalid" });
-    expect(result.exitCode).toBe(0);
-    expect(result.requests.targets).toContain("http://explicit.invalid");
-    expect(result.requests.targets).not.toContain("http://127.0.0.1:29925");
+    expectNoPublication(result);
+    expect(result.stderr).toContain("refusing to send the admin credential to http://127.0.0.1:29926 (ops http://explicit.invalid)");
+    expect(result.requests.targets).toEqual([]);
   });
 
   test("portless local backup retains configured ops resolution", async () => {
@@ -404,18 +418,18 @@ describe("backup verifies received rows against an independent server count (fla
     expect(result.requests.targets).not.toContain("https://wrong.invalid:9925");
   });
 
-  test("ops target flag wins over the explicit port pair", async () => {
+  test("ops target flag wins over the explicit port pair, and the mixed pair is refused before any request", async () => {
     const result = await runBackup({ port: "29926", opsTargetFlag: "http://flag.invalid" });
-    expect(result.exitCode).toBe(0);
-    expect(result.requests.targets).toContain("http://flag.invalid");
-    expect(result.requests.targets).not.toContain("http://127.0.0.1:29925");
+    expectNoPublication(result);
+    expect(result.stderr).toContain("refusing to send the admin credential to http://127.0.0.1:29926 (ops http://flag.invalid)");
+    expect(result.requests.targets).toEqual([]);
   });
 
-  test("explicit port pairing precedes URL derivation", async () => {
+  test("explicit port pairing precedes URL derivation, and the mixed pair is refused before any request", async () => {
     const result = await runBackup({ port: "29926", url: restOrigin });
-    expect(result.exitCode).toBe(0);
-    expect(result.requests.targets).toContain("http://127.0.0.1:29925");
-    expect(result.requests.targets).not.toContain(opsOrigin);
+    expectNoPublication(result);
+    expect(result.stderr).toContain(`refusing to send the admin credential to ${restOrigin} (ops http://127.0.0.1:29925)`);
+    expect(result.requests.targets).toEqual([]);
   });
 
   test("default operations timeout stays at 10 seconds", async () => {

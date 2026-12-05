@@ -452,6 +452,44 @@ interface HarperExit { code: number | null; signal: NodeJS.Signals | null }
 // fresh pair of OS-assigned ports rather than failing the whole test.
 class PortInUseError extends Error {}
 
+/** Whether `port` binds on `host` right now. */
+function bindsOn(port: number, host: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const srv = createServer();
+    srv.once("error", () => resolve(false));
+    srv.listen(port, host, () => srv.close(() => resolve(true)));
+  });
+}
+
+// Every port an adjacent pair in this process has used. The OS hands out
+// ephemeral ports in sequence on macOS, so two concurrent starts would
+// otherwise pick (P, P-1) and (P+1, P) and collide on P.
+const adjacentPortsHandedOut = new Set<number>();
+
+/**
+ * A free HTTP port whose port minus one is free too: `[http, ops]`, the layout
+ * `flair init` uses. Both ports are probed on every address (on macOS a
+ * 127.0.0.1 bind succeeds beside a wildcard listener on the same port), and no
+ * port an earlier pair in this process used is handed out again.
+ */
+async function getFreeAdjacentPorts(): Promise<[number, number]> {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const [http] = await getFreePorts(1);
+    if (http <= 1024 || adjacentPortsHandedOut.has(http) || adjacentPortsHandedOut.has(http - 1)) continue;
+    let free = true;
+    for (const port of [http, http - 1]) {
+      for (const host of ["127.0.0.1", "0.0.0.0", "::"]) {
+        if (free && !(await bindsOn(port, host))) free = false;
+      }
+    }
+    if (!free || adjacentPortsHandedOut.has(http) || adjacentPortsHandedOut.has(http - 1)) continue;
+    adjacentPortsHandedOut.add(http);
+    adjacentPortsHandedOut.add(http - 1);
+    return [http, http - 1];
+  }
+  throw new Error("[harper-lifecycle] no free adjacent port pair (http, http - 1) in 20 attempts");
+}
+
 // Ask the OS for `count` distinct free TCP ports by listening on :0. All servers
 // are held open together so the ports are guaranteed distinct, then closed. A
 // tiny TOCTOU window remains before Harper rebinds them — the spawn-retry loop in
@@ -1097,13 +1135,20 @@ export interface StartHarperOptions {
    */
   mqttWebSocket?: boolean;
   /**
-   * Bind the operations API to this exact address (`OPERATIONSAPI_NETWORK_PORT`
-   * as `host:port`, the shape a production spawn writes) instead of the bare
-   * port, which Harper binds on its wildcard. Default unset: the bare port, as
-   * for every existing call site. Only `127.0.0.1`, so the returned `opsURL`
-   * stays the address the listener is bound to. Refused in external mode.
+   * Where the operations API binds. `127.0.0.1` (the default, as `flair init`
+   * binds it) writes `OPERATIONSAPI_NETWORK_PORT` as `127.0.0.1:port`, the
+   * shape a production spawn writes; `all-interfaces` writes the bare port,
+   * which Harper binds on its wildcard. Either way the ops port is the HTTP
+   * port minus one, as `flair init` lays it out, so a CLI pointed at `httpURL`
+   * derives `opsURL`. Refused in external mode when given.
    */
-  opsBindHost?: "127.0.0.1";
+  opsBindHost?: "127.0.0.1" | "all-interfaces";
+  /**
+   * `any-free-port` puts the operations API on a free port that need not be the
+   * HTTP port minus one, for a test whose subject is an ops port the CLI cannot
+   * derive; such a test names it to the CLI itself. Default: the HTTP port minus one.
+   */
+  opsPortLayout?: "http-minus-one" | "any-free-port";
 }
 
 export function applyMultiWorkerUnsafeSpawnOption(
@@ -1181,6 +1226,9 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
     }
     if (opts.opsBindHost !== undefined) {
       throw new Error(`[harper-lifecycle] refused fixture requires local spawn; external HARPER_HTTP_URL cannot honor opsBindHost: ${opts.opsBindHost}`);
+    }
+    if (opts.opsPortLayout !== undefined) {
+      throw new Error(`[harper-lifecycle] refused fixture requires local spawn; external HARPER_HTTP_URL cannot honor opsPortLayout: ${opts.opsPortLayout}`);
     }
     const httpURL = HARPER_HTTP_URL;
     const opsURL = HARPER_OPS_URL_ENV ?? httpURL.replace(/:(\d+)($|\/)/, (_, port, rest) => `:${Number(port) - 1}${rest}`);
@@ -1344,10 +1392,10 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
   // a bind failed — so we detect the bind error and retry with new ports.
   let lastErr: Error | undefined;
   for (let attempt = 1; attempt <= MAX_SPAWN_ATTEMPTS; attempt++) {
-    const [httpPort, opsPort] = await getFreePorts(2);
+    const [httpPort, opsPort] = opts.opsPortLayout === "any-free-port" ? await getFreePorts(2) : await getFreeAdjacentPorts();
     const env: Record<string, string> = {
       ...baseEnv,
-      OPERATIONSAPI_NETWORK_PORT: opts.opsBindHost === undefined ? String(opsPort) : `${opts.opsBindHost}:${opsPort}`,
+      OPERATIONSAPI_NETWORK_PORT: opts.opsBindHost === "all-interfaces" ? String(opsPort) : `127.0.0.1:${opsPort}`,
       // ops-nv9d slice 2: the HTTP bind is host-qualified (host:port), the same
       // shape a production spawn writes. Loopback so the ephemeral test-Harper
       // is reachable at the 127.0.0.1 URL this helper probes.

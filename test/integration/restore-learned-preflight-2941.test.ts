@@ -18,7 +18,7 @@
  *
  * Build prerequisite: `bun run build && bun run build:cli`.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -28,6 +28,7 @@ import nacl from "tweetnacl";
 import { nodeBin } from "../helpers/node-runtime";
 import { tempDir } from "../helpers/temp-dir";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance";
 
 const CLI = join(process.cwd(), "dist", "cli.js");
 const CREATED_AT = "2026-10-01T00:00:00.000Z";
@@ -132,6 +133,20 @@ function reorderMemories(archivePath: string, orderedIds: string[]): void {
   writeFileSync(archivePath, text);
   writeFileSync(`${archivePath}.sha256`, `${createHash("sha256").update(text).digest("hex")}  ${basename(archivePath)}\n`);
 }
+
+// flair#3232: restore's admin-password requests go through the credential
+// guard, which proves a local destination from the OS listener table. Each
+// proxy below sits behind a Harper-shaped front (HTTP and ops ports held by one
+// Harper-shaped process, the ops port at the HTTP port minus one, which is the
+// ops endpoint restore derives) that relays its HTTP port to the proxy and its
+// ops port to this test's Harper, unchanged.
+const fronts = harperShapedFronts();
+afterEach(async () => {
+  await fronts.stopAll();
+});
+
+/** The base URL to give restore for a proxy at `proxyUrl`: a Harper-shaped front relaying to it. */
+const viaFront = async (proxyUrl: string): Promise<string> => (await fronts.pair(proxyUrl, harper.opsURL)).url;
 
 /**
  * A proxy in front of this test's Harper that answers DELETE of one Memory id
@@ -354,7 +369,7 @@ describe("flair restore --replace refuses a learned-content Soul replay before d
 
     try {
       const before = { agent: await row("Agent", agent), soul: await row("Soul", soulId) };
-      const malformed = await runCli(["restore", archive, "--replace", "--url", proxyURL], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+      const malformed = await runCli(["restore", archive, "--replace", "--url", await viaFront(proxyURL)], home, { FLAIR_ADMIN_PASS: harper.admin.password });
 
       expect(malformed.code, `${malformed.stdout}${malformed.stderr}`).toBe(1);
       assertNothingDeleted(malformed);
@@ -364,7 +379,7 @@ describe("flair restore --replace refuses a learned-content Soul replay before d
       expect(await row("Agent", agent)).toEqual(before.agent);
 
       candidateMode = "404";
-      const oldServer = await runCli(["restore", archive, "--replace", "--url", proxyURL], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+      const oldServer = await runCli(["restore", archive, "--replace", "--url", await viaFront(proxyURL)], home, { FLAIR_ADMIN_PASS: harper.admin.password });
 
       expect(oldServer.code, `${oldServer.stdout}${oldServer.stderr}`).toBe(1);
       assertNothingDeleted(oldServer);
@@ -397,7 +412,7 @@ describe("flair restore --replace refuses a learned-content Soul replay before d
     try {
       const before = { soul: await row("Soul", soulId), memory: await row("Memory", memoryId) };
 
-      const restored = await runCli(["restore", archive, "--replace", "--url", proxy.url], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+      const restored = await runCli(["restore", archive, "--replace", "--url", await viaFront(proxy.url)], home, { FLAIR_ADMIN_PASS: harper.admin.password });
 
       expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(1);
       expect(await row("Soul", soulId)).toEqual(before.soul);
@@ -436,7 +451,7 @@ describe("flair restore --replace refuses a learned-content Soul replay before d
     try {
       const before = { soul: await row("Soul", soulId), refused: await row("Memory", refusedId) };
 
-      const restored = await runCli(["restore", archive, "--replace", "--url", proxy.url], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+      const restored = await runCli(["restore", archive, "--replace", "--url", await viaFront(proxy.url)], home, { FLAIR_ADMIN_PASS: harper.admin.password });
 
       expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(1);
       expect(restored.stderr).toContain("no Soul row was deleted");
@@ -494,7 +509,7 @@ describe("flair restore --replace refuses a learned-content Soul replay before d
       const archive = await backup(home, "learned-redirect.json", agent);
       const before = await row("Memory", memoryId);
 
-      const restored = await runCli(["restore", archive, "--replace", "--url", proxyURL], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+      const restored = await runCli(["restore", archive, "--replace", "--url", await viaFront(proxyURL)], home, { FLAIR_ADMIN_PASS: harper.admin.password });
 
       expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(1);
       expect(restored.stderr).toContain("redirect");
@@ -561,7 +576,7 @@ describe("flair restore --replace refuses a learned-content Soul replay before d
         soulB: await row("Soul", soulB),
         memoryA: await row("Memory", memoryA),
       };
-      const restored = await runCli(["restore", archive, "--replace", "--url", proxyURL], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+      const restored = await runCli(["restore", archive, "--replace", "--url", await viaFront(proxyURL)], home, { FLAIR_ADMIN_PASS: harper.admin.password });
 
       expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(1);
       assertNothingDeleted(restored);

@@ -1,6 +1,13 @@
 import { describe, it, expect, mock, beforeEach, afterEach } from "bun:test";
 import nacl from "tweetnacl";
 import { isPrivateVisibility, PRIVATE_VISIBILITY } from "../../resources/memory-visibility";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+
+// A Basic or Bearer header leaves only through the credential guard (flair#3232):
+// these in-process tests prove each loopback instance on a simulated listener table.
+let restoreGuards = (): void => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => restoreGuards());
 
 /**
  * federation-edge-hardening slice 2 (one rule, one place).

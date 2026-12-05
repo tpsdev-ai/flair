@@ -64,6 +64,8 @@ export interface ListenerRefusal {
   actor: string;
   state: string;
   remedy: string;
+  /** Set when no listener this CLI can see holds the endpoint's port. */
+  unserved?: "HTTP" | "ops";
 }
 
 export type ListenerProof =
@@ -125,8 +127,11 @@ function soleAcceptingListener(sockets: ListenerSocket[], endpoint: LoopbackEndp
   const pids = [...new Set(onPort.map((s) => s.pid))].sort((a, b) => a - b);
   const where = `${endpoint.label} port ${endpoint.port}`;
   if (pids.length === 0) {
-    return refusal(where, "has no listening process this CLI can see",
-      `Start the instance that serves ${where}, or point this command at the port it serves. ${LISTENER_VISIBILITY_REMEDY}`);
+    return {
+      ...refusal(where, "has no listening process this CLI can see",
+        `Start the instance that serves ${where}, or point this command at the port it serves. ${LISTENER_VISIBILITY_REMEDY}`),
+      unserved: endpoint.label,
+    };
   }
   if (pids.length > 1) {
     return refusal(where, `has several listening processes (${pids.join(", ")}), so the one serving it cannot be named`,

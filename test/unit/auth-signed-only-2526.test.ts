@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import nacl from "tweetnacl";
 import { authedRequest, defaultAdminPassPath } from "../../src/lib/auth-resolve.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 const ENV_KEYS = ["FLAIR_TOKEN", "FLAIR_ADMIN_PASS", "HDB_ADMIN_PASSWORD", "FLAIR_AGENT_ID", "FLAIR_KEY_DIR"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -106,7 +107,15 @@ describe("authedRequest — signedOnly sends no Basic and no Bearer header, from
 
   test("without signedOnly the same ambient secrets are sent (the control)", async () => {
     ambientSecrets();
-    await authedRequest("GET", "/HealthDetail", undefined, { baseUrl, keysDir: join(keysDir, "none") });
+    // The Bearer header leaves only through the credential guard (flair#3232),
+    // here proving the listener on a simulated listener table.
+    const restoreGuards = simulateProvableInstances();
+    try {
+      const opsUrl = `http://127.0.0.1:${Number(new URL(baseUrl).port) - 1}`;
+      await authedRequest("GET", "/HealthDetail", undefined, { baseUrl, opsUrl, keysDir: join(keysDir, "none") });
+    } finally {
+      restoreGuards();
+    }
     expect(headers).toHaveLength(1);
     expect(headers[0]).toStartWith("Bearer ");
   });
