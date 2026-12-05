@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -23,7 +23,7 @@ interface Event {
   url?: string;
 }
 
-export function runPlain(scenario: Scenario, probePort = HTTP_PORT, authenticates = true) {
+function preparePlain(scenario: Scenario, probePort: number, authenticates: boolean, watch: boolean) {
   // "own-relisten" is "own" with --agent; after the health check's request the
   // HTTP port reports another PID.
   const relisten = scenario === "own-relisten";
@@ -37,6 +37,8 @@ export function runPlain(scenario: Scenario, probePort = HTTP_PORT, authenticate
   }
   const events = join(home, "events.jsonl");
   const actions = join(home, "actions.json");
+  const keepAlivePidFile = join(home, "keepalive-child.pid");
+  const keepAliveReadyFile = join(home, "ready");
   writeFileSync(events, "");
   writeFileSync(actions, JSON.stringify([]));
   if (["own", "own-stopped", "own-stopped-real-free", "own-launchd", "foreign-launchd"].includes(scenario)) {
@@ -62,6 +64,7 @@ export function runPlain(scenario: Scenario, probePort = HTTP_PORT, authenticate
     import { join } from "node:path";
     const events = ${JSON.stringify(events)};
     const actionsPath = ${JSON.stringify(actions)};
+    const watch = ${watch};
     const log = event => appendFileSync(events, JSON.stringify(event) + "\\n");
     let running = false;
     let ownChild;
@@ -124,6 +127,7 @@ export function runPlain(scenario: Scenario, probePort = HTTP_PORT, authenticate
         queueMicrotask(() => proc.emit("exit", 0));
       } else if (args[1] === "run") {
         ownChild = realSpawn(process.execPath, ["--eval", keepAliveChildScript(process.pid)], { detached: true, stdio: "ignore", env: options.env });
+        if (watch) writeFileSync(${JSON.stringify(keepAlivePidFile)}, String(ownChild.pid));
         running = true;
         mkdirSync(join(procRoot, "net"), { recursive: true });
         mkdirSync(join(procRoot, String(ownChild.pid), "fd"), { recursive: true });
@@ -191,17 +195,39 @@ export function runPlain(scenario: Scenario, probePort = HTTP_PORT, authenticate
       if (typeof error.exitCode !== "number") throw error;
       process.exitCode = error.exitCode;
     } finally {
-      if (${scenario === "real-decoy"} && decoy) {
-        process.kill(ownChild.pid, 0);
-        log({ kind: "child-alive" });
+      if (watch) {
+        writeFileSync(${JSON.stringify(keepAliveReadyFile)}, "ready");
+        setInterval(() => {}, 1000);
+      } else {
+        if (${scenario === "real-decoy"} && decoy) {
+          process.kill(ownChild.pid, 0);
+          log({ kind: "child-alive" });
+        }
+        ownChild?.kill("SIGKILL");
+        decoy?.stop(true);
       }
-      ownChild?.kill("SIGKILL");
-      decoy?.stop(true);
     }
-    writeFileSync(actionsPath, JSON.stringify(JSON.parse(readFileSync(actionsPath, "utf8"))));
-    realExit(process.exitCode ?? 0);
+    if (!watch) {
+      writeFileSync(actionsPath, JSON.stringify(JSON.parse(readFileSync(actionsPath, "utf8"))));
+      realExit(process.exitCode ?? 0);
+    }
   `;
+  return { home, env, script, events, actions, adminPassPath, originalAdminPass, keepAlivePidFile, keepAliveReadyFile };
+}
+
+export function runPlain(scenario: Scenario, probePort = HTTP_PORT, authenticates = true) {
+  const { home, env, script, events, actions, adminPassPath, originalAdminPass } = preparePlain(scenario, probePort, authenticates, false);
   const result = spawnSync("bun", ["--eval", script], { cwd: home, env: { ...(env), FLAIR_TEST_ALLOW_BUN_HARPER: "exercise init-plain-attribution-fixture process fixture arguments" }, encoding: "utf8", timeout: 25_000 });
   const eventList: Event[] = readFileSync(events, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
   return { result, home, adminPassPath, originalAdminPass, events: eventList, actions: JSON.parse(readFileSync(actions, "utf8")) as string[] };
+}
+
+/**
+ * The same fixture wrapper, left running after init so a caller can observe the
+ * keep-alive child and then kill the wrapper (flair#3247).
+ */
+export function runPlainWatch(scenario: Scenario, probePort = HTTP_PORT, authenticates = true) {
+  const { home, env, script, events, keepAlivePidFile, keepAliveReadyFile } = preparePlain(scenario, probePort, authenticates, true);
+  const proc: ChildProcess = spawn("bun", ["--eval", script], { cwd: home, env: { ...(env), FLAIR_TEST_ALLOW_BUN_HARPER: "exercise init-plain-attribution-fixture process fixture arguments" }, stdio: "ignore", timeout: 25_000 });
+  return { proc, home, eventsPath: events, keepAlivePidFile, keepAliveReadyFile };
 }

@@ -7,6 +7,10 @@ import { tempDir } from "../helpers/temp-dir.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const KEEP_ALIVE_CHILD = pathToFileURL(join(ROOT, "test/helpers/keepalive-with-parent.ts")).href;
+/** The budget the PR states for the child to be gone after its parent is killed. */
+const EXIT_BUDGET_MS = 5_000;
+/** Four 100 ms poll ticks of `keepAliveChildScript`. */
+const ALIVE_ACROSS_MS = 400;
 
 const started = new Set<number>();
 
@@ -47,7 +51,13 @@ async function waitForPid(pidFile: string, timeoutMs: number): Promise<number> {
   return 0;
 }
 
-test("the keep-alive child exits when its parent is killed", async () => {
+async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (alive(pid) && Date.now() < deadline) await Bun.sleep(50);
+  return !alive(pid);
+}
+
+test("the keep-alive child survives poll ticks and exits when its parent is killed", async () => {
   const home = tempDir("kac-");
   const pidFile = join(home, "child.pid");
   const wrapper = `
@@ -58,7 +68,7 @@ test("the keep-alive child exits when its parent is killed", async () => {
     await Bun.write(${JSON.stringify(pidFile)}, String(child.pid));
     setInterval(() => {}, 1000);
   `;
-  const parent: ChildProcess = spawn(process.execPath, ["--eval", wrapper], { cwd: home, stdio: "ignore" });
+  const parent: ChildProcess = spawn(process.execPath, ["--eval", wrapper], { cwd: home, stdio: "ignore", timeout: EXIT_BUDGET_MS + 15_000 });
   expect(parent.pid).toBeGreaterThan(0);
   started.add(parent.pid as number);
 
@@ -67,9 +77,11 @@ test("the keep-alive child exits when its parent is killed", async () => {
   started.add(childPid);
   expect(alive(childPid)).toBe(true);
 
+  await Bun.sleep(ALIVE_ACROSS_MS);
+  expect(alive(parent.pid as number), "parent alive before the kill").toBe(true);
+  expect(alive(childPid), "child alive across poll ticks while its parent lives").toBe(true);
+
   process.kill(parent.pid as number, "SIGKILL");
 
-  const deadline = Date.now() + 5_000;
-  while (alive(childPid) && Date.now() < deadline) await Bun.sleep(50);
-  expect(alive(childPid)).toBe(false);
+  expect(await waitForExit(childPid, EXIT_BUDGET_MS), "child exits after its parent is killed").toBe(true);
 }, 20_000);
