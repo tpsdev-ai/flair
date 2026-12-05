@@ -582,6 +582,8 @@
             "Credential:get:collection-own",
             "Credential:get:collection-admin",
             "Credential:get:collection-token-hash-refused",
+            "Credential:get:collection-unlisted-query-refused",
+            "Credential:get:collection-listed-query",
             "Credential:get:collection-anonymous",
             "Credential:get:collection-deactivated"
           ],
@@ -2505,6 +2507,7 @@
       "dist/resources/client-version-gate.js": [],
       "dist/resources/collision-lib.js": [],
       "dist/resources/content-safety.js": [],
+      "dist/resources/credential-collection-query.js": [],
       "dist/resources/dcr-gate.js": [],
       "dist/resources/dedup-cluster.js": [],
       "dist/resources/dedup.js": [],

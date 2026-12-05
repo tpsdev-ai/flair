@@ -31,6 +31,8 @@ export const REQUIRED_CASES: readonly string[] = [
   "Credential:get:collection-own",
   "Credential:get:collection-admin",
   "Credential:get:collection-token-hash-refused",
+  "Credential:get:collection-unlisted-query-refused",
+  "Credential:get:collection-listed-query",
   "Credential:get:collection-anonymous",
   "Credential:get:collection-deactivated",
   // Memory

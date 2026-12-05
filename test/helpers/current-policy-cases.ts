@@ -178,6 +178,28 @@ async function seedCredentials(f: PolicyFixture): Promise<{ a: string[]; b: stri
   return { a: [f.markers.aCredential, ...a], b: [f.markers.bCredential, ...b] };
 }
 
+/** The 400 for a collection read query that names an unlisted attribute or has an unrecognised shape. */
+const CREDENTIAL_QUERY_REFUSED = JSON.stringify({
+  error: "unsupported_query",
+  message: "a Credential collection query filters, sorts and selects only these attributes: id, principalId, kind, label, status, tokenPrefix, webauthnCredentialId, webauthnPublicKey, webauthnAaguid, webauthnTransports, webauthnCounter, idpProvider, idpSubject, idpEmail, createdAt, lastUsedAt, updatedAt",
+});
+
+/** A credential collection read's JSON rows: no token hash of `markers`, then status 200 and an array. */
+async function collectionRows(f: PolicyFixture, what: string, caller: Caller, path: string, markers: string[]): Promise<any[]> {
+  const a = await f.request(caller, "GET", path);
+  for (const m of markers) carriesNo(a, `hash-${m}`, what);
+  check(!a.text.includes("tokenHash"), `${what}: the response carries a tokenHash field`);
+  check(a.status === 200, `${what} answered ${a.status} ${a.text.slice(0, 200)}`);
+  const rows = JSON.parse(a.text);
+  check(Array.isArray(rows), `${what}: the response is not an array`);
+  return rows;
+}
+
+/** The markers in `markers` that label `rows`, in row order. */
+function labelsIn(rows: any[], markers: readonly string[]): string[] {
+  return rows.map((row) => row.label).filter((label) => markers.includes(label));
+}
+
 /** A collection read: no marker in `withheld` and no token hash, then status 200 and every marker in `carried`. */
 async function collectionRead(f: PolicyFixture, what: string, caller: Caller, path: string, carried: string[], withheld: string[]): Promise<void> {
   const a = await f.request(caller, "GET", path);
@@ -371,13 +393,56 @@ export const RECORD_CASES: readonly PolicyCase[] = [
   },
   {
     id: "Credential:get:collection-token-hash-refused", registration: "Credential", verb: "get", kind: "refused",
-    title: "a collection read that selects tokenHash is refused",
+    title: "a collection read that filters, sorts or selects on tokenHash is refused, for an agent and for administrators",
     async run(f) {
-      const hashes = [f.markers.aCredential, f.markers.bCredential].map((m) => `hash-${m}`);
-      for (const [who, caller] of [["A", f.a], ["operator", "operator"]] as const) {
-        for (const query of ["select(tokenHash)", "select(id,tokenHash)", "select([id,tokenHash])"]) {
-          await refusedRead(f, `${who} collection read with ${query}`, caller, `/Credential/?${query}`, hashes, 400, '{"error":"tokenHash cannot be selected"}');
+      const { a, b } = await seedCredentials(f);
+      const hashes = [...a, ...b].map((m) => `hash-${m}`);
+      for (const [who, caller, hash] of [["A", f.a, `hash-${a[0]}`], ["operator", "operator", `hash-${b[0]}`], ["admin agent", f.m, `hash-${b[0]}`]] as const) {
+        for (const query of [
+          "tokenHash=sw=hash-", "tokenHash=ge=hash-", `tokenHash=${enc(hash)}`,
+          `(kind=idp|tokenHash=${enc(hash)})`, `status=active&(kind=idp|(label=x&tokenHash=${enc(hash)}))`,
+          "sort(tokenHash)", "sort(+label,-tokenHash)",
+          "select(tokenHash)", "select(id,tokenHash)", "select([id,tokenHash])", "select(id,[tokenHash])", "select(id,[label,[tokenHash]])",
+        ]) {
+          await refusedRead(f, `${who} collection read with ${query}`, caller, `/Credential/?${query}`, hashes, 400, CREDENTIAL_QUERY_REFUSED);
         }
+      }
+    },
+  },
+  {
+    id: "Credential:get:collection-unlisted-query-refused", registration: "Credential", verb: "get", kind: "refused",
+    title: "a collection read naming an unknown attribute, or in an unrecognised query shape, is refused, for an agent and for administrators",
+    async run(f) {
+      const { a, b } = await seedCredentials(f);
+      for (const [who, caller] of [["A", f.a], ["operator", "operator"], ["admin agent", f.m]] as const) {
+        // `kind[...]` is a named condition group; both attributes are listed
+        for (const query of ["notAnAttribute==x", "kind[status=active]"]) {
+          await refusedRead(f, `${who} collection read with ${query}`, caller, `/Credential/?${query}`, [...a, ...b], 400, CREDENTIAL_QUERY_REFUSED);
+        }
+      }
+    },
+  },
+  {
+    id: "Credential:get:collection-listed-query", registration: "Credential", verb: "get", kind: "allowed",
+    title: "a collection read filters, sorts and selects on listed attributes, owner-scoped for an agent",
+    async run(f) {
+      const { a, b } = await seedCredentials(f);
+      const desc = (markers: string[]) => [...markers].sort().reverse();
+      for (const [who, caller, scoped, own, others] of [["A", f.a, true, a, b], ["operator", "operator", false, [...a, ...b], []], ["admin agent", f.m, false, [...a, ...b], []]] as const) {
+        const all = [...own, ...others];
+        const target = own[1];
+        // `label==x` is a parsed condition; a plain `label=x` pair is not passed to an agent's owner-scoped search
+        await collectionRead(f, `${who} collection read filtered on label`, caller, `/Credential/?label==${enc(target)}`, [target], all.filter((m) => m !== target));
+        const sorted = await collectionRows(f, `${who} collection read sorted on label`, caller, "/Credential/?status=active&sort(-label)", all);
+        if (scoped) check(sorted.every((row) => row.principalId === f.a.id), `${who} sorted read carries a row of another principal`);
+        check(labelsIn(sorted, others).length === 0, `${who} sorted read carries another principal's credential`);
+        const order = labelsIn(sorted, [...own]);
+        check(JSON.stringify(order) === JSON.stringify(desc([...own])), `${who} sorted read order is ${order.join(",")}`);
+        const selected = await collectionRows(f, `${who} collection read selecting [id,label]`, caller, "/Credential/?status=active&select([id,label])", all);
+        check(selected.every((row) => Array.isArray(row) && row.length === 2), `${who} [id,label] rows are not two-value arrays`);
+        const labels = selected.map((row) => row[1]);
+        for (const m of own) check(labels.includes(m), `${who} [id,label] read lacks ${m}`);
+        for (const m of others) check(!labels.includes(m), `${who} [id,label] read carries ${m}`);
       }
     },
   },

@@ -42,13 +42,13 @@ describe("current-policy coverage contract", () => {
 
   test("the pinned required cases are exactly the defined cases, each named by a manifest", () => {
     expect(requiredCaseDiffs(manifest())).toEqual([]);
-    expect(REQUIRED_CASES.length).toBe(120);
-    expect(requiredCaseIds(["Agent", "Credential", "Memory", "Soul"], REQUIRED_CASES, "rest").length + requiredCaseIds(["WorkspaceState", "MemoryHostSource", "InstructionVersion", "SemanticSearch", "BootstrapMemories", "MemoryMaintenance"], REQUIRED_CASES, "rest").length).toBe(90);
+    expect(REQUIRED_CASES.length).toBe(122);
+    expect(requiredCaseIds(["Agent", "Credential", "Memory", "Soul"], REQUIRED_CASES, "rest").length + requiredCaseIds(["WorkspaceState", "MemoryHostSource", "InstructionVersion", "SemanticSearch", "BootstrapMemories", "MemoryMaintenance"], REQUIRED_CASES, "rest").length).toBe(92);
     expect(requiredCaseIds(STREAM_REGISTRATIONS, REQUIRED_CASES, "stream").length).toBe(10);
     expect(requiredCaseIds(PROTOCOL_REGISTRATIONS).length).toBe(14);
     expect(requiredCaseIds(["mcp"]).length).toBe(4);
     expect(requiredCaseIds(["stdio"]).length).toBe(2);
-    expect(requiredCaseIds(CASED_REGISTRATIONS).length).toBe(114);
+    expect(requiredCaseIds(CASED_REGISTRATIONS).length).toBe(116);
   });
 
   test("the protocol cases are marked in the surface manifest, and the A2A cases also in the registration coverage", () => {
