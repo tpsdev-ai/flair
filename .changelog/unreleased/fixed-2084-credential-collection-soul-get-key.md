@@ -2,6 +2,7 @@
   A collection read returns an agent's own credentials, and other principals'
   credentials to an administrator, without token hashes. Collection reads
   accept filters, sorts and selections on the listed non-secret attributes
-  only; others are refused with 400. `soul_get` takes a `key` of 1 to 256
-  characters on native `/mcp` and stdio `flair-mcp`; an empty, longer or
-  non-string key gets an argument error (-32602).
+  only; others, and queries that do not parse, are refused with 400.
+  `soul_get` takes a `key` of 1 to 256 Unicode code points on native `/mcp`
+  and stdio `flair-mcp`; an empty, longer or non-string key gets an argument
+  error (-32602).

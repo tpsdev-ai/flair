@@ -3,6 +3,8 @@
  *
  * Pure data + types: name, description, inputSchema, output shape, and
  * reviewed surface flags. No Harper, no FlairClient, no Zod, no HTTP.
+ * stringLengthProblem() is the declared string-length check native /mcp and the
+ * flair-mcp stdio adapter both apply.
  *
  * The server TOOLS registry binds each native descriptor to its Harper impl.
  * The flair-mcp stdio adapter binds each stdio descriptor to a FlairClient
@@ -20,7 +22,7 @@ export interface JsonSchemaObject {
 export interface JsonSchemaProperty {
   type?: string;
   description?: string;
-  /** For a string: its least and greatest JavaScript `length`. */
+  /** For a string: its least and greatest length in Unicode code points (stringLength). */
   minLength?: number;
   maxLength?: number;
   enum?: string[];
@@ -95,6 +97,25 @@ export function toStdioMcpToolDef(d: ToolDescriptor): McpToolDef {
   };
 }
 
+/** A string's length in Unicode code points: the unit of `minLength` and `maxLength`. */
+export function stringLength(value: string): number {
+  let length = 0;
+  for (const _ of value) length++;
+  return length;
+}
+
+/** Why a string argument is outside its declared `minLength`/`maxLength` (counted by stringLength), or null. */
+export function stringLengthProblem(value: string, prop: JsonSchemaProperty): string | null {
+  const length = stringLength(value);
+  if (typeof prop.minLength === "number" && length < prop.minLength) {
+    return `length must be at least ${prop.minLength} Unicode code point${prop.minLength === 1 ? "" : "s"}`;
+  }
+  if (typeof prop.maxLength === "number" && length > prop.maxLength) {
+    return `length must be at most ${prop.maxLength} Unicode code points`;
+  }
+  return null;
+}
+
 export function descriptorNames(descriptors: readonly ToolDescriptor[]): string[] {
   return descriptors.map((d) => d.name);
 }
@@ -112,7 +133,8 @@ export const DURABILITY_CAVEAT =
   "No tier adds a flush, fsync, backup or replica acknowledgement: an explicit delete (owner or admin) or a store failure can end any of them.";
 
 /**
- * The greatest `soul_get` key length. soul_get looks up `${agentId}:${key}`,
+ * The greatest `soul_get` key length, in Unicode code points (stringLength).
+ * soul_get looks up `${agentId}:${key}`,
  * and Harper 5.3.6 refuses a primary key over 1978 bytes
  * (dist/resources/Table.js, MAX_KEY_BYTES and checkValidId).
  */
@@ -595,7 +617,7 @@ export const TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
           "type": "string",
           "minLength": 1,
           "maxLength": SOUL_KEY_MAX_LENGTH,
-          "description": `Entry key, 1 to ${SOUL_KEY_MAX_LENGTH} characters`
+          "description": `Entry key, 1 to ${SOUL_KEY_MAX_LENGTH} Unicode code points`
         }
       },
       "required": [

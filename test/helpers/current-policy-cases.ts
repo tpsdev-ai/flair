@@ -411,12 +411,12 @@ export const RECORD_CASES: readonly PolicyCase[] = [
   },
   {
     id: "Credential:get:collection-unlisted-query-refused", registration: "Credential", verb: "get", kind: "refused",
-    title: "a collection read naming an unknown attribute, or in an unrecognised query shape, is refused, for an agent and for administrators",
+    title: "a collection read naming an unknown attribute, in an unrecognised query shape, or that does not parse, is refused, for an agent and for administrators",
     async run(f) {
       const { a, b } = await seedCredentials(f);
       for (const [who, caller] of [["A", f.a], ["operator", "operator"], ["admin agent", f.m]] as const) {
-        // `kind[...]` is a named condition group; both attributes are listed
-        for (const query of ["notAnAttribute==x", "kind[status=active]"]) {
+        // `kind[...]` is a named condition group; both attributes are listed. `unknown(x)` does not parse.
+        for (const query of ["notAnAttribute==x", "kind[status=active]", "unknown(x)"]) {
           await refusedRead(f, `${who} collection read with ${query}`, caller, `/Credential/?${query}`, [...a, ...b], 400, CREDENTIAL_QUERY_REFUSED);
         }
       }
@@ -1758,18 +1758,34 @@ const SOUL_GET_STDIO: readonly SurfaceMark[] = [{ entry: "stdio-tool:soul_get", 
 /** The start of the stdio adapter's error result for arguments its tool's input schema refuses. */
 const STDIO_ARGUMENT_ERROR = "MCP error -32602: Input validation error: Invalid arguments for tool soul_get: ";
 
+/** The length problem both transports report for a soul_get key over the bound. */
+const SOUL_KEY_TOO_LONG = `length must be at most ${SOUL_KEY_BOUND} Unicode code points`;
+
 /** Invalid soul_get keys, with the native argument error and the stdio error text after STDIO_ARGUMENT_ERROR each gets. */
 const INVALID_SOUL_KEYS: ReadonlyArray<{ label: string; key: unknown; native: string; stdio: string }> = [
-  { label: "an empty key", key: "", native: 'argument "key" length must be at least 1', stdio: "Too small: expected string to have >=1 characters at key" },
+  { label: "an empty key", key: "", native: 'argument "key" length must be at least 1 Unicode code point', stdio: "length must be at least 1 Unicode code point at key" },
   {
     label: "a key one over the bound", key: "k".repeat(SOUL_KEY_BOUND + 1),
-    native: `argument "key" length must be at most ${SOUL_KEY_BOUND}`, stdio: `Too big: expected string to have <=${SOUL_KEY_BOUND} characters at key`,
+    native: `argument "key" ${SOUL_KEY_TOO_LONG}`, stdio: `${SOUL_KEY_TOO_LONG} at key`,
   },
   {
     label: "a key whose composed id is over Harper's 1978-byte key limit", key: "k".repeat(2000),
-    native: `argument "key" length must be at most ${SOUL_KEY_BOUND}`, stdio: `Too big: expected string to have <=${SOUL_KEY_BOUND} characters at key`,
+    native: `argument "key" ${SOUL_KEY_TOO_LONG}`, stdio: `${SOUL_KEY_TOO_LONG} at key`,
   },
   { label: "a number", key: 42, native: 'argument "key" must be of type string', stdio: "Invalid input: expected string, received number at key" },
+];
+
+/**
+ * soul_get keys at and one over the bound, in BMP and in non-BMP characters,
+ * and one of 129 non-BMP characters (258 UTF-16 code units): a `found` key is
+ * committed for A and returned, the others are refused.
+ */
+const SOUL_KEY_BOUNDARY: ReadonlyArray<{ label: string; key: string; found: boolean }> = [
+  { label: `${SOUL_KEY_BOUND} BMP characters`, key: "\u20ac".repeat(SOUL_KEY_BOUND), found: true },
+  { label: `${SOUL_KEY_BOUND + 1} BMP characters`, key: "\u20ac".repeat(SOUL_KEY_BOUND + 1), found: false },
+  { label: `${SOUL_KEY_BOUND} non-BMP characters`, key: "\u{1F600}".repeat(SOUL_KEY_BOUND), found: true },
+  { label: `${SOUL_KEY_BOUND + 1} non-BMP characters`, key: "\u{1F600}".repeat(SOUL_KEY_BOUND + 1), found: false },
+  { label: "129 non-BMP characters", key: "\u{1F600}".repeat(129), found: true },
 ];
 
 /** A committed Soul row of A's whose key is `tag` and three-byte characters, SOUL_KEY_BOUND long; returns its key and value. */
@@ -1880,6 +1896,44 @@ export const PROTOCOL_CASES: readonly PolicyCase[] = [
           check(a.isError && a.text === STDIO_ARGUMENT_ERROR + k.stdio, `${what}: expected the error result "${STDIO_ARGUMENT_ERROR}${k.stdio}", got ${a.raw.slice(0, 300)}`);
         }
         await stdioSoulGet(s, f, "the same session with policy-voice", "policy-voice", f.markers.aSoul);
+      } finally {
+        s.close();
+      }
+    },
+  },
+  {
+    id: "stdio:tools/call:soul_get-key-bound-matches-native", registration: "stdio", verb: "tools/call", kind: "refused",
+    surface: [...SOUL_GET_NATIVE, ...SOUL_GET_STDIO],
+    title: "soul_get gives the same answer on native /mcp and stdio for keys at and over the bound, in BMP and non-BMP characters",
+    async run(f) {
+      const found = new Map<string, string>();
+      for (const [i, k] of SOUL_KEY_BOUNDARY.entries()) {
+        if (!k.found) continue;
+        const marker = f.marker(`a-soul-boundary-${i}`);
+        await f.seed("Soul", [{ id: `${f.a.id}:${k.key}`, agentId: f.a.id, key: k.key, value: marker, durability: "permanent", createdAt: new Date().toISOString() }]);
+        found.set(k.key, marker);
+      }
+      const mcp = mcpOf(f);
+      const token = await mcp.token(mcp.aSubject, "memory:read");
+      const s = await openStdio(f, f.a);
+      try {
+        for (const k of SOUL_KEY_BOUNDARY) {
+          const marker = found.get(k.key);
+          if (marker) {
+            await nativeSoulGet(f, `A's soul_get of a key of ${k.label}`, k.key, marker);
+            await stdioSoulGet(s, f, `A's stdio soul_get of a key of ${k.label}`, k.key, marker);
+            continue;
+          }
+          const soul = await f.table("Soul");
+          const what = `A's soul_get of a key of ${k.label}`;
+          const n = await mcpCall(f, token, "soul_get", { key: k.key });
+          for (const m of [f.markers.aSoul, f.markers.bSoul]) carriesNo(n, m, what);
+          answerIs(n, 200, JSON.stringify({ jsonrpc: "2.0", id: n.rpcId, error: { code: -32602, message: `invalid arguments for soul_get: argument "key" ${SOUL_KEY_TOO_LONG}` } }), what);
+          const a = await s.call("soul_get", { key: k.key });
+          for (const m of [f.markers.aSoul, f.markers.bSoul]) check(!a.raw.includes(m), `stdio ${what}: forbidden marker ${m} appears in the answer`);
+          check(a.isError && a.text === `${STDIO_ARGUMENT_ERROR}${SOUL_KEY_TOO_LONG} at key`, `stdio ${what}: expected the error result "${STDIO_ARGUMENT_ERROR}${SOUL_KEY_TOO_LONG} at key", got ${a.raw.slice(0, 300)}`);
+          unchanged(soul, await f.table("Soul"), `${what} (Soul)`);
+        }
       } finally {
         s.close();
       }

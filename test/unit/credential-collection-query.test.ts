@@ -59,6 +59,7 @@ describe("credentialCollectionQueryAllowed — conditions", () => {
       { conditions: [cond(null)] },
       { conditions: [cond("createdAt", { chainedConditions: [{ attribute: null, chainedConditions: [] }] })] },
       { conditions: [cond("kind")], operator: "xor" },
+      { conditions: [cond("kind")], parseError: new Error("unknown query function call") },
       { conditions: 5 },
       new URLSearchParams("principalId=x"),
     ]) expect(allowed(target)).toBe(false);

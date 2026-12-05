@@ -30,7 +30,7 @@ const getOutcomes: Array<[string, number | readonly number[], string]> = [
   ["AutoPromoteCandidates", 404, "resources/AutoPromoteCandidates.ts:59: no get/search/allowRead override"],
   ["BootstrapMemories", 404, "resources/MemoryBootstrap.ts:316: no get/search/allowRead override"],
   ["ConsolidateMemories", 404, "resources/MemoryConsolidate.ts:24: no get/search/allowRead override"],
-  ["Credential", 200, "resources/Credential.ts:130: allowRead allowVerified; get:208 delegates collection to owner-scoped search:187"],
+  ["Credential", 200, "resources/Credential.ts:113: allowRead allowVerified; get:191 delegates collection to owner-scoped search:170"],
   ["FederationInstance", 403, "resources/Federation.ts:262: allowRead allowAdmin refuses before get:266; no search"],
   ["FederationPair", 404, "resources/Federation.ts:459: no get/search/allowRead override"],
   ["FederationPeers", 403, "resources/Federation.ts:1024: allowRead allowAdmin refuses before get:1028; no search"],

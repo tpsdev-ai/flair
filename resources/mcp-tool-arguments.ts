@@ -15,13 +15,15 @@
  *   - when the schema declares an `id` argument, it is a non-empty string (ids
  *     address one record);
  *   - a string argument whose property declares `minLength` or `maxLength`
- *     has a JavaScript `length` within them.
+ *     has a length within them in Unicode code points: the descriptors'
+ *     stringLengthProblem(), which the stdio adapter applies too.
  * Properties the schema does not declare, and enum values, are left to the
  * tool, as before. withoutNullArguments() then drops null-valued properties so
  * a tool never forwards a null where its schema declares a type.
  */
 
 import { protoSafeRecord } from "../src/lib/proto-safe-record.js";
+import { stringLengthProblem } from "./tool-descriptors/index.js";
 
 type JsonType = "string" | "number" | "integer" | "boolean" | "array" | "object" | "null";
 
@@ -67,12 +69,8 @@ export function checkToolArguments(schema: any, args: unknown): string | null {
       if (bad >= 0) return `argument "${name}" item ${bad} must be of type ${prop.items.type}`;
     }
     if (typeof v === "string") {
-      if (typeof prop?.minLength === "number" && v.length < prop.minLength) {
-        return `argument "${name}" length must be at least ${prop.minLength}`;
-      }
-      if (typeof prop?.maxLength === "number" && v.length > prop.maxLength) {
-        return `argument "${name}" length must be at most ${prop.maxLength}`;
-      }
+      const problem = stringLengthProblem(v, prop ?? {});
+      if (problem) return `argument "${name}" ${problem}`;
     }
   }
   if ("id" in props && obj.id !== undefined && obj.id !== null

@@ -129,6 +129,7 @@ export const REQUIRED_CASES: readonly string[] = [
   // Stdio MCP tools/call
   "stdio:tools/call:soul_get-own-key",
   "stdio:tools/call:soul_get-invalid-key-refused",
+  "stdio:tools/call:soul_get-key-bound-matches-native",
   // A2A JSON-RPC through /a2a
   "a2a:post:exchange",
   "a2a:post:send-as-other-refused",

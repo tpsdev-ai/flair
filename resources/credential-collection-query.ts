@@ -6,8 +6,9 @@
  * parsed request target in the forms Harper 5.3.6 produces and reads
  * (dist/resources/search.js parseQuery and RequestTarget.js; the condition,
  * sort and select forms Table.search reads) and returns false for any other
- * attribute and for any shape it does not recognise. Credential.get() checks it
- * before search() runs. The by-id read is not affected.
+ * attribute, for any shape it does not recognise, and for a query Harper could
+ * not parse (`parseError`). Credential.get() checks it before search() runs.
+ * The by-id read is not affected.
  */
 
 /**
@@ -115,6 +116,7 @@ function selectAllowed(select: unknown, depth: number): boolean {
  */
 export function credentialCollectionQueryAllowed(target: any): boolean {
   if (!target || typeof target !== "object" || !OPERATORS.has(target.operator)) return false;
+  if (target.parseError) return false;
   // Table.search reads `conditions`, or the query-string pairs when the query needed no parsing.
   const conditions = target.conditions
     ? target.conditions
