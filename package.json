@@ -71,7 +71,7 @@
     "jose": "6.2.2",
     "js-yaml": "^4.3.2",
     "semver": "^7.8.5",
-    "tar": "8.0.1",
+    "tar": "8.0.2",
     "tweetnacl": "1.0.3"
   },
   "overrides": {
