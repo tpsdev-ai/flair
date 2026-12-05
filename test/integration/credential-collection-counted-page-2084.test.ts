@@ -20,9 +20,12 @@ function mkAgent(id: string): TestAgent {
 
 const sfx = Date.now().toString(36);
 const AGENT = mkAgent(`ccq-page-agent-${sfx}`);
+const OTHER = mkAgent(`ccq-page-other-agent-${sfx}`);
 const TOKEN_HASH = `token-hash-${sfx}`;
 const ROW_A = `ccq-page-a-${sfx}`;
 const ROW_B = `ccq-page-b-${sfx}`;
+// Another principal's rows; their ids sort before AGENT's.
+const OTHER_ROWS = [1, 2, 3].map((n) => `ccq-other-${n}-${sfx}`);
 
 let harper: HarperInstance;
 
@@ -56,13 +59,16 @@ beforeAll(async () => {
   const now = new Date().toISOString();
   await ops({
     operation: "insert", database: "flair", table: "Agent",
-    records: [{ id: AGENT.id, name: AGENT.id, kind: "agent", type: "agent", role: "agent", status: "active", publicKey: AGENT.publicKey, createdAt: now, updatedAt: now }],
+    records: [AGENT, OTHER].map((agent) => ({
+      id: agent.id, name: agent.id, kind: "agent", type: "agent", role: "agent", status: "active", publicKey: agent.publicKey, createdAt: now, updatedAt: now,
+    })),
+  });
+  const credential = (id: string, principalId: string) => ({
+    id, principalId, kind: "bearer-token", label: id, status: "active", tokenHash: TOKEN_HASH, createdAt: now, updatedAt: now,
   });
   await ops({
     operation: "insert", database: "flair", table: "Credential",
-    records: [ROW_A, ROW_B].map((id) => ({
-      id, principalId: AGENT.id, kind: "bearer-token", label: id, status: "active", tokenHash: TOKEN_HASH, createdAt: now, updatedAt: now,
-    })),
+    records: [...[ROW_A, ROW_B].map((id) => credential(id, AGENT.id)), ...OTHER_ROWS.map((id) => credential(id, OTHER.id))],
   });
 }, 240_000);
 
@@ -74,13 +80,29 @@ describe("Credential collection reads with a requested count", () => {
   test("a counted read answers with Content-Range and Preference-Applied and sanitized rows", async () => {
     const res = await signedGet(AGENT, "/Credential/?limit(1)", { Prefer: "count=estimated" });
     expect(res.status, res.text).toBe(200);
-    expect(res.headers.get("content-range")).toMatch(/^items \d+-\d+\/(\d+|\*)$/);
+    expect(res.headers.get("content-range")).toBe("items 0-0/2");
     expect(res.headers.get("preference-applied")).toBe("count=estimated");
     const rows = JSON.parse(res.text);
     expect(Array.isArray(rows)).toBe(true);
     expect(rows.length).toBe(1);
+    expect([ROW_A, ROW_B]).toContain(rows[0].id);
     for (const row of rows) expect(row.tokenHash).toBeUndefined();
     expect(JSON.stringify(rows)).not.toContain(TOKEN_HASH);
+  }, 60_000);
+
+  // Flair's REST mount does not set Harper's `exactCount`, so Harper applies
+  // count=exact as count=estimated; the total for the owner condition is the
+  // principalId index's count for the caller.
+  test("a counted read returns and counts the caller's credentials and no other principal's", async () => {
+    for (const mode of ["exact", "estimated"]) {
+      const res = await signedGet(AGENT, "/Credential/?limit(10)", { Prefer: `count=${mode}` });
+      expect(res.status, res.text).toBe(200);
+      expect(res.headers.get("content-range"), `count=${mode}`).toBe("items 0-1/2");
+      expect(res.headers.get("preference-applied"), `count=${mode}`).toBe("count=estimated");
+      const rows = JSON.parse(res.text);
+      expect(rows.map((row: any) => row.id).sort(), `count=${mode}`).toEqual([ROW_A, ROW_B].sort());
+      for (const row of rows) expect(row.tokenHash).toBeUndefined();
+    }
   }, 60_000);
 
   test("a plain read answers with sanitized rows and no count headers", async () => {

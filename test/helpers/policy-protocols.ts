@@ -72,7 +72,8 @@ export interface StdioSession {
  * Start the stdio MCP adapter as `agent` against the fixture's Harper (a
  * scratch HOME holding the agent's signing key) and initialize the session.
  * `adapterEntry` replaces the built adapter entry a test runs. A request
- * without an answer in 30 s throws StreamPrerequisiteError.
+ * without an answer in 30 s throws StreamPrerequisiteError, as does a request
+ * pending or made after the adapter process emits an error.
  */
 export async function openStdio(f: PolicyFixture, agent: Principal, adapterEntry?: string): Promise<StdioSession> {
   assertOwnInstance(f.harper);
@@ -87,6 +88,14 @@ export async function openStdio(f: PolicyFixture, agent: Principal, adapterEntry
     env: { PATH: process.env.PATH ?? "", HOME: home, FLAIR_URL: f.harper.httpURL, FLAIR_AGENT_ID: agent.id, FLAIR_KEY_PATH: keyPath, FLAIR_MCP_PARENT_POLL_MS: "30000" },
     stdio: ["pipe", "pipe", "pipe"],
     timeout: 120_000,
+  });
+  let childError: string | undefined;
+  const failures = new Map<number, (message: string) => void>();
+  child.on("error", (err: Error) => {
+    // A spawn failure surfaces here; pending requests reject now.
+    const message = err?.message ?? String(err);
+    childError = message;
+    for (const fail of [...failures.values()]) fail(message);
   });
   let stdinError = "";
   child.stdin.on("error", (err: Error) => {
@@ -126,13 +135,23 @@ export async function openStdio(f: PolicyFixture, agent: Principal, adapterEntry
     }
   });
   const request = (method: string, params: unknown) => new Promise<{ msg: any; raw: string }>((resolve, reject) => {
+    const processFailure = (message: string) => new StreamPrerequisiteError(`stdio ${method}: adapter process error: ${message}`);
+    if (childError !== undefined) return reject(processFailure(childError));
     const id = ++seq;
     const t = setTimeout(() => {
       waiting.delete(id);
+      failures.delete(id);
       reject(new StreamPrerequisiteError(`stdio ${method}: no answer in 30000 ms; stderr: ${stderr.slice(-400)}${stdinError ? `; stdin: ${stdinError}` : ""}`));
     }, 30_000);
+    failures.set(id, (message) => {
+      clearTimeout(t);
+      waiting.delete(id);
+      failures.delete(id);
+      reject(processFailure(message));
+    });
     waiting.set(id, (msg, raw) => {
       clearTimeout(t);
+      failures.delete(id);
       resolve({ msg, raw });
     });
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");

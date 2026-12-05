@@ -146,4 +146,49 @@ describe("withoutTokenHash", () => {
     expect(safe).toEqual([{ id: "c" }]);
     expect((safe as any).recordCount).toBe(3);
   });
+
+  const ROWS = [
+    { id: "c1", principalId: "agent-a", kind: "bearer-token", label: "one", tokenHash: "h1" },
+    { id: "c2", principalId: "agent-a", kind: "webauthn", label: "two", tokenHash: "h2", webauthnCounter: 3 },
+    { id: "c3", principalId: "agent-a", kind: "idp", tokenHash: "h3", idpSubject: "s" },
+  ];
+  const SAFE_ROWS = ROWS.map(({ tokenHash, ...safe }) => safe);
+
+  /** Asserts `withoutTokenHashes(source)` is an async stream that pulls no source row before the first read, one on it, and strips tokenHash. */
+  async function expectStrippedStream(source: AsyncIterable<unknown> | Iterable<unknown>, pulled: () => number) {
+    const result = withoutTokenHashes(source, undefined);
+    expect(pulled()).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pulled()).toBe(0);
+    expect(Array.isArray(result)).toBe(false);
+    const stream = result as AsyncGenerator<unknown>;
+    expect(typeof stream[Symbol.asyncIterator]).toBe("function");
+    const first = await stream.next();
+    expect(pulled()).toBe(1);
+    const rows: unknown[] = [first.value];
+    for await (const row of stream) rows.push(row);
+    expect(rows).toStrictEqual(SAFE_ROWS);
+    expect(pulled()).toBe(ROWS.length);
+  }
+
+  test("a non-array async iterable is streamed lazily without tokenHash", async () => {
+    let pulled = 0;
+    const source: AsyncIterable<unknown> = {
+      [Symbol.asyncIterator]() {
+        let i = 0;
+        return {
+          next: async () => i < ROWS.length ? (pulled++, { value: ROWS[i++], done: false }) : { value: undefined, done: true },
+        };
+      },
+    };
+    await expectStrippedStream(source, () => pulled);
+  }, 5_000);
+
+  test("a sync generator is streamed lazily without tokenHash", async () => {
+    let pulled = 0;
+    const source = (function* () {
+      for (const row of ROWS) { pulled++; yield row; }
+    })();
+    await expectStrippedStream(source, () => pulled);
+  }, 5_000);
 });
