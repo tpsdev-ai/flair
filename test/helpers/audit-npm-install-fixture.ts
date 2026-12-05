@@ -11,6 +11,8 @@ export const REPO_ROOT = join(import.meta.dir, "..", "..");
 export const ALLOWLIST = JSON.parse(
   readFileSync(join(REPO_ROOT, ".github", "audit-allowlist.json"), "utf8"),
 );
+/** The repository's bun.lock, which a fixture repo gets unless a case writes its own. */
+export const REPO_BUN_LOCK = readFileSync(join(REPO_ROOT, "bun.lock"), "utf8");
 export const CONSUMER_INPUTS = [
   { flag: "--npm-install-prefix", source: "npm-install", pkg: "@tpsdev-ai/flair", dir: "." },
   { flag: "--adk-npm-install-prefix", source: "npm-install-adk", pkg: "@tpsdev-ai/adk-flair", dir: "packages/adk-flair-js" },
@@ -124,15 +126,28 @@ export interface GateOptions {
   historyDate?: string;
   /** Runs after the fixture is written, for the negative cases' damage. */
   after?: (root: string, prefixes: Record<string, string>) => void;
+  /** The fixture's bun.lock text (default: the repository's); null writes none. */
+  lock?: string | null;
+  /** The allowlist file's raw text, in place of one built from `entries`. */
+  allowlistText?: string;
+  /** The gate's working directory (default: the test's). */
+  cwd?: (root: string) => string;
 }
+
+/** The runtime the gate runs under: AUDIT_GATE_FIXTURE_RUNTIME when set, else the test's own. */
+const GATE_RUNTIME = process.env.AUDIT_GATE_FIXTURE_RUNTIME || process.execPath;
 
 /** Runs the gate over a fixture repo; returns the spawn result. */
 export function runGate(opts: GateOptions) {
   const root = mkdtempSync(join(tmpdir(), "flair-npm-install-"));
   try {
     for (const dir of ["scripts", ".github", "bin", "home", "tmp"]) mkdirSync(join(root, dir), { recursive: true });
-    writeFileSync(join(root, ".github/audit-allowlist.json"), JSON.stringify({ policy: ALLOWLIST.policy, entries: opts.entries }));
+    writeFileSync(
+      join(root, ".github/audit-allowlist.json"),
+      opts.allowlistText ?? JSON.stringify({ policy: ALLOWLIST.policy, entries: opts.entries }),
+    );
     commitAllowlistHistory(root, opts.historyDate ?? "2026-12-02T12:00:00Z");
+    if (opts.lock !== null) writeFileSync(join(root, "bun.lock"), opts.lock ?? REPO_BUN_LOCK);
     const prefixes: Record<string, string> = Object.fromEntries(
       CONSUMER_INPUTS.map(({ source }) => [source, join(root, `prefix-${source}`)]),
     );
@@ -151,12 +166,13 @@ export function runGate(opts: GateOptions) {
     chmodSync(join(root, "bin/bun"), 0o755);
     writeFileSync(join(root, "offline.mjs"), "globalThis.fetch = async () => { throw new Error('fixture offline'); };\n");
     opts.after?.(root, prefixes);
-    return spawnSync(process.execPath, [
+    return spawnSync(GATE_RUNTIME, [
       "--import", join(root, "offline.mjs"), join(root, "scripts/audit-gate.mjs"),
       ...CONSUMER_INPUTS.flatMap((i) => [i.flag, prefixes[i.source]!]),
     ], {
       encoding: "utf8",
       timeout: 30_000,
+      cwd: opts.cwd?.(root),
       env: {
         ...process.env,
         PATH: `${join(root, "bin")}:${process.env.PATH}`,

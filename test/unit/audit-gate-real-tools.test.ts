@@ -245,7 +245,7 @@ async function refusedRegistry(): Promise<Registry> {
 }
 
 const BUN_LOCK = `{
-  "lockfileVersion": 1,
+  "lockfileVersion": 3,
   "configVersion": 1,
   "workspaces": {
     "": {

@@ -1,4 +1,5 @@
-import { pinFixtureHistory, readFixtureHistory } from "../helpers/audit-history.ts";
+import { copyAuditGate, pinFixtureHistory, readFixtureHistory } from "../helpers/audit-history.ts";
+import { bunLockText } from "../helpers/audit-bun-lock.ts";
 import { describe, it, expect } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -286,7 +287,8 @@ describe("the four added consumer-install inputs, stand-in tools (flair#2757)", 
     const root = mkdtempSync(join(tmpdir(), "flair-audit-consumers-"));
     try {
       for (const dir of ["scripts", ".github", "bin", "home", "tmp"]) mkdirSync(join(root, dir));
-      writeFileSync(join(root, "scripts/audit-gate.mjs"), readFileSync(join(REPO_ROOT, "scripts/audit-gate.mjs")));
+      copyAuditGate(root);
+      writeFileSync(join(root, "bun.lock"), bunLockText());
       writeFileSync(join(root, ".github/audit-allowlist.json"), JSON.stringify({
         policy: ALLOWLIST.policy, entries: opts.entries ?? [],
       }));
@@ -755,7 +757,8 @@ describe("vendor-pinned npm-install nodes", () => {
         }));
         writeFileSync(join(tree, harperNode, "package.json"), JSON.stringify({ version: installedVersion }));
       }
-      writeFileSync(join(root, "scripts/audit-gate.mjs"), readFileSync(join(REPO_ROOT, "scripts/audit-gate.mjs")));
+      copyAuditGate(root);
+      writeFileSync(join(root, "bun.lock"), bunLockText());
       writeFileSync(join(root, ".github/audit-allowlist.json"), JSON.stringify({
         policy: ALLOWLIST.policy,
         entries: [adk ? {
@@ -1006,9 +1009,15 @@ describe("several allowlist entries for one advisory, per source and per locatio
   const RANGES: Record<string, string> = { uuid: "<11.1.1", glob: ">=9.0.0 <=14.0.1", minimatch: "<11.0.1" };
   const GHSAS: Record<string, string> = { uuid: UUID, glob: GLOB, minimatch: MINIMATCH };
 
+  /** The fixture bun.lock's one row for each package a bun entry names. */
+  const BUN_COPIES: Record<string, { key: string; version: string }[]> = {
+    glob: [{ key: "glob", version: "13.0.6" }],
+    minimatch: [{ key: "minimatch", version: "10.2.6" }],
+  };
   const entry = (ghsa: string, pkg: string, cls: string, sources: string[], introducedBy: string, extra: Record<string, unknown> = {}) => ({
     ghsa, package: pkg, severity: "moderate", class: cls, sources, approvedBy: "fixture", introducedBy,
     reason: "Fixture entry.", added: "2026-09-30", expires: "2026-10-14", removeWhen: "the fixture tree resolves a patched copy",
+    ...(sources.includes("bun") ? { bunCopies: BUN_COPIES[pkg] } : {}),
     ...extra,
   });
   const uuidEntry = (introducedBy: string, extra: Record<string, unknown> = {}) =>
@@ -1050,7 +1059,8 @@ describe("several allowlist entries for one advisory, per source and per locatio
     const root = mkdtempSync(join(tmpdir(), "flair-audit-multi-"));
     try {
       for (const dir of ["scripts", ".github", "bin", "home", "tmp"]) mkdirSync(join(root, dir));
-      writeFileSync(join(root, "scripts/audit-gate.mjs"), readFileSync(join(REPO_ROOT, "scripts/audit-gate.mjs")));
+      copyAuditGate(root);
+      writeFileSync(join(root, "bun.lock"), bunLockText({ glob: "glob@13.0.6", minimatch: "minimatch@10.2.6" }));
       writeFileSync(join(root, ".github/audit-allowlist.json"), JSON.stringify({ policy: ALLOWLIST.policy, entries: opts.entries }));
       if (opts.history !== "none") commitAllowlistHistory(root);
       if (opts.history === "unreadable") {
@@ -1353,6 +1363,7 @@ describe("cumulative allowlist lifetime (#2897)", () => {
     severity: "high",
     class: "remediation-available",
     sources: ["bun"],
+    bunCopies: [{ key: "pkg-a", version: "1.0.0" }],
     approvedBy: "fixture",
     introducedBy: "fixture -> pkg-a",
     reason: "Fixture entry.",
@@ -1957,6 +1968,7 @@ describe("pinned lifetime ceilings", () => {
     severity,
     class: "remediation-available",
     sources: ["bun"],
+    bunCopies: [{ key: "pkg-a", version: "1.0.0" }],
     approvedBy: "reviewer-a",
     introducedBy: "pkg-a -> pkg-b",
     reason: "Fixture entry for the pinned ceiling tests.",
@@ -2074,7 +2086,8 @@ describe("pinned lifetime ceilings", () => {
     const root = mkdtempSync(join(tmpdir(), "flair-audit-policy-"));
     try {
       for (const dir of ["scripts", ".github", "bin", "home", "tmp"]) mkdirSync(join(root, dir));
-      writeFileSync(join(root, "scripts/audit-gate.mjs"), readFileSync(join(REPO_ROOT, "scripts", "audit-gate.mjs")));
+      copyAuditGate(root);
+      writeFileSync(join(root, "bun.lock"), bunLockText());
       writeFileSync(join(root, ".github/audit-allowlist.json"), JSON.stringify({ policy: fixturePolicy, entries: [] }));
       commitAllowlistHistory(root);
       const prefixOf = (source: string) => join(root, `prefix-${source}`);
@@ -2598,10 +2611,8 @@ describe("the gate fails closed on a refused stage answer, stand-in tools (flair
       mkdirSync(join(root, "bin"));
       mkdirSync(join(root, "home"));
       mkdirSync(join(root, "tmp"));
-      writeFileSync(
-        join(root, "scripts/audit-gate.mjs"),
-        readFileSync(join(REPO_ROOT, "scripts", "audit-gate.mjs")),
-      );
+      copyAuditGate(root);
+      writeFileSync(join(root, "bun.lock"), bunLockText());
       writeFileSync(
         join(root, ".github/audit-allowlist.json"),
         JSON.stringify({ policy: ALLOWLIST.policy, entries: [] }),
