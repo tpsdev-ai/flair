@@ -19,10 +19,9 @@
 import { mkdirSync, writeFileSync, statSync, chmodSync, rmSync, existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { create as tarCreate, extract as tarExtract, list as tarList } from "tar";
 import type { ReadEntry } from "tar";
 import { validateSnapshotArchive } from "../lib/safe-snapshot-extract.js";
-import { MAX_DECOMPRESSION_RATIO } from "../lib/tar-limits.js";
+import { createTar, readTar } from "../lib/tar-limits.js";
 import { resolveHome } from "../lib/home.js";
 
 export const SNAPSHOT_ROOT = resolve(resolveHome(), ".flair", "snapshots");
@@ -117,10 +116,8 @@ export async function createSnapshot(opts: CreateOpts): Promise<CreateResult> {
       { mode: 0o600 },
     );
 
-    await tarCreate(
-      // strict: a vanished input must fail the snapshot, not produce one
-      // missing a record file (tar 8 defaults a missing path to a warning).
-      { gzip: true, cwd: tmpDir, file: tarballPath, portable: true, strict: true },
+    await createTar(
+      { gzip: true, cwd: tmpDir, file: tarballPath, portable: true },
       ["memories.jsonl", "soul.json", "metadata.json"],
     );
     chmodSync(tarballPath, 0o600);
@@ -208,9 +205,9 @@ export async function extractSnapshot(opts: ExtractOpts): Promise<ExtractResult>
   }
 
   const entries: ExtractEntry[] = [];
-  await tarList({
+  await readTar({
+    mode: "list",
     file: opts.snapshotPath,
-    maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
     onEntry: (e: ReadEntry) => entries.push({ path: e.path, size: e.size ?? 0 }),
   });
 
@@ -236,7 +233,7 @@ export async function extractSnapshot(opts: ExtractOpts): Promise<ExtractResult>
   // extractSnapshotSafely (see src/lib/safe-snapshot-extract.ts).
   await validateSnapshotArchive({ file: opts.snapshotPath, targetDir });
   mkdirSync(targetDir, { recursive: true, mode: 0o700 });
-  await tarExtract({ file: opts.snapshotPath, cwd: targetDir, maxDecompressionRatio: MAX_DECOMPRESSION_RATIO });
+  await readTar({ mode: "extract", file: opts.snapshotPath, cwd: targetDir });
 
   return { targetDir, entries };
 }

@@ -28,8 +28,7 @@
 
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
-import { extract as tarExtract, list as tarList } from "tar";
-import { MAX_DECOMPRESSION_RATIO } from "./tar-limits.js";
+import { readTar } from "./tar-limits.js";
 // flair#901 — the entry contract is TYPED against node-tar's own export, so a
 // property rename in a future tar release fails at COMPILE time. That is the
 // only place a rename can be caught: at runtime the defensive coercions below
@@ -217,9 +216,9 @@ export async function validateSnapshotArchive(opts: {
   const resolvedTargetDir = resolveTargetDir(opts.targetDir);
   const violations: Array<{ entryPath: string; reason: string }> = [];
   try {
-    await tarList({
+    await readTar({
+      mode: "list",
       file: opts.file,
-      maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
       // Typed against tar's ReadEntry (flair#901) — a property rename upstream
       // now fails compilation instead of coercing to ""/undefined at runtime.
       // The coercions below remain as the runtime belt, and they no longer
@@ -288,13 +287,13 @@ export async function extractSnapshotSafely(opts: {
   // ── Pass 2: extract, guarding against write-through-symlink ─────────────
   const runtimeViolations: Array<{ entryPath: string; reason: string }> = [];
   try {
-    await tarExtract({
+    await readTar({
+      mode: "extract",
       file: opts.file,
       cwd: resolvedTargetDir,
       // Load-bearing: keeps absolute symlink TARGET text verbatim. Entry-path
       // containment is our job, done above and re-checked here.
       preservePaths: true,
-      maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
       filter: (entryPath: string) => {
         const dest = resolve(resolvedTargetDir, entryPath);
         // Resolve `dest` itself, NOT dirname(dest): a real snapshot's first
