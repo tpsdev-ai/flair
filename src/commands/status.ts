@@ -1015,8 +1015,9 @@ statusCmd
     // with admin auth (so we can measure on behalf of any agent without holding
     // their keys). 15s timeout per call — bootstrap can be expensive on cold
     // caches or large memory sets. The admin password goes only through the
-    // command's credential guard (flair#3232). A refused password yields to an
-    // agent key's signature for the signing agent's own bootstrap only; every
+    // command's credential guard (flair#3232). A refused password yields to the
+    // signature of the key whose signed /HealthDetail read got a 2xx answer
+    // (else the pinned agent's key), for that agent's own bootstrap only; every
     // other agent is reported not measured, and nothing is sent for it.
     const agentList: string[] =
       (Array.isArray(healthData?.agents?.names) && healthData.agents.names.length > 0

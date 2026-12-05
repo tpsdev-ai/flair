@@ -244,6 +244,18 @@ describe("authedRequest's onSignedFallback names the agent and key file whose si
     await authedRequest("GET", "/HealthDetail", undefined, { ...LOCAL, keysDir, onSignedFallback: (signer) => reported.push(signer) });
     expect(reported).toEqual([{ agentId: "agent-b", keyPath: join(keysDir, "agent-b.key") }]);
   });
+
+  test.each([401, 403])("the pinned agent's signed request answered %d: not called", async (status) => {
+    resetCommandInstanceGuards({ io: foreignHost().darwin() });
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const calls = recordFetch(() => Response.json({ error: status === 401 ? "unknown_agent" : "forbidden" }, { status }));
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    const keysDir = writeAgentKey("agent-b");
+    const reported: Array<{ agentId: string; keyPath: string }> = [];
+    await expect(authedRequest("GET", "/HealthDetail", undefined, { ...LOCAL, agentId: "agent-b", agentIdSource: "env", keysDir, onSignedFallback: (signer) => reported.push(signer) })).rejects.toThrow();
+    expect(calls.map((c) => scheme(c.authorization))).toEqual(["TPS-Ed25519"]);
+    expect(reported).toEqual([]);
+  });
 });
 
 describe("ownRecordsOf: only the signer the caller names signs, and only for its own record", () => {

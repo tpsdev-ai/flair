@@ -17,11 +17,12 @@
   listed next, a credential from the environment or `~/.flair/admin-pass` is then replaced by an
   agent key's Ed25519 signature (the pinned agent's key, else the keys in `~/.flair/keys` that
   load, tried in name order), after a warning that names the refusal, and the request is sent
-  signed. `flair status deep --bootstrap` signs its bootstrap requests only with the key that
-  signed its `/HealthDetail` read (else the pinned agent's), and only for that agent's own
-  bootstrap. The credential is not replaced when no agent key loads, when nothing this CLI can
-  see listens on the HTTP port, when the request goes to the Harper operations API (for example
-  `flair keys prune`'s read of the Instance rows), when `flair backup`, `flair export`,
+  signed. When its admin password is refused, `flair status deep --bootstrap` signs a bootstrap
+  request only with the key whose signed `/HealthDetail` read got a 2xx answer (else the pinned
+  agent's), and only for that agent's own bootstrap. The credential is not replaced when no agent
+  key loads, when nothing this CLI can see listens on the HTTP port, when the request goes to the
+  Harper operations API (for example `flair keys prune`'s read of the Instance rows), when
+  `flair backup`, `flair export`,
   `flair import` or `flair restore` sends it (signed, a backup or export would hold only the
   signing agent's records and still report success, and an import or restore would write as that
   agent), when `flair status deep --bootstrap` has no such key for a bootstrap request, or when
@@ -37,11 +38,12 @@
   What a command does with a refusal: `flair backup`, `flair export`, `flair import` and
   `flair restore` print it and exit 1 at the first refusal, and try no other endpoint. `flair status`
   does not stop on a refused detail read: when no signed request replaced it, status shows its
-  limited view and exits 0. After a signed replacement, `flair status deep --bootstrap` measures
-  only the signing agent's own bootstrap. Its table view says so once, before the table; it reports
+  limited view and exits 0. When its admin password (`FLAIR_ADMIN_PASS` or `HDB_ADMIN_PASSWORD`)
+  is refused and a signed request replaces it, `flair status deep --bootstrap` measures only the
+  signing agent's own bootstrap. Its table view says so once, before the table; it reports
   each other agent as "not measured: needs admin credentials (signed as <agent>)" and sends no
-  request for that agent. When the detail read is refused and no agent key can sign it, it measures
-  nothing and exits 0. It exits 1
+  request for that agent. A password the check permits is still sent as Basic. When the detail
+  read is refused and no agent key can sign it, it measures nothing and exits 0. It exits 1
   when the signing agent's own bootstrap request is refused and nothing replaces it, as when the
   instance rejects the signature. `flair federation watch` logs a refusal and continues with its
   next cycle. The launchd credential check writes no pass file when it is refused, and refuses an
