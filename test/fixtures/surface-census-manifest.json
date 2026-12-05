@@ -857,7 +857,7 @@
         "no-provider-state": {
           "disposition": "unwitnessed",
           "sameAs": "oauth-action:POST (unlisted)",
-          "reason": "with no provider configured it answers as an unlisted action does, with the component's no-provider answer; this state does not show what the MCP OAuth flag does (flag-off-state does)"
+          "reason": "with no provider configured it answers as an unlisted action does, with the component's no-provider answer; this state does not show what the MCP OAuth flag does (nor does flag-off-state for POST register, since dynamic client registration is not configured in enabled-state)"
         }
       }
     },

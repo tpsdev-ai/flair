@@ -54,19 +54,27 @@ export class SurfaceCensusError extends Error {
 export const STDIO_LIST_PAGES = 50;
 
 /**
- * Every tool name the stdio server lists, following nextCursor. A malformed
- * page, or a nextCursor still present after STDIO_LIST_PAGES pages, throws
- * stdio-unavailable rather than returning a partial list.
+ * Every tool name the stdio server lists, following nextCursor. A page whose
+ * `tools` is not an array, whose tool lacks a non-empty string name, or whose
+ * nextCursor is neither absent nor a non-empty string, or a nextCursor still
+ * present after STDIO_LIST_PAGES pages, throws stdio-unavailable rather than
+ * returning a partial list.
  */
 export async function listStdioTools(list: (params: { cursor?: string }) => Promise<any>): Promise<string[]> {
   const listed: string[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < STDIO_LIST_PAGES; page++) {
     const reply = await list(cursor ? { cursor } : {});
-    if (!Array.isArray(reply?.result?.tools)) throw new SurfaceCensusError("stdio-unavailable", `tools/list answered ${JSON.stringify(reply).slice(0, 300)}`);
-    listed.push(...reply.result.tools.map((t: any) => String(t.name)));
-    cursor = reply.result.nextCursor;
-    if (!cursor) return listed;
+    const at = `tools/list page ${page + 1}`;
+    if (!Array.isArray(reply?.result?.tools)) throw new SurfaceCensusError("stdio-unavailable", `${at}: tools is not an array: ${JSON.stringify(reply).slice(0, 300)}`);
+    reply.result.tools.forEach((t: any, i: number) => {
+      if (typeof t?.name !== "string" || t.name === "") throw new SurfaceCensusError("stdio-unavailable", `${at}: tools[${i}].name is ${JSON.stringify(t?.name) ?? "absent"}, not a non-empty string`);
+    });
+    const next = reply.result.nextCursor;
+    if (next !== undefined && (typeof next !== "string" || next === "")) throw new SurfaceCensusError("stdio-unavailable", `${at}: nextCursor is ${JSON.stringify(next)}, not absent or a non-empty string`);
+    listed.push(...reply.result.tools.map((t: { name: string }) => t.name));
+    if (next === undefined) return listed;
+    cursor = next;
   }
   throw new SurfaceCensusError("stdio-unavailable", `tools/list still had a nextCursor after ${STDIO_LIST_PAGES} pages`);
 }
@@ -797,9 +805,11 @@ export interface ObserveSurfaceOptions {
 }
 
 /**
- * Boot the component with MCP OAuth enabled (with the registry observer) and
- * then disabled, and observe every surface. Both instances and the stdio
- * server are stopped before this returns or throws.
+ * Boot the component in three states — provider configured with MCP OAuth
+ * enabled (with the registry observer), the same provider configuration with
+ * MCP OAuth off, and no provider configured with MCP OAuth off — and observe
+ * every surface. All three instances and the stdio server are stopped before
+ * this returns or throws.
  */
 export async function observeSurface(opts: ObserveSurfaceOptions): Promise<SurfaceObservation> {
   const sfx = Date.now().toString(36);

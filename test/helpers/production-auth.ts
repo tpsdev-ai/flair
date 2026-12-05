@@ -75,18 +75,40 @@ function propertyName(n: ts.Node): string | undefined {
   return ts.isIdentifier(n.name) || ts.isStringLiteral(n.name) ? n.name.text : undefined;
 }
 
+/** The identifiers an assignment target writes, including destructuring targets. */
+function assignedNames(target: ts.Expression, out: ts.Identifier[]): void {
+  if (ts.isIdentifier(target)) out.push(target);
+  else if (ts.isParenthesizedExpression(target)) assignedNames(target.expression, out);
+  else if (ts.isArrayLiteralExpression(target)) target.elements.forEach((e) => assignedNames(ts.isSpreadElement(e) ? e.expression : e, out));
+  else if (ts.isObjectLiteralExpression(target)) {
+    for (const p of target.properties) {
+      if (ts.isShorthandPropertyAssignment(p)) out.push(p.name);
+      else if (ts.isPropertyAssignment(p)) assignedNames(p.initializer, out);
+      else if (ts.isSpreadAssignment(p)) assignedNames(p.expression, out);
+    }
+  }
+}
+
 /**
  * The `authentication` block `flair init` writes, read from its source. Every
  * `authentication` entry in the file, written out or shorthand, must be the
  * same literal block, and every launch configuration it sets (a
  * HARPER_SET_CONFIG or setConfig property) must resolve to a
- * `JSON.stringify({ ... })` of an object with an `authentication` entry.
+ * `JSON.stringify({ ... })` of an object with an `authentication` entry. A
+ * binding the reader resolves through must be a `const` that is never assigned
+ * again; any other binding is unresolved and throws.
  */
 export function initAuthentication(source: string, file = INIT_SOURCE): Authentication {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const declared = new Map<string, ts.Expression[]>();
+  const lineOf = (n: ts.Node): string => `${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
+  const declared = new Map<string, ts.VariableDeclaration[]>();
+  const assigned = new Map<string, ts.Node[]>();
   const collect = (n: ts.Node): void => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) declared.set(n.name.text, [...(declared.get(n.name.text) ?? []), n.initializer]);
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) declared.set(n.name.text, [...(declared.get(n.name.text) ?? []), n]);
+    const targets: ts.Identifier[] = [];
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) assignedNames(n.left, targets);
+    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) assignedNames(n.operand, targets);
+    for (const t of targets) assigned.set(t.text, [...(assigned.get(t.text) ?? []), n]);
     ts.forEachChild(n, collect);
   };
   collect(sf);
@@ -94,7 +116,10 @@ export function initAuthentication(source: string, file = INIT_SOURCE): Authenti
     if (!ts.isIdentifier(e)) return e;
     const found = declared.get(e.text) ?? [];
     if (found.length !== 1) throw new ProductionAuthError(`${at}: ${e.text} does not resolve to one declaration in ${file}`);
-    return found[0];
+    if (!(ts.getCombinedNodeFlags(found[0]) & ts.NodeFlags.Const)) throw new ProductionAuthError(`${at}: ${e.text} is unresolved: its declaration at ${lineOf(found[0])} is not const`);
+    const later = assigned.get(e.text);
+    if (later) throw new ProductionAuthError(`${at}: ${e.text} is unresolved: it is assigned again at ${later.map(lineOf).join(", ")}`);
+    return found[0].initializer!;
   };
   const blocks: { at: string; value: Authentication }[] = [];
   const visit = (n: ts.Node): void => {

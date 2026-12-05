@@ -328,6 +328,24 @@ describe("stdio tool listing", () => {
     }
     expect(code).toBe("stdio-unavailable");
   });
+  const listingCode = async (page: unknown): Promise<string> => {
+    try {
+      await listStdioTools(async () => page);
+    } catch (err) {
+      if (!(err instanceof SurfaceCensusError)) throw err;
+      return err.code;
+    }
+    return "no error";
+  };
+  test("a nextCursor of 0 is refused, not taken as the last page", async () => {
+    expect(await listingCode({ result: { tools: [{ name: "a" }], nextCursor: 0 } })).toBe("stdio-unavailable");
+  });
+  test("a listed tool with no name is refused", async () => {
+    expect(await listingCode({ result: { tools: [{ name: "a" }, {}] } })).toBe("stdio-unavailable");
+  });
+  test("a listed tool whose name is not a string is refused", async () => {
+    expect(await listingCode({ result: { tools: [{ name: 5 }] } })).toBe("stdio-unavailable");
+  });
 });
 
 describe("answer labels", () => {

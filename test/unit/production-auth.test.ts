@@ -71,4 +71,15 @@ describe("production authentication", () => {
     expect(messageOf(() => initAuthentication(`${first}\nwrite({ setConfig: build() });`, "i.ts"))).toContain("setConfig is not resolved to JSON.stringify of an object literal");
     expect(messageOf(() => initAuthentication(`${first}\nconst c = JSON.stringify({ rootPath: "/d" });\nspawn({ HARPER_SET_CONFIG: c });`, "i.ts"))).toContain("HARPER_SET_CONFIG carries no authentication entry");
   });
+
+  test("a binding that is not const, or is assigned again, is unresolved", () => {
+    const launch = "const setConfig = JSON.stringify({ authentication });\nwrite({ setConfig });";
+    const reassigned = `let authentication = { authorizeLocal: false, enableSessions: true };\nauthentication = { authorizeLocal: true, enableSessions: true };\n${launch}`;
+    expect(messageOf(() => initAuthentication(reassigned, "i.ts"))).toContain("i.ts:3: authentication is unresolved: its declaration at i.ts:1 is not const");
+    const constReassigned = reassigned.replace("let authentication", "const authentication");
+    expect(messageOf(() => initAuthentication(constReassigned, "i.ts"))).toContain("i.ts:3: authentication is unresolved: it is assigned again at i.ts:2");
+    const destructured = `const authentication = { authorizeLocal: false, enableSessions: true };\n({ authentication } = other);\n${launch}`;
+    expect(messageOf(() => initAuthentication(destructured, "i.ts"))).toContain("authentication is unresolved: it is assigned again at i.ts:2");
+    expect(initAuthentication(`const authentication = { authorizeLocal: false, enableSessions: true };\n${launch}`, "i.ts")).toEqual({ authorizeLocal: false, enableSessions: true });
+  });
 });

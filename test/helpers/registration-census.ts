@@ -902,9 +902,11 @@ export function assertDisposableInstance(h: HarperInstance): void {
 /**
  * Wait, bounded, until every worker's snapshot was written after `after` (ms
  * since the epoch), and require each to report the same registrationVersion
- * and entries as `first`. A snapshot that changed throws incomplete-snapshot;
- * snapshots not all written after `after` within the bound throw
- * stale-snapshot.
+ * and entries as `first`. Snapshots that postdate `after` and on which the
+ * workers agree, but that differ from the first read, throw
+ * incomplete-snapshot; a re-read that does not postdate `after` within the
+ * bound throws stale-snapshot, and workers that disagree throw
+ * ambiguous-snapshot.
  */
 export async function snapshotUnchangedAfter(
   dir: string,
