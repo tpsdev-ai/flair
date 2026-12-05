@@ -21,11 +21,13 @@ import {
   laneShardPlans,
   listLaneFiles,
   plannedTestPackages,
+  requiredLaneProblems,
   shardSteps,
   sharedSteps,
   unitPlan,
   verifyLaneShards,
 } from "../../scripts/ci/lane-shards.mjs";
+import { REQUIRED_UNIT_FILES } from "../../scripts/ci/unit-shards.mjs";
 import { effectiveMatrix, shardValues, verifyWorkflowMatrix } from "../../scripts/ci/check-lane-matrix.mjs";
 import { parseUnitLaneArgs } from "../../scripts/test-unit.ts";
 import { checkCoverageGate, gateCases, parseWorkflows, respacedGate, type Gate } from "../helpers/workflow-gate";
@@ -322,6 +324,53 @@ test("setup precedes tests in each shard", () => {
   }
 });
 
+describe("lane-shards — required root unit files", () => {
+  test("each required file is in exactly one root unit shard step and one lane shard", () => {
+    const steps = unitPlan(ROOT);
+    const shards = laneShardPlans(steps, LANE_SHARDS);
+    for (const file of REQUIRED_UNIT_FILES) {
+      const owners = steps.filter(step => step.files.includes(join(ROOT, file)));
+      expect(owners).toHaveLength(1);
+      expect(owners[0].name).toStartWith("root unit tests (shard ");
+      expect(owners[0].shard).toBeDefined();
+      expect(shards.filter(shard => shard.some(step => step.name === owners[0].name))).toHaveLength(1);
+    }
+    const res = verifyLaneShards(LANE_SHARDS);
+    expect(res.requiredTotal).toBe(6);
+    expect(res.required).toEqual([]);
+  });
+
+  test("a required file dropped from or doubled in the root unit shard steps is named by path", () => {
+    const file = REQUIRED_UNIT_FILES[0];
+    const path = join(ROOT, file);
+    const dropped = unitPlan(ROOT).map(step => ({ ...step, files: step.files.filter(other => other !== path) }));
+    expect(requiredLaneProblems(dropped, laneShardPlans(dropped, LANE_SHARDS), [file], ROOT))
+      .toEqual([`${file} is in 0 root unit shard steps and 0 test steps`]);
+    const doubled = unitPlan(ROOT).map(step => step.shard && !step.files.includes(path) ? { ...step, files: [...step.files, path] } : step);
+    expect(requiredLaneProblems(doubled, laneShardPlans(doubled, LANE_SHARDS), [file], ROOT))
+      .toEqual([`${file} is in 4 root unit shard steps and 4 test steps`]);
+  });
+
+  test("--verify fails by path when unit discovery drops a required file that still exists", () => {
+    const root = fixtureRoot([...Array.from({ length: 24 }, (_, i) => `test/unit/extra-${i}.test.ts`), ...REQUIRED_UNIT_FILES]);
+    mkdirSync(join(root, "scripts/ci"), { recursive: true });
+    for (const file of ["lane-shards.mjs", "unit-shards.mjs", "test-files.mjs"]) {
+      cpSync(join(ROOT, "scripts/ci", file), join(root, "scripts/ci", file));
+    }
+    const green = spawnSync("node", [join(root, "scripts/ci/lane-shards.mjs"), "--verify", "--of", "2"], { cwd: root, encoding: "utf8", timeout: 20_000 });
+    expect(green.status).toBe(0);
+    expect(green.stdout).toContain("6 required root unit files checked, 0 required problems");
+    const file = "test/unit/surface-census.test.ts";
+    const unitShards = join(root, "scripts/ci/unit-shards.mjs");
+    const source = readFileSync(unitShards, "utf8");
+    expect(source.split("return found.sort();")).toHaveLength(2);
+    writeFileSync(unitShards, source.replace("return found.sort();", `return found.filter(found => found !== ${JSON.stringify(file)}).sort();`));
+    const result = spawnSync("node", [join(root, "scripts/ci/lane-shards.mjs"), "--verify", "--of", "2"], { cwd: root, encoding: "utf8", timeout: 20_000 });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`required: ${file} is in 0 root unit shard steps and 0 test steps`);
+  });
+});
+
 describe("lane-shards — CLI", () => {
   const run = (...args: string[]) => spawnSync("node", ["scripts/ci/lane-shards.mjs", ...args], {
     cwd: ROOT, encoding: "utf8", timeout: 20_000,
@@ -337,7 +386,7 @@ describe("lane-shards — CLI", () => {
 
   for (const mutation of ["setup", "build command", "one command file"]) {
     test(`--verify rejects ${mutation} mutation`, () => {
-      const root = fixtureRoot(Array.from({ length: 24 }, (_, i) => `test/unit/extra-${i}.test.ts`));
+      const root = fixtureRoot([...Array.from({ length: 24 }, (_, i) => `test/unit/extra-${i}.test.ts`), ...REQUIRED_UNIT_FILES]);
       mkdirSync(join(root, "scripts/ci"), { recursive: true });
       for (const file of ["lane-shards.mjs", "unit-shards.mjs", "test-files.mjs"]) {
         cpSync(join(ROOT, "scripts/ci", file), join(root, "scripts/ci", file));
@@ -361,7 +410,7 @@ describe("lane-shards — CLI", () => {
           : "command/files mismatch: root unit tests (shard 1/4); declared only:");
       if (mutation === "one command file") {
         expect(result.stderr).toContain("extra-");
-        expect(result.stdout).not.toContain("0 missing");
+        expect(result.stdout).not.toContain(" covered, 0 missing");
       }
     });
   }

@@ -1,0 +1,65 @@
+// The authentication block layered on every census and current-policy Harper
+// is the one `flair init` writes, and the drift checks name each key that
+// differs (test/helpers/production-auth.ts).
+import { describe, expect, test } from "bun:test";
+import {
+  PRODUCTION_AUTHENTICATION,
+  ProductionAuthError,
+  authenticationDiffs,
+  initAuthentication,
+  repoInitAuthentication,
+  withProductionAuth,
+} from "../helpers/production-auth";
+
+const messageOf = (fn: () => unknown): string => {
+  try {
+    fn();
+  } catch (err) {
+    return (err as Error).message;
+  }
+  return "no error";
+};
+
+describe("production authentication", () => {
+  test("the layered block is exactly the block flair init writes", () => {
+    expect(authenticationDiffs(repoInitAuthentication(), PRODUCTION_AUTHENTICATION, "the layered block sets", true)).toEqual([]);
+    expect(PRODUCTION_AUTHENTICATION).toEqual({ authorizeLocal: false, enableSessions: true });
+  });
+
+  test("the serverEnv carries the block and removes ambient overrides", () => {
+    const env = withProductionAuth({ FLAIR_MCP_OAUTH: "true" });
+    expect(JSON.parse(env.HARPER_SET_CONFIG!)).toEqual({ authentication: { authorizeLocal: false, enableSessions: true } });
+    expect(env.FLAIR_MCP_OAUTH).toBe("true");
+    for (const name of ["AUTHENTICATION_AUTHORIZELOCAL", "AUTHENTICATION_ENABLESESSIONS", "DEV_MODE"]) {
+      expect(Object.prototype.hasOwnProperty.call(env, name)).toBe(true);
+      expect(env[name]).toBeUndefined();
+    }
+    expect(messageOf(() => withProductionAuth({ HARPER_SET_CONFIG: "{}" }))).toContain("already sets HARPER_SET_CONFIG");
+  });
+
+  test("a differing key is named, for the layered block and for a running instance", () => {
+    const init = { authorizeLocal: false, enableSessions: true };
+    expect(authenticationDiffs(init, { authorizeLocal: true, enableSessions: true }, "the layered block sets", true)).toEqual([
+      "authentication.authorizeLocal: flair init writes false, the layered block sets true",
+    ]);
+    expect(authenticationDiffs(init, { enableSessions: true, cacheTTL: 30000 }, "the running instance has", false)).toEqual([
+      "authentication.authorizeLocal: flair init writes false, the running instance has (unset)",
+    ]);
+    expect(authenticationDiffs(init, { ...init, extra: 1 }, "the layered block sets", true)).toEqual([
+      "authentication.extra: flair init writes (unset), the layered block sets 1",
+    ]);
+  });
+
+  test("flair init's source is read literally, and every block in it must agree", () => {
+    const one = 'const a = JSON.stringify({ authentication: { authorizeLocal: false, enableSessions: true } });';
+    expect(initAuthentication(one, "i.ts")).toEqual({ authorizeLocal: false, enableSessions: true });
+    expect(messageOf(() => initAuthentication(`${one}\nconst b = { authentication: { authorizeLocal: true, enableSessions: true } };`, "i.ts"))).toContain(
+      "i.ts: authentication blocks differ: i.ts:1",
+    );
+    expect(messageOf(() => initAuthentication("const a = { http: { port: 1 } };", "i.ts"))).toContain("i.ts: no authentication block found");
+    expect(messageOf(() => initAuthentication("const a = { authentication: { authorizeLocal: flag } };", "i.ts"))).toContain("authentication value is not a literal: flag");
+    expect(messageOf(() => initAuthentication("const a = { authentication: base };", "i.ts"))).toContain("authentication is not an object literal");
+    expect(messageOf(() => initAuthentication("const a = { authentication: { ...base } };", "i.ts"))).toContain("authentication entry is not a literal property");
+    expect(new ProductionAuthError("x").name).toBe("ProductionAuthError");
+  });
+});

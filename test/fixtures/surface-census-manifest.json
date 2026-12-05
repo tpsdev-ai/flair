@@ -1,0 +1,913 @@
+{
+  "schema": 1,
+  "callers": {
+    "unmapped-subject": {
+      "transport": "native",
+      "description": "MCP OAuth bearer token whose subject maps to no principal (JIT provisioning off)"
+    },
+    "agent": {
+      "transport": "native",
+      "description": "MCP OAuth bearer token whose subject maps to an agent-role principal"
+    },
+    "admin-agent": {
+      "transport": "native",
+      "description": "MCP OAuth bearer token whose subject maps to an admin-role principal"
+    },
+    "stdio-agent": {
+      "transport": "stdio",
+      "description": "stdio adapter signing as an agent-role principal with its Ed25519 key"
+    }
+  },
+  "dependencies": {
+    "@harperfast/oauth": "2.9.0"
+  },
+  "entries": {
+    "native-tool:attention": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:read",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:bootstrap": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:read",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:flair_orgevent": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:write",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:flair_workspace_set": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:write",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:memory_basement": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:write",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:memory_delete": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:write",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:memory_get": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:read",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:memory_restore": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:write",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:memory_search": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:read",
+      "forms": {
+        "native-text": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 result: a memory:read token mapped to an agent returns that agent's private memory and another agent's shared memory, and not another agent's private memory; a token without memory:read gets HTTP 403 insufficient_scope",
+          "cases": [
+            "mcp:tools/call:memory_search-scoped",
+            "mcp:tools/call:memory_search-unscoped-refused"
+          ],
+          "deferred": "other credential kinds (an administrator-role agent, an unmapped subject) and other arguments are deferred to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 result: a memory:read token mapped to an agent returns that agent's private memory and another agent's shared memory, and not another agent's private memory; a token without memory:read gets HTTP 403 insufficient_scope",
+          "cases": [
+            "mcp:tools/call:memory_search-scoped",
+            "mcp:tools/call:memory_search-unscoped-refused"
+          ],
+          "deferred": "other credential kinds (an administrator-role agent, an unmapped subject) and other arguments are deferred to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:memory_store": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:write",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:memory_update": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:write",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:record_usage": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:write",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:skill_get": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:read",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:skill_search": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:read",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:skill_store": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:write",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:soul_get": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "memory:read",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-tool:soul_set": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [],
+      "advertisedNote": "listed only to a caller the soul write policy admits; none of the stated callers",
+      "requiredScope": "principal:admin",
+      "forms": {
+        "native-text": {
+          "disposition": "refusal-only",
+          "credentials": [
+            "admin-agent",
+            "agent"
+          ],
+          "answer": "isError status 403 soul_write_requires_operator",
+          "stored": "unchanged"
+        },
+        "native-structured": {
+          "disposition": "refusal-only",
+          "credentials": [
+            "admin-agent",
+            "agent"
+          ],
+          "answer": "isError status 403 soul_write_requires_operator",
+          "stored": "unchanged"
+        }
+      }
+    },
+    "native-tool:team_directory": {
+      "surface": "native-tool",
+      "registration": "resources/mcp-tools.ts TOOLS (definition and implementation)",
+      "selector": "POST /mcp tools/call params.name",
+      "advertisedTo": [
+        "admin-agent",
+        "agent",
+        "unmapped-subject"
+      ],
+      "requiredScope": "principal:read",
+      "forms": {
+        "native-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        },
+        "native-structured": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:bootstrap": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:flair_catchup": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:flair_orgevent": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:flair_workspace_set": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:memory_delete": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:memory_get": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:memory_search": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:memory_store": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:memory_update": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:record_usage": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:relationship_store": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:skill_get": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:skill_search": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:skill_store": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:soul_get": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "stdio-tool:soul_set": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "refusal-only",
+          "credentials": [
+            "stdio-agent"
+          ],
+          "answer": "isError auth_error soul_write_requires_operator",
+          "stored": "unchanged"
+        }
+      }
+    },
+    "stdio-tool:team_directory": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
+    "native-method:initialize": {
+      "surface": "native-method",
+      "registration": "resources/mcp-handler.ts switch (rpcMethod) case",
+      "selector": "POST /mcp JSON-RPC method, bearer token (MCP OAuth enabled)",
+      "forms": {
+        "rpc": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 result capabilities,protocolVersion,serverInfo"
+        }
+      }
+    },
+    "native-method:notifications/initialized": {
+      "surface": "native-method",
+      "registration": "resources/mcp-handler.ts switch (rpcMethod) case",
+      "selector": "POST /mcp JSON-RPC method, bearer token (MCP OAuth enabled)",
+      "forms": {
+        "rpc": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 empty"
+        }
+      }
+    },
+    "native-method:ping": {
+      "surface": "native-method",
+      "registration": "resources/mcp-handler.ts switch (rpcMethod) case",
+      "selector": "POST /mcp JSON-RPC method, bearer token (MCP OAuth enabled)",
+      "forms": {
+        "rpc": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 result (empty object)"
+        }
+      }
+    },
+    "native-method:tools/call": {
+      "surface": "native-method",
+      "registration": "resources/mcp-handler.ts switch (rpcMethod) case",
+      "selector": "POST /mcp JSON-RPC method, bearer token (MCP OAuth enabled)",
+      "selected": "HTTP 200 error -32602 unknown tool: census_unregistered_tool",
+      "forms": {
+        "rpc": {
+          "disposition": "exercised",
+          "witness": "HTTP 403 error -32001 insufficient_scope: memory_search requires the 'memory:read' scope, which this access token does not"
+        }
+      }
+    },
+    "native-method:tools/list": {
+      "surface": "native-method",
+      "registration": "resources/mcp-handler.ts switch (rpcMethod) case",
+      "selector": "POST /mcp JSON-RPC method, bearer token (MCP OAuth enabled)",
+      "forms": {
+        "rpc": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 result tools"
+        }
+      }
+    },
+    "native-method:(unlisted)": {
+      "surface": "native-method",
+      "registration": "resources/mcp-handler.ts switch (rpcMethod) default branch",
+      "selector": "POST /mcp JSON-RPC method, bearer token (MCP OAuth enabled)",
+      "forms": {
+        "rpc": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 error -32601 method not found: census/unlisted-method"
+        }
+      }
+    },
+    "native-method:(endpoint, disabled state)": {
+      "surface": "native-method",
+      "registration": "resources/mcp-oauth.ts mounts /mcp only while MCP OAuth is enabled",
+      "selector": "POST /mcp with MCP OAuth disabled",
+      "forms": {
+        "rpc": {
+          "disposition": "exercised",
+          "witness": "HTTP 404 text \"Not found\""
+        }
+      }
+    },
+    "a2a-method:message/send": {
+      "surface": "a2a-method",
+      "registration": "resources/A2AAdapter.ts post body.method branch",
+      "selector": "POST /a2a JSON-RPC method; TPS-Ed25519 agent or admin Basic caller (witnessed as admin Basic)",
+      "forms": {
+        "rpc": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 error -32602 Invalid params: agentId and message are required",
+          "cases": [
+            "a2a:post:exchange",
+            "a2a:post:send-as-other-refused",
+            "a2a:post:stream-as-other-refused",
+            "a2a:post:operator",
+            "a2a:post:anonymous",
+            "a2a:post:deactivated",
+            "A2AAdapter:post:exchange",
+            "A2AAdapter:post:send-as-other-refused",
+            "A2AAdapter:post:stream-as-other-refused",
+            "A2AAdapter:post:operator",
+            "A2AAdapter:post:anonymous",
+            "A2AAdapter:post:deactivated"
+          ],
+          "deferred": "an administrator-role agent's own key and other parameter forms are deferred to the output-form coverage checks"
+        }
+      }
+    },
+    "a2a-method:message/stream": {
+      "surface": "a2a-method",
+      "registration": "resources/A2AAdapter.ts post body.method branch",
+      "selector": "POST /a2a JSON-RPC method; TPS-Ed25519 agent or admin Basic caller (witnessed as admin Basic)",
+      "selected": "HTTP 200 error -32602 Invalid params: agentId is required (event-stream)",
+      "forms": {
+        "rpc": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 error -32602 Invalid params: agentId is required",
+          "cases": [
+            "a2a:post:exchange",
+            "a2a:post:send-as-other-refused",
+            "a2a:post:stream-as-other-refused",
+            "a2a:post:stream-stops-on-disconnect",
+            "a2a:post:operator",
+            "a2a:post:anonymous",
+            "a2a:post:deactivated",
+            "A2AAdapter:post:exchange",
+            "A2AAdapter:post:send-as-other-refused",
+            "A2AAdapter:post:stream-as-other-refused",
+            "A2AAdapter:post:stream-stops-on-disconnect",
+            "A2AAdapter:post:operator",
+            "A2AAdapter:post:anonymous",
+            "A2AAdapter:post:deactivated"
+          ],
+          "deferred": "an administrator-role agent's own key, the maximum stream duration and other parameter forms are deferred to the output-form coverage checks"
+        }
+      }
+    },
+    "a2a-method:tasks/get": {
+      "surface": "a2a-method",
+      "registration": "resources/A2AAdapter.ts post body.method branch",
+      "selector": "POST /a2a JSON-RPC method; TPS-Ed25519 agent or admin Basic caller (witnessed as admin Basic)",
+      "forms": {
+        "rpc": {
+          "disposition": "deferred",
+          "witness": "HTTP 200 error -32602 Invalid params: taskId is required",
+          "reason": "the branch's own parameter check answers; execution per caller kind is left to the output-form coverage checks"
+        }
+      }
+    },
+    "a2a-method:tasks/list": {
+      "surface": "a2a-method",
+      "registration": "resources/A2AAdapter.ts post body.method branch",
+      "selector": "POST /a2a JSON-RPC method; TPS-Ed25519 agent or admin Basic caller (witnessed as admin Basic)",
+      "forms": {
+        "rpc": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 result type tasks"
+        }
+      }
+    },
+    "a2a-method:(unlisted)": {
+      "surface": "a2a-method",
+      "registration": "resources/A2AAdapter.ts post final branch",
+      "selector": "POST /a2a JSON-RPC method; TPS-Ed25519 agent or admin Basic caller (witnessed as admin Basic)",
+      "forms": {
+        "rpc": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 error -32601 Method not found"
+        }
+      }
+    },
+    "oauth-action:GET authorize": {
+      "surface": "oauth-action",
+      "registration": "@harperfast/oauth dist/lib/mcp/index.js handleMCPGet action branch",
+      "selector": "GET /oauth/mcp/<action>",
+      "requiresMcpOauth": true,
+      "forms": {
+        "enabled-state": {
+          "disposition": "deferred",
+          "witness": "HTTP 400 invalid_request: client_id is required",
+          "reason": "the handler's own request check answers; the authorization flow is left to the output-form coverage checks"
+        },
+        "disabled-state": {
+          "disposition": "unwitnessed",
+          "sameAs": "oauth-action:GET (unlisted)",
+          "reason": "with MCP OAuth off the dispatcher is not reached and the action answers as an unlisted action does"
+        }
+      }
+    },
+    "oauth-action:POST confirm": {
+      "surface": "oauth-action",
+      "registration": "@harperfast/oauth dist/lib/mcp/index.js handleMCPPost action branch",
+      "selector": "POST /oauth/mcp/<action>",
+      "requiresMcpOauth": true,
+      "forms": {
+        "enabled-state": {
+          "disposition": "deferred",
+          "witness": "HTTP 400 invalid_request: confirm_token is required",
+          "reason": "the handler's own request check answers; the authorization flow is left to the output-form coverage checks"
+        },
+        "disabled-state": {
+          "disposition": "unwitnessed",
+          "sameAs": "oauth-action:POST (unlisted)",
+          "reason": "with MCP OAuth off the dispatcher is not reached and the action answers as an unlisted action does"
+        }
+      }
+    },
+    "oauth-action:POST register": {
+      "surface": "oauth-action",
+      "registration": "@harperfast/oauth dist/lib/mcp/index.js handleMCPPost action branch",
+      "selector": "POST /oauth/mcp/<action>",
+      "requiresMcpOauth": true,
+      "forms": {
+        "enabled-state": {
+          "disposition": "unwitnessed",
+          "sameAs": "oauth-action:POST (unlisted)",
+          "reason": "declared by the dependency's dispatcher, but with dynamic client registration not configured it answers as an unlisted action does, so no answer shows it was reached"
+        },
+        "disabled-state": {
+          "disposition": "unwitnessed",
+          "sameAs": "oauth-action:POST (unlisted)",
+          "reason": "with MCP OAuth off the dispatcher is not reached and the action answers as an unlisted action does"
+        }
+      }
+    },
+    "oauth-action:POST token": {
+      "surface": "oauth-action",
+      "registration": "@harperfast/oauth dist/lib/mcp/index.js handleMCPPost action branch",
+      "selector": "POST /oauth/mcp/<action>",
+      "requiresMcpOauth": true,
+      "forms": {
+        "enabled-state": {
+          "disposition": "deferred",
+          "witness": "HTTP 400 unsupported_grant_type: grant_type must be authorization_code or refresh_token",
+          "reason": "the handler's own request check answers; the authorization flow is left to the output-form coverage checks"
+        },
+        "disabled-state": {
+          "disposition": "unwitnessed",
+          "sameAs": "oauth-action:POST (unlisted)",
+          "reason": "with MCP OAuth off the dispatcher is not reached and the action answers as an unlisted action does"
+        }
+      }
+    },
+    "oauth-action:POST (unlisted)": {
+      "surface": "oauth-action",
+      "registration": "@harperfast/oauth dist/lib/mcp/index.js fallthrough",
+      "selector": "POST /oauth/mcp/<action>",
+      "forms": {
+        "enabled-state": {
+          "disposition": "exercised",
+          "witness": "HTTP 404 Not found"
+        },
+        "disabled-state": {
+          "disposition": "exercised",
+          "witness": "HTTP 405 ClientError"
+        }
+      }
+    },
+    "oauth-action:GET (unlisted)": {
+      "surface": "oauth-action",
+      "registration": "@harperfast/oauth dist/lib/mcp/index.js fallthrough",
+      "selector": "GET /oauth/mcp/<action>",
+      "forms": {
+        "enabled-state": {
+          "disposition": "exercised",
+          "witness": "HTTP 404 Not found"
+        },
+        "disabled-state": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 body status 503 No valid OAuth providers configured"
+        }
+      }
+    },
+    "oauth-action:GET (root)": {
+      "surface": "oauth-action",
+      "registration": "@harperfast/oauth OAuthResource root route (provider list, served only in debug mode)",
+      "selector": "GET /oauth/",
+      "forms": {
+        "enabled-state": {
+          "disposition": "exercised",
+          "witness": "HTTP 404 Not found"
+        },
+        "disabled-state": {
+          "disposition": "exercised",
+          "witness": "HTTP 200 body status 503 No valid OAuth providers configured"
+        }
+      }
+    }
+  }
+}
