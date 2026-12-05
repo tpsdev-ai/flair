@@ -444,6 +444,22 @@ function upgradeSnapshotFileName(): string {
 }
 
 /**
+ * Test seam for createDataSnapshot's temporary-file steps: the file name, the
+ * size read and the removal. Production never sets it.
+ */
+export interface DataSnapshotFsHooks {
+  tempName?: () => string;
+  statSize?: (path: string) => number;
+  unlink?: (path: string) => void;
+}
+
+let dataSnapshotFsForTests: DataSnapshotFsHooks | null = null;
+
+export function setDataSnapshotFsForTests(hooks: DataSnapshotFsHooks | null): void {
+  dataSnapshotFsForTests = hooks;
+}
+
+/**
  * Snapshot `dataDir` (normally ~/.flair/data) into a timestamped tar.gz
  * under ~/.flair/upgrade-snapshots/.
  *
@@ -486,7 +502,9 @@ export async function createDataSnapshot(
   // filesystem, so the rename below is atomic) and only publish it under the
   // snapshot name once packing succeeds. The `.partial-` prefix keeps it out
   // of the `flair-data-*.tar.gz` names that list and prune read.
-  const tempPath = join(snapshotRoot, `.partial-${randomBytes(8).toString("hex")}`);
+  const tempPath = join(snapshotRoot, dataSnapshotFsForTests?.tempName?.() ?? `.partial-${randomBytes(8).toString("hex")}`);
+  const statSize = dataSnapshotFsForTests?.statSize ?? ((path: string) => statSync(path).size);
+  const unlinkTemp = dataSnapshotFsForTests?.unlink ?? unlinkSync;
   // realpath, not just resolve() — on macOS (and some Linux distros) the
   // system temp dir itself sits behind a symlink (/tmp -> /private/tmp), so
   // a plain lexical resolve() of `dataDir` would never equal the realpath()
@@ -532,23 +550,37 @@ export async function createDataSnapshot(
   // `dataDir`) — this only affects symlink target text, restoring it
   // verbatim, which is exactly what a same-host restore into the original
   // ~/.flair/data path needs.
+  // Set once openSync has created the temporary file; cleared once it is renamed.
+  let tempCreated = false;
   try {
     // Create the file owner-only up front (mode 0600) — the archive can
     // contain 0600 key/admin-pass material, and the rename preserves this
     // inode's mode, so the final file is never broader than this for a
     // moment.
     closeSync(openSync(tempPath, "wx", 0o600));
+    tempCreated = true;
     await createTar({ gzip: true, cwd: resolvedDataDir, file: tempPath, filter, preservePaths: true }, ["."]);
+    // Size from the temporary file, so the rename is the last step that can fail.
+    const bytes = statSize(tempPath);
     renameSync(tempPath, snapshotPath);
-    return { path: snapshotPath, bytes: statSync(snapshotPath).size };
-  } finally {
-    // A failed pack must leave neither a snapshot-named partial nor a temp
-    // file behind.
-    try {
-      unlinkSync(tempPath);
-    } catch {
-      // Already renamed, or never created; the original error still propagates.
+    tempCreated = false;
+    return { path: snapshotPath, bytes };
+  } catch (err) {
+    // A failed pack must leave no snapshot-named partial behind. The temporary
+    // file is removed on failure; a failed removal is reported with its path.
+    if (tempCreated) {
+      try {
+        unlinkTemp(tempPath);
+      } catch (cleanupErr) {
+        const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+        throw new AggregateError(
+          [err, cleanupErr],
+          `${message(err)} (and the temporary file ${tempPath} could not be removed: ${message(cleanupErr)})`,
+          { cause: err },
+        );
+      }
     }
+    throw err;
   }
 }
 

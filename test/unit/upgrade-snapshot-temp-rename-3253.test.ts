@@ -1,19 +1,25 @@
 // Unit tests for flair#3253: createDataSnapshot packs into a temporary file
 // in the snapshot directory and renames it to the final snapshot name only
-// after packing succeeds. A failure must leave neither a snapshot-named
-// partial archive nor a temporary file behind, so a later prune cannot keep
-// the partial in place of a good snapshot.
+// after packing succeeds. A failure must leave no snapshot-named partial
+// archive behind, so a later prune cannot keep the partial in place of a good
+// snapshot. The temporary file is removed on failure; a failed removal is
+// reported with its path.
 //
 // Real filesystem only — throwaway temp dirs, no Harper, no sockets.
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
-  chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync,
+  chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
   utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createDataSnapshot, pruneOldSnapshots } from "../../src/cli";
+import { setDataSnapshotFsForTests } from "../../src/commands/upgrade";
+import { buildRecoveryLines } from "../../src/engine-version";
 import { validateSnapshotArchive } from "../../src/lib/safe-snapshot-extract.js";
+
+const CLI = join(import.meta.dirname, "..", "..", "src", "cli.ts");
 
 const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
 
@@ -47,12 +53,13 @@ describe("createDataSnapshot — temp file + rename (#3253)", () => {
   });
 
   afterEach(() => {
+    setDataSnapshotFsForTests(null);
     rmSync(root, { recursive: true, force: true });
   });
 
   // (a) A pack that fails midway. chmod 000 makes the file unreadable to a
-  // non-root uid; root ignores the mode, so the case is skipped there with
-  // the reason printed (the brief for #3253 specifies this skip).
+  // non-root uid; root ignores the mode, so the case is skipped there (the
+  // brief for #3253 specifies this skip).
   test.skipIf(isRoot)(
     "a failed pack leaves no snapshot-named archive and no temporary file, and pruning keeps every earlier snapshot",
     async () => {
@@ -95,4 +102,102 @@ describe("createDataSnapshot — temp file + rename (#3253)", () => {
 
     await validateSnapshotArchive({ file: snapshotPath, targetDir: dataDir });
   });
+
+  // (c) The size is read from the temporary file before the rename, so a
+  // failed read leaves nothing under a snapshot name.
+  test("a failed size read rejects with no snapshot-named archive and no temporary file", async () => {
+    writeFileSync(join(dataDir, "harper-config.yaml"), "some: config\n");
+    const sizeFailure = new Error("injected size-read failure");
+    setDataSnapshotFsForTests({ statSize: () => { throw sizeFailure; } });
+
+    const err = await createDataSnapshot(dataDir, snapshotRoot).then(() => undefined, (e: unknown) => e);
+
+    expect(err).toBe(sizeFailure);
+    expect(readdirSync(snapshotRoot)).toEqual([]);
+  });
+
+  // (d) A failed pack whose temporary-file removal also fails. Same chmod 000
+  // pack failure and root skip as (a).
+  test.skipIf(isRoot)(
+    "a failed pack whose temporary-file removal fails rejects naming both failures and the temporary file",
+    async () => {
+      const unreadable = join(dataDir, "unreadable.bin");
+      writeFileSync(unreadable, "secret");
+      chmodSync(unreadable, 0o000);
+      const removalFailure = new Error("injected removal failure");
+      const removed: string[] = [];
+      setDataSnapshotFsForTests({ unlink: (path) => { removed.push(path); throw removalFailure; } });
+
+      const err = await createDataSnapshot(dataDir, snapshotRoot).then(() => undefined, (e: unknown) => e);
+
+      expect(removed.length).toBe(1);
+      const tempPath = removed[0];
+      expect(err).toBeInstanceOf(AggregateError);
+      const { errors, message } = err as AggregateError;
+      expect(errors.length).toBe(2);
+      expect((errors[0] as NodeJS.ErrnoException).code).toBe("EACCES");
+      expect(errors[1]).toBe(removalFailure);
+      expect(message).toContain((errors[0] as Error).message);
+      expect(message).toContain(removalFailure.message);
+      expect(message).toContain(tempPath);
+      // The injected removal left the temporary file; no snapshot-named archive.
+      expect(readdirSync(snapshotRoot)).toEqual([basename(tempPath)]);
+    },
+  );
+
+  // (e) openSync refuses a temporary-file name that already exists; the file
+  // there was not created by this call, so it is not removed.
+  test("an existing file at the temporary-file name is refused and left untouched", async () => {
+    writeFileSync(join(dataDir, "harper-config.yaml"), "some: config\n");
+    const name = ".partial-0123456789abcdef";
+    const existing = join(snapshotRoot, name);
+    writeFileSync(existing, "another writer's file");
+    setDataSnapshotFsForTests({ tempName: () => name });
+
+    const err = await createDataSnapshot(dataDir, snapshotRoot).then(() => undefined, (e: unknown) => e);
+
+    expect((err as NodeJS.ErrnoException).code).toBe("EEXIST");
+    expect(readFileSync(existing, "utf8")).toBe("another writer's file");
+    expect(readdirSync(snapshotRoot)).toEqual([name]);
+  });
+
+  // (f) The real readers, `flair snapshot list --json` (spawned with HOME
+  // isolated), pruneOldSnapshots and buildRecoveryLines, skip a leftover
+  // temporary file next to three good snapshots.
+  test("a leftover temporary file is not listed, counted, pruned or offered for restore", () => {
+    const dir = join(root, ".flair", "upgrade-snapshots");
+    mkdirSync(dir, { recursive: true });
+    const good = [
+      ["flair-data-2026-01-01T00-00-00-000Z.tar.gz", -300],
+      ["flair-data-2026-01-02T00-00-00-000Z.tar.gz", -200],
+      ["flair-data-2026-01-03T00-00-00-000Z.tar.gz", -100],
+    ] as const;
+    for (const [name, offset] of good) seedSnapshot(dir, name, offset);
+    const goodNames = good.map(([name]) => name);
+    // Newest by mtime, so list and prune would rank it first if they admitted it.
+    const leftover = ".partial-0123456789abcdef";
+    seedSnapshot(dir, leftover, 0);
+
+    const list = spawnSync(process.execPath, [CLI, "snapshot", "list", "--json"], {
+      encoding: "utf8",
+      timeout: 20_000,
+      env: { ...process.env, HOME: root },
+    });
+    expect(list.status, `${list.stderr}`).toBe(0);
+    const rows = JSON.parse(list.stdout) as Array<{ file: string }>;
+    expect(rows.map((r) => r.file).sort()).toEqual([...goodNames].sort());
+
+    expect(pruneOldSnapshots(3, dir)).toEqual([]);
+    expect(readdirSync(dir).sort()).toEqual([...goodNames, leftover].sort());
+
+    const lines = buildRecoveryLines(dir).join("\n");
+    expect(lines).toContain(`flair snapshot restore ${join(dir, goodNames[2])}`);
+    expect(lines).not.toContain(leftover);
+
+    // With the good snapshots gone, the leftover is not offered on its own.
+    for (const name of goodNames) rmSync(join(dir, name));
+    const aloneLines = buildRecoveryLines(dir).join("\n");
+    expect(aloneLines).toContain("No pre-upgrade snapshot was found.");
+    expect(aloneLines).not.toContain(leftover);
+  }, 30_000);
 });
