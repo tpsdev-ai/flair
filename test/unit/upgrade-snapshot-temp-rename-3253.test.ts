@@ -2,15 +2,17 @@
 // in the snapshot directory and renames it to the final snapshot name only
 // after packing succeeds. A failure must leave no snapshot-named partial
 // archive behind, so a later prune cannot keep the partial in place of a good
-// snapshot. The temporary file is removed on failure; a failed removal is
-// reported with its path.
+// snapshot. The temporary file is removed on failure, including a failed
+// close; a failed removal is reported with its path. A snapshot directory that
+// is a symbolic link or not a directory, or is owned by another user or
+// writable by group or others, is refused before anything is written to it.
 //
 // Real filesystem only — throwaway temp dirs, no Harper, no sockets.
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
-  utimesSync, writeFileSync,
+  chmodSync, closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
+  symlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -21,7 +23,19 @@ import { validateSnapshotArchive } from "../../src/lib/safe-snapshot-extract.js"
 
 const CLI = join(import.meta.dirname, "..", "..", "src", "cli.ts");
 
-const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+const isRoot = uid === 0;
+
+// A directory another uid owns and this uid cannot write: "/" when another uid
+// owns it with no group or other write bit (never as root, which owns "/", or
+// where process.getuid is missing).
+const rootDirStat = statSync("/");
+const rootDirOwner = rootDirStat.uid;
+const foreignOwnedDir =
+  uid !== undefined && !isRoot && rootDirOwner !== uid && (rootDirStat.mode & 0o022) === 0 ? "/" : null;
+if (foreignOwnedDir === null) {
+  console.log("skipping the foreign-owner case: no directory owned by another uid is available to this uid");
+}
 
 // The names `snapshot list` and pruneOldSnapshots read.
 function snapshotNames(root: string): string[] {
@@ -49,7 +63,7 @@ describe("createDataSnapshot — temp file + rename (#3253)", () => {
     dataDir = join(root, "data");
     snapshotRoot = join(root, "snapshots");
     mkdirSync(dataDir, { recursive: true });
-    mkdirSync(snapshotRoot, { recursive: true });
+    mkdirSync(snapshotRoot, { recursive: true, mode: 0o700 });
   });
 
   afterEach(() => {
@@ -200,4 +214,103 @@ describe("createDataSnapshot — temp file + rename (#3253)", () => {
     expect(aloneLines).toContain("No pre-upgrade snapshot was found.");
     expect(aloneLines).not.toContain(leftover);
   }, 30_000);
+
+  // (g) A close that fails after openSync created the temporary file. The
+  // injected close really closes the descriptor, then throws.
+  test("a failed close rejects with the close error and removes the temporary file", async () => {
+    writeFileSync(join(dataDir, "harper-config.yaml"), "some: config\n");
+    const closeFailure = new Error("injected close failure");
+    const entriesAtClose: string[][] = [];
+    setDataSnapshotFsForTests({
+      close: (fd) => {
+        entriesAtClose.push(readdirSync(snapshotRoot));
+        closeSync(fd);
+        throw closeFailure;
+      },
+    });
+
+    const err = await createDataSnapshot(dataDir, snapshotRoot).then(() => undefined, (e: unknown) => e);
+
+    expect(err).toBe(closeFailure);
+    expect(entriesAtClose.length).toBe(1);
+    expect(entriesAtClose[0].length).toBe(1);
+    expect(entriesAtClose[0][0]).toStartWith(".partial-");
+    expect(readdirSync(snapshotRoot)).toEqual([]);
+  });
+
+  // (h) Unsafe snapshot directories, on the real filesystem. Each is refused
+  // with an error naming the path, its owner and mode, and the fix.
+  const refusal = (dir: string, owner: number, mode: string, rest: string) =>
+    `refusing snapshot directory "${dir}" (owner uid ${owner}, mode ${mode}): ${rest}`;
+
+  test("a snapshot directory writable by others (0777) is refused with nothing written, and chmod 700 clears it", async () => {
+    writeFileSync(join(dataDir, "harper-config.yaml"), "some: config\n");
+    chmodSync(snapshotRoot, 0o777);
+
+    const err = await createDataSnapshot(dataDir, snapshotRoot).then(() => undefined, (e: unknown) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe(
+      refusal(snapshotRoot, uid as number, "777", `it is writable by group or others; run chmod 700 "${snapshotRoot}"`),
+    );
+    expect(readdirSync(snapshotRoot)).toEqual([]);
+
+    chmodSync(snapshotRoot, 0o700);
+    const { path: snapshotPath } = await createDataSnapshot(dataDir, snapshotRoot);
+    expect(readdirSync(snapshotRoot)).toEqual([basename(snapshotPath)]);
+  });
+
+  test("a group-writable snapshot directory (0770) is refused with nothing written", async () => {
+    writeFileSync(join(dataDir, "harper-config.yaml"), "some: config\n");
+    chmodSync(snapshotRoot, 0o770);
+
+    const err = await createDataSnapshot(dataDir, snapshotRoot).then(() => undefined, (e: unknown) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe(
+      refusal(snapshotRoot, uid as number, "770", `it is writable by group or others; run chmod 700 "${snapshotRoot}"`),
+    );
+    expect(readdirSync(snapshotRoot)).toEqual([]);
+  });
+
+  test("a symbolic link to an owner-only directory is refused with nothing written through it", async () => {
+    writeFileSync(join(dataDir, "harper-config.yaml"), "some: config\n");
+    const target = join(root, "link-target");
+    mkdirSync(target, { mode: 0o700 });
+    const link = join(root, "snapshots-link");
+    symlinkSync(target, link);
+
+    const err = await createDataSnapshot(dataDir, link).then(() => undefined, (e: unknown) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    const message = (err as Error).message;
+    expect(message).toStartWith(`refusing snapshot directory "${link}" (owner uid ${uid}, mode `);
+    expect(message).toEndWith(`: it is a symbolic link; remove the link and run mkdir -m 700 "${link}"`);
+    expect(readdirSync(target)).toEqual([]);
+  });
+
+  test("a regular file at the snapshot directory path is refused and left unchanged", async () => {
+    writeFileSync(join(dataDir, "harper-config.yaml"), "some: config\n");
+    const notADir = join(root, "snapshots-file");
+    writeFileSync(notADir, "not a directory", { mode: 0o600 });
+
+    const err = await createDataSnapshot(dataDir, notADir).then(() => undefined, (e: unknown) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe(
+      refusal(notADir, uid as number, "600", "it is not a directory; move it aside so the next snapshot can create the directory"),
+    );
+    expect(readFileSync(notADir, "utf8")).toBe("not a directory");
+  });
+
+  test.skipIf(foreignOwnedDir === null)("a snapshot directory owned by another user is refused", async () => {
+    const dir = foreignOwnedDir as string;
+
+    const err = await createDataSnapshot(dataDir, dir).then(() => undefined, (e: unknown) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    const message = (err as Error).message;
+    expect(message).toStartWith(`refusing snapshot directory "${dir}" (owner uid ${rootDirOwner}, mode `);
+    expect(message).toEndWith(`: it is not owned by the current user (uid ${uid}); move it aside so the next snapshot can create one you own`);
+  });
 });
