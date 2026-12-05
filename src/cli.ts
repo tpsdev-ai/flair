@@ -32,7 +32,7 @@ import { spawn, execFileSync, spawnSync, execSync } from "node:child_process";
 import { createConnection } from "node:net";
 import { createRequire } from "node:module";
 import { createHash, randomUUID, randomBytes } from "node:crypto";
-import { create as tarCreate } from "tar";
+import { createTar } from "./lib/tar-limits.js";
 // flair#901 — tar listings/extracts type their entry callbacks against
 // node-tar's own export so an upstream property rename fails compilation.
 import { deploy as deployToFabric, validateOptions as validateDeployOptions, buildTargetUrl as buildDeployUrl, resolveDeployPublicUrl } from "./deploy.js";
@@ -4322,7 +4322,7 @@ export async function buildDeployTarball(
 
     // Build compressed tarball
     const tarballPath = join(tmpDir, "deploy.tar.gz");
-    await tarCreate(
+    await createTar(
       { gzip: true, cwd: tmpDir, file: tarballPath, portable: true },
       entries,
     );

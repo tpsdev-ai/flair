@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -10,6 +11,24 @@ export const ROOT_TEST_DIR = join(ROOT, "test");
 
 /** The number of shards the lane splits the root unit step into. */
 export const SHARDS = 4;
+
+/**
+ * Root unit files every selection must carry: the current-policy, census,
+ * refusal and production-auth checks. This list is a minimum, not the file
+ * list: discovery still finds and assigns every other file. It is kept apart
+ * from listUnitFiles so that a discovery change that drops one of these files
+ * fails `--verify` by path, which the shard-union comparison alone cannot do
+ * (it compares the shards with the same discovery). Each path must exist, be
+ * discovered, and be selected by exactly one shard.
+ */
+export const REQUIRED_UNIT_FILES = Object.freeze([
+  "test/unit/current-policy-cases.test.ts",
+  "test/unit/harper-access-refusal.test.ts",
+  "test/unit/production-auth.test.ts",
+  "test/unit/registration-census.test.ts",
+  "test/unit/required-refusals.test.ts",
+  "test/unit/surface-census.test.ts",
+]);
 
 export function listUnitFiles(root = ROOT) {
   const found = [];
@@ -58,8 +77,32 @@ export function coverageReport(allFiles, shards) {
   return { total: all.size, covered: seen.size, missing, duplicated, unknown, empty };
 }
 
-export function verifyShards(of, files = listUnitFiles()) {
-  return coverageReport(files, assignShards(files, of));
+/**
+ * Each `required` path that does not exist under `root`, is not in the
+ * discovered `files`, or is not selected exactly once across `shards`, named
+ * by path.
+ */
+export function requiredFileProblems(required, files, shards, root = ROOT) {
+  const discovered = new Set(files);
+  const selected = new Map();
+  for (const shard of shards) for (const file of shard) selected.set(file, (selected.get(file) ?? 0) + 1);
+  const problems = [];
+  for (const file of required) {
+    if (!existsSync(join(root, file))) problems.push(`${file} does not exist`);
+    if (!discovered.has(file)) problems.push(`${file} is not discovered`);
+    const times = selected.get(file) ?? 0;
+    if (times !== 1) problems.push(`${file} is selected ${times} times`);
+  }
+  return problems;
+}
+
+export function verifyShards(of, files = listUnitFiles(), required = REQUIRED_UNIT_FILES, root = ROOT) {
+  const shards = assignShards(files, of);
+  return {
+    ...coverageReport(files, shards),
+    requiredTotal: required.length,
+    required: requiredFileProblems(required, files, shards, root),
+  };
 }
 
 // ─── CLI ──────────────────────────────────────────────────────────────────────
@@ -102,12 +145,14 @@ if (isEntryPoint) {
         usageError(`--verify takes only --of <N>`);
       }
       const res = verifyShards(of);
-      const bad = res.missing.length || res.duplicated.length || res.unknown.length || res.empty.length;
+      const bad = res.missing.length || res.duplicated.length || res.unknown.length || res.empty.length || res.required.length;
       process.stdout.write(
         `shards of ${of}: ${res.covered}/${res.total} files covered, ` +
-          `${res.missing.length} missing, ${res.duplicated.length} duplicated\n`,
+          `${res.missing.length} missing, ${res.duplicated.length} duplicated, ` +
+          `${res.requiredTotal} required files checked, ${res.required.length} required problems\n`,
       );
       if (bad) {
+        for (const problem of res.required) process.stderr.write(`required: ${problem}\n`);
         if (res.empty.length) process.stderr.write(`empty shards: ${res.empty.join(", ")}\n`);
         if (res.missing.length) process.stderr.write(`missing: ${res.missing.join(", ")}\n`);
         if (res.duplicated.length) process.stderr.write(`duplicated: ${res.duplicated.join(", ")}\n`);

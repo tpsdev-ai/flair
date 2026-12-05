@@ -15,7 +15,7 @@ import { readdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isUnitTestFile, testFiles } from "./test-files.mjs";
-import { SHARDS, assignShards, listUnitFiles } from "./unit-shards.mjs";
+import { REQUIRED_UNIT_FILES, SHARDS, assignShards, listUnitFiles } from "./unit-shards.mjs";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -373,8 +373,33 @@ export function laneCoverage(steps, shards, allFiles = listLaneFiles(), root = R
   };
 }
 
+/**
+ * Each required root unit file that is not in exactly one root unit shard
+ * step, or whose step is not in exactly one lane shard, named by path.
+ */
+export function requiredLaneProblems(steps, shards, required = REQUIRED_UNIT_FILES, root = ROOT) {
+  const problems = [];
+  for (const file of required) {
+    const path = join(root, file);
+    const owners = shardedSteps(steps).filter(step => step.files.includes(path));
+    const rootShards = owners.filter(step => step.shard !== undefined && step.cwd === root);
+    if (owners.length !== 1 || rootShards.length !== 1) {
+      problems.push(`${file} is in ${rootShards.length} root unit shard steps and ${owners.length} test steps`);
+      continue;
+    }
+    const lanes = shards.filter(shard => shard.some(step => step.name === rootShards[0].name)).length;
+    if (lanes !== 1) problems.push(`${file} (${rootShards[0].name}) is in ${lanes} lane shards`);
+  }
+  return problems;
+}
+
 export function verifyLaneShards(of = LANE_SHARDS, steps = unitPlan(), allFiles = listLaneFiles(), root = ROOT) {
-  return laneCoverage(steps, laneShardPlans(steps, of), allFiles, root);
+  const shards = laneShardPlans(steps, of);
+  return {
+    ...laneCoverage(steps, shards, allFiles, root),
+    requiredTotal: REQUIRED_UNIT_FILES.length,
+    required: requiredLaneProblems(steps, shards, REQUIRED_UNIT_FILES, root),
+  };
 }
 
 // ─── CLI ──────────────────────────────────────────────────────────────────────
@@ -427,14 +452,16 @@ if (isEntryPoint) {
       const res = verifyLaneShards(of);
       const bad = res.missingSteps.length || res.duplicatedSteps.length || res.unknownSteps.length ||
         res.missingFiles.length || res.duplicatedFiles.length || res.unknownFiles.length || res.empty.length || res.invalidSharedSteps.length || res.invalidTestSteps.length || res.fileMismatches.length ||
-        res.missingTestPackages.length || res.unlistedTestPackages.length;
+        res.missingTestPackages.length || res.unlistedTestPackages.length || res.required.length;
       process.stdout.write(
         `lane shards of ${of}: ${res.coveredSteps}/${res.totalSteps} steps and ` +
           `${res.coveredFiles}/${res.totalFiles} files covered, ` +
           `${res.missingSteps.length + res.missingFiles.length} missing, ` +
-          `${res.duplicatedSteps.length + res.duplicatedFiles.length} duplicated\n`,
+          `${res.duplicatedSteps.length + res.duplicatedFiles.length} duplicated, ` +
+          `${res.requiredTotal} required root unit files checked, ${res.required.length} required problems\n`,
       );
       if (bad) {
+        for (const problem of res.required) process.stderr.write(`required: ${problem}\n`);
         for (const command of res.invalidCommands) process.stderr.write(`invalid command: ${command}\n`);
         for (const mismatch of res.fileMismatches) {
           process.stderr.write(`command/files mismatch: ${mismatch.step}; declared only: ${mismatch.declaredOnly.join(", ") || "(none)"}; command only: ${mismatch.commandOnly.join(", ") || "(none)"}\n`);

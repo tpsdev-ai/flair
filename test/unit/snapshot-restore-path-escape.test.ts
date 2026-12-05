@@ -27,6 +27,7 @@ import {
   validateSnapshotArchive,
   checkSnapshotEntry,
   SnapshotPathEscapeError,
+  SnapshotArchiveReadError,
 } from "../../src/lib/safe-snapshot-extract";
 import { extractSnapshot as remExtractSnapshot } from "../../src/rem/snapshot";
 import { createDataSnapshot } from "../../src/cli";
@@ -94,6 +95,24 @@ function bodyBlocks(payload: Buffer): Buffer[] {
   if (payload.length === 0) return [];
   const rem = payload.length % BLOCK;
   return rem === 0 ? [payload] : [payload, Buffer.alloc(BLOCK - rem, 0)];
+}
+
+/**
+ * A valid tar.gz whose payload is one long run of zero bytes. gzip expands it
+ * well past flair's ratio cap but below tar's 1000:1 default, so the fixture
+ * exercises the explicit limit rather than the library default.
+ */
+function writeBombTarGz(path: string): string {
+  const body = Buffer.alloc(32 * 1024, 0);
+  writeFileSync(
+    path,
+    gzipSync(Buffer.concat([
+      tarHeader({ name: "zeros.bin" }, body.length),
+      ...bodyBlocks(body),
+      Buffer.alloc(BLOCK * 2, 0),
+    ])),
+  );
+  return path;
 }
 
 function writeTarGz(path: string, entries: TarEntry[]): string {
@@ -387,7 +406,7 @@ describe("checkSnapshotEntry — fail-closed on unrecognizable entries (flair#90
   });
 
   // Note on scope, verified empirically: node-tar's CURRENT parser never
-  // surfaces a symlink entry with an empty linkname to onReadEntry at all — it
+  // surfaces a symlink entry with an empty linkname to onEntry at all — it
   // drops the entry before any callback runs, so no archive-level fixture can
   // reach the linkpath-missing branch through tarList today. The branch's
   // trigger is the FUTURE failure #901 names (an upstream property rename
@@ -406,7 +425,7 @@ describe("checkSnapshotEntry — fail-closed on unrecognizable entries (flair#90
     // PASS that then extracts a link entry the check never classified.
     let surfaced = false;
     const { list } = await import("tar");
-    await list({ file: tarball, onReadEntry: (e) => { if (e.path === "mystery-link") surfaced = true; } });
+    await list({ file: tarball, onEntry: (e) => { if (e.path === "mystery-link") surfaced = true; } });
 
     if (surfaced) {
       await expect(validateSnapshotArchive({ file: tarball, targetDir })).rejects.toThrow(SnapshotPathEscapeError);
@@ -415,6 +434,19 @@ describe("checkSnapshotEntry — fail-closed on unrecognizable entries (flair#90
       // and the dropped entry cannot be extracted by the same parser either.
       await validateSnapshotArchive({ file: tarball, targetDir });
     }
+    expect(readdirSync(targetDir)).toEqual([]);
+  });
+});
+
+describe("snapshot restore — decompression limit (defence in depth)", () => {
+  test("refuses a decompression bomb with an error naming the archive", async () => {
+    const tarball = writeBombTarGz(join(root, "bomb.tar.gz"));
+    const err = await extractSnapshotSafely({ file: tarball, targetDir }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(SnapshotArchiveReadError);
+    expect((err as Error).message).toContain(tarball);
+    expect((err as Error).message).toMatch(/decompression ratio/i);
+    // Validation refuses before the target is written, and extraction never runs.
     expect(readdirSync(targetDir)).toEqual([]);
   });
 });

@@ -71,7 +71,7 @@
     "jose": "6.2.2",
     "js-yaml": "^4.3.2",
     "semver": "^7.8.5",
-    "tar": "^7.5.22",
+    "tar": "8.0.2",
     "tweetnacl": "1.0.3"
   },
   "overrides": {
@@ -85,7 +85,6 @@
     "adm-zip": "^0.6.1",
     "@opentelemetry/core": "^2.8.0",
     "uuid": "^11.1.1",
-    "tar": "^7.5.22",
     "@tootallnate/once": "^2.0.1",
     "form-data": "^4.0.6",
     "mysql2": "^3.22.0",
@@ -118,7 +117,6 @@
     "@playwright/test": "1.59.1",
     "@types/node": "24.11.0",
     "@types/semver": "^7.8.0",
-    "@types/tar": "7.0.87",
     "bun-types": "1.3.11",
     "typescript": "5.9.3"
   },
