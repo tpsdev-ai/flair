@@ -55,9 +55,15 @@ export function laneCoverage(
   unlistedTestPackages: string[];
   empty: number[];
 };
+export function requiredLaneProblems(
+  steps: UnitStep[],
+  shards: UnitStep[][],
+  required?: readonly string[],
+  root?: string,
+): string[];
 export function verifyLaneShards(
   of?: number,
   steps?: UnitStep[],
   allFiles?: string[],
   root?: string,
-): ReturnType<typeof laneCoverage>;
+): ReturnType<typeof laneCoverage> & { requiredTotal: number; required: string[] };
