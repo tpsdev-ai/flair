@@ -23,17 +23,21 @@ import {
   resetOperatorAdminPasses,
 } from "../../src/lib/auth-resolve.ts";
 import { forgetCommandInstanceGuards, InstanceGuardRefusal, resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
-import { LSOF_PATH, PS_PATH, type AbsoluteToolIo, type ListenerSocket } from "../../src/lib/listener-table.ts";
+import { LSOF_PATH, PS_PATH } from "../../src/lib/listener-table.ts";
 import {
   credentialOpsUrl,
   loopbackOpsUrl,
   materializeRepairAdminPass,
   resetCommandOpsFlags,
+  restartAfterUpgrade,
   restartFlair,
   runFederationSyncOnce,
   runFederationWatch,
+  stopFlairProcess,
 } from "../../src/cli.ts";
+import { restartTreeUnits } from "../../src/commands/upgrade.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
+import { DOCKER_PROXY, FakeHost, HARPER, HTTP_PORT, LOCAL, OPS_PORT, replaceInstance } from "../helpers/fake-listener-host.ts";
 
 const AMBIENT = ["FLAIR_ADMIN_PASS", "HDB_ADMIN_PASSWORD", "FLAIR_TOKEN", "FLAIR_AGENT_ID", "FLAIR_OPS_PORT", "FLAIR_OPS_TARGET", "FLAIR_URL",
   "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HOME"] as const;
@@ -58,71 +62,6 @@ afterEach(() => {
   resetOperatorAdminPasses();
   mock.restore();
 });
-
-// ─── A fake host: lsof and ps answer from a table (macOS shape) ──────────────
-
-const HARPER = "node /opt/flair/node_modules/harper/dist/bin/harper.js";
-const DOCKER_PROXY = "/usr/bin/docker-proxy -proto tcp -host-ip 127.0.0.1 -host-port 19926";
-const LSTART = "Tue Oct 13 06:46:06 2026";
-const HTTP_PORT = 19926;
-const OPS_PORT = 19925;
-const LOCAL = { baseUrl: `http://127.0.0.1:${HTTP_PORT}`, opsUrl: `http://127.0.0.1:${OPS_PORT}` };
-
-class FakeHost {
-  readonly procs = new Map<number, string>();
-  readonly sockets: ListenerSocket[] = [];
-  readonly runs: Array<{ file: string; args: string[] }> = [];
-
-  start(pid: number, cmdline: string): this {
-    this.procs.set(pid, cmdline);
-    return this;
-  }
-
-  listen(pid: number, port: number, address: string, family: 4 | 6): this {
-    this.sockets.push({ pid, port, address, family });
-    return this;
-  }
-
-  static harper(address = "127.0.0.1", family: 4 | 6 = 4): FakeHost {
-    return new FakeHost().start(4242, HARPER).listen(4242, HTTP_PORT, address, family).listen(4242, OPS_PORT, address, family);
-  }
-
-  count(file: string, flag?: string): number {
-    return this.runs.filter((r) => r.file === file && (flag === undefined || r.args.includes(flag))).length;
-  }
-
-  darwin(): Partial<AbsoluteToolIo> {
-    return {
-      platform: "darwin",
-      run: (file, args) => {
-        this.runs.push({ file, args });
-        if (file === LSOF_PATH) return this.lsof(args);
-        const pid = Number(args[args.indexOf("-p") + 1]);
-        const cmdline = this.procs.get(pid);
-        if (file !== PS_PATH || cmdline === undefined) throw Object.assign(new Error("exit 1"), { status: 1 });
-        return `${args.includes("lstart=") ? LSTART : cmdline}\n`;
-      },
-      readFile: (path) => { throw new Error(`the macOS readers must not read ${path}`); },
-    };
-  }
-
-  private lsof(args: string[]): string {
-    const ports = args.find((a) => a.startsWith("-iTCP:"))!.slice(6).split(",").map(Number);
-    const lines: string[] = [];
-    let fd = 10;
-    for (const pid of [...new Set(this.sockets.map((s) => s.pid))]) {
-      const mine = this.sockets.filter((s) => s.pid === pid && ports.includes(s.port));
-      if (mine.length === 0) continue;
-      lines.push(`p${pid}`);
-      for (const s of mine) {
-        const host = s.address === "0.0.0.0" || s.address === "::" ? "*" : s.family === 6 ? `[${s.address}]` : s.address;
-        lines.push(`f${fd++}`, `tIPv${s.family}`, `n${host}:${s.port}`);
-      }
-    }
-    if (lines.length === 0) throw Object.assign(new Error("exit 1"), { status: 1, stdout: "" });
-    return `${lines.join("\n")}\n`;
-  }
-}
 
 /** Replace globalThis.fetch with a recorder that answers 200 `{}`; the guard's sends reach it too. */
 function recordFetch(): Array<{ url: string; authorization: string | undefined }> {
@@ -272,6 +211,7 @@ describe("where an explicit admin password came from decides a remote destinatio
 
   test("the value this command's --admin-pass-file gave is operator-supplied: a remote https request goes out", async () => {
     const calls = recordFetch();
+    spyOn(process.stderr, "write").mockImplementation(() => true);
     const file = join(tempDir("flair-3232-1b-pass-"), "admin-pass");
     writeFileSync(file, "stub-pass\n", { mode: 0o600 });
     const opts: { adminPass?: string; adminPassFile?: string } = { adminPassFile: file };
@@ -505,11 +445,6 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-/** The instance restarts on its ports as `pid`. */
-function replaceInstance(host: FakeHost, pid: number): void {
-  host.sockets.splice(0, host.sockets.length);
-  host.start(pid, HARPER).listen(pid, HTTP_PORT, "127.0.0.1", 4).listen(pid, OPS_PORT, "127.0.0.1", 4);
-}
 
 describe("a command checks the instance afresh after it stops or starts it", () => {
   test("after flair restart, the next credentialed request proves the process that now serves and is sent", async () => {
@@ -576,4 +511,112 @@ describe("a command checks the instance afresh after it stops or starts it", () 
     expect(peers).toEqual(["Basic", "Basic"]);
     expect(host.count(PS_PATH, "command=")).toBe(2);
   }, 20_000);
+});
+
+// ─── round 2: each restart and stop path drops the command's guards ───────────
+
+describe("after a restart or stop this command ran, the next credentialed request proves the process that serves then", () => {
+  /** A command that sent once to the instance (pid 4242): its guard holds that process. */
+  async function sentOnce() {
+    const host = FakeHost.harper();
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+      if (!String(input).startsWith(LOCAL.baseUrl)) throw Object.assign(new Error("refused"), { cause: { code: "ECONNREFUSED" } });
+      calls.push(scheme(new Headers(init?.headers).get("authorization") ?? undefined));
+      return Response.json({});
+    }) as typeof fetch;
+    spyOn(console, "log").mockImplementation(() => {});
+    spyOn(console, "error").mockImplementation(() => {});
+    const home = tempDir("flair-3232-r2-lifecycle-home-");
+    const dataDir = join(home, ".flair", "data");
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    process.env.HOME = home;
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const keysDir = tempDir("flair-3232-r2-keys-");
+    const send = () => authedRequest("GET", "/Agent", undefined, { ...LOCAL, keysDir });
+    await send();
+    return { host, calls, dataDir, send };
+  }
+
+  test.each(["systemd", "direct"] as const)("restartFlair on Linux, restarted %s", async (how) => {
+    const { host, calls, dataDir, send } = await sentOnce();
+    await restartFlair(await freePort(), dataDir, {
+      platform: "linux",
+      restartOnLinux: async () => {
+        replaceInstance(host, 4343);
+        return how;
+      },
+    });
+    await send();
+    expect(calls).toEqual(["Basic", "Basic"]);
+    expect(host.count(PS_PATH, "command=")).toBe(2);
+  });
+
+  test("stopFlairProcess, then another process serves the ports", async () => {
+    const { host, calls, dataDir, send } = await sentOnce();
+    await stopFlairProcess(await freePort(), dataDir, { waitForExit: async () => {} });
+    replaceInstance(host, 4343);
+    await send();
+    expect(calls).toEqual(["Basic", "Basic"]);
+    expect(host.count(PS_PATH, "command=")).toBe(2);
+  });
+
+  test("flair upgrade's systemd restart and rollback (restartTreeUnits)", async () => {
+    const { host, calls, send } = await sentOnce();
+    restartTreeUnits([], () => replaceInstance(host, 4343));
+    await send();
+    expect(calls).toEqual(["Basic", "Basic"]);
+    expect(host.count(PS_PATH, "command=")).toBe(2);
+  });
+
+  test.each([0, 1])("flair upgrade's restart through the newly installed CLI, which exits %d", async (code) => {
+    const { host, calls, dataDir, send } = await sentOnce();
+    const cliPath = join(tempDir("flair-3232-r2-newcli-"), "cli.js");
+    writeFileSync(cliPath, `process.exit(${code});\n`);
+    // The new CLI's restart replaces the process that serves the ports.
+    replaceInstance(host, 4343);
+    const restart = restartAfterUpgrade(await freePort(), dataDir, { cliPath, version: "0.0.0-fixture" });
+    if (code === 0) expect(await restart).toBe(true);
+    else await expect(restart).rejects.toThrow("failed to restart Flair");
+    await send();
+    expect(calls).toEqual(["Basic", "Basic"]);
+    expect(host.count(PS_PATH, "command=")).toBe(2);
+  });
+});
+
+// ─── round 2: the ops bind the launchd credential check is given ──────────────
+
+describe("the launchd credential check uses the ops bind it is given, and refuses one that names no port", () => {
+  test("doctor's credential step: an ops port that is not HTTP-1, with no FLAIR_OPS_PORT, is the one proved", async () => {
+    const host = new FakeHost().start(4242, HARPER).listen(4242, HTTP_PORT, "127.0.0.1", 4).listen(4242, 19001, "127.0.0.1", 4);
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls = recordFetch();
+    const home = tempDir("flair-3232-r2-repair-home-");
+    mkdirSync(join(home, ".flair"), { recursive: true });
+    process.env.HOME = home;
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const result = await materializeRepairAdminPass(HTTP_PORT, { operationsApi: { network: { port: "127.0.0.1:19001" } } }, "/fixture/flair.plist");
+    expect(result).toBeNull();
+    expect(calls.map((c) => [c.url, scheme(c.authorization)])).toEqual([[`${LOCAL.baseUrl}/FederationPeers`, "Basic"]]);
+    expect(existsSync(join(home, ".flair", "admin-pass"))).toBe(true);
+  });
+
+  test.each(["ops", "", "127.0.0.1:", "127.0.0.1:65536", true])("doctor's credential step: recorded bind %p -> refused; no OS read, request or pass file", async (bind) => {
+    const host = FakeHost.harper();
+    resetCommandInstanceGuards({ io: host.darwin() });
+    const calls = recordFetch();
+    const home = tempDir("flair-3232-r2-repair-home-");
+    process.env.HOME = home;
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const result = await materializeRepairAdminPass(HTTP_PORT, { operationsApi: { network: { port: bind } } }, "/fixture/flair.plist");
+    expect(result).toMatchObject({ kind: "refused", reason: "missing-credential", plistPath: "/fixture/flair.plist" });
+    const detail = (result as { detail: string }).detail;
+    expect(detail).toStartWith("refusing to repair the launchd plist: Harper's recorded ops bind (operationsApi.network.port) is not a port or host:port");
+    expect(detail).toContain("Set operationsApi.network.port in the instance's harper-config.yaml to its ops port");
+    expect(detail).toEndWith("Nothing was stopped, unloaded or rewritten.");
+    expect(host.runs).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(existsSync(join(home, ".flair", "admin-pass"))).toBe(false);
+  });
 });

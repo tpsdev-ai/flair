@@ -62,8 +62,12 @@
  * anything is sent. When the refused credential is ambient (tier 2 or 4), the
  * request is sent instead with an Ed25519 agent signature (the pinned agent's
  * key, else the floor's keys), after a stderr warning that names the refusal;
- * with no key, the refusal is thrown. A tier-1 admin password is never
- * replaced by a signature.
+ * with no key that loads, or when the instance rejects the signature of every
+ * key tried, the refusal is thrown. A signed request sent this way never
+ * follows a redirect. A tier-1 admin password is never replaced by a
+ * signature. A credential this command's --admin-pass or --admin-pass-file
+ * gave, sent to a destination that is not a loopback address, is named on
+ * stderr with that destination's origin (never the credential).
  *
  * ── Named identity vs ambient credential: never a silent substitution ────
  * Precedence above is deliberately unchanged (flair#1504/#1507), but a caller
@@ -90,8 +94,10 @@ import { agentKeyLocations, agentKeyPath, defaultKeysDir, keyPathIn } from "./ke
 import { isConnectPhaseFailure } from "./connect-phase.js";
 import {
   commandInstanceGuard,
+  decideCredentialDestination,
   InstanceGuardRefusal,
   isLoopbackHostname,
+  isOperatorSupplied,
   type AdminCredentialSource,
 } from "./guarded-instance-fetch.js";
 
@@ -1458,6 +1464,8 @@ export async function sendJsonRequest(
     tolerateUnparsedSuccessBody?: boolean;
     /** The fetch to send with; authedRequest passes a credential guard here. Default: the global fetch. */
     fetchImpl?: (input: string, init: RequestInit) => Promise<Response>;
+    /** Called with the response body's text once it is read (success or failure), before it is parsed. */
+    onBodyText?: (text: string) => void;
   } = {},
 ): Promise<any> {
   // The deadline covers the request AND the response body read: a server that
@@ -1493,12 +1501,15 @@ export async function sendJsonRequest(
   let fetchRejected = false;
   let bodyReadFailed = false;
   const readBody = async (): Promise<string> => {
+    let text: string;
     try {
-      return await res!.text();
+      text = await res!.text();
     } catch (err: unknown) {
       bodyReadFailed = true;
       throw err;
     }
+    transport.onBodyText?.(text);
+    return text;
   };
   try {
     try {
@@ -1661,6 +1672,7 @@ export async function tryAgentKeyFloor(
     deadlineMs?: number;
     deadlineSource?: RequestDeadlineSource;
     tolerateUnparsedSuccessBody?: boolean;
+    onBodyText?: (text: string) => void;
   } = {},
 ): Promise<any> {
   let keyFiles: string[] = [];
@@ -2085,8 +2097,19 @@ function adminCredentialSource(
   return "~/.flair/admin-pass";
 }
 
-/** The guard a credentialed request is sent through, or, with no ops endpoint, a fetch that refuses. */
-function credentialFetch(source: AdminCredentialSource, opts: AuthedRequestOptions): (input: string, init: RequestInit) => Promise<Response> {
+/**
+ * The guard a Basic or Bearer request is sent through (flair#3232): this
+ * command's guard for `source` and the instance's two endpoints, or, with no
+ * ops endpoint, a fetch that refuses. A credential this command's
+ * --admin-pass or --admin-pass-file gave is named on stderr, once per
+ * destination origin, before it goes to a destination that is not a loopback
+ * address (explicitRemoteSendNotice). Shared by authedRequest and the direct
+ * sends of src/lib/instance-credential-send.ts.
+ */
+export function credentialFetch(
+  source: AdminCredentialSource,
+  opts: Pick<AuthedRequestOptions, "baseUrl" | "opsUrl">,
+): (input: string, init: RequestInit) => Promise<Response> {
   const opsUrl = opts.opsUrl;
   if (opsUrl === undefined || opsUrl === "") {
     return async (input) => {
@@ -2097,16 +2120,75 @@ function credentialFetch(source: AdminCredentialSource, opts: AuthedRequestOptio
         "Set FLAIR_OPS_TARGET to the instance's ops endpoint, then re-run this command.");
     };
   }
-  return commandInstanceGuard(source, { httpUrl: opts.baseUrl, opsUrl });
+  const destination = { httpUrl: opts.baseUrl, opsUrl };
+  const guard = commandInstanceGuard(source, destination);
+  if (!isOperatorSupplied(source)) return guard;
+  return async (input, init) => {
+    const notice = explicitRemoteSendNotice(source, destination, input);
+    if (notice !== null) emitIdentityOverrideNotice(notice);
+    return guard(input, init);
+  };
+}
+
+/**
+ * The stderr line for a credential given on this command (`--admin-pass` or
+ * `--admin-pass-file`) that the guard's intent rule sends to a destination
+ * that is not a loopback address: it names the request's destination origin,
+ * never the credential. Null for any other source or destination, and for a
+ * request the guard refuses (pure: no I/O).
+ */
+export function explicitRemoteSendNotice(
+  source: AdminCredentialSource,
+  destination: { httpUrl: string; opsUrl: string },
+  input: string,
+): string | null {
+  if (!isOperatorSupplied(source)) return null;
+  const decision = decideCredentialDestination(source, destination);
+  if (decision.kind !== "remote") return null;
+  let url: URL;
+  try {
+    url = new URL(input);
+  } catch {
+    return null;
+  }
+  if (url.username !== "" || url.password !== "") return null;
+  if (url.origin !== decision.httpOrigin && url.origin !== decision.opsOrigin) return null;
+  return `Notice: this command sends the admin credential given with ${source} to ${url.origin}, which is not a loopback address.`;
+}
+
+/** How many `.key` files in `keysDir` load as an Ed25519 signing key (none when the directory cannot be read). */
+function loadableAgentKeyCount(keysDir: string): number {
+  let keyFiles: string[] = [];
+  try {
+    keyFiles = readdirSync(keysDir).filter((f) => f.endsWith(".key"));
+  } catch {
+    return 0;
+  }
+  let loadable = 0;
+  for (const kf of keyFiles) {
+    try {
+      loadEd25519SigningKey(join(keysDir, kf));
+      loadable++;
+    } catch {
+      // Not a key this fallback can sign with; tryAgentKeyFloor skips it too.
+    }
+  }
+  return loadable;
 }
 
 /**
  * After the guard refused an ambient credential (tier 2 or 4): send the
  * request with the pinned agent's Ed25519 signature, else through the floor's
- * keys, after one stderr warning naming the refusal. With no key to sign with,
- * or when no key authenticates, the refusal is thrown.
+ * keys, after one stderr warning naming the refusal. The warning is printed
+ * only when a key that loads will sign the request. With no such key, or when
+ * the instance rejects the signature (a credential-rejection 401) of the pinned
+ * key or of every floor key, the refusal is thrown; any other answer, such as
+ * a 403 for an admin-only resource, is thrown as itself. The signed request
+ * never follows a redirect: a 3xx is thrown as itself and its location gets no
+ * request. Exported for the REST sends of src/lib/instance-credential-send.ts,
+ * which use the same fallback (flair#3232).
  */
-async function signInsteadOfAmbient(
+export async function signInsteadOfAmbient(
   refusal: InstanceGuardRefusal,
   url: URL,
   method: string,
@@ -2114,8 +2196,14 @@ async function signInsteadOfAmbient(
   isLocal: boolean,
   keysDir: string,
   signedPath: string,
-  opts: AuthedRequestOptions,
-  transport: { refuseRedirects?: boolean; deadlineMs?: number; deadlineSource?: RequestDeadlineSource; tolerateUnparsedSuccessBody?: boolean },
+  opts: Pick<AuthedRequestOptions, "agentId">,
+  transport: {
+    refuseRedirects?: boolean;
+    deadlineMs?: number;
+    deadlineSource?: RequestDeadlineSource;
+    tolerateUnparsedSuccessBody?: boolean;
+    onBodyText?: (text: string) => void;
+  },
 ): Promise<any> {
   let signed: string | undefined;
   const keyPath = opts.agentId ? resolveKeyPath(opts.agentId) : null;
@@ -2127,19 +2215,22 @@ async function signInsteadOfAmbient(
       console.error(`Warning: Ed25519 auth failed for agent '${opts.agentId}': ${message}`);
     }
   }
-  let floorKeys = 0;
-  try {
-    floorKeys = readdirSync(keysDir).filter((f) => f.endsWith(".key")).length;
-  } catch {
-    // No keys dir: nothing to sign with.
-  }
-  if (signed === undefined && floorKeys === 0) throw refusal;
+  if (signed === undefined && loadableAgentKeyCount(keysDir) === 0) throw refusal;
   emitIdentityOverrideNotice(`Warning: ${refusal.message} This request is sent with an agent key's Ed25519 signature instead.`);
-  if (signed !== undefined) return sendJsonRequest(url, method, body, signed, isLocal, transport);
+  if (signed !== undefined) {
+    try {
+      // "manual" hands the 3xx back so it is thrown with its status; its location is never requested.
+      return await sendJsonRequest(url, method, body, signed, isLocal, { ...transport, refuseRedirects: true });
+    } catch (err: unknown) {
+      if (isEd25519CredentialRejection(err)) throw refusal;
+      throw err;
+    }
+  }
   const floorResult = await tryAgentKeyFloor(url, method, body, keysDir, {
     deadlineMs: transport.deadlineMs,
     deadlineSource: transport.deadlineSource,
     tolerateUnparsedSuccessBody: transport.tolerateUnparsedSuccessBody,
+    onBodyText: transport.onBodyText,
   });
   if (floorResult !== undefined) return floorResult;
   throw refusal;

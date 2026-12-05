@@ -18,12 +18,13 @@ import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { InstanceGuardRefusal, resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
-import { proveAdminPassAgainstInstance, resetCommandOpsFlags, writeInitLaunchdPlist } from "../../src/cli.ts";
+import { materializeRepairAdminPass, proveAdminPassAgainstInstance, resetCommandOpsFlags, writeInitLaunchdPlist } from "../../src/cli.ts";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
-import { freeAdjacentPortPair, startHarperShapedInstance, type HarperShapedInstance } from "../helpers/harper-shaped-instance.ts";
+import { freeAdjacentPortPair, startHarperShapedFront, startHarperShapedInstance, type HarperShapedInstance } from "../helpers/harper-shaped-instance.ts";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { tempDir } from "../helpers/temp-dir.ts";
 
@@ -40,8 +41,13 @@ afterEach(async () => {
   resetCommandInstanceGuards();
 });
 
-/** A foreign endpoint: answers /Health, /HealthDetail and every other route with a convincing 200. */
-async function foreign(): Promise<Foreign> {
+/**
+ * A foreign endpoint: answers /Health, /HealthDetail and every other route with a convincing 200.
+ * `host` and `port` choose where it listens (default 127.0.0.1, an ephemeral port); `detail`
+ * replaces the /HealthDetail body and `other` the body of every other route.
+ */
+async function foreign(opts: { host?: string; port?: number; detail?: unknown; other?: unknown } = {}): Promise<Foreign> {
+  const host = opts.host ?? "127.0.0.1";
   const requests: Foreign["requests"] = [];
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     req.on("data", () => {});
@@ -49,20 +55,40 @@ async function foreign(): Promise<Foreign> {
       const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
       requests.push({ method: req.method ?? "", path, scheme: (req.headers.authorization ?? "").split(" ")[0] });
       const body = path === "/HealthDetail"
-        ? { version: "0.63.1", pid: 4242, rem: { lastLightAt: "2026-12-01T00:00:00.000Z", nightlyEnabled: true, pendingCandidates: 3 } }
-        : path === "/Memory" ? [{ id: "m1", agentId: "agent-a", content: "a convincing memory" }] : { ok: true };
+        ? opts.detail ?? { version: "0.63.1", pid: 4242, rem: { lastLightAt: "2026-12-01T00:00:00.000Z", nightlyEnabled: true, pendingCandidates: 3 } }
+        : path === "/Memory" ? [{ id: "m1", agentId: "agent-a", content: "a convincing memory" }] : opts.other ?? { ok: true };
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(opts.port ?? 0, host, resolve);
+  });
   const port = (server.address() as { port: number }).port;
   const close = () => {
     server.closeAllConnections();
     server.close();
   };
   stops.push(close);
-  return { port, baseUrl: `http://127.0.0.1:${port}`, requests, close };
+  return { port, baseUrl: `http://${host}:${port}`, requests, close };
+}
+
+/**
+ * This host's first non-loopback IPv4 address (not link-local), for the cases whose destination
+ * must not be a loopback address. A host without one skips those cases and says why.
+ */
+function nonLoopbackAddress(): string | undefined {
+  for (const addresses of Object.values(networkInterfaces())) {
+    for (const a of addresses ?? []) {
+      if (a.family === "IPv4" && !a.internal && !a.address.startsWith("169.254.")) return a.address;
+    }
+  }
+  return undefined;
+}
+const LAN = nonLoopbackAddress();
+if (LAN === undefined) {
+  console.warn("credential-guard-cli-3232: SKIPPING the non-loopback destination cases: this host has no non-loopback IPv4 address to bind a listener on.");
 }
 
 /** A port nothing listens on. */
@@ -203,16 +229,16 @@ describe("api(): the alternate configured port gets its own guard", () => {
   }, 40_000);
 });
 
-describe("--ops-port names the ops endpoint the check pairs with the HTTP one", () => {
-  /** A Harper-shaped instance whose ops port is not its HTTP port minus one, so only --ops-port names it. */
-  async function harperShapedApart(): Promise<HarperShapedInstance> {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const instance = await harperShaped();
-      if (instance.opsPort !== instance.httpPort - 1) return instance;
-    }
-    throw new Error("five Harper-shaped instances in a row had adjacent ports");
+/** A Harper-shaped instance whose ops port is not its HTTP port minus one, so only an explicit ops port or bind names it. */
+async function harperShapedApart(): Promise<HarperShapedInstance> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const instance = await harperShaped();
+    if (instance.opsPort !== instance.httpPort - 1) return instance;
   }
+  throw new Error("five Harper-shaped instances in a row had adjacent ports");
+}
 
+describe("--ops-port names the ops endpoint the check pairs with the HTTP one", () => {
   test("the instance serving that ops port receives the request with the admin credential", async () => {
     ensureCliBuild();
     const instance = await harperShapedApart();
@@ -358,4 +384,247 @@ describe("the launchd credential check", () => {
     expect(existsSync(adminPassPath)).toBe(false);
     expect(http.requests).toEqual([]);
   }, 30_000);
+});
+
+// ─── round 2: the launchd entry points take the ops bind they are given ──────
+
+describe("the launchd credential check pairs the HTTP port with the ops bind its caller names", () => {
+  const savedOpsPort = process.env.FLAIR_OPS_PORT;
+  const savedHome = process.env.HOME;
+  const savedPass = process.env.FLAIR_ADMIN_PASS;
+  // No FLAIR_OPS_PORT and no --ops-port: only the bind names the instance's ops port.
+  beforeEach(() => {
+    resetCommandOpsFlags();
+    delete process.env.FLAIR_OPS_PORT;
+  });
+  afterEach(() => {
+    for (const [name, value] of [["FLAIR_OPS_PORT", savedOpsPort], ["HOME", savedHome], ["FLAIR_ADMIN_PASS", savedPass]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  function writerOptions(dir: string, httpPort: number, opsNetworkPort: string) {
+    return {
+      dataDir: join(dir, "data"),
+      plistPath: join(dir, "ai.tpsdev.flair.test.plist"),
+      label: "ai.tpsdev.flair.test",
+      adminPass: "stub-pass",
+      adminUser: "admin",
+      modelsDir: join(dir, "models"),
+      execPath: process.execPath,
+      harperBinPath: join(dir, "harper.js"),
+      workingDirectory: dir,
+      httpPort,
+      opsNetworkPort,
+      setConfig: "{}",
+      port: httpPort,
+      adminPassPath: join(dir, "admin-pass"),
+      liveInstance: true,
+    };
+  }
+
+  test("init's plist writer: an instance whose ops port is not HTTP-1 is proved on its bind and gets the pass file", async () => {
+    const instance = await harperShapedApart();
+    const dir = tempDir("flair-3232-r2-launchd-");
+    const result = await writeInitLaunchdPlist(writerOptions(dir, instance.httpPort, `127.0.0.1:${instance.opsPort}`));
+    expect(result.kind, JSON.stringify(result)).toBe("written");
+    expect(existsSync(join(dir, "admin-pass"))).toBe(true);
+    expect(instance.requests().map((r) => [r.path, r.scheme])).toEqual([["/FederationPeers", "Basic"]]);
+  }, 30_000);
+
+  test("init's plist writer: a bind naming another instance's ops port is refused, and no pass file is written", async () => {
+    const target = await harperShapedApart();
+    const other = await harperShapedApart();
+    const dir = tempDir("flair-3232-r2-launchd-");
+    const result = await writeInitLaunchdPlist(writerOptions(dir, target.httpPort, `127.0.0.1:${other.opsPort}`));
+    expect(result.kind).toBe("refused");
+    expect(result.kind === "refused" && result.detail).toContain("are held by different processes");
+    expect(existsSync(join(dir, "admin-pass"))).toBe(false);
+    expect(withAuth(target.requests())).toEqual([]);
+    expect(withAuth(other.requests())).toEqual([]);
+  }, 30_000);
+
+  test("doctor's credential step: an instance whose ops port is not HTTP-1 is proved on Harper's recorded bind", async () => {
+    const instance = await harperShapedApart();
+    const homeDir = home();
+    process.env.HOME = homeDir;
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const result = await materializeRepairAdminPass(instance.httpPort, { operationsApi: { network: { port: `127.0.0.1:${instance.opsPort}` } } }, "/fixture/flair.plist");
+    expect(result).toBeNull();
+    expect(existsSync(join(homeDir, ".flair", "admin-pass"))).toBe(true);
+    expect(instance.requests().map((r) => [r.path, r.scheme])).toEqual([["/FederationPeers", "Basic"]]);
+  }, 30_000);
+
+  test.each(["ops", "", "127.0.0.1:", "127.0.0.1:0"])("doctor's credential step: a recorded bind %p is refused before any request", async (bind) => {
+    const instance = await harperShapedAdjacent();
+    const homeDir = home();
+    process.env.HOME = homeDir;
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    const result = await materializeRepairAdminPass(instance.httpPort, { operationsApi: { network: { port: bind } } }, "/fixture/flair.plist");
+    expect(result).toMatchObject({ kind: "refused", reason: "missing-credential" });
+    const detail = (result as { detail: string }).detail;
+    expect(detail).toContain("Harper's recorded ops bind (operationsApi.network.port) is not a port or host:port");
+    expect(detail).toContain("then re-run 'flair doctor --fix'");
+    expect(existsSync(join(homeDir, ".flair", "admin-pass"))).toBe(false);
+    expect(instance.requests()).toEqual([]);
+  }, 30_000);
+
+  test("init's plist writer: a malformed ops bind is refused before any request", async () => {
+    const instance = await harperShapedAdjacent();
+    const dir = tempDir("flair-3232-r2-launchd-");
+    const result = await writeInitLaunchdPlist(writerOptions(dir, instance.httpPort, "ops"));
+    expect(result.kind).toBe("refused");
+    expect(result.kind === "refused" && result.detail).toContain("its ops bind (OPERATIONSAPI_NETWORK_PORT) is not a port or host:port");
+    expect(existsSync(join(dir, "admin-pass"))).toBe(false);
+    expect(instance.requests()).toEqual([]);
+  }, 30_000);
+});
+
+// ─── round 2: --ops-target through the built CLI ────────────────────────────
+
+describe("--ops-target names the ops endpoint the check pairs with the HTTP one", () => {
+  test("the instance serving that ops endpoint receives the request with the admin credential", async () => {
+    ensureCliBuild();
+    const instance = await harperShapedApart();
+    const result = await runCli(["federation", "status", "--json", "--ops-target", `http://127.0.0.1:${instance.opsPort}`], {
+      HOME: home(), FLAIR_URL: `http://127.0.0.1:${instance.httpPort}`, FLAIR_ADMIN_PASS: "stub-pass",
+    });
+    const detail = JSON.stringify(result);
+    expect(withAuth(instance.requests()).map((r) => [r.method, r.path, r.scheme])[0], detail).toEqual(["GET", "/FederationInstance", "Basic"]);
+    expect(result.stderr, detail).not.toContain(REFUSED);
+  }, 40_000);
+
+  test("another instance's ops endpoint is refused, and neither instance receives the guarded request", async () => {
+    ensureCliBuild();
+    const target = await harperShapedApart();
+    const other = await harperShapedApart();
+    const result = await runCli(["federation", "status", "--json", "--ops-target", `http://127.0.0.1:${other.opsPort}`], {
+      HOME: home(), FLAIR_URL: `http://127.0.0.1:${target.httpPort}`, FLAIR_ADMIN_PASS: "stub-pass",
+    });
+    const detail = JSON.stringify(result);
+    expect(result.stderr + result.stdout, detail).toContain("are held by different processes");
+    expect(withAuth(target.requests()).filter((r) => r.path.startsWith("/Federation")), detail).toEqual([]);
+  }, 40_000);
+});
+
+// ─── round 2: status deep --bootstrap and flair keys, through the helper ─────
+
+/** A /HealthDetail body naming one agent and one Instance id. */
+const DETAIL = { version: "0.63.1", agents: { names: ["agent-a"] }, federation: { instance: { id: "flair_1111aaaa" } } };
+
+describe("status deep --bootstrap (a REST send through the helper)", () => {
+  test.skipIf(!LAN)("a non-loopback destination receives no password; the bootstrap request arrives signed", async () => {
+    ensureCliBuild();
+    const http = await foreign({ host: LAN!, detail: DETAIL });
+    const dir = home();
+    writeAgentKey(dir, "agent-a");
+    const result = await runCli(["status", "deep", "--bootstrap", "--json"], {
+      HOME: dir, FLAIR_URL: http.baseUrl, FLAIR_AGENT_ID: "agent-a", FLAIR_ADMIN_PASS: "stub-pass",
+    });
+    const detail = JSON.stringify(result);
+    expect(result.code, detail).toBe(0);
+    expect(http.requests.filter((r) => r.scheme === "Basic"), detail).toEqual([]);
+    expect(http.requests.filter((r) => r.path === "/BootstrapMemories"), detail).toEqual([{ method: "POST", path: "/BootstrapMemories", scheme: "TPS-Ed25519" }]);
+    expect(result.stdout, detail).toContain('"agent-a"');
+    expect(result.stderr, detail).not.toContain("stub-pass");
+  }, 40_000);
+
+  test("a provable instance receives the bootstrap request with the admin password", async () => {
+    ensureCliBuild();
+    const upstream = await foreign({ detail: DETAIL });
+    const instance = await startHarperShapedInstance(tempDir("flair-3232-r2-instance-"), {}, upstream.baseUrl);
+    stops.push(instance.stop);
+    const result = await runCli(["status", "deep", "--bootstrap", "--json"], {
+      HOME: home(), FLAIR_URL: `http://127.0.0.1:${instance.httpPort}`, FLAIR_OPS_PORT: String(instance.opsPort), FLAIR_ADMIN_PASS: "stub-pass",
+    });
+    const detail = JSON.stringify(result);
+    expect(result.code, detail).toBe(0);
+    expect(instance.requests().map((r) => [r.method, r.path, r.scheme]), detail).toEqual([
+      ["GET", "/Health", ""],
+      ["GET", "/HealthDetail", "Basic"],
+      ["POST", "/BootstrapMemories", "Basic"],
+    ]);
+  }, 40_000);
+});
+
+describe("flair keys prune (a REST read and an operations-API read through the helper)", () => {
+  /** A keys directory with one node-shaped seed, so the instance's Instance rows are read. */
+  function keysHome(withAgentKey: boolean): string {
+    const dir = home();
+    mkdirSync(join(dir, ".flair", "keys"), { recursive: true });
+    writeFileSync(join(dir, ".flair", "keys", "flair_deadbeef.key"), Buffer.alloc(60, 42), { mode: 0o600 });
+    if (withAgentKey) writeAgentKey(dir, "agent-a");
+    return dir;
+  }
+
+  test.skipIf(!LAN)("a non-loopback destination receives no password", async () => {
+    ensureCliBuild();
+    const http = await foreign({ host: LAN!, detail: DETAIL });
+    const result = await runCli(["keys", "prune", "--instance", http.baseUrl], {
+      HOME: keysHome(true), FLAIR_AGENT_ID: "agent-a", FLAIR_ADMIN_PASS: "stub-pass",
+    });
+    const detail = JSON.stringify(result);
+    expect(http.requests.filter((r) => r.scheme === "Basic"), detail).toEqual([]);
+  }, 40_000);
+
+  test("a foreign local listener: /HealthDetail goes signed, the ops read is refused, and prune exits 1", async () => {
+    ensureCliBuild();
+    let http: Foreign | undefined;
+    let ops: Foreign | undefined;
+    for (let attempt = 0; attempt < 10 && ops === undefined; attempt++) {
+      const [httpPort, opsPort] = await freeAdjacentPortPair();
+      try {
+        http = await foreign({ port: httpPort, detail: DETAIL });
+        ops = await foreign({ port: opsPort, other: [{ id: "flair_1111aaaa" }] });
+      } catch (err) {
+        if ((err as { code?: string }).code !== "EADDRINUSE") throw err;
+        http?.close();
+        http = undefined;
+      }
+    }
+    const result = await runCli(["keys", "prune", "--instance", http!.baseUrl, "--port", String(http!.port)], {
+      HOME: keysHome(true), FLAIR_AGENT_ID: "agent-a", FLAIR_ADMIN_PASS: "stub-pass",
+    });
+    const detail = JSON.stringify(result);
+    expect(result.code, detail).toBe(1);
+    expect(result.stderr, detail).toContain(REFUSED);
+    expect(http!.requests.filter((r) => r.scheme === "Basic"), detail).toEqual([]);
+    expect(http!.requests.filter((r) => r.path === "/HealthDetail"), detail).toEqual([{ method: "GET", path: "/HealthDetail", scheme: "TPS-Ed25519" }]);
+    expect(ops!.requests, detail).toEqual([]);
+  }, 40_000);
+
+  test("a provable instance receives both reads with the admin password", async () => {
+    ensureCliBuild();
+    const upstream = await foreign({ detail: DETAIL });
+    const opsUpstream = await foreign({ other: [{ id: "flair_1111aaaa" }] });
+    const front = await startHarperShapedFront(tempDir("flair-3232-r2-front-"), upstream.baseUrl, opsUpstream.baseUrl);
+    stops.push(front.stop);
+    const result = await runCli(["keys", "prune", "--instance", front.url, "--port", String(front.httpPort)], {
+      HOME: keysHome(false), FLAIR_ADMIN_PASS: "stub-pass",
+    });
+    const detail = JSON.stringify(result);
+    expect(result.code, detail).toBe(0);
+    expect(upstream.requests.map((r) => [r.path, r.scheme]), detail).toEqual([["/HealthDetail", "Basic"]]);
+    expect(opsUpstream.requests.length, detail).toBeGreaterThan(0);
+    expect(opsUpstream.requests.every((r) => r.scheme === "Basic"), detail).toBe(true);
+  }, 40_000);
+});
+
+// ─── round 2: mcp enable --dry-run ──────────────────────────────────────────
+
+describe("mcp enable --dry-run", () => {
+  test("with FLAIR_ADMIN_PASS set, the target receives no request", async () => {
+    ensureCliBuild();
+    const target = await foreign();
+    const result = await runCli([
+      "mcp", "enable", "--dry-run", "--instance", target.baseUrl, "--issuer", "https://host-a.example",
+      "--idp-client-id", "client-a", "--idp-client-secret", "fixture-secret", "--idp-subject", "agent-a",
+      "--secrets-mechanism", "env-file",
+    ], { HOME: home(), FLAIR_URL: target.baseUrl, FLAIR_ADMIN_PASS: "stub-pass" });
+    const detail = JSON.stringify(result);
+    expect(result.code, detail).toBe(0);
+    expect(result.stdout, detail).toContain("dry run");
+    expect(target.requests, detail).toEqual([]);
+  }, 40_000);
 });

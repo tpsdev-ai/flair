@@ -2429,6 +2429,12 @@ jobs:
       - run: sfw bun install --frozen-lockfile
       - name: Check workflows for direct native-package references
         run: node scripts/ci/check-llama-native-pin.mjs
+      # flair#3232: a request carrying an Authorization header is sent only by
+      # src/lib/auth-resolve.ts or src/lib/instance-credential-send.ts, or by a
+      # site scripts/ci/credentialed-sends.allowlist.json names with its class.
+      # It parses src/ with the lockfile's `typescript`, installed above.
+      - name: Check credentialed sends go through the credential helper
+        run: node scripts/ci/check-credentialed-sends.mjs
       - name: Fetch the base ref for the spawn-budget gate
         # Fetch BOTH the base sha and the seed anchor, with history, so
         # `git merge-base --is-ancestor <anchor> <base>` can decide. A

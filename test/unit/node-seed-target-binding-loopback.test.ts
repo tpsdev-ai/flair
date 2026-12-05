@@ -1,11 +1,20 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { classifyKeysDir, makeReadInstanceIds } from "../../src/commands/keys.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
 
 const servers: Bun.Server<undefined>[] = [];
-afterEach(() => { for (const server of servers.splice(0)) server.stop(true); });
+// The reads carry the admin credential through the command's credential guard
+// (flair#3232); its subject is not this test, so the guard reads a simulated
+// host on which these listeners are one Harper instance.
+let restoreGuards: () => void = () => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => {
+  for (const server of servers.splice(0)) server.stop(true);
+  restoreGuards();
+});
 const live = "flair_1111aaaa";
 const candidate = "flair_deadbeef";
 

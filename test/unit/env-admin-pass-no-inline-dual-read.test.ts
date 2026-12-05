@@ -28,6 +28,9 @@
  *       - Target disambiguation in resolveLocalAdminPass() (reads: 2)
  *   - commands/status.ts:
  *       - status --bootstrap keeps main's HDB-first order (#3105 review) (reads: 2)
+ *       - status --bootstrap names the variable its credential came from, for the credential check (#3232) (reads: 1)
+ *   - commands/keys.ts:
+ *       - the Instance read names whether its credential came from FLAIR_ADMIN_PASS or the admin-pass file, for the credential check (#3232) (reads: 1)
  *   - commands/service.ts:
  *       - Direct start: HDB_ADMIN_PASSWORD takes precedence as Harper's bootstrap variable (reads: 2)
  *       - Service status: inspects HDB_ADMIN_PASSWORD for server status check (reads: 1)
@@ -274,6 +277,19 @@ export const ALLOWED_READS: AllowedRead[] = [
     pattern: /const adminPass = process\.env\.HDB_ADMIN_PASSWORD \|\| process\.env\.FLAIR_ADMIN_PASS;/,
     reads: 2,
     reason: "status --bootstrap keeps main's HDB-first order (#3105 review)",
+  },
+  // 9. The credential check names where a credential came from (#3232)
+  {
+    file: "commands/status.ts",
+    pattern: /const adminPassSource = process\.env\.HDB_ADMIN_PASSWORD \? "HDB_ADMIN_PASSWORD" : "FLAIR_ADMIN_PASS";/,
+    reads: 1,
+    reason: "status --bootstrap names the variable its HDB-first credential came from, for the credential check (#3232)",
+  },
+  {
+    file: "commands/keys.ts",
+    pattern: /source: pass === process\.env\.FLAIR_ADMIN_PASS \? "FLAIR_ADMIN_PASS" : "~\/\.flair\/admin-pass",/,
+    reads: 1,
+    reason: "the Instance read names whether its credential came from FLAIR_ADMIN_PASS or the admin-pass file, for the credential check (#3232)",
   },
 ];
 

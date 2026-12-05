@@ -220,7 +220,7 @@ import {
   type TreeAssessment,
 } from "./lib/tree-divergence.js";
 import { planPlistRuntimeRepoint, type PlistOwnership, type RepointDeps, type RepointTargets } from "./lib/service-repoint.js";
-import { applyRepointPlan, repointSystemdUserUnit, restartOnLinux, type MainServiceRepointResult } from "./lib/service-repoint-apply.js";
+import { applyRepointPlan, repointSystemdUserUnit, restartOnLinux, type LinuxRestartDeps, type MainServiceRepointResult } from "./lib/service-repoint-apply.js";
 // Aliased: this file also declares its own FileSnapshot (flair#2040's raw-bytes
 // snapshot for byte-exact restores); this is atomic-write's regular-file snapshot.
 import { snapshotRegularFile, type AtomicWriteHooks, type FileSnapshot as AtomicFileSnapshot } from "./lib/atomic-write.js";
@@ -5522,6 +5522,7 @@ bindStatusCli({
   readPortFromConfig,
   resolveHttpPort,
   assessInstallTree,
+  credentialOpsUrl: (baseUrl: string) => credentialOpsUrl(baseUrl),
   __pkgVersion,
 });
 registerStatus(program);
@@ -7271,6 +7272,20 @@ export function loopbackOpsUrl(opsNetworkPort: string | undefined): string | und
   return `http://${isLoopbackHostname(urlHost) ? urlHost : "127.0.0.1"}:${port}`;
 }
 
+/**
+ * The ops endpoint a launchd credential check proves with, from the ops bind
+ * the instance records (flair#3232): `{ opsUrl: undefined }` when none is
+ * recorded (undefined or null), and the check derives one; the loopback URL
+ * when the recorded value is a port or host:port; otherwise a refusal, never
+ * another port source.
+ */
+export function recordedOpsBindUrl(bind: unknown): { opsUrl: string | undefined } | { malformed: true } {
+  if (bind === undefined || bind === null) return { opsUrl: undefined };
+  const text = typeof bind === "number" ? String(bind) : typeof bind === "string" ? bind.trim() : "";
+  const opsUrl = loopbackOpsUrl(text);
+  return opsUrl === undefined ? { malformed: true } : { opsUrl };
+}
+
 export async function writeInitLaunchdPlist(
   opts: WriteInitLaunchdPlistOptions,
   deps: WriteInitLaunchdPlistDeps = {},
@@ -7380,9 +7395,19 @@ export async function writeInitLaunchdPlist(
       };
     }
     if (opts.liveInstance !== false) {
+      const recorded = recordedOpsBindUrl(opts.opsNetworkPort);
+      if ("malformed" in recorded) {
+        return {
+          kind: "refused",
+          detail:
+            "refusing to write the launchd plist: its ops bind (OPERATIONSAPI_NETWORK_PORT) is not a port or host:port, " +
+            "so the credential check cannot name the instance's ops endpoint. Re-run 'flair init' with --ops-port <port>. " +
+            `No pass file was written to ${adminPassPath}.`,
+        };
+      }
       let proof: string | null;
       try {
-        proof = await prove(opts.port, candidate, loopbackOpsUrl(opts.opsNetworkPort));
+        proof = await prove(opts.port, candidate, recorded.opsUrl);
       } catch (err) {
         if (!(err instanceof InstanceGuardRefusal)) throw err;
         return {
@@ -8188,11 +8213,22 @@ export async function materializeRepairAdminPass(
       plistPath: resolvedPlistPath,
     };
   }
+  const recorded = recordedOpsBindUrl(config.operationsApi?.network?.port);
+  if ("malformed" in recorded) {
+    return {
+      kind: "refused",
+      reason: "missing-credential",
+      detail:
+        "refusing to repair the launchd plist: Harper's recorded ops bind (operationsApi.network.port) is not a port " +
+        "or host:port, so the credential check cannot name the instance's ops endpoint. Set operationsApi.network.port " +
+        "in the instance's harper-config.yaml to its ops port (for example 127.0.0.1:9925), then re-run 'flair doctor --fix'. " +
+        untouched,
+      plistPath: resolvedPlistPath,
+    };
+  }
   let proof: string | null;
   try {
-    const opsPortValue = config.operationsApi?.network?.port;
-    proof = await proveAdminPassAgainstInstance(port, candidate,
-      loopbackOpsUrl(opsPortValue === undefined || opsPortValue === null ? undefined : String(opsPortValue)));
+    proof = await proveAdminPassAgainstInstance(port, candidate, recorded.opsUrl);
   } catch (err) {
     if (!(err instanceof InstanceGuardRefusal)) throw err;
     return {
@@ -8759,7 +8795,7 @@ type StopExitOutcome = { pid: number | null; exited: boolean };
  * the liveness machine. Callers already treat a failed stop as fatal, which
  * is the point: refusing beats quiescing the wrong install.
  */
-async function stopFlairProcess(
+export async function stopFlairProcess(
   port: number,
   dataDir: string,
   opts: StopFlairDeps = {},
@@ -9080,6 +9116,13 @@ function refuseReplacementAfterExitTimeout(outcome: StopExitOutcome, detail?: st
 
 type RestartFlairDeps = StopFlairDeps & {
   startReplacement?: (port: number, dataDir: string) => Promise<void>;
+  /**
+   * Test seams: the platform whose restart path runs, and the Linux restart
+   * (through the systemd unit, or direct). `build` gathers the restart's
+   * evidence from this host only when called.
+   */
+  platform?: NodeJS.Platform;
+  restartOnLinux?: (build: () => LinuxRestartDeps) => Promise<"systemd" | "direct">;
 };
 
 /**
@@ -9120,35 +9163,38 @@ export async function restartFlair(port: number, dataDir: string, deps: RestartF
   // cannot be read. A process that merely sits in some service's cgroup (a CI
   // runner agent's child: the unit's MainPID is another process) was started
   // directly and is restarted directly.
-  if (process.platform === "linux") {
-    const ev = localPidEvidence(dataDir, port);
-    const how = await restartOnLinux({
-      serving: resolveServingTree(dataDir, port, { local: true }),
-      pids: [...(ev.pidFile !== null ? [ev.pidFile] : []), ...(ev.listeners ?? [])],
-      procCgroup: readProcCgroup,
-      uid: typeof process.getuid === "function" ? process.getuid() : -1,
-      unitMainPid: systemdUnitMainPid,
-      systemctl: (args) => {
-        execFileSync("systemctl", args, { stdio: "pipe", timeout: args[1] === "restart" ? STARTUP_TIMEOUT_MS * 2 : 30_000 });
-      },
-      waitHealthy: () => waitForHealth(port, DEFAULT_ADMIN_USER, process.env.HDB_ADMIN_PASSWORD ?? "", STARTUP_TIMEOUT_MS),
-      unitState: systemdUserUnitState,
-      cwdOf: (pid) => {
-        try {
-          return realpathSync(`/proc/${pid}/cwd`);
-        } catch {
-          return null;
-        }
-      },
-      samePath: samePathCanonical,
-      beforeRestart: (s) => {
-        if (s.unitTree !== null && samePathCanonical(s.unitTree, flairPackageDir())) guardEngineNotBackwards(dataDir);
-      },
-      direct: async () => {
-        await stopForRestart();
-        await startReplacement(port, dataDir);
-      },
-      log: (line) => console.log(line),
+  if ((deps.platform ?? process.platform) === "linux") {
+    const linuxRestart = deps.restartOnLinux ?? ((build: () => LinuxRestartDeps) => restartOnLinux(build()));
+    const how = await linuxRestart(() => {
+      const ev = localPidEvidence(dataDir, port);
+      return {
+        serving: resolveServingTree(dataDir, port, { local: true }),
+        pids: [...(ev.pidFile !== null ? [ev.pidFile] : []), ...(ev.listeners ?? [])],
+        procCgroup: readProcCgroup,
+        uid: typeof process.getuid === "function" ? process.getuid() : -1,
+        unitMainPid: systemdUnitMainPid,
+        systemctl: (args) => {
+          execFileSync("systemctl", args, { stdio: "pipe", timeout: args[1] === "restart" ? STARTUP_TIMEOUT_MS * 2 : 30_000 });
+        },
+        waitHealthy: () => waitForHealth(port, DEFAULT_ADMIN_USER, process.env.HDB_ADMIN_PASSWORD ?? "", STARTUP_TIMEOUT_MS),
+        unitState: systemdUserUnitState,
+        cwdOf: (pid) => {
+          try {
+            return realpathSync(`/proc/${pid}/cwd`);
+          } catch {
+            return null;
+          }
+        },
+        samePath: samePathCanonical,
+        beforeRestart: (s) => {
+          if (s.unitTree !== null && samePathCanonical(s.unitTree, flairPackageDir())) guardEngineNotBackwards(dataDir);
+        },
+        direct: async () => {
+          await stopForRestart();
+          await startReplacement(port, dataDir);
+        },
+        log: (line) => console.log(line),
+      };
     });
     if (how === "systemd") {
       readyOpsSocketPosture(dataDir);
@@ -9158,6 +9204,10 @@ export async function restartFlair(port: number, dataDir: string, deps: RestartF
     await stopForRestart();
     await startReplacement(port, dataDir);
   }
+  // flair#3232: a restart, through a systemd unit or directly, replaces the
+  // process that serves the instance; this command's next credentialed request
+  // checks the replacement afresh.
+  forgetCommandInstanceGuards();
   // Bust the version-handshake cache so the next preAction nudge re-fetches
   // the LIVE version instead of the pre-restart cached one (the false
   // "server is running <old>" users hit for up to 60s post-upgrade+restart).
@@ -9238,49 +9288,54 @@ export function resolveInstalledFlairCli(
  * restart was delegated, so the caller can leave the success line to whichever
  * process actually printed one.
  */
-async function restartAfterUpgrade(
+export async function restartAfterUpgrade(
   port: number,
   dataDir: string,
   newCliArg: { cliPath: string; version: string } | null,
 ): Promise<boolean> {
-  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
-  forgetCommandInstanceGuards();
-  let newCli = newCliArg;
-  if (newCli && resolve(dataDir) !== defaultDataDir()) {
-    console.error(
-      `warning: not delegating the restart to ${newCli.cliPath} — it would restart ${defaultDataDir()}, ` +
-      `not ${resolve(dataDir)}. Restarting with this process's own code instead.`,
-    );
-    newCli = null;
+  // flair#3232: the restart, in process or through the new CLI, changes which
+  // process serves the instance, so whichever way it ends, this command's next
+  // credentialed request checks the instance afresh.
+  try {
+    let newCli = newCliArg;
+    if (newCli && resolve(dataDir) !== defaultDataDir()) {
+      console.error(
+        `warning: not delegating the restart to ${newCli.cliPath} — it would restart ${defaultDataDir()}, ` +
+        `not ${resolve(dataDir)}. Restarting with this process's own code instead.`,
+      );
+      newCli = null;
+    }
+    if (!newCli) {
+      await restartFlair(port, dataDir);
+      return false;
+    }
+    console.log(`  (restarting via the newly installed CLI: ${newCli.cliPath} @ ${newCli.version})`);
+    const { spawnSync } = await import("node:child_process");
+    const res = spawnSync(process.execPath, [newCli.cliPath, "restart", "--port", String(port)], {
+      encoding: "utf-8",
+      // The child runs the same stop→start→waitForHealth sequence this process
+      // would have; give it the full startup budget plus slack for the stop leg
+      // rather than killing a restart that is merely slow.
+      timeout: STARTUP_TIMEOUT_MS * 3,
+      env: process.env,
+    });
+    if (res.stdout) process.stdout.write(res.stdout);
+    if (res.stderr) process.stderr.write(res.stderr);
+    if (res.error) {
+      throw new Error(`could not run the newly installed CLI (${newCli.cliPath}): ${res.error.message}`);
+    }
+    if (res.status !== 0) {
+      const detail = (res.stderr ?? "").trim().split("\n").filter(Boolean).pop();
+      throw new Error(
+        `the newly installed CLI (@tpsdev-ai/flair@${newCli.version}) failed to restart Flair` +
+        `${res.signal ? ` (killed by ${res.signal})` : ` (exit ${res.status})`}` +
+        `${detail ? `: ${detail}` : ""}`,
+      );
+    }
+    return true;
+  } finally {
+    forgetCommandInstanceGuards();
   }
-  if (!newCli) {
-    await restartFlair(port, dataDir);
-    return false;
-  }
-  console.log(`  (restarting via the newly installed CLI: ${newCli.cliPath} @ ${newCli.version})`);
-  const { spawnSync } = await import("node:child_process");
-  const res = spawnSync(process.execPath, [newCli.cliPath, "restart", "--port", String(port)], {
-    encoding: "utf-8",
-    // The child runs the same stop→start→waitForHealth sequence this process
-    // would have; give it the full startup budget plus slack for the stop leg
-    // rather than killing a restart that is merely slow.
-    timeout: STARTUP_TIMEOUT_MS * 3,
-    env: process.env,
-  });
-  if (res.stdout) process.stdout.write(res.stdout);
-  if (res.stderr) process.stderr.write(res.stderr);
-  if (res.error) {
-    throw new Error(`could not run the newly installed CLI (${newCli.cliPath}): ${res.error.message}`);
-  }
-  if (res.status !== 0) {
-    const detail = (res.stderr ?? "").trim().split("\n").filter(Boolean).pop();
-    throw new Error(
-      `the newly installed CLI (@tpsdev-ai/flair@${newCli.version}) failed to restart Flair` +
-      `${res.signal ? ` (killed by ${res.signal})` : ` (exit ${res.status})`}` +
-      `${detail ? `: ${detail}` : ""}`,
-    );
-  }
-  return true;
 }
 
 // ─── flair uninstall ────────────────────────────────────────────────────────────

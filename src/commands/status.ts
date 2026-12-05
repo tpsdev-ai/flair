@@ -7,7 +7,9 @@
  * (no require(), #1653). Compiled strictly via tsconfig.check.src.json.
  */
 import { Command } from "commander";
-import { resolveAdminUser } from "../lib/auth-resolve.js";
+import { ApiHttpError, resolveAdminUser } from "../lib/auth-resolve.js";
+import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
+import { instanceRestRequest, type InstanceCredential } from "../lib/instance-credential-send.js";
 import { opsApiBindFinding } from "../lib/ops-api-bind.js";
 import { agentKeyLocations, formatKeyModeFinding, keyModesUnsupported, KEY_MODES_UNSUPPORTED_MESSAGE, type KeyLocation, scanAgentKeyModes } from "../lib/key-dir.js";
 import { escapeTerminalText } from "../lib/terminal-text.js";
@@ -34,6 +36,7 @@ export type StatusCli = {
   readPortFromConfig: (...args: any[]) => any;
   resolveHttpPort: (...args: any[]) => any;
   assessInstallTree: (...args: any[]) => any;
+  credentialOpsUrl: (baseUrl: string) => string | undefined;
   __pkgVersion: any;
 };
 
@@ -1008,10 +1011,12 @@ statusCmd
       process.exit(1);
     }
 
-    // Optional: per-agent bootstrap context bytes. Calls /MemoryBootstrap with
-    // admin auth (so we can measure on behalf of any agent without holding
+    // Optional: per-agent bootstrap context bytes. Calls /BootstrapMemories
+    // with admin auth (so we can measure on behalf of any agent without holding
     // their keys). 15s timeout per call — bootstrap can be expensive on cold
-    // caches or large memory sets.
+    // caches or large memory sets. The admin password goes only through the
+    // command's credential guard (flair#3232); a refused password yields to an
+    // agent key's signature, which an agent may use for its own bootstrap only.
     const agentList: string[] =
       (Array.isArray(healthData?.agents?.names) && healthData.agents.names.length > 0
         ? healthData.agents.names
@@ -1021,37 +1026,44 @@ statusCmd
     const bootstrapBytes: Record<string, { bytes: number; tokenEstimate?: number; memoriesIncluded?: number; error?: string }> = {};
     if (opts.bootstrap && agentList.length > 0) {
       const adminPass = process.env.HDB_ADMIN_PASSWORD || process.env.FLAIR_ADMIN_PASS;
+      // The variable the credential came from, which the credential check names (flair#3232).
+      const adminPassSource = process.env.HDB_ADMIN_PASSWORD ? "HDB_ADMIN_PASSWORD" : "FLAIR_ADMIN_PASS";
       if (!adminPass) {
         if (!opts.json) {
           console.log("⚠ --bootstrap requires HDB_ADMIN_PASSWORD or FLAIR_ADMIN_PASS env var");
         }
       } else {
-        const auth = `Basic ${Buffer.from(`${resolveAdminUser(undefined)}:${adminPass}`).toString("base64")}`;
+        const credential: InstanceCredential = {
+          scheme: "basic",
+          user: resolveAdminUser(undefined),
+          secret: adminPass,
+          source: adminPassSource,
+        };
+        const endpoints = { httpUrl: baseUrl, opsUrl: cli.credentialOpsUrl(baseUrl) };
         const maxTokens = Number.parseInt(String(opts.maxTokens ?? "4000"), 10);
         for (const agentId of agentList) {
+          let text = "";
           try {
-            const res = await fetch(`${baseUrl}/BootstrapMemories`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json", Authorization: auth },
-              body: JSON.stringify({ agentId, maxTokens }),
-              signal: AbortSignal.timeout(15000),
+            const json = await instanceRestRequest(endpoints, credential, "POST", "/BootstrapMemories", { agentId, maxTokens }, {
+              agentId: opts.agent || process.env.FLAIR_AGENT_ID,
+              deadlineMs: 15000,
+              // A body that is not JSON still has a size.
+              tolerateUnparsedSuccessBody: true,
+              onBodyText: (body) => { text = body; },
             });
-            const text = await res.text();
-            const bytes = Buffer.byteLength(text, "utf8");
-            let tokenEstimate: number | undefined;
-            let memoriesIncluded: number | undefined;
-            try {
-              const json = JSON.parse(text);
-              tokenEstimate = typeof json.tokenEstimate === "number" ? json.tokenEstimate : undefined;
-              memoriesIncluded = typeof json.memoriesIncluded === "number" ? json.memoriesIncluded : undefined;
-            } catch { /* response wasn't JSON; bytes still valid */ }
-            if (!res.ok) {
-              bootstrapBytes[agentId] = { bytes, error: `HTTP ${res.status}` };
-            } else {
-              bootstrapBytes[agentId] = { bytes, tokenEstimate, memoriesIncluded };
-            }
+            const tokenEstimate = typeof json?.tokenEstimate === "number" ? json.tokenEstimate : undefined;
+            const memoriesIncluded = typeof json?.memoriesIncluded === "number" ? json.memoriesIncluded : undefined;
+            bootstrapBytes[agentId] = { bytes: Buffer.byteLength(text, "utf8"), tokenEstimate, memoriesIncluded };
           } catch (e: any) {
-            bootstrapBytes[agentId] = { bytes: 0, error: e?.message ?? String(e) };
+            // A refusal with no signed fallback ends the command (flair#3232): no
+            // request goes out for the remaining agents.
+            if (e instanceof InstanceGuardRefusal) {
+              console.error(`Error: ${e.message}`);
+              process.exit(1);
+            }
+            bootstrapBytes[agentId] = e instanceof ApiHttpError
+              ? { bytes: Buffer.byteLength(text, "utf8"), error: `HTTP ${e.status}` }
+              : { bytes: 0, error: e?.message ?? String(e) };
           }
         }
       }

@@ -36,6 +36,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -749,6 +750,53 @@ describe("flair#2040 — doctor --fix never stops an instance it cannot hand to 
       expect(mutatingCalls()).toContain(`bootstrap ${GUI} ${fx.plistPath}`);
     },
     120_000,
+  );
+});
+
+describe("flair#3232 — doctor --fix proves the environment credential through the repair entry point", () => {
+  test.skipIf(!isDarwin)(
+    "another process on the instance's ops port: the repair is refused by the credential check; no pass file, no stop, no request",
+    async () => {
+      // The incident shape doctor --fix adopts: a plist, no job loaded, a direct process serving,
+      // and no admin-pass file, so the repair must prove the environment credential first.
+      const plistBytes = passFilePlist(fx.label);
+      writeFileSync(fx.plistPath, plistBytes);
+      const pid = await startDirectStub();
+      rmSync(join(fx.home, ".flair", "admin-pass"));
+      // The ops port Harper's config records (port + 1) is held by a listener that is not the instance.
+      const requests: string[] = [];
+      const foreignOps = createHttpServer((req, res) => {
+        requests.push(`${req.method} ${req.url} ${(req.headers.authorization ?? "").split(" ")[0]}`);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("[]");
+      });
+      await new Promise<void>((resolve, reject) => {
+        foreignOps.once("error", reject);
+        foreignOps.listen(fx.port + 1, "127.0.0.1", resolve);
+      });
+      try {
+        const { result } = await drive("repair", { dataDir: fx.dataDir, port: fx.port }, { FLAIR_ADMIN_PASS: ADMIN_PASS });
+        expect(result).toMatchObject({ kind: "refused", reason: "missing-credential" }); // whole result printed on failure
+        expect(result.detail).toStartWith(
+          `refusing to repair the launchd plist: unproven_local_instance: refusing to send the admin credential to http://127.0.0.1:${fx.port}`,
+        );
+        expect(result.detail).toContain(`listening on ops port ${fx.port + 1}`);
+        expect(result.detail).toEndWith("Nothing was stopped, unloaded or rewritten.");
+        expect(result.detail).not.toContain(ADMIN_PASS);
+        expect(existsSync(join(fx.home, ".flair", "admin-pass"))).toBe(false);
+        expect(requests).toEqual([]);
+        // The direct instance still serves, untouched.
+        expect(alive(pid)).toBe(true);
+        expect(hdbPid()).toBe(pid);
+        expect(signals()).toBe("");
+        expect(readFileSync(fx.plistPath, "utf-8")).toBe(plistBytes);
+        expect(mutatingCalls()).toEqual([]);
+      } finally {
+        foreignOps.closeAllConnections();
+        await new Promise<void>((resolve) => foreignOps.close(() => resolve()));
+      }
+    },
+    60_000,
   );
 });
 

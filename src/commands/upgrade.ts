@@ -226,6 +226,19 @@ function verifyAuthedGet(...args: any[]): any {
 }
 
 /**
+ * Restart a plain tree's systemd units (upgrade's restart and its rollback).
+ * The restarted instance is a new process, so this command's next credentialed
+ * request checks it afresh (flair#3232). `restart` is a test seam.
+ */
+export function restartTreeUnits(
+  units: Parameters<typeof restartSystemdUnits>[0],
+  restart: (units: Parameters<typeof restartSystemdUnits>[0]) => void = restartSystemdUnits,
+): void {
+  restart(units);
+  forgetCommandInstanceGuards();
+}
+
+/**
  * The options `flair upgrade --target` hands fabricUpgrade(), from the
  * command's options and resolved credentials. `opsUrl` is what every remote
  * command resolves (`resolveOpsUrl`: --ops-target / FLAIR_OPS_TARGET, else
@@ -1820,9 +1833,7 @@ program
       try {
         if (treePlan && treePlan.systemdUnits.length > 0) {
           console.log(`  (restarting systemd unit: ${treePlan.systemdUnits.map((u) => u.name).join(", ")})`);
-          restartSystemdUnits(treePlan.systemdUnits);
-          // flair#3232: the rolled-back instance is a new process; the next credentialed request checks it afresh.
-          forgetCommandInstanceGuards();
+          restartTreeUnits(treePlan.systemdUnits);
         } else {
           await restartAfterUpgrade(port, upgradeDataDir, rolledBackCli.ok ? rolledBackCli : null);
         }
@@ -1911,9 +1922,7 @@ program
     try {
       if (treePlan && treePlan.systemdUnits.length > 0) {
         console.log(`  (restarting systemd unit: ${treePlan.systemdUnits.map((u) => u.name).join(", ")})`);
-        restartSystemdUnits(treePlan.systemdUnits);
-        // flair#3232: the upgraded instance is a new process; the next credentialed request checks it afresh.
-        forgetCommandInstanceGuards();
+        restartTreeUnits(treePlan.systemdUnits);
         restartWasDelegated = true;
         console.log("✅ Flair restarted (systemd unit)");
       } else {

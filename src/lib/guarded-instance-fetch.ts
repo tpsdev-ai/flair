@@ -327,11 +327,14 @@ export function commandInstanceGuard(source: AdminCredentialSource, destination:
 
 /**
  * Drop this command's guards: the next credentialed send runs the full proof
- * against whichever process then holds the ports. Called where the command
- * itself stopped or started the instance (the CLI's stop, start and restart
- * helpers, the launchd repair's commit, the upgrade restart and its rollback)
- * and at the start of each `flair federation watch` cycle, which treats each
- * sync as its own command. A refusal never calls it.
+ * against whichever process then holds the ports. Called after the command
+ * itself replaced or stopped the process serving the instance: by
+ * `restartFlair` after either of its paths (a systemd unit or the direct stop
+ * and start), by `stopFlairProcess`, by `flair upgrade`'s systemd restart and
+ * rollback (`restartTreeUnits`) and its restart through the newly installed
+ * CLI (`restartAfterUpgrade`); and at the start of each `flair federation
+ * watch` cycle, which treats each sync as its own command. A refusal never
+ * calls it.
  */
 export function forgetCommandInstanceGuards(): void {
   commandGuards.clear();
