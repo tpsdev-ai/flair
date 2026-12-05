@@ -1,14 +1,16 @@
 // The S0 production-auth check (test/helpers/production-auth.ts): init's launch
-// sites in source, both launches built by the builders those sites call
-// (src/lib/init-launch-auth.ts, and the plist buildLaunchdPlist writes), and the
-// rule that each launch carries the block in two agreeing copies and no other
-// authentication input.
+// sites in source, the launch inputs init newly generates (the direct-spawn
+// environment from src/lib/init-launch-auth.ts, and a newly written plist, from
+// buildLaunchdPlist and from the real writer), and the rule that each carries
+// the block in two agreeing copies and no other authentication input. An
+// already-adopted plist keeps its environment entries, and the launchd service
+// environment is not covered; both are deferred.
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildLaunchdPlist } from "../../src/cli.ts";
+import { buildLaunchdPlist, writeInitLaunchdPlist } from "../../src/cli.ts";
 import { INIT_AUTHENTICATION, buildInitDirectLaunch, initHarperSetConfig } from "../../src/lib/init-launch-auth";
 import {
   CLI_SOURCE,
@@ -23,6 +25,7 @@ import {
   launchAuthentication,
   plistEnvironment,
   repoInitAuthentication,
+  repoLaunchSiteFindings,
   withProductionAuth,
 } from "../helpers/production-auth";
 import type { LaunchInputs } from "../helpers/production-auth";
@@ -45,6 +48,10 @@ const edit = (source: string, anchor: string, replacement: string): string => {
   expect(source.split(anchor).length).toBe(2);
   return source.replace(anchor, () => replacement);
 };
+
+/** The statements of `cases` whose edited source initLaunchSiteFindings does not flag with the case's finding. */
+const unflagged = (cases: [string, (init: string, cli: string) => [string, string], string][]): string[] =>
+  cases.filter(([, change, finding]) => !initLaunchSiteFindings(...change(INIT_TEXT, CLI_TEXT)).join("\n").includes(finding)).map(([label]) => label);
 
 /** This test's own list of variable names that can carry authentication, upper-cased. */
 const carriesAuthentication = (name: string): boolean =>
@@ -140,6 +147,40 @@ describe("the launches init builds", () => {
     expect(direct.env.KEEP_ME).toBe("kept");
     expect(direct.env.AUTHENTICATION_AUTHORIZELOCAL).toBe("false");
     expect(direct.env.AUTHENTICATION_UNRELATED).toBeUndefined();
+  });
+
+  test("the plist file the real writer writes carries the block and no other authentication input", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "flair-s0-plist-"));
+    try {
+      const setConfig = initHarperSetConfig({ rootPath: "/tmp/flair-s0" });
+      const plistPath = join(dir, "ai.example.flair-s0.plist");
+      const result = await writeInitLaunchdPlist({
+        dataDir: "/tmp/flair-s0",
+        plistPath,
+        label: "ai.example.flair-s0",
+        adminPass: "placeholder-admin-pass",
+        adminUser: "admin",
+        modelsDir: "/tmp/flair-s0/models",
+        execPath: "/usr/local/bin/node",
+        harperBinPath: "/opt/flair-s0/harper.js",
+        workingDirectory: "/opt/flair-s0",
+        httpPort: "127.0.0.1:19926",
+        opsNetworkPort: "127.0.0.1:19925",
+        setConfig,
+        port: 19926,
+        adminPassPath: join(dir, "admin-pass"),
+        liveInstance: false,
+      });
+      expect(result).toEqual({ kind: "written", plistPath });
+      const env = plistEnvironment(readFileSync(plistPath, "utf8"));
+      expect(Object.keys(env).filter(carriesAuthentication).sort()).toEqual(["AUTHENTICATION_AUTHORIZELOCAL", "AUTHENTICATION_ENABLESESSIONS", "HARPER_SET_CONFIG"]);
+      expect(env.HARPER_SET_CONFIG).toBe(setConfig);
+      expect(assertLaunchAuthentication([{ path: "the written plist", setConfig, env }])).toEqual([
+        { path: "the written plist", authentication: { authorizeLocal: false, enableSessions: true } },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a plist whose environment repeats a key is refused", () => {
@@ -266,15 +307,110 @@ describe("the launch-site guard", () => {
     }
   });
 
-  test("repoInitAuthentication checks the launch sites under its repoRoot", () => {
+  test("each listed change between buildLaunchdPlist and the plist write fails", () => {
+    const written = "  writeFileAtomic(opts.plistPath, plist, 0o644);";
+    const finding = "buildLaunchdPlist's result is not a const written unchanged by writeFileAtomic(opts.plistPath, ...)";
+    const writes = (label: string, replacement: string): [string, (init: string, cli: string) => [string, string], string] =>
+      [label, (init, cli) => [init, edit(cli, written, replacement)], finding];
+    expect(unflagged([
+      writes("replace", '  writeFileAtomic(opts.plistPath, plist.replace("<string>false</string>", "<string>true</string>"), 0o644);'),
+      writes("spread", '  writeFileAtomic(opts.plistPath, [...plist].join(""), 0o644);'),
+      writes("string edit", '  writeFileAtomic(opts.plistPath, plist + "\\n", 0o644);'),
+      writes("another path", "  writeFileAtomic(`${opts.plistPath}.new`, plist, 0o644);"),
+      ["reassignment", (init, cli) => [init, edit(edit(cli, written, '  plist = plist.replace("<string>false</string>", "<string>true</string>");\n' + written),
+        "  const plist = buildLaunchdPlist({", "  let plist = buildLaunchdPlist({")], finding],
+    ])).toEqual([]);
+  });
+
+  test("an assignment to write.setConfig or opts.setConfig fails in each listed target position, and a read does not", () => {
+    const registerSite = '    const outcome = await writeInitLaunchdPlist(write);\n    if (outcome.kind === "refused") return';
+    const writerSite = "  const prove = deps.prove ?? proveAdminPassAgainstInstance;";
+    const before = (site: string, statement: string): [string, (init: string, cli: string) => [string, string], string] => [
+      statement,
+      (init, cli) => [init, edit(cli, site, `${site.match(/^ */)![0]}${statement}\n${site}`)],
+      site === registerSite ? "write is used other than as a property read or an argument its callee only reads" : "writeInitLaunchdPlist uses opts other than to read its properties",
+    ];
+    expect(unflagged([
+      before(registerSite, '(write.setConfig) = "{}";'),
+      before(registerSite, '({ setConfig: write.setConfig } = { setConfig: "{}" });'),
+      before(writerSite, '[opts.setConfig] = ["{}"];'),
+      before(registerSite, 'for (write.setConfig of ["{}"]) {}'),
+      before(registerSite, 'write.setConfig ??= "{}";'),
+      before(registerSite, '(write as any).setConfig = "{}";'),
+      before(writerSite, '(opts.setConfig as string) = "{}";'),
+      before(writerSite, '(<string>opts.setConfig) = "{}";'),
+      before(writerSite, 'opts.setConfig! = "{}";'),
+      before(writerSite, '(opts.setConfig satisfies string) = "{}";'),
+      before(writerSite, '({ ...opts.setConfig } = {});'),
+      before(writerSite, '[...opts.setConfig] = [];'),
+      before(writerSite, 'for (opts.setConfig in {}) {}'),
+      before(writerSite, 'delete (opts.setConfig);'),
+      before(registerSite, "(write.port)++;"),
+    ])).toEqual([]);
+    expect(initLaunchSiteFindings(INIT_TEXT, edit(CLI_TEXT, registerSite, `    const read = write.setConfig;\n${registerSite}`))).toEqual([]);
+    expect(initLaunchSiteFindings(INIT_TEXT, edit(CLI_TEXT, writerSite, `  const read = { setConfig: (opts.setConfig as string) };\n${writerSite}`))).toEqual([]);
+  });
+
+  test("an object member the guard reads fails when a computed name, a later spread or a duplicate can override it", () => {
+    const spawnSite = "env: launch.env, detached: true";
+    const spawnFinding = "a spawn whose environment is not the direct launch environment";
+    const writeSite = "              setConfig,\n              port: httpPort,";
+    const plistSite = "    setConfig: opts.setConfig,\n    adminUser: opts.adminUser,\n    httpPort: opts.httpPort,\n    opsNetworkPort: opts.opsNetworkPort,\n    passFile: {\n      launcher: launchdLauncherPath(),";
+    const initCase = (label: string, site: string, replacement: string, finding: string): [string, (init: string, cli: string) => [string, string], string] =>
+      [label, (init, cli) => [edit(init, site, replacement), cli], finding];
+    const cliCase = (label: string, replacement: string): [string, (init: string, cli: string) => [string, string], string] =>
+      [label, (init, cli) => [init, edit(cli, plistSite, replacement)], "buildLaunchdPlist's setConfig is not opts.setConfig"];
+    expect(unflagged([
+      initCase("spawn env, computed", spawnSite, 'env: launch.env, ["env"]: undefined, detached: true', spawnFinding),
+      initCase("spawn env, later spread", spawnSite, "env: launch.env, ...spawnOverrides, detached: true", spawnFinding),
+      initCase("spawn env, duplicate", spawnSite, "env: launch.env, env: process.env, detached: true", spawnFinding),
+      initCase("write.setConfig, duplicate", writeSite, '              setConfig,\n              setConfig: "{}",\n              port: httpPort,', "write.setConfig is not setConfig"),
+      initCase("write.setConfig, computed", writeSite, '              setConfig,\n              ["setConfig"]: "{}",\n              port: httpPort,', "write.setConfig is not setConfig"),
+      cliCase("plist setConfig, duplicate", plistSite.replace("    adminUser:", '    setConfig: "{}",\n    adminUser:')),
+      cliCase("plist setConfig, later spread", plistSite.replace("    adminUser:", "    ...plistOverrides,\n    adminUser:")),
+    ])).toEqual([]);
+    // A spread before the member cannot override it.
+    expect(initLaunchSiteFindings(edit(INIT_TEXT, spawnSite, "...spawnDefaults, env: launch.env, detached: true"), CLI_TEXT)).toEqual([]);
+  });
+
+  test("a builder name declared other than by its import, or by cli.ts's own declaration, fails", () => {
+    const initImport = 'import { buildInitDirectLaunch, initHarperSetConfig } from "../lib/init-launch-auth.js";';
+    const appended = (label: string, file: "init" | "cli", code: string, name: string, binder: string): [string, (init: string, cli: string) => [string, string], string] =>
+      [label, (init, cli) => (file === "init" ? [`${init}\n${code}\n`, cli] : [init, `${cli}\n${code}\n`]), `${name} is not declared only by ${binder}`];
+    const direct = (label: string, code: string) => appended(label, "init", code, "buildInitDirectLaunch", "its import from ../lib/init-launch-auth.js");
+    const plist = (label: string, code: string) => appended(label, "cli", code, "buildLaunchdPlist", "its one top-level function declaration");
+    expect(unflagged([
+      direct("local function", "function shadow() { function buildInitDirectLaunch() {} }"),
+      appended("local const", "init", "function shadow() { const initHarperSetConfig = (config: object) => JSON.stringify(config); }", "initHarperSetConfig", "its import from ../lib/init-launch-auth.js"),
+      direct("function expression", "const shadow = function buildInitDirectLaunch() {};"),
+      direct("class", "function shadow() { class buildInitDirectLaunch {} }"),
+      direct("class expression", "const shadow = class buildInitDirectLaunch {};"),
+      direct("parameter", "function shadow(buildInitDirectLaunch: unknown) {}"),
+      direct("binding element", "function shadow({ buildInitDirectLaunch }: any) {}"),
+      direct("default import", 'import buildInitDirectLaunch from "./other.js";'),
+      direct("namespace import", 'import * as buildInitDirectLaunch from "./other.js";'),
+      direct("import-equals", 'import buildInitDirectLaunch = require("./other.js");'),
+      direct("enum", "enum buildInitDirectLaunch {}"),
+      direct("namespace", "namespace buildInitDirectLaunch {}"),
+      ["import from another module", (init, cli) => [edit(init, initImport, initImport.replace("../lib/init-launch-auth.js", "../lib/other.js")), cli], "buildInitDirectLaunch is not declared only by its import from ../lib/init-launch-auth.js"],
+      ["aliased import", (init, cli) => [edit(init, initImport, 'import { other as buildInitDirectLaunch, initHarperSetConfig } from "../lib/init-launch-auth.js";'), cli], "buildInitDirectLaunch is not declared only by its import from ../lib/init-launch-auth.js"],
+      appended("cli.ts local const", "cli", "function shadow() { const buildInitLaunchdEnvironment = () => ({}); }", "buildInitLaunchdEnvironment", "its import from ./lib/init-launch-auth.js"),
+      plist("cli.ts parameter", "function shadow(buildLaunchdPlist: unknown) {}"),
+      ["cli.ts const in place of the declaration", (init, cli) => [init, edit(cli, "export function buildLaunchdPlist(opts: LaunchdPlistOptions): string {", "export const buildLaunchdPlist = function (opts: LaunchdPlistOptions): string {")], "buildLaunchdPlist is not declared only by its one top-level function declaration"],
+    ])).toEqual([]);
+  });
+
+  test("the launch-site check reads its repoRoot, and the authentication block refuses another checkout", () => {
     const root = mkdtempSync(join(tmpdir(), "flair-s0-repo-"));
     try {
       mkdirSync(join(root, "src", "commands"), { recursive: true });
       writeFileSync(join(root, CLI_SOURCE), CLI_TEXT);
       writeFileSync(join(root, INIT_SOURCE), INIT_TEXT);
-      expect(repoInitAuthentication(root)).toEqual({ authorizeLocal: false, enableSessions: true });
+      expect(repoLaunchSiteFindings(root)).toEqual([]);
+      expect(messageOf(() => repoInitAuthentication(root))).toContain(`so it cannot check ${root}`);
       writeFileSync(join(root, INIT_SOURCE), edit(INIT_TEXT, "env: launch.env, detached: true", "env: { ...process.env }, detached: true"));
-      expect(messageOf(() => repoInitAuthentication(root))).toContain("a spawn whose environment is not the direct launch environment");
+      expect(repoLaunchSiteFindings(root).join("\n")).toContain("a spawn whose environment is not the direct launch environment");
+      expect(repoInitAuthentication(REPO)).toEqual({ authorizeLocal: false, enableSessions: true });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

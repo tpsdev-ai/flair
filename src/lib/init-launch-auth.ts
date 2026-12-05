@@ -12,7 +12,12 @@ import { protoSafeRecord } from "./proto-safe-record.js";
 export type AuthValue = string | number | boolean | null;
 export type Authentication = Record<string, AuthValue>;
 
-/** The authentication block `flair init` pins on every Harper launch. */
+/**
+ * The authentication block `flair init` pins on the launch inputs it newly
+ * generates: the direct-spawn environment and a newly written plist. An
+ * already-adopted plist keeps its environment entries, and the launchd service
+ * environment is not covered; both are deferred.
+ */
 export const INIT_AUTHENTICATION: Readonly<Authentication> = Object.freeze({
   authorizeLocal: false,
   enableSessions: true,
