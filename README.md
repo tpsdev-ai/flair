@@ -334,6 +334,19 @@ const recent = await agent.memory.search({ limit: 10 });           // an array o
 
 **→ [Embedding Flair in a Harper app](docs/embedding-in-a-harper-app.md)** — the whole in-process contract, measured against a real instance: resolving the resource, the table-vs-resource distinction that decides whether your memories are scoped at all, N agents in one process, and registering agents with no shell on the node.
 
+### Co-hosted components
+
+When another component runs in the same Harper as Flair, Flair owns its own admin and deactivation rules. Use the in-process facade (`new Flair(server).as(id)`) for its operations rather than `databases.flair.*` directly. For Flair's admin and deactivation answers, use the exported rules or the facade verdict:
+
+```javascript
+import { agentIsAdmin, isPrincipalDeactivated, Flair } from "@tpsdev-ai/flair";
+
+const flair = new Flair(server);
+const { exists, admin, active } = await flair.admin.principal("mybot");
+```
+
+`agentIsAdmin(agentId, row)` and `isPrincipalDeactivated(row)` are the predicate implementations Flair's own auth path uses — both re-export the same implementations — so they apply the same rule. A configured id decides admin with no row; a role-based admin decision and `active` need the current row. Admin is the configured `FLAIR_ADMIN_AGENTS` set or `role: "admin"` on the row; the `admin` Boolean is a stored mirror, not the authority (a stale or raw-written row can differ). `isPrincipalDeactivated(row)` returns true when `status` is present and not exactly `"active"`; that is what the deactivation check reports. `principal()` reads the Agent through Flair and returns `{ exists, admin, active }`; `exists` is true only for a row object for the requested id that carries no `error` field. A `null`, `undefined` or 404 read is absent; any other read result that is not such a row rejects. `active` is `exists && !isPrincipalDeactivated(row)`, so it is true only for a row the deactivation check does not flag, not the predicate's own result. It never returns the row itself.
+
 ### Auth across surfaces
 
 Ordinary agents using Ed25519 keys sign network requests. They can write only their own records and read their own plus other agents' non-private memories. Administrator agent roles and administrator Basic credentials have broader authority, including access to private memories. Stdio MCP, Pi, LangGraph, and the wake runner can use administrator Basic auth when no signing key resolves; n8n requires a Harper administrator password in its credential; its node requests use FlairClient, which prefers a resolving Ed25519 key and otherwise uses the configured Basic credentials. See [SECURITY.md](SECURITY.md).

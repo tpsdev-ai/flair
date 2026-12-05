@@ -38,6 +38,8 @@ import {
   InProcessContextError,
   type CallContext,
 } from "./in-process.js";
+import { agentIsAdmin } from "./agent-admin.js";
+import { isPrincipalDeactivated } from "../src/lib/principal-status.js";
 
 /**
  * Minimal structural interface for a Harper server — only the members the
@@ -58,6 +60,14 @@ export interface FlairServer {
 // ─── Re-export for the "./server" entry point ────────────────────────────────
 export { agentContext, adminContext, internalContext, collectionResource, InProcessContextError };
 export type { CallContext };
+
+// ─── Co-hosted identity rules (flair#3236) ───────────────────────────────────
+//
+// A component that runs inside the same Harper as Flair needs Flair's own
+// admin and deactivation answers. These re-export the implementations Flair's
+// auth path uses, so both apply the same rule. A configured id decides admin
+// with no row; a role-based admin decision and `active` need the current row.
+export { agentIsAdmin, isPrincipalDeactivated };
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -118,26 +128,62 @@ export interface SearchResult {
   [key: string]: unknown;
 }
 
+/** Flair's verdict for one principal (flair#3236). */
+export interface PrincipalVerdict {
+  /** Whether the Agent read produced a row for the id. */
+  exists: boolean;
+  /** {@link agentIsAdmin} for the id and row; a configured id answers true with no row. */
+  admin: boolean;
+  /** True only for a row {@link isPrincipalDeactivated} does not report deactivated. */
+  active: boolean;
+}
+
 // ─── Resource resolution ─────────────────────────────────────────────────────
 
 /**
  * A by-id read through the resource's static `get(id, context)` form, which
- * binds the id before `get()` runs. Resolves to the stored row, or `null` when
- * the resource reports the id absent: a 404 `Response` from a scoped read, or an
- * absent row for an unfiltered one. Any other failure throws rather than
- * resolving to a value a caller could mistake for a missing record.
+ * binds the id before `get()` runs. Classifies the result into three outcomes:
+ *
+ *  - A ROW: a non-null object that is not an array, an `Error` or a `Response`,
+ *    whose `id` is a string equal to the requested id and that carries no
+ *    `error` field. Resolves to the row.
+ *  - ABSENT: `null`, `undefined`, a 404 `Response`, or an `{ error, status: 404 }`
+ *    object. Resolves to `null`.
+ *  - Anything else throws, so no caller can mistake it for a missing record:
+ *    an array, a primitive, an object with a missing or different `id`, an
+ *    object carrying `error` with any other status, or a non-404 `Response`.
+ *
+ * Callers map these outcomes themselves: `admin.principal()` turns a row into
+ * `exists: true` and `null` into `exists: false`; the memory `get()` methods
+ * return the row or `null`.
+ *
+ * Harper record instances may carry their own prototype, so this does not
+ * require `Object.prototype`.
  */
-async function readMemoryById(Cls: any, id: string, context: CallContext): Promise<any> {
+async function readRowById(Cls: any, label: string, id: string, context: CallContext): Promise<any> {
   const result = await Cls.get(id, context);
   if (result instanceof Response) {
     if (result.status === 404) return null;
-    throw new Error(`Memory.get(${id}) failed with HTTP ${result.status}`);
+    throw new Error(`${label}.get(${id}) failed with HTTP ${result.status}`);
   }
-  if (result && typeof result === "object" && "error" in result && "status" in result) {
-    if ((result as any).status === 404) return null;
-    throw new Error(`Memory.get(${id}) failed with HTTP ${(result as any).status}: ${(result as any).error}`);
+  if (result === null || result === undefined) return null;
+  const isObject = typeof result === "object" && !Array.isArray(result) && !(result instanceof Error);
+  if (isObject && "error" in result) {
+    const status = (result as any).status;
+    if (status === 404) return null;
+    if (status === undefined) {
+      throw new Error(`${label}.get(${id}) failed: ${(result as any).error}`);
+    }
+    throw new Error(`${label}.get(${id}) failed with HTTP ${status}: ${(result as any).error}`);
   }
-  return result ?? null;
+  if (isObject && typeof (result as any).id === "string" && (result as any).id === id) {
+    return result;
+  }
+  throw new Error(`${label}.get(${id}) returned a result that is not a ${label} row`);
+}
+
+async function readMemoryById(Cls: any, id: string, context: CallContext): Promise<any> {
+  return readRowById(Cls, "Memory", id, context);
 }
 
 /**
@@ -353,6 +399,35 @@ export class AdminHandle {
   /** Memory operations with admin authority (unfiltered reads, cross-agent writes). */
   get memory(): AdminMemory {
     return new AdminMemory(this.#server, this.#ctx, this.agentId);
+  }
+
+  /**
+   * Flair's verdict for one principal, read through Flair's Agent resource.
+   *
+   * Applies {@link agentIsAdmin} and {@link isPrincipalDeactivated} to the
+   * row and returns only the three answers; the row itself is not returned.
+   * The Agent read is classified by {@link readRowById}: only a row object
+   * whose `id` is the requested id and that carries no `error` field counts as
+   * existing. It rejects with no verdict when the Agent read throws, answers
+   * with a non-404 error response, or carries an error object other than a
+   * 404. On a 404 or a null read it resolves
+   * `{ exists: false, admin: agentIsAdmin(agentId, null), active: false }`, so
+   * `admin` still follows the configured-id rule. This PR does not assert what
+   * a real Harper read failure returns.
+   *
+   * ```ts
+   * const { exists, admin, active } = await flair.admin.principal("planner");
+   * ```
+   */
+  async principal(agentId: string): Promise<PrincipalVerdict> {
+    const Cls = resolveResource(this.#server, "Agent");
+    const row = await readRowById(Cls, "Agent", agentId, this.#ctx);
+    const exists = row !== null;
+    return {
+      exists,
+      admin: agentIsAdmin(agentId, row),
+      active: exists && !isPrincipalDeactivated(row),
+    };
   }
 }
 

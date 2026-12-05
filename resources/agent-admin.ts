@@ -107,6 +107,21 @@ export function configuredAdminAgentIds(raw: string | undefined = process.env.FL
 }
 
 /**
+ * THE admin decision for an agent: its id is in the configured
+ * FLAIR_ADMIN_AGENTS set, or `row` (that agent's stored Agent row) carries the
+ * admin role. The configured ids come from the environment, and the row is
+ * the caller's. A verifier passes the row it checked the request's key
+ * against; a null or absent row leaves only the configured ids.
+ *
+ * Lives here, beside the two halves it unions, so a dependency-free importer
+ * (the public facade) can re-export it without loading `harper`.
+ * resources/agent-auth.ts re-exports this same function object.
+ */
+export function agentIsAdmin(agentId: string, row: unknown): boolean {
+  return configuredAdminAgentIds().has(agentId) || agentRecordIsAdmin(row);
+}
+
+/**
  * Make a record about to be written self-consistent, so the two fields can
  * never be STORED disagreeing.
  *
