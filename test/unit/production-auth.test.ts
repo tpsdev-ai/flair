@@ -346,6 +346,8 @@ describe("the launch-site guard", () => {
       before(writerSite, 'for (opts.setConfig in {}) {}'),
       before(writerSite, 'delete (opts.setConfig);'),
       before(registerSite, "(write.port)++;"),
+      before(registerSite, "++write.port;"),
+      before(writerSite, "--(opts.port);"),
     ])).toEqual([]);
     expect(initLaunchSiteFindings(INIT_TEXT, edit(CLI_TEXT, registerSite, `    const read = write.setConfig;\n${registerSite}`))).toEqual([]);
     expect(initLaunchSiteFindings(INIT_TEXT, edit(CLI_TEXT, writerSite, `  const read = { setConfig: (opts.setConfig as string) };\n${writerSite}`))).toEqual([]);

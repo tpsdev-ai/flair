@@ -70,7 +70,7 @@ export function buildInitDirectLaunch(input: {
   return { setConfig, env: closedLaunchEnvironment(input.env, setConfig) };
 }
 
-/** The EnvironmentVariables dict buildLaunchdPlist writes. */
+/** The EnvironmentVariables dict buildLaunchdPlist renders. */
 export function buildInitLaunchdEnvironment(input: {
   dataDir: string;
   modelsDir: string;

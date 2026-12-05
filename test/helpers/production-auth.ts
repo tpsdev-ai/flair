@@ -172,7 +172,11 @@ export function assertLaunchAuthentication(launches: LaunchInputs[]): LaunchedAu
   });
 }
 
-/** Variables whose values no launch may pass on to Harper; initLaunchInputs builds the direct launch on top of them. */
+/**
+ * Variables whose values no direct-spawn launch in this fixture may pass on
+ * to Harper; initLaunchInputs builds the direct launch on top of them. The
+ * launchd service's inherited environment is out of scope.
+ */
 export const HOSTILE_LAUNCH_ENV: Readonly<Record<string, string>> = Object.freeze({
   AUTHENTICATION_AUTHORIZELOCAL: "true",
   authentication_authorizeLocal: "true",
@@ -210,7 +214,7 @@ export function plistEnvironment(xml: string): Record<string, string> {
  * Both launches, built with the builders init's launches use: the direct
  * spawn from buildInitDirectLaunch over the process environment plus
  * HOSTILE_LAUNCH_ENV, and the launchd service from the plist buildLaunchdPlist
- * writes for initHarperSetConfig's string.
+ * returns for initHarperSetConfig's string.
  */
 export function initLaunchInputs(): LaunchInputs[] {
   const direct = buildInitDirectLaunch({ config: { ...HOSTILE_CONFIG }, env: { ...process.env, ...HOSTILE_LAUNCH_ENV } });
