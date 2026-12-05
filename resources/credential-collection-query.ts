@@ -157,7 +157,26 @@ export function withoutTokenHash(row: unknown, select: unknown): unknown {
   return select === "tokenHash" ? null : row;
 }
 
-/** Collection read rows, each without its token hash (withoutTokenHash). */
-export async function* withoutTokenHashes(rows: AsyncIterable<unknown> | Iterable<unknown>, select: unknown) {
-  for await (const row of rows) yield withoutTokenHash(row, select);
+/**
+ * Collection read rows, each without its token hash (withoutTokenHash).
+ *
+ * A counted page is an array carrying `recordCount` and other own metadata;
+ * Harper's REST handler reads `recordCount` to emit Content-Range and
+ * Preference-Applied. A sanitized array keeps the page's own enumerable
+ * properties; any other result stays a stream.
+ */
+export function withoutTokenHashes(
+  rows: AsyncIterable<unknown> | Iterable<unknown>,
+  select: unknown,
+): unknown[] | AsyncGenerator<unknown> {
+  if (Array.isArray(rows)) {
+    const safe = rows.map((row) => withoutTokenHash(row, select));
+    for (const key of Object.keys(rows)) {
+      if (!/^(0|[1-9]\d*)$/.test(key)) (safe as any)[key] = (rows as any)[key];
+    }
+    return safe;
+  }
+  return (async function* () {
+    for await (const row of rows) yield withoutTokenHash(row, select);
+  })();
 }

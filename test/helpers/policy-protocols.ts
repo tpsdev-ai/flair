@@ -71,11 +71,12 @@ export interface StdioSession {
 /**
  * Start the stdio MCP adapter as `agent` against the fixture's Harper (a
  * scratch HOME holding the agent's signing key) and initialize the session.
- * A request without an answer in 30 s throws StreamPrerequisiteError.
+ * `adapterEntry` replaces the built adapter entry a test runs. A request
+ * without an answer in 30 s throws StreamPrerequisiteError.
  */
-export async function openStdio(f: PolicyFixture, agent: Principal): Promise<StdioSession> {
+export async function openStdio(f: PolicyFixture, agent: Principal, adapterEntry?: string): Promise<StdioSession> {
   assertOwnInstance(f.harper);
-  const entry = join(STDIO_PACKAGE_DIR, "dist", "index.js");
+  const entry = adapterEntry ?? join(STDIO_PACKAGE_DIR, "dist", "index.js");
   if (!existsSync(entry)) throw new StreamPrerequisiteError(`the stdio adapter is not built (${entry} is missing; run bun run build in packages/flair-mcp)`);
   const home = mkdtempSync(join(tmpdir(), "flair-policy-stdio-"));
   const keyPath = join(home, `${agent.id}.key`);
@@ -86,6 +87,12 @@ export async function openStdio(f: PolicyFixture, agent: Principal): Promise<Std
     env: { PATH: process.env.PATH ?? "", HOME: home, FLAIR_URL: f.harper.httpURL, FLAIR_AGENT_ID: agent.id, FLAIR_KEY_PATH: keyPath, FLAIR_MCP_PARENT_POLL_MS: "30000" },
     stdio: ["pipe", "pipe", "pipe"],
     timeout: 120_000,
+  });
+  let stdinError = "";
+  child.stdin.on("error", (err: Error) => {
+    // A write to a closed adapter stdin surfaces here; the pending request still
+    // rejects through its timer, with this recorded for the message.
+    stdinError = err?.message ?? String(err);
   });
   const close = () => {
     child.kill("SIGTERM");
@@ -122,7 +129,7 @@ export async function openStdio(f: PolicyFixture, agent: Principal): Promise<Std
     const id = ++seq;
     const t = setTimeout(() => {
       waiting.delete(id);
-      reject(new StreamPrerequisiteError(`stdio ${method}: no answer in 30000 ms; stderr: ${stderr.slice(-400)}`));
+      reject(new StreamPrerequisiteError(`stdio ${method}: no answer in 30000 ms; stderr: ${stderr.slice(-400)}${stdinError ? `; stdin: ${stdinError}` : ""}`));
     }, 30_000);
     waiting.set(id, (msg, raw) => {
       clearTimeout(t);

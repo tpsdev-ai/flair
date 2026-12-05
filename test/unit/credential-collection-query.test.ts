@@ -137,4 +137,13 @@ describe("withoutTokenHash", () => {
     for await (const row of withoutTokenHashes([{ id: "c", tokenHash: "h" }, ["c", "h"]], ["id", "tokenHash"])) rows.push(row);
     expect(rows).toEqual([{ id: "c" }, ["c"]]);
   });
+
+  test("an array result stays an array and keeps its count metadata", () => {
+    const page: any = [{ id: "c", tokenHash: "h" }];
+    page.recordCount = 3;
+    const safe = withoutTokenHashes(page, undefined);
+    expect(Array.isArray(safe)).toBe(true);
+    expect(safe).toEqual([{ id: "c" }]);
+    expect((safe as any).recordCount).toBe(3);
+  });
 });
