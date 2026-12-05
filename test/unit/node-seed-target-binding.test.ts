@@ -1,12 +1,21 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { classifyKeysDir, makeReadInstanceIds } from "../../src/commands/keys.ts";
 import { readNodeSeedAdvisory } from "../../src/commands/doctor.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
 
 const realFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = realFetch; });
+// The reads carry the admin credential through the command's credential guard
+// (flair#3232); its subject is not this test, so the guard reads a simulated
+// host on which 29926/29925 are one Harper instance, and the fetch mock answers.
+let restoreGuards: () => void = () => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  restoreGuards();
+});
 const baseUrl = "http://127.0.0.1:29926";
 const opsUrl = "http://127.0.0.1:29925/";
 const live = "flair_1111aaaa";

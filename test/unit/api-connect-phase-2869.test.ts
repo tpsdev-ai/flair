@@ -9,6 +9,11 @@
  * scratch HOME names the primary port in harper-config.yaml and the alternate
  * in config.yaml, with no explicit base URL, which is the shape `api()` falls
  * back from.
+ *
+ * The CLI sends an admin credential (FLAIR_ADMIN_PASS), which leaves only
+ * through the credential guard (flair#3232): each stub the CLI is pointed at
+ * sits behind a Harper-shaped front that relays every request and answer
+ * unchanged, so the guard proves the endpoint and the stub sees the request.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -20,6 +25,7 @@ import { ApiRequestOutcomeUnknown, authedRequest, isConnectPhaseFailure, REFUSED
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
 import { nodeBin } from "../helpers/node-runtime.js";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 interface StubServer {
   baseUrl: string;
@@ -56,9 +62,16 @@ async function serve(handler: (req: IncomingMessage, res: ServerResponse) => voi
   return server;
 }
 
-afterEach(() => {
+const fronts = harperShapedFronts();
+afterEach(async () => {
+  await fronts.stopAll();
   while (servers.length > 0) servers.pop()!.close();
 });
+
+/** The port of a Harper-shaped front for `server`: the port the CLI is given. */
+async function frontPort(server: StubServer): Promise<number> {
+  return Number(new URL(await fronts.front(server.baseUrl)).port);
+}
 
 const answerOk = (_req: IncomingMessage, res: ServerResponse) => {
   res.writeHead(200, { "content-type": "application/json" });
@@ -162,7 +175,9 @@ describe("api() — alternate-port fallback is connect-phase only (flair#2869)",
   test("a write to a port with nothing listening falls back and the alternate records one request", async () => {
     ensureCliBuild();
     const alternate = await serve(answerOk);
-    const home = scratchHome(await refusedPort(), Number(new URL(alternate.baseUrl).port));
+    // The front first, so the refused port is not one the front then takes.
+    const alternatePort = await frontPort(alternate);
+    const home = scratchHome(await refusedPort(), alternatePort);
     try {
       const result = await runCli(writeCommand, { HOME: home, ...identityEnv });
       const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
@@ -177,7 +192,8 @@ describe("api() — alternate-port fallback is connect-phase only (flair#2869)",
     ensureCliBuild();
     const primary = await serve(readThenDrop);
     const alternate = await serve(answerOk);
-    const home = scratchHome(Number(new URL(primary.baseUrl).port), Number(new URL(alternate.baseUrl).port));
+    const primaryPort = await frontPort(primary);
+    const home = scratchHome(primaryPort, await frontPort(alternate));
     try {
       const result = await runCli(writeCommand, { HOME: home, ...identityEnv });
       const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
@@ -185,7 +201,7 @@ describe("api() — alternate-port fallback is connect-phase only (flair#2869)",
       expect(alternate.requests, detail).toEqual([]);
       expect(result.code, detail).toBe(3);
       expect(result.stderr, detail).toContain("Unknown outcome:");
-      expect(result.stderr, detail).toContain(`to ${primary.baseUrl}: no final response`);
+      expect(result.stderr, detail).toContain(`to http://127.0.0.1:${primaryPort}: no final response`);
       expect(result.stderr, detail).toContain("Check the server (or the origin it redirected to) before retrying");
       expect(result.stderr, detail).not.toContain("stub-pass");
     } finally {
@@ -197,7 +213,8 @@ describe("api() — alternate-port fallback is connect-phase only (flair#2869)",
     ensureCliBuild();
     const primary = await serve(readThenDrop);
     const alternate = await serve(answerOk);
-    const home = scratchHome(Number(new URL(primary.baseUrl).port), Number(new URL(alternate.baseUrl).port));
+    const primaryPort = await frontPort(primary);
+    const home = scratchHome(primaryPort, await frontPort(alternate));
     try {
       const result = await runCli(readCommand, { HOME: home, ...identityEnv });
       const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
@@ -217,7 +234,8 @@ describe("api() — alternate-port fallback is connect-phase only (flair#2869)",
     const refused = await refusedPort();
     const primary = await serve(readThenRedirect(`http://127.0.0.1:${refused}/PromoteMemoryCandidate`));
     const alternate = await serve(answerOk);
-    const home = scratchHome(Number(new URL(primary.baseUrl).port), Number(new URL(alternate.baseUrl).port));
+    const primaryPort = await frontPort(primary);
+    const home = scratchHome(primaryPort, await frontPort(alternate));
     try {
       const result = await runCli(writeCommand, { HOME: home, ...identityEnv });
       const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
@@ -236,7 +254,8 @@ describe("api() — alternate-port fallback is connect-phase only (flair#2869)",
     ensureCliBuild();
     const primary = await serve(readThenTruncateBody);
     const alternate = await serve(answerOk);
-    const home = scratchHome(Number(new URL(primary.baseUrl).port), Number(new URL(alternate.baseUrl).port));
+    const primaryPort = await frontPort(primary);
+    const home = scratchHome(primaryPort, await frontPort(alternate));
     try {
       const result = await runCli(writeCommand, { HOME: home, ...identityEnv });
       const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;

@@ -23,7 +23,8 @@ const SEAM_PRELOAD = pathToFileURL(join(ROOT, "test", "fixtures", "export-seam-f
 const EXPORT_MODULE = join(ROOT, "dist", "commands", "export.js");
 const CLOCK_MS = 1764200000000;
 const AGENT = "agent-a";
-const URL = "http://example.test";
+// https, so the guard sends the --admin-pass credential to it (its ops endpoint derives to the same host) (flair#3232).
+const URL = "https://example.test";
 
 interface RunResult { code: number | null; stdout: string; stderr: string }
 
