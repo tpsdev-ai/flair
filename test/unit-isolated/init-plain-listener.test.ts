@@ -11,6 +11,7 @@ const CLI = pathToFileURL(join(ROOT, "dist/cli.js")).href;
 const TCP_PROBE = pathToFileURL(join(ROOT, "dist/lib/init-tcp-probe.js")).href;
 const ATTRIBUTION = pathToFileURL(join(ROOT, "dist/lib/init-spawn-attribution.js")).href;
 const INIT = pathToFileURL(join(ROOT, "dist/commands/init.js")).href;
+const KEEP_ALIVE_CHILD = pathToFileURL(join(ROOT, "test/helpers/keepalive-with-parent.ts")).href;
 
 beforeAll(() => ensureCliBuild(), 120_000);
 
@@ -33,6 +34,7 @@ for (const { skipStart, occupied } of [
     import { EventEmitter } from "node:events";
       import { appendFileSync, existsSync, writeFileSync } from "node:fs";
       import { join } from "node:path";
+      const { keepAliveChildScript } = await import(${JSON.stringify(KEEP_ALIVE_CHILD)});
       const actions = [];
       writeFileSync(${JSON.stringify(log)}, JSON.stringify(actions));
       let running = false;
@@ -47,7 +49,7 @@ for (const { skipStart, occupied } of [
           writeFileSync(join(options.env.ROOTPATH, "harper-config.yaml"), "rootPath: " + options.env.ROOTPATH + "\\n");
           queueMicrotask(() => proc.emit("exit", 0));
         } else if (args[1] === "run") {
-          ownChild = realSpawn(process.execPath, ["--eval", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", env: options.env });
+          ownChild = realSpawn(process.execPath, ["--eval", keepAliveChildScript(process.pid)], { detached: true, stdio: "ignore", env: options.env });
           running = true;
           return ownChild;
         }

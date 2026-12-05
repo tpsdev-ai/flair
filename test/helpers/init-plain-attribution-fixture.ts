@@ -9,6 +9,7 @@ const CLI = pathToFileURL(join(ROOT, "dist/cli.js")).href;
 const INIT = pathToFileURL(join(ROOT, "dist/commands/init.js")).href;
 const SPAWN_ATTRIBUTION = pathToFileURL(join(ROOT, "dist/lib/init-spawn-attribution.js")).href;
 const TCP_PROBE = pathToFileURL(join(ROOT, "dist/lib/init-tcp-probe.js")).href;
+const KEEP_ALIVE_CHILD = pathToFileURL(join(ROOT, "test/helpers/keepalive-with-parent.ts")).href;
 export const HTTP_PORT = 20991;
 export const OPS_PORT = 20990;
 const OWN_PID = 4242;
@@ -72,6 +73,7 @@ export function runPlain(scenario: Scenario, probePort = HTTP_PORT, authenticate
     let relistened = false;
     const procRoot = join(${JSON.stringify(home)}, "proc");
     const attribution = await import(${JSON.stringify(SPAWN_ATTRIBUTION)});
+    const { keepAliveChildScript } = await import(${JSON.stringify(KEEP_ALIVE_CHILD)});
     const track = attribution.trackInitChild;
     mock.module(${JSON.stringify(SPAWN_ATTRIBUTION)}, () => ({ ...attribution,
       trackInitChild: child => track(child, { platform: ${JSON.stringify(scenario.startsWith("lsof-") ? "darwin" : "linux")}, procRoot }),
@@ -121,7 +123,7 @@ export function runPlain(scenario: Scenario, probePort = HTTP_PORT, authenticate
         writeFileSync(join(options.env.ROOTPATH, "harper-config.yaml"), "rootPath: " + options.env.ROOTPATH + "\\n");
         queueMicrotask(() => proc.emit("exit", 0));
       } else if (args[1] === "run") {
-        ownChild = realSpawn(process.execPath, ["--eval", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", env: options.env });
+        ownChild = realSpawn(process.execPath, ["--eval", keepAliveChildScript(process.pid)], { detached: true, stdio: "ignore", env: options.env });
         running = true;
         mkdirSync(join(procRoot, "net"), { recursive: true });
         mkdirSync(join(procRoot, String(ownChild.pid), "fd"), { recursive: true });
