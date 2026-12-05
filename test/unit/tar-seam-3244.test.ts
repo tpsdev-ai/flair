@@ -4,8 +4,11 @@
 // tar 8 caps decompression at 1000:1 unless `maxDecompressionRatio` is set, and
 // reports a missing create input as a warning unless `strict` is set.
 // The seam makes the cap and strictness unconditional; the source-level test
-// below fails if any src/ file other than the helper loads tar or a tar/ subpath for values.
+// below parses every src/ file and fails on a non-type-only tar import, re-export,
+// require or dynamic import outside the helper, and on an unrecognized computed
+// import/require specifier.
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import ts from "typescript";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { tmpdir } from "node:os";
@@ -161,44 +164,171 @@ describe("source seam: only tar-limits.ts loads tar", () => {
     return out;
   }
 
-  function lineOf(text: string, index: number): number {
-    return text.slice(0, index).split("\n").length;
+  // A computed `import(...)`/`require(...)` specifier cannot be checked statically,
+  // so it fails closed unless the file and enclosing declaration are allow-listed
+  // here. Find the entry by AST symbol name, not by line number.
+  interface ComputedSpecifierAllowance {
+    file: string;
+    symbol: string;
+    reason: string;
+  }
+  const COMPUTED_SPECIFIER_ALLOW: ComputedSpecifierAllowance[] = [
+    {
+      file: "src/bridges/runtime/load-plugin.ts",
+      symbol: "DEFAULT_IMPORTER",
+      reason: "loads a user-named bridge plugin package; not a tar entry point",
+    },
+  ];
+
+  function isTarSpecifier(spec: string): boolean {
+    return spec === "tar" || spec.startsWith("tar/");
   }
 
-  /** Every non-type-only reference to tar or a tar/ subpath in `text`. */
-  function tarReferences(text: string): { index: number; what: string }[] {
-    const hits: { index: number; what: string }[] = [];
-    const spec = `["']tar(?:\\/[^"']*)?["']`;
-    for (const m of text.matchAll(new RegExp(`\\bimport\\s+([^;]+?)\\s+from\\s+${spec}`, "g"))) {
-      if (!/^type\b/.test(m[1].trim())) hits.push({ index: m.index!, what: "value import from tar" });
+  function isTypeOnlyImport(decl: ts.ImportDeclaration): boolean {
+    const clause = decl.importClause;
+    if (!clause) return false; // side-effect-only import
+    if (clause.isTypeOnly) return true;
+    const named = clause.namedBindings;
+    if (named && ts.isNamedImports(named)) {
+      return named.elements.length > 0 && named.elements.every((e) => e.isTypeOnly);
     }
-    for (const m of text.matchAll(new RegExp(`\\bexport\\s+([^;]+?)\\s+from\\s+${spec}`, "g"))) {
-      if (!/^type\b/.test(m[1].trim())) hits.push({ index: m.index!, what: "re-export from tar" });
-    }
-    for (const m of text.matchAll(new RegExp(`\\bimport\\s*\\(\\s*${spec}\\s*\\)`, "g"))) {
-      hits.push({ index: m.index!, what: "dynamic import of tar" });
-    }
-    for (const m of text.matchAll(new RegExp(`\\brequire\\s*\\(\\s*${spec}\\s*\\)`, "g"))) {
-      hits.push({ index: m.index!, what: "require of tar" });
-    }
-    return hits;
+    return false;
   }
 
-  test("no src/ file but the helper imports, re-exports or loads tar or a tar/ subpath", () => {
+  function isTypeOnlyExport(decl: ts.ExportDeclaration): boolean {
+    if (decl.isTypeOnly) return true;
+    const named = decl.exportClause;
+    if (named && ts.isNamedExports(named)) {
+      return named.elements.length > 0 && named.elements.every((e) => e.isTypeOnly);
+    }
+    return false;
+  }
+
+  function enclosingSymbolName(node: ts.Node): string | null {
+    let cur: ts.Node | undefined = node.parent;
+    while (cur) {
+      if (ts.isVariableDeclaration(cur) && ts.isIdentifier(cur.name)) return cur.name.text;
+      if (
+        (ts.isFunctionDeclaration(cur) || ts.isMethodDeclaration(cur) || ts.isClassDeclaration(cur)) &&
+        cur.name &&
+        ts.isIdentifier(cur.name)
+      ) {
+        return cur.name.text;
+      }
+      if (ts.isPropertyDeclaration(cur) && ts.isIdentifier(cur.name)) return cur.name.text;
+      cur = cur.parent;
+    }
+    return null;
+  }
+
+  /**
+   * Parse `text` and list every non-type-only tar load in it, as `file:line: what`.
+   * Forms checked: ImportDeclaration/ExportDeclaration with moduleSpecifier "tar"
+   * or "tar/*" (allowed when wholly type-only), ImportEqualsDeclaration wrapping
+   * require("tar..."), and CallExpression import(<arg>)/require(<arg>) whose
+   * argument is a string or no-substitution template literal. A computed argument
+   * fails closed unless its file and enclosing declaration are allow-listed above.
+   */
+  function tarLoadsIn(fileRel: string, text: string): string[] {
+    const sf = ts.createSourceFile(fileRel, text, ts.ScriptTarget.Latest, true);
+    const out: string[] = [];
+    const lineOf = (node: ts.Node): number => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    const isHelper = fileRel === HELPER_REL;
+
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node)) {
+        const spec = (node.moduleSpecifier as ts.StringLiteral).text;
+        if (isTarSpecifier(spec) && !isHelper && !isTypeOnlyImport(node)) {
+          out.push(`${fileRel}:${lineOf(node)}: value import from ${spec}`);
+        }
+      } else if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
+        const spec = (node.moduleSpecifier as ts.StringLiteral).text;
+        if (isTarSpecifier(spec) && !isHelper && !isTypeOnlyExport(node)) {
+          out.push(`${fileRel}:${lineOf(node)}: re-export from ${spec}`);
+        }
+      } else if (ts.isImportEqualsDeclaration(node)) {
+        const ref = node.moduleReference;
+        if (ts.isExternalModuleReference(ref) && ref.expression && ts.isStringLiteral(ref.expression)) {
+          const spec = ref.expression.text;
+          if (isTarSpecifier(spec) && !isHelper) {
+            out.push(`${fileRel}:${lineOf(node)}: import-equals require("${spec}")`);
+          }
+        }
+      } else if (ts.isCallExpression(node)) {
+        const isImportCall = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        const isRequireCall = ts.isIdentifier(node.expression) && node.expression.text === "require";
+        if (isImportCall || isRequireCall) {
+          const label = isImportCall ? "import()" : "require()";
+          const arg = node.arguments[0];
+          if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) {
+            if (isTarSpecifier(arg.text) && !isHelper) {
+              out.push(`${fileRel}:${lineOf(node)}: ${label} of ${arg.text}`);
+            }
+          } else if (arg) {
+            const symbol = enclosingSymbolName(node);
+            const allowed = COMPUTED_SPECIFIER_ALLOW.some((a) => a.file === fileRel && a.symbol === symbol);
+            if (!allowed) {
+              out.push(`${fileRel}:${lineOf(node)}: ${label} with a computed specifier (fail closed)`);
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+
+    visit(sf);
+    return out;
+  }
+
+  test("no src/ file but the helper imports, re-exports, requires or dynamically imports tar for values", () => {
     const files = srcFiles(SRC);
     expect(files.length).toBeGreaterThan(200);
 
     const violations: string[] = [];
     for (const file of files) {
       const rel = relative(fileURLToPath(new URL("../..", import.meta.url)), file);
-      if (rel === HELPER_REL) continue;
-      const text = readFileSync(file, "utf8");
-      for (const hit of tarReferences(text)) {
-        violations.push(`${rel}:${lineOf(text, hit.index)}: ${hit.what}`);
-      }
+      violations.push(...tarLoadsIn(rel, readFileSync(file, "utf8")));
     }
 
     expect(violations).toEqual([]);
+  });
+
+  test("type-only tar imports pass; every value form fails", () => {
+    const accepted = [
+      'import type { ReadEntry } from "tar";',
+      'import { type ReadEntry } from "tar";',
+      'import { type ReadEntry, type CreateOptions } from "tar";',
+      'export type { ReadEntry } from "tar";',
+      'export { type ReadEntry } from "tar";',
+    ];
+    for (const src of accepted) expect(tarLoadsIn("src/fixture.ts", src)).toEqual([]);
+
+    const refused = [
+      'import { list } from "tar";',
+      'import list from "tar";',
+      'import * as tar from "tar";',
+      'import "tar";',
+      'import { type ReadEntry, list } from "tar";',
+      'export { list } from "tar";',
+      'import x = require("tar");',
+      'const a = await import("tar");',
+      "const b = await import(`tar`);",
+      'const c = require("tar/raw");',
+      'import { list } from "tar/raw";',
+    ];
+    for (const src of refused) expect(tarLoadsIn("src/fixture.ts", src).length).toBeGreaterThan(0);
+
+    // A computed specifier is refused and names where it is.
+    const computed = tarLoadsIn("src/elsewhere.ts", 'const p = "tar";\nconst m = await import(p);');
+    expect(computed).toHaveLength(1);
+    expect(computed[0]).toStartWith("src/elsewhere.ts:2: import() with a computed specifier");
+
+    // The known computed importer is matched by file and symbol, not line.
+    const allowedImporter = [
+      "// padding",
+      "const DEFAULT_IMPORTER = (spec: string): Promise<unknown> => import(spec);",
+    ].join("\n");
+    expect(tarLoadsIn("src/bridges/runtime/load-plugin.ts", allowedImporter)).toEqual([]);
   });
 
   test("the helper's source text names maxDecompressionRatio, strict: true, tarList, tarExtract and tarCreate", () => {
