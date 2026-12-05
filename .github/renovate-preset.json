@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Shared org preset for tpsdev-ai repositories. The preset preserves declared version ranges, configures `minimumReleaseAge` to seven days by default, and groups `minor`, `patch`, `pin`, and `digest` updates for the explicitly listed managers; the one major update it groups is the CodeQL Action (github-actions manager), assigned the group name `github/codeql-action` by a rule placed after the majors rule. Age-check support depends on the manager, datasource, package, and update type; explicit exceptions apply. Every update is proposal-only (automerge: false) \u2014 it must pass the full CI suite + K&S review before merge. See https://github.com/tpsdev-ai/flair/blob/main/docs/supply-chain-policy.md. Docker image digest pins are PROPOSED via Renovate's docker:pinDigests preset for Dockerfiles, compose files and workflow container/service images (in current Renovate the preset exempts argocd, devcontainer, helmv3 and pyenv); like every update here they are PRs, never automerged, so the protection \u2014 a republished tag cannot change the bytes we build or test on \u2014 holds for an image once its pin PR is merged.",
+  "description": "Shared org preset for tpsdev-ai repositories. The preset preserves declared version ranges, configures `minimumReleaseAge` to seven days by default, and groups `minor`, `patch`, `pin`, and `digest` updates for the explicitly listed managers (and `pinDigest` updates for Dockerfile and compose images); the one major update it groups is the CodeQL Action (github-actions manager), assigned the group name `github/codeql-action` by a rule placed after the majors rule. Age-check support depends on the manager, datasource, package, and update type; explicit exceptions apply. Every update is proposal-only (automerge: false) \u2014 it must pass the full CI suite + K&S review before merge. See https://github.com/tpsdev-ai/flair/blob/main/docs/supply-chain-policy.md. Docker image digest pins are PROPOSED via Renovate's docker:pinDigests preset for Dockerfiles, compose files and workflow container/service images (in current Renovate the preset exempts argocd, devcontainer, helmv3 and pyenv); like every update here they are PRs, never automerged, so the protection \u2014 a republished tag cannot change the bytes we build or test on \u2014 holds for an image once its pin PR is merged.",
   "extends": [
     "config:recommended",
     ":dependencyDashboard",
@@ -27,6 +27,24 @@
     "**/dist/**"
   ],
   "packageRules": [
+    {
+      "description": "Set rangeStrategy: auto for the engines and peerDependencies dependency types.",
+      "matchDepTypes": [
+        "engines",
+        "peerDependencies"
+      ],
+      "rangeStrategy": "auto"
+    },
+    {
+      "description": "Set rangeStrategy: replace for the pep621 manager's project.dependencies dependency type.",
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchDepTypes": [
+        "project.dependencies"
+      ],
+      "rangeStrategy": "replace"
+    },
     {
       "description": "Assign minor, patch, pin and digest updates for the bun and npm managers the group name non-major npm dependencies.",
       "matchManagers": [
@@ -92,7 +110,7 @@
       "groupName": "github-actions"
     },
     {
-      "description": "Assign minor, patch, pin and digest updates for the dockerfile and docker-compose managers the group name non-major docker dependencies.",
+      "description": "Assign minor, patch, pin, pinDigest and digest updates for the dockerfile and docker-compose managers the group name non-major docker dependencies.",
       "matchManagers": [
         "dockerfile",
         "docker-compose"
@@ -101,6 +119,7 @@
         "minor",
         "patch",
         "pin",
+        "pinDigest",
         "digest"
       ],
       "groupName": "non-major docker dependencies"

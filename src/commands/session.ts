@@ -21,9 +21,9 @@ import { Command } from "commander";
 import { existsSync, mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, readdirSync, statSync } from "node:fs";
 
 import { resolve } from "node:path";
-import { create as tarCreate, extract as tarExtract, list as tarList } from "tar";
 import type { ReadEntry as TarReadEntry } from "tar";
 import { validateSnapshotArchive } from "../lib/safe-snapshot-extract.js";
+import { createTar, readTar } from "../lib/tar-limits.js";
 import { resolveHome } from "../lib/home.js";
 
 export type SessionCli = {
@@ -100,7 +100,7 @@ export function register(program: Command): void {
         const sessionBaseName = sessionFile.split("/").pop() ?? "session.jsonl";
         writeFileSync(resolve(tmpDir, sessionBaseName), readFileSync(sessionFile));
         writeFileSync(resolve(tmpDir, "metadata.json"), JSON.stringify(meta, null, 2) + "\n");
-        await tarCreate(
+        await createTar(
           { gzip: true, cwd: tmpDir, file: tarballPath, portable: true },
           [sessionBaseName, "metadata.json"],
         );
@@ -173,7 +173,7 @@ export function register(program: Command): void {
       if (opts.dryRun) {
         console.log("(dry-run) snapshot contents:");
         const entries: string[] = [];
-        await tarList({ file: snapshotPath, onReadEntry: (entry: TarReadEntry) => entries.push(`  ${entry.path}  (${humanBytes(entry.size ?? 0)})`) });
+        await readTar({ mode: "list", file: snapshotPath, onEntry: (entry: TarReadEntry) => entries.push(`  ${entry.path}  (${humanBytes(entry.size ?? 0)})`) });
         for (const e of entries) console.log(e);
         return;
       }
@@ -205,7 +205,7 @@ export function register(program: Command): void {
         process.exit(1);
       }
       mkdirSync(targetDir, { recursive: true, mode: 0o700 });
-      await tarExtract({ file: snapshotPath, cwd: targetDir });
+      await readTar({ mode: "extract", file: snapshotPath, cwd: targetDir });
       console.log(targetDir);
       console.error(`  extracted to: ${targetDir}`);
     });

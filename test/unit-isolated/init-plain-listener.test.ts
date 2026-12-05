@@ -1,5 +1,5 @@
-import { beforeAll, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { afterEach, beforeAll, expect, test } from "bun:test";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,28 +11,54 @@ const CLI = pathToFileURL(join(ROOT, "dist/cli.js")).href;
 const TCP_PROBE = pathToFileURL(join(ROOT, "dist/lib/init-tcp-probe.js")).href;
 const ATTRIBUTION = pathToFileURL(join(ROOT, "dist/lib/init-spawn-attribution.js")).href;
 const INIT = pathToFileURL(join(ROOT, "dist/commands/init.js")).href;
+const KEEP_ALIVE_CHILD = pathToFileURL(join(ROOT, "test/helpers/keepalive-with-parent.ts")).href;
+/** The budget the PR states for the child to be gone after its parent is killed. */
+const EXIT_BUDGET_MS = 5_000;
+/** Four 100 ms poll ticks of `keepAliveChildScript`. */
+const ALIVE_ACROSS_MS = 400;
+
+const started = new Set<number>();
 
 beforeAll(() => ensureCliBuild(), 120_000);
 
-for (const { skipStart, occupied } of [
-  { skipStart: false, occupied: false },
-  { skipStart: true, occupied: false },
-  { skipStart: false, occupied: true },
-]) {
-  test(`fresh HOME from another cwd, occupied=${occupied}, skip-start=${skipStart}`, () => {    const home = tempDir("ipl-");
-    const log = join(home, "actions.json");
-    const requests = join(home, "requests.jsonl");
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-      !/^(FLAIR_|HARPER_|HDB_|FABRIC_|ROOTPATH$)/.test(key),
-    ));
-    Object.assign(env, { HOME: home, USERPROFILE: home, FLAIR_ADMIN_PASS: "plain-init-password" });
-    const script = `
+afterEach(() => {
+  for (const pid of started) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+  started.clear();
+});
+
+function fixtureEnv(home: string): Record<string, string> {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !/^(FLAIR_|HARPER_|HDB_|FABRIC_|ROOTPATH$)/.test(key),
+  ));
+  Object.assign(env, { HOME: home, USERPROFILE: home, FLAIR_ADMIN_PASS: "plain-init-password" });
+  return env as Record<string, string>;
+}
+
+function listenerScript(options: {
+  home: string;
+  log: string;
+  requests: string;
+  skipStart: boolean;
+  occupied: boolean;
+  watch: boolean;
+}): string {
+  const { home, log, requests, skipStart, occupied, watch } = options;
+  const pidFile = join(home, "keepalive-child.pid");
+  const readyFile = join(home, "ready");
+  return `
       import { mock } from "bun:test";
       import * as childProcess from "node:child_process";
       const realSpawn = childProcess.spawn;
     import { EventEmitter } from "node:events";
       import { appendFileSync, existsSync, writeFileSync } from "node:fs";
       import { join } from "node:path";
+      const { keepAliveChildScript } = await import(${JSON.stringify(KEEP_ALIVE_CHILD)});
       const actions = [];
       writeFileSync(${JSON.stringify(log)}, JSON.stringify(actions));
       let running = false;
@@ -47,7 +73,8 @@ for (const { skipStart, occupied } of [
           writeFileSync(join(options.env.ROOTPATH, "harper-config.yaml"), "rootPath: " + options.env.ROOTPATH + "\\n");
           queueMicrotask(() => proc.emit("exit", 0));
         } else if (args[1] === "run") {
-          ownChild = realSpawn(process.execPath, ["--eval", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", env: options.env });
+          ownChild = realSpawn(process.execPath, ["--eval", keepAliveChildScript(process.pid)], { detached: true, stdio: "ignore", env: options.env });
+          ${watch ? `writeFileSync(${JSON.stringify(pidFile)}, String(ownChild.pid));` : ""}
           running = true;
           return ownChild;
         }
@@ -79,12 +106,36 @@ for (const { skipStart, occupied } of [
       };
       const { program, setOccupiedListenerLookupForTests } = await import(${JSON.stringify(CLI)});
       setOccupiedListenerLookupForTests({ pids: () => { if (${occupied}) return [42]; return running ? [ownChild.pid] : []; }, rootPath: () => ({ rootPath: null, environReadable: false }) });
+      ${watch ? `process.exit = code => { throw Object.assign(new Error("fixture exit"), { exitCode: code }); };` : ""}
+      try {
       await program.parseAsync(${JSON.stringify(["init", "--port", "20991", "--ops-port", "20990", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md", ...(skipStart ? ["--skip-start"] : [])])}, { from: "user" });
+      } catch (error) {
+        if (typeof error.exitCode !== "number") throw error;
+        process.exitCode = error.exitCode;
+      }
       writeFileSync(${JSON.stringify(log)}, JSON.stringify(actions));
-      ownChild?.kill("SIGKILL");
-      process.exit(0);
+      ${watch
+        ? `writeFileSync(${JSON.stringify(readyFile)}, "ready"); setInterval(() => {}, 1000);`
+        : `ownChild?.kill("SIGKILL"); process.exit(0);`}
     `;
-    const result = spawnSync("bun", ["--eval", script], { cwd: home, env: { ...(env), FLAIR_TEST_ALLOW_BUN_HARPER: "exercise init-plain-listener process fixture arguments" }, encoding: "utf8", timeout: 20_000 });
+}
+
+function listenerEnv(home: string): Record<string, string> {
+  return { ...fixtureEnv(home), FLAIR_TEST_ALLOW_BUN_HARPER: "exercise init-plain-listener process fixture arguments" };
+}
+
+for (const { skipStart, occupied } of [
+  { skipStart: false, occupied: false },
+  { skipStart: true, occupied: false },
+  { skipStart: false, occupied: true },
+]) {
+  test(`fresh HOME from another cwd, occupied=${occupied}, skip-start=${skipStart}`, () => {
+    const home = tempDir("ipl-");
+    const log = join(home, "actions.json");
+    const requests = join(home, "requests.jsonl");
+    const env = listenerEnv(home);
+    const script = listenerScript({ home, log, requests, skipStart, occupied, watch: false });
+    const result = spawnSync("bun", ["--eval", script], { cwd: home, env, encoding: "utf8", timeout: 20_000 });
     expect(result.error).toBeUndefined();
     if (occupied) {
       expect(result.status, result.stdout + result.stderr).toBe(1);
@@ -105,3 +156,64 @@ for (const { skipStart, occupied } of [
     expect(sent.some(r => r.authorization !== null)).toBe(!skipStart);
   }, 30_000);
 }
+
+async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (readFileSync(path, "utf8").trim()) return true;
+    } catch {
+      /* not written yet */
+    }
+    await Bun.sleep(25);
+  }
+  return false;
+}
+
+function pidFromFile(path: string): number {
+  return Number(readFileSync(path, "utf8").trim());
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+test("the listener fixture's keep-alive child survives poll ticks and exits with its wrapper", async () => {
+  const home = tempDir("ipl-");
+  const log = join(home, "actions.json");
+  const requests = join(home, "requests.jsonl");
+  const pidFile = join(home, "keepalive-child.pid");
+  const readyFile = join(home, "ready");
+  const script = listenerScript({ home, log, requests, skipStart: false, occupied: false, watch: true });
+  const wrapper: ChildProcess = spawn("bun", ["--eval", script], {
+    cwd: home,
+    env: listenerEnv(home),
+    stdio: "ignore",
+    timeout: EXIT_BUDGET_MS + 20_000,
+  });
+  expect(wrapper.pid).toBeGreaterThan(0);
+  started.add(wrapper.pid as number);
+
+  expect(await waitForFile(pidFile, 20_000), "fixture spawns its keep-alive child").toBe(true);
+  const childPid = pidFromFile(pidFile);
+  expect(childPid).toBeGreaterThan(0);
+  started.add(childPid);
+  expect(await waitForFile(readyFile, 20_000), "fixture reaches its hold").toBe(true);
+  expect(alive(childPid)).toBe(true);
+
+  await Bun.sleep(ALIVE_ACROSS_MS);
+  expect(alive(wrapper.pid as number), "wrapper alive before the kill").toBe(true);
+  expect(alive(childPid), "child alive across poll ticks while its wrapper lives").toBe(true);
+
+  process.kill(wrapper.pid as number, "SIGKILL");
+
+  const deadline = Date.now() + EXIT_BUDGET_MS;
+  while (alive(childPid) && Date.now() < deadline) await Bun.sleep(50);
+  expect(alive(childPid), "child exits after its wrapper is killed").toBe(false);
+}, 60_000);
