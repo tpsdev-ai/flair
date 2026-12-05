@@ -19,7 +19,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStdio } from "node:child_process";
 import ts from "typescript";
 import { SignJWT, importPKCS8 } from "jose";
 import { startHarper, stopHarper, type HarperInstance } from "./harper-lifecycle";
@@ -1077,15 +1077,17 @@ export interface ObserveSurfaceOptions {
   stdioExitTimeoutMs?: number;
   /** Deadline for reading the answer body of each HTTP request this module sends in this observation; default ANSWER_READ_DEADLINE_MS (10_000 ms). */
   readDeadlineMs?: number;
-  /** The Harper lifecycle helpers this observation calls; default the real ones. */
+  /** The Harper lifecycle helpers this observation calls and the spawn that starts its stdio server; default the real ones. */
   lifecycle?: SurfaceLifecycle;
 }
 
-/** The Harper lifecycle helpers observeSurface calls. */
+/** The Harper lifecycle helpers observeSurface calls, and the spawn that starts its stdio server. */
 export interface SurfaceLifecycle {
   observeCensus: typeof observeCensus;
   startHarper: typeof startHarper;
   stopHarper: typeof stopHarper;
+  /** Starts the stdio server; default node:child_process spawn. */
+  spawnStdio?: (command: string, args: string[], options: SpawnOptionsWithoutStdio) => ChildProcessWithoutNullStreams;
 }
 
 const REAL_LIFECYCLE: SurfaceLifecycle = { observeCensus, startHarper, stopHarper };
@@ -1100,7 +1102,9 @@ const REAL_LIFECYCLE: SurfaceLifecycle = { observeCensus, startHarper, stopHarpe
  * it throws an AggregateError holding both, its message naming each.
  */
 export async function observeSurface(opts: ObserveSurfaceOptions): Promise<SurfaceObservation> {
-  const { observeCensus, startHarper, stopHarper } = opts.lifecycle ?? REAL_LIFECYCLE;
+  const lifecycle = opts.lifecycle ?? REAL_LIFECYCLE;
+  const { observeCensus, startHarper, stopHarper } = lifecycle;
+  const spawnStdio = lifecycle.spawnStdio ?? spawn;
   const sfx = Date.now().toString(36);
   const enabled = await observeCensus({
     outDir: join(opts.scratch, "surface-snapshot"),
@@ -1287,7 +1291,7 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
       adapterOnly: [...descriptorsModule.SURFACE_EXEMPTIONS.adapterOnly].map(String).sort(),
     };
     const schemas = new Map<string, any>(descriptorsModule.STDIO_TOOL_DESCRIPTORS.map((d: any) => [String(d.name), descriptorsModule.toStdioMcpToolDef(d).inputSchema]));
-    child = spawn("node", [join(opts.stdioPackageDir, "dist/index.js")], {
+    child = spawnStdio("node", [join(opts.stdioPackageDir, "dist/index.js")], {
       cwd: opts.stdioPackageDir,
       env: {
         PATH: process.env.PATH ?? "",

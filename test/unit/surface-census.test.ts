@@ -1119,7 +1119,7 @@ async function observeWithStandIns(o: {
   stdioRequestTimeoutMs?: number;
   stdioExitTimeoutMs?: number;
   readDeadlineMs?: number;
-  /** Every child kill fails during the observation, the way Node reports one it cannot deliver. */
+  /** The stub stdio server's `kill` fails, the way Node reports one it cannot deliver. */
   failKill?: boolean;
   /** The body of every Soul read. */
   soulAnswer?: Buffer;
@@ -1142,13 +1142,17 @@ async function observeWithStandIns(o: {
     }
     writeStubStdioPackage(join(scratch, "stdio"), o.stdio ?? {});
     const outcome: StandInOutcome = {};
-    const realKill = ChildProcess.prototype.kill;
-    if (o.failKill) {
-      ChildProcess.prototype.kill = function (this: ChildProcess) {
-        this.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM", syscall: "kill" }));
-        return false;
-      };
-    }
+    // The failure is injected on the stdio child the observation spawns: an "error" event, and the child keeps running.
+    const spawnStdio: SurfaceLifecycle["spawnStdio"] = o.failKill
+      ? (command, args, options) => {
+          const child = spawn(command, args, options);
+          child.kill = () => {
+            child.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM", syscall: "kill" }));
+            return false;
+          };
+          return child;
+        }
+      : undefined;
     outcome.startedAt = Date.now();
     try {
       outcome.observation = await observeSurface({
@@ -1159,13 +1163,12 @@ async function observeWithStandIns(o: {
         stdioRequestTimeoutMs: o.stdioRequestTimeoutMs,
         stdioExitTimeoutMs: o.stdioExitTimeoutMs ?? 3_000,
         readDeadlineMs: o.readDeadlineMs,
-        lifecycle: harper.lifecycle,
+        lifecycle: { ...harper.lifecycle, spawnStdio },
       });
     } catch (err) {
       outcome.error = err;
     } finally {
       outcome.settledAt = Date.now();
-      ChildProcess.prototype.kill = realKill;
     }
     try {
       pid = Number(readFileSync(join(scratch, "stdio-stub.pid"), "utf8"));
