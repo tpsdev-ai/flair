@@ -23,14 +23,35 @@
 //   node scripts/ci/integration-shards.mjs --verify --of <N>
 //                                            coverage gate: exit non-zero unless
 //                                            the shards partition the full list
+//                                            and every REQUIRED_INTEGRATION_FILES
+//                                            path exists, is discovered and is
+//                                            selected by exactly one shard
 //   Every command refuses an argument it does not take, with exit status 2.
 
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const INTEGRATION_DIR = join(ROOT, "test", "integration");
+
+/**
+ * Integration files every selection must carry: the current-policy and census
+ * suites. This list is a minimum, not the file list: discovery still finds and
+ * assigns every other file. It is kept apart from listIntegrationFiles so that
+ * a discovery change that drops one of these files fails `--verify` by path,
+ * which the shard-union comparison alone cannot do (it compares the shards with
+ * the same discovery). Each path must exist, be discovered, and be selected by
+ * exactly one shard.
+ */
+export const REQUIRED_INTEGRATION_FILES = Object.freeze([
+  "test/integration/current-policy-compositions.test.ts",
+  "test/integration/current-policy-protocols.test.ts",
+  "test/integration/current-policy-records.test.ts",
+  "test/integration/current-policy-streams.test.ts",
+  "test/integration/registration-census.test.ts",
+  "test/integration/surface-census.test.ts",
+]);
 
 /** Checked-in weights file — repo-relative path → measured wall seconds. */
 export const WEIGHTS_FILE = join(
@@ -153,25 +174,57 @@ export function shardFiles(index, of, files = listIntegrationFiles()) {
 }
 
 /**
- * Coverage gate: exit non-zero unless the shards partition the full list — the
- * union equals every file, and no file appears in two shards. A file missing
- * from the union means it would run in NO shard, which check must catch.
+ * Each `required` path that does not exist under `root`, is not in the
+ * discovered `files`, or is not selected exactly once across `shards`, named
+ * by path.
  */
-export function verifyShards(of, files = listIntegrationFiles()) {
+export function requiredFileProblems(required, files, shards, root = ROOT) {
+  const discovered = new Set(files);
+  const selected = new Map();
+  for (const shard of shards) for (const file of shard) selected.set(file, (selected.get(file) ?? 0) + 1);
+  const problems = [];
+  for (const file of required) {
+    if (!existsSync(join(root, file))) problems.push(`${file} does not exist`);
+    if (!discovered.has(file)) problems.push(`${file} is not discovered`);
+    const times = selected.get(file) ?? 0;
+    if (times !== 1) problems.push(`${file} is selected ${times} times`);
+  }
+  return problems;
+}
+
+/**
+ * Coverage gate: exit non-zero unless the shards partition the full list — the
+ * union equals every file, and no file appears in two shards — and every
+ * required file exists, is discovered and is selected exactly once. A file
+ * missing from the union means it would run in NO shard, which check must
+ * catch; a required file missing from discovery is caught by its own path.
+ */
+export function verifyShards(of, files = listIntegrationFiles(), required = REQUIRED_INTEGRATION_FILES, root = ROOT) {
   if (!Number.isInteger(of) || of < 1) throw new Error(`--of must be a positive integer, got ${of}`);
   secondsByFile();
   const all = new Set(files);
   const seen = new Set();
   const duplicated = [];
+  const shards = [];
   for (let i = 1; i <= of; i++) {
-    for (const file of shardFiles(i, of, files)) {
+    const shard = shardFiles(i, of, files);
+    shards.push(shard);
+    for (const file of shard) {
       if (seen.has(file)) duplicated.push(file);
       seen.add(file);
     }
   }
   const missing = [...all].filter((f) => !seen.has(f));
   const unknown = [...seen].filter((f) => !all.has(f));
-  return { total: all.size, covered: seen.size, missing, duplicated, unknown };
+  return {
+    total: all.size,
+    covered: seen.size,
+    missing,
+    duplicated,
+    unknown,
+    requiredTotal: required.length,
+    required: requiredFileProblems(required, files, shards, root),
+  };
 }
 
 // ─── CLI ──────────────────────────────────────────────────────────────────────
@@ -213,12 +266,14 @@ if (isEntryPoint) {
       const of = parseOf(rest);
       if (rest.length !== 2) usageError(`--verify takes only --of <N>`);
       const res = verifyShards(of);
-      const bad = res.missing.length || res.duplicated.length || res.unknown.length;
+      const bad = res.missing.length || res.duplicated.length || res.unknown.length || res.required.length;
       process.stdout.write(
         `shards of ${of}: ${res.covered}/${res.total} files covered, ` +
-          `${res.missing.length} missing, ${res.duplicated.length} duplicated\n`,
+          `${res.missing.length} missing, ${res.duplicated.length} duplicated, ` +
+          `${res.requiredTotal} required files checked, ${res.required.length} required problems\n`,
       );
       if (bad) {
+        for (const problem of res.required) process.stderr.write(`required: ${problem}\n`);
         if (res.missing.length) process.stderr.write(`missing: ${res.missing.join(", ")}\n`);
         if (res.duplicated.length) process.stderr.write(`duplicated: ${res.duplicated.join(", ")}\n`);
         if (res.unknown.length) process.stderr.write(`unknown: ${res.unknown.join(", ")}\n`);

@@ -33,7 +33,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 
 import { join, resolve, sep } from "node:path";
-import { create as tarCreate } from "tar";
+import { createTar } from "../lib/tar-limits.js";
 
 // The status set is defined ONCE in src/lib/upgrade-status.ts and shared with
 // src/cli.ts (flair#1778) — this module never imports src/cli.ts, so the set
@@ -526,7 +526,7 @@ export async function createDataSnapshot(
   // `dataDir`) — this only affects symlink target text, restoring it
   // verbatim, which is exactly what a same-host restore into the original
   // ~/.flair/data path needs.
-  await tarCreate({ gzip: true, cwd: resolvedDataDir, file: snapshotPath, filter, preservePaths: true }, ["."]);
+  await createTar({ gzip: true, cwd: resolvedDataDir, file: snapshotPath, filter, preservePaths: true }, ["."]);
   // Owner-only — the archive can contain 0600 key/admin-pass material.
   chmodSync(snapshotPath, 0o600);
   return { path: snapshotPath, bytes: statSync(snapshotPath).size };
