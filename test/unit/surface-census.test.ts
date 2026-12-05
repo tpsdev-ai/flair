@@ -2,8 +2,8 @@
 // (test/helpers/surface-census.ts). The real-Harper and stdio comparison lives
 // in test/integration/surface-census.test.ts.
 import { describe, expect, test } from "bun:test";
-import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createServer } from "node:http";
+import { spawn, ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createServer, type IncomingHttpHeaders } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -587,6 +587,25 @@ describe("stdio session robustness", () => {
     }
   }, 10_000);
 
+  test("a duplicate reply to a settled request is ignored, while a reply id never issued is still refused", async () => {
+    const session = new StdioSession(
+      stubServer(
+        `let n = 0; process.stdin.on("data", (d) => { for (const line of String(d).split("\\n").filter(Boolean)) { const id = JSON.parse(line).id; n++; if (n === 1) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: {} }) + "\\n"); else if (n === 2) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }) + "\\n" + JSON.stringify({ jsonrpc: "2.0", id, result: { tools: [{ name: "memory_search" }] } }) + "\\n"); else process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 7, result: {} }) + "\\n"); } }); setInterval(() => {}, 1000);`,
+      ),
+      { requestTimeoutMs: 1_000, exitTimeoutMs: 200 },
+    );
+    try {
+      await session.request("initialize", {});
+      expect(await listStdioTools((params) => session.request("tools/list", params))).toEqual(["memory_search"]);
+      const err = await errorOf(session.request("tools/call", { name: "memory_search", arguments: {} }));
+      expect(err).toBeInstanceOf(SurfaceCensusError);
+      expect(err.code).toBe("stdio-unavailable");
+      expect(err.message).toContain("tools/call reply: id is 7, not the request id 3");
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }, 10_000);
+
   test("a reply with neither result nor error is refused by name", async () => {
     const session = new StdioSession(
       stubServer(`process.stdin.once("data", () => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1 }) + "\\n")); setInterval(() => {}, 1000);`),
@@ -661,17 +680,28 @@ describe("stdio session robustness", () => {
   }, 10_000);
 
   test("close escalates to SIGKILL when the stdio server ignores SIGTERM", async () => {
-    const child = stubServer("process.on('SIGTERM', () => {}); process.stdout.write('ready\\n'); setInterval(() => {}, 1000);");
+    const child = stubServer("process.on('SIGTERM', () => process.stdout.write('sigterm\\n')); process.stdout.write('ready\\n'); setInterval(() => {}, 1000);");
     await new Promise<void>((resolve) => child.stdout.once("data", () => resolve()));
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
     const session = new StdioSession(child, { exitTimeoutMs: 100 });
     const pid = session.pid!;
+    let sigtermBeforeExit = false;
+    child.stdout.on("data", (chunk) => {
+      if (String(chunk).includes("sigterm") && session.exitStatus === undefined) sigtermBeforeExit = true;
+    });
     const started = Date.now();
-    await session.close();
-    const elapsed = Date.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(80);
-    expect(elapsed).toBeLessThan(3_000);
-    expect(isAlive(pid)).toBe(false);
-    expect(session.exitStatus).not.toBeUndefined();
+    try {
+      await session.close();
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(80);
+      expect(elapsed).toBeLessThan(3_000);
+      expect(isAlive(pid)).toBe(false);
+      expect(sigtermBeforeExit).toBe(true);
+      expect(session.exitStatus?.signal).toBe("SIGKILL");
+    } finally {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+      await exited;
+    }
   }, 10_000);
 
   test("a process error rejects a waiting request without recording an exit", async () => {
@@ -737,6 +767,29 @@ describe("stdio session robustness", () => {
 });
 
 describe("answer body read deadline", () => {
+  test("an answer whose stream cancel never settles still ends at the deadline", async () => {
+    const res = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{}}\n\n'));
+        },
+        cancel: () => new Promise<void>(() => {}),
+      }),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const started = Date.now();
+    const label = await Promise.race([
+      readEventStreamAnswer(res, 100),
+      new Promise<string>((resolve) => {
+        timer = setTimeout(() => resolve("still reading after 2000 ms"), 2_000);
+      }),
+    ]);
+    clearTimeout(timer);
+    expect(label).toBe("HTTP 200 event-stream read deadline 100 ms");
+    expect(Date.now() - started).toBeLessThan(2_000);
+  }, 10_000);
+
   test("an SSE body that stays open ends at the deadline with a named outcome", async () => {
     const sockets = new Set<Socket>();
     const server = createServer((_req, res) => {
@@ -765,7 +818,7 @@ describe("answer body read deadline", () => {
 
 // ─── Observation-level checks with a stand-in Harper ─────────────────────────
 
-type StallRule = (where: "http" | "ops", path: string, msg: any) => boolean;
+type StallRule = (where: "http" | "ops", path: string, msg: any, headers: IncomingHttpHeaders) => boolean;
 
 /**
  * A stand-in Harper for observeSurface: an HTTP and an operations server on
@@ -775,7 +828,7 @@ type StallRule = (where: "http" | "ops", path: string, msg: any) => boolean;
  */
 async function standInHarper(scratch: string, stall: StallRule): Promise<{ lifecycle: SurfaceLifecycle; close: () => Promise<void> }> {
   const sockets = new Set<Socket>();
-  const serve = async (where: "http" | "ops", answer: (path: string, msg: any) => { status: number; body: string }) => {
+  const serve = async (where: "http" | "ops", answer: (path: string, msg: any) => { status: number; body: string; contentType?: string }) => {
     const server = createServer((req, res) => {
       let text = "";
       req.setEncoding("utf8");
@@ -788,9 +841,9 @@ async function standInHarper(scratch: string, stall: StallRule): Promise<{ lifec
           msg = undefined;
         }
         const path = req.url ?? "/";
-        const { status, body } = answer(path, msg);
-        res.writeHead(status, { "content-type": "application/json" });
-        if (stall(where, path, msg)) res.write(body);
+        const { status, body, contentType } = answer(path, msg);
+        res.writeHead(status, { "content-type": contentType ?? "application/json" });
+        if (stall(where, path, msg, req.headers)) res.write(body);
         else res.end(body);
       });
     });
@@ -806,6 +859,9 @@ async function standInHarper(scratch: string, stall: StallRule): Promise<{ lifec
   const refused = { status: 403, error: "soul_write_requires_operator" };
   const http = await serve("http", (path, msg) => {
     if (path.startsWith("/oauth")) return { status: 404, body: JSON.stringify({ error: "not found" }) };
+    if (path === "/a2a") {
+      return { status: 200, contentType: "text/event-stream", body: `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: msg?.id ?? null, result: {} })}\n\n` };
+    }
     if (msg?.id === undefined) return { status: 202, body: "" };
     if (msg.method === "tools/list") return reply(msg, { tools: [{ name: "memory_search" }] });
     if (msg.method === "tools/call" && msg.params?.name === "soul_set") {
@@ -849,9 +905,11 @@ interface StubStdio {
   badInitialize?: boolean;
   /** Delay between SIGTERM and exit, in ms. */
   exitDelayMs?: number;
+  /** Stay running after SIGTERM. */
+  ignoreSigterm?: boolean;
 }
 
-/** A stand-in stdio package: descriptors for one tool, and a server (run with node) that writes its pid to $HOME/stdio-stub.pid. */
+/** A stand-in stdio package: descriptors for one tool, and a server (run with node) that writes its pid to $HOME/stdio-stub.pid and the time it receives SIGTERM to $HOME/stdio-stub.sigterm. */
 function writeStubStdioPackage(dir: string, o: StubStdio): void {
   mkdirSync(join(dir, "dist", "tool-descriptors"), { recursive: true });
   writeFileSync(
@@ -865,8 +923,12 @@ function writeStubStdioPackage(dir: string, o: StubStdio): void {
   writeFileSync(
     join(dir, "dist", "index.js"),
     `const o = ${JSON.stringify(o)};
-process.getBuiltinModule("node:fs").writeFileSync(process.env.HOME + "/stdio-stub.pid", String(process.pid));
-process.on("SIGTERM", () => setTimeout(() => process.exit(0), o.exitDelayMs ?? 0));
+const fs = process.getBuiltinModule("node:fs");
+fs.writeFileSync(process.env.HOME + "/stdio-stub.pid", String(process.pid));
+process.on("SIGTERM", () => {
+  fs.writeFileSync(process.env.HOME + "/stdio-stub.sigterm", String(Date.now()));
+  if (!o.ignoreSigterm) setTimeout(() => process.exit(0), o.exitDelayMs ?? 0);
+});
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
 let buf = "";
 process.stdin.setEncoding("utf8");
@@ -891,10 +953,23 @@ interface StandInOutcome {
   error?: any;
   /** Whether the stub stdio server was running when observeSurface settled; undefined when it never started. */
   stdioRunning?: boolean;
+  /** When observeSurface was called and when it settled (Date.now()). */
+  startedAt?: number;
+  settledAt?: number;
+  /** When the stub stdio server received SIGTERM (Date.now() in the stub); undefined when it did not. */
+  sigtermAt?: number;
 }
 
 /** Run observeSurface against the stand-ins, then stop the stub stdio server if it still runs and remove the scratch tree. */
-async function observeWithStandIns(o: { stdio?: StubStdio; stall?: StallRule; stdioRequestTimeoutMs?: number; readDeadlineMs?: number }): Promise<StandInOutcome> {
+async function observeWithStandIns(o: {
+  stdio?: StubStdio;
+  stall?: StallRule;
+  stdioRequestTimeoutMs?: number;
+  stdioExitTimeoutMs?: number;
+  readDeadlineMs?: number;
+  /** Every child kill fails during the observation, the way Node reports one it cannot deliver. */
+  failKill?: boolean;
+}): Promise<StandInOutcome> {
   const scratch = mkdtempSync(join(tmpdir(), "flair-census-observe-"));
   let harper: Awaited<ReturnType<typeof standInHarper>> | undefined;
   let pid: number | undefined;
@@ -913,6 +988,14 @@ async function observeWithStandIns(o: { stdio?: StubStdio; stall?: StallRule; st
     }
     writeStubStdioPackage(join(scratch, "stdio"), o.stdio ?? {});
     const outcome: StandInOutcome = {};
+    const realKill = ChildProcess.prototype.kill;
+    if (o.failKill) {
+      ChildProcess.prototype.kill = function (this: ChildProcess) {
+        this.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM", syscall: "kill" }));
+        return false;
+      };
+    }
+    outcome.startedAt = Date.now();
     try {
       outcome.observation = await observeSurface({
         root,
@@ -920,12 +1003,15 @@ async function observeWithStandIns(o: { stdio?: StubStdio; stall?: StallRule; st
         bases: {},
         scratch,
         stdioRequestTimeoutMs: o.stdioRequestTimeoutMs,
-        stdioExitTimeoutMs: 3_000,
+        stdioExitTimeoutMs: o.stdioExitTimeoutMs ?? 3_000,
         readDeadlineMs: o.readDeadlineMs,
         lifecycle: harper.lifecycle,
       });
     } catch (err) {
       outcome.error = err;
+    } finally {
+      outcome.settledAt = Date.now();
+      ChildProcess.prototype.kill = realKill;
     }
     try {
       pid = Number(readFileSync(join(scratch, "stdio-stub.pid"), "utf8"));
@@ -933,12 +1019,36 @@ async function observeWithStandIns(o: { stdio?: StubStdio; stall?: StallRule; st
       pid = undefined;
     }
     if (pid !== undefined) outcome.stdioRunning = isAlive(pid);
+    try {
+      outcome.sigtermAt = Number(readFileSync(join(scratch, "stdio-stub.sigterm"), "utf8"));
+    } catch {
+      outcome.sigtermAt = undefined;
+    }
     return outcome;
   } finally {
     if (pid !== undefined && isAlive(pid)) process.kill(pid, "SIGKILL");
     await harper?.close();
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+/**
+ * An observation whose answer reads use a non-default deadline finishes well inside
+ * one default deadline (ANSWER_READ_DEADLINE_MS, 10_000 ms): a read that ignored the
+ * observation's deadline would wait the default out even when its label names the
+ * observation's own.
+ */
+const OPEN_BODY_OBSERVATION_BOUND_MS = 8_000;
+
+function expectInsideOneDefaultDeadline(o: StandInOutcome): void {
+  expect(o.settledAt! - o.startedAt!).toBeLessThan(OPEN_BODY_OBSERVATION_BOUND_MS);
+}
+
+/** The comparison's differences once `edit` changes a manifest-matching observation. */
+function diffsWith(edit: (o: SurfaceObservation) => void): string[] {
+  const o = observationFrom(manifest());
+  edit(o);
+  return compareSurface(o, manifest());
 }
 
 describe("observation budget, teardown and read deadlines (stand-in Harper)", () => {
@@ -976,7 +1086,9 @@ describe("observation budget, teardown and read deadlines (stand-in Harper)", ()
       ["tools/call", mcp("tools/call", "soul_set")],
     ];
     for (const [method, stall] of cases) {
-      const { observation, error } = await observeWithStandIns({ stall, readDeadlineMs: 300 });
+      const outcome = await observeWithStandIns({ stall, readDeadlineMs: 300 });
+      const { observation, error } = outcome;
+      expectInsideOneDefaultDeadline(outcome);
       expect(observation).toBeUndefined();
       expect(error).toBeInstanceOf(SurfaceCensusError);
       expect(error.code).toBe("witness-unavailable");
@@ -986,12 +1098,99 @@ describe("observation budget, teardown and read deadlines (stand-in Harper)", ()
 
   test("each observation's read deadline bounds its operations API answers", async () => {
     const insert = await observeWithStandIns({ readDeadlineMs: 300, stall: (where, _path, msg) => where === "ops" && msg?.operation === "insert" });
+    expectInsideOneDefaultDeadline(insert);
     expect(insert.error).toBeInstanceOf(SurfaceCensusError);
     expect(insert.error.code).toBe("witness-unavailable");
     expect(insert.error.message).toContain("insert on harper_oauth_mcp_keys answer body ended at the 300 ms read deadline");
     const soul = await observeWithStandIns({ readDeadlineMs: 500, stall: (where, _path, msg) => where === "ops" && msg?.operation === "search_by_value" });
+    expectInsideOneDefaultDeadline(soul);
     expect(soul.error).toBeInstanceOf(SurfaceCensusError);
     expect(soul.error.code).toBe("witness-unavailable");
     expect(soul.error.message).toContain("search_by_value on Soul answer body ended at the 500 ms read deadline");
   }, 30_000);
+
+  test("an A2A event stream that stays open is recorded at the observation's read deadline, and the comparison rejects it", async () => {
+    const label = "HTTP 200 event-stream read deadline 300 ms";
+    const outcome = await observeWithStandIns({
+      readDeadlineMs: 300,
+      stall: (where, path, msg) => where === "http" && path === "/a2a" && msg?.method === "tasks/get",
+    });
+    const { observation, error } = outcome;
+    expect(error).toBeUndefined();
+    expectInsideOneDefaultDeadline(outcome);
+    expect(observation!.a2a.witness["tasks/get"]).toBe(label);
+    const diffs = diffsWith((o) => {
+      o.a2a.witness["tasks/get"] = label;
+    });
+    expect(diffs).toHaveLength(1);
+    expect(diffs[0]).toStartWith("A2A method tasks/get: expected");
+    expect(diffs[0]).toContain(label);
+  }, 60_000);
+
+  test("an OAuth answer that stays open is recorded at the observation's read deadline in each state, and the comparison rejects it", async () => {
+    const label = "HTTP 404 read deadline 300 ms";
+    const outcome = await observeWithStandIns({ readDeadlineMs: 300, stall: (where, path) => where === "http" && path === "/oauth/mcp/register" });
+    const { observation, error } = outcome;
+    expect(error).toBeUndefined();
+    expectInsideOneDefaultDeadline(outcome);
+    expect(observation!.oauth.witness["POST register"]).toEqual({ "enabled-state": label, "flag-off-state": label, "no-provider-state": label });
+    const diffs = diffsWith((o) => {
+      for (const state of SURFACE_FORMS["oauth-action"]) o.oauth.witness["POST register"][state] = label;
+    });
+    expect(diffs).toHaveLength(3);
+    for (const state of SURFACE_FORMS["oauth-action"]) {
+      expect(diffs.some((d) => d.startsWith(`OAuth action POST register in the ${state}`) && d.includes(label))).toBe(true);
+    }
+  }, 60_000);
+
+  test("a disabled-state MCP answer that stays open is recorded at the observation's read deadline, and the comparison rejects it", async () => {
+    const label = "HTTP 200 read deadline 300 ms";
+    const outcome = await observeWithStandIns({
+      readDeadlineMs: 300,
+      stall: (where, path, _msg, headers) => where === "http" && path === "/mcp" && headers.authorization === undefined,
+    });
+    const { observation, error } = outcome;
+    expect(error).toBeUndefined();
+    expectInsideOneDefaultDeadline(outcome);
+    expect(observation!.native.methodWitness["(endpoint, disabled state)"]).toBe(label);
+    const diffs = diffsWith((o) => {
+      o.native.methodWitness["(endpoint, disabled state)"] = label;
+    });
+    expect(diffs).toHaveLength(1);
+    expect(diffs[0]).toStartWith("native JSON-RPC method (endpoint, disabled state): expected");
+    expect(diffs[0]).toContain(label);
+  }, 60_000);
+
+  test("an observation's stdio exit budget is its own: SIGKILL follows SIGTERM after it", async () => {
+    const { observation, error, stdioRunning, settledAt, sigtermAt } = await observeWithStandIns({ stdio: { ignoreSigterm: true }, stdioExitTimeoutMs: 300 });
+    expect(error).toBeUndefined();
+    expect(observation).toBeDefined();
+    expect(stdioRunning).toBe(false);
+    expect(sigtermAt).toBeDefined();
+    // SIGKILL waits for the 300 ms budget, well under the 5_000 ms default.
+    expect(settledAt! - sigtermAt!).toBeGreaterThanOrEqual(250);
+    expect(settledAt! - sigtermAt!).toBeLessThan(2_500);
+  }, 20_000);
+
+  test("a failed observation whose stdio close also fails throws both errors", async () => {
+    const { error, stdioRunning } = await observeWithStandIns({ stdio: { badInitialize: true }, failKill: true, stdioExitTimeoutMs: 200 });
+    expect(stdioRunning).toBe(true);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect(error.errors).toHaveLength(2);
+    expect(error.errors[0].message).toContain("initialize reply: jsonrpc is absent");
+    expect(error.errors[1].message).toContain("did not exit after SIGKILL within 200 ms");
+    expect(error.message).toContain("initialize reply: jsonrpc is absent");
+    expect(error.message).toContain("the stdio session's close also failed");
+    expect(error.message).toContain("did not exit after SIGKILL within 200 ms");
+  }, 20_000);
+
+  test("a close that fails after a successful observation is thrown as itself", async () => {
+    const { observation, error, stdioRunning } = await observeWithStandIns({ failKill: true, stdioExitTimeoutMs: 200 });
+    expect(observation).toBeUndefined();
+    expect(stdioRunning).toBe(true);
+    expect(error).not.toBeInstanceOf(AggregateError);
+    expect(error).toBeInstanceOf(SurfaceCensusError);
+    expect(error.code).toBe("stdio-unavailable");
+    expect(error.message).toContain("did not exit after SIGKILL within 200 ms");
+  }, 20_000);
 });

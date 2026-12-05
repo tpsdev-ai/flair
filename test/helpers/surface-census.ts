@@ -703,7 +703,8 @@ export async function readAnswerBody(res: Response, deadlineMs = ANSWER_READ_DEA
   });
   const outcome = await Promise.race([reading, deadline]);
   if (outcome === "deadline") {
-    await reader.cancel().catch(() => undefined);
+    // Start cancelling without awaiting it: the pending read ends at once, but a source's own cancel may never settle.
+    reader.cancel().catch(() => undefined);
     await reading;
     return { status: res.status, text, timedOut: true };
   }
@@ -895,7 +896,9 @@ export class StdioSession {
     if (!msg || typeof msg !== "object" || Array.isArray(msg) || !Object.prototype.hasOwnProperty.call(msg, "id")) return;
     const pending = this.waiting.get(msg.id);
     if (!pending) {
-      // A reply id no request owns: name it against the oldest request still waiting.
+      // A reply to an id this session issued and already settled (a duplicate or late reply) is ignored.
+      if (Number.isInteger(msg.id) && msg.id >= 1 && msg.id < this.nextId) return;
+      // A reply id this session never issued: name it against the oldest request still waiting.
       const oldest = [...this.waiting.values()].sort((a, b) => a.id - b.id)[0];
       if (!oldest) return;
       const problem = jsonRpcReplyProblem(msg, oldest.id) ?? "no reply id matched a request";
@@ -1070,7 +1073,8 @@ const REAL_LIFECYCLE: SurfaceLifecycle = { observeCensus, startHarper, stopHarpe
  * MCP OAuth off, and no provider configured with MCP OAuth off — and observe
  * every surface. Before this returns or throws, it asks every instance it
  * started to stop and awaits the stdio session's close (SIGTERM, then SIGKILL
- * after its deadline).
+ * after its deadline). When the observation fails and that close fails too,
+ * it throws an AggregateError holding both, its message naming each.
  */
 export async function observeSurface(opts: ObserveSurfaceOptions): Promise<SurfaceObservation> {
   const { observeCensus, startHarper, stopHarper } = opts.lifecycle ?? REAL_LIFECYCLE;
@@ -1341,7 +1345,12 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
       refusals,
     };
   } catch (err) {
-    if (session) await session.close().catch(() => undefined);
+    let closeFailure: unknown;
+    if (session) {
+      await session.close().catch((e: unknown) => {
+        closeFailure = e;
+      });
+    }
     else if (child) {
       try {
         child.kill("SIGTERM");
@@ -1350,6 +1359,11 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
       }
     }
     if (enabledRunning) await stopHarper(h).catch(() => undefined);
+    // A close that failed after the observation failed is reported with it; a failed close on the success path is the error itself.
+    if (closeFailure !== undefined && closeFailure !== err) {
+      const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
+      throw new AggregateError([err, closeFailure], `${text(err)}; the stdio session's close also failed: ${text(closeFailure)}`);
+    }
     throw err;
   }
 }
