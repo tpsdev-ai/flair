@@ -11,6 +11,8 @@
  * lets the S0 check evaluate the real launch inputs instead of parsing source.
  */
 
+import { protoSafeRecord } from "./proto-safe-record.js";
+
 export type AuthValue = string | number | boolean | null;
 export type Authentication = Record<string, AuthValue>;
 
@@ -22,9 +24,14 @@ export const INIT_AUTHENTICATION: Readonly<Authentication> = Object.freeze({
 
 /** The AUTHENTICATION_* variables that carry `authentication` exactly. */
 export function authenticationEnvironment(authentication: Readonly<Authentication> = INIT_AUTHENTICATION): Record<string, string> {
-  const env: Record<string, string> = {};
+  const env: Record<string, string> = Object.create(null);
   for (const [key, value] of Object.entries(authentication)) {
-    env[`AUTHENTICATION_${key.toUpperCase()}`] = String(value);
+    Object.defineProperty(env, `AUTHENTICATION_${key.toUpperCase()}`, {
+      value: String(value),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return env;
 }
@@ -38,13 +45,12 @@ export function closedAuthenticationEnvironment(
   baseEnv: Record<string, string | undefined>,
   authentication: Readonly<Authentication> = INIT_AUTHENTICATION,
 ): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (value === undefined) continue;
-    if (key.startsWith("AUTHENTICATION_")) continue;
-    env[key] = value;
+  const copiedKeys = Object.keys(baseEnv).filter((key) => baseEnv[key] !== undefined && !key.startsWith("AUTHENTICATION_"));
+  const env = protoSafeRecord(baseEnv, { keys: copiedKeys }) as Record<string, string>;
+  for (const [key, value] of Object.entries(authenticationEnvironment(authentication))) {
+    Object.defineProperty(env, key, { value, enumerable: true, writable: true, configurable: true });
   }
-  return { ...env, ...authenticationEnvironment(authentication) };
+  return env;
 }
 
 /** The HARPER_SET_CONFIG string: `config` with the pinned authentication block last. */
@@ -66,10 +72,9 @@ export function buildInitDirectLaunch(input: {
 }): { setConfig: string; env: Record<string, string> } {
   const authentication = input.authentication ?? INIT_AUTHENTICATION;
   const setConfig = initHarperSetConfig(input.config, authentication);
-  return {
-    setConfig,
-    env: { ...closedAuthenticationEnvironment(input.env, authentication), HARPER_SET_CONFIG: setConfig },
-  };
+  const env = closedAuthenticationEnvironment(input.env, authentication);
+  Object.defineProperty(env, "HARPER_SET_CONFIG", { value: setConfig, enumerable: true, writable: true, configurable: true });
+  return { setConfig, env };
 }
 
 /**

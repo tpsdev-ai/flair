@@ -181,6 +181,31 @@ describe("production authentication", () => {
     ]).map((r) => r.authentication.authorizeLocal)).toEqual([false, false]);
   });
 
+  // (c2) An inherited environment carrying an own __proto__ key survives on a
+  // null-prototype record, while AUTHENTICATION_* is still dropped and pinned.
+  test("an inherited own __proto__ key stays an own property on a null-prototype launch environment", () => {
+    const inherited: Record<string, string | undefined> = Object.create(null);
+    Object.defineProperty(inherited, "__proto__", { value: "inherited", enumerable: true, writable: true, configurable: true });
+    inherited.AUTHENTICATION_AUTHORIZELOCAL = "true";
+    inherited.AUTHENTICATION_ENABLESESSIONS = "false";
+    inherited.AUTHENTICATION_UNRELATED = "true";
+    inherited.KEEP_ME = "kept";
+
+    const direct = buildInitDirectLaunch({ config: BASE_CONFIG, env: inherited });
+
+    expect(Object.getPrototypeOf(direct.env)).toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(direct.env, "__proto__")).toBe(true);
+    expect(direct.env["__proto__"]).toBe("inherited");
+    expect(direct.env.KEEP_ME).toBe("kept");
+    expect(direct.env.AUTHENTICATION_AUTHORIZELOCAL).toBe("false");
+    expect(direct.env.AUTHENTICATION_ENABLESESSIONS).toBe("true");
+    expect(direct.env.AUTHENTICATION_UNRELATED).toBeUndefined();
+    expect(Object.keys(direct.env).filter((name) => name.startsWith("AUTHENTICATION_")).sort()).toEqual([
+      "AUTHENTICATION_AUTHORIZELOCAL",
+      "AUTHENTICATION_ENABLESESSIONS",
+    ]);
+  });
+
   // (d) An unresolvable value fails, never passes.
   test("an unresolvable value fails the check", () => {
     const launch = initLaunchInputs()[0];
