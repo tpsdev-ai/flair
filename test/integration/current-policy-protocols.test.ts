@@ -14,10 +14,11 @@
 // (PROTOCOL_CASES) and named by the protocol surface manifest's case lists;
 // the A2A cases are also named by the registration census manifest's coverage
 // for their registration. A refused case checks the whole answer for every
-// marker and the stored state before and after, and runs its same-route
-// allowed control, before it checks the exact answer. The last test checks
-// that every required protocol case and every protocol case a manifest names
-// ran and passed.
+// marker and checks stored state or recorded catch-up reads before checking
+// the exact answer, and runs its same-route allowed control (before the exact
+// answer for send/stream-as-other, after for unscoped MCP and
+// anonymous/deactivated A2A). The last test checks that every required
+// protocol case and every protocol case a manifest names ran and passed.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

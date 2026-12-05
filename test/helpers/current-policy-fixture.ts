@@ -3,8 +3,8 @@
  * B, an admin-role agent M, a deactivated agent D, the operator (the
  * instance's Basic credential) and an anonymous caller. A and B each own a
  * private and a shared Memory row, a credential, a Soul row, a WorkspaceState
- * row, a pointer row and a Soul version row, every one carrying its own
- * marker, so a response that carries a row it should not shows that row's
+ * row and a pointer row, and A owns a Soul version row, every one carrying its
+ * own marker, so a response that carries a row it should not shows that row's
  * marker.
  *
  * Rows are seeded through the operations API, and stored state is read back

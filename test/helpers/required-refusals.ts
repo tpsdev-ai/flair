@@ -6,8 +6,9 @@
  * repeat every one of them.
  *
  * Each entry carries a disposition:
- *   - witnessed: a check in this suite observes the refusal and its stored
- *     effect now, through the named census manifest entry and form;
+ *   - witnessed: a check in this suite observes the refusal now (and, for a
+ *     write, publish or tool call, that stored state is unchanged), through
+ *     the named census manifest entry and form;
  *   - assigned: the named baseline check that will witness it.
  * An entry with neither, or with both, is a contract problem.
  */

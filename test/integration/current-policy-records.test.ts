@@ -3,8 +3,9 @@
 //
 // Each case is defined in test/helpers/current-policy-cases.ts and named by the
 // registration census manifest's coverage block for its registration and verb.
-// A refused case checks the whole response for forbidden markers and the stored
-// row (or its absence) before and after, before it checks the exact answer.
+// A refused case checks the whole response for forbidden markers (when
+// applicable) and, for refused writes, that the stored row (or its absence) is
+// unchanged, before it checks the exact answer.
 // The last test checks that every case the manifest names ran here and passed.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";

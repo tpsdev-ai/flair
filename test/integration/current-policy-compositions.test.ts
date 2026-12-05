@@ -6,8 +6,9 @@
 //
 // Each case is defined in test/helpers/current-policy-cases.ts and named by the
 // registration census manifest's coverage block for its registration and verb.
-// A refused case checks the whole response for forbidden markers and the
-// stored rows before and after, before it checks the exact answer. The last
+// A refused case checks the whole response for forbidden markers (when
+// applicable) and, for refused writes, that the stored row (or its absence) or
+// the stored table is unchanged, before it checks the exact answer. The last
 // tests check that every case the manifest names ran here and passed, and that
 // each pinned refusal-only REST path is witnessed by one of them.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";

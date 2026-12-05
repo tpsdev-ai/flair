@@ -4,10 +4,12 @@
  * PolicyFixture (test/helpers/current-policy-fixture.ts).
  *
  * An allowed case checks the answer and that the response carries the seeded
- * marker or that the write is stored, so a fixture that returns nothing cannot
- * pass. A refused case first checks that the whole response carries no
- * forbidden marker and that the stored row, or its absence, is unchanged, and
- * only then the exact status and body.
+ * marker or that the write is stored (the A2A disconnect case instead requires
+ * the catch-up reads the probe records), so a fixture that returns nothing
+ * cannot pass. A refused case first checks the whole response for forbidden
+ * markers (when applicable) and, for refused writes, that the stored row (or
+ * its absence) or the stored table is unchanged, and only then the exact
+ * status and body.
  *
  * The fixture's Harper runs the authentication block `flair init` writes
  * (test/helpers/production-auth.ts). Where Harper's own permission check
@@ -67,7 +69,7 @@ export interface PolicyCase {
   title: string;
   /** For a case that witnesses a pinned refusal-only path: the caller kinds it runs. */
   credentials?: readonly string[];
-  /** For such a case: the exact answer every one of those callers receives ("<status> <body>", "<path>" = the request path; for an MQTT publish, "PUBACK <code> <reason>"). */
+  /** For such a case: the exact answer each active authenticated caller in `credentials` receives (`anonymous` and `deactivated` receive their 401 answers; `"<status> <body>"`, `"<path>"` = the request path; for an MQTT publish, `"PUBACK <code> <reason>"`). */
   refusal?: string;
   run(f: PolicyFixture): Promise<void>;
 }

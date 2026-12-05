@@ -12,8 +12,9 @@
  *     answer this test observed.
  *
  * The manifest is also the coverage contract: every entry carries a
- * disposition per coverage form (exercised, refusal-only, or deferred with a
- * reason), and coverageContractDiffs() names any form without one.
+ * disposition per coverage form (exercised, refusal-only, deferred with a
+ * reason, or unwitnessed with a reason and look-alike entry), and
+ * coverageContractDiffs() names any form without one.
  */
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync, writeFileSync, chmodSync } from "node:fs";
@@ -126,7 +127,7 @@ export function coverageCases(manifest: SurfaceManifest): CoverageCase[] {
   return out;
 }
 
-/** Every refusal-only (entry, form, credential): each must be repeated for each credential kind that can be minted. */
+/** Every refusal-only (entry, form, credential), one per credential kind the form names. */
 export function refusalCases(manifest: SurfaceManifest): Array<{ id: string; form: string; credential: string; answer: string }> {
   const out: Array<{ id: string; form: string; credential: string; answer: string }> = [];
   for (const c of coverageCases(manifest)) {
