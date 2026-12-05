@@ -43,7 +43,8 @@ export interface RequiredRefusal {
   credentials: readonly string[];
   /**
    * The named refusal. For a witnessed entry it equals the observed answer:
-   * the census answer, or for a REST case "<status> <body>", where "<path>"
+   * the census answer, or for a REST case "<status> <body>" (the answer of an
+   * active authenticated caller; see REST_WRITE_CREDENTIALS), where "<path>"
    * stands for the request path, or for an MQTT publish case
    * "PUBACK <code> <reason>".
    */
@@ -57,11 +58,18 @@ const SOUL_SET_REFUSAL = "isError status 403 soul_write_requires_operator";
 /** Harper's answer when a table's allow* method refuses a caller; cited in test/helpers/harper-access-refusal.ts. */
 const HARPER_ACCESS_REFUSAL = HARPER_ACCESS_REFUSAL_ANSWER;
 
+/**
+ * The credential kinds each pinned refusal-only REST write path is required
+ * for. The pinned refusal is the answer of the three active authenticated
+ * kinds; an anonymous caller and a deactivated agent receive their 401 answers.
+ */
+export const REST_WRITE_CREDENTIALS = ["operator", "admin-agent", "agent", "anonymous", "deactivated"] as const;
+
 const restVerbs = (table: string, refusal: string): RequiredRefusal[] =>
   (["post", "put", "patch", "delete"] as const).map((verb) => ({
     id: `rest-verb:${table} ${verb}`,
     kind: "rest-verb" as const,
-    credentials: ["operator", "admin-agent", "agent"],
+    credentials: REST_WRITE_CREDENTIALS,
     refusal,
     witnessed: { manifest: "registration" as const, entry: table, form: verb, case: `${table}:${verb}:refused` },
   }));

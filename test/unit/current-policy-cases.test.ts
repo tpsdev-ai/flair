@@ -214,7 +214,7 @@ describe("current-policy coverage contract", () => {
     expect(restRefusalWitnessDiffs(manifest())).toEqual([]);
     const cases = POLICY_CASES.map((c) =>
       c.id === "InstructionVersion:patch:refused" ? { ...c, refusal: "403 other" }
-      : c.id === "MemoryHostSource:delete:refused" ? { ...c, credentials: ["operator", "agent"] }
+      : c.id === "MemoryHostSource:delete:refused" ? { ...c, credentials: ["operator", "agent", "anonymous", "deactivated"] }
       : c.id === "InstructionVersion:publish:operator" ? { ...c, refusal: "PUBACK 0x80" }
       : c,
     );

@@ -38,7 +38,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { canonical, type PolicyFixture, type Answer, type Caller, type McpAccess, type Principal } from "./current-policy-fixture";
 import { memberOwners, type CensusManifest } from "./registration-census";
-import { REQUIRED_REFUSALS, type RequiredRefusal } from "./required-refusals";
+import { REQUIRED_REFUSALS, REST_WRITE_CREDENTIALS, type RequiredRefusal } from "./required-refusals";
 import { REQUIRED_CASES } from "./required-cases";
 import { harperAccessRefusal, harperLoginRefusal, harperSseLoginRefusal, HARPER_ACCESS_REFUSAL_ANSWER, HARPER_PUBLISH_REFUSAL_ANSWER } from "./harper-access-refusal";
 import { MQTT_REASON, type MqttClient } from "./mqtt-client";
@@ -553,8 +553,6 @@ function writeCallers(f: PolicyFixture, refusal: (path: string) => string): Writ
   ];
 }
 
-const WRITE_CREDENTIALS = ["operator", "admin-agent", "agent", "anonymous", "deactivated"] as const;
-
 /** One REST write verb, refused for each pinned caller kind (operator, admin agent, agent, anonymous, deactivated) with the whole table byte-identical before and after. */
 function refusedTableWrite(
   registration: string,
@@ -566,7 +564,7 @@ function refusedTableWrite(
   return {
     id, registration, verb, kind: "refused",
     title: `each pinned caller kind's ${verb.toUpperCase()} is refused and the table is unchanged`,
-    credentials: WRITE_CREDENTIALS, refusal,
+    credentials: REST_WRITE_CREDENTIALS, refusal,
     async run(f) {
       for (const w of writeCallers(f, (path) => refusal.replace("<path>", path))) {
         const value = f.marker(`${registration}-${verb}`);
