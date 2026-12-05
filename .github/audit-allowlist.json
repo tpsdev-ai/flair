@@ -1692,6 +1692,53 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range (<8.0.2)"
     },
     {
+      "ghsa": "GHSA-9239-v992-p74f",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar; @tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "Added 2026-12-05. bun.lock resolves tar 7.5.22, declared by flair (^7.5.22, and the root override ^7.5.22), openclaw 2026.9.6 (7.5.22), cmake-js 8.0.0 (^7.5.6) and @types/tar 7.0.87 (*). 7.5.22 is in this advisory's affected range (<8.0.0). The patched line is tar 8.x, a major, deferred to a separate, test-gated dependency PR (flair#3244). flair's tar list and extract calls pass no decompression option (no maxDecompressionRatio, gzip, zstd or brotli setting), so tar's defaults apply. src/lib/safe-snapshot-extract.ts lists and extracts the file passed to flair snapshot restore <path>, which may come from another machine, and the pre-upgrade snapshot flair upgrade wrote under ~/.flair/upgrade-snapshots/, which it restores when rolling back across a Harper engine change; src/commands/session.ts lists and extracts the file passed to flair session snapshot restore --snapshot; src/rem/snapshot.ts lists and extracts the REM snapshot flair rem restore selects under ~/.flair/snapshots/<agent>/; src/lib/upgrade-plain-tree.ts extracts the @tpsdev-ai/flair tarball that npm pack fetches from the operator's configured registry during a plain-tree upgrade. An archive built for this advisory reaches these calls when an operator passes its path to flair snapshot restore or flair session snapshot restore. src/cli.ts and src/commands/upgrade.ts import only create from tar, which writes archives and parses none. The Harper component (resources/) does not import tar, directly or through the modules it imports.",
+      "added": "2026-12-05",
+      "expires": "2026-12-19",
+      "removeWhen": "flair's own tar moves to 8.x (flair#3244 step 2) and bun.lock resolves no tar copy in this advisory's affected range (<8.0.0), with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-9239-v992-p74f",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair -> tar",
+      "reason": "Added 2026-12-05. An npm install of flair resolves tar 7.5.24 at node_modules/tar from flair's own dependency (^7.5.22). 7.5.24 is in this advisory's affected range (<8.0.0). The patched line is tar 8.x, a major, deferred to a separate, test-gated dependency PR (flair#3244). flair's tar list and extract calls pass no decompression option (no maxDecompressionRatio, gzip, zstd or brotli setting), so tar's defaults apply. src/lib/safe-snapshot-extract.ts lists and extracts the file passed to flair snapshot restore <path>, which may come from another machine, and the pre-upgrade snapshot flair upgrade wrote under ~/.flair/upgrade-snapshots/, which it restores when rolling back across a Harper engine change; src/commands/session.ts lists and extracts the file passed to flair session snapshot restore --snapshot; src/rem/snapshot.ts lists and extracts the REM snapshot flair rem restore selects under ~/.flair/snapshots/<agent>/; src/lib/upgrade-plain-tree.ts extracts the @tpsdev-ai/flair tarball that npm pack fetches from the operator's configured registry during a plain-tree upgrade. An archive built for this advisory reaches these calls when an operator passes its path to flair snapshot restore or flair session snapshot restore. src/cli.ts and src/commands/upgrade.ts import only create from tar, which writes archives and parses none. The Harper component (resources/) does not import tar, directly or through the modules it imports.",
+      "added": "2026-12-05",
+      "expires": "2026-12-19",
+      "removeWhen": "flair's own tar moves to 8.x (flair#3244 step 2), so an npm install of flair resolves tar outside this advisory's affected range (<8.0.0), with its dependents tested."
+    },
+    {
+      "ghsa": "GHSA-9239-v992-p74f",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "Added 2026-12-05. The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0); the patched line, tar 8.x, is outside cmake-js's ^7.5.6. A direct dependency or override in @tpsdev-ai/flair-bench cannot reach this copy. flair-bench's own code does not import tar.",
+      "added": "2026-12-05",
+      "expires": "2026-12-19",
+      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+    },
+    {
       "ghsa": "GHSA-98v3-7xjr-fg83",
       "package": "tar",
       "severity": "high",
