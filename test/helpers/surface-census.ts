@@ -744,10 +744,10 @@ async function adminOp(h: HarperInstance, op: Record<string, unknown>): Promise<
   return fetch(h.opsURL, { method: "POST", headers: { "Content-Type": "application/json", Authorization: basicAuthOf(h) }, body: JSON.stringify(op) });
 }
 
-async function checkedOp(h: HarperInstance, op: Record<string, unknown>): Promise<any> {
+async function checkedOp(h: HarperInstance, op: Record<string, unknown>, deadlineMs: number): Promise<any> {
   const res = await adminOp(h, op);
-  const body = await readAnswerBody(res, ANSWER_READ_DEADLINE_MS);
-  if (body.timedOut) throw new SurfaceCensusError("witness-unavailable", `${op.operation} on ${String(op.table)} answer body ended at the ${ANSWER_READ_DEADLINE_MS} ms read deadline`);
+  const body = await readAnswerBody(res, deadlineMs);
+  if (body.timedOut) throw new SurfaceCensusError("witness-unavailable", `${op.operation} on ${String(op.table)} answer body ended at the ${deadlineMs} ms read deadline`);
   if (res.status !== 200) throw new SurfaceCensusError("witness-unavailable", `${op.operation} on ${String(op.table)} answered ${res.status}: ${body.text.slice(0, 300)}`);
   try {
     return JSON.parse(body.text);
@@ -757,11 +757,11 @@ async function checkedOp(h: HarperInstance, op: Record<string, unknown>): Promis
 }
 
 /** A subject's stored Soul rows; only an array answer counts. */
-async function soulRows(h: HarperInstance, agentId: string): Promise<string> {
+async function soulRows(h: HarperInstance, agentId: string, deadlineMs: number): Promise<string> {
   const rows = await checkedOp(h, {
     operation: "search_by_value", database: "flair", table: "Soul",
     search_attribute: "agentId", search_value: agentId, get_attributes: ["*"],
-  });
+  }, deadlineMs);
   if (!Array.isArray(rows)) throw new SurfaceCensusError("witness-unavailable", "Soul read returned a non-array body");
   return JSON.stringify(rows.map((r) => ({ ...r, __updatedtime__: undefined })).sort((a, b) => String(a.id).localeCompare(String(b.id))));
 }
@@ -801,8 +801,8 @@ interface PendingRequest {
  * One line-delimited JSON-RPC session over a stdio MCP server's stdin/stdout.
  * A child that exits early rejects every waiting request with
  * stdio-unavailable and its exit status; a malformed reply envelope is refused
- * by field; and close() waits for the child to exit (SIGKILL after the deadline)
- * so a caller can clean up after it without racing the child.
+ * by field; and close() resolves once an exit is recorded, rejecting when none
+ * is after SIGTERM and then SIGKILL (each given the deadline).
  */
 export class StdioSession {
   private buf = "";
@@ -826,7 +826,7 @@ export class StdioSession {
     });
     // A child that exits early closes its stdin; the write's EPIPE must not crash the run.
     child.stdin.on("error", () => undefined);
-    child.on("error", (err) => this.onExit(null, null, err));
+    child.on("error", (err) => this.onError(err));
     child.on("exit", (status, signal) => this.onExit(status, signal));
   }
 
@@ -842,15 +842,29 @@ export class StdioSession {
     return this.exited;
   }
 
+  /**
+   * A process error (a failed kill, for example) rejects every waiting request
+   * but does not record an exit. A child without a pid never spawned; its error
+   * is recorded as its exit.
+   */
+  private onError(err: Error): void {
+    if (this.child.pid === undefined) {
+      this.onExit(null, null, err);
+      return;
+    }
+    this.rejectWaiting(`stdio server failed: ${err.message}`);
+  }
+
   private onExit(status: number | null, signal: string | null, err?: Error): void {
     if (!this.exited) this.exited = { status, signal };
-    const why = err
-      ? `stdio server failed: ${err.message}`
-      : `stdio server exited with status ${status ?? "none"}${signal ? ` (signal ${signal})` : ""}`;
+    this.rejectWaiting(err ? `stdio server failed: ${err.message}` : `stdio server exited with status ${status ?? "none"}${signal ? ` (signal ${signal})` : ""}`);
+    for (const wake of this.exitWaiters.splice(0)) wake();
+  }
+
+  private rejectWaiting(why: string): void {
     for (const p of [...this.waiting.values()]) {
       this.settle(p, new SurfaceCensusError("stdio-unavailable", `${why} before answering ${p.method}`));
     }
-    for (const wake of this.exitWaiters.splice(0)) wake();
   }
 
   private settle(p: PendingRequest, err?: Error, msg?: any): void {
@@ -940,13 +954,13 @@ export class StdioSession {
     try {
       this.child.kill("SIGTERM");
     } catch {
-      // Already gone; the exit event (or the status below) is what matters.
+      // The wait below decides whether the child exited.
     }
     if (await this.waitForExit(this.exitTimeoutMs)) return;
     try {
       this.child.kill("SIGKILL");
     } catch {
-      // Already gone.
+      // The wait below decides whether the child exited.
     }
     if (await this.waitForExit(this.exitTimeoutMs)) return;
     throw new SurfaceCensusError("stdio-unavailable", `stdio server did not exit after SIGKILL within ${this.exitTimeoutMs} ms`);
@@ -1035,19 +1049,31 @@ export interface ObserveSurfaceOptions {
    * observation; default STDIO_EXIT_TIMEOUT_MS (5_000 ms).
    */
   stdioExitTimeoutMs?: number;
-  /** Deadline for reading one HTTP answer body in this observation; default ANSWER_READ_DEADLINE_MS (10_000 ms). */
+  /** Deadline for reading the answer body of each HTTP request this module sends in this observation; default ANSWER_READ_DEADLINE_MS (10_000 ms). */
   readDeadlineMs?: number;
+  /** The Harper lifecycle helpers this observation calls; default the real ones. */
+  lifecycle?: SurfaceLifecycle;
 }
+
+/** The Harper lifecycle helpers observeSurface calls. */
+export interface SurfaceLifecycle {
+  observeCensus: typeof observeCensus;
+  startHarper: typeof startHarper;
+  stopHarper: typeof stopHarper;
+}
+
+const REAL_LIFECYCLE: SurfaceLifecycle = { observeCensus, startHarper, stopHarper };
 
 /**
  * Boot the component in three states — provider configured with MCP OAuth
  * enabled (with the registry observer), the same provider configuration with
  * MCP OAuth off, and no provider configured with MCP OAuth off — and observe
  * every surface. Before this returns or throws, it asks every instance it
- * started to stop and waits for the stdio server to exit (SIGTERM, then SIGKILL
- * after its deadline), so no child outlives the observation.
+ * started to stop and awaits the stdio session's close (SIGTERM, then SIGKILL
+ * after its deadline).
  */
 export async function observeSurface(opts: ObserveSurfaceOptions): Promise<SurfaceObservation> {
+  const { observeCensus, startHarper, stopHarper } = opts.lifecycle ?? REAL_LIFECYCLE;
   const sfx = Date.now().toString(36);
   const enabled = await observeCensus({
     outDir: join(opts.scratch, "surface-snapshot"),
@@ -1063,6 +1089,8 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
   let child: ChildProcessWithoutNullStreams | undefined;
   let session: StdioSession | undefined;
   const readDeadlineMs = opts.readDeadlineMs ?? ANSWER_READ_DEADLINE_MS;
+  const checked = (op: Record<string, unknown>) => checkedOp(h, op, readDeadlineMs);
+  const soulsOf = (agentId: string) => soulRows(h, agentId, readDeadlineMs);
   try {
     assertOwnInstance(h);
     const nt = enabled.snapshot.nativeTools;
@@ -1074,7 +1102,7 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
       publicKeyEncoding: { type: "spki", format: "pem" },
       privateKeyEncoding: { type: "pkcs8", format: "pem" },
     });
-    await checkedOp(h, {
+    await checked({
       operation: "insert", database: "oauth", table: "harper_oauth_mcp_keys",
       records: [{ kid: KID, alg: "RS256", public_key_pem: publicKey, private_key_pem: privateKey, created_at: Math.floor(Date.now() / 1000) }],
     });
@@ -1086,11 +1114,11 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
     ];
     for (const c of callers) {
       if (!c.agent) continue;
-      await checkedOp(h, {
+      await checked({
         operation: "insert", database: "flair", table: "Agent",
         records: [{ id: c.agent, name: c.agent, kind: "agent", type: "agent", role: c.id === "admin-agent" ? "admin" : "agent", status: "active", publicKey: `mcp-oauth:${c.sub}`, createdAt: now, updatedAt: now }],
       });
-      await checkedOp(h, {
+      await checked({
         operation: "insert", database: "flair", table: "Credential",
         records: [{ id: `cred-${c.agent}`, principalId: c.agent, kind: "idp", label: "surface census", status: "active", idpProvider: "surface-census-idp", idpSubject: c.sub, createdAt: now, lastUsedAt: now }],
       });
@@ -1099,7 +1127,7 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
     const stdioAgent = `census-stdio-${sfx}`;
     const pubRaw = Buffer.from(ed.publicKey.export({ format: "jwk" }).x as string, "base64url");
     const seed = Buffer.from(ed.privateKey.export({ format: "jwk" }).d as string, "base64url");
-    await checkedOp(h, {
+    await checked({
       operation: "insert", database: "flair", table: "Agent",
       records: [{ id: stdioAgent, name: stdioAgent, kind: "agent", type: "agent", role: "agent", status: "active", publicKey: pubRaw.toString("base64"), createdAt: now, updatedAt: now }],
     });
@@ -1169,9 +1197,9 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
     // Refusal witnesses: soul_set for each mapped credential kind, both native forms, storage unchanged.
     const refusals: SurfaceObservation["refusals"] = {};
     for (const c of callers.slice(1)) {
-      const before = await soulRows(h, c.agent!);
+      const before = await soulsOf(c.agent!);
       const reply = await mcp(await mint(c.sub, ALL_SCOPES), "tools/call", { name: "soul_set", arguments: { key: "voice", value: `surface census ${sfx}` } });
-      const after = await soulRows(h, c.agent!);
+      const after = await soulsOf(c.agent!);
       let msg: any;
       try {
         msg = JSON.parse(reply.text);
@@ -1264,9 +1292,9 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
     }
     stdioSelected["(unregistered)"] = stdioSelectionLabel("census_unregistered_tool", await rpc.request("tools/call", { name: "census_unregistered_tool", arguments: {} }));
     {
-      const before = await soulRows(h, stdioAgent);
+      const before = await soulsOf(stdioAgent);
       const reply = await rpc.request("tools/call", { name: "soul_set", arguments: { key: "voice", value: `surface census stdio ${sfx}` } });
-      const after = await soulRows(h, stdioAgent);
+      const after = await soulsOf(stdioAgent);
       refusals["stdio-tool:soul_set stdio-text stdio-agent"] = {
         answer: refusalLabel("stdio-text", reply),
         stored: before === after ? "unchanged" : `changed: ${after.slice(0, 200)}`,
@@ -1318,7 +1346,7 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
       try {
         child.kill("SIGTERM");
       } catch {
-        // Already gone.
+        // The error rethrown below is the observation's outcome.
       }
     }
     if (enabledRunning) await stopHarper(h).catch(() => undefined);

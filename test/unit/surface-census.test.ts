@@ -2,12 +2,12 @@
 // (test/helpers/surface-census.ts). The real-Harper and stdio comparison lives
 // in test/integration/surface-census.test.ts.
 import { describe, expect, test } from "bun:test";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   A2A_DISPATCH_SHAPES,
   NATIVE_DISPATCH_SHAPES,
@@ -22,14 +22,18 @@ import {
   listStdioTools,
   nativeDispatchMethods,
   oauthDispatchActions,
+  observeSurface,
   readEventStreamAnswer,
   refusalCases,
   rpcLabel,
   selectionLabel,
   stdioSelectionLabel,
+  type SurfaceLifecycle,
   type SurfaceManifest,
   type SurfaceObservation,
 } from "../helpers/surface-census";
+import type { HarperInstance } from "../helpers/harper-lifecycle";
+import { PRODUCTION_AUTHENTICATION } from "../helpers/production-auth";
 
 const REPO = join(import.meta.dir, "..", "..");
 const MANIFEST_TEXT = readFileSync(join(REPO, "test", "fixtures", "surface-census-manifest.json"), "utf8");
@@ -106,8 +110,8 @@ function observationFrom(m: SurfaceManifest): SurfaceObservation {
   return o;
 }
 
-describe("dispatch readers", () => {
-  const NATIVE = `
+// Built-source fixtures for the dispatch readers and the stand-in component root.
+const NATIVE = `
 export async function mcpHandler(request) {
     const method = String(request?.method ?? "POST").toUpperCase();
     if (method !== "POST") {
@@ -134,6 +138,63 @@ export async function mcpHandler(request) {
             return rpcError(id, -32601, \`method not found: \${rpcMethod}\`);
     }
 }`;
+
+const A2A = `
+export class A2AAdapter extends Resource {
+    async post(content, _context) {
+        const body = content;
+        if (!body || typeof body !== "object") {
+            return rpcError(null, -32600, "Invalid Request");
+        }
+        if (body.jsonrpc !== "2.0" || typeof body.method !== "string") {
+            return rpcError(body.id, -32600, "Invalid Request");
+        }
+        const id = body.id ?? null;
+        const params = body.params ?? {};
+        try {
+            if (body.method === "message/send") {
+                return one(id, params);
+            }
+            if (body.method === "tasks/get") {
+                return two(id, params);
+            }
+            return rpcError(id, -32601, "Method not found");
+        }
+        catch (error) {
+            return rpcError(id, -32000, "Server error");
+        }
+    }
+}
+A2AAdapter.connect = async function connect(target, _data, request) {
+    let body;
+    try {
+        body = await request?.data;
+    }
+    catch {
+        body = undefined;
+    }
+    if (request?.method === "POST" &&
+        body && typeof body === "object" && !Array.isArray(body) &&
+        typeof body.jsonrpc === "string" && typeof body.method === "string") {
+        return this.post(target, body, request);
+    }
+    return Resource.connect.call(this, target, _data, request);
+};`;
+
+const OAUTH = `
+export async function handleMCPPost(action, request, body, mcpConfig) {
+  if (!mcpConfig?.enabled) { return { status: 404 }; }
+  if (action === 'register') { return r(); }
+  if (action === 'token') { return t(); }
+  return { status: 404 };
+}
+export async function handleMCPGet(action, request, target, mcpConfig) {
+  if (!mcpConfig?.enabled) { return { status: 404 }; }
+  if (action === 'authorize') { return a(); }
+  return { status: 404 };
+}`;
+
+describe("dispatch readers", () => {
   const SELECTOR = "    const { id, method: rpcMethod, params } = msg;\n";
   const before = (src: string, at: string, insert: string) => {
     if (src.split(at).length !== 2) throw new Error(`fixture anchor not unique: ${at}`);
@@ -197,47 +258,6 @@ export async function mcpHandler(request) {
     expect(codeOf(() => nativeDispatchMethods(NATIVE + NATIVE, "h.js"))).toBe("native-dispatch-unreadable");
   });
 
-  const A2A = `
-export class A2AAdapter extends Resource {
-    async post(content, _context) {
-        const body = content;
-        if (!body || typeof body !== "object") {
-            return rpcError(null, -32600, "Invalid Request");
-        }
-        if (body.jsonrpc !== "2.0" || typeof body.method !== "string") {
-            return rpcError(body.id, -32600, "Invalid Request");
-        }
-        const id = body.id ?? null;
-        const params = body.params ?? {};
-        try {
-            if (body.method === "message/send") {
-                return one(id, params);
-            }
-            if (body.method === "tasks/get") {
-                return two(id, params);
-            }
-            return rpcError(id, -32601, "Method not found");
-        }
-        catch (error) {
-            return rpcError(id, -32000, "Server error");
-        }
-    }
-}
-A2AAdapter.connect = async function connect(target, _data, request) {
-    let body;
-    try {
-        body = await request?.data;
-    }
-    catch {
-        body = undefined;
-    }
-    if (request?.method === "POST" &&
-        body && typeof body === "object" && !Array.isArray(body) &&
-        typeof body.jsonrpc === "string" && typeof body.method === "string") {
-        return this.post(target, body, request);
-    }
-    return Resource.connect.call(this, target, _data, request);
-};`;
   const FIRST_BRANCH = '            if (body.method === "message/send") {\n';
 
   test("the accepted A2A dispatch shapes are exactly the enumerated set", () => {
@@ -289,18 +309,6 @@ A2AAdapter.connect = async function connect(target, _data, request) {
     expect(messageOf(() => a2aDispatchMethods(A2A.replace(/            if \(body\.method === "[^"]+"\) \{\n[^\n]+\n            \}\n/g, ""), "a.js"))).toContain("post-method-branch occurs 0 times");
   });
 
-  const OAUTH = `
-export async function handleMCPPost(action, request, body, mcpConfig) {
-  if (!mcpConfig?.enabled) { return { status: 404 }; }
-  if (action === 'register') { return r(); }
-  if (action === 'token') { return t(); }
-  return { status: 404 };
-}
-export async function handleMCPGet(action, request, target, mcpConfig) {
-  if (!mcpConfig?.enabled) { return { status: 404 }; }
-  if (action === 'authorize') { return a(); }
-  return { status: 404 };
-}`;
   test("OAuth actions are the literal action branches, with the enabled-configuration gate", () => {
     expect(oauthDispatchActions(OAUTH, "o.js")).toEqual({
       actions: ["GET authorize", "POST register", "POST token"],
@@ -579,7 +587,22 @@ describe("stdio session robustness", () => {
     }
   }, 10_000);
 
-  test("two observations in one run do not share a request budget", async () => {
+  test("a reply with neither result nor error is refused by name", async () => {
+    const session = new StdioSession(
+      stubServer(`process.stdin.once("data", () => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1 }) + "\\n")); setInterval(() => {}, 1000);`),
+      { requestTimeoutMs: 1_000, exitTimeoutMs: 200 },
+    );
+    try {
+      const err = await errorOf(listStdioTools(() => session.request("tools/list", {})));
+      expect(err).toBeInstanceOf(SurfaceCensusError);
+      expect(err.code).toBe("stdio-unavailable");
+      expect(err.message).toContain("neither result nor error is present");
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }, 10_000);
+
+  test("two sessions do not share a request budget", async () => {
     const slow = new StdioSession(stubServer("setInterval(() => {}, 1000);"), { requestTimeoutMs: 40, exitTimeoutMs: 200 });
     const quick = new StdioSession(
       stubServer(`process.stdin.once("data", () => setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }) + "\\n"), 80)); setInterval(() => {}, 1000);`),
@@ -601,7 +624,7 @@ describe("stdio session robustness", () => {
     }
   }, 10_000);
 
-  test("a timed-out stdio observation is torn down before cleanup, leaving no rejection or child", async () => {
+  test("a timed-out stdio session is torn down before cleanup, leaving no rejection or child", async () => {
     const scratch = mkdtempSync(join(tmpdir(), "flair-census-stub-"));
     const rejections: unknown[] = [];
     const onUnhandled = (reason: unknown) => rejections.push(reason);
@@ -650,6 +673,67 @@ describe("stdio session robustness", () => {
     expect(isAlive(pid)).toBe(false);
     expect(session.exitStatus).not.toBeUndefined();
   }, 10_000);
+
+  test("a process error rejects a waiting request without recording an exit", async () => {
+    const child = stubServer("process.stdout.write('ready\\n'); setInterval(() => {}, 1000);");
+    await new Promise<void>((resolve) => child.stdout.once("data", () => resolve()));
+    const session = new StdioSession(child, { requestTimeoutMs: 2_000, exitTimeoutMs: 1_000 });
+    const pid = session.pid!;
+    try {
+      const waiting = errorOf(session.request("tools/list", {}));
+      child.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM", syscall: "kill" }));
+      const err = await waiting;
+      expect(err).toBeInstanceOf(SurfaceCensusError);
+      expect(err.code).toBe("stdio-unavailable");
+      expect(err.message).toContain("stdio server failed: kill EPERM before answering tools/list");
+      expect(session.exitStatus).toBeUndefined();
+      expect(isAlive(pid)).toBe(true);
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }, 10_000);
+
+  test("a failed kill is not an exit: close rejects while the stdio server still runs", async () => {
+    const child = stubServer("process.stdout.write('ready\\n'); setInterval(() => {}, 1000);");
+    await new Promise<void>((resolve) => child.stdout.once("data", () => resolve()));
+    const session = new StdioSession(child, { exitTimeoutMs: 100 });
+    const pid = session.pid!;
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    // The kill fails the way Node reports one it cannot deliver: an "error" event, and the child keeps running.
+    child.kill = () => {
+      child.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM", syscall: "kill" }));
+      return false;
+    };
+    try {
+      const err = await errorOf(session.close());
+      expect(err).toBeInstanceOf(SurfaceCensusError);
+      expect(err.code).toBe("stdio-unavailable");
+      expect(err.message).toContain("did not exit after SIGKILL within 100 ms");
+      expect(session.exitStatus).toBeUndefined();
+      expect(isAlive(pid)).toBe(true);
+    } finally {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+      await exited;
+    }
+  }, 10_000);
+
+  test("a stdio server that fails to spawn reports stdio-unavailable and close returns", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "flair-census-stub-"));
+    try {
+      const session = new StdioSession(
+        spawn(join(scratch, "no-such-server"), [], { stdio: ["pipe", "pipe", "pipe"], timeout: STUB_SPAWN_TIMEOUT_MS }),
+        { requestTimeoutMs: 1_000, exitTimeoutMs: 100 },
+      );
+      const err = await errorOf(session.request("initialize", {}));
+      expect(err).toBeInstanceOf(SurfaceCensusError);
+      expect(err.code).toBe("stdio-unavailable");
+      expect(err.message).toContain("stdio server failed");
+      await session.close();
+      expect(session.exitStatus).toEqual({ status: null, signal: null });
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 10_000);
 });
 
 describe("answer body read deadline", () => {
@@ -677,4 +761,237 @@ describe("answer body read deadline", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 10_000);
+});
+
+// ─── Observation-level checks with a stand-in Harper ─────────────────────────
+
+type StallRule = (where: "http" | "ops", path: string, msg: any) => boolean;
+
+/**
+ * A stand-in Harper for observeSurface: an HTTP and an operations server on
+ * 127.0.0.1 that answer every request the observation makes, and instances
+ * that pass the own-instance check. A request `stall` picks gets its answer
+ * written but never ended.
+ */
+async function standInHarper(scratch: string, stall: StallRule): Promise<{ lifecycle: SurfaceLifecycle; close: () => Promise<void> }> {
+  const sockets = new Set<Socket>();
+  const serve = async (where: "http" | "ops", answer: (path: string, msg: any) => { status: number; body: string }) => {
+    const server = createServer((req, res) => {
+      let text = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk: string) => (text += chunk));
+      req.on("end", () => {
+        let msg: any;
+        try {
+          msg = JSON.parse(text);
+        } catch {
+          msg = undefined;
+        }
+        const path = req.url ?? "/";
+        const { status, body } = answer(path, msg);
+        res.writeHead(status, { "content-type": "application/json" });
+        if (stall(where, path, msg)) res.write(body);
+        else res.end(body);
+      });
+    });
+    server.on("connection", (socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    return { server, url: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}` };
+  };
+  const reply = (msg: any, result: unknown) => ({ status: 200, body: JSON.stringify({ jsonrpc: "2.0", id: msg?.id ?? null, result }) });
+  const refused = { status: 403, error: "soul_write_requires_operator" };
+  const http = await serve("http", (path, msg) => {
+    if (path.startsWith("/oauth")) return { status: 404, body: JSON.stringify({ error: "not found" }) };
+    if (msg?.id === undefined) return { status: 202, body: "" };
+    if (msg.method === "tools/list") return reply(msg, { tools: [{ name: "memory_search" }] });
+    if (msg.method === "tools/call" && msg.params?.name === "soul_set") {
+      return reply(msg, { isError: true, content: [{ type: "text", text: JSON.stringify(refused) }], structuredContent: refused });
+    }
+    return reply(msg, {});
+  });
+  const ops = await serve("ops", (_path, msg) => {
+    if (msg?.operation === "get_configuration") return { status: 200, body: JSON.stringify({ authentication: PRODUCTION_AUTHENTICATION }) };
+    if (msg?.operation === "search_by_value") return { status: 200, body: "[]" };
+    return { status: 200, body: JSON.stringify({ message: "inserted 1 of 1 records" }) };
+  });
+  const instance = (): HarperInstance => ({
+    httpURL: http.url,
+    opsURL: ops.url,
+    installDir: mkdtempSync(join(scratch, "harper-")),
+    // The own-instance check reads only pid, exitCode and signalCode; nothing signals this process.
+    process: { pid: process.pid, exitCode: null, signalCode: null } as unknown as ChildProcess,
+    admin: { username: "admin", password: "x" },
+    external: false,
+    ownsInstallDir: true,
+  });
+  const census = async () => ({ instance: instance(), snapshot: { nativeTools: { tools: { memory_search: { defName: "memory_search", impl: true } } } } });
+  return {
+    lifecycle: {
+      observeCensus: census as unknown as SurfaceLifecycle["observeCensus"],
+      startHarper: async () => instance(),
+      stopHarper: async () => undefined,
+    },
+    close: async () => {
+      for (const socket of [...sockets]) socket.destroy();
+      await Promise.all([http.server, ops.server].map((s) => new Promise<void>((resolve) => s.close(() => resolve()))));
+    },
+  };
+}
+
+interface StubStdio {
+  /** Delay before answering initialize, in ms. */
+  initializeDelayMs?: number;
+  /** Answer initialize without jsonrpc. */
+  badInitialize?: boolean;
+  /** Delay between SIGTERM and exit, in ms. */
+  exitDelayMs?: number;
+}
+
+/** A stand-in stdio package: descriptors for one tool, and a server (run with node) that writes its pid to $HOME/stdio-stub.pid. */
+function writeStubStdioPackage(dir: string, o: StubStdio): void {
+  mkdirSync(join(dir, "dist", "tool-descriptors"), { recursive: true });
+  writeFileSync(
+    join(dir, "dist", "tool-descriptors", "index.js"),
+    [
+      'export const STDIO_TOOL_DESCRIPTORS = [{ name: "memory_search" }];',
+      "export const SURFACE_EXEMPTIONS = { registryOnly: [], adapterOnly: [] };",
+      'export function toStdioMcpToolDef() { return { inputSchema: { properties: { query: { type: "string" } } } }; }',
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(dir, "dist", "index.js"),
+    `const o = ${JSON.stringify(o)};
+process.getBuiltinModule("node:fs").writeFileSync(process.env.HOME + "/stdio-stub.pid", String(process.pid));
+process.on("SIGTERM", () => setTimeout(() => process.exit(0), o.exitDelayMs ?? 0));
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  for (let nl = buf.indexOf("\\n"); nl >= 0; nl = buf.indexOf("\\n")) {
+    const msg = JSON.parse(buf.slice(0, nl));
+    buf = buf.slice(nl + 1);
+    if (msg.id === undefined) continue;
+    if (msg.method === "initialize" && o.badInitialize) send({ id: msg.id, result: {} });
+    else if (msg.method === "initialize") setTimeout(() => send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "stub", version: "1" } } }), o.initializeDelayMs ?? 0);
+    else if (msg.method === "tools/list") send({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "memory_search" }] } });
+    else send({ jsonrpc: "2.0", id: msg.id, result: { isError: true, content: [{ type: "text", text: "refused" }] } });
+  }
+});
+`,
+  );
+}
+
+interface StandInOutcome {
+  observation?: SurfaceObservation;
+  error?: any;
+  /** Whether the stub stdio server was running when observeSurface settled; undefined when it never started. */
+  stdioRunning?: boolean;
+}
+
+/** Run observeSurface against the stand-ins, then stop the stub stdio server if it still runs and remove the scratch tree. */
+async function observeWithStandIns(o: { stdio?: StubStdio; stall?: StallRule; stdioRequestTimeoutMs?: number; readDeadlineMs?: number }): Promise<StandInOutcome> {
+  const scratch = mkdtempSync(join(tmpdir(), "flair-census-observe-"));
+  let harper: Awaited<ReturnType<typeof standInHarper>> | undefined;
+  let pid: number | undefined;
+  try {
+    harper = await standInHarper(scratch, o.stall ?? (() => false));
+    const root = join(scratch, "root");
+    const sources: Array<[string, string]> = [
+      ["dist/resources/mcp-handler.js", NATIVE],
+      ["dist/resources/A2AAdapter.js", A2A],
+      ["node_modules/@harperfast/oauth/dist/lib/mcp/index.js", OAUTH],
+      ["node_modules/@harperfast/oauth/package.json", JSON.stringify({ version: "0.0.0" })],
+    ];
+    for (const [rel, text] of sources) {
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      writeFileSync(join(root, rel), text);
+    }
+    writeStubStdioPackage(join(scratch, "stdio"), o.stdio ?? {});
+    const outcome: StandInOutcome = {};
+    try {
+      outcome.observation = await observeSurface({
+        root,
+        stdioPackageDir: join(scratch, "stdio"),
+        bases: {},
+        scratch,
+        stdioRequestTimeoutMs: o.stdioRequestTimeoutMs,
+        stdioExitTimeoutMs: 3_000,
+        readDeadlineMs: o.readDeadlineMs,
+        lifecycle: harper.lifecycle,
+      });
+    } catch (err) {
+      outcome.error = err;
+    }
+    try {
+      pid = Number(readFileSync(join(scratch, "stdio-stub.pid"), "utf8"));
+    } catch {
+      pid = undefined;
+    }
+    if (pid !== undefined) outcome.stdioRunning = isAlive(pid);
+    return outcome;
+  } finally {
+    if (pid !== undefined && isAlive(pid)) process.kill(pid, "SIGKILL");
+    await harper?.close();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+describe("observation budget, teardown and read deadlines (stand-in Harper)", () => {
+  test("each observation's stdio request budget is its own", async () => {
+    const short = await observeWithStandIns({ stdio: { initializeDelayMs: 600 }, stdioRequestTimeoutMs: 100 });
+    expect(short.observation).toBeUndefined();
+    expect(short.error).toBeInstanceOf(SurfaceCensusError);
+    expect(short.error.code).toBe("stdio-unavailable");
+    expect(short.error.message).toContain("initialize got no answer in 100 ms");
+    const long = await observeWithStandIns({ stdio: { initializeDelayMs: 600 }, stdioRequestTimeoutMs: 5_000 });
+    expect(long.error).toBeUndefined();
+    expect(long.observation?.stdio.listed).toEqual(["memory_search"]);
+  }, 20_000);
+
+  test("a successful observation returns only after its stdio server has exited", async () => {
+    const { observation, error, stdioRunning } = await observeWithStandIns({ stdio: { exitDelayMs: 1_000 } });
+    expect(error).toBeUndefined();
+    expect(observation).toBeDefined();
+    expect(stdioRunning).toBe(false);
+  }, 20_000);
+
+  test("a failed observation awaits the stdio session's close before it rethrows", async () => {
+    const { error, stdioRunning } = await observeWithStandIns({ stdio: { badInitialize: true, exitDelayMs: 1_000 } });
+    expect(error).toBeInstanceOf(SurfaceCensusError);
+    expect(error.code).toBe("stdio-unavailable");
+    expect(error.message).toContain("initialize reply: jsonrpc is absent");
+    expect(stdioRunning).toBe(false);
+  }, 20_000);
+
+  test("a native answer body that stays open fails the observation at its read deadline, never as an answer or a refusal", async () => {
+    const mcp = (method: string, tool?: string): StallRule => (where, path, msg) =>
+      where === "http" && path === "/mcp" && msg?.method === method && (tool === undefined || msg.params?.name === tool);
+    const cases: Array<[string, StallRule]> = [
+      ["tools/list", mcp("tools/list")],
+      ["tools/call", mcp("tools/call", "soul_set")],
+    ];
+    for (const [method, stall] of cases) {
+      const { observation, error } = await observeWithStandIns({ stall, readDeadlineMs: 300 });
+      expect(observation).toBeUndefined();
+      expect(error).toBeInstanceOf(SurfaceCensusError);
+      expect(error.code).toBe("witness-unavailable");
+      expect(error.message).toContain(`${method} answer body ended at the 300 ms read deadline`);
+    }
+  }, 20_000);
+
+  test("each observation's read deadline bounds its operations API answers", async () => {
+    const insert = await observeWithStandIns({ readDeadlineMs: 300, stall: (where, _path, msg) => where === "ops" && msg?.operation === "insert" });
+    expect(insert.error).toBeInstanceOf(SurfaceCensusError);
+    expect(insert.error.code).toBe("witness-unavailable");
+    expect(insert.error.message).toContain("insert on harper_oauth_mcp_keys answer body ended at the 300 ms read deadline");
+    const soul = await observeWithStandIns({ readDeadlineMs: 500, stall: (where, _path, msg) => where === "ops" && msg?.operation === "search_by_value" });
+    expect(soul.error).toBeInstanceOf(SurfaceCensusError);
+    expect(soul.error.code).toBe("witness-unavailable");
+    expect(soul.error.message).toContain("search_by_value on Soul answer body ended at the 500 ms read deadline");
+  }, 30_000);
 });
