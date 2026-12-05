@@ -23,9 +23,8 @@
   key loads, when nothing this CLI can see listens on the HTTP port, when the request goes to the
   Harper operations API (for example `flair keys prune`'s read of the Instance rows), when
   `flair backup`, `flair export`,
-  `flair import` or `flair restore` sends it (signed, a backup or export would hold only the
-  signing agent's records and still report success, and an import or restore would write as that
-  agent), when `flair status deep --bootstrap` has no such key for a bootstrap request, or when
+  `flair import` or `flair restore` sends it (these commands require administrator credentials and
+  do not substitute an agent signature for a refused credential), when `flair status deep --bootstrap` has no such key for a bootstrap request, or when
   the command resolved the password itself and passes it to the shared request path as an
   explicit password (for example
   `flair idp test`, `flair rem restore --apply` and the launchd credential check). A password given

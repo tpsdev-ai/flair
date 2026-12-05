@@ -17,9 +17,9 @@
  *     request is not sent.
  *   - `instanceTerminalRestFetcher` / `instanceTerminalRestRequest`: a Flair
  *     REST resource that a whole-instance command (backup, export, import,
- *     restore) reads or writes. A signed request would answer only for the
- *     signing agent's records, so a refusal is thrown and the request is not
- *     sent.
+ *     restore) reads or writes. These commands require administrator
+ *     credentials and do not substitute an agent signature for a refused
+ *     credential, so a refusal is thrown and the request is not sent.
  *   - `instanceRestRequest`: a Flair REST resource that also answers an agent
  *     signature. A refused credential from the environment or
  *     ~/.flair/admin-pass yields to the signed fallback authedRequest uses

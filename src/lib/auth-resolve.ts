@@ -59,8 +59,10 @@
  * sent only through this command's guard for the instance's HTTP and ops
  * endpoints (`commandInstanceGuard`, src/lib/guarded-instance-fetch.ts); the
  * caller names the ops endpoint in `opsUrl`. A guard refusal is thrown before
- * anything is sent. When the refused credential is ambient (tier 2 or 4), the
- * request is sent instead with an Ed25519 agent signature (the pinned agent's
+ * anything is sent. When the refused credential is ambient (tier 2 or 4) and
+ * the refusal is not for an HTTP port that nothing visible serves (that refusal
+ * is thrown as it is), the request is sent instead with an Ed25519 agent
+ * signature (the pinned agent's
  * key, else the floor's keys), after a stderr warning that names the refusal;
  * with no key that loads, or when the instance rejects the signature of every
  * key tried, the refusal is thrown. A signed request sent this way never
