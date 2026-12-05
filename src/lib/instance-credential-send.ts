@@ -21,23 +21,22 @@
  *     signing agent's records, so a refusal is thrown and the request is not
  *     sent.
  *   - `instanceRestRequest`: a Flair REST resource that also answers an agent
- *     signature. A signed request gets the same answer only for the signing
- *     agent's own records; another agent's records need admin credentials. A
- *     refused credential from the environment or ~/.flair/admin-pass yields to
- *     the signed fallback authedRequest uses (`signInsteadOfAmbient`), or, with
- *     `ownRecordsOf`, to a signature of the pinned agent's key, else of the
- *     first key file by name, sent only when that agent owns the record
- *     (otherwise `SignedFallbackOtherAgent` is thrown before the key is
- *     loaded); with no key to sign, or a key that does not load, the refusal
- *     is thrown and nothing is sent. A refused credential this command's --admin-pass or
+ *     signature. A refused credential from the environment or
+ *     ~/.flair/admin-pass yields to the signed fallback authedRequest uses
+ *     (`signInsteadOfAmbient`), or, with `ownRecordsOf`, to a signature of the
+ *     signer the caller names (`signer`, else the pinned `agentId`), sent only
+ *     when that agent owns the record and its key loads; otherwise nothing is
+ *     sent, and `SignedFallbackOtherAgent` (another agent's record) or the
+ *     refusal is thrown. A refused credential this command's --admin-pass or
  *     --admin-pass-file gave, or a refusal for an HTTP port no visible process
  *     serves, is thrown.
  *
- * Either way the first refusal is final for the request: the helper does not
- * check the instance again and does not try another endpoint.
+ * Either way a refused admin credential is not sent again: the helper does
+ * not check the instance again and does not try another endpoint. A signed
+ * request that replaces it (`instanceRestRequest`) goes to the same URL.
  */
-import { join } from "node:path";
 import {
+  type AgentSigner,
   buildEd25519Auth,
   credentialFetch,
   defaultKeysDir,
@@ -51,7 +50,6 @@ import {
   signInsteadOfAmbient,
 } from "./auth-resolve.js";
 import { InstanceGuardRefusal, isOperatorSupplied, type AdminCredentialSource } from "./guarded-instance-fetch.js";
-import { scanKeyDir } from "./key-dir.js";
 
 /** The admin credential a direct send carries, as the site resolved it. */
 export interface InstanceCredential {
@@ -137,10 +135,13 @@ export interface InstanceRestOptions {
   keysDir?: string;
   /**
    * Sign the fallback only for this agent's own records: the signing agent is
-   * `agentId`, else the first `.key` file in `keysDir` by name. When that is
-   * another agent, `SignedFallbackOtherAgent` is thrown and nothing is sent.
+   * `signer`, else `agentId`; with neither, the refusal is thrown. When that
+   * is another agent, nothing is sent: `SignedFallbackOtherAgent` is thrown, or
+   * the refusal when `agentId` has no key file.
    */
   ownRecordsOf?: string;
+  /** With `ownRecordsOf`: the agent and key file whose signed request got a 2xx answer earlier in this command (authedRequest's `onSignedFallback`). */
+  signer?: AgentSigner;
   /** Called with the signing agent just before an `ownRecordsOf` request is sent signed. */
   onSignedFallback?: (signer: string) => void;
   deadlineMs?: number;
@@ -163,13 +164,6 @@ export class SignedFallbackOtherAgent extends Error {
   }
 }
 
-/** The first key file in `keysDir` by name (the key floor's order), or undefined. */
-function firstKeyFile(keysDir: string): string | undefined {
-  const scan = scanKeyDir(keysDir);
-  if (scan.state !== "ok") return undefined;
-  return scan.entries.filter((entry) => entry.kind === "key").map((entry) => entry.name).sort()[0];
-}
-
 type Transport = Pick<InstanceRestOptions, "deadlineMs" | "tolerateUnparsedSuccessBody" | "onBodyText">;
 
 /** The `ownRecordsOf` fallback: a signature of the record owner's own key, or nothing sent. */
@@ -183,12 +177,10 @@ async function signOwnRecord(
   opts: InstanceRestOptions,
   transport: Transport,
 ): Promise<any> {
-  const keysDir = opts.keysDir ?? defaultKeysDir();
-  // The key file's own name, as the key floor uses it: no path is built from an agent id.
-  const keyFile = opts.agentId === undefined ? firstKeyFile(keysDir) : undefined;
-  const signer = opts.agentId ?? keyFile?.replace(/\.key$/, "");
+  // Only a signer the caller names signs: this function never picks a key.
+  const signer = opts.signer?.agentId ?? opts.agentId;
   if (signer === undefined) throw refusal;
-  const keyPath = opts.agentId !== undefined ? resolveKeyPath(signer) : join(keysDir, keyFile!);
+  const keyPath = opts.signer !== undefined ? opts.signer.keyPath : resolveKeyPath(signer);
   if (keyPath === null) throw refusal;
   if (signer !== owner) throw new SignedFallbackOtherAgent(refusal, signer, owner);
   let signed: string;

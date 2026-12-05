@@ -1675,6 +1675,8 @@ export async function tryAgentKeyFloor(
     onBodyText?: (text: string) => void;
     /** Filled in as the floor goes: how many signed requests it sent, and the connect-phase failures among them. */
     attempts?: FloorAttempts;
+    /** Called with the agent and key file whose signed request got a 2xx answer. */
+    onSigner?: (signer: AgentSigner) => void;
   } = {},
 ): Promise<any> {
   let keyFiles: string[] = [];
@@ -1688,7 +1690,7 @@ export async function tryAgentKeyFloor(
   // before any key is loaded. A failure here is about the request itself, not
   // about any one candidate, so it is final.
   const target = requestTarget(url);
-  const { attempts: _attempts, ...sendTransport } = transport;
+  const { attempts: _attempts, onSigner: _onSigner, ...sendTransport } = transport;
   for (const kf of keyFiles) {
     const agentId = kf.replace(/\.key$/, "");
     const keyPath = join(keysDir, kf);
@@ -1706,7 +1708,9 @@ export async function tryAgentKeyFloor(
     const authHeader = buildEd25519AuthFromKey(agentId, method, target, privKey);
     if (transport.attempts) transport.attempts.sent++;
     try {
-      return await sendJsonRequest(url, method, body, authHeader, isLocal, { ...sendTransport, refuseRedirects: true });
+      const answer = await sendJsonRequest(url, method, body, authHeader, isLocal, { ...sendTransport, refuseRedirects: true });
+      transport.onSigner?.({ agentId, keyPath });
+      return answer;
     } catch (err: unknown) {
       // A write whose outcome is unknown stops the floor. Trying the next key
       // would send the same write again — a blind replay of a request that may
@@ -1907,6 +1911,14 @@ export interface AuthedRequestOptions {
    * endpoint; without it, such a request is refused and nothing is sent.
    */
   opsUrl?: string;
+  /** Called with the agent and key file whose signed request got a 2xx answer, when a refused credential was replaced by a signed request (flair#3232). */
+  onSignedFallback?: (signer: AgentSigner) => void;
+}
+
+/** The agent and key file of a signed request that got a 2xx answer. */
+export interface AgentSigner {
+  agentId: string;
+  keyPath: string;
 }
 
 /** The Authorization scheme of an Ed25519 agent signature (buildEd25519Auth). */
@@ -2069,7 +2081,7 @@ export async function authedRequest(
       // answer, and a refusal for an HTTP port nothing visible serves has
       // nowhere to send: both are thrown as they are.
       if (credSource === "explicit-admin" || err.httpUnserved) throw err;
-      return signInsteadOfAmbient(err, url, method, body, isLocal, keysDir, signedPath, opts, transport);
+      return signInsteadOfAmbient(err, url, method, body, isLocal, keysDir, signedPath, opts, { ...transport, onSigner: opts.onSignedFallback });
     }
     // Tier 5 — the floor. Only engages when NOTHING above resolved to
     // anything sendable (see module header for why a rejected credential
@@ -2231,6 +2243,8 @@ export async function signInsteadOfAmbient(
     deadlineSource?: RequestDeadlineSource;
     tolerateUnparsedSuccessBody?: boolean;
     onBodyText?: (text: string) => void;
+    /** Called with the agent and key file whose signed request got a 2xx answer. */
+    onSigner?: (signer: AgentSigner) => void;
   },
 ): Promise<any> {
   let signed: string | undefined;
@@ -2245,10 +2259,13 @@ export async function signInsteadOfAmbient(
   }
   if (signed === undefined && loadableAgentKeyCount(keysDir) === 0) throw refusal;
   emitIdentityOverrideNotice(`Warning: ${refusal.message} This request is sent with an agent key's Ed25519 signature instead.`);
+  const { onSigner, ...sendTransport } = transport;
   if (signed !== undefined) {
     try {
       // "manual" hands the 3xx back so it is thrown with its status; its location is never requested.
-      return await sendJsonRequest(url, method, body, signed, isLocal, { ...transport, refuseRedirects: true });
+      const answer = await sendJsonRequest(url, method, body, signed, isLocal, { ...sendTransport, refuseRedirects: true });
+      onSigner?.({ agentId: opts.agentId!, keyPath: keyPath! });
+      return answer;
     } catch (err: unknown) {
       if (isEd25519CredentialRejection(err)) throw refusal;
       throw err;
@@ -2261,6 +2278,7 @@ export async function signInsteadOfAmbient(
     tolerateUnparsedSuccessBody: transport.tolerateUnparsedSuccessBody,
     onBodyText: transport.onBodyText,
     attempts,
+    onSigner,
   });
   if (floorResult !== undefined) return floorResult;
   // Every signed request the floor sent failed to connect: the destination did

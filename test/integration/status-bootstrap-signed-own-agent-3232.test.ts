@@ -15,6 +15,10 @@
  * /BootstrapMemories request asks for B (a signature of A's answers only for
  * A's own records). A host with no non-loopback IPv4 address skips, with a
  * warning.
+ *
+ * flair#3238 round 4: with no pinned agent, and a key file that does not load
+ * and a key of an agent Harper does not know sorting before A's, the bootstrap
+ * is signed with the key that signed /HealthDetail (A's).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -106,13 +110,17 @@ function relayHandler(req: IncomingMessage, res: ServerResponse): void {
   });
 }
 
-function runCli(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runCli(args: string[], envOverride: Record<string, string | undefined> = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) {
       if (value !== undefined && !STRIPPED.test(key)) env[key] = value;
     }
     Object.assign(env, { HOME: home, NO_COLOR: "1", FLAIR_URL: relayUrl, FLAIR_AGENT_ID: A, FLAIR_ADMIN_PASS: harper!.admin.password });
+    for (const [key, value] of Object.entries(envOverride)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
     const child = spawn(node, [CLI, ...args], {
       cwd: home,
       env,
@@ -203,5 +211,22 @@ describe.skipIf(!LAN)("status deep --bootstrap signed as one agent, real Harper 
     expect(result.stdout.indexOf(limited), detail).toBeLessThan(result.stdout.indexOf(notMeasured));
     expect(seen.filter((r) => r.scheme === "Basic"), detail).toEqual([]);
     expect(seen.filter((r) => r.path === "/BootstrapMemories" && r.agentId !== A), detail).toEqual([]);
+  }, 60_000);
+
+  test("no pinned agent, an unloadable key and an unknown agent's key sorting first: the bootstrap is signed with the key that signed /HealthDetail", async () => {
+    // "a-broken" does not load; "a-stale" loads but names an agent Harper does not know.
+    writeFileSync(join(home, ".flair", "keys", "a-broken.key"), "not an ed25519 key", { mode: 0o600 });
+    writeFileSync(join(home, ".flair", "keys", "a-stale.key"), randomBytes(32), { mode: 0o600 });
+    seen.length = 0;
+    const result = await runCli(["status", "deep", "--bootstrap", "--json"], { FLAIR_AGENT_ID: undefined });
+    const detail = JSON.stringify({ code: result.code, stdout: result.stdout.slice(0, 4000), stderr: result.stderr, seen });
+    expect(result.code, detail).toBe(0);
+    const out = JSON.parse(result.stdout);
+    expect(Object.keys(out.bootstrapBytes ?? {}), detail).toEqual([A]);
+    expect(out.bootstrapBytes[A].error, detail).toBeUndefined();
+    expect(out.bootstrapBytes[A].bytes, detail).toBeGreaterThan(0);
+    expect(out.bootstrapNotMeasured, detail).toEqual({ [B]: `not measured: needs admin credentials (signed as ${A})` });
+    expect(seen.filter((r) => r.scheme === "Basic"), detail).toEqual([]);
+    expect(seen.filter((r) => r.path === "/BootstrapMemories"), detail).toEqual([{ method: "POST", path: "/BootstrapMemories", scheme: "TPS-Ed25519", agentId: A }]);
   }, 60_000);
 });

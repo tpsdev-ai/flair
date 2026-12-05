@@ -994,7 +994,7 @@ statusCmd
   .option("--max-tokens <n>", "Bootstrap maxTokens cap when --bootstrap is set", "4000")
   .action(async function (this: Command) {
     const opts = this.optsWithGlobals();
-    const { healthy, baseUrl, healthData } = await fetchHealthDetail(opts);
+    const { healthy, baseUrl, healthData, detailSigner } = await fetchHealthDetail(opts);
 
     // `flair status deep` reports the same local install warnings as plain status.
     const localWarnings = [...localOpsApiWarnings(baseUrl), ...localKeyModeWarnings(baseUrl)];
@@ -1050,6 +1050,8 @@ statusCmd
           try {
             const json = await instanceRestRequest(endpoints, credential, "POST", "/BootstrapMemories", { agentId, maxTokens }, {
               agentId: opts.agent || process.env.FLAIR_AGENT_ID,
+              // After a refusal, the key that signed the /HealthDetail read signs its own agent's bootstrap (flair#3232).
+              signer: detailSigner,
               ownRecordsOf: agentId,
               onSignedFallback: (signer) => { signedAs = signer; },
               deadlineMs: 15000,

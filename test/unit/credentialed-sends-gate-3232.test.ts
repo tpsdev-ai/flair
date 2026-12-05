@@ -1,9 +1,10 @@
 /**
  * credentialed-sends-gate-3232.test.ts — flair#3232: the CI gate
- * scripts/ci/check-credentialed-sends.mjs. A request whose headers carry an
- * Authorization value is sent from src/ only by src/lib/auth-resolve.ts or
- * src/lib/instance-credential-send.ts, or by a site the allowlist names with a
- * class and a reason. Each case runs the real script against a fixture tree.
+ * scripts/ci/check-credentialed-sends.mjs. A send in src/, in one of the
+ * source forms the script lists, whose headers carry an Authorization value
+ * passes only in src/lib/auth-resolve.ts or src/lib/instance-credential-send.ts,
+ * or at a site the allowlist names with a class and a reason. Each case runs
+ * the real script against a fixture tree.
  */
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";

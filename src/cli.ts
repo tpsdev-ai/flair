@@ -141,6 +141,7 @@ import {
   KeyLoadError,
   isLocalBase,
   authedRequest,
+  type AgentSigner,
   type RequestDeadlineSource,
 } from "./lib/auth-resolve.js";
 import { forgetCommandInstanceGuards, InstanceGuardRefusal, isLoopbackHostname } from "./lib/guarded-instance-fetch.js";
@@ -5449,6 +5450,8 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
   healthData: any | null;
   /** The base URL whose /Health probe got a 401 response, when no probed /Health succeeded. */
   unauthorizedUrl: string | null;
+  /** The agent and key file whose signed /HealthDetail request got a 2xx answer after a refused credential (flair#3232). */
+  detailSigner?: AgentSigner;
 }> {
   const port = resolveHttpPort(opts);
   // --target takes precedence, then --url, then FLAIR_TARGET, then FLAIR_URL, then localhost
@@ -5459,6 +5462,7 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
   // no credential, and a 401 is not retried with one. A 401 is reported as
   // a 401 only when no probed /Health succeeds.
   let unauthorizedUrl: string | null = null;
+  let detailSigner: AgentSigner | undefined;
 
   try {
     const res = await fetch(`${baseUrl}/Health`, { signal: AbortSignal.timeout(5000) });
@@ -5506,6 +5510,7 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
           ? (signingAgentIdOverride ?? undefined)
           : (opts.agent || process.env.FLAIR_AGENT_ID),
         agentIdSource: signingAgentSource,
+        onSignedFallback: (signer) => { detailSigner = signer; },
       });
     } catch (err) {
       // No credential tier resolved a verified read — healthData stays
@@ -5516,7 +5521,7 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
     }
   }
 
-  return { healthy, baseUrl, healthData, unauthorizedUrl };
+  return { healthy, baseUrl, healthData, unauthorizedUrl, detailSigner };
 }
 
 // ─── flair status ────────────────────────────────────────────────────────────

@@ -13,17 +13,20 @@
   remote destination is decided from the URLs of its HTTP and ops endpoints and the credential's
   source, with no OS reads.
 
-  When the check refuses, the refused Basic or Bearer header is not sent. A credential from the
-  environment or `~/.flair/admin-pass` is then replaced by an agent key's Ed25519 signature (the
-  pinned agent's key, else a key in `~/.flair/keys` that loads), after a warning that names the
-  refusal, and the request is sent signed. A signed request gets the same answer only for the
-  signing agent's own records; another agent's records need admin credentials. The credential is
-  not replaced when no agent key loads, when nothing this CLI can see listens on the HTTP port,
-  when the request goes to the Harper operations API (for example `flair keys prune`'s read of the
-  Instance rows), when `flair backup`, `flair export`, `flair import` or `flair restore` sends it
-  (signed, a backup or export would hold only the signing agent's records and still report
-  success, and an import or restore would write as that agent), or when the command resolved the
-  password itself and passes it to the shared request path as an explicit password (for example
+  When the check refuses, the refused Basic or Bearer header is not sent. Except in the cases
+  listed next, a credential from the environment or `~/.flair/admin-pass` is then replaced by an
+  agent key's Ed25519 signature (the pinned agent's key, else the keys in `~/.flair/keys` that
+  load, tried in name order), after a warning that names the refusal, and the request is sent
+  signed. `flair status deep --bootstrap` signs its bootstrap requests only with the key that
+  signed its `/HealthDetail` read (else the pinned agent's), and only for that agent's own
+  bootstrap. The credential is not replaced when no agent key loads, when nothing this CLI can
+  see listens on the HTTP port, when the request goes to the Harper operations API (for example
+  `flair keys prune`'s read of the Instance rows), when `flair backup`, `flair export`,
+  `flair import` or `flair restore` sends it (signed, a backup or export would hold only the
+  signing agent's records and still report success, and an import or restore would write as that
+  agent), when `flair status deep --bootstrap` has no such key for a bootstrap request, or when
+  the command resolved the password itself and passes it to the shared request path as an
+  explicit password (for example
   `flair idp test`, `flair rem restore --apply` and the launchd credential check). A password given
   with `--admin-pass` or `--admin-pass-file` is never replaced. When there is no replacement, or
   the instance rejects the signature of every key tried, the refusal, which names the actor, its

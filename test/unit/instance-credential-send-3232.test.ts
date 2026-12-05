@@ -7,7 +7,8 @@
  *     thrown with nothing sent, and nothing else is tried.
  *   - A REST send whose ambient credential the guard refuses goes out with an
  *     agent signature instead; one whose credential this command was given
- *     does not.
+ *     does not. With `ownRecordsOf`, only the signer the caller names (`signer`,
+ *     else the pinned `agentId`) signs, and only for that agent's own record.
  *   - The signed request never follows a redirect, and a signature the
  *     instance rejects ends in the guard's refusal.
  *   - A credential this command was given is named on stderr, by destination
@@ -33,6 +34,7 @@ import {
   instanceOpsFetch,
   instanceOpsFetcher,
   instanceRestRequest,
+  SignedFallbackOtherAgent,
   type InstanceCredential,
 } from "../../src/lib/instance-credential-send.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
@@ -215,6 +217,112 @@ describe("a REST send: a refused ambient credential yields to a signature, a giv
 });
 
 // ─── what follows a signature the instance rejects ───────────────────────────
+
+describe("authedRequest's onSignedFallback names the agent and key file whose signed request got a 2xx answer", () => {
+  test("the pinned agent's key", async () => {
+    resetCommandInstanceGuards({ io: foreignHost().darwin() });
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    recordFetch();
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    const keysDir = writeAgentKey("agent-b");
+    const reported: Array<{ agentId: string; keyPath: string }> = [];
+    await authedRequest("GET", "/HealthDetail", undefined, { ...LOCAL, agentId: "agent-b", agentIdSource: "env", keysDir, onSignedFallback: (signer) => reported.push(signer) });
+    expect(reported).toEqual([{ agentId: "agent-b", keyPath: join(keysDir, "agent-b.key") }]);
+  });
+
+  test("a keys-directory key, after an earlier key's signature is rejected", async () => {
+    resetCommandInstanceGuards({ io: foreignHost().darwin() });
+    process.env.FLAIR_ADMIN_PASS = "stub-pass";
+    let seen = 0;
+    recordFetch((url) => url.endsWith("/HealthDetail") && seen++ === 0
+      ? Response.json({ error: "unknown_agent" }, { status: 401 })
+      : Response.json({}));
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    writeAgentKey("agent-a");
+    const keysDir = writeAgentKey("agent-b");
+    const reported: Array<{ agentId: string; keyPath: string }> = [];
+    await authedRequest("GET", "/HealthDetail", undefined, { ...LOCAL, keysDir, onSignedFallback: (signer) => reported.push(signer) });
+    expect(reported).toEqual([{ agentId: "agent-b", keyPath: join(keysDir, "agent-b.key") }]);
+  });
+});
+
+describe("ownRecordsOf: only the signer the caller names signs, and only for its own record", () => {
+  /** Two loadable keys, agent-a and agent-b, in one keys directory. */
+  function twoKeys(): string {
+    writeAgentKey("agent-a");
+    return writeAgentKey("agent-b");
+  }
+  const signedAs = (authorization: string | null) => (authorization ?? "").split(" ")[1]?.split(":")[0];
+
+  test("a named signer that is not the first key by name: the owner's request is signed as that signer, and onSignedFallback names it", async () => {
+    resetCommandInstanceGuards({ io: foreignHost().darwin() });
+    const calls = recordFetch();
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    const keysDir = twoKeys();
+    const reported: string[] = [];
+    const body = await instanceRestRequest(ENDPOINTS, AMBIENT, "POST", "/BootstrapMemories", { agentId: "agent-b" }, {
+      keysDir, ownRecordsOf: "agent-b", signer: { agentId: "agent-b", keyPath: join(keysDir, "agent-b.key") },
+      onSignedFallback: (signer) => reported.push(signer),
+    });
+    expect(body).toEqual({});
+    expect(calls.map((c) => [c.url, scheme(c.authorization), signedAs(c.authorization)])).toEqual([[`${LOCAL.baseUrl}/BootstrapMemories`, "TPS-Ed25519", "agent-b"]]);
+    expect(reported).toEqual(["agent-b"]);
+  });
+
+  test("another agent's record: SignedFallbackOtherAgent names the signer, and nothing is sent", async () => {
+    resetCommandInstanceGuards({ io: foreignHost().darwin() });
+    const calls = recordFetch();
+    const keysDir = twoKeys();
+    const reported: string[] = [];
+    let thrown: unknown;
+    try {
+      await instanceRestRequest(ENDPOINTS, AMBIENT, "POST", "/BootstrapMemories", { agentId: "agent-a" }, {
+        keysDir, ownRecordsOf: "agent-a", signer: { agentId: "agent-b", keyPath: join(keysDir, "agent-b.key") },
+        onSignedFallback: (signer) => reported.push(signer),
+      });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(SignedFallbackOtherAgent);
+    expect((thrown as SignedFallbackOtherAgent).signer).toBe("agent-b");
+    expect((thrown as SignedFallbackOtherAgent).owner).toBe("agent-a");
+    expect(calls).toEqual([]);
+    expect(reported).toEqual([]);
+  });
+
+  test("a pinned agent and no named signer: signed as the pinned agent for its own record", async () => {
+    resetCommandInstanceGuards({ io: foreignHost().darwin() });
+    const calls = recordFetch();
+    spyOn(process.stderr, "write").mockImplementation(() => true);
+    const keysDir = twoKeys();
+    await instanceRestRequest(ENDPOINTS, AMBIENT, "POST", "/BootstrapMemories", { agentId: "agent-b" }, { keysDir, agentId: "agent-b", ownRecordsOf: "agent-b" });
+    expect(calls.map((c) => [scheme(c.authorization), signedAs(c.authorization)])).toEqual([["TPS-Ed25519", "agent-b"]]);
+  });
+
+  test("no named signer and no pinned agent: the original refusal, and nothing is sent, though loadable keys are in the directory", async () => {
+    resetCommandInstanceGuards({ io: foreignHost().darwin() });
+    const calls = recordFetch();
+    const keysDir = twoKeys();
+    const refusal = await refusalOf(instanceRestRequest(ENDPOINTS, AMBIENT, "POST", "/BootstrapMemories", { agentId: "agent-a" }, { keysDir, ownRecordsOf: "agent-a" }));
+    expect(refusal.message).toContain("refusing to send the admin credential");
+    expect(calls).toEqual([]);
+  });
+
+  test("a named signer whose key file does not load: the original refusal, and nothing is sent", async () => {
+    resetCommandInstanceGuards({ io: foreignHost().darwin() });
+    const calls = recordFetch();
+    const keysDir = tempDir("flair-3232-helper-keys-");
+    writeFileSync(join(keysDir, "agent-a.key"), "not a key", { mode: 0o600 });
+    const reported: string[] = [];
+    const refusal = await refusalOf(instanceRestRequest(ENDPOINTS, AMBIENT, "POST", "/BootstrapMemories", { agentId: "agent-a" }, {
+      keysDir, ownRecordsOf: "agent-a", signer: { agentId: "agent-a", keyPath: join(keysDir, "agent-a.key") },
+      onSignedFallback: (signer) => reported.push(signer),
+    }));
+    expect(refusal.message).toContain("refusing to send the admin credential");
+    expect(calls).toEqual([]);
+    expect(reported).toEqual([]);
+  });
+});
 
 describe("after a refusal, a signature the instance rejects ends in the refusal", () => {
   const viaAuthedRequest = (keysDir: string) =>
