@@ -13,7 +13,9 @@
  *     number, integer, boolean, array, object; a type list allows any of them),
  *     and an array's items match `items.type` when it declares one;
  *   - when the schema declares an `id` argument, it is a non-empty string (ids
- *     address one record).
+ *     address one record);
+ *   - a string argument whose property declares `minLength` or `maxLength`
+ *     has a JavaScript `length` within them.
  * Properties the schema does not declare, and enum values, are left to the
  * tool, as before. withoutNullArguments() then drops null-valued properties so
  * a tool never forwards a null where its schema declares a type.
@@ -63,6 +65,14 @@ export function checkToolArguments(schema: any, args: unknown): string | null {
     if (Array.isArray(v) && prop?.items?.type !== undefined) {
       const bad = v.findIndex((item) => !matchesAny(item, prop.items.type));
       if (bad >= 0) return `argument "${name}" item ${bad} must be of type ${prop.items.type}`;
+    }
+    if (typeof v === "string") {
+      if (typeof prop?.minLength === "number" && v.length < prop.minLength) {
+        return `argument "${name}" length must be at least ${prop.minLength}`;
+      }
+      if (typeof prop?.maxLength === "number" && v.length > prop.maxLength) {
+        return `argument "${name}" length must be at most ${prop.maxLength}`;
+      }
     }
   }
   if ("id" in props && obj.id !== undefined && obj.id !== null

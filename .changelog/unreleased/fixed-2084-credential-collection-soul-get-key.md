@@ -1,0 +1,6 @@
+- **`GET /Credential/` answers collection reads, and `soul_get` refuses invalid keys with an argument error.**
+  A collection read returns an agent's own credentials, and other principals'
+  credentials to an administrator, without token hashes; a query that selects
+  `tokenHash` is refused with 400. `soul_get` takes a `key` of 1 to 256
+  characters on native `/mcp` and stdio `flair-mcp`; an empty, longer or
+  non-string key gets an argument error (-32602).

@@ -42,21 +42,31 @@ describe("current-policy coverage contract", () => {
 
   test("the pinned required cases are exactly the defined cases, each named by a manifest", () => {
     expect(requiredCaseDiffs(manifest())).toEqual([]);
-    expect(REQUIRED_CASES.length).toBe(111);
-    expect(requiredCaseIds(["Agent", "Credential", "Memory", "Soul"], REQUIRED_CASES, "rest").length + requiredCaseIds(["WorkspaceState", "MemoryHostSource", "InstructionVersion", "SemanticSearch", "BootstrapMemories", "MemoryMaintenance"], REQUIRED_CASES, "rest").length).toBe(85);
+    expect(REQUIRED_CASES.length).toBe(120);
+    expect(requiredCaseIds(["Agent", "Credential", "Memory", "Soul"], REQUIRED_CASES, "rest").length + requiredCaseIds(["WorkspaceState", "MemoryHostSource", "InstructionVersion", "SemanticSearch", "BootstrapMemories", "MemoryMaintenance"], REQUIRED_CASES, "rest").length).toBe(90);
     expect(requiredCaseIds(STREAM_REGISTRATIONS, REQUIRED_CASES, "stream").length).toBe(10);
     expect(requiredCaseIds(PROTOCOL_REGISTRATIONS).length).toBe(14);
-    expect(requiredCaseIds(["mcp"]).length).toBe(2);
-    expect(requiredCaseIds(CASED_REGISTRATIONS).length).toBe(109);
+    expect(requiredCaseIds(["mcp"]).length).toBe(4);
+    expect(requiredCaseIds(["stdio"]).length).toBe(2);
+    expect(requiredCaseIds(CASED_REGISTRATIONS).length).toBe(114);
   });
 
   test("the protocol cases are marked in the surface manifest, and the A2A cases also in the registration coverage", () => {
     const surface = committedSurfaceManifest();
     const mcp = PROTOCOL_CASES.filter((c) => c.registration === "mcp").map((c) => c.id);
-    expect(mcp).toEqual(["mcp:tools/call:memory_search-scoped", "mcp:tools/call:memory_search-unscoped-refused"]);
+    expect(mcp).toEqual([
+      "mcp:tools/call:memory_search-scoped",
+      "mcp:tools/call:memory_search-unscoped-refused",
+      "mcp:tools/call:soul_get-own-key",
+      "mcp:tools/call:soul_get-invalid-key-refused",
+    ]);
     for (const form of ["native-text", "native-structured"]) {
-      expect((surface.entries["native-tool:memory_search"].forms[form] as { cases?: string[] }).cases).toEqual(mcp);
+      expect((surface.entries["native-tool:memory_search"].forms[form] as { cases?: string[] }).cases).toEqual(mcp.slice(0, 2));
+      expect((surface.entries["native-tool:soul_get"].forms[form] as { cases?: string[] }).cases).toEqual(mcp.slice(2));
     }
+    const stdio = PROTOCOL_CASES.filter((c) => c.registration === "stdio").map((c) => c.id);
+    expect(stdio).toEqual(["stdio:tools/call:soul_get-own-key", "stdio:tools/call:soul_get-invalid-key-refused"]);
+    expect((surface.entries["stdio-tool:soul_get"].forms["stdio-text"] as { cases?: string[] }).cases).toEqual(stdio);
     for (const reg of PROTOCOL_REGISTRATIONS) {
       expect(manifest().resources[reg].coverage!.post.cases).toEqual(PROTOCOL_CASES.filter((c) => c.registration === reg).map((c) => c.id));
     }
@@ -112,7 +122,7 @@ describe("current-policy coverage contract", () => {
   });
 
   test("the REST and stream forms partition the required and the named cases", () => {
-    const registrations = [...CASED_REGISTRATIONS, "mcp"];
+    const registrations = [...CASED_REGISTRATIONS, "mcp", "stdio"];
     const rest = requiredCaseIds(registrations, REQUIRED_CASES, "rest");
     const stream = requiredCaseIds(registrations, REQUIRED_CASES, "stream");
     expect([...rest, ...stream].sort()).toEqual([...REQUIRED_CASES].sort());

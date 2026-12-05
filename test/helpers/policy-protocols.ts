@@ -6,14 +6,19 @@
  *     and an Accept header, reading the body as it arrives (a JSON answer or
  *     server-sent events) for a bounded time;
  *   - catchupReads: the catch-up reads recorded by the read probe a composed
- *     component carries (test/fixtures/catchup-read-probe-2688/probe.js).
+ *     component carries (test/fixtures/catchup-read-probe-2688/probe.js);
+ *   - openStdio: the built stdio MCP adapter (packages/flair-mcp/dist) run as
+ *     one fixture principal against the fixture's Harper, for tools/call.
  *
  * A request that gets no response headers throws StreamPrerequisiteError: a
  * check that never had an answer observed nothing.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Caller, PolicyFixture } from "./current-policy-fixture";
+import { fileURLToPath } from "node:url";
+import type { Caller, PolicyFixture, Principal } from "./current-policy-fixture";
 import { assertOwnInstance } from "./own-harper-instance";
 import { StreamPrerequisiteError } from "./policy-streams";
 import { CATCHUP_READ_PROBE } from "./component-with-replay-probe";
@@ -44,6 +49,104 @@ export async function mcpCall(f: PolicyFixture, token: string, tool: string, arg
     throw new StreamPrerequisiteError(`POST /mcp tools/call ${tool}: no answer (${(err as Error).name})`);
   }
   return { rpcId, status: res.status, text: await res.text(), challenge: res.headers.get("www-authenticate") };
+}
+
+/** The stdio adapter package; its dist/ is built before the integration lane runs. */
+const STDIO_PACKAGE_DIR = fileURLToPath(new URL("../../packages/flair-mcp", import.meta.url));
+
+/** A stdio tools/call answer: its text blocks joined, and whether it is an error result. */
+export interface StdioAnswer {
+  isError: boolean;
+  text: string;
+  /** The whole JSON-RPC message. */
+  raw: string;
+}
+
+export interface StdioSession {
+  call(tool: string, args: Record<string, unknown>): Promise<StdioAnswer>;
+  /** Sends SIGTERM to the adapter and removes its scratch home. */
+  close(): void;
+}
+
+/**
+ * Start the stdio MCP adapter as `agent` against the fixture's Harper (a
+ * scratch HOME holding the agent's signing key) and initialize the session.
+ * A request without an answer in 30 s throws StreamPrerequisiteError.
+ */
+export async function openStdio(f: PolicyFixture, agent: Principal): Promise<StdioSession> {
+  assertOwnInstance(f.harper);
+  const entry = join(STDIO_PACKAGE_DIR, "dist", "index.js");
+  if (!existsSync(entry)) throw new StreamPrerequisiteError(`the stdio adapter is not built (${entry} is missing; run bun run build in packages/flair-mcp)`);
+  const home = mkdtempSync(join(tmpdir(), "flair-policy-stdio-"));
+  const keyPath = join(home, `${agent.id}.key`);
+  writeFileSync(keyPath, Buffer.from(agent.secretKey.slice(0, 32)));
+  chmodSync(keyPath, 0o600);
+  const child = spawn("node", [entry], {
+    cwd: STDIO_PACKAGE_DIR,
+    env: { PATH: process.env.PATH ?? "", HOME: home, FLAIR_URL: f.harper.httpURL, FLAIR_AGENT_ID: agent.id, FLAIR_KEY_PATH: keyPath, FLAIR_MCP_PARENT_POLL_MS: "30000" },
+    stdio: ["pipe", "pipe", "pipe"],
+    timeout: 120_000,
+  });
+  const close = () => {
+    child.kill("SIGTERM");
+    rmSync(home, { recursive: true, force: true });
+  };
+  let buf = "";
+  let stderr = "";
+  let seq = 0;
+  const waiting = new Map<number, (msg: any, raw: string) => void>();
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (c: string) => {
+    if (stderr.length < 20_000) stderr += c;
+  });
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    buf += chunk;
+    for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      let msg: any;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const cb = typeof msg?.id === "number" ? waiting.get(msg.id) : undefined;
+      if (cb) {
+        waiting.delete(msg.id);
+        cb(msg, line);
+      }
+    }
+  });
+  const request = (method: string, params: unknown) => new Promise<{ msg: any; raw: string }>((resolve, reject) => {
+    const id = ++seq;
+    const t = setTimeout(() => {
+      waiting.delete(id);
+      reject(new StreamPrerequisiteError(`stdio ${method}: no answer in 30000 ms; stderr: ${stderr.slice(-400)}`));
+    }, 30_000);
+    waiting.set(id, (msg, raw) => {
+      clearTimeout(t);
+      resolve({ msg, raw });
+    });
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  });
+  try {
+    const init = await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "current-policy", version: "1" } });
+    if (!init.msg?.result) throw new StreamPrerequisiteError(`stdio initialize answered ${init.raw.slice(0, 300)}; stderr: ${stderr.slice(-400)}`);
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  } catch (err) {
+    close();
+    throw err;
+  }
+  return {
+    async call(tool, args) {
+      const { msg, raw } = await request("tools/call", { name: tool, arguments: args });
+      if (msg?.error) return { isError: true, text: `${msg.error.code} ${msg.error.message ?? ""}`, raw };
+      const parts = Array.isArray(msg?.result?.content) ? msg.result.content : [];
+      return { isError: msg?.result?.isError === true, text: parts.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("\n"), raw };
+    },
+    close,
+  };
 }
 
 /** One server-sent events frame: its `event:` name, its `data:` (parsed when JSON), or a comment. */

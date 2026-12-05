@@ -28,8 +28,12 @@ function propToZod(prop: JsonSchemaProperty): ZodTypeAny {
     return z.enum([first, ...rest] as [string, ...string[]]);
   }
   switch (prop.type) {
-    case "string":
-      return z.string();
+    case "string": {
+      let t = z.string();
+      if (typeof prop.minLength === "number") t = t.min(prop.minLength);
+      if (typeof prop.maxLength === "number") t = t.max(prop.maxLength);
+      return t;
+    }
     case "number":
       return z.coerce.number();
     case "boolean":

@@ -20,6 +20,9 @@ export interface JsonSchemaObject {
 export interface JsonSchemaProperty {
   type?: string;
   description?: string;
+  /** For a string: its least and greatest JavaScript `length`. */
+  minLength?: number;
+  maxLength?: number;
   enum?: string[];
   items?: { type?: string };
   default?: unknown;
@@ -107,6 +110,13 @@ export const DURABILITY_TIER_GUARANTEES: readonly string[] = [
 /** The one-sentence limit every durability tier shares. */
 export const DURABILITY_CAVEAT =
   "No tier adds a flush, fsync, backup or replica acknowledgement: an explicit delete (owner or admin) or a store failure can end any of them.";
+
+/**
+ * The greatest `soul_get` key length. soul_get looks up `${agentId}:${key}`,
+ * and Harper 5.3.6 refuses a primary key over 1978 bytes
+ * (dist/resources/Table.js, MAX_KEY_BYTES and checkValidId).
+ */
+export const SOUL_KEY_MAX_LENGTH = 256;
 
 export const TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
   {
@@ -583,7 +593,9 @@ export const TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
       "properties": {
         "key": {
           "type": "string",
-          "description": "Entry key"
+          "minLength": 1,
+          "maxLength": SOUL_KEY_MAX_LENGTH,
+          "description": `Entry key, 1 to ${SOUL_KEY_MAX_LENGTH} characters`
         }
       },
       "required": [

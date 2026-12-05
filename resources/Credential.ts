@@ -41,6 +41,24 @@ function nonAdminWriteRefusal(stored: any, next: any, callerId: string): Respons
   return null;
 }
 
+/** Whether a query's `select` names `tokenHash` (Harper's string, list and array forms). */
+function selectsTokenHash(select: unknown): boolean {
+  if (typeof select === "string") return select === "tokenHash";
+  return Array.isArray(select) && select.some((p: any) => (p?.name ?? p) === "tokenHash");
+}
+
+/** Collection read rows; a record row is returned without its `tokenHash`. */
+async function* withoutTokenHashes(rows: AsyncIterable<any> | Iterable<any>) {
+  for await (const row of rows) {
+    if (row && typeof row === "object" && !Array.isArray(row)) {
+      const { tokenHash, ...safe } = row;
+      yield safe;
+    } else {
+      yield row;
+    }
+  }
+}
+
 /** A write body the resource treats as one record: a non-null object that is not an array. */
 function isRecordBody(content: unknown): content is Record<string, unknown> {
   return content != null && typeof content === "object" && !Array.isArray(content);
@@ -187,7 +205,21 @@ export class Credential extends (databases as any).flair.Credential {
     return credentialScopedSearch(auth.agentId, query, (q: any) => super.search(q));
   }
 
-  async get() {
+  async get(target?: any) {
+    // A collection read (`GET /Credential/`, with or without a query) arrives
+    // as a RequestTarget with `isCollection === true`; search() answers it
+    // under its owner scope, and record rows are returned without token hashes.
+    // A query that selects tokenHash is refused.
+    if (target && typeof target === "object" && target.isCollection) {
+      if (selectsTokenHash(target.select)) {
+        return new Response(JSON.stringify({ error: "tokenHash cannot be selected" }), {
+          status: 400, headers: { "content-type": "application/json" },
+        });
+      }
+      const rows = await this.search(target);
+      if (rows instanceof Response) return rows;
+      return withoutTokenHashes(rows);
+    }
     const result = await super.get();
     if (!result) return result;
 

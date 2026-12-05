@@ -27,4 +27,16 @@ describe("jsonSchemaToZodShape", () => {
     expect(shape.type.parse("session")).toBe("session");
     expect(shape.tags.parse(["a", "b"])).toEqual(["a", "b"]);
   });
+
+  test("a string's minLength and maxLength bound its length", () => {
+    const shape = jsonSchemaToZodShape({
+      type: "object",
+      properties: { key: { type: "string", minLength: 1, maxLength: 3 } },
+      required: ["key"],
+    });
+    expect(shape.key.parse("a")).toBe("a");
+    expect(shape.key.parse("abc")).toBe("abc");
+    expect(shape.key.safeParse("").success).toBe(false);
+    expect(shape.key.safeParse("abcd").success).toBe(false);
+  });
 });
