@@ -530,13 +530,17 @@ export async function createDataSnapshot(
   dataDir: string,
   snapshotRoot: string = UPGRADE_SNAPSHOT_ROOT,
 ): Promise<{ path: string; bytes: number }> {
-  ensureSafeSnapshotRoot(snapshotRoot);
-  const snapshotPath = join(snapshotRoot, upgradeSnapshotFileName());
-  // Pack into an owner-only temporary file in the same directory (same
+  // An empty path would resolve to the current directory; refuse it.
+  if (snapshotRoot === "") throw new Error("refusing an empty snapshot directory path; pass the directory to write the snapshot to");
+  // Normalized once, so the path checked below is the path written to.
+  const root = resolve(snapshotRoot);
+  ensureSafeSnapshotRoot(root);
+  const snapshotPath = join(root, upgradeSnapshotFileName());
+  // Pack into a temporary file in the same directory (same
   // filesystem, so the rename below is atomic) and only publish it under the
   // snapshot name once packing succeeds. The `.partial-` prefix keeps it out
   // of the `flair-data-*.tar.gz` names that list and prune read.
-  const tempPath = join(snapshotRoot, dataSnapshotFsForTests?.tempName?.() ?? `.partial-${randomBytes(8).toString("hex")}`);
+  const tempPath = join(root, dataSnapshotFsForTests?.tempName?.() ?? `.partial-${randomBytes(8).toString("hex")}`);
   const closeTemp = dataSnapshotFsForTests?.close ?? closeSync;
   const statSize = dataSnapshotFsForTests?.statSize ?? ((path: string) => statSync(path).size);
   const unlinkTemp = dataSnapshotFsForTests?.unlink ?? unlinkSync;
@@ -590,9 +594,11 @@ export async function createDataSnapshot(
   try {
     // Create the file owner-only up front (mode 0600) — the archive can
     // contain 0600 key/admin-pass material, and the rename preserves this
-    // inode's mode, so in a snapshot directory only its owner can write
-    // (which ensureSafeSnapshotRoot requires above where process.getuid
-    // exists) the final file is never broader than this for a moment.
+    // inode's mode, so the final file is never broader than this for a
+    // moment when the snapshot directory and every directory above it can be
+    // written only by their owners; ensureSafeSnapshotRoot checks the
+    // snapshot directory itself (its owner and write bits where
+    // process.getuid exists), not its parents.
     const fd = openSync(tempPath, "wx", 0o600);
     tempCreated = true;
     closeTemp(fd);
