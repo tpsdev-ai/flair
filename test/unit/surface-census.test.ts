@@ -7,11 +7,14 @@ import { join } from "node:path";
 import {
   A2A_DISPATCH_SHAPES,
   NATIVE_DISPATCH_SHAPES,
+  STDIO_LIST_PAGES,
+  SURFACE_FORMS,
   SurfaceCensusError,
   a2aDispatchMethods,
   compareSurface,
   coverageContractDiffs,
   eventStreamLabel,
+  listStdioTools,
   nativeDispatchMethods,
   oauthDispatchActions,
   refusalCases,
@@ -89,7 +92,7 @@ function observationFrom(m: SurfaceManifest): SurfaceObservation {
       actions: of("oauth-action").map(([k]) => k).filter((k) => !k.endsWith(")")),
       gated: Object.fromEntries(of("oauth-action").filter(([k]) => !k.endsWith(")")).map(([k, e]) => [k, e.requiresMcpOauth === true])),
       witness: Object.fromEntries(
-        of("oauth-action").map(([k, e]) => [k, { "enabled-state": stateWitness(e, "enabled-state")!, "disabled-state": stateWitness(e, "disabled-state")! }]),
+        of("oauth-action").map(([k, e]) => [k, Object.fromEntries(SURFACE_FORMS["oauth-action"].map((s) => [s, stateWitness(e, s)!]))]),
       ),
     },
     refusals: Object.fromEntries(refusalCases(m).map((c) => [`${c.id} ${c.form} ${c.credential}`, { answer: c.answer, stored: "unchanged" }])),
@@ -299,11 +302,31 @@ export async function handleMCPGet(action, request, target, mcpConfig) {
     });
     const ungated = OAUTH.replace("if (!mcpConfig?.enabled) { return { status: 404 }; }\n  if (action === 'authorize')", "if (action === 'authorize')");
     expect(oauthDispatchActions(ungated, "o.js").gated["GET authorize"]).toBe(false);
+    const fallsThrough = OAUTH.replace("if (!mcpConfig?.enabled) { return { status: 404 }; }\n  if (action === 'authorize')", "if (!mcpConfig?.enabled) { log('disabled'); }\n  if (action === 'authorize')");
+    expect(oauthDispatchActions(fallsThrough, "o.js").gated["GET authorize"]).toBe(false);
   });
   test("an unreadable OAuth dispatch is refused by code", () => {
     expect(codeOf(() => oauthDispatchActions(OAUTH.replace("return { status: 404 };\n}\nexport async function handleMCPGet", "return other(action);\n}\nexport async function handleMCPGet"), "o.js"))).toBe("oauth-dispatch-unreadable");
     expect(codeOf(() => oauthDispatchActions(OAUTH.replace("handleMCPGet", "handleOther"), "o.js"))).toBe("oauth-dispatch-unreadable");
     expect(codeOf(() => oauthDispatchActions(OAUTH + OAUTH.split("export async function handleMCPGet")[0], "o.js"))).toBe("oauth-dispatch-unreadable");
+  });
+});
+
+describe("stdio tool listing", () => {
+  const pages = (n: number) => async ({ cursor }: { cursor?: string }) => {
+    const page = cursor ? Number(cursor) : 0;
+    return { result: { tools: [{ name: `tool_${page}` }], nextCursor: page + 1 < n ? String(page + 1) : undefined } };
+  };
+  test("every page is listed, and a nextCursor left after the last read page throws", async () => {
+    expect(await listStdioTools(pages(STDIO_LIST_PAGES))).toHaveLength(STDIO_LIST_PAGES);
+    let code = "no error";
+    try {
+      await listStdioTools(pages(STDIO_LIST_PAGES + 1));
+    } catch (err) {
+      if (!(err instanceof SurfaceCensusError)) throw err;
+      code = err.code;
+    }
+    expect(code).toBe("stdio-unavailable");
   });
 });
 
@@ -410,6 +433,20 @@ describe("surface comparison", () => {
     const m = manifest();
     (m.entries["oauth-action:POST register"].forms["enabled-state"] as any).sameAs = "oauth-action:POST (missing)";
     expect(coverageContractDiffs(m)).toEqual(["coverage entry oauth-action:POST register form enabled-state answers like oauth-action:POST (missing), which is not an entry"]);
+    (m.entries["oauth-action:POST register"].forms["enabled-state"] as any).sameAs = "oauth-action:POST register";
+    expect(coverageContractDiffs(m)).toEqual(["coverage entry oauth-action:POST register form enabled-state answers like itself"]);
+  });
+  test("an action the MCP OAuth flag does not block, with the same provider configuration, is named", () => {
+    const o = observationFrom(manifest());
+    const enabled = o.oauth.witness["GET authorize"]["enabled-state"];
+    expect(o.oauth.witness["GET authorize"]["flag-off-state"]).not.toBe(enabled);
+    o.oauth.witness["GET authorize"]["flag-off-state"] = enabled;
+    expect(compareSurface(o, manifest())).toEqual([
+      `OAuth action GET authorize in the flag-off-state answers "${enabled}", not the answer of oauth-action:GET (unlisted) ("HTTP 404 Not found"): it is no longer unwitnessed`,
+    ]);
+    const m = manifest();
+    m.entries["oauth-action:POST token"].forms["flag-off-state"] = { disposition: "exercised", witness: "HTTP 404 Not found" };
+    expect(coverageContractDiffs(m)).toEqual(["coverage entry oauth-action:POST token requires MCP OAuth, but its flag-off-state does not answer like oauth-action:POST (unlisted)"]);
   });
   test("a refusal-only witness that changes storage or answers otherwise is named", () => {
     const o = observationFrom(manifest());

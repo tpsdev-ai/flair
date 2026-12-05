@@ -68,9 +68,12 @@ export interface FeedConnection {
   stop(): Promise<void>;
 }
 
-function parseEvents(raw: string): FeedEvent[] {
+/** The events of the frames that a blank line has terminated; a trailing partial frame is not parsed. */
+export function parseEvents(raw: string): FeedEvent[] {
   const out: FeedEvent[] = [];
-  for (const frame of raw.split("\n\n")) {
+  const frames = raw.split("\n\n");
+  frames.pop(); // the text after the last blank line is an unterminated frame (or empty)
+  for (const frame of frames) {
     const data = frame.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("\n");
     if (!data) continue;
     try {

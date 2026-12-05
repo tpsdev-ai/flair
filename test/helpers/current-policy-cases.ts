@@ -917,6 +917,7 @@ export const COMPOSITION_CASES: readonly PolicyCase[] = [
     async run(f) {
       const orphans = await seedOrphans(f, "own");
       const live = await f.row("MemoryHostSource", f.ids.aPointer);
+      check(live !== "absent", "A's live pointer is absent before A's run");
       const a = await f.request(f.a, "POST", "/MemoryMaintenance/", {});
       check(a.status === 200, `A maintenance answered ${a.status} ${a.text.slice(0, 200)}`);
       check(JSON.parse(a.text).stats?.agent === f.a.id, `A maintenance reports ${a.text.slice(0, 300)}`);
@@ -1200,6 +1201,7 @@ export const STREAM_CASES: readonly PolicyCase[] = [
         await new Promise((r) => setTimeout(r, 300));
         const answer = { status: feed.status, text: feed.text() };
         for (const m of [forbidden.marker, f.markers.bPrivate]) carriesNo(answer, m, what);
+        check(!feed.events().some((e) => e.id === forbidden.id || e.id === f.ids.bPrivate), `${what}: an event names B's private row`);
         for (const m of [own.marker, shared.marker, f.markers.aShared, f.markers.bShared]) carries(answer, m, what);
         await deliveredAsCommitted(f, feed, f.a, [own.id, shared.id], what);
       } finally {
@@ -1315,7 +1317,7 @@ interface RpcAnswer extends Answer {
   contentType: string | null;
 }
 
-/** A complete JSON-RPC answer (JSON, or a server-sent events body that ends). */
+/** A complete JSON-RPC answer (JSON, or a server-sent events body that the server ends). */
 async function rpcAnswer(
   f: PolicyFixture,
   caller: Caller,
@@ -1328,7 +1330,7 @@ async function rpcAnswer(
   const c = await openRpc(f, caller, `/${route}`, method, params, accept, 15_000);
   const ended = await c.waitEnded(15_000);
   await c.stop();
-  check(ended, `${what}: the answer did not end within 15000 ms (${c.status} ${c.text().slice(0, 300)})`);
+  check(ended, `${what}: the server did not end the answer; the read was aborted, failed or passed 15000 ms (${c.status} ${c.text().slice(0, 300)})`);
   return { rpcId: c.rpcId, status: c.status, contentType: c.contentType, text: c.text() };
 }
 
@@ -1570,6 +1572,7 @@ function a2aCases(route: A2aRoute): PolicyCase[] {
         let stopped = false;
         try {
           await waitForReads(f, (r) => r.participantId === f.a.id && r.tpsAgent === f.a.id && !r.http && r.at >= since, 2, 3 * A2A_POLL_MS + 5_000);
+          check(stream.open(), `${what}: the stream was no longer open when the client disconnected (${stream.text().slice(0, 300)})`);
           await stream.stop();
           stopped = true;
           streamEvents(stream, f.a.id, everyMarker(f), what);

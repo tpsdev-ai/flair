@@ -23,6 +23,7 @@ import {
   type PolicyCase,
 } from "../helpers/current-policy-cases";
 import { HARPER_PUBLISH_REFUSAL_ANSWER } from "../helpers/harper-access-refusal";
+import { parseEvents } from "../helpers/policy-streams";
 import { REQUIRED_REFUSALS } from "../helpers/required-refusals";
 import { REQUIRED_CASES } from "../helpers/required-cases";
 import type { CensusManifest } from "../helpers/registration-census";
@@ -242,5 +243,13 @@ describe("current-policy coverage contract", () => {
       "required refusal rest-verb:MemoryHostSource post: case MemoryHostSource:post:refused sent no write or publish request with credential admin-agent",
       "required refusal table-publish:InstructionVersion: case InstructionVersion:publish:operator sent no write or publish request with credential operator",
     ]);
+  });
+});
+
+describe("memory feed frames", () => {
+  test("only frames a blank line terminates are parsed as events", () => {
+    const frame = (id: string) => `event: put\ndata: ${JSON.stringify({ id, type: "put", value: { content: `marker-${id}` } })}`;
+    expect(parseEvents(`${frame("a")}\n\n${frame("b")}\n\n`).map((e) => e.id)).toEqual(["a", "b"]);
+    expect(parseEvents(`${frame("a")}\n\n${frame("b")}`).map((e) => e.id)).toEqual(["a"]);
   });
 });

@@ -40,6 +40,12 @@ describe("required refusal-only list", () => {
     const noCase = copy();
     noCase[4] = { ...noCase[4], witnessed: { manifest: "registration", entry: "InstructionVersion", form: "put" } };
     expect(requiredRefusalProblems(noCase)).toEqual(["required refusal rest-verb:InstructionVersion put is witnessed by the registration manifest without a case"]);
+    const otherVerb = copy();
+    otherVerb[4] = { ...otherVerb[4], witnessed: { ...otherVerb[3].witnessed! } };
+    expect(otherVerb[4].id).toBe("rest-verb:InstructionVersion put");
+    expect(requiredRefusalProblems(otherVerb)).toEqual([
+      "required refusal rest-verb:InstructionVersion put is witnessed by InstructionVersion post case InstructionVersion:post:refused, not by its own table and verb",
+    ]);
     const twice = copy();
     twice.push({ ...twice[0] });
     expect(requiredRefusalProblems(twice)).toEqual(["required refusal native-tool:soul_set native-text is listed twice"]);

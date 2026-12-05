@@ -62,4 +62,13 @@ describe("production authentication", () => {
     expect(messageOf(() => initAuthentication("const a = { authentication: { ...base } };", "i.ts"))).toContain("authentication entry is not a literal property");
     expect(new ProductionAuthError("x").name).toBe("ProductionAuthError");
   });
+
+  test("every launch configuration is read, including a shorthand authentication entry", () => {
+    const first = 'const a = JSON.stringify({ authentication: { authorizeLocal: false, enableSessions: true } });\nspawn({ HARPER_SET_CONFIG: a });';
+    expect(initAuthentication(first, "i.ts")).toEqual({ authorizeLocal: false, enableSessions: true });
+    const second = 'const authentication = { authorizeLocal: true, enableSessions: true };\nconst setConfig = JSON.stringify({ authentication });\nwrite({ setConfig });';
+    expect(messageOf(() => initAuthentication(`${first}\n${second}`, "i.ts"))).toContain("i.ts: authentication blocks differ");
+    expect(messageOf(() => initAuthentication(`${first}\nwrite({ setConfig: build() });`, "i.ts"))).toContain("setConfig is not resolved to JSON.stringify of an object literal");
+    expect(messageOf(() => initAuthentication(`${first}\nconst c = JSON.stringify({ rootPath: "/d" });\nspawn({ HARPER_SET_CONFIG: c });`, "i.ts"))).toContain("HARPER_SET_CONFIG carries no authentication entry");
+  });
 });

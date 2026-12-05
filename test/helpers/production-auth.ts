@@ -7,8 +7,10 @@
  * service, with HARPER_SET_CONFIG carrying an `authentication` block. These
  * checks layer the same block on the shared test Harper (startHarper) through
  * its serverEnv, and remove any ambient environment that would override it.
- * initAuthentication() reads every `authentication` block in init.ts, so a
- * change there that the layered block does not follow fails, naming the key;
+ * initAuthentication() reads every `authentication` entry in init.ts, written
+ * out or shorthand, and requires each launch configuration init.ts sets
+ * (HARPER_SET_CONFIG, setConfig) to carry one, so a change there that the
+ * layered block does not follow fails, naming the key;
  * runningAuthentication() reads the started instance's own configuration, so
  * a layer that did not take effect fails the same way.
  */
@@ -65,25 +67,55 @@ function literal(node: ts.Expression, sf: ts.SourceFile, at: string): AuthValue 
   throw new ProductionAuthError(`${at}: authentication value is not a literal: ${node.getText(sf)}`);
 }
 
+/** The properties that carry a launch configuration in init.ts: the env var, and the launchd writer's input. */
+const LAUNCH_CONFIG_KEYS = new Set(["HARPER_SET_CONFIG", "setConfig"]);
+
+function propertyName(n: ts.Node): string | undefined {
+  if (!(ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n))) return undefined;
+  return ts.isIdentifier(n.name) || ts.isStringLiteral(n.name) ? n.name.text : undefined;
+}
+
 /**
  * The `authentication` block `flair init` writes, read from its source. Every
- * `authentication: { ... }` object in the file must be the same literal block.
+ * `authentication` entry in the file, written out or shorthand, must be the
+ * same literal block, and every launch configuration it sets (a
+ * HARPER_SET_CONFIG or setConfig property) must resolve to a
+ * `JSON.stringify({ ... })` of an object with an `authentication` entry.
  */
 export function initAuthentication(source: string, file = INIT_SOURCE): Authentication {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const declared = new Map<string, ts.Expression[]>();
+  const collect = (n: ts.Node): void => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) declared.set(n.name.text, [...(declared.get(n.name.text) ?? []), n.initializer]);
+    ts.forEachChild(n, collect);
+  };
+  collect(sf);
+  const resolve = (e: ts.Expression, at: string): ts.Expression => {
+    if (!ts.isIdentifier(e)) return e;
+    const found = declared.get(e.text) ?? [];
+    if (found.length !== 1) throw new ProductionAuthError(`${at}: ${e.text} does not resolve to one declaration in ${file}`);
+    return found[0];
+  };
   const blocks: { at: string; value: Authentication }[] = [];
   const visit = (n: ts.Node): void => {
-    if (ts.isPropertyAssignment(n) && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name)) && n.name.text === "authentication") {
-      const at = `${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
-      if (!ts.isObjectLiteralExpression(n.initializer)) throw new ProductionAuthError(`${at}: authentication is not an object literal`);
+    const name = propertyName(n);
+    const at = `${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
+    if (name === "authentication") {
+      const init = ts.isPropertyAssignment(n) ? n.initializer : resolve((n as ts.ShorthandPropertyAssignment).name, at);
+      if (!ts.isObjectLiteralExpression(init)) throw new ProductionAuthError(`${at}: authentication is not an object literal`);
       const value: Authentication = {};
-      for (const p of n.initializer.properties) {
+      for (const p of init.properties) {
         if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) {
           throw new ProductionAuthError(`${at}: authentication entry is not a literal property: ${p.getText(sf)}`);
         }
         value[p.name.text] = literal(p.initializer, sf, at);
       }
       blocks.push({ at, value });
+    } else if (name !== undefined && LAUNCH_CONFIG_KEYS.has(name)) {
+      const value = resolve(ts.isPropertyAssignment(n) ? n.initializer : (n as ts.ShorthandPropertyAssignment).name, at);
+      const arg = ts.isCallExpression(value) && value.expression.getText(sf) === "JSON.stringify" && value.arguments[0] ? resolve(value.arguments[0], at) : undefined;
+      if (!arg || !ts.isObjectLiteralExpression(arg)) throw new ProductionAuthError(`${at}: ${name} is not resolved to JSON.stringify of an object literal`);
+      if (!arg.properties.some((p) => propertyName(p) === "authentication")) throw new ProductionAuthError(`${at}: ${name} carries no authentication entry`);
     }
     ts.forEachChild(n, visit);
   };

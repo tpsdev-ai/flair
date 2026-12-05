@@ -101,7 +101,7 @@ export interface ProbeSnapshot {
 
 export interface ValidatedSnapshot extends ProbeSnapshot {
   entries: ProbeEntry[];
-  registrationVersion: number | null;
+  registrationVersion: number;
 }
 
 function describeSnapshot(s: Partial<ProbeSnapshot>): string {
@@ -128,6 +128,9 @@ export function validateSnapshot(raw: unknown, opts: { now?: number; maxAgeMs?: 
   if (!Array.isArray(s.entries) || s.count !== s.entries.length) {
     throw new CensusObservationError("malformed-snapshot", `entry list does not match its count (${describeSnapshot(s)})`);
   }
+  if (typeof s.registrationVersion !== "number" || !Number.isFinite(s.registrationVersion)) {
+    throw new CensusObservationError("malformed-snapshot", `registrationVersion is ${String(s.registrationVersion)}, not a finite number (${describeSnapshot(s)})`);
+  }
   if (s.entries.length === 0) throw new CensusObservationError("empty-registry", "the observed registry has no entries");
   if (!Array.isArray(s.modules) || s.modules.length === 0) {
     throw new CensusObservationError("provenance-unavailable", "the snapshot lists no loaded application module");
@@ -139,7 +142,7 @@ export function validateSnapshot(raw: unknown, opts: { now?: number; maxAgeMs?: 
   if (typeof s.writtenAt !== "number" || now - s.writtenAt > maxAgeMs) {
     throw new CensusObservationError("stale-snapshot", `the newest snapshot is ${now - (s.writtenAt ?? 0)} ms old (limit ${maxAgeMs} ms)`);
   }
-  return { ...s, entries: s.entries, registrationVersion: s.registrationVersion ?? null };
+  return { ...s, entries: s.entries, registrationVersion: s.registrationVersion };
 }
 
 /** Read the observer's output directory once. One file per HTTP worker thread. */
@@ -161,8 +164,8 @@ export function readSnapshotDir(dir: string): unknown[] {
   });
 }
 
-/** Validate every worker's snapshot; workers must agree on the registry. */
-export function censusFromDir(dir: string, opts: { now?: number; maxAgeMs?: number } = {}): ValidatedSnapshot {
+/** Every worker's snapshot, validated; workers must agree on the registry. */
+function agreedSnapshots(dir: string, opts: { now?: number; maxAgeMs?: number }): ValidatedSnapshot[] {
   const snapshots = readSnapshotDir(dir).map((raw) => validateSnapshot(raw, opts));
   const first = JSON.stringify(snapshots[0].entries);
   for (const s of snapshots.slice(1)) {
@@ -170,7 +173,12 @@ export function censusFromDir(dir: string, opts: { now?: number; maxAgeMs?: numb
       throw new CensusObservationError("ambiguous-snapshot", `worker threads ${snapshots[0].threadId} and ${s.threadId} report different registries`);
     }
   }
-  return snapshots[0];
+  return snapshots;
+}
+
+/** Validate every worker's snapshot; workers must agree on the registry. */
+export function censusFromDir(dir: string, opts: { now?: number; maxAgeMs?: number } = {}): ValidatedSnapshot {
+  return agreedSnapshots(dir, opts)[0];
 }
 
 /**
@@ -830,6 +838,7 @@ export function compareMounts(observed: MountCensus, expected: MountCensus | und
     const o = new Map(observed[kind].map((r) => [routeKey(r), r.order]));
     const e = new Map(expected[kind].map((r) => [routeKey(r), r.order]));
     if (o.size !== observed[kind].length) diffs.push(`${state} ${kind}: a host and path appear in more than one chain`);
+    if (e.size !== expected[kind].length) diffs.push(`${state} ${kind}: the manifest lists a host and path more than once`);
     for (const [p, order] of o) {
       if (!e.has(p)) diffs.push(`added ${label(p)} [${order.join(", ")}]`);
       else if (JSON.stringify(order) !== JSON.stringify(e.get(p))) {
@@ -891,10 +900,45 @@ export function assertDisposableInstance(h: HarperInstance): void {
 }
 
 /**
+ * Wait, bounded, until every worker's snapshot was written after `after` (ms
+ * since the epoch), and require each to report the same registrationVersion
+ * and entries as `first`. A snapshot that changed throws incomplete-snapshot;
+ * snapshots not all written after `after` within the bound throw
+ * stale-snapshot.
+ */
+export async function snapshotUnchangedAfter(
+  dir: string,
+  first: ValidatedSnapshot,
+  after: number,
+  opts: { timeoutMs?: number; pollMs?: number; now?: () => number } = {},
+): Promise<ValidatedSnapshot> {
+  const timeoutMs = opts.timeoutMs ?? 5_000;
+  const deadline = Date.now() + timeoutMs;
+  let oldestSeen: number | undefined;
+  for (let i = 0; i < 10_000; i++) {
+    const all = agreedSnapshots(dir, { now: opts.now?.() });
+    const oldest = Math.min(...all.map((s) => s.writtenAt));
+    if (oldest > after) {
+      for (const again of all) {
+        if (again.registrationVersion !== first.registrationVersion || JSON.stringify(again.entries) !== JSON.stringify(first.entries)) {
+          throw new CensusObservationError("incomplete-snapshot", `registrations changed between reads (version ${first.registrationVersion} -> ${again.registrationVersion})`);
+        }
+      }
+      return all[0];
+    }
+    oldestSeen = oldest;
+    if (Date.now() >= deadline) break;
+    await new Promise((r) => setTimeout(r, opts.pollMs ?? 100));
+  }
+  throw new CensusObservationError("stale-snapshot", `not every worker's snapshot was written after ${after} within ${timeoutMs} ms (oldest at ${oldestSeen})`);
+}
+
+/**
  * Start a disposable instance with the observer preloaded, wait (bounded) for
- * a complete settled registry snapshot, read its mounts, and re-read the
- * snapshot to confirm registrations did not move between the two reads. The
- * caller owns `instance` and stops it; a failure after start stops it here.
+ * a complete settled registry snapshot, read its mounts, and wait until
+ * every worker's snapshot was written after the mount response and reports
+ * the same registrations. The caller owns `instance` and stops it; a failure
+ * after start stops it here.
  */
 export async function observeCensus(opts: {
   outDir: string;
@@ -917,10 +961,7 @@ export async function observeCensus(opts: {
     await assertProductionAuth(instance);
     const snapshot = await awaitCensus(opts.outDir, { timeoutMs: opts.timeoutMs });
     const mounts = await observeMounts(instance.opsURL, instance.httpURL, instance.admin);
-    const again = censusFromDir(opts.outDir);
-    if (again.registrationVersion !== snapshot.registrationVersion || JSON.stringify(again.entries) !== JSON.stringify(snapshot.entries)) {
-      throw new CensusObservationError("incomplete-snapshot", `registrations changed between reads (version ${snapshot.registrationVersion} -> ${again.registrationVersion})`);
-    }
+    await snapshotUnchangedAfter(opts.outDir, snapshot, Date.now());
     const registrations = normalizeEntries(snapshot.entries, opts.bases, sourceIndex(opts.root), moduleLabeler(opts.root));
     return { instance, snapshot, registrations, mounts };
   } catch (err) {

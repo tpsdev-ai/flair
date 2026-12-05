@@ -50,6 +50,27 @@ export class SurfaceCensusError extends Error {
   }
 }
 
+/** The most tools/list pages the stdio census reads. */
+export const STDIO_LIST_PAGES = 50;
+
+/**
+ * Every tool name the stdio server lists, following nextCursor. A malformed
+ * page, or a nextCursor still present after STDIO_LIST_PAGES pages, throws
+ * stdio-unavailable rather than returning a partial list.
+ */
+export async function listStdioTools(list: (params: { cursor?: string }) => Promise<any>): Promise<string[]> {
+  const listed: string[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < STDIO_LIST_PAGES; page++) {
+    const reply = await list(cursor ? { cursor } : {});
+    if (!Array.isArray(reply?.result?.tools)) throw new SurfaceCensusError("stdio-unavailable", `tools/list answered ${JSON.stringify(reply).slice(0, 300)}`);
+    listed.push(...reply.result.tools.map((t: any) => String(t.name)));
+    cursor = reply.result.nextCursor;
+    if (!cursor) return listed;
+  }
+  throw new SurfaceCensusError("stdio-unavailable", `tools/list still had a nextCursor after ${STDIO_LIST_PAGES} pages`);
+}
+
 // ─── Manifest and coverage contract ──────────────────────────────────────────
 
 export type Surface = "native-tool" | "stdio-tool" | "native-method" | "a2a-method" | "oauth-action";
@@ -60,7 +81,12 @@ export const SURFACE_FORMS: Readonly<Record<Surface, readonly string[]>> = {
   "stdio-tool": ["stdio-text"],
   "native-method": ["rpc"],
   "a2a-method": ["rpc"],
-  "oauth-action": ["enabled-state", "disabled-state"],
+  /**
+   * enabled-state: a provider configured and MCP OAuth on; flag-off-state:
+   * the same provider configuration with MCP OAuth off; no-provider-state: no
+   * provider configured and MCP OAuth off (the component's no-provider answer).
+   */
+  "oauth-action": ["enabled-state", "flag-off-state", "no-provider-state"],
 };
 
 export type Disposition =
@@ -90,7 +116,12 @@ export interface SurfaceEntry {
   requiredScope?: string;
   /** The answer that shows a request selects this identity without running it (tools), or reaches it by another route (A2A). */
   selected?: string;
-  /** OAuth actions: the dispatcher answers the action only while the MCP OAuth configuration is enabled. */
+  /**
+   * OAuth actions: the dispatcher's source returns before the action branch
+   * unless the MCP OAuth configuration is enabled, and with the same provider
+   * configuration and MCP OAuth off (flag-off-state) the action answers as the
+   * unlisted action of its verb does.
+   */
   requiresMcpOauth?: boolean;
   forms: Record<string, Disposition>;
 }
@@ -174,7 +205,14 @@ export function coverageContractDiffs(manifest: SurfaceManifest, required: reado
     for (const form of Object.keys(e.forms ?? {})) if (!forms.includes(form)) diffs.push(`coverage entry ${id} has an unknown form ${form}`);
     for (const form of forms) {
       const d = e.forms?.[form];
-      if (d?.disposition === "unwitnessed" && !manifest.entries[d.sameAs]) diffs.push(`coverage entry ${id} form ${form} answers like ${d.sameAs}, which is not an entry`);
+      if (d?.disposition !== "unwitnessed") continue;
+      if (d.sameAs === id) diffs.push(`coverage entry ${id} form ${form} answers like itself`);
+      else if (!manifest.entries[d.sameAs]) diffs.push(`coverage entry ${id} form ${form} answers like ${d.sameAs}, which is not an entry`);
+    }
+    if (e.requiresMcpOauth) {
+      const off = e.forms?.["flag-off-state"];
+      const unlisted = `oauth-action:${id.split(":")[1]?.split(" ")[0]} (unlisted)`;
+      if (off?.disposition !== "unwitnessed" || off.sameAs !== unlisted) diffs.push(`coverage entry ${id} requires MCP OAuth, but its flag-off-state does not answer like ${unlisted}`);
     }
   }
   for (const r of surfaceWitnessedRefusals(required)) {
@@ -448,10 +486,19 @@ export function a2aDispatchMethods(source: string, file: string): string[] {
   return uniqueBranches(branches, file);
 }
 
+/** A statement that always leaves the function: a return or throw, or a block whose last statement is one. */
+function terminates(s: ts.Statement): boolean {
+  if (ts.isReturnStatement(s) || ts.isThrowStatement(s)) return true;
+  if (!ts.isBlock(s) || s.statements.length === 0) return false;
+  const last = s.statements[s.statements.length - 1];
+  return ts.isReturnStatement(last) || ts.isThrowStatement(last);
+}
+
 /**
  * The OAuth dependency's MCP action dispatch: `action === "<literal>"` branches
  * in handleMCPPost and handleMCPGet, and whether each is gated on the MCP
- * configuration being enabled.
+ * configuration being enabled: the function's first statement is
+ * `if (!mcpConfig.enabled)` with no else, and its branch returns or throws.
  */
 export function oauthDispatchActions(source: string, file: string): { actions: string[]; gated: Record<string, boolean> } {
   const sf = parse(source, file);
@@ -488,9 +535,11 @@ export function oauthDispatchActions(source: string, file: string): { actions: s
     const gate =
       !!first &&
       ts.isIfStatement(first) &&
+      !first.elseStatement &&
       ts.isPrefixUnaryExpression(first.expression) &&
       first.expression.operator === ts.SyntaxKind.ExclamationToken &&
-      /^mcpConfig\??\.enabled$/.test(first.expression.operand.getText(sf));
+      /^mcpConfig\??\.enabled$/.test(first.expression.operand.getText(sf)) &&
+      terminates(first.thenStatement);
     for (const a of found) {
       actions.push(`${verb} ${a}`);
       gated[`${verb} ${a}`] = gate;
@@ -544,6 +593,10 @@ export const ENABLED_ENV: Record<string, string> = {
   OAUTH_GITHUB_REDIRECT_URI: `${ISSUER}/oauth`,
 };
 
+/** The enabled provider configuration with MCP OAuth off: only the flag differs from ENABLED_ENV. */
+export const FLAG_OFF_ENV: Record<string, string | undefined> = { ...ENABLED_ENV, FLAIR_MCP_OAUTH: undefined };
+
+/** No provider configured and MCP OAuth off. */
 export const DISABLED_ENV: Record<string, undefined> = Object.fromEntries(Object.keys(ENABLED_ENV).map((k) => [k, undefined]));
 
 /** A compact, stable label for an HTTP JSON-RPC answer. */
@@ -946,15 +999,7 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
     const init = await rpc.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "surface-census", version: "1" } });
     if (!init?.result) throw new SurfaceCensusError("stdio-unavailable", `initialize answered ${JSON.stringify(init).slice(0, 300)}; stderr: ${rpc.stderr.slice(-400)}`);
     rpc.notify("notifications/initialized");
-    const listed: string[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < 50; page++) {
-      const reply = await rpc.request("tools/list", cursor ? { cursor } : {});
-      if (!Array.isArray(reply?.result?.tools)) throw new SurfaceCensusError("stdio-unavailable", `tools/list answered ${JSON.stringify(reply).slice(0, 300)}`);
-      listed.push(...reply.result.tools.map((t: any) => String(t.name)));
-      cursor = reply.result.nextCursor;
-      if (!cursor) break;
-    }
+    const listed = await listStdioTools((params) => rpc.request("tools/list", params));
     const stdioSelected: Record<string, string> = {};
     for (const name of [...new Set([...descriptors, ...listed])].sort()) {
       const props = schemas.get(name)?.properties ?? {};
@@ -981,12 +1026,22 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
     enabledRunning = false;
     await stopHarper(h);
 
-    // OAuth dependency actions, disabled state.
+    // OAuth dependency actions, the same provider configuration with MCP OAuth off.
+    const flagOff = await startHarper({ cwd: opts.root, harperBinDir: opts.harperBinDir, serverEnv: withProductionAuth({ ...FLAG_OFF_ENV }) });
+    try {
+      assertOwnInstance(flagOff);
+      await assertProductionAuth(flagOff);
+      for (const a of Object.keys(oauthWitness)) oauthWitness[a]["flag-off-state"] = await oauthCall(flagOff, a);
+    } finally {
+      await stopHarper(flagOff);
+    }
+
+    // OAuth dependency actions, no provider configured and MCP OAuth off.
     const disabled = await startHarper({ cwd: opts.root, harperBinDir: opts.harperBinDir, serverEnv: withProductionAuth({ ...DISABLED_ENV }) });
     try {
       assertOwnInstance(disabled);
       await assertProductionAuth(disabled);
-      for (const a of Object.keys(oauthWitness)) oauthWitness[a]["disabled-state"] = await oauthCall(disabled, a);
+      for (const a of Object.keys(oauthWitness)) oauthWitness[a]["no-provider-state"] = await oauthCall(disabled, a);
       const res = await fetch(`${disabled.httpURL}/mcp`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

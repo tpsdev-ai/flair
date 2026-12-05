@@ -2,12 +2,13 @@
 // (test/helpers/registration-census.ts). The real-Harper comparison lives in
 // test/integration/registration-census.test.ts.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   CensusObservationError,
   censusFromDir,
   compareMounts,
+  snapshotUnchangedAfter,
   compareRegistrations,
   expandConfigGlob,
   moduleExportNames,
@@ -125,8 +126,37 @@ describe("registry snapshot validation", () => {
     expect(observationCode(() => validateSnapshot(snapshot({ entries: noSuppliers }), { now: NOW }))).toBe("malformed-snapshot");
   });
 
+  test("a missing, nonnumeric or nonfinite registrationVersion is refused; version 0 is accepted", () => {
+    expect(observationCode(() => validateSnapshot(snapshot({ registrationVersion: undefined }), { now: NOW }))).toBe("malformed-snapshot");
+    expect(observationCode(() => validateSnapshot(snapshot({ registrationVersion: null }), { now: NOW }))).toBe("malformed-snapshot");
+    expect(observationCode(() => validateSnapshot(snapshot({ registrationVersion: "4" as unknown as number }), { now: NOW }))).toBe("malformed-snapshot");
+    expect(observationCode(() => validateSnapshot(snapshot({ registrationVersion: Number.NaN }), { now: NOW }))).toBe("malformed-snapshot");
+    expect(validateSnapshot(snapshot({ registrationVersion: 0 }), { now: NOW }).registrationVersion).toBe(0);
+  });
+
   test("a directory with no snapshot is refused", () => {
     expect(observationCode(() => readSnapshotDir(join(tempDir("census-unit"), "absent")))).toBe("no-snapshot");
+  });
+
+  test("the re-read must be a snapshot written after the given time that reports the same registrations", async () => {
+    const dir = tempDir("census-unit");
+    const first = validateSnapshot(snapshot(), { now: NOW });
+    writeFileSync(join(dir, "thread-1.json"), JSON.stringify(snapshot({ writtenAt: NOW })));
+    const opts = { timeoutMs: 200, pollMs: 20, now: () => NOW + 10 };
+    let code: string = "no error";
+    await snapshotUnchangedAfter(dir, first, NOW, opts).catch((err) => (code = err instanceof CensusObservationError ? err.code : String(err)));
+    expect(code).toBe("stale-snapshot");
+    writeFileSync(join(dir, "thread-1.json"), JSON.stringify(snapshot({ writtenAt: NOW + 5 })));
+    expect((await snapshotUnchangedAfter(dir, first, NOW, opts)).writtenAt).toBe(NOW + 5);
+    writeFileSync(join(dir, "thread-2.json"), JSON.stringify(snapshot({ threadId: 2, writtenAt: NOW })));
+    code = "no error";
+    await snapshotUnchangedAfter(dir, first, NOW, opts).catch((err) => (code = err instanceof CensusObservationError ? err.code : String(err)));
+    expect(code).toBe("stale-snapshot");
+    rmSync(join(dir, "thread-2.json"));
+    writeFileSync(join(dir, "thread-1.json"), JSON.stringify(snapshot({ writtenAt: NOW + 5, registrationVersion: 5 })));
+    code = "no error";
+    await snapshotUnchangedAfter(dir, first, NOW, opts).catch((err) => (code = err instanceof CensusObservationError ? err.code : String(err)));
+    expect(code).toBe("incomplete-snapshot");
   });
 
   test("worker snapshots that report different registries are refused as ambiguous", () => {
@@ -221,6 +251,12 @@ describe("HTTP mount observation", () => {
       'added s http mount (any host) path "/a" [x]',
       "s http mount (any host) (any path) handler order: expected [x, rest], observed [rest, x]",
     ]);
+  });
+
+  test("a host and path the manifest lists twice is named, even when the later row matches", () => {
+    const expected = { http: [{ host: null, urlPath: "/a", order: ["y"] }, { host: null, urlPath: "/a", order: ["x"] }], upgrade: [], websocket: [] };
+    const observed = { http: [{ host: null, urlPath: "/a", order: ["x"] }], upgrade: [], websocket: [] };
+    expect(compareMounts(observed, expected, "s")).toEqual(["s http: the manifest lists a host and path more than once"]);
   });
 
   test("a host on an existing path is a different mount", () => {

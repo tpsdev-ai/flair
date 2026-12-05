@@ -340,8 +340,10 @@ function snapshot(paths, state) {
   const params = dataProperty(resources, "paramRoutes");
   for (const r of Array.isArray(params) ? params : []) add(dataProperty(r, "pattern"), dataProperty(r, "entry"), "param");
   entries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  const v = dataProperty(resources, "registrationVersion");
-  const version = typeof v === "number" ? v : null;
+  const version = dataProperty(resources, "registrationVersion");
+  if (typeof version !== "number" || !Number.isFinite(version)) {
+    throw new ObservationError("registry-read-failed", `the registry's registrationVersion is ${String(version)}, not a finite number`);
+  }
   return { status: "ok", registrationVersion: version, count: entries.length, entries, values, componentsLoaded: state.componentsLoaded };
 }
 

@@ -138,6 +138,13 @@ export function requiredRefusalProblems(list: readonly RequiredRefusal[] = REQUI
     if (has.length === 2) problems.push(`required refusal ${r.id} is both witnessed and assigned`);
     if (r.witnessed && (!r.witnessed.entry || !r.witnessed.form)) problems.push(`required refusal ${r.id} is witnessed without a manifest entry and form`);
     if (r.witnessed?.manifest === "registration" && !r.witnessed.case) problems.push(`required refusal ${r.id} is witnessed by the registration manifest without a case`);
+    if (r.kind === "rest-verb" && r.witnessed) {
+      const [table, verb] = r.id.replace(/^rest-verb:/, "").split(" ");
+      const w = r.witnessed;
+      if (w.entry !== table || w.form !== verb || (w.case !== undefined && w.case !== `${table}:${verb}:refused`)) {
+        problems.push(`required refusal ${r.id} is witnessed by ${w.entry} ${w.form} case ${w.case}, not by its own table and verb`);
+      }
+    }
     if (r.assigned && (!(REFUSAL_ASSIGNEES as readonly string[]).includes(r.assigned.to) || !r.assigned.reason)) {
       problems.push(`required refusal ${r.id} is assigned without a known check and a reason`);
     }

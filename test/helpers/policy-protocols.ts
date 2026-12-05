@@ -61,11 +61,13 @@ export interface RpcConnection {
   text(): string;
   /** The body as server-sent events frames (complete frames only). */
   frames(): RpcFrame[];
-  /** The response body has ended (or the request failed). */
+  /** The server ended the response body; false after an abort, a time bound or a read failure. */
   ended(): boolean;
+  /** The body is still being read: it has not ended, failed, been aborted or hit the time bound. */
+  open(): boolean;
   /** The first frame matching `pred`, waiting up to `ms`; undefined when none arrived. */
   waitFor(pred: (fr: RpcFrame) => boolean, ms?: number): Promise<RpcFrame | undefined>;
-  /** Wait until the body ends, up to `ms`. */
+  /** Wait until the body stops being read, up to `ms`; true only when the server ended it. */
   waitEnded(ms?: number): Promise<boolean>;
   /** Close the request (the client disconnects) and wait for the reader to finish. */
   stop(): Promise<void>;
@@ -118,6 +120,7 @@ export async function openRpc(
   if (auth !== undefined) headers.Authorization = auth;
   let raw = "";
   let ended = false;
+  let settled = false;
   let res: Response;
   const headerTimer = setTimeout(() => ctrl.abort(), 15_000);
   try {
@@ -140,13 +143,16 @@ export async function openRpc(
       const dec = new TextDecoder();
       for (;;) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          ended = true;
+          break;
+        }
         raw += dec.decode(value, { stream: true });
       }
     } catch {
-      // closed by stop() or the time bound
+      // closed by stop(), the time bound or a read failure: not a server end
     } finally {
-      ended = true;
+      settled = true;
       clearTimeout(bodyTimer);
     }
   })();
@@ -157,6 +163,7 @@ export async function openRpc(
     text: () => raw,
     frames: () => parseFrames(raw),
     ended: () => ended,
+    open: () => !settled,
     async waitFor(pred, waitMs = 15_000) {
       const deadline = Date.now() + waitMs;
       for (;;) {
@@ -167,7 +174,7 @@ export async function openRpc(
     },
     async waitEnded(waitMs = 15_000) {
       const deadline = Date.now() + waitMs;
-      while (!ended && Date.now() < deadline) await sleep(25);
+      while (!settled && Date.now() < deadline) await sleep(25);
       return ended;
     },
     async stop() {
