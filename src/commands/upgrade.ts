@@ -30,7 +30,8 @@ import { probeInstance } from "../probe.js";
 import * as render from "../render.js";
 import { FLAIR_PKG_NAME, primeVersionCheckCache, probeInstanceVersion } from "../version-check.js";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
 
 import { join, resolve, sep } from "node:path";
 import { createTar } from "../lib/tar-limits.js";
@@ -481,6 +482,11 @@ export async function createDataSnapshot(
 ): Promise<{ path: string; bytes: number }> {
   mkdirSync(snapshotRoot, { recursive: true, mode: 0o700 });
   const snapshotPath = join(snapshotRoot, upgradeSnapshotFileName());
+  // Pack into an owner-only temporary file in the same directory (same
+  // filesystem, so the rename below is atomic) and only publish it under the
+  // snapshot name once packing succeeds. The `.partial-` prefix keeps it out
+  // of the `flair-data-*.tar.gz` names that list and prune read.
+  const tempPath = join(snapshotRoot, `.partial-${randomBytes(8).toString("hex")}`);
   // realpath, not just resolve() — on macOS (and some Linux distros) the
   // system temp dir itself sits behind a symlink (/tmp -> /private/tmp), so
   // a plain lexical resolve() of `dataDir` would never equal the realpath()
@@ -526,10 +532,24 @@ export async function createDataSnapshot(
   // `dataDir`) — this only affects symlink target text, restoring it
   // verbatim, which is exactly what a same-host restore into the original
   // ~/.flair/data path needs.
-  await createTar({ gzip: true, cwd: resolvedDataDir, file: snapshotPath, filter, preservePaths: true }, ["."]);
-  // Owner-only — the archive can contain 0600 key/admin-pass material.
-  chmodSync(snapshotPath, 0o600);
-  return { path: snapshotPath, bytes: statSync(snapshotPath).size };
+  try {
+    // Create the file owner-only up front (mode 0600) — the archive can
+    // contain 0600 key/admin-pass material, and the rename preserves this
+    // inode's mode, so the final file is never broader than this for a
+    // moment.
+    closeSync(openSync(tempPath, "wx", 0o600));
+    await createTar({ gzip: true, cwd: resolvedDataDir, file: tempPath, filter, preservePaths: true }, ["."]);
+    renameSync(tempPath, snapshotPath);
+    return { path: snapshotPath, bytes: statSync(snapshotPath).size };
+  } finally {
+    // A failed pack must leave neither a snapshot-named partial nor a temp
+    // file behind.
+    try {
+      unlinkSync(tempPath);
+    } catch {
+      // Already renamed, or never created; the original error still propagates.
+    }
+  }
 }
 
 /**

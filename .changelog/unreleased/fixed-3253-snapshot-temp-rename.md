@@ -1,0 +1,1 @@
+- A failed data snapshot no longer leaves a partial archive under a snapshot name, so it is never listed, offered for restore, or kept by pruning in place of a good snapshot.
