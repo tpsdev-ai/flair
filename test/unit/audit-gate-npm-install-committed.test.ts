@@ -11,7 +11,16 @@ import {
 const TAR_NODE = "node_modules/tar";
 const VALIDATE_NODE = "node_modules/harper/node_modules/validate.js";
 const VALIDATE_GHSA = "GHSA-rv73-9c8w-jp4c";
-const TAR_GHSAS = [
+// The root install resolves tar 8.0.2, outside GHSA-7c32's range (<8.0.2), so
+// it reports no tar advisory. The bun lockfile still resolves tar 7.5.22 for
+// openclaw (its exact pin) and cmake-js (^7.5.6), so it reports GHSA-7c32 and
+// the 7.x set. The bench install resolves tar 7.5.24 (cmake-js's ^7.5.6), which
+// is outside GHSA-ph3c's range.
+const TAR_GHSAS = ["GHSA-7c32-79xj-j3jp"];
+// Reported by the bun lockfile (cmake-js resolves 7.5.22) but not by the bench
+// install, which resolves 7.5.24.
+const BUN_ONLY_TAR_GHSAS = ["GHSA-ph3c-p786-j4rp"];
+const BENCH_TAR_GHSAS = [
   "GHSA-25mm-r35j-6hgm", "GHSA-3wwj-8j6r-q339", "GHSA-4pf9-5fpx-xmr6", "GHSA-6wwr-g865-f46r", "GHSA-72fp-85cc-g945",
   "GHSA-7c32-79xj-j3jp", "GHSA-98v3-7xjr-fg83", "GHSA-ffhw-4r4q-5cwv", "GHSA-gvrf-jx37-rjv5", "GHSA-hqgx-p3r3-2cfg",
   "GHSA-jmj2-9c5q-vw73", "GHSA-mhqm-9wj8-w7r4", "GHSA-mpg7-vg3p-wc3m", "GHSA-p96f-8xj2-g85p", "GHSA-qv2w-fc3h-pm27",
@@ -20,10 +29,11 @@ const TAR_GHSAS = [
 ];
 /** The day this observation was taken. */
 const OBSERVED_ON = "2026-12-05";
-const TAR_BUN_ONLY = ["GHSA-ph3c-p786-j4rp"];
 const severityOf = (ghsa: string) => (ghsa === "GHSA-p96f-8xj2-g85p" ? "moderate" : "high");
+const rangeOf = (ghsa: string) =>
+  ghsa === "GHSA-7c32-79xj-j3jp" ? "<8.0.2" : ghsa === "GHSA-ph3c-p786-j4rp" ? ">=7.0.0 <7.5.24" : "<8.0.0";
 const via = (ids: string[]) =>
-  ids.map((g) => ({ url: `https://github.com/advisories/${g}`, title: g, severity: severityOf(g), range: "<8.0.0" }));
+  ids.map((g) => ({ url: `https://github.com/advisories/${g}`, title: g, severity: severityOf(g), range: rangeOf(g) }));
 
 const COMMITTED = ALLOWLIST.entries.filter(
   (e: any) => e.package === "tar" || e.ghsa === VALIDATE_GHSA,
@@ -31,19 +41,18 @@ const COMMITTED = ALLOWLIST.entries.filter(
 
 /** The observation pinned independently of the allowlist. */
 const BUN = {
-  tar: [...TAR_GHSAS, ...TAR_BUN_ONLY].map((g, i) => ({ id: i + 1, url: `https://github.com/advisories/${g}`, title: g, severity: severityOf(g), vulnerable_versions: "<8.0.0" })),
+  tar: [...new Set([...TAR_GHSAS, ...BENCH_TAR_GHSAS, ...BUN_ONLY_TAR_GHSAS])].map((g, i) => ({ id: i + 1, url: `https://github.com/advisories/${g}`, title: g, severity: severityOf(g), vulnerable_versions: rangeOf(g) })),
   "validate.js": [{ id: 100, url: `https://github.com/advisories/${VALIDATE_GHSA}`, title: VALIDATE_GHSA, severity: "moderate", vulnerable_versions: "<=0.13.1" }],
 };
 const ROOT_NPM = {
   vulnerabilities: {
-    tar: { nodes: [TAR_NODE], via: via(TAR_GHSAS) },
     "validate.js": { nodes: [VALIDATE_NODE], via: [{ url: `https://github.com/advisories/${VALIDATE_GHSA}`, title: VALIDATE_GHSA, severity: "moderate", range: "<=0.13.1" }] },
   },
 };
-const BENCH_NPM = { vulnerabilities: { tar: { nodes: [TAR_NODE], via: via(TAR_GHSAS) } } };
+const BENCH_NPM = { vulnerabilities: { tar: { nodes: [TAR_NODE], via: via(BENCH_TAR_GHSAS) } } };
 
 const ROOT_TREE: [string, Record<string, unknown>][] = [
-  [TAR_NODE, pkg("tar", "7.5.24")],
+  [TAR_NODE, pkg("tar", "8.0.2")],
   ["node_modules/harper", pkg("harper", "5.3.6", ["validate.js"])],
   [VALIDATE_NODE, pkg("validate.js", "0.13.1")],
 ];
@@ -58,13 +67,14 @@ function run(over: {
   bun?: Record<string, object[]>;
   npm?: Record<string, object>;
   rootTree?: [string, Record<string, unknown>][];
+  benchTree?: [string, Record<string, unknown>][];
 } = {}) {
   return runGate({
     entries: over.entries ?? COMMITTED,
     bun: over.bun ?? BUN,
     npm: over.npm ?? { "npm-install": ROOT_NPM, "npm-install-bench": BENCH_NPM },
-    deps: { "npm-install": { tar: "^7.5.22", harper: "5.3.6" }, "npm-install-bench": { "node-llama-cpp": "*" } },
-    trees: { "npm-install": over.rootTree ?? ROOT_TREE, "npm-install-bench": BENCH_TREE },
+    deps: { "npm-install": { tar: "8.0.2", harper: "5.3.6" }, "npm-install-bench": { "node-llama-cpp": "*" } },
+    trees: { "npm-install": over.rootTree ?? ROOT_TREE, "npm-install-bench": over.benchTree ?? BENCH_TREE },
     today: OBSERVED_ON,
     historyDate: `${OBSERVED_ON}T12:00:00Z`,
   });
@@ -87,7 +97,7 @@ describe("the committed npm-install exceptions admit exactly the reviewed observ
 
   it("refuses a resolved tar node at another version", () => {
     const res = run({
-      rootTree: ROOT_TREE.map(([node, manifest]) =>
+      benchTree: BENCH_TREE.map(([node, manifest]) =>
         node === TAR_NODE ? [node, pkg("tar", "7.5.23")] : [node, manifest],
       ),
     });
@@ -98,15 +108,14 @@ describe("the committed npm-install exceptions admit exactly the reviewed observ
 
   it("refuses a tar advisory reported on a node outside the declared chain", () => {
     const res = run({
-      rootTree: [...ROOT_TREE, ["node_modules/unreviewed-dep/node_modules/tar", pkg("tar", "7.5.24")]],
+      benchTree: [...BENCH_TREE, ["node_modules/unreviewed-dep/node_modules/tar", pkg("tar", "7.5.24")]],
       npm: {
-        "npm-install": {
+        "npm-install": ROOT_NPM,
+        "npm-install-bench": {
           vulnerabilities: {
-            ...ROOT_NPM.vulnerabilities,
             tar: { nodes: ["node_modules/unreviewed-dep/node_modules/tar"], via: via(TAR_GHSAS) },
           },
         },
-        "npm-install-bench": BENCH_NPM,
       },
     });
     console.log("[committed] chain mutated", res.status, summary(res));
@@ -119,7 +128,7 @@ describe("the committed npm-install exceptions admit exactly the reviewed observ
     const res = run({
       bun: { ...BUN, tar: BUN.tar.map((a, i) => (i === 0 ? { ...a, url: `https://github.com/advisories/${mutated[0]}` } : a)) },
       npm: {
-        "npm-install": { vulnerabilities: { ...ROOT_NPM.vulnerabilities, tar: { nodes: [TAR_NODE], via: via(mutated) } } },
+        "npm-install": ROOT_NPM,
         "npm-install-bench": { vulnerabilities: { tar: { nodes: [TAR_NODE], via: via(mutated) } } },
       },
     });
@@ -147,7 +156,7 @@ describe("the committed npm-install exceptions admit exactly the reviewed observ
         "npm-install": {
           vulnerabilities: {
             ...ROOT_NPM.vulnerabilities,
-            "tar-copy": { nodes: [TAR_NODE], via: [{ url: `https://github.com/advisories/${TAR_GHSAS[0]}`, title: TAR_GHSAS[0], severity: "high", range: "<8.0.0" }] },
+            "tar-copy": { nodes: [TAR_NODE], via: [{ url: `https://github.com/advisories/${TAR_GHSAS[0]}`, title: TAR_GHSAS[0], severity: "high", range: "<8.0.2" }] },
           },
         },
         "npm-install-bench": BENCH_NPM,

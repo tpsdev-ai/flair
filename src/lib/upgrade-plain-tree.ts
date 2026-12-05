@@ -33,7 +33,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 
 import { execFileSync } from "node:child_process";
-import { extract as tarExtract } from "tar";
+import { readTar } from "./tar-limits.js";
 import {
   canonicalPath,
   findFlairPackageDir,
@@ -729,7 +729,7 @@ export interface ApplyPlainTreeHooks {
 
 async function defaultExtract(tgz: string, dest: string): Promise<void> {
   mkdirSync(dest, { recursive: true });
-  await tarExtract({ file: tgz, cwd: dest, strip: 1 });
+  await readTar({ mode: "extract", file: tgz, cwd: dest, strip: 1 });
 }
 
 /**
