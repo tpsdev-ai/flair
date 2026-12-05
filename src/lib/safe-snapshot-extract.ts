@@ -38,7 +38,7 @@ import { readTar } from "./tar-limits.js";
 // CLOSED on an entry whose properties don't carry what the contract promises.
 import type { ReadEntry } from "tar";
 
-/** Thrown when a snapshot archive cannot be read at all. */
+/** Thrown when tar fails or refuses a snapshot archive with an error that carries `tarCode`, in validateSnapshotArchive or extractSnapshotSafely. */
 export class SnapshotArchiveReadError extends Error {
   readonly archivePath: string;
 

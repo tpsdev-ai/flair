@@ -2,12 +2,12 @@
  * Limits for reading and writing the tar archives flair hands between
  * processes and operators.
  *
- * READS. Flair reads archives it did not create (`snapshot restore`,
- * `session snapshot restore`, `rem restore`, and the @tpsdev-ai/flair tarball
- * fetched during a plain-tree upgrade), so decompression is capped at
+ * READS. Some archives flair reads come from outside flair (`snapshot restore`,
+ * `session snapshot restore`, and the @tpsdev-ai/flair tarball fetched during a
+ * plain-tree upgrade), so decompression is capped at
  * MAX_DECOMPRESSION_RATIO. This is a POLICY limit, not a claim about how a
  * legitimate snapshot compresses: measured 2026-12-05, a fresh instance
- * snapshot is 1.09:1 (82.6 MB / 89.9 MB), the same instance after 51
+ * snapshot is 1.09:1 (89.9 MB from 82.6 MB), the same instance after 51
  * embedding-bearing memories 1.10:1, its data tree without the 84 MB
  * embedding model 8.5:1, a session snapshot 5.0:1 and a REM snapshot 2.4:1.
  * Every read of a tar archive in src/ goes through readTar(), which applies
@@ -27,8 +27,8 @@ export type TarReadOptions = ({ mode: "list" } & ListOptions) | ({ mode: "extrac
 
 /**
  * The one tar read in src/. Applies MAX_DECOMPRESSION_RATIO to both the
- * listing and the extraction pass; callers choose which one with `mode` and
- * pass everything else through unchanged.
+ * listing and the extraction pass; callers choose which one with `mode`, and
+ * every other option except maxDecompressionRatio passes through unchanged.
  */
 export async function readTar(options: TarReadOptions): Promise<void> {
   if (options.mode === "list") {

@@ -1,12 +1,10 @@
-// tar-seam-3244.test.ts — every tar read and create in src/ goes through one
-// helper in src/lib/tar-limits.ts.
+// tar-seam-3244.test.ts — every tar read and create in src/ goes through the
+// helpers in src/lib/tar-limits.ts (readTar, createTar).
 //
-// tar 8 bounds decompression only when asked to (`maxDecompressionRatio`) and
-// reports a missing create input as a warning unless `strict` is set. Both
-// were previously passed at each call site, so a site that forgot one was
-// green: the old bomb test only reached the safe-snapshot validation pass.
+// tar 8 caps decompression at 1000:1 unless `maxDecompressionRatio` is set, and
+// reports a missing create input as a warning unless `strict` is set.
 // The seam makes the cap and strictness unconditional; the source-level test
-// below fails if any src/ file reaches tar around it.
+// below fails if any src/ file other than the helper loads tar or a tar/ subpath for values.
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -41,7 +39,7 @@ function ustarHeader(name: string, size: number, type = "0"): Buffer {
   return h;
 }
 
-/** A gzip tar holding one 32 KiB zero-filled file: ~800:1 when inflated. */
+/** A gzip tar holding one 32 KiB zero-filled file: about 280:1 when inflated. */
 function writeBomb(path: string): string {
   const body = Buffer.alloc(32 * 1024, 0);
   writeFileSync(
@@ -124,13 +122,13 @@ describe("createTar — strict at the seam", () => {
   });
 });
 
-describe("a legitimate snapshot restores through the capped path (#3244 item 4)", () => {
+describe("a legitimate snapshot restores through the capped path", () => {
   test("a snapshot taken by createDataSnapshot extracts with extractSnapshotSafely", async () => {
     const dataDir = join(root, "data");
     mkdirSync(join(dataDir, "database", "flair"), { recursive: true });
     // A mostly-zero database file is the shape that makes a snapshot compress
     // well; the restore must still accept it. Mixed with ordinary text so the
-    // archive stays inside the policy cap, as a real data tree does.
+    // archive stays inside the policy cap.
     writeFileSync(join(dataDir, "database", "flair", "zero.db"), Buffer.alloc(64 * 1024, 0));
     const lines: string[] = [];
     for (let i = 0; i < 4000; i++) lines.push(JSON.stringify({ id: `row-${i}`, n: i * 7 % 1009, text: `entry ${i} of the fixture` }));
@@ -148,69 +146,62 @@ describe("a legitimate snapshot restores through the capped path (#3244 item 4)"
   });
 });
 
-// ─── source-level seam: no src/ file may reach tar around the helpers ───────
-describe("source seam — tar is imported for values only in tar-limits.ts", () => {
+// ─── source-level seam: only tar-limits.ts loads tar ────────────────────────
+describe("source seam: only tar-limits.ts loads tar", () => {
   const SRC = fileURLToPath(new URL("../../src", import.meta.url));
   const HELPER_REL = "src/lib/tar-limits.ts";
 
-  const READ_APIS = [
-    "extract", "x", "list", "t", "Parser", "Unpack", "TarReader", "entries",
-    "EntryCursor", "UnpackBase", "extractSync", "listSync", "entriesSync",
-    "TarReaderSync", "UnpackSync", "delete", "deleteSync", "replace", "r", "update", "u",
-  ];
-  const CREATE_APIS = ["create", "c", "createSync", "Pack", "PackBase", "WriteEntry"];
-
-  function tsFiles(dir: string): string[] {
+  function srcFiles(dir: string): string[] {
     const out: string[] = [];
     for (const ent of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, ent.name);
-      if (ent.isDirectory()) out.push(...tsFiles(p));
-      else if (ent.isFile() && ent.name.endsWith(".ts")) out.push(p);
+      if (ent.isDirectory()) out.push(...srcFiles(p));
+      else if (ent.isFile() && /\.(?:[cm]?[jt]s)$/.test(ent.name)) out.push(p);
     }
     return out;
   }
 
-  /** Imported value names from a `from "tar"` clause, or null when type-only. */
-  function valueImports(clause: string): string[] | null {
-    const body = clause.trim();
-    if (/^type\b/.test(body)) return null;
-    const brace = body.match(/\{([\s\S]*)\}/);
-    if (!brace) return ["<namespace/default import>"];
-    const names: string[] = [];
-    for (const raw of brace[1].split(",")) {
-      const spec = raw.trim();
-      if (!spec) continue;
-      if (/^type\b/.test(spec)) continue;
-      names.push(spec.split(/\s+as\s+/)[0].trim());
-    }
-    return names.length ? names : null;
+  function lineOf(text: string, index: number): number {
+    return text.slice(0, index).split("\n").length;
   }
 
-  test("every read/create call in src/ is behind the helper", () => {
-    const files = tsFiles(SRC);
-    expect(files.length).toBeGreaterThan(50);
+  /** Every non-type-only reference to tar or a tar/ subpath in `text`. */
+  function tarReferences(text: string): { index: number; what: string }[] {
+    const hits: { index: number; what: string }[] = [];
+    const spec = `["']tar(?:\\/[^"']*)?["']`;
+    for (const m of text.matchAll(new RegExp(`\\bimport\\s+([^;]+?)\\s+from\\s+${spec}`, "g"))) {
+      if (!/^type\b/.test(m[1].trim())) hits.push({ index: m.index!, what: "value import from tar" });
+    }
+    for (const m of text.matchAll(new RegExp(`\\bexport\\s+([^;]+?)\\s+from\\s+${spec}`, "g"))) {
+      if (!/^type\b/.test(m[1].trim())) hits.push({ index: m.index!, what: "re-export from tar" });
+    }
+    for (const m of text.matchAll(new RegExp(`\\bimport\\s*\\(\\s*${spec}\\s*\\)`, "g"))) {
+      hits.push({ index: m.index!, what: "dynamic import of tar" });
+    }
+    for (const m of text.matchAll(new RegExp(`\\brequire\\s*\\(\\s*${spec}\\s*\\)`, "g"))) {
+      hits.push({ index: m.index!, what: "require of tar" });
+    }
+    return hits;
+  }
+
+  test("no src/ file but the helper imports, re-exports or loads tar or a tar/ subpath", () => {
+    const files = srcFiles(SRC);
+    expect(files.length).toBeGreaterThan(200);
 
     const violations: string[] = [];
     for (const file of files) {
       const rel = relative(fileURLToPath(new URL("../..", import.meta.url)), file);
+      if (rel === HELPER_REL) continue;
       const text = readFileSync(file, "utf8");
-      const importRe = /import\s+([^;]+?)\s+from\s+["']tar["']/g;
-      if (rel !== HELPER_REL) {
-        for (const m of text.matchAll(importRe)) {
-          const names = valueImports(m[1]);
-          if (!names) continue;
-          const banned = names.filter((n) => READ_APIS.includes(n) || CREATE_APIS.includes(n) || n === "<namespace/default import>");
-          if (banned.length) violations.push(`${rel}: value import of ${banned.join(", ")} from "tar"`);
-        }
+      for (const hit of tarReferences(text)) {
+        violations.push(`${rel}:${lineOf(text, hit.index)}: ${hit.what}`);
       }
-      if (/\bimport\s*\(\s*["']tar["']\s*\)/.test(text)) violations.push(`${rel}: dynamic import("tar")`);
-      if (/\brequire\s*\(\s*["']tar["']\s*\)/.test(text)) violations.push(`${rel}: require("tar")`);
     }
 
     expect(violations).toEqual([]);
   });
 
-  test("the helper itself imports the tar entry points it wraps", () => {
+  test("the helper's source text names maxDecompressionRatio, strict: true, tarList, tarExtract and tarCreate", () => {
     const text = readFileSync(join(SRC, "lib", "tar-limits.ts"), "utf8");
     expect(text).toContain("maxDecompressionRatio");
     expect(text).toContain("strict: true");
