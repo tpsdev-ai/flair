@@ -793,7 +793,7 @@
         "Resource @Resource.prototype",
         "(anonymous)"
       ],
-      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+      "deferred": "a feed resource without current-policy cases; its subscriptions and connections are deferred to the stream checks, and any other methods to the output-form coverage checks"
     },
     "Health": {
       "category": "resource",
@@ -1007,7 +1007,7 @@
         "Resource @Resource.prototype",
         "(anonymous)"
       ],
-      "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
     },
     "Memory": {
       "category": "table",
@@ -1072,7 +1072,7 @@
         },
         "subscribe": {
           "cases": [],
-          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+          "deferred": "the operator's Memory/# subscription runs only inside the publish cases (Memory:publish:operator and the four table-publish refusals); other subscriptions, connections and publishes are deferred to the stream checks"
         },
         "connect": {
           "cases": [],
@@ -1463,7 +1463,7 @@
         "Resource @Resource.prototype",
         "(anonymous)"
       ],
-      "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
     },
     "OAuthClient": {
       "category": "table",
@@ -1486,7 +1486,7 @@
       ],
       "table": "OAuthClient",
       "database": "flair",
-      "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
     },
     "OAuthMetadata": {
       "category": "resource",
@@ -1505,7 +1505,7 @@
         "Resource @Resource.prototype",
         "(anonymous)"
       ],
-      "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
     },
     "OAuthRegister": {
       "category": "resource",
@@ -1524,7 +1524,7 @@
         "Resource @Resource.prototype",
         "(anonymous)"
       ],
-      "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
     },
     "OAuthRevoke": {
       "category": "resource",
@@ -1543,7 +1543,7 @@
         "Resource @Resource.prototype",
         "(anonymous)"
       ],
-      "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
     },
     "OAuthToken": {
       "category": "resource",
@@ -1562,7 +1562,7 @@
         "Resource @Resource.prototype",
         "(anonymous)"
       ],
-      "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
     },
     "OrgEvent": {
       "category": "table",

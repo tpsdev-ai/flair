@@ -13,8 +13,8 @@
 // Each case is defined in test/helpers/current-policy-cases.ts
 // (PROTOCOL_CASES) and named by the protocol surface manifest's case lists;
 // the A2A cases are also named by the registration census manifest's coverage
-// for their registration. A refused case checks the whole answer for every
-// marker and checks stored state or recorded catch-up reads before checking
+// for their registration. A refused case checks the whole answer for the
+// fixture's tracked markers and checks stored state or recorded catch-up reads before checking
 // the exact answer, and runs its same-route allowed control (before the exact
 // answer for send/stream-as-other, after for unscoped MCP and
 // anonymous/deactivated A2A). The last test checks that every required

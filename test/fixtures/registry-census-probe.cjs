@@ -4,8 +4,8 @@
 // It is inert unless REGISTRY_CENSUS_OUT names a directory. On each HTTP worker
 // thread it writes a snapshot of the resource registry the running application
 // built. It takes Harper's modules from require.cache and loads none of them,
-// reads properties through descriptors (no getter is invoked), replaces no
-// method and registers nothing. Once the registry has settled it lists the
+// reads registered values' properties through descriptors (none of their
+// getters is invoked), replaces no method and registers nothing. Once the registry has settled it lists the
 // application's loaded ES modules through this thread's inspector session
 // (a heap query) and records, for each registered value, the module exports
 // that hold that same value, and the names in the native MCP tool table.
@@ -190,8 +190,9 @@ const { isProxy } = require("node:util").types;
 
 /**
  * Every evaluated ES module in this thread, as { url, exports: Map<value, name[]> }.
- * The inspector session is this thread's own; the only function it runs is the
- * one below that stores the query result in SINK.
+ * The inspector session is this thread's own; besides two Runtime.evaluate
+ * lookups of cached modules, the only function it runs is the one below that
+ * stores the query result in SINK.
  */
 function loadedModules() {
   if (!SOURCE_TEXT_MODULE || !MODULE_ACCESSORS.identifier || !MODULE_ACCESSORS.status || !MODULE_ACCESSORS.namespace) {
@@ -275,8 +276,8 @@ function loadedModules() {
 }
 
 /**
- * The native MCP tool table: its keys, and for each entry whether its `def.name`
- * matches the key and its `impl` is a function. Read through descriptors only.
+ * The native MCP tool table: its keys, and for each entry its `def.name` and
+ * whether its `impl` is a function. Read through descriptors only.
  */
 function nativeToolsOf(modules) {
   const found = modules.filter((m) => m.url.endsWith(NATIVE_TOOLS_MODULE));

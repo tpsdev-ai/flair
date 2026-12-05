@@ -210,7 +210,8 @@ export interface CensusEntry {
   /**
    * Where the registered value's code is defined: a resource module path, a
    * configured component ("component <name>"), "external" (any other code),
-   * or the probe's kind when there is no source text ("none", "native").
+   * "ambiguous: <files>" when several files hold the same text, or the probe's
+   * kind when there is no source text ("none", "native", "unreadable").
    */
   source: string;
   /** "<module>#<export>" for each loaded module export that holds the registered value itself. */
@@ -221,9 +222,10 @@ export interface CensusEntry {
   /** One string per prototype-chain layer, nearest owner first. */
   prototype: string[];
   /**
-   * Current-policy REST cases that exercise this registration, per REST verb,
-   * with what each verb still leaves to later checks. Checked by
-   * test/helpers/current-policy-cases.ts; the registration comparison ignores it.
+   * Current-policy cases that exercise this registration, per covered method
+   * (REST verbs, subscribe, connect, publish), with what each method still
+   * leaves to later checks. Checked by test/helpers/current-policy-cases.ts;
+   * the registration comparison ignores it.
    */
   coverage?: Record<string, { cases: string[]; deferred: string }>;
   /** For an entry without current-policy cases: why, and where it is left. */
@@ -270,8 +272,9 @@ export interface CensusManifest {
     /** Resource module → registry keys it provides. */
     modules: Record<string, string[]>;
     /**
-     * Registry keys that more than one input registers, with those inputs
-     * (module paths, or "config <key>"). Every other key has one registering input.
+     * Registry keys that more than one resource module or config input lists,
+     * with those inputs (module paths, or "config <key>"); schema files are not
+     * counted.
      */
     overrides: Record<string, string[]>;
   };
@@ -575,11 +578,7 @@ function scriptFilesUnder(dir: string, limit: number): string[] {
   return out.sort();
 }
 
-/**
- * Index the code of the configured resource modules (labelled by path) and of
- * every configured component package (labelled "component <config key>"), so
- * an observed source hash resolves to the file that defines the value.
- */
+/** The config inputs that name a package: [config key, package name]. */
 function configuredPackages(root: string): [string, string][] {
   const config = load(readFileSync(join(root, "config.yaml"), "utf8")) as Record<string, any>;
   const out: [string, string][] = [];
@@ -623,6 +622,12 @@ export function moduleLabeler(root: string): ModuleLabel {
   };
 }
 
+/**
+ * Index the code of the configured resource modules (labelled by path) and of
+ * every configured component package (labelled "component <config key>"), so
+ * an observed source hash resolves to the module path or component that
+ * defines the value.
+ */
 export function sourceIndex(root: string): SourceIndex {
   const index: SourceIndex = new Map();
   for (const file of configuredInputs(root).moduleFiles) indexSource(index, readFileSync(join(root, file), "utf8"), file, file);
@@ -714,7 +719,7 @@ export function reconcileInputs(
     }
     for (const h of input.handlers ?? []) handlerOwner.set(h, [...(handlerOwner.get(h) ?? []), name]);
   }
-  // A key registered by more than one input is allowed only where the manifest declares it.
+  // A key that more than one resource module or config input lists is allowed only where the manifest declares it.
   const registrants = new Map<string, string[]>();
   const addRegistrant = (key: string, by: string) => registrants.set(key, [...(registrants.get(key) ?? []), by]);
   for (const [file, keys] of Object.entries(m.modules)) for (const key of keys) addRegistrant(key, file);

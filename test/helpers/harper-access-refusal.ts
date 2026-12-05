@@ -5,8 +5,8 @@
  * answers where Harper refuses before any resource handler runs.
  *
  * Cited source, harper 5.3.6 (package `harper`, the version installed here;
- * test/unit/harper-access-refusal.test.ts fails when the installed version or
- * the cited lines change):
+ * test/unit/harper-access-refusal.test.ts fails when the installed version
+ * changes or a cited range no longer contains its pinned text):
  *   - dist/resources/Resource.js:835-874: with a permission check requested,
  *     allowRead / allowCreate / allowUpdate / allowDelete is called, and a
  *     false, throwing or rejecting result throws AccessViolation(context.user)
@@ -18,9 +18,10 @@
  *     from its statusCode and the RFC 9457 body {type, code, title, status,
  *     detail, instance}, with code the error class name and instance the
  *     request URL; an undefined detail is omitted.
- *   - dist/security/auth.js:86-88 and 366-372: Harper gives a request without
- *     credentials its super user only when authentication.authorizeLocal is on
- *     (or AUTHENTICATION_AUTHORIZELOCAL / DEV_MODE is set). The checks run the
+ *   - dist/security/auth.js:86-88 and 366-372: Harper gives an HTTP-port
+ *     request without credentials its super user only when
+ *     authentication.authorizeLocal is on (or AUTHENTICATION_AUTHORIZELOCAL /
+ *     DEV_MODE is set). The checks run the
  *     block `flair init` writes, authorizeLocal false, and remove those
  *     variables (test/helpers/production-auth.ts), so an anonymous request
  *     carries no user and its refusal answers 401.
@@ -54,15 +55,16 @@ export const harperLoginRefusal = (path: string): string =>
  * MQTT PUBLISH, harper 5.3.6:
  *   - dist/server/DurableSubscriptionsSession.js:536-560: a session's PUBLISH
  *     requests a permission check (`context.authorize = true`) and calls the
- *     topic's resource: `put` for a retained PUBLISH with a payload, `publish`
- *     otherwise.
+ *     topic's resource: `put` for a retained PUBLISH with a payload, `delete`
+ *     for a retained PUBLISH without one, `publish` for any other.
  *   - dist/resources/Resource.js:179 and 268-276: `put` is an update action and
  *     `publish` a create action, so the check above calls allowCreate for a new
  *     row (dist/resources/Resource.js:835-874) and a false result throws
  *     AccessViolation before the resource method runs.
- *   - dist/server/mqtt.js:173, 195 and 711-750: a thrown 401/403 error answers
- *     the QoS 1 PUBLISH with PUBACK reason code 0x87 (Not authorized) and, for an
- *     MQTT 5 client, the error message as the reason string.
+ *   - dist/server/mqtt.js:173, 195 and 711-750: for an MQTT 5 client, a thrown
+ *     401/403 error answers the QoS 1 PUBLISH with PUBACK reason code 0x87 (Not
+ *     authorized) and, when problem information is on, the error message as the
+ *     reason string.
  *
  * Server-sent events, harper 5.3.6:
  *   - dist/server/REST.js:189-190: a request that accepts text/event-stream is

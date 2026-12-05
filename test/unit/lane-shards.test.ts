@@ -351,6 +351,20 @@ describe("lane-shards — required root unit files", () => {
       .toEqual([`${file} is in 4 root unit shard steps and 4 test steps`]);
   });
 
+  test("a required file whose root unit shard step is in no lane shard or in two is named by path", () => {
+    const file = REQUIRED_UNIT_FILES[0];
+    const steps = unitPlan(ROOT);
+    const shards = laneShardPlans(steps, LANE_SHARDS);
+    const owner = steps.find(step => step.files.includes(join(ROOT, file)))!;
+    const inOwner = (shard: typeof shards[number]) => shard.some(step => step.name === owner.name);
+    expect(shards.filter(inOwner)).toHaveLength(1);
+    const without = shards.map(shard => shard.filter(step => step.name !== owner.name));
+    expect(requiredLaneProblems(steps, without, [file], ROOT)).toEqual([`${file} (${owner.name}) is in 0 lane shards`]);
+    const other = shards.findIndex(shard => !inOwner(shard));
+    const twice = shards.map((shard, i) => (i === other ? [...shard, owner] : shard));
+    expect(requiredLaneProblems(steps, twice, [file], ROOT)).toEqual([`${file} (${owner.name}) is in 2 lane shards`]);
+  });
+
   test("--verify fails by path when unit discovery drops a required file that still exists", () => {
     const root = fixtureRoot([...Array.from({ length: 24 }, (_, i) => `test/unit/extra-${i}.test.ts`), ...REQUIRED_UNIT_FILES]);
     mkdirSync(join(root, "scripts/ci"), { recursive: true });

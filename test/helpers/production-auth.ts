@@ -39,9 +39,10 @@ export class ProductionAuthError extends Error {
 }
 
 /**
- * Ambient variables that would change Harper's authentication outside the
- * configuration: Harper reads AUTHENTICATION_AUTHORIZELOCAL and DEV_MODE from
- * its own environment ahead of the configuration file.
+ * Ambient variables that could change Harper's authentication outside the
+ * layered block: Harper reads AUTHENTICATION_AUTHORIZELOCAL ahead of the
+ * configuration, and DEV_MODE when no authorizeLocal is configured
+ * (dist/security/auth.js:86-88).
  */
 const AMBIENT_AUTH_OVERRIDES = ["AUTHENTICATION_AUTHORIZELOCAL", "AUTHENTICATION_ENABLESESSIONS", "DEV_MODE"] as const;
 

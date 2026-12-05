@@ -883,7 +883,7 @@ export async function observeSurface(opts: ObserveSurfaceOptions): Promise<Surfa
       }
     }
 
-    // A2A: each branch reached once, as the admin Basic caller, with parameters that stop before any write.
+    // A2A: each branch reached once (message/stream again with an event-stream Accept), as the admin Basic caller, with parameters that stop before any write.
     const a2aMethods = a2aDispatchMethods(readFileSync(join(opts.root, "dist/resources/A2AAdapter.js"), "utf8"), "dist/resources/A2AAdapter.js");
     const a2a = async (method: string, accept = "application/json") => {
       assertOwnInstance(h);

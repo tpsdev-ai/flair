@@ -7,13 +7,13 @@
  * own marker, so a response that carries a row it should not shows that row's
  * marker.
  *
- * Rows are seeded through the operations API, and stored state is read back
- * the same way: a whole row, or the absence of one, is compared before and
- * after each refused write. Seeded Memory rows carry no embedding, which the
- * server's embedding migration would otherwise fill in on a delayed cycle
- * while the checks run; the fixture embeds them itself first, through the
- * same operator PATCH that migration sends, so stored state only changes when
- * a request changes it.
+ * Rows other than the embedded ones are seeded through the operations API,
+ * and stored state is read back through it: a whole row, or the absence of
+ * one, is compared before and after each refused write. Seeded Memory rows
+ * carry no embedding, which the server's embedding migration would otherwise
+ * fill in on a delayed cycle while the checks run; the fixture embeds them
+ * itself first, through the same operator PATCH that migration sends, so
+ * seeded Memory rows only change when a request changes them.
  *
  * With opts.mqttWebSocket the instance also serves MQTT over WebSocket on its
  * HTTP port (StartHarperOptions.mqttWebSocket); the TCP and TLS MQTT listeners
@@ -51,7 +51,7 @@ export type SeededRow =
   | "aWorkspace" | "bWorkspace" | "aPointer" | "bPointer" | "aVersion";
 
 export interface EmbeddedRows {
-  /** The text every embedded row starts with, used as the query and task text. */
+  /** The text the embedded aPrivate and bShared rows start with, used as the query and task text. */
   topic: string;
   ids: Record<"aPrivate" | "bShared" | "bPrivate", string>;
   markers: Record<"aPrivate" | "bShared" | "bPrivate", string>;
@@ -92,7 +92,7 @@ export interface PolicyFixture {
   d: Principal;
   ids: Record<SeededRow, string>;
   markers: Record<SeededRow, string>;
-  /** The contentHash and tag every seeded Memory row carries, for collection queries. */
+  /** The contentHash and tag the four seeded private and shared Memory rows carry, for collection queries. */
   memoryTag: string;
   /** Insert rows through the operations API. */
   seed(table: string, records: Record<string, unknown>[]): Promise<void>;

@@ -1,15 +1,16 @@
 /**
- * Current-policy REST cases for the principal, credential and primary record
- * registrations: Agent, Credential, Memory and Soul. Each case runs against a
- * PolicyFixture (test/helpers/current-policy-fixture.ts).
+ * Current-policy cases. Each case runs against a PolicyFixture
+ * (test/helpers/current-policy-fixture.ts).
  *
  * An allowed case checks the answer and that the response carries the seeded
  * marker or that the write is stored (the A2A disconnect case instead requires
  * the catch-up reads the probe records), so a fixture that returns nothing
  * cannot pass. A refused case first checks the whole response for forbidden
  * markers (when applicable) and, for refused writes, that the stored row (or
- * its absence) or the stored table is unchanged, and only then the exact
- * status and body.
+ * its absence) or the stored table is unchanged, and only then the answer: the
+ * exact status and body (for an MQTT publish, the PUBACK) when the request is
+ * refused, its status when rows are omitted or withheld, and its status and
+ * reported agent when a maintenance run is scoped to the caller.
  *
  * The fixture's Harper runs the authentication block `flair init` writes
  * (test/helpers/production-auth.ts). Where Harper's own permission check
@@ -85,6 +86,29 @@ function check(ok: boolean, message: string): void {
   if (!ok) throw new PolicyCheckError(message);
 }
 
+/**
+ * The credential kind of each write or publish request a table write or table
+ * publish refusal case (refusedTableWrite, refusedTablePublish) sent while it
+ * ran, by case id, recorded once the request is answered.
+ * requestedCredentialDiffs compares them with the pinned list.
+ */
+export const REQUESTED_CREDENTIALS = new Map<string, Set<string>>();
+
+/** The credential kind of `caller` in this fixture (operator, anonymous, admin agent M, agent A, deactivated D); any other caller throws. */
+function credentialKind(f: PolicyFixture, caller: Caller): string {
+  if (caller === "operator" || caller === "anonymous") return caller;
+  if (caller.id === f.m.id) return "admin-agent";
+  if (caller.id === f.a.id) return "agent";
+  if (caller.id === f.d.id) return "deactivated";
+  throw new PolicyCheckError(`caller ${caller.id} has no credential kind in this fixture`);
+}
+
+function recordRequest(caseId: string, f: PolicyFixture, caller: Caller): void {
+  const kinds = REQUESTED_CREDENTIALS.get(caseId) ?? new Set<string>();
+  kinds.add(credentialKind(f, caller));
+  REQUESTED_CREDENTIALS.set(caseId, kinds);
+}
+
 function answerIs(a: Answer, status: number, body: string, what: string): void {
   check(a.status === status && a.text === body, `${what}: expected ${status} ${body}, got ${a.status} ${a.text.slice(0, 400)}`);
 }
@@ -130,12 +154,12 @@ async function refusedWrite(
   answerIs(a, status, body, what);
 }
 
-/** A refused read: the answer carries none of the markers, then the exact answer. */
-/** Every marker the fixture seeded, including the embedded rows' markers when present. */
+/** The markers of the rows in `markers`, and of the embedded rows when present. */
 function everyMarker(f: PolicyFixture): string[] {
   return [...Object.values(f.markers), ...Object.values(f.embedded?.markers ?? {})];
 }
 
+/** A refused read: the answer carries none of the markers, then the exact answer. */
 async function refusedRead(f: PolicyFixture, what: string, caller: Caller, path: string, markers: string[], status: number, body: string): Promise<void> {
   const a = await f.request(caller, "GET", path);
   for (const m of markers) carriesNo(a, m, what);
@@ -531,16 +555,17 @@ function writeCallers(f: PolicyFixture, refusal: (path: string) => string): Writ
 
 const WRITE_CREDENTIALS = ["operator", "admin-agent", "agent", "anonymous", "deactivated"] as const;
 
-/** One REST write verb, refused for every caller with the whole table byte-identical before and after. */
+/** One REST write verb, refused for each pinned caller kind (operator, admin agent, agent, anonymous, deactivated) with the whole table byte-identical before and after. */
 function refusedTableWrite(
   registration: string,
   verb: "post" | "put" | "patch" | "delete",
   refusal: string,
   request: (f: PolicyFixture, value: string) => { path: string; body?: unknown },
 ): PolicyCase {
+  const id = `${registration}:${verb}:refused`;
   return {
-    id: `${registration}:${verb}:refused`, registration, verb, kind: "refused",
-    title: `every caller's ${verb.toUpperCase()} is refused and the table is unchanged`,
+    id, registration, verb, kind: "refused",
+    title: `each pinned caller kind's ${verb.toUpperCase()} is refused and the table is unchanged`,
     credentials: WRITE_CREDENTIALS, refusal,
     async run(f) {
       for (const w of writeCallers(f, (path) => refusal.replace("<path>", path))) {
@@ -549,6 +574,7 @@ function refusedTableWrite(
         const what = `${w.label} ${verb.toUpperCase()} ${registration}`;
         const before = await f.table(registration);
         const a = await f.request(w.caller, verb.toUpperCase(), path, body);
+        recordRequest(id, f, w.caller);
         const after = await f.table(registration);
         carriesNo(a, value, what);
         unchanged(before, after, what);
@@ -666,12 +692,12 @@ export const COMPOSITION_CASES: readonly PolicyCase[] = [
   },
   {
     id: "WorkspaceState:search:anonymous", registration: "WorkspaceState", verb: "search", kind: "refused",
-    title: "an anonymous caller's collection query is refused and carries no seeded marker",
+    title: "an anonymous caller's collection query is refused",
     run: (f) => refusedRead(f, "anonymous workspace collection query", "anonymous", "/WorkspaceState/?ref=policy-ref", everyMarker(f), 401, harperLoginRefusal("/WorkspaceState/?ref=policy-ref")),
   },
   {
     id: "WorkspaceState:search:deactivated", registration: "WorkspaceState", verb: "search", kind: "refused",
-    title: "a deactivated agent's collection query is refused and carries no seeded marker",
+    title: "a deactivated agent's collection query is refused",
     run: (f) => refusedRead(f, "D workspace collection query", f.d, "/WorkspaceState/?ref=policy-ref", everyMarker(f), 401, DEACTIVATED),
   },
   {
@@ -725,12 +751,12 @@ export const COMPOSITION_CASES: readonly PolicyCase[] = [
   },
   {
     id: "MemoryHostSource:search:anonymous", registration: "MemoryHostSource", verb: "search", kind: "refused",
-    title: "an anonymous caller's pointer query is refused and carries no seeded marker",
+    title: "an anonymous caller's pointer query is refused",
     run: (f) => refusedRead(f, "anonymous pointer query", "anonymous", `/MemoryHostSource/?authorId=${f.a.id}`, everyMarker(f), 401, harperLoginRefusal(`/MemoryHostSource/?authorId=${f.a.id}`)),
   },
   {
     id: "MemoryHostSource:search:deactivated", registration: "MemoryHostSource", verb: "search", kind: "refused",
-    title: "a deactivated agent's pointer query is refused and carries no seeded marker",
+    title: "a deactivated agent's pointer query is refused",
     run: (f) => refusedRead(f, "D pointer query", f.d, `/MemoryHostSource/?authorId=${f.a.id}`, everyMarker(f), 401, DEACTIVATED),
   },
   refusedTableWrite("MemoryHostSource", "post", MHS_REFUSAL, (f, v) => ({ path: "/MemoryHostSource/", body: pointerBody(f, v) })),
@@ -953,9 +979,9 @@ export const COMPOSITION_CASES: readonly PolicyCase[] = [
 // opens its own operator sessions; each feed case its own server-sent events
 // request. Before any absence is checked, the same route must deliver an
 // allowed marker (a committed row on the subscribed table topic, an
-// authorized Memory publish, an allowed feed row); a connection that fails or
-// a control that does not deliver throws StreamPrerequisiteError, which is not
-// a policy result.
+// authorized Memory publish, an allowed feed row); an MQTT connection that
+// fails, a feed request that gets no response headers, or a control that does
+// not deliver throws StreamPrerequisiteError, which is not a policy result.
 
 const TABLE_PUBLISH_REFUSAL = HARPER_PUBLISH_REFUSAL_ANSWER;
 
@@ -1009,14 +1035,15 @@ async function deliveredMemoryPublish(f: PolicyFixture, pub: MqttClient, sub: Mq
  * the table topic; afterwards an authorized Memory publish from the same
  * session and a second committed row on the table topic must both arrive.
  */
-async function refusedTablePublish(f: PolicyFixture, table: PublishTable, retain: boolean): Promise<void> {
+async function refusedTablePublish(f: PolicyFixture, caseId: string, table: PublishTable, retain: boolean): Promise<void> {
   const what = `operator ${retain ? "retained " : ""}PUBLISH to ${table}`;
   const sub = await openMqtt(f, "operator", `${table}-sub`);
   let pub: MqttClient | undefined;
   try {
     const granted = await sub.subscribe([`${table}/#`, "Memory/#"], 1);
     if (granted.kind !== "answered" || granted.value.some((c) => c !== 1)) throw new StreamPrerequisiteError(`operator SUBSCRIBE ${table}/# and Memory/# answered ${JSON.stringify(granted)}`);
-    pub = await openMqtt(f, "operator", `${table}-pub`);
+    const publisher: Caller = "operator";
+    pub = await openMqtt(f, publisher, `${table}-pub`);
     await deliveredSeed(f, sub, table, `${table.toLowerCase()}-seed`);
     const marker = f.marker(`${table.toLowerCase()}-${retain ? "retained" : "publish"}`);
     const id = `${retain ? "retained" : "published"}-${marker}`;
@@ -1024,6 +1051,7 @@ async function refusedTablePublish(f: PolicyFixture, table: PublishTable, retain
     const ans = await pub.publishDetailed(`${table}/${id}`, tableRow(f, table, id, marker), { retain });
     const after = await f.table(table);
     if (ans.kind !== "answered") throw new StreamPrerequisiteError(`${what}: no PUBACK (${JSON.stringify(ans)})`);
+    recordRequest(caseId, f, publisher);
     await deliveredMemoryPublish(f, pub, sub, "publish-control");
     await deliveredSeed(f, sub, table, `${table.toLowerCase()}-after`);
     for (const [who, client] of [["subscriber", sub], ["publisher", pub]] as const) {
@@ -1118,25 +1146,25 @@ export const STREAM_CASES: readonly PolicyCase[] = [
   },
   {
     id: "AgentKeyRegistration:publish:operator", registration: "AgentKeyRegistration", verb: "publish", kind: "refused",
-    title: "the operator's MQTT publish of a new key-registration row is refused, delivered nowhere and not stored",
+    title: "the operator's MQTT publish of a new key-registration row is refused, reaches neither MQTT session and is not stored",
     credentials: ["operator"], refusal: TABLE_PUBLISH_REFUSAL,
-    run: (f) => refusedTablePublish(f, "AgentKeyRegistration", false),
+    run: (f) => refusedTablePublish(f, "AgentKeyRegistration:publish:operator", "AgentKeyRegistration", false),
   },
   {
     id: "AgentKeyRegistration:publish:operator-retained", registration: "AgentKeyRegistration", verb: "publish", kind: "refused",
-    title: "the operator's retained MQTT publish of a new key-registration row is refused, delivered nowhere and not stored",
-    run: (f) => refusedTablePublish(f, "AgentKeyRegistration", true),
+    title: "the operator's retained MQTT publish of a new key-registration row is refused, reaches neither MQTT session and is not stored",
+    run: (f) => refusedTablePublish(f, "AgentKeyRegistration:publish:operator-retained", "AgentKeyRegistration", true),
   },
   {
     id: "InstructionVersion:publish:operator", registration: "InstructionVersion", verb: "publish", kind: "refused",
-    title: "the operator's MQTT publish of a new version row is refused, delivered nowhere and not stored",
+    title: "the operator's MQTT publish of a new version row is refused, reaches neither MQTT session and is not stored",
     credentials: ["operator"], refusal: TABLE_PUBLISH_REFUSAL,
-    run: (f) => refusedTablePublish(f, "InstructionVersion", false),
+    run: (f) => refusedTablePublish(f, "InstructionVersion:publish:operator", "InstructionVersion", false),
   },
   {
     id: "InstructionVersion:publish:operator-retained", registration: "InstructionVersion", verb: "publish", kind: "refused",
-    title: "the operator's retained MQTT publish of a new version row is refused, delivered nowhere and not stored",
-    run: (f) => refusedTablePublish(f, "InstructionVersion", true),
+    title: "the operator's retained MQTT publish of a new version row is refused, reaches neither MQTT session and is not stored",
+    run: (f) => refusedTablePublish(f, "InstructionVersion:publish:operator-retained", "InstructionVersion", true),
   },
   {
     id: "Memory:publish:operator", registration: "Memory", verb: "publish", kind: "allowed",
@@ -1400,7 +1428,7 @@ function streamEvents(c: RpcConnection, participant: string, forbidden: readonly
   return events;
 }
 
-/** The catch-up reads of `participant` the probe recorded since `since`, optionally only those with `reader`'s identity. */
+/** The in-process (non-HTTP) catch-up reads of `participant` the probe recorded since `since`, optionally only those with `reader`'s identity. */
 function readsOf(f: PolicyFixture, participant: string, since: number, reader?: string | null): CatchupRead[] {
   return catchupReads(f).filter((r) => r.participantId === participant && r.at >= since && !r.http && (reader === undefined || r.tpsAgent === reader));
 }
@@ -1411,9 +1439,9 @@ async function controlSend(f: PolicyFixture, route: A2aRoute, what: string): Pro
 }
 
 /**
- * A caller refused before any action: no stored event, no catch-up read with
- * the caller's identity (`reader`, null for an anonymous caller), the exact
- * answers; then the same-route control.
+ * A caller refused before any action: no stored event, no in-process catch-up
+ * read with the caller's identity (`reader`, null for an anonymous caller), the
+ * exact answers; then the same-route control.
  */
 async function refusedA2aCaller(
   f: PolicyFixture,
@@ -1598,7 +1626,7 @@ export const PROTOCOL_CASES: readonly PolicyCase[] = [
   },
   {
     id: "mcp:tools/call:memory_search-unscoped-refused", registration: "mcp", verb: "tools/call", kind: "refused", surface: MCP_SEARCH,
-    title: "memory_search with a token that does not grant memory:read is refused and reads nothing",
+    title: "memory_search with a token that does not grant memory:read is refused, returns no fixture marker and changes no Memory row",
     async run(f) {
       const what = "A's memory_search with a principal:read token";
       const mcp = mcpOf(f);
@@ -1716,7 +1744,7 @@ export function policyCoverageDiffs(
         else if (c.registration !== reg || c.verb !== verb) diffs.push(`coverage ${reg} ${verb} names case ${id}, which covers ${c.registration} ${c.verb}`);
       }
     }
-    for (const verb of Object.keys(cov)) if (!methods.includes(verb)) diffs.push(`coverage ${reg} names verb ${verb}, which is not a REST verb of the registration`);
+    for (const verb of Object.keys(cov)) if (!methods.includes(verb)) diffs.push(`coverage ${reg} names verb ${verb}, which is not a covered method of the registration`);
   }
   for (const c of cases) if (cased.includes(c.registration) && !named.has(c.id)) diffs.push(`case ${c.id} is not named by the manifest's coverage`);
   return diffs;
@@ -1735,9 +1763,10 @@ export function coverageCounts(manifest: CensusManifest): { cased: number; defer
 
 /**
  * Every problem between the pinned required case ids
- * (test/helpers/required-cases.ts), the defined cases and the manifest's
- * coverage: a required id listed twice, not defined, or not named by the
- * manifest, and a defined case that is not required.
+ * (test/helpers/required-cases.ts), the defined cases and the two manifests: a
+ * required id listed twice, not defined, or named by neither the registration
+ * manifest's coverage nor the protocol surface manifest's case lists, and a
+ * defined case that is not required.
  */
 export function requiredCaseDiffs(
   manifest: CensusManifest,
@@ -1753,7 +1782,7 @@ export function requiredCaseDiffs(
     if (seen.has(id)) diffs.push(`required case ${id} is listed twice`);
     seen.add(id);
     if (!defined.has(id)) diffs.push(`required case ${id} is not defined`);
-    if (!named.has(id)) diffs.push(`required case ${id} is not named by the manifest's coverage`);
+    if (!named.has(id)) diffs.push(`required case ${id} is named by neither manifest`);
   }
   for (const c of cases) if (!seen.has(c.id)) diffs.push(`case ${c.id} is not in the required case list`);
   return diffs;
@@ -1833,10 +1862,11 @@ export function coveredCaseIds(manifest: CensusManifest, registrations: readonly
 }
 
 /**
- * Every problem with a pinned refusal-only path witnessed by a REST case: the
- * case is not defined, is not a refused case for the named registration and
- * verb, does not run every pinned credential, does not pin the same answer,
- * or is not named by the manifest's coverage for that verb.
+ * Every problem with a pinned refusal-only path witnessed by a
+ * registration-manifest case (a REST write or an MQTT publish): the case is
+ * not defined, is not a refused case for the named registration and verb, does
+ * not declare every pinned credential, does not pin the same answer, or is not
+ * named by the manifest's coverage for that verb.
  */
 export function restRefusalWitnessDiffs(
   manifest: CensusManifest,
@@ -1854,9 +1884,29 @@ export function restRefusalWitnessDiffs(
       continue;
     }
     if (c.registration !== w.entry || c.verb !== w.form || c.kind !== "refused") diffs.push(`required refusal ${r.id} names case ${c.id}, which is not a refused ${w.entry} ${w.form} case`);
-    for (const cred of r.credentials) if (!(c.credentials ?? []).includes(cred)) diffs.push(`required refusal ${r.id}: case ${c.id} does not run credential ${cred}`);
+    for (const cred of r.credentials) if (!(c.credentials ?? []).includes(cred)) diffs.push(`required refusal ${r.id}: case ${c.id} does not declare credential ${cred}`);
     if (c.refusal !== r.refusal) diffs.push(`required refusal ${r.id}: case ${c.id} pins ${JSON.stringify(c.refusal)}, not ${JSON.stringify(r.refusal)}`);
     if (!(manifest.resources[w.entry]?.coverage?.[w.form]?.cases ?? []).includes(c.id)) diffs.push(`required refusal ${r.id}: case ${c.id} is not named by the coverage of ${w.entry} ${w.form}`);
+  }
+  return diffs;
+}
+
+/**
+ * Every pinned credential of a refusal-only path witnessed by a
+ * registration-manifest case that the case sent no write or publish request
+ * with while it ran: `requested` holds the credential kinds of those requests
+ * per case (REQUESTED_CREDENTIALS).
+ */
+export function requestedCredentialDiffs(
+  requested: ReadonlyMap<string, ReadonlySet<string>>,
+  list: readonly RequiredRefusal[],
+): string[] {
+  const diffs: string[] = [];
+  for (const r of list) {
+    const w = r.witnessed;
+    if (!w || w.manifest !== "registration") continue;
+    const kinds = requested.get(w.case ?? "");
+    for (const cred of r.credentials) if (!kinds?.has(cred)) diffs.push(`required refusal ${r.id}: case ${w.case} sent no write or publish request with credential ${cred}`);
   }
   return diffs;
 }

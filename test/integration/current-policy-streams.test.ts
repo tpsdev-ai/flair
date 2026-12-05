@@ -21,6 +21,8 @@ import {
   STREAM_REGISTRATIONS,
   coveredCaseIds,
   policyCoverageDiffs,
+  REQUESTED_CREDENTIALS,
+  requestedCredentialDiffs,
   requiredCaseDiffs,
   requiredCaseIds,
   restRefusalWitnessDiffs,
@@ -69,5 +71,9 @@ describe("current-policy stream checks for MQTT table publishes and the memory f
     const publish = REQUIRED_REFUSALS.filter((r) => r.kind === "table-publish");
     expect(publish.map((r) => r.id)).toEqual(["table-publish:AgentKeyRegistration", "table-publish:InstructionVersion"]);
     expect(publish.filter((r) => r.witnessed?.manifest !== "registration" || !passed.has(r.witnessed.case!)).map((r) => r.id)).toEqual([]);
+  });
+
+  test("each pinned table-publish refusal's case sent a publish with every pinned credential", () => {
+    expect(requestedCredentialDiffs(REQUESTED_CREDENTIALS, REQUIRED_REFUSALS.filter((r) => r.kind === "table-publish"))).toEqual([]);
   });
 });

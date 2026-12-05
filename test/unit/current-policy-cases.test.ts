@@ -14,6 +14,7 @@ import {
   coveredCaseIds,
   policyCoverageDiffs,
   requiredCaseDiffs,
+  requestedCredentialDiffs,
   requiredCaseIds,
   restRefusalWitnessDiffs,
   STREAM_REGISTRATIONS,
@@ -30,7 +31,7 @@ const manifest = (): CensusManifest =>
   JSON.parse(readFileSync(join(import.meta.dir, "..", "fixtures", "registration-census-manifest.json"), "utf8"));
 
 describe("current-policy coverage contract", () => {
-  test("the committed manifest gives every entry a disposition and names every case for its registration and verb", () => {
+  test("the committed manifests give every entry a disposition and name every case", () => {
     expect(policyCoverageDiffs(manifest())).toEqual([]);
     expect(surfaceCaseDiffs(committedSurfaceManifest())).toEqual([]);
     const named = new Set([...coveredCaseIds(manifest()), ...surfaceCaseIds(committedSurfaceManifest())]);
@@ -38,7 +39,7 @@ describe("current-policy coverage contract", () => {
     expect(coverageCounts(manifest())).toEqual({ cased: 14, deferred: 71, nonExecutable: 0 });
   });
 
-  test("the pinned required cases are exactly the defined cases, each named by the manifest", () => {
+  test("the pinned required cases are exactly the defined cases, each named by a manifest", () => {
     expect(requiredCaseDiffs(manifest())).toEqual([]);
     expect(REQUIRED_CASES.length).toBe(111);
     expect(requiredCaseIds(["Agent", "Credential", "Memory", "Soul"], REQUIRED_CASES, "rest").length + requiredCaseIds(["WorkspaceState", "MemoryHostSource", "InstructionVersion", "SemanticSearch", "BootstrapMemories", "MemoryMaintenance"], REQUIRED_CASES, "rest").length).toBe(85);
@@ -72,7 +73,7 @@ describe("current-policy coverage contract", () => {
     }
     const cases = POLICY_CASES.filter((c) => c.id !== gone);
     expect(surfaceCaseDiffs(surface, cases)).toEqual([]);
-    expect(requiredCaseDiffs(manifest(), cases, REQUIRED_CASES, surface)).toEqual([`required case ${gone} is not defined`, `required case ${gone} is not named by the manifest's coverage`]);
+    expect(requiredCaseDiffs(manifest(), cases, REQUIRED_CASES, surface)).toEqual([`required case ${gone} is not defined`, `required case ${gone} is named by neither manifest`]);
 
     const a2a = "A2AAdapter:post:send-as-other-refused";
     const m = manifest();
@@ -85,7 +86,7 @@ describe("current-policy coverage contract", () => {
     const c2 = POLICY_CASES.filter((c) => c.id !== a2a);
     expect(policyCoverageDiffs(m, c2)).toEqual([]);
     expect(surfaceCaseDiffs(s2, c2)).toEqual([]);
-    expect(requiredCaseDiffs(m, c2, REQUIRED_CASES, s2)).toEqual([`required case ${a2a} is not defined`, `required case ${a2a} is not named by the manifest's coverage`]);
+    expect(requiredCaseDiffs(m, c2, REQUIRED_CASES, s2)).toEqual([`required case ${a2a} is not defined`, `required case ${a2a} is named by neither manifest`]);
   });
 
   test("the surface case lists are checked against the cases by name", () => {
@@ -126,7 +127,7 @@ describe("current-policy coverage contract", () => {
     m.resources.AgentKeyRegistration.coverage!.publish.cases = m.resources.AgentKeyRegistration.coverage!.publish.cases.filter((id) => id !== gone);
     const cases = POLICY_CASES.filter((c) => c.id !== gone);
     expect(policyCoverageDiffs(m, cases)).toEqual([]);
-    expect(requiredCaseDiffs(m, cases)).toEqual([`required case ${gone} is not defined`, `required case ${gone} is not named by the manifest's coverage`]);
+    expect(requiredCaseDiffs(m, cases)).toEqual([`required case ${gone} is not defined`, `required case ${gone} is named by neither manifest`]);
     expect(restRefusalWitnessDiffs(m, REQUIRED_REFUSALS, cases)).toEqual([`required refusal table-publish:AgentKeyRegistration names case ${gone}, which is not defined`]);
   });
 
@@ -136,7 +137,7 @@ describe("current-policy coverage contract", () => {
     m.resources.Credential.coverage!.get.cases = m.resources.Credential.coverage!.get.cases.filter((id) => id !== gone);
     const cases = POLICY_CASES.filter((c) => c.id !== gone);
     expect(policyCoverageDiffs(m, cases)).toEqual([]);
-    expect(requiredCaseDiffs(m, cases)).toEqual([`required case ${gone} is not defined`, `required case ${gone} is not named by the manifest's coverage`]);
+    expect(requiredCaseDiffs(m, cases)).toEqual([`required case ${gone} is not defined`, `required case ${gone} is named by neither manifest`]);
     const extra: PolicyCase = { id: "Soul:get:unlisted", registration: "Soul", verb: "get", kind: "allowed", title: "x", run: async () => {} };
     expect(requiredCaseDiffs(manifest(), [...POLICY_CASES, extra])).toEqual(["case Soul:get:unlisted is not in the required case list"]);
     expect(requiredCaseDiffs(manifest(), POLICY_CASES, [...REQUIRED_CASES, REQUIRED_CASES[0]])).toEqual([`required case ${REQUIRED_CASES[0]} is listed twice`]);
@@ -192,7 +193,7 @@ describe("current-policy coverage contract", () => {
       "coverage Agent delete names case Agent:delete:not-defined, which is not defined",
       "coverage names case Credential:post:stamped-owner more than once",
       "coverage Credential put names case Credential:post:stamped-owner, which covers Credential post",
-      "coverage Memory names verb listen, which is not a REST verb of the registration",
+      "coverage Memory names verb listen, which is not a covered method of the registration",
       "case Credential:get:other-refused is not named by the manifest's coverage",
     ]);
   });
@@ -209,7 +210,7 @@ describe("current-policy coverage contract", () => {
     expect(policyCoverageDiffs(manifest(), [...POLICY_CASES, extra])).toEqual([]);
   });
 
-  test("each pinned refusal-only REST path is witnessed by a named case that runs every pinned credential and pins the same answer", () => {
+  test("each pinned refusal-only path a registration-manifest case witnesses is named by its coverage, declares every pinned credential and pins the same answer", () => {
     expect(restRefusalWitnessDiffs(manifest())).toEqual([]);
     const cases = POLICY_CASES.map((c) =>
       c.id === "InstructionVersion:patch:refused" ? { ...c, refusal: "403 other" }
@@ -224,8 +225,22 @@ describe("current-policy coverage contract", () => {
       `required refusal rest-verb:InstructionVersion patch: case InstructionVersion:patch:refused pins "403 other", not ${JSON.stringify(REQUIRED_REFUSALS.find((r) => r.id === "rest-verb:InstructionVersion patch")!.refusal)}`,
       "required refusal rest-verb:InstructionVersion delete: case InstructionVersion:delete:refused is not named by the coverage of InstructionVersion delete",
       "required refusal rest-verb:MemoryHostSource put names case MemoryHostSource:put:missing, which is not defined",
-      "required refusal rest-verb:MemoryHostSource delete: case MemoryHostSource:delete:refused does not run credential admin-agent",
+      "required refusal rest-verb:MemoryHostSource delete: case MemoryHostSource:delete:refused does not declare credential admin-agent",
       `required refusal table-publish:InstructionVersion: case InstructionVersion:publish:operator pins "PUBACK 0x80", not ${JSON.stringify(HARPER_PUBLISH_REFUSAL_ANSWER)}`,
+    ]);
+  });
+
+  test("a pinned credential a witness case sent no write or publish request with is named", () => {
+    const witnessed = REQUIRED_REFUSALS.filter((r) => r.witnessed?.manifest === "registration");
+    expect(witnessed.length).toBe(10);
+    const all = new Map(witnessed.map((r) => [r.witnessed!.case!, new Set(r.credentials)]));
+    expect(requestedCredentialDiffs(all, REQUIRED_REFUSALS)).toEqual([]);
+    const requested = new Map(all);
+    requested.set("MemoryHostSource:post:refused", new Set(["operator", "agent", "anonymous", "deactivated"]));
+    requested.delete("InstructionVersion:publish:operator");
+    expect(requestedCredentialDiffs(requested, REQUIRED_REFUSALS)).toEqual([
+      "required refusal rest-verb:MemoryHostSource post: case MemoryHostSource:post:refused sent no write or publish request with credential admin-agent",
+      "required refusal table-publish:InstructionVersion: case InstructionVersion:publish:operator sent no write or publish request with credential operator",
     ]);
   });
 });

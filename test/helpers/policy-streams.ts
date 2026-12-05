@@ -8,10 +8,11 @@
  *   - openFeed: a server-sent events request with the caller's credential,
  *     keeping the whole wire body and each parsed event.
  *
- * A connection that cannot be made, or answers with something other than the
- * protocol's success, throws StreamPrerequisiteError: a check that never had a
- * working connection observed nothing, and that is reported apart from a
- * policy check failure.
+ * An MQTT connection whose upgrade or CONNACK fails, or a feed request that
+ * gets no response headers, throws StreamPrerequisiteError: a check that never
+ * had a working connection observed nothing, and that is reported apart from a
+ * policy check failure. openFeed returns any HTTP answer, including a refusal,
+ * for the caller to check.
  */
 import { randomUUID } from "node:crypto";
 import { MqttClient } from "./mqtt-client";

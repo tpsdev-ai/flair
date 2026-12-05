@@ -8,15 +8,18 @@
 // registration census manifest's coverage block for its registration and verb.
 // A refused case checks the whole response for forbidden markers (when
 // applicable) and, for refused writes, that the stored row (or its absence) or
-// the stored table is unchanged, before it checks the exact answer. The last
-// tests check that every case the manifest names ran here and passed, and that
-// each pinned refusal-only REST path is witnessed by one of them.
+// the stored table is unchanged, before it checks the answer: the exact answer
+// when the request is refused, its status when rows are omitted, and its status
+// and reported agent when a maintenance run is scoped to the caller. The last
+// tests check that every required REST case and every REST case the manifest
+// names for these registrations ran here and passed, and that each pinned
+// refusal-only REST path is witnessed by one of them.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stopHarper } from "../helpers/harper-lifecycle";
 import { startPolicyFixture, type PolicyFixture } from "../helpers/current-policy-fixture";
-import { COMPOSITION_CASES, COMPOSITION_REGISTRATIONS, coveredCaseIds, policyCoverageDiffs, requiredCaseDiffs, requiredCaseIds, restRefusalWitnessDiffs } from "../helpers/current-policy-cases";
+import { COMPOSITION_CASES, COMPOSITION_REGISTRATIONS, coveredCaseIds, policyCoverageDiffs, REQUESTED_CREDENTIALS, requestedCredentialDiffs, requiredCaseDiffs, requiredCaseIds, restRefusalWitnessDiffs } from "../helpers/current-policy-cases";
 import { REQUIRED_REFUSALS, requiredRefusalProblems } from "../helpers/required-refusals";
 import type { CensusManifest } from "../helpers/registration-census";
 import { REQUIRED_CASES } from "../helpers/required-cases";
@@ -52,7 +55,7 @@ describe("current-policy REST checks for compositions, pointer state and version
     }, 90_000);
   }
 
-  test("every required REST case and every REST case the manifest names ran and passed", () => {
+  test("every required REST case and every REST case the manifest names for these registrations ran and passed", () => {
     // The stream forms (subscribe, connect, publish) run in current-policy-streams.test.ts.
     expect(requiredCaseIds(COMPOSITION_REGISTRATIONS, REQUIRED_CASES, "rest").filter((id) => !passed.has(id))).toEqual([]);
     expect(coveredCaseIds(MANIFEST, COMPOSITION_REGISTRATIONS, "rest").filter((id) => !passed.has(id))).toEqual([]);
@@ -62,5 +65,10 @@ describe("current-policy REST checks for compositions, pointer state and version
     const rest = REQUIRED_REFUSALS.filter((r) => r.kind === "rest-verb" && r.witnessed?.manifest === "registration");
     expect(rest.length).toBe(8);
     expect(rest.filter((r) => !passed.has(r.witnessed!.case!)).map((r) => r.id)).toEqual([]);
+  });
+
+  test("each pinned refusal-only REST path's case sent a write request with every pinned credential", () => {
+    const rest = REQUIRED_REFUSALS.filter((r) => r.kind === "rest-verb" && r.witnessed?.manifest === "registration");
+    expect(requestedCredentialDiffs(REQUESTED_CREDENTIALS, rest)).toEqual([]);
   });
 });

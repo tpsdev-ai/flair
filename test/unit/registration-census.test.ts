@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   CensusObservationError,
+  censusFromDir,
   compareMounts,
   compareRegistrations,
   expandConfigGlob,
@@ -126,6 +127,15 @@ describe("registry snapshot validation", () => {
 
   test("a directory with no snapshot is refused", () => {
     expect(observationCode(() => readSnapshotDir(join(tempDir("census-unit"), "absent")))).toBe("no-snapshot");
+  });
+
+  test("worker snapshots that report different registries are refused as ambiguous", () => {
+    const dir = tempDir("census-unit");
+    writeFileSync(join(dir, "thread-1.json"), JSON.stringify(snapshot()));
+    writeFileSync(join(dir, "thread-2.json"), JSON.stringify(snapshot({ threadId: 2 })));
+    expect(censusFromDir(dir, { now: NOW }).entries).toHaveLength(2);
+    writeFileSync(join(dir, "thread-2.json"), JSON.stringify(snapshot({ threadId: 2, count: 1, entries: ENTRIES.slice(0, 1) })));
+    expect(observationCode(() => censusFromDir(dir, { now: NOW }))).toBe("ambiguous-snapshot");
   });
 });
 
@@ -280,7 +290,7 @@ describe("configured input reconciliation", () => {
     expect(diffs).toContain("registration adapter is defined in dist/resources/Other.js, which the manifest does not list as registering it");
   });
 
-  test("a key registered by two inputs is allowed only where the manifest declares it", () => {
+  test("a key listed by two resource modules is allowed only where the manifest declares it", () => {
     const root = component();
     writeFileSync(join(root, "dist", "resources", "Other.js"), "export { Adapter } from './Adapter.js';\n");
     const m = { ...manifest(), inputs: inputs() };
