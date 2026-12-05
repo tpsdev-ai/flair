@@ -82,4 +82,18 @@ describe("production authentication", () => {
     expect(messageOf(() => initAuthentication(destructured, "i.ts"))).toContain("authentication is unresolved: it is assigned again at i.ts:2");
     expect(initAuthentication(`const authentication = { authorizeLocal: false, enableSessions: true };\n${launch}`, "i.ts")).toEqual({ authorizeLocal: false, enableSessions: true });
   });
+
+  test("a reassigned launch binding is unresolved, whether by assignment, compound assignment or increment", () => {
+    const block = "{ authorizeLocal: false, enableSessions: true }";
+    const differing = `let cfg = { authentication: ${block} };\ncfg = { authentication: { authorizeLocal: true, enableSessions: true } };\nspawn({ HARPER_SET_CONFIG: JSON.stringify(cfg) });`;
+    expect(messageOf(() => initAuthentication(differing, "i.ts"))).toContain("i.ts:3: cfg is unresolved: its declaration at i.ts:1 is not const");
+    const dropped = `const cfg = { authentication: ${block} };\ncfg = { rootPath: "/d" };\nspawn({ HARPER_SET_CONFIG: JSON.stringify(cfg) });`;
+    expect(messageOf(() => initAuthentication(dropped, "i.ts"))).toContain("i.ts:3: cfg is unresolved: it is assigned again at i.ts:2");
+    const compound = `const setConfig = JSON.stringify({ authentication: ${block} });\nsetConfig += "";\nwrite({ setConfig });`;
+    expect(messageOf(() => initAuthentication(compound, "i.ts"))).toContain("i.ts:3: setConfig is unresolved: it is assigned again at i.ts:2");
+    const orAssign = compound.replace('setConfig += "";', 'setConfig ||= "";');
+    expect(messageOf(() => initAuthentication(orAssign, "i.ts"))).toContain("i.ts:3: setConfig is unresolved: it is assigned again at i.ts:2");
+    const increment = compound.replace('setConfig += "";', "setConfig++;");
+    expect(messageOf(() => initAuthentication(increment, "i.ts"))).toContain("i.ts:3: setConfig is unresolved: it is assigned again at i.ts:2");
+  });
 });

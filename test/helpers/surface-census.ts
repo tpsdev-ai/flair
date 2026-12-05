@@ -808,8 +808,9 @@ export interface ObserveSurfaceOptions {
  * Boot the component in three states — provider configured with MCP OAuth
  * enabled (with the registry observer), the same provider configuration with
  * MCP OAuth off, and no provider configured with MCP OAuth off — and observe
- * every surface. All three instances and the stdio server are stopped before
- * this returns or throws.
+ * every surface. Before this returns or throws, it asks every instance it
+ * started to stop and sends SIGTERM to the stdio server; it does not wait for
+ * the stdio server to exit.
  */
 export async function observeSurface(opts: ObserveSurfaceOptions): Promise<SurfaceObservation> {
   const sfx = Date.now().toString(36);

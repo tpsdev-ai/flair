@@ -333,18 +333,27 @@ describe("stdio tool listing", () => {
       await listStdioTools(async () => page);
     } catch (err) {
       if (!(err instanceof SurfaceCensusError)) throw err;
-      return err.code;
+      return `${err.code}: ${err.message}`;
     }
     return "no error";
   };
   test("a nextCursor of 0 is refused, not taken as the last page", async () => {
-    expect(await listingCode({ result: { tools: [{ name: "a" }], nextCursor: 0 } })).toBe("stdio-unavailable");
+    expect(await listingCode({ result: { tools: [{ name: "a" }], nextCursor: 0 } })).toMatch(/^stdio-unavailable: .*tools\/list page 1: nextCursor is 0,/);
+  });
+  test("an empty nextCursor is refused on the page that carries it", async () => {
+    expect(await listingCode({ result: { tools: [{ name: "a" }], nextCursor: "" } })).toMatch(/^stdio-unavailable: .*tools\/list page 1: nextCursor is "",/);
+  });
+  test("a page whose tools is not an array is refused", async () => {
+    expect(await listingCode({ result: { tools: "bad" } })).toMatch(/^stdio-unavailable: .*tools\/list page 1: tools is not an array/);
   });
   test("a listed tool with no name is refused", async () => {
-    expect(await listingCode({ result: { tools: [{ name: "a" }, {}] } })).toBe("stdio-unavailable");
+    expect(await listingCode({ result: { tools: [{ name: "a" }, {}] } })).toMatch(/^stdio-unavailable: .*tools\/list page 1: tools\[1\]\.name is absent,/);
+  });
+  test("a listed tool with an empty name is refused", async () => {
+    expect(await listingCode({ result: { tools: [{ name: "" }] } })).toMatch(/^stdio-unavailable: .*tools\/list page 1: tools\[0\]\.name is "",/);
   });
   test("a listed tool whose name is not a string is refused", async () => {
-    expect(await listingCode({ result: { tools: [{ name: 5 }] } })).toBe("stdio-unavailable");
+    expect(await listingCode({ result: { tools: [{ name: 5 }] } })).toMatch(/^stdio-unavailable: .*tools\/list page 1: tools\[0\]\.name is 5,/);
   });
 });
 
