@@ -4236,7 +4236,10 @@ export async function buildDeployTarball(
     // Build compressed tarball
     const tarballPath = join(tmpDir, "deploy.tar.gz");
     await tarCreate(
-      { gzip: true, cwd: tmpDir, file: tarballPath, portable: true },
+      // strict: a path that disappears between the copy above and the pack is
+      // an error, not a silently incomplete deploy bundle (tar 8 changed the
+      // default to a warning).
+      { gzip: true, cwd: tmpDir, file: tarballPath, portable: true, strict: true },
       entries,
     );
 

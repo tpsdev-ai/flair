@@ -98,7 +98,7 @@ async function tarballEntries(tarballB64: string): Promise<string[]> {
     writeFileSync(p, Buffer.from(tarballB64, "base64"));
     const { list } = await import("tar");
     const names: string[] = [];
-    await list({ file: p, onReadEntry: (e: any) => names.push(String(e.path).replace(/^\.\//, "")) });
+    await list({ file: p, onEntry: (e: any) => names.push(String(e.path).replace(/^\.\//, "")) });
     return names.filter((n) => n !== "" && n !== ".").sort();
   } finally {
     rmSync(dir, { recursive: true, force: true });

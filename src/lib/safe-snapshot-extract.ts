@@ -29,6 +29,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { extract as tarExtract, list as tarList } from "tar";
+import { MAX_DECOMPRESSION_RATIO } from "./tar-limits.js";
 // flair#901 — the entry contract is TYPED against node-tar's own export, so a
 // property rename in a future tar release fails at COMPILE time. That is the
 // only place a rename can be caught: at runtime the defensive coercions below
@@ -37,6 +38,33 @@ import { extract as tarExtract, list as tarList } from "tar";
 // in checkSnapshotEntry are the belt to this type's suspenders — they fail
 // CLOSED on an entry whose properties don't carry what the contract promises.
 import type { ReadEntry } from "tar";
+
+/** Thrown when a snapshot archive cannot be read at all. */
+export class SnapshotArchiveReadError extends Error {
+  readonly archivePath: string;
+
+  constructor(message: string, archivePath: string, cause: unknown) {
+    super(message, { cause });
+    this.name = "SnapshotArchiveReadError";
+    this.archivePath = archivePath;
+  }
+}
+
+/**
+ * Add the archive path to a tar read error. tar attaches the path as a
+ * property; its message does not name it, and an operator who passed the
+ * wrong or hostile file needs to know which one was refused.
+ */
+export function wrapArchiveReadError(file: string, err: unknown): Error {
+  if (err instanceof Error && "tarCode" in err) {
+    return new SnapshotArchiveReadError(
+      `refusing to read archive ${file}: ${err.message}`,
+      file,
+      err,
+    );
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
 
 /** Thrown when a snapshot entry would resolve outside the target directory. */
 export class SnapshotPathEscapeError extends Error {
@@ -188,30 +216,35 @@ export async function validateSnapshotArchive(opts: {
 }): Promise<void> {
   const resolvedTargetDir = resolveTargetDir(opts.targetDir);
   const violations: Array<{ entryPath: string; reason: string }> = [];
-  await tarList({
-    file: opts.file,
-    // Typed against tar's ReadEntry (flair#901) — a property rename upstream
-    // now fails compilation instead of coercing to ""/undefined at runtime.
-    // The coercions below remain as the runtime belt, and they no longer
-    // default to safe: checkSnapshotEntry refuses an empty path and a
-    // link-typed entry with no link target.
-    onReadEntry: (entry: ReadEntry) => {
-      const entryPath = typeof entry.path === "string" ? entry.path : "";
-      const verdict = checkSnapshotEntry(
-        entryPath,
-        entry.type,
-        typeof entry.linkpath === "string" && entry.linkpath !== "" ? entry.linkpath : undefined,
-        resolvedTargetDir,
-      );
-      // `verdict.ok === false` rather than `!verdict.ok`: an explicit
-      // comparison against the literal discriminant is what narrows the union
-      // to its failure member, so `reason` is known to exist here. The union
-      // is deliberately shaped so a caller cannot read a reason off a success.
-      if (verdict.ok === false) {
-        violations.push({ entryPath, reason: verdict.reason });
-      }
-    },
-  });
+  try {
+    await tarList({
+      file: opts.file,
+      maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
+      // Typed against tar's ReadEntry (flair#901) — a property rename upstream
+      // now fails compilation instead of coercing to ""/undefined at runtime.
+      // The coercions below remain as the runtime belt, and they no longer
+      // default to safe: checkSnapshotEntry refuses an empty path and a
+      // link-typed entry with no link target.
+      onEntry: (entry: ReadEntry) => {
+        const entryPath = typeof entry.path === "string" ? entry.path : "";
+        const verdict = checkSnapshotEntry(
+          entryPath,
+          entry.type,
+          typeof entry.linkpath === "string" && entry.linkpath !== "" ? entry.linkpath : undefined,
+          resolvedTargetDir,
+        );
+        // `verdict.ok === false` rather than `!verdict.ok`: an explicit
+        // comparison against the literal discriminant is what narrows the union
+        // to its failure member, so `reason` is known to exist here. The union
+        // is deliberately shaped so a caller cannot read a reason off a success.
+        if (verdict.ok === false) {
+          violations.push({ entryPath, reason: verdict.reason });
+        }
+      },
+    });
+  } catch (err) {
+    throw wrapArchiveReadError(opts.file, err);
+  }
 
   if (violations.length > 0) {
     const shown = violations.slice(0, 5).map((v) => `  - ${v.reason}`).join("\n");
@@ -254,31 +287,36 @@ export async function extractSnapshotSafely(opts: {
 
   // ── Pass 2: extract, guarding against write-through-symlink ─────────────
   const runtimeViolations: Array<{ entryPath: string; reason: string }> = [];
-  await tarExtract({
-    file: opts.file,
-    cwd: resolvedTargetDir,
-    // Load-bearing: keeps absolute symlink TARGET text verbatim. Entry-path
-    // containment is our job, done above and re-checked here.
-    preservePaths: true,
-    filter: (entryPath: string) => {
-      const dest = resolve(resolvedTargetDir, entryPath);
-      // Resolve `dest` itself, NOT dirname(dest): a real snapshot's first
-      // entry is "./" (createDataSnapshot archives the fileList ["."]), whose
-      // dest IS the target directory — taking its parent would resolve to the
-      // directory ABOVE the target and reject every legitimate snapshot.
-      // Walking up from dest gives the target dir itself for that entry, and
-      // still catches a symlinked ancestor for everything deeper.
-      const anchor = realpathOfNearestExistingAncestor(dest);
-      if (!isWithin(anchor, resolvedTargetDir)) {
-        runtimeViolations.push({
-          entryPath,
-          reason: `entry "${entryPath}" would be written through a symlink to "${anchor}", outside the target directory`,
-        });
-        return false;
-      }
-      return true;
-    },
-  });
+  try {
+    await tarExtract({
+      file: opts.file,
+      cwd: resolvedTargetDir,
+      // Load-bearing: keeps absolute symlink TARGET text verbatim. Entry-path
+      // containment is our job, done above and re-checked here.
+      preservePaths: true,
+      maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
+      filter: (entryPath: string) => {
+        const dest = resolve(resolvedTargetDir, entryPath);
+        // Resolve `dest` itself, NOT dirname(dest): a real snapshot's first
+        // entry is "./" (createDataSnapshot archives the fileList ["."]), whose
+        // dest IS the target directory — taking its parent would resolve to the
+        // directory ABOVE the target and reject every legitimate snapshot.
+        // Walking up from dest gives the target dir itself for that entry, and
+        // still catches a symlinked ancestor for everything deeper.
+        const anchor = realpathOfNearestExistingAncestor(dest);
+        if (!isWithin(anchor, resolvedTargetDir)) {
+          runtimeViolations.push({
+            entryPath,
+            reason: `entry "${entryPath}" would be written through a symlink to "${anchor}", outside the target directory`,
+          });
+          return false;
+        }
+        return true;
+      },
+    });
+  } catch (err) {
+    throw wrapArchiveReadError(opts.file, err);
+  }
 
   if (runtimeViolations.length > 0) {
     const v = runtimeViolations[0];

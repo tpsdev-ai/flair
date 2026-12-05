@@ -24,6 +24,7 @@ import { resolve } from "node:path";
 import { create as tarCreate, extract as tarExtract, list as tarList } from "tar";
 import type { ReadEntry as TarReadEntry } from "tar";
 import { validateSnapshotArchive } from "../lib/safe-snapshot-extract.js";
+import { MAX_DECOMPRESSION_RATIO } from "../lib/tar-limits.js";
 import { resolveHome } from "../lib/home.js";
 
 export type SessionCli = {
@@ -101,7 +102,9 @@ export function register(program: Command): void {
         writeFileSync(resolve(tmpDir, sessionBaseName), readFileSync(sessionFile));
         writeFileSync(resolve(tmpDir, "metadata.json"), JSON.stringify(meta, null, 2) + "\n");
         await tarCreate(
-          { gzip: true, cwd: tmpDir, file: tarballPath, portable: true },
+          // strict: a vanished input must fail the snapshot, not produce one
+          // missing the session file (tar 8 defaults a missing path to a warning).
+          { gzip: true, cwd: tmpDir, file: tarballPath, portable: true, strict: true },
           [sessionBaseName, "metadata.json"],
         );
         // Tarball perms: 600 (owner-only) — matches FLAIR-NIGHTLY-REM
@@ -173,7 +176,7 @@ export function register(program: Command): void {
       if (opts.dryRun) {
         console.log("(dry-run) snapshot contents:");
         const entries: string[] = [];
-        await tarList({ file: snapshotPath, onReadEntry: (entry: TarReadEntry) => entries.push(`  ${entry.path}  (${humanBytes(entry.size ?? 0)})`) });
+        await tarList({ file: snapshotPath, maxDecompressionRatio: MAX_DECOMPRESSION_RATIO, onEntry: (entry: TarReadEntry) => entries.push(`  ${entry.path}  (${humanBytes(entry.size ?? 0)})`) });
         for (const e of entries) console.log(e);
         return;
       }
@@ -205,7 +208,7 @@ export function register(program: Command): void {
         process.exit(1);
       }
       mkdirSync(targetDir, { recursive: true, mode: 0o700 });
-      await tarExtract({ file: snapshotPath, cwd: targetDir });
+      await tarExtract({ file: snapshotPath, cwd: targetDir, maxDecompressionRatio: MAX_DECOMPRESSION_RATIO });
       console.log(targetDir);
       console.error(`  extracted to: ${targetDir}`);
     });
