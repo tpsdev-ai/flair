@@ -1733,9 +1733,9 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-05. The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0); the patched line, tar 8.x, is outside cmake-js's ^7.5.6. A direct dependency or override in @tpsdev-ai/flair-bench cannot reach this copy. flair-bench's own code does not import tar.",
+      "reason": "Added 2026-12-05. The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0); the patched line, tar 8.x, is outside cmake-js's ^7.5.6. A direct dependency or override in @tpsdev-ai/flair-bench cannot reach this copy. flair-bench's own code does not import tar. Expiry matches the other node-llama-cpp tar entries; step 2 of #3244 does not move this copy.",
       "added": "2026-12-05",
-      "expires": "2026-12-19",
+      "expires": "2027-01-16",
       "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
     },
     {
