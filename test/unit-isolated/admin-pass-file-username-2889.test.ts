@@ -1,8 +1,15 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, spyOn, test, beforeEach } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { program } from "../../src/cli.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+
+// A Basic or Bearer header leaves only through the credential guard (flair#3232):
+// these in-process tests prove each loopback instance on a simulated listener table.
+let restoreGuards = (): void => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => restoreGuards());
 
 const originalEnv = { ...process.env };
 

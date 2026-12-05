@@ -6,6 +6,8 @@ import { scanKeyDir } from "../lib/key-dir.js";
 import { loadEd25519PrivateKeyFromFile } from "../mcp-client-assertion.js";
 import { defaultAdminPassPath, defaultKeysDir, isLocalBase, resolveAdminUser, resolveLocalAdminPass } from "../lib/auth-resolve.js";
 import { probeInstanceIds, type OpsEndpoint } from "../lib/instance-identity-row.js";
+import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
+import { instanceOpsFetcher, instanceRestRequest, type InstanceCredential } from "../lib/instance-credential-send.js";
 import { SEED_OWNER_SUFFIX, readSeedOwnerAt } from "../keystore.js";
 import {
   describeAgentGateFinding,
@@ -433,7 +435,15 @@ export function applyKeyPrune(
   return { moved, skipped };
 }
 
-/** Require the HTTP target's Instance id to match the sole ops Instance id. */
+/**
+ * Require the HTTP target's Instance id to match the sole ops Instance id.
+ * Both reads carry the local admin credential only through this command's
+ * credential guard for the target and its ops port (flair#3232): /HealthDetail
+ * as a REST request (a refused credential yields to an agent key's signature),
+ * the ops read as an operations-API request. A refusal with no signed
+ * replacement ends the read as a refused binding, so `flair keys prune` exits 1
+ * with the refusal and moves nothing.
+ */
 export function makeReadInstanceIds(deps: {
   baseUrl: string;
   port?: string | number;
@@ -485,28 +495,45 @@ export function makeReadInstanceIds(deps: {
     if (!pass?.trim()) {
       return { state: "unreadable", reason: `no local admin credential at ${defaultAdminPassPath()} to read the Instance rows with` };
     }
-    const credentials = { user: resolveAdminUser(undefined), pass };
+    const credential: InstanceCredential = {
+      scheme: "basic",
+      user: resolveAdminUser(undefined),
+      secret: pass,
+      source: pass === process.env.FLAIR_ADMIN_PASS ? "FLAIR_ADMIN_PASS" : "~/.flair/admin-pass",
+    };
+    const opsUrl = `http://127.0.0.1:${opsPort}`;
+    const endpoints = { httpUrl: target.origin, opsUrl };
+    const refused = (err: InstanceGuardRefusal): InstanceIdsRead => ({ state: "unreadable", bindingRefused: true, reason: err.message });
     let targetId: string;
     try {
-      const response = await fetch(new URL("/HealthDetail", target).href, {
-        method: "GET",
-        headers: { Authorization: `Basic ${Buffer.from(`${credentials.user}:${pass}`).toString("base64")}` },
-        redirect: "error",
-        signal: AbortSignal.timeout(10_000),
+      const detail = await instanceRestRequest(endpoints, credential, "GET", "/HealthDetail", undefined, {
+        agentId: process.env.FLAIR_AGENT_ID,
+        deadlineMs: 10_000,
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const instance = (await response.json())?.federation?.instance;
+      const instance = detail?.federation?.instance;
       if (instance?.multiple || instance?.unreadable || typeof instance?.id !== "string" || !instance.id.trim()) {
         throw new Error("HealthDetail returned no single Instance id");
       }
       targetId = instance.id;
     } catch (err: unknown) {
+      if (err instanceof InstanceGuardRefusal) return refused(err);
       return { state: "unreadable", reason: `target identity unreadable (${err instanceof Error ? err.message : String(err)})` };
     }
+    // The ops read gets no credential of its own: the helper's fetch sets it, through the guard.
+    const opsFetch = instanceOpsFetcher(endpoints, credential);
+    let opsRefusal: InstanceGuardRefusal | undefined;
     const read = await probe({
-      opsUrl: `http://127.0.0.1:${opsPort}`,
-      credentials,
+      opsUrl,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        try {
+          return await opsFetch(input instanceof Request ? input.url : input, init);
+        } catch (err) {
+          if (err instanceof InstanceGuardRefusal) opsRefusal ??= err;
+          throw err;
+        }
+      }) as typeof fetch,
     });
+    if (opsRefusal !== undefined) return refused(opsRefusal);
     if (read.state === "unreadable") return read;
     if (read.ids.length !== 1) {
       return { state: "unreadable", reason: "ops identity unreadable: expected a single Instance id" };

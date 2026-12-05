@@ -7,7 +7,8 @@
  */
 import { Command } from "commander";
 import { readExactTableCount } from "../lib/ops-table-count.js";
-import { resolveAdminUser } from "../lib/auth-resolve.js";
+import { adminPassSource, resolveAdminUser } from "../lib/auth-resolve.js";
+import { endCommandOnRefusal, instanceOpsFetcher, instanceTerminalRestFetcher, type InstanceCredential } from "../lib/instance-credential-send.js";
 import { flairBackupOutputPath } from "../lib/flair-paths.js";
 import { publishBackupArtifact } from "../lib/backup-artifact.js";
 import * as render from "../render.js";
@@ -85,8 +86,6 @@ addSharedCredentialOptions(
       ? console.log.bind(console)
       : console.error.bind(console);
 
-    const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
-
     const opsTarget = cli.resolveOpsTarget(opts);
     const opsUrl: string = opsTarget
       ? opsTarget.replace(/\/$/, "")
@@ -95,6 +94,14 @@ addSharedCredentialOptions(
         : opts.url
           ? resolveOpsUrlFromTarget(opts.url)
           : `http://127.0.0.1:${resolveOpsPort(opts)}`;
+    // The admin password goes only through this command's credential guard
+    // for baseUrl and this one opsUrl (flair#3232). backup is a whole-instance
+    // read, so a refusal is not replaced by an agent signature, and the first
+    // refusal ends the command: no other derivation of opsUrl is tried.
+    const credential: InstanceCredential = { scheme: "basic", user: adminUser, secret: adminPass, source: adminPassSource(adminPass) };
+    const endpoints = { httpUrl: baseUrl, opsUrl };
+    const restSend = endCommandOnRefusal(instanceTerminalRestFetcher(endpoints, credential));
+    const opsSend = endCommandOnRefusal(instanceOpsFetcher(endpoints, credential));
     const opsTimeoutMs = Number(opts.opsTimeoutMs ?? process.env.FLAIR_BACKUP_OPS_TIMEOUT_MS ?? 10_000);
     if (!Number.isSafeInteger(opsTimeoutMs) || opsTimeoutMs < 1 || opsTimeoutMs > 600_000) {
       throw new Error("--ops-timeout-ms / FLAIR_BACKUP_OPS_TIMEOUT_MS must be an integer from 1 to 600000");
@@ -107,8 +114,7 @@ addSharedCredentialOptions(
       const path = `/${table}/${agentId === undefined ? "" : `?agentId=${encodeURIComponent(agentId)}`}`;
       const context = agentId === undefined ? table : `${table} for agent ${agentId}`;
       try {
-        const res = await fetch(`${baseUrl}${path}`, {
-          headers: { Authorization: auth },
+        const res = await restSend(`${baseUrl}${path}`, {
           signal: AbortSignal.timeout(10_000),
         }).catch(() => { throw new Error("request failed"); });
         if (!res.ok) {
@@ -135,9 +141,9 @@ addSharedCredentialOptions(
     async function opsPost(body: Record<string, unknown>, context: string): Promise<unknown> {
       const signal = AbortSignal.timeout(opsTimeoutMs);
       try {
-        const res = await fetch(opsUrl, {
+        const res = await opsSend(opsUrl, {
           method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: auth },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
           signal,
         }).catch((error) => {

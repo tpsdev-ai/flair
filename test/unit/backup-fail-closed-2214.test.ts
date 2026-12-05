@@ -72,10 +72,10 @@ const opsAgentCount = ${JSON.stringify(opsAgentCount)};
 const memByAgent = ${JSON.stringify(memByAgent)};
 const soulByAgent = ${JSON.stringify(soulByAgent)};
 globalThis.fetch = async (url, init) => {
-  if (init.headers.Authorization !== "Basic YWRtaW46dGVzdC1wYXNz") throw new Error("incorrect auth");
+  if (new Headers(init.headers).get("authorization") !== "Basic YWRtaW46dGVzdC1wYXNz") throw new Error("incorrect auth");
   if (!init.signal) throw new Error("missing timeout signal");
   const u = new URL(url);
-  if (u.origin === "http://ops.invalid") {
+  if (u.origin === "https://backup.invalid:9925") {
     const body = JSON.parse(String(init.body));
     if (body.operation === "describe_table") {
       if (body.exact_count !== true) throw new Error("exact_count must be true");
@@ -87,7 +87,7 @@ globalThis.fetch = async (url, init) => {
     }
     throw new Error("unexpected ops operation " + JSON.stringify(body));
   }
-  if (u.origin !== "http://backup.invalid") throw new Error("unexpected target");
+  if (u.origin !== "https://backup.invalid") throw new Error("unexpected target");
   const path = u.pathname + u.search;
   requests.push(path);
   const reply = fixture[path];
@@ -98,13 +98,15 @@ globalThis.fetch = async (url, init) => {
 };
 const { Command } = await import(${JSON.stringify(commanderPath)});
 const { bindCli, register } = await import(${JSON.stringify(modulePath)});
+// The real --admin-pass registration, so the guard names this command's flag as the credential's source (flair#3232).
+const { addAdminPassOptions } = await import(${JSON.stringify(join(import.meta.dirname, "../../src/lib/auth-resolve.ts"))});
 const { resolveOpsTarget } = await import(${JSON.stringify(join(import.meta.dirname, "../../src/cli.ts"))});
 bindCli({
-  addSharedCredentialOptions(command) { return command.option("--admin-pass <pass>").option("--admin-user <user>"); },
+  addSharedCredentialOptions(command) { return addAdminPassOptions(command).option("--admin-user <user>"); },
   resolveHttpPort() { throw new Error("unexpected local port resolution"); },
   resolveOpsPort() { throw new Error("unexpected local ops port resolution"); },
   resolveOpsTarget,
-  resolveOpsUrlFromTarget() { return "http://ops.invalid"; },
+  resolveOpsUrlFromTarget() { return "https://backup.invalid:9925"; },
 });
 const program = new Command();
 register(program);
@@ -113,7 +115,7 @@ catch (error) { console.error(error.message); process.exitCode = 1; }
 finally { realWrite(${JSON.stringify(join(home, "requests.json"))}, JSON.stringify(requests)); }
 `);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
-  const proc = Bun.spawn([process.execPath, script, "backup", "--url", "http://backup.invalid", "--admin-pass", "test-pass",
+  const proc = Bun.spawn([process.execPath, script, "backup", "--url", "https://backup.invalid", "--admin-pass", "test-pass",
     ...(options.defaultOutput ? [] : ["--output", output]), ...(options.filter ? ["--agents", options.filter] : [])], {
     env: { ...env, HOME: home, USERPROFILE: home }, stdout: "pipe", stderr: "pipe",
   });
@@ -232,7 +234,7 @@ describe("backup fails closed (flair#2214)", () => {
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("Backup complete");
     const archive = JSON.parse(readFileSync(result.output, "utf-8"));
-    expect(archive).toMatchObject({ version: 1, source: "http://backup.invalid", agents, memories, souls });
+    expect(archive).toMatchObject({ version: 1, source: "https://backup.invalid", agents, memories, souls });
     expect(result.requests).toEqual(["/Agent/", ...agents.map(a => `/Memory/?agentId=${a.id}`), ...agents.map(a => `/Soul/?agentId=${a.id}`)]);
     for (const [name, count] of [["Agents", 3], ["Memories", 6], ["Souls", 3]]) {
       expect(result.stderr).toMatch(new RegExp(`${name}\\s+${count}`));
