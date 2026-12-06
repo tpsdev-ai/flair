@@ -7,6 +7,7 @@ import {
   ensureFlairAgentAccount,
   flairAgentAccountProblems,
   flairAgentAccountRemedy,
+  readFlairAgentAccountProblems,
 } from "../../src/lib/flair-agent-role";
 
 // Mirrors the federation-pair-role.test.ts pattern: a sequenced global-fetch mock
@@ -299,7 +300,8 @@ describe("ensureFlairAgentAccount — provisions the role and the user", () => {
     const op = async (body: Record<string, any>) => {
       if (body.operation === "add_user") {
         sent = body.password;
-        throw new Error(`User ${body.username} could not be added`);
+        // An operation error that echoes its FULL request, password included.
+        throw new Error(JSON.stringify(body));
       }
       return h.op(body);
     };
@@ -308,6 +310,7 @@ describe("ensureFlairAgentAccount — provisions the role and the user", () => {
     expect(sent.length).toBeGreaterThanOrEqual(32);
     expect((err as Error).message).toContain("add_user failed");
     expect((err as Error).message).not.toContain(sent);
+    expect((err as Error).message).not.toContain('password":');
     expect(String((err as Error).stack ?? "")).not.toContain(sent);
   });
 
@@ -387,7 +390,9 @@ describe("ensureFlairAgentAccount — provisions the role and the user", () => {
       if (body.operation === "add_user") throw new Error("injected failure");
       return h.op(body);
     };
-    await expect(ensureFlairAgentAccount(failing)).rejects.toThrow("add_user failed: injected failure");
+    const err = await ensureFlairAgentAccount(failing).then(() => null, (e: unknown) => e);
+    expect((err as Error).message).toBe("add_user failed");
+    expect((err as Error).message).not.toContain("injected failure");
     expect(h.users).toEqual([]);
   });
 
@@ -443,6 +448,17 @@ describe("flairAgentAccountProblems — what flair doctor reports", () => {
   it("an answer that is not a list throws rather than reading as a state", () => {
     expect(() => flairAgentAccountProblems({ error: "x" }, [])).toThrow("list_roles did not return a list");
     expect(() => flairAgentAccountProblems([], { error: "x" })).toThrow("list_users did not return a list");
+  });
+
+  it("a read failure that echoes a password-carrying request is reported without the password or its field name", async () => {
+    const password = "generated-agent-password-3276";
+    const echo = async (body: Record<string, any>): Promise<unknown> => {
+      throw new Error(JSON.stringify({ operation: "add_user", username: AGENT_USER, password }));
+    };
+    const err = await readFlairAgentAccountProblems(echo).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).not.toContain(password);
+    expect((err as Error).message).not.toContain('password":');
   });
 
   it("describes the problems and names a remedy", () => {

@@ -90,6 +90,22 @@ const ops: RoleOperation = async (body) => {
   return JSON.parse(text);
 };
 
+/**
+ * The ops API's answer to a Basic credential. Harper authenticates a user with
+ * no operations grant (403) and refuses a wrong password (401), so "not 401"
+ * is proof the password is the stored one.
+ */
+async function opsStatus(user: string, pass: string): Promise<number> {
+  const res = await fetch(harper.opsURL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Basic " + btoa(`${user}:${pass}`) },
+    body: JSON.stringify({ operation: "list_roles" }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  await res.text().catch(() => "");
+  return res.status;
+}
+
 async function signed(method: string, path: string, body?: unknown): Promise<{ status: number; text: string }> {
   const ts = Date.now().toString();
   const nonce = randomUUID();
@@ -226,6 +242,13 @@ describe("a fresh start", () => {
     expect(get.status, `memory get: ${get.text.slice(0, 300)}`).toBe(200);
     expect(JSON.parse(get.text).content).toBe("a note about vector search");
 
+    // The CLI re-embed's agent-signed two-field PATCH of the agent's own row.
+    const patch = await signed("PATCH", `/Memory/${id}`, { embedding: null, embeddingModel: null });
+    expect([200, 204], `memory patch: ${patch.status} ${patch.text.slice(0, 300)}`).toContain(patch.status);
+    const patched = await signed("GET", `/Memory/${id}`);
+    expect(patched.status, `memory read after patch: ${patched.text.slice(0, 300)}`).toBe(200);
+    expect(JSON.parse(patched.text).content).toBe("a note about vector search");
+
     // A soul entry is written with operator credentials (the soul write policy) and read by the agent.
     const soulId = `${agent.id}:role`;
     const soulPath = `/Soul/${encodeURIComponent(soulId)}`;
@@ -301,11 +324,13 @@ describe("a fresh start", () => {
 });
 
 describe("restarts", () => {
-  test("a role with other grants and an inactive user whose role no longer exists are repaired at start", async () => {
+  test("a role with other grants and an inactive user whose role no longer exists are repaired at start, keeping its password", async () => {
+    const knownPassword = "known-agent-password-3276";
     const roleId = roleRows(await ops({ operation: "list_roles" }))[0].id;
     await ops({ operation: "alter_role", id: roleId, role: FLAIR_AGENT_ROLE_NAME, permission: {} });
     // A user left pointing at a dropped role: a role may only be dropped once no active user carries it.
     await ops({ operation: "add_role", role: "agent_account_scratch", permission: { super_user: false } });
+    await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, password: knownPassword, role: FLAIR_AGENT_ROLE_NAME, active: true });
     await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: "agent_account_scratch", active: false });
     const scratchId = (await ops({ operation: "list_roles" }) as any[]).find((r) => r.role === "agent_account_scratch").id;
     await ops({ operation: "drop_role", id: scratchId });
@@ -317,6 +342,12 @@ describe("restarts", () => {
     await restart();
 
     expect(await problems()).toEqual([]);
+    // The repair changed role and active only: the known password still authenticates.
+    expect(await opsStatus(FLAIR_AGENT_USERNAME, knownPassword), "the repaired account must still authenticate with the password it had").not.toBe(401);
+    expect(await opsStatus(FLAIR_AGENT_USERNAME, `${knownPassword}-wrong`)).toBe(401);
+    const after = userRow(await ops({ operation: "list_users" }));
+    expect(after.active).toBe(true);
+    expect(after.role?.role).toBe(FLAIR_AGENT_ROLE_NAME);
     const lines = accountLog();
     expect(lines.some((l) => l.includes("the agent account was provisioned (alter_role, alter_user)")), lines.join("\n")).toBe(true);
     expect(roleRows(await ops({ operation: "list_roles" }))[0].permission).toEqual(FLAIR_AGENT_PERMISSION);

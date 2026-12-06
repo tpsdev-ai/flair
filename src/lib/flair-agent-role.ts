@@ -117,18 +117,59 @@ function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Runs one operation on a copy of `body` (Harper may modify the body it is given); a failure names the operation. */
+/**
+ * The status or code an operation error carries, as a number/string only.
+ * Never the message or the request that produced it: an operation that carries
+ * a password could otherwise copy the password into a log line through an
+ * error that echoes its request.
+ */
+function statusOf(err: unknown): number | null {
+  const value = (err as { status?: unknown })?.status ?? (err as { statusCode?: unknown })?.statusCode;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function codeOf(err: unknown): string | null {
+  const value = (err as { code?: unknown })?.code;
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/**
+ * An operation error reduced to the operation's name and its status or code.
+ * `alreadyExists` is classified from the underlying error (Harper's 409 /
+ * "already exists" answer) but is never copied into the message.
+ */
+export class RoleOperationError extends Error {
+  readonly operation: string;
+  readonly status: number | null;
+  readonly code: string | null;
+  readonly alreadyExists: boolean;
+
+  constructor(operation: string, status: number | null, code: string | null, alreadyExists: boolean) {
+    const detail = status !== null ? `HTTP ${status}` : code !== null ? code : "";
+    super(detail ? `${operation} failed: ${detail}` : `${operation} failed`);
+    this.name = "RoleOperationError";
+    this.operation = operation;
+    this.status = status;
+    this.code = code;
+    this.alreadyExists = alreadyExists;
+  }
+}
+
+/** Runs one operation on a copy of `body`; a failure names the operation and its status or code only. */
 async function call(op: RoleOperation, body: Record<string, unknown>): Promise<unknown> {
+  const operation = String(body.operation);
   try {
     return await op({ ...body });
   } catch (err) {
-    throw new Error(`${String(body.operation)} failed: ${messageOf(err)}`);
+    const alreadyExists =
+      (err as { category?: unknown })?.category === "already-exists" || /already exists/i.test(messageOf(err));
+    throw new RoleOperationError(operation, statusOf(err), codeOf(err), alreadyExists);
   }
 }
 
 /** Harper's answer to an add_role / add_user whose name another writer holds. */
 function isAlreadyExists(err: unknown): boolean {
-  return /already exists/i.test(messageOf(err));
+  return err instanceof RoleOperationError ? err.alreadyExists : /already exists/i.test(messageOf(err));
 }
 
 /** The rows of a `list_roles` answer named `flair_agent`. Throws when the answer is not a list. */

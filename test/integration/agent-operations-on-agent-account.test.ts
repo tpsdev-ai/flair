@@ -92,6 +92,30 @@ async function tool(name: string, args: Record<string, unknown>): Promise<{ text
   return { text, structured: res?.structuredContent };
 }
 
+/**
+ * The stdio handlers this census drives. The guard below compares it to
+ * Object.keys(STDIO_TOOL_HANDLERS), so a handler added without a case fails.
+ */
+const DRIVEN_HANDLERS = new Set([
+  "bootstrap",
+  "flair_catchup",
+  "flair_orgevent",
+  "flair_workspace_set",
+  "memory_delete",
+  "memory_get",
+  "memory_search",
+  "memory_store",
+  "memory_update",
+  "record_usage",
+  "relationship_store",
+  "skill_get",
+  "skill_search",
+  "skill_store",
+  "soul_get",
+  "soul_set",
+  "team_directory",
+]);
+
 beforeAll(async () => {
   appDir = await mkdtemp(join(tmpdir(), "flair-agent-ops-"));
   await cp(FIXTURE, appDir, { recursive: true });
@@ -124,6 +148,11 @@ describe("an agent's MCP tool operations succeed under the agent account", () =>
   let memoryId = "";
   let skillId = "";
 
+  test("the census drives every stdio MCP handler", () => {
+    const missing = Object.keys(STDIO_TOOL_HANDLERS).filter((name) => !DRIVEN_HANDLERS.has(name));
+    expect(missing, `handlers with no census case: ${missing.join(", ")}`).toEqual([]);
+  });
+
   test("the server start provisioned the agent account, and the agent's requests run under it", async () => {
     const users: any[] = await ops({ operation: "list_users" });
     const user = users.find((u) => u?.username === "flair-agent");
@@ -146,6 +175,55 @@ describe("an agent's MCP tool operations succeed under the agent account", () =>
   test("memory_get reads it", async () => {
     const out = await tool("memory_get", { id: memoryId });
     expect(out.text).toContain(`agent account census memory ${sfx}`);
+  }, 60_000);
+
+  test("memory_update replaces a memory's content, and the change is read back", async () => {
+    const stored = await tool("memory_store", { content: `census update before ${sfx}`, type: "fact", durability: "standard" });
+    const id = stored.structured?.id ?? /id: ([^)\s]+)/.exec(stored.text)?.[1] ?? "";
+    expect(id, stored.text).not.toBe("");
+    await tool("memory_update", { id, content: `census update after ${sfx}` });
+    expect((await row("Memory", id))?.content).toBe(`census update after ${sfx}`);
+  }, 60_000);
+
+  test("memory_delete removes the row", async () => {
+    const stored = await tool("memory_store", { content: `census delete ${sfx}`, type: "fact", durability: "standard" });
+    const id = stored.structured?.id ?? /id: ([^)\s]+)/.exec(stored.text)?.[1] ?? "";
+    expect(id, stored.text).not.toBe("");
+    await tool("memory_delete", { id });
+    expect(await row("Memory", id)).toBeNull();
+  }, 60_000);
+
+  test("soul_get reads an entry the operator seeded", async () => {
+    const key = `census-${sfx}`;
+    const soulId = `${AGENT}:${key}`;
+    const seeded = await fetch(`${harper.httpURL}/Soul/${encodeURIComponent(soulId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: adminAuth() },
+      body: JSON.stringify({ id: soulId, agentId: AGENT, key, value: "census soul", createdAt: new Date().toISOString() }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    expect([200, 201, 204], `soul seed: ${seeded.status} ${(await seeded.text()).slice(0, 300)}`).toContain(seeded.status);
+    const out = await tool("soul_get", { key });
+    expect(out.text).toBe("census soul");
+  }, 60_000);
+
+  test("soul_set is refused: a soul write needs an operator credential", async () => {
+    const handler = STDIO_TOOL_HANDLERS.soul_set;
+    expect(handler, "stdio tool soul_set").toBeDefined();
+    const res: any = await handler({ key: `census-refused-${sfx}`, value: "nope" }, ctx());
+    expect(res?.isError).toBe(true);
+    const text = (res?.content ?? []).map((c: any) => c.text).join("\n");
+    expect(text, text.slice(0, 400)).toMatch(/auth_error|forbidden|operator|credential/i);
+  }, 60_000);
+
+  test("team_directory lists the agent's published contact", async () => {
+    const email = `agent-a-${sfx}@example.test`;
+    await ops({
+      operation: "insert", database: "flair", table: "Integration",
+      records: [{ id: `census-contact-${sfx}`, agentId: AGENT, platform: "tps-mail", email, createdAt: new Date().toISOString(), directoryPublishedAt: new Date().toISOString() }],
+    });
+    const out = await tool("team_directory", { id: AGENT });
+    expect(out.text).toContain(email);
   }, 60_000);
 
   test("memory_search runs", async () => {
@@ -187,8 +265,16 @@ describe("an agent's MCP tool operations succeed under the agent account", () =>
     expect(rows.some((r) => r.summary === `census event ${sfx}`), JSON.stringify(rows).slice(0, 300)).toBe(true);
   }, 60_000);
 
-  test("flair_catchup reads the agent's feed", async () => {
-    await tool("flair_catchup", {});
+  test("flair_catchup reads the agent's feed and advances its watermark with an ack", async () => {
+    const first = await tool("flair_catchup", {});
+    const position = first.structured?.nextAfter ?? first.structured?.events?.[0]?.position;
+    expect(typeof position, first.text).toBe("string");
+    expect(position.length).toBeGreaterThan(0);
+    const acked = await tool("flair_catchup", { ack: position });
+    expect(acked.structured?.acked).toBe(position);
+    // The ack advanced the watermark, so the next read starts there.
+    const after = await tool("flair_catchup", {});
+    expect(after.structured?.events ?? []).toEqual([]);
   }, 60_000);
 
   test("the presence heartbeat stores the agent's presence, and the agent removes its own row", async () => {

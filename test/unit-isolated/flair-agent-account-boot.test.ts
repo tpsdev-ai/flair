@@ -12,6 +12,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from "bun:test";
 import { generateKeyPairSync, randomUUID, sign as edSign } from "node:crypto";
+import { ensureFlairAgentAccount } from "../../src/lib/flair-agent-role.ts";
 import { createFakeReplayNonceTable, ensureGlobalHarperTransaction } from "../helpers/fake-replay-store.ts";
 import { HarperRequestTarget } from "../helpers/memory-route-registry.ts";
 
@@ -213,7 +214,8 @@ describe("the server start provisions the agent account", () => {
     const lines = errors.filter((l) => l.includes("[flair-agent-role]"));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("could not be provisioned");
-    expect(lines[0]).toContain("add_user failed: injected failure");
+    expect(lines[0]).toContain("add_user failed");
+    expect(lines[0]).not.toContain("injected failure");
     expect(lines[0]).toContain("flair restart");
     expect(lines[0]).toContain("flair doctor");
     // The gate still serves a verified non-admin agent.
@@ -235,6 +237,39 @@ describe("the generated agent-account password is never logged", () => {
     for (const line of lines) expect(line).not.toContain(rec.passwords[0]);
   }, 10_000);
 
+  it("a failed add_user that echoes its full request leaves the password out of the error and every log line", async () => {
+    resetStore();
+    let sent = "";
+    const echo = async (body: Record<string, any>) => {
+      if (body.operation === "add_user") {
+        sent = body.password;
+        // An operation error that echoes its FULL request, password included.
+        throw new Error(JSON.stringify(body));
+      }
+      return storeOperation(body);
+    };
+    const err = await ensureFlairAgentAccount(echo).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(sent.length).toBeGreaterThanOrEqual(32);
+    expect((err as Error).message).not.toContain(sent);
+    expect((err as Error).message).not.toContain('password":');
+
+    resetStore();
+    const rec = recordingPasswords(async (body) => {
+      if (body.operation === "add_user") throw new Error(JSON.stringify(body));
+      return storeOperation(body);
+    });
+    const lines = await consoleLinesDuring(() => boot.scheduleFlairAgentAccountProvisioning(rec.op));
+    expect(rec.passwords).toHaveLength(1);
+    const failure = lines.filter((l) => l.includes("[flair-agent-role]") && l.includes("could not be provisioned"));
+    expect(failure, lines.join("\n")).toHaveLength(1);
+    expect(failure[0]).toContain("add_user failed");
+    for (const line of lines) {
+      expect(line).not.toContain(rec.passwords[0]);
+      expect(line).not.toContain('password":');
+    }
+  }, 10_000);
+
   it("a failed add_user logs its failure, and neither the log nor the error carries the password", async () => {
     resetStore();
     let thrown = "";
@@ -253,6 +288,7 @@ describe("the generated agent-account password is never logged", () => {
     const failure = lines.filter((l) => l.includes("[flair-agent-role]") && l.includes("could not be provisioned"));
     expect(failure, lines.join("\n")).toHaveLength(1);
     expect(failure[0]).toContain("add_user failed");
+    expect(failure[0]).not.toContain(thrown);
     for (const line of lines) expect(line).not.toContain(rec.passwords[0]);
   }, 10_000);
 
