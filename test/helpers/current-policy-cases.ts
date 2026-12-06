@@ -27,8 +27,9 @@
  * code and reason string, and a refused feed request its status and body,
  * cited in the same file (HARPER_STREAM_REFUSAL_SOURCE).
  *
- * The protocol cases (PROTOCOL_CASES) cover a native MCP tools/call of
- * memory_search with an OAuth token mapped to an agent, and A2A message/send
+ * The protocol cases (PROTOCOL_CASES) cover native MCP tools/call of
+ * memory_search and soul_get with an OAuth token mapped to an agent, stdio MCP
+ * tools/call of soul_get through the built adapter, and A2A message/send
  * and message/stream through both registrations of the adapter. They are
  * marked in the protocol surface manifest (test/fixtures/surface-census-manifest.json,
  * each exercised form's `cases`) and, for the A2A registrations, in the
@@ -43,7 +44,7 @@ import { REQUIRED_CASES } from "./required-cases";
 import { harperAccessRefusal, harperLoginRefusal, harperSseLoginRefusal, HARPER_ACCESS_REFUSAL_ANSWER, HARPER_PUBLISH_REFUSAL_ANSWER } from "./harper-access-refusal";
 import { MQTT_REASON, type MqttClient } from "./mqtt-client";
 import { openFeed, openMqtt, StreamPrerequisiteError, type FeedConnection } from "./policy-streams";
-import { catchupReads, mcpCall, openRpc, waitForReads, type CatchupRead, type RpcConnection } from "./policy-protocols";
+import { catchupReads, mcpCall, openRpc, openStdio, waitForReads, type CatchupRead, type RpcConnection, type StdioSession } from "./policy-protocols";
 import type { SurfaceManifest } from "./surface-census";
 
 export { harperAccessRefusal, harperLoginRefusal };
@@ -164,6 +165,49 @@ async function refusedRead(f: PolicyFixture, what: string, caller: Caller, path:
   const a = await f.request(caller, "GET", path);
   for (const m of markers) carriesNo(a, m, what);
   answerIs(a, status, body, what);
+}
+
+/** Two more credentials each for A and B, with token hashes; returns each principal's credential markers, the fixture's included. */
+async function seedCredentials(f: PolicyFixture): Promise<{ a: string[]; b: string[] }> {
+  const now = new Date().toISOString();
+  const a = [f.marker("a-credential-2"), f.marker("a-credential-3")];
+  const b = [f.marker("b-credential-2"), f.marker("b-credential-3")];
+  const row = (principalId: string, label: string) =>
+    ({ id: `cred-${label}`, principalId, kind: "bearer-token", label, status: "active", tokenHash: `hash-${label}`, tokenPrefix: "flair_at", createdAt: now });
+  await f.seed("Credential", [...a.map((m) => row(f.a.id, m)), ...b.map((m) => row(f.b.id, m))]);
+  return { a: [f.markers.aCredential, ...a], b: [f.markers.bCredential, ...b] };
+}
+
+/** The 400 for a collection read query that names an unlisted attribute or has an unrecognised shape. */
+const CREDENTIAL_QUERY_REFUSED = JSON.stringify({
+  error: "unsupported_query",
+  message: "a Credential collection query filters, sorts and selects only these attributes: id, principalId, kind, label, status, tokenPrefix, webauthnCredentialId, webauthnPublicKey, webauthnAaguid, webauthnTransports, webauthnCounter, idpProvider, idpSubject, idpEmail, createdAt, lastUsedAt, updatedAt",
+});
+
+/** A credential collection read's JSON rows: no token hash of `markers`, then status 200 and an array. */
+async function collectionRows(f: PolicyFixture, what: string, caller: Caller, path: string, markers: string[]): Promise<any[]> {
+  const a = await f.request(caller, "GET", path);
+  for (const m of markers) carriesNo(a, `hash-${m}`, what);
+  check(!a.text.includes("tokenHash"), `${what}: the response carries a tokenHash field`);
+  check(a.status === 200, `${what} answered ${a.status} ${a.text.slice(0, 200)}`);
+  const rows = JSON.parse(a.text);
+  check(Array.isArray(rows), `${what}: the response is not an array`);
+  return rows;
+}
+
+/** The markers in `markers` that label `rows`, in row order. */
+function labelsIn(rows: any[], markers: readonly string[]): string[] {
+  return rows.map((row) => row.label).filter((label) => markers.includes(label));
+}
+
+/** A collection read: no marker in `withheld` and no token hash, then status 200 and every marker in `carried`. */
+async function collectionRead(f: PolicyFixture, what: string, caller: Caller, path: string, carried: string[], withheld: string[]): Promise<void> {
+  const a = await f.request(caller, "GET", path);
+  for (const m of withheld) carriesNo(a, m, what);
+  for (const m of [...carried, ...withheld]) carriesNo(a, `hash-${m}`, what);
+  check(!a.text.includes("tokenHash"), `${what}: the response carries a tokenHash field`);
+  check(a.status === 200, `${what} answered ${a.status} ${a.text.slice(0, 200)}`);
+  for (const m of carried) carries(a, m, what);
 }
 
 export const RECORD_CASES: readonly PolicyCase[] = [
@@ -326,6 +370,91 @@ export const RECORD_CASES: readonly PolicyCase[] = [
       await refusedWrite(f, "D POST of a credential", () => f.rowsWhere("Credential", "kind", "bearer-token"),
         () => f.request(f.d, "POST", "/Credential/", { kind: "bearer-token", label }), 401, DEACTIVATED, [label]);
     },
+  },
+  {
+    id: "Credential:get:collection-own", registration: "Credential", verb: "get", kind: "allowed",
+    title: "an agent's collection read returns its own credentials and not another principal's, without token hashes",
+    async run(f) {
+      const { a, b } = await seedCredentials(f);
+      for (const [who, caller, other, own, others] of [["A", f.a, f.b, a, b], ["B", f.b, f.a, b, a]] as const) {
+        await collectionRead(f, `${who} collection read`, caller, "/Credential/", [...own], [...others]);
+        await collectionRead(f, `${who} collection read naming the other principal`, caller, `/Credential/?principalId=${enc(other.id)}`, [], [...others]);
+      }
+    },
+  },
+  {
+    id: "Credential:get:collection-admin", registration: "Credential", verb: "get", kind: "allowed",
+    title: "the operator and an admin agent read A's and B's credentials in a collection read, without token hashes",
+    async run(f) {
+      const { a, b } = await seedCredentials(f);
+      await collectionRead(f, "operator collection read", "operator", "/Credential/", [...a, ...b], []);
+      await collectionRead(f, "admin agent collection read", f.m, "/Credential/", [...a, ...b], []);
+    },
+  },
+  {
+    id: "Credential:get:collection-token-hash-refused", registration: "Credential", verb: "get", kind: "refused",
+    title: "a collection read that filters, sorts or selects on tokenHash is refused, for an agent and for administrators",
+    async run(f) {
+      const { a, b } = await seedCredentials(f);
+      const hashes = [...a, ...b].map((m) => `hash-${m}`);
+      for (const [who, caller, hash] of [["A", f.a, `hash-${a[0]}`], ["operator", "operator", `hash-${b[0]}`], ["admin agent", f.m, `hash-${b[0]}`]] as const) {
+        for (const query of [
+          "tokenHash=sw=hash-", "tokenHash=ge=hash-", `tokenHash=${enc(hash)}`,
+          `(kind=idp|tokenHash=${enc(hash)})`, `status=active&(kind=idp|(label=x&tokenHash=${enc(hash)}))`,
+          "sort(tokenHash)", "sort(+label,-tokenHash)",
+          "select(tokenHash)", "select(id,tokenHash)", "select([id,tokenHash])", "select(id,[tokenHash])", "select(id,[label,[tokenHash]])",
+        ]) {
+          await refusedRead(f, `${who} collection read with ${query}`, caller, `/Credential/?${query}`, hashes, 400, CREDENTIAL_QUERY_REFUSED);
+        }
+      }
+    },
+  },
+  {
+    id: "Credential:get:collection-unlisted-query-refused", registration: "Credential", verb: "get", kind: "refused",
+    title: "a collection read naming an unknown attribute, in an unrecognised query shape, or that does not parse, is refused, for an agent and for administrators",
+    async run(f) {
+      const { a, b } = await seedCredentials(f);
+      for (const [who, caller] of [["A", f.a], ["operator", "operator"], ["admin agent", f.m]] as const) {
+        // `kind[...]` is a named condition group; both attributes are listed. `unknown(x)` does not parse.
+        for (const query of ["notAnAttribute==x", "kind[status=active]", "unknown(x)"]) {
+          await refusedRead(f, `${who} collection read with ${query}`, caller, `/Credential/?${query}`, [...a, ...b], 400, CREDENTIAL_QUERY_REFUSED);
+        }
+      }
+    },
+  },
+  {
+    id: "Credential:get:collection-listed-query", registration: "Credential", verb: "get", kind: "allowed",
+    title: "a collection read filters, sorts and selects on listed attributes, owner-scoped for an agent",
+    async run(f) {
+      const { a, b } = await seedCredentials(f);
+      const desc = (markers: string[]) => [...markers].sort().reverse();
+      for (const [who, caller, scoped, own, others] of [["A", f.a, true, a, b], ["operator", "operator", false, [...a, ...b], []], ["admin agent", f.m, false, [...a, ...b], []]] as const) {
+        const all = [...own, ...others];
+        const target = own[1];
+        // `label==x` is a parsed condition; a plain `label=x` pair is not passed to an agent's owner-scoped search
+        await collectionRead(f, `${who} collection read filtered on label`, caller, `/Credential/?label==${enc(target)}`, [target], all.filter((m) => m !== target));
+        const sorted = await collectionRows(f, `${who} collection read sorted on label`, caller, "/Credential/?status=active&sort(-label)", all);
+        if (scoped) check(sorted.every((row) => row.principalId === f.a.id), `${who} sorted read carries a row of another principal`);
+        check(labelsIn(sorted, others).length === 0, `${who} sorted read carries another principal's credential`);
+        const order = labelsIn(sorted, [...own]);
+        check(JSON.stringify(order) === JSON.stringify(desc([...own])), `${who} sorted read order is ${order.join(",")}`);
+        const selected = await collectionRows(f, `${who} collection read selecting [id,label]`, caller, "/Credential/?status=active&select([id,label])", all);
+        check(selected.every((row) => Array.isArray(row) && row.length === 2), `${who} [id,label] rows are not two-value arrays`);
+        const labels = selected.map((row) => row[1]);
+        for (const m of own) check(labels.includes(m), `${who} [id,label] read lacks ${m}`);
+        for (const m of others) check(!labels.includes(m), `${who} [id,label] read carries ${m}`);
+      }
+    },
+  },
+  {
+    id: "Credential:get:collection-anonymous", registration: "Credential", verb: "get", kind: "refused",
+    title: "an anonymous caller cannot read credentials in a collection read",
+    run: (f) => refusedRead(f, "anonymous collection read", "anonymous", "/Credential/", [f.markers.aCredential, f.markers.bCredential], 401, harperLoginRefusal("/Credential/")),
+  },
+  {
+    id: "Credential:get:collection-deactivated", registration: "Credential", verb: "get", kind: "refused",
+    title: "a deactivated agent cannot read credentials in a collection read",
+    run: (f) => refusedRead(f, "D collection read", f.d, "/Credential/", [f.markers.aCredential, f.markers.bCredential], 401, DEACTIVATED),
   },
 
   // ─── Memory ───────────────────────────────────────────────────────────────
@@ -1619,6 +1748,76 @@ function a2aCases(route: A2aRoute): PolicyCase[] {
   ];
 }
 
+/** The documented soul_get key bound (docs/mcp-clients.md). */
+const SOUL_KEY_BOUND = 256;
+const SOUL_GET_NATIVE: readonly SurfaceMark[] = [
+  { entry: "native-tool:soul_get", form: "native-text" },
+  { entry: "native-tool:soul_get", form: "native-structured" },
+];
+const SOUL_GET_STDIO: readonly SurfaceMark[] = [{ entry: "stdio-tool:soul_get", form: "stdio-text" }];
+/** The start of the stdio adapter's error result for arguments its tool's input schema refuses. */
+const STDIO_ARGUMENT_ERROR = "MCP error -32602: Input validation error: Invalid arguments for tool soul_get: ";
+
+/** The length problem both transports report for a soul_get key over the bound. */
+const SOUL_KEY_TOO_LONG = `length must be at most ${SOUL_KEY_BOUND} Unicode code points`;
+
+/** Invalid soul_get keys, with the native argument error and the stdio error text after STDIO_ARGUMENT_ERROR each gets. */
+const INVALID_SOUL_KEYS: ReadonlyArray<{ label: string; key: unknown; native: string; stdio: string }> = [
+  { label: "an empty key", key: "", native: 'argument "key" length must be at least 1 Unicode code point', stdio: "length must be at least 1 Unicode code point at key" },
+  {
+    label: "a key one over the bound", key: "k".repeat(SOUL_KEY_BOUND + 1),
+    native: `argument "key" ${SOUL_KEY_TOO_LONG}`, stdio: `${SOUL_KEY_TOO_LONG} at key`,
+  },
+  {
+    label: "a key whose composed id is over Harper's 1978-byte key limit", key: "k".repeat(2000),
+    native: `argument "key" ${SOUL_KEY_TOO_LONG}`, stdio: `${SOUL_KEY_TOO_LONG} at key`,
+  },
+  { label: "a number", key: 42, native: 'argument "key" must be of type string', stdio: "Invalid input: expected string, received number at key" },
+];
+
+/**
+ * soul_get keys at and one over the bound, in BMP and in non-BMP characters,
+ * and one of 129 non-BMP characters (258 UTF-16 code units): a `found` key is
+ * committed for A and returned, the others are refused.
+ */
+const SOUL_KEY_BOUNDARY: ReadonlyArray<{ label: string; key: string; found: boolean }> = [
+  { label: `${SOUL_KEY_BOUND} BMP characters`, key: "\u20ac".repeat(SOUL_KEY_BOUND), found: true },
+  { label: `${SOUL_KEY_BOUND + 1} BMP characters`, key: "\u20ac".repeat(SOUL_KEY_BOUND + 1), found: false },
+  { label: `${SOUL_KEY_BOUND} non-BMP characters`, key: "\u{1F600}".repeat(SOUL_KEY_BOUND), found: true },
+  { label: `${SOUL_KEY_BOUND + 1} non-BMP characters`, key: "\u{1F600}".repeat(SOUL_KEY_BOUND + 1), found: false },
+  { label: "129 non-BMP characters", key: "\u{1F600}".repeat(129), found: true },
+];
+
+/** A committed Soul row of A's whose key is `tag` and three-byte characters, SOUL_KEY_BOUND long; returns its key and value. */
+async function boundKeySoul(f: PolicyFixture, tag: string): Promise<{ key: string; marker: string }> {
+  const key = tag + "\u20ac".repeat(SOUL_KEY_BOUND - tag.length);
+  const marker = f.marker(`a-soul-bound-${tag}`);
+  await f.seed("Soul", [{ id: `${f.a.id}:${key}`, agentId: f.a.id, key, value: marker, durability: "permanent", createdAt: new Date().toISOString() }]);
+  return { key, marker };
+}
+
+/** Native soul_get with a memory:read token mapped to A: A's entry for `key` in the text block and the structured content, and not B's marker. */
+async function nativeSoulGet(f: PolicyFixture, what: string, key: string, marker: string): Promise<void> {
+  const mcp = mcpOf(f);
+  const a = await mcpCall(f, await mcp.token(mcp.aSubject, "memory:read"), "soul_get", { key });
+  carriesNo(a, f.markers.bSoul, what);
+  check(a.status === 200, `${what} answered ${a.status} ${a.text.slice(0, 300)}`);
+  const body = JSON.parse(a.text);
+  check(body.jsonrpc === "2.0" && body.id === a.rpcId && body.error === undefined, `${what}: not a result for request ${a.rpcId}: ${a.text.slice(0, 300)}`);
+  const r = body.result;
+  check(r?.isError === false && Array.isArray(r.content) && r.content.length === 1 && r.content[0].type === "text", `${what}: the result is not one text block without an error: ${a.text.slice(0, 300)}`);
+  for (const [form, entry] of [["text block", JSON.parse(r.content[0].text)], ["structured content", r.structuredContent]] as const) {
+    check(entry?.agentId === f.a.id && entry?.key === key && entry?.value === marker, `${what}: the ${form} is ${JSON.stringify(entry)?.slice(0, 300)}, not A's entry ${marker}`);
+  }
+}
+
+/** Stdio soul_get as A: the text is A's value for `key`, and not B's marker. */
+async function stdioSoulGet(s: StdioSession, f: PolicyFixture, what: string, key: string, marker: string): Promise<void> {
+  const a = await s.call("soul_get", { key });
+  check(!a.raw.includes(f.markers.bSoul), `${what}: forbidden marker ${f.markers.bSoul} appears in the answer`);
+  check(!a.isError && a.text === marker, `${what}: expected the text ${marker}, got ${a.raw.slice(0, 300)}`);
+}
+
 export const PROTOCOL_CASES: readonly PolicyCase[] = [
   {
     id: "mcp:tools/call:memory_search-scoped", registration: "mcp", verb: "tools/call", kind: "allowed", surface: MCP_SEARCH,
@@ -1640,6 +1839,104 @@ export const PROTOCOL_CASES: readonly PolicyCase[] = [
       answerIs(a, 403, MCP_SCOPE_REFUSAL(a.rpcId), what);
       check(a.challenge === MCP_SCOPE_CHALLENGE, `${what}: WWW-Authenticate ${JSON.stringify(a.challenge)}, expected ${JSON.stringify(MCP_SCOPE_CHALLENGE)}`);
       await scopedSearch(f, "the same call with a memory:read token");
+    },
+  },
+  {
+    id: "mcp:tools/call:soul_get-own-key", registration: "mcp", verb: "tools/call", kind: "allowed", surface: SOUL_GET_NATIVE,
+    title: "soul_get returns the caller's own entry for a committed key, and for a committed key at the length bound",
+    async run(f) {
+      await nativeSoulGet(f, "A's soul_get of policy-voice", "policy-voice", f.markers.aSoul);
+      const bound = await boundKeySoul(f, "n");
+      await nativeSoulGet(f, "A's soul_get of a key at the bound", bound.key, bound.marker);
+    },
+  },
+  {
+    id: "mcp:tools/call:soul_get-invalid-key-refused", registration: "mcp", verb: "tools/call", kind: "refused", surface: SOUL_GET_NATIVE,
+    title: "soul_get refuses an empty, over-bound or non-string key with an argument error",
+    async run(f) {
+      const mcp = mcpOf(f);
+      const token = await mcp.token(mcp.aSubject, "memory:read");
+      for (const k of INVALID_SOUL_KEYS) {
+        const what = `A's soul_get with ${k.label}`;
+        const soul = await f.table("Soul");
+        const a = await mcpCall(f, token, "soul_get", { key: k.key });
+        for (const m of [f.markers.aSoul, f.markers.bSoul]) carriesNo(a, m, what);
+        unchanged(soul, await f.table("Soul"), `${what} (Soul)`);
+        answerIs(a, 200, JSON.stringify({ jsonrpc: "2.0", id: a.rpcId, error: { code: -32602, message: `invalid arguments for soul_get: ${k.native}` } }), what);
+      }
+      await nativeSoulGet(f, "the same token with policy-voice", "policy-voice", f.markers.aSoul);
+    },
+  },
+  {
+    id: "stdio:tools/call:soul_get-own-key", registration: "stdio", verb: "tools/call", kind: "allowed", surface: SOUL_GET_STDIO,
+    title: "stdio soul_get returns the caller's own entry for a committed key, and for a committed key at the length bound",
+    async run(f) {
+      const bound = await boundKeySoul(f, "s");
+      const s = await openStdio(f, f.a);
+      try {
+        await stdioSoulGet(s, f, "A's stdio soul_get of policy-voice", "policy-voice", f.markers.aSoul);
+        await stdioSoulGet(s, f, "A's stdio soul_get of a key at the bound", bound.key, bound.marker);
+      } finally {
+        s.close();
+      }
+    },
+  },
+  {
+    id: "stdio:tools/call:soul_get-invalid-key-refused", registration: "stdio", verb: "tools/call", kind: "refused", surface: SOUL_GET_STDIO,
+    title: "stdio soul_get refuses an empty, over-bound or non-string key with an argument error",
+    async run(f) {
+      const s = await openStdio(f, f.a);
+      try {
+        for (const k of INVALID_SOUL_KEYS) {
+          const what = `A's stdio soul_get with ${k.label}`;
+          const soul = await f.table("Soul");
+          const a = await s.call("soul_get", { key: k.key });
+          for (const m of [f.markers.aSoul, f.markers.bSoul]) check(!a.raw.includes(m), `${what}: forbidden marker ${m} appears in the answer`);
+          unchanged(soul, await f.table("Soul"), `${what} (Soul)`);
+          check(a.isError && a.text === STDIO_ARGUMENT_ERROR + k.stdio, `${what}: expected the error result "${STDIO_ARGUMENT_ERROR}${k.stdio}", got ${a.raw.slice(0, 300)}`);
+        }
+        await stdioSoulGet(s, f, "the same session with policy-voice", "policy-voice", f.markers.aSoul);
+      } finally {
+        s.close();
+      }
+    },
+  },
+  {
+    id: "stdio:tools/call:soul_get-key-bound-matches-native", registration: "stdio", verb: "tools/call", kind: "refused",
+    surface: [...SOUL_GET_NATIVE, ...SOUL_GET_STDIO],
+    title: "soul_get gives the same answer on native /mcp and stdio for keys at and over the bound, in BMP and non-BMP characters",
+    async run(f) {
+      const found = new Map<string, string>();
+      for (const [i, k] of SOUL_KEY_BOUNDARY.entries()) {
+        if (!k.found) continue;
+        const marker = f.marker(`a-soul-boundary-${i}`);
+        await f.seed("Soul", [{ id: `${f.a.id}:${k.key}`, agentId: f.a.id, key: k.key, value: marker, durability: "permanent", createdAt: new Date().toISOString() }]);
+        found.set(k.key, marker);
+      }
+      const mcp = mcpOf(f);
+      const token = await mcp.token(mcp.aSubject, "memory:read");
+      const s = await openStdio(f, f.a);
+      try {
+        for (const k of SOUL_KEY_BOUNDARY) {
+          const marker = found.get(k.key);
+          if (marker) {
+            await nativeSoulGet(f, `A's soul_get of a key of ${k.label}`, k.key, marker);
+            await stdioSoulGet(s, f, `A's stdio soul_get of a key of ${k.label}`, k.key, marker);
+            continue;
+          }
+          const soul = await f.table("Soul");
+          const what = `A's soul_get of a key of ${k.label}`;
+          const n = await mcpCall(f, token, "soul_get", { key: k.key });
+          for (const m of [f.markers.aSoul, f.markers.bSoul]) carriesNo(n, m, what);
+          answerIs(n, 200, JSON.stringify({ jsonrpc: "2.0", id: n.rpcId, error: { code: -32602, message: `invalid arguments for soul_get: argument "key" ${SOUL_KEY_TOO_LONG}` } }), what);
+          const a = await s.call("soul_get", { key: k.key });
+          for (const m of [f.markers.aSoul, f.markers.bSoul]) check(!a.raw.includes(m), `stdio ${what}: forbidden marker ${m} appears in the answer`);
+          check(a.isError && a.text === `${STDIO_ARGUMENT_ERROR}${SOUL_KEY_TOO_LONG} at key`, `stdio ${what}: expected the error result "${STDIO_ARGUMENT_ERROR}${SOUL_KEY_TOO_LONG} at key", got ${a.raw.slice(0, 300)}`);
+          unchanged(soul, await f.table("Soul"), `${what} (Soul)`);
+        }
+      } finally {
+        s.close();
+      }
     },
   },
   ...A2A_ROUTES.flatMap(a2aCases),

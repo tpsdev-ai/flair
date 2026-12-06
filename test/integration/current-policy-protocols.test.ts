@@ -1,6 +1,7 @@
-// Current-policy protocol checks: a native MCP tools/call with OAuth access
-// tokens, and A2A JSON-RPC message/send and message/stream through both
-// registrations of the adapter (/a2a and /A2AAdapter), on one disposable Harper
+// Current-policy protocol checks: native MCP tools/call with OAuth access
+// tokens, stdio MCP tools/call through the built adapter, and A2A JSON-RPC
+// message/send and message/stream through both registrations of the adapter
+// (/a2a and /A2AAdapter), on one disposable Harper
 // that runs the authentication block `flair init` writes and serves /mcp with
 // OAuth on.
 //
@@ -16,8 +17,8 @@
 // for their registration. A refused case checks the whole answer for the
 // fixture's tracked markers and checks stored state or recorded catch-up reads before checking
 // the exact answer, and runs its same-route allowed control (before the exact
-// answer for send/stream-as-other, after for unscoped MCP and
-// anonymous/deactivated A2A). The last test checks that every required
+// answer for send/stream-as-other, after for unscoped MCP, invalid soul_get
+// keys and anonymous/deactivated A2A). The last test checks that every required
 // protocol case and every protocol case a manifest names ran and passed.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -75,7 +76,7 @@ describe("current-policy protocol checks for MCP tools/call and A2A message/send
   }
 
   test("every required protocol case and every protocol case a manifest names ran and passed", () => {
-    expect(requiredCaseIds([...PROTOCOL_REGISTRATIONS, "mcp"], REQUIRED_CASES).filter((id) => !passed.has(id))).toEqual([]);
+    expect(requiredCaseIds([...PROTOCOL_REGISTRATIONS, "mcp", "stdio"], REQUIRED_CASES).filter((id) => !passed.has(id))).toEqual([]);
     expect(coveredCaseIds(MANIFEST, PROTOCOL_REGISTRATIONS).filter((id) => !passed.has(id))).toEqual([]);
     expect(surfaceCaseIds(SURFACE).filter((id) => PROTOCOL_IDS.has(id) && !passed.has(id))).toEqual([]);
     expect(surfaceCaseIds(SURFACE).filter((id) => !PROTOCOL_IDS.has(id))).toEqual([]);

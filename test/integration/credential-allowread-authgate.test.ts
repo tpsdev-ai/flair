@@ -124,12 +124,8 @@ describe("Credential allowRead() authgate (authorizeLocal escalation class, #556
     expect([403, 404], `cross-agent GET ${path} returned ${res.status}`).toContain(res.status);
   }, 30_000);
 
-  // NOTE: a bare authenticated collection GET (/Credential or /Credential/,
-  // with or without a query string) 404s on this Harper version regardless
-  // of this fix — verified identical pre- and post-fix by testing against
-  // the unmodified resources/Credential.ts, so it is a pre-existing routing
-  // quirk of this @export'd table, not a regression allowRead() introduces
-  // and not something this scoped fix touches. search()'s own ownership
-  // scoping is exercised by the unit suite; this file's job is the allowRead()
+  // The collection GET (`GET /Credential/`) is covered by the current-policy
+  // record cases (test/helpers/current-policy-cases.ts, the
+  // Credential:get:collection-* cases); this file's job is the allowRead()
   // gate + get()'s existing by-id checks, both covered above.
 });

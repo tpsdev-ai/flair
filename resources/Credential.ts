@@ -9,6 +9,7 @@ import { checkRateLimit, rateLimitResponse } from "./rate-limiter.js";
 import { makeReadScope, makeScopedSearch, stampAttribution, UNAUTH } from "./record-type-kit.js";
 import { isForbiddenOwnerMutation, ownerMutationRefusal } from "./record-owner-guard.js";
 import { IDP_MAPPING_ADMIN_ONLY, IDP_MAPPING_IDENTITY_FIELDS, IDP_MAPPING_REFUSAL_MESSAGE, isIdpMappingChange } from "../src/lib/idp-mapping-rule.js";
+import { credentialCollectionQueryAllowed, credentialQueryRefusal, withoutTokenHashes } from "./credential-collection-query.js";
 
 const batchWriteTransactions = new WeakSet<object>();
 
@@ -187,7 +188,21 @@ export class Credential extends (databases as any).flair.Credential {
     return credentialScopedSearch(auth.agentId, query, (q: any) => super.search(q));
   }
 
-  async get() {
+  async get(target?: any) {
+    // A collection read (`GET /Credential/`, with or without a query) arrives
+    // as a RequestTarget with `isCollection === true`; search() answers it
+    // under its owner scope, and rows are returned without token hashes.
+    // A query naming an attribute outside CREDENTIAL_QUERY_ATTRIBUTES, in a
+    // shape the check does not recognise, or that Harper could not parse, is
+    // refused before search() runs.
+    if (target && typeof target === "object" && target.isCollection) {
+      if (!credentialCollectionQueryAllowed(target)) return credentialQueryRefusal();
+      const pause = txnPausePoint("credential-collection-search");
+      if (pause) await pause;
+      const rows = await this.search(target);
+      if (rows instanceof Response) return rows;
+      return withoutTokenHashes(rows, target.select);
+    }
     const result = await super.get();
     if (!result) return result;
 
