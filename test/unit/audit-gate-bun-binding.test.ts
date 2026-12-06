@@ -816,7 +816,7 @@ describe("B09 existing_policy_survives_binding", () => {
       entries: [{ ...committed(VALIDATE_GHSA, "bun"), added: TODAY }, committed(VALIDATE_GHSA, "npm-install")],
       historyDate: "2026-12-04T12:00:00Z",
     });
-    expectPolicyRefusal(res, `lifetime cap: "added" (${TODAY}) is later than the first day this advisory appears in parsed allowlist history (2026-12-04).`);
+    expectPolicyRefusal(res, `lifetime cap: "added" (${TODAY}) is later than the advisory's first history day (2026-12-04).`);
   }, CASE_MS);
 
   it("B09 refuses two bun entries for one advisory and package", () => {

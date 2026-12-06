@@ -14,7 +14,22 @@ import { isAbsolute, join, relative } from "node:path";
 export const TEST_FAULT_INJECTION_ENV = "FLAIR_ENABLE_TEST_FAULT_INJECTION";
 export const TEST_PAUSE_DIR_ENV = "FLAIR_TEST_PAUSE_DIR";
 export const PAUSE_LIMIT_MS = 20_000;
+/** Test-only override of {@link PAUSE_LIMIT_MS}, in milliseconds (flair#3263). */
+export const TEST_PAUSE_LIMIT_ENV = "FLAIR_TEST_PAUSE_LIMIT_MS";
+export const PAUSE_LIMIT_MAX_MS = 300_000;
 const POLL_MS = 20;
+
+/**
+ * The limit an armed pause point uses when its caller passes none. Under the
+ * fault-injection opt-in, {@link TEST_PAUSE_LIMIT_ENV} sets it to a whole number
+ * of milliseconds from 1 to {@link PAUSE_LIMIT_MAX_MS}; otherwise, and for any
+ * other value, it is {@link PAUSE_LIMIT_MS}.
+ */
+export function pauseLimitMs(env: NodeJS.ProcessEnv = process.env): number {
+  if (env[TEST_FAULT_INJECTION_ENV] !== "1") return PAUSE_LIMIT_MS;
+  const value = Number(env[TEST_PAUSE_LIMIT_ENV]);
+  return Number.isInteger(value) && value > 0 && value <= PAUSE_LIMIT_MAX_MS ? value : PAUSE_LIMIT_MS;
+}
 
 /**
  * The shape of a pause-point name: lowercase words joined by single hyphens
@@ -103,7 +118,7 @@ export function txnFault(
 export function txnPausePointSync(
   point: string,
   env: NodeJS.ProcessEnv = process.env,
-  limitMs: number = PAUSE_LIMIT_MS,
+  limitMs: number = pauseLimitMs(env),
   snapshot?: unknown,
 ): void {
   if (!PAUSE_POINT_PATTERN.test(point)) throw new InvalidPausePointError(point);
@@ -160,7 +175,7 @@ export function txnPausePointSync(
 export function txnPausePoint(
   point: string,
   env: NodeJS.ProcessEnv = process.env,
-  limitMs: number = PAUSE_LIMIT_MS,
+  limitMs: number = pauseLimitMs(env),
   snapshot?: unknown,
 ): Promise<void> | undefined {
   if (!PAUSE_POINT_PATTERN.test(point)) throw new InvalidPausePointError(point);
