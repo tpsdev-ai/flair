@@ -48,7 +48,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HARPER_STARTUP_BUDGET_MS, startHarper, stopHarper, HarperInstance } from "../helpers/harper-lifecycle";
+import { HARPER_STARTUP_BUDGET_MS, startHarper, stopHarper, HarperInstance, type StartHarperOptions } from "../helpers/harper-lifecycle";
 import { BOTH_LEGS_BUDGET_MS, untilBothLegsServed } from "../helpers/both-legs-ready";
 import { TEST_FAULT_INJECTION_ENV, TEST_PAUSE_DIR_ENV, TEST_PAUSE_LIMIT_ENV } from "../../resources/txn-pause-point.ts";
 
@@ -232,6 +232,21 @@ async function releaseGuardScan(): Promise<void> {
   }
 }
 
+/** The instance a boot has started and not yet stopped. */
+let live: HarperInstance | null = null;
+
+/** Starts an instance, runs one boot's steps, and stops the instance even when a step throws. */
+async function withHarper<T>(opts: StartHarperOptions, boot: (h: HarperInstance) => Promise<T>): Promise<T> {
+  const h = await startHarper(opts);
+  live = h;
+  try {
+    return await boot(h);
+  } finally {
+    await stopHarper(h);
+    live = null;
+  }
+}
+
 let legacyResults: Record<string, string> = {};
 let legacyRepeat: Record<string, string> = {};
 let legacyRestart: Record<string, string> = {};
@@ -258,46 +273,46 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
     // that mkdtemp'd its own directory OWNS it, and stopHarper would delete it
     // between the two boots — taking the store this test exists to re-open.
     dataDir = await mkdtemp(join(tmpdir(), "flair-test-1357-eq-"));
-    let h: HarperInstance;
-    h = await startHarper({ installDir: dataDir, serverEnv: { FLAIR_BM25_INDEX: "false" } });
-    expect(h.ownsInstallDir).toBe(false);
+    await withHarper({ installDir: dataDir, serverEnv: { FLAIR_BM25_INDEX: "false" } }, async (h) => {
+      expect(h.ownsInstallDir).toBe(false);
 
-    const res = await adminOp(h, {
-      operation: "insert", database: "flair", table: "Agent",
-      records: [owner, peer].map((a) => ({ id: a.id, name: a.id, role: "agent", publicKey: a.publicKey, createdAt: new Date().toISOString() })),
-    });
-    expect(res.status).toBe(200);
-
-    // A seed written before the embedding backend is ready is stored without
-    // its vector, so the seeds wait for both legs too.
-    await bothLegs(h);
-    for (const s of SEEDS) {
-      const who = s.agentId === owner.id ? owner : peer;
-      const path = `/Memory/${s.id}`;
-      const r = await fetch(`${h.httpURL}${path}`, {
-        method: "PUT",
-        headers: { Authorization: ed25519Header(who, "PUT", path), "Content-Type": "application/json" },
-        body: JSON.stringify({ id: s.id, agentId: s.agentId, ...s.body }),
+      const res = await adminOp(h, {
+        operation: "insert", database: "flair", table: "Agent",
+        records: [owner, peer].map((a) => ({ id: a.id, name: a.id, role: "agent", publicKey: a.publicKey, createdAt: new Date().toISOString() })),
       });
-      if (![200, 204].includes(r.status)) throw new Error(`seed ${s.id} → ${r.status}: ${await r.text()}`);
-    }
+      expect(res.status).toBe(200);
 
-    await bothLegs(h);
-    legacyResults = await runQueries(h, owner);
-    legacyRepeat = await runQueries(h, owner); // same boot, same code — determinism control
-    legacyResultCount = Object.values(legacyResults)
-      .reduce((n, j) => n + (JSON.parse(j).results?.length ?? 0), 0);
-    await stopHarper(h);
+      // A seed written before the embedding backend is ready is stored without
+      // its vector, so the seeds wait for both legs too.
+      await bothLegs(h);
+      for (const s of SEEDS) {
+        const who = s.agentId === owner.id ? owner : peer;
+        const path = `/Memory/${s.id}`;
+        const r = await fetch(`${h.httpURL}${path}`, {
+          method: "PUT",
+          headers: { Authorization: ed25519Header(who, "PUT", path), "Content-Type": "application/json" },
+          body: JSON.stringify({ id: s.id, agentId: s.agentId, ...s.body }),
+        });
+        if (![200, 204].includes(r.status)) throw new Error(`seed ${s.id} → ${r.status}: ${await r.text()}`);
+      }
+
+      await bothLegs(h);
+      legacyResults = await runQueries(h, owner);
+      legacyRepeat = await runQueries(h, owner); // same boot, same code — determinism control
+      legacyResultCount = Object.values(legacyResults)
+        .reduce((n, j) => n + (JSON.parse(j).results?.length ?? 0), 0);
+    });
 
     // ── BOOT 2: the persistent index ─────────────────────────────────────────
     // The guard's boot scan is held for longer than startup plus the readiness
     // budget. A case below asserts that the first probe to reach the guard got
     // its not-yet-verified warning. That consult starts a fresh scan, which is
-    // not held: the boot scan already consumed the arm.
+    // not held: the boot scan already consumed the arm. The held scan is
+    // released right after the readiness wait, before the comparison queries,
+    // so their duration cannot change how it was released.
     pauseDir = await mkdtemp(join(tmpdir(), "flair-1357-pause-"));
     await writeFile(join(pauseDir, `arm.${GUARD_SCAN}`), "");
-    let hi: HarperInstance;
-    hi = await startHarper({
+    await withHarper({
       installDir: dataDir,
       serverEnv: {
         FLAIR_BM25_INDEX: "true",
@@ -305,24 +320,27 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
         [TEST_PAUSE_DIR_ENV]: pauseDir,
         [TEST_PAUSE_LIMIT_ENV]: String(GUARD_SCAN_HOLD_MS),
       },
+    }, async (hi) => {
+      indexedWarnings = await bothLegs(hi);
+      indexedPause = { paused: await readMarker(`paused.${GUARD_SCAN}`), released: await readMarker(`released.${GUARD_SCAN}`) };
+      await releaseGuardScan();
+      indexedReleasedAs = await readMarker(`released.${GUARD_SCAN}`);
+      indexedResults = await runQueries(hi, owner);
     });
-    indexedWarnings = await bothLegs(hi);
-    indexedPause = { paused: await readMarker(`paused.${GUARD_SCAN}`), released: await readMarker(`released.${GUARD_SCAN}`) };
-    indexedResults = await runQueries(hi, owner);
-    await releaseGuardScan();
-    indexedReleasedAs = await readMarker(`released.${GUARD_SCAN}`);
-    await stopHarper(hi);
     delete process.env.ZZ_NO_FEED;
 
     // ── BOOT 3: legacy AGAIN — the pure control, at the SAME boot distance ────
-    let hc: HarperInstance;
-    hc = await startHarper({ installDir: dataDir, serverEnv: { FLAIR_BM25_INDEX: "false" } });
-    await bothLegs(hc);
-    legacyRestart = await runQueries(hc, owner);
-    await stopHarper(hc);
+    await withHarper({ installDir: dataDir, serverEnv: { FLAIR_BM25_INDEX: "false" } }, async (hc) => {
+      await bothLegs(hc);
+      legacyRestart = await runQueries(hc, owner);
+    });
   }, 900_000);
 
   afterAll(async () => {
+    // A boot still running here (its hook timed out) is stopped before its directory goes.
+    const running = live;
+    live = null;
+    if (running) await stopHarper(running).catch(() => {});
     if (dataDir) await rm(dataDir, { recursive: true, force: true }).catch(() => {});
     if (pauseDir) {
       await releaseGuardScan().catch(() => {}); // release the scan if a failure left it held
