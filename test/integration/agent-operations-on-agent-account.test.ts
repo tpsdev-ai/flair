@@ -9,7 +9,8 @@
  * stdio tool handlers (packages/flair-mcp/src/adapter-tools.ts) over the real
  * FlairClient, plus the presence heartbeat the MCP server sends
  * (packages/flair-mcp/src/presence.ts) and the agent's removal of its own
- * presence row. Writes are read back through the operations API. A grant change
+ * presence row. Writes are read back through the operations API, except the
+ * catchup ack, which a following tool call reads. A grant change
  * that refuses one of these operations to the agent account fails here.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";

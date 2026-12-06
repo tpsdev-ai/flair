@@ -51,6 +51,9 @@ describe("flairAgentAccountSettled", () => {
     const outcome = holdAgentRequestsUntil(started.promise, provisioning.promise, 40);
     expect(await settlesWithin(outcome, 80)).toBe(false);
     started.resolve();
+    // Still held for a moment after provisioning starts: the limit counts from
+    // that start, not from the call.
+    expect(await settlesWithin(outcome, 20)).toBe(false);
     expect(await outcome).toBe("timed-out");
     provisioning.resolve();
   }, 5_000);

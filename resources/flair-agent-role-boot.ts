@@ -31,7 +31,7 @@ export function scheduleFlairAgentAccountProvisioning(
     (err) => {
       console.error(
         "[flair-agent-role] the agent account could not be provisioned. " +
-          "Remedy: fix the cause named here, then restart Flair (flair restart); `flair doctor` reports the account's state",
+          "Remedy: fix the cause named here, then restart Flair (flair restart); `flair doctor` reports the account check's result",
         { err: err instanceof Error ? err.message : String(err) },
       );
     },

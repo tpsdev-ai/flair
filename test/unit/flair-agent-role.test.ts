@@ -315,7 +315,7 @@ describe("ensureFlairAgentAccount — provisions the role and the user", () => {
     expect(String((err as Error).stack ?? "")).not.toContain(sent);
   });
 
-  it("drops code text that does not match a known code shape, so an echoed request cannot leak the password", async () => {
+  it("drops an error code that is not in the enumerated set, so an echoed request cannot reach the message", async () => {
     const h = fakeHarper();
     let sent = "";
     const op = async (body: Record<string, any>) => {
@@ -408,6 +408,19 @@ describe("ensureFlairAgentAccount — provisions the role and the user", () => {
     const h = fakeHarper({ roles: [{ id: "role-row-7", role: ROLE_NAME, permission: { super_user: false, flair: { tables: {} } } }], users: [agentUser({ role: "role-row-7" })] });
     expect((await ensureFlairAgentAccount(h.op)).writes).toEqual(["alter_role"]);
     expect(h.roles[0].permission).toEqual(FLAIR_AGENT_PERMISSION);
+  });
+  it("a role whose grants are equal but have a different key order is left untouched", async () => {
+    // Same values, keys inserted in the reverse order at all three levels.
+    const reorder = (value: Record<string, any>) =>
+      Object.fromEntries(Object.entries(value).reverse().map(([key, inner]) => [key, inner]));
+    const permission = reorder({
+      super_user: false,
+      structure_user: false,
+      flair: { tables: reorder(Object.fromEntries(Object.entries((FLAIR_AGENT_PERMISSION as any).flair.tables).map(([name, t]) => [name, reorder(t as Record<string, any>)]))) },
+    });
+    const h = fakeHarper({ roles: [{ id: "role-row-8", role: ROLE_NAME, permission }], users: [agentUser({ role: "role-row-8" })] });
+    expect((await ensureFlairAgentAccount(h.op)).writes).toEqual([]);
+    expect(writesIn(h.calls)).toEqual([]);
   });
 
   it("an account already provisioned is only read: no write operation", async () => {

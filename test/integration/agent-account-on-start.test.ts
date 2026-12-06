@@ -14,7 +14,7 @@
  *      refuses to read; two parallel provisioning calls converge;
  *   2. a restart over a role with other grants and an inactive user whose role
  *      no longer exists: both repaired;
- *   3. a second restart: no write (no log line, records unchanged);
+ *   3. a second restart: no write (no provisioning log line, records unchanged);
  *   4. a restart with two roles named flair_agent: the provisioning fails with
  *      a `[flair-agent-role]` log line, the server keeps serving, and
  *      `flair doctor` reports a failing Agent account check.
@@ -42,6 +42,7 @@ import {
   FLAIR_AGENT_USERNAME,
   ensureFlairAgentAccount,
   flairAgentAccountProblems,
+  isAlreadyExists,
   type RoleOperation,
 } from "../../src/lib/flair-agent-role";
 
@@ -222,6 +223,18 @@ describe("a fresh start", () => {
     expect(user?.role?.id).toBe(roles[0].id);
     expect(accountLog().some((l) => l.includes("the agent account was provisioned"))).toBe(true);
   });
+
+  test("Harper's answers to a duplicate add_role and add_user are classified as already exists", async () => {
+    const roleError = await ops({ operation: "add_role", role: FLAIR_AGENT_ROLE_NAME, permission: FLAIR_AGENT_PERMISSION })
+      .then(() => null, (e: unknown) => e);
+    expect(roleError, "add_role for the existing role must answer an error").toBeInstanceOf(Error);
+    expect(isAlreadyExists(roleError)).toBe(true);
+
+    const userError = await ops({ operation: "add_user", username: FLAIR_AGENT_USERNAME, password: "duplicate-check-only", role: FLAIR_AGENT_ROLE_NAME, active: true })
+      .then(() => null, (e: unknown) => e);
+    expect(userError, "add_user for the existing user must answer an error").toBeInstanceOf(Error);
+    expect(isAlreadyExists(userError)).toBe(true);
+  }, 60_000);
 
   test("the first verified non-admin agent request after the start runs as the flair-agent user", () => {
     expect(firstRead.status, firstRead.text).not.toBe(401);

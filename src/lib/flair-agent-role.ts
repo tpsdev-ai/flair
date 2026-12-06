@@ -191,7 +191,7 @@ async function call(op: RoleOperation, body: Record<string, unknown>): Promise<u
 }
 
 /** Harper's answer to an add_role / add_user whose name another writer holds. */
-function isAlreadyExists(err: unknown): boolean {
+export function isAlreadyExists(err: unknown): boolean {
   return err instanceof RoleOperationError ? err.alreadyExists : /already exists/i.test(messageOf(err));
 }
 
@@ -201,9 +201,19 @@ function flairAgentRoleRows(roles: unknown): any[] {
   return roles.filter((r: any) => r?.role === FLAIR_AGENT_ROLE_NAME || r?.name === FLAIR_AGENT_ROLE_NAME);
 }
 
+/** JSON with every object's keys in sorted order, so key order does not matter. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, val) => {
+    if (val === null || typeof val !== "object" || Array.isArray(val)) return val;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(val).sort()) sorted[key] = (val as Record<string, unknown>)[key];
+    return sorted;
+  });
+}
+
 function grantsMatch(roleRow: any): boolean {
   const permission = roleRow?.permission ?? roleRow?.role?.permission;
-  return JSON.stringify(permission) === JSON.stringify(FLAIR_AGENT_PERMISSION);
+  return canonicalJson(permission) === canonicalJson(FLAIR_AGENT_PERMISSION);
 }
 
 /** The `flair_agent` role row, or null. Throws when the list cannot be read or names more than one. */
