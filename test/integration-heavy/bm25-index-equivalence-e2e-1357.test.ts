@@ -48,7 +48,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HARPER_STARTUP_BUDGET_MS, startHarper, stopHarper, HarperInstance, type StartHarperOptions } from "../helpers/harper-lifecycle";
+import { HARPER_STARTUP_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, HarperInstance, type StartHarperOptions } from "../helpers/harper-lifecycle";
 import { BOTH_LEGS_BUDGET_MS, untilBothLegsServed } from "../helpers/both-legs-ready";
 import { TEST_FAULT_INJECTION_ENV, TEST_PAUSE_DIR_ENV, TEST_PAUSE_LIMIT_ENV } from "../../resources/txn-pause-point.ts";
 
@@ -346,7 +346,7 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
       await releaseGuardScan().catch(() => {}); // release the scan if a failure left it held
       await rm(pauseDir, { recursive: true, force: true }).catch(() => {});
     }
-  });
+  }, HARPER_STOP_BUDGET_MS);
 
   test("the fixture actually retrieves something (the comparison is not over empty sets)", () => {
     expect(SEEDS.length).toBe(93);
