@@ -592,13 +592,12 @@ export async function createDataSnapshot(
   // Set immediately after openSync creates the temporary file; cleared once it is renamed.
   let tempCreated = false;
   try {
-    // On POSIX systems the temporary file is created with mode 0600 before
-    // any data is written, and the archive keeps that mode through the
-    // rename, provided every directory on the snapshot path, after symlinks
-    // are resolved, is owned by the invoking user or by root and is writable
-    // only by its owner, for the whole write. createDataSnapshot checks only
-    // the snapshot directory itself; it does not check the directories above
-    // it.
+    // The temporary file is created exclusively (`wx`) with mode 0600 before
+    // any data is written; tar then writes the archive to that path by name,
+    // and the file is renamed to its final name. Every step addresses the file
+    // by path, so this does not protect against a directory on the path being
+    // replaced during the write. createDataSnapshot checks only the snapshot
+    // directory itself; it does not check the directories above it.
     const fd = openSync(tempPath, "wx", 0o600);
     tempCreated = true;
     closeTemp(fd);
@@ -609,9 +608,9 @@ export async function createDataSnapshot(
     tempCreated = false;
     return { path: snapshotPath, bytes };
   } catch (err) {
-    // A failed pack must leave no snapshot-named partial behind. The temporary
-    // file is removed on failure, including a failed close; a failed removal
-    // is reported with its path.
+    // A failed pack must leave no snapshot-named partial behind. On failure,
+    // including a failed close, createDataSnapshot unlinks the temporary path;
+    // a failed removal is reported with its path.
     if (tempCreated) {
       try {
         unlinkTemp(tempPath);
