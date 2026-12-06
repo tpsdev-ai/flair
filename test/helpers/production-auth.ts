@@ -13,15 +13,16 @@
  * other authentication input in those generated launch inputs
  * (launchAuthentication).
  *
- * initLaunchSiteFindings is a regression guard that fails on these forms, not
- * a proof about any code: in init.ts, a process launch it can resolve (a
- * child_process import, rename or namespace, a const alias, a parenthesized or
- * .call/.apply form, or Bun.spawn) other than the one exact MCP smoke call,
- * whose environment is not buildInitDirectLaunch's (alone, or spread into one
- * object that adds no authentication input), a launch form it cannot resolve
- * (a dynamic import, require, default import or unresolved launch name), or
- * another use of that environment, or
- * a launchd HARPER_SET_CONFIG other than initHarperSetConfig's string handed
+ * initLaunchSiteFindings is an allowlist, not a resolver: in init.ts, every
+ * binding from node:child_process (named, renamed, namespace, default or
+ * import-equals) and every global `Bun` may be used only as the direct callee
+ * of a call with exactly three arguments whose second is an array literal and
+ * whose third is an object literal with no top-level spread; every other
+ * reference is a finding, whatever form it takes. The one exception is the
+ * exact MCP smoke call, whose environment is not buildInitDirectLaunch's.
+ * A require(...) call or dynamic import(...) in init.ts is a finding, whatever
+ * its argument, and nothing else may use buildInitDirectLaunch's environment.
+ * The launchd HARPER_SET_CONFIG is initHarperSetConfig's string handed
  * unchanged to registerInitLaunchdService; in cli.ts, a use of `write` or of
  * writeInitLaunchdPlist's options other than a property read or an argument
  * its callee only reads, a buildLaunchdPlist setConfig other than
@@ -398,18 +399,25 @@ function builderBindingFindings(p: Parsed, name: string, from: string | undefine
   return bound ? [] : [`${p.file}: ${name} is not declared only by ${binder} (${decls.length} declarations)`];
 }
 
-/** The child_process exports that start a process. */
+/** The child_process exports that start a process, by the name they are written as. */
 const PROCESS_LAUNCH_FUNCTIONS: ReadonlySet<string> = new Set(["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]);
 
-/** A local binding of node:child_process: a launch function or the module namespace. */
-type ChildProcessImport = { kind: "launch"; name: string } | { kind: "namespace" };
+/** A binding that resolves to node:child_process or the global Bun, and how it is declared. */
+interface LaunchBinding {
+  /** The declaration form, named in a finding. */
+  form: string;
+  /** The child_process export the binding names, when it names one. */
+  launch?: string;
+  /** The identifier that declares the binding. */
+  decl?: ts.Identifier;
+}
 
-/** The child_process import bindings in `p`, with a finding for each form the guard cannot follow. */
-function childProcessImports(p: Parsed, findings: string[]): Map<ts.Symbol, ChildProcessImport> {
-  const bindings = new Map<ts.Symbol, ChildProcessImport>();
-  const bind = (name: ts.Identifier, binding: ChildProcessImport): void => {
+/** The launch bindings `p` declares: every child_process import binding and every global `Bun`. */
+function launchBindings(p: Parsed, findings: string[]): Map<ts.Symbol, LaunchBinding> {
+  const bindings = new Map<ts.Symbol, LaunchBinding>();
+  const bind = (name: ts.Identifier, binding: LaunchBinding): void => {
     const symbol = p.checker.getSymbolAtLocation(name);
-    if (symbol) bindings.set(symbol, binding);
+    if (symbol) bindings.set(symbol, { ...binding, decl: name });
   };
   for (const statement of p.sf.statements) {
     if (ts.isImportDeclaration(statement)) {
@@ -417,162 +425,78 @@ function childProcessImports(p: Parsed, findings: string[]): Map<ts.Symbol, Chil
       if (from !== "node:child_process" && from !== "child_process") continue;
       const clause = statement.importClause;
       if (!clause || clause.isTypeOnly) continue;
-      if (clause.name) findings.push(`${at(p, clause.name)}: child_process is imported with a default binding the guard cannot resolve`);
+      if (clause.name) {
+        bind(clause.name, { form: "default import" });
+        findings.push(`${at(p, clause.name)}: a child_process default import is not a launch function the guard accepts`);
+      }
       const named = clause.namedBindings;
       if (named && ts.isNamespaceImport(named)) {
-        bind(named.name, { kind: "namespace" });
-        continue;
-      }
-      if (!named || !ts.isNamedImports(named)) continue;
-      for (const element of named.elements) {
-        if (element.isTypeOnly) continue;
-        const imported = element.propertyName ? element.propertyName.text : element.name.text;
-        if (!PROCESS_LAUNCH_FUNCTIONS.has(imported)) {
-          findings.push(`${at(p, element)}: child_process is imported with ${imported}, which the guard cannot resolve`);
-          continue;
+        bind(named.name, { form: "namespace import" });
+      } else if (named && ts.isNamedImports(named)) {
+        for (const element of named.elements) {
+          if (element.isTypeOnly) continue;
+          const imported = element.propertyName ? element.propertyName.text : element.name.text;
+          bind(element.name, { form: element.propertyName ? "renamed import" : "named import", launch: imported });
         }
-        bind(element.name, { kind: "launch", name: imported });
       }
     } else if (ts.isImportEqualsDeclaration(statement) && ts.isExternalModuleReference(statement.moduleReference)) {
       const reference = statement.moduleReference.expression;
       const from = reference && ts.isStringLiteral(reference) ? reference.text : "";
-      if (from === "node:child_process" || from === "child_process") bind(statement.name, { kind: "namespace" });
+      if (from === "node:child_process" || from === "child_process") bind(statement.name, { form: "import-equals" });
     }
   }
   return bindings;
 }
 
-/** `expr`, walked through the parentheses and assertions around it. */
-function unwrapExpression(expr: ts.Expression): ts.Expression {
-  let cur = expr;
-  while (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur) || ts.isTypeAssertionExpression(cur) ||
-    ts.isNonNullExpression(cur) || ts.isSatisfiesExpression(cur)) cur = cur.expression;
-  return cur;
-}
-
-/** Whether `expr` names the child_process module, directly, through parentheses, or through const aliases. */
-function isChildProcessNamespace(p: Parsed, imports: Map<ts.Symbol, ChildProcessImport>, expr: ts.Expression, depth = 0): boolean {
-  if (depth > 8) return false;
-  const id = unwrapExpression(expr);
-  if (!ts.isIdentifier(id)) return false;
-  const symbol = symbolAt(p, id);
-  if (!symbol) return false;
-  const binding = imports.get(symbol);
-  if (binding) return binding.kind === "namespace";
-  const decl = symbol.valueDeclaration;
-  if (decl && ts.isVariableDeclaration(decl) && (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) && decl.initializer) {
-    return isChildProcessNamespace(p, imports, decl.initializer, depth + 1);
-  }
-  return false;
-}
-
-/** A process-launch function `expr` resolves to. */
-type LaunchTarget = { kind: "child_process" | "bun"; name: string };
-
-/** The process-launch function `expr` names, through imports, const aliases, parentheses and namespaces; undefined when it names none. */
-function launchTargetOf(p: Parsed, imports: Map<ts.Symbol, ChildProcessImport>, expr: ts.Expression, depth = 0): LaunchTarget | undefined {
-  if (depth > 8) return undefined;
-  const e = unwrapExpression(expr);
-  if (ts.isIdentifier(e)) {
-    const symbol = symbolAt(p, e);
-    if (symbol) {
-      const binding = imports.get(symbol);
-      if (binding) return binding.kind === "launch" ? { kind: "child_process", name: binding.name } : undefined;
-      const decl = symbol.valueDeclaration;
-      if (decl && ts.isVariableDeclaration(decl) && (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) && decl.initializer) {
-        return launchTargetOf(p, imports, decl.initializer, depth + 1);
-      }
-    }
-    return undefined;
-  }
-  if (ts.isPropertyAccessExpression(e)) {
-    const name = e.name.text;
-    if (name === "spawn" || name === "spawnSync") {
-      if (ts.isIdentifier(e.expression) && e.expression.text === "Bun" && symbolAt(p, e.expression) === undefined) return { kind: "bun", name };
-      if (isChildProcessNamespace(p, imports, e.expression)) return { kind: "child_process", name };
-    } else if (PROCESS_LAUNCH_FUNCTIONS.has(name) && isChildProcessNamespace(p, imports, e.expression)) {
-      return { kind: "child_process", name };
-    }
-  }
-  return undefined;
-}
-
-/** A call to a process launch: how it is written and what it resolves to. */
-interface LaunchCall {
-  form: "direct" | "call" | "apply";
-  target: LaunchTarget;
+/** An accepted use of a launch binding: the binding as the direct callee of a three-argument launch call. */
+interface AcceptedLaunch {
+  ref: ts.Identifier;
+  binding: LaunchBinding;
   call: ts.CallExpression;
 }
 
-/** `call` read as a process launch, when its callee resolves to one. */
-function launchCallOf(p: Parsed, imports: Map<ts.Symbol, ChildProcessImport>, call: ts.CallExpression): LaunchCall | undefined {
-  const callee = unwrapExpression(call.expression);
-  if (ts.isPropertyAccessExpression(callee) && (callee.name.text === "call" || callee.name.text === "apply")) {
-    const target = launchTargetOf(p, imports, callee.expression);
-    return target ? { form: callee.name.text === "call" ? "call" : "apply", target, call } : undefined;
+/**
+ * The finding for one reference to a launch binding. The only accepted use
+ * pushes it to `accepted` and returns undefined: the binding itself is the
+ * direct callee of a call with exactly three arguments whose second is an
+ * array literal and whose third is an object literal with no top-level spread.
+ */
+function launchUseFinding(p: Parsed, ref: ts.Identifier, binding: LaunchBinding, accepted: AcceptedLaunch[]): string | undefined {
+  const parent = ref.parent;
+  if (ts.isCallExpression(parent) && parent.expression === ref) {
+    const count = parent.arguments.length;
+    if (count !== 3) return `${at(p, ref)}: a ${binding.form} launch with ${count} arguments, not three`;
+    const args = parent.arguments[1];
+    const options = parent.arguments[2];
+    if (!ts.isArrayLiteralExpression(args)) return `${at(p, ref)}: a ${binding.form} launch whose argument 1 is not an array literal`;
+    if (!ts.isObjectLiteralExpression(options)) return `${at(p, ref)}: a ${binding.form} launch whose argument 2 is not an object literal`;
+    if (options.properties.some(ts.isSpreadAssignment)) return `${at(p, ref)}: a ${binding.form} launch whose options carry a top-level spread`;
+    accepted.push({ ref, binding, call: parent });
+    return undefined;
   }
-  const target = launchTargetOf(p, imports, callee);
-  return target ? { form: "direct", target, call } : undefined;
-}
-
-/** The name of a launch function `callee` is written as but does not resolve to. */
-function unresolvedLaunchName(callee: ts.Expression): string | undefined {
-  const e = unwrapExpression(callee);
-  if (ts.isIdentifier(e)) return PROCESS_LAUNCH_FUNCTIONS.has(e.text) ? e.text : undefined;
-  if (!ts.isPropertyAccessExpression(e)) return undefined;
-  if (e.name.text === "call" || e.name.text === "apply") return unresolvedLaunchName(e.expression);
-  // `.exec` is excluded: a regular expression's exec is not a process launch.
-  return e.name.text !== "exec" && PROCESS_LAUNCH_FUNCTIONS.has(e.name.text) ? e.name.text : undefined;
-}
-
-/** Findings for launch syntax the guard can see but cannot resolve: a dynamic import, require, or an unresolved launch. */
-function unresolvedLaunchFindings(p: Parsed, imports: Map<ts.Symbol, ChildProcessImport>): string[] {
-  const findings: string[] = [];
-  walk(p.sf, (n) => {
-    if (!ts.isCallExpression(n)) return;
-    if (n.expression.kind === ts.SyntaxKind.ImportKeyword) {
-      const first = n.arguments[0];
-      if (first && ts.isStringLiteral(first)) {
-        if (first.text === "node:child_process" || first.text === "child_process") findings.push(`${at(p, n)}: a dynamic import of ${first.text} the guard cannot resolve`);
-      } else {
-        findings.push(`${at(p, n)}: a dynamic import the guard cannot resolve`);
-      }
-      return;
-    }
-    if (ts.isIdentifier(n.expression) && n.expression.text === "require") {
-      const first = n.arguments[0];
-      if (first && ts.isStringLiteral(first) && (first.text === "node:child_process" || first.text === "child_process")) {
-        findings.push(`${at(p, n)}: a require of ${first.text} the guard cannot resolve`);
-      }
-      return;
-    }
-    const name = unresolvedLaunchName(n.expression);
-    if (name && !launchCallOf(p, imports, n)) findings.push(`${at(p, n)}: the process launch ${name}(...) cannot be resolved`);
-  });
-  return findings;
-}
-
-/** The argument expressions of `call` that may carry its options, by the form it is written in. */
-function optionArgumentsOf(call: ts.CallExpression, form: LaunchCall["form"]): ts.Expression[] {
-  if (form === "direct") return [...call.arguments];
-  if (form === "call") return call.arguments.slice(1);
-  const args = call.arguments[1];
-  return args && ts.isArrayLiteralExpression(args) ? [...args.elements] : [];
-}
-
-/** The `env` of `call`'s options, or "unresolved" unless exactly one option object names it. */
-function launchEnvOf(call: ts.CallExpression, form: LaunchCall["form"]): ts.Expression | "unresolved" {
-  const options: ts.ObjectLiteralExpression[] = [];
-  for (const arg of optionArgumentsOf(call, form)) {
-    if (ts.isObjectLiteralExpression(arg) && memberValue(arg, "env") !== undefined) options.push(arg);
+  if (ts.isVariableDeclaration(parent) && parent.initializer === ref) return `${at(p, ref)}: a ${binding.form} bound to a variable alias`;
+  if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === ref) {
+    const name = ts.isPropertyAccessExpression(parent) ? parent.name.text : undefined;
+    return name === "call" || name === "apply"
+      ? `${at(p, ref)}: a ${binding.form} invoked through .${name}`
+      : `${at(p, ref)}: a ${binding.form} property or element access`;
   }
-  if (options.length !== 1) return "unresolved";
-  return memberValue(options[0], "env") ?? "unresolved";
+  let cur: ts.Node = ref;
+  while (ts.isParenthesizedExpression(cur.parent) || ts.isAsExpression(cur.parent) || ts.isTypeAssertionExpression(cur.parent) ||
+    ts.isNonNullExpression(cur.parent) || ts.isSatisfiesExpression(cur.parent)) cur = cur.parent;
+  const outer = cur.parent;
+  if ((ts.isPropertyAccessExpression(outer) || ts.isElementAccessExpression(outer)) && outer.expression === cur) {
+    return `${at(p, ref)}: a parenthesized or asserted ${binding.form} property or element access`;
+  }
+  if (ts.isCallExpression(outer)) {
+    if (outer.expression === cur) return `${at(p, ref)}: a parenthesized or asserted ${binding.form} callee`;
+    if (outer.arguments.includes(cur as ts.Expression)) return `${at(p, ref)}: a ${binding.form} passed as an argument`;
+  }
+  return `${at(p, ref)}: a ${binding.form} used other than as a direct three-argument launch call`;
 }
 
-/** Whether `call` is exactly the MCP smoke launch `spawn("npx", ["-y", mcpServerSpec()], { env: { ...process.env, FLAIR_AGENT_ID, FLAIR_URL }, stdio: ["pipe", "pipe", "pipe"] })`. */
-function isMcpSmokeCall(call: ts.CallExpression, launch: LaunchCall): boolean {
-  if (launch.form !== "direct" || launch.target.kind !== "child_process" || launch.target.name !== "spawn") return false;
+/** Whether `call` is exactly the MCP smoke launch `spawn("npx", ["-y", mcpServerSpec()], { env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl }, stdio: ["pipe", "pipe", "pipe"] })`. The two named env properties may appear in either order. */
+function isMcpSmokeCall(call: ts.CallExpression): boolean {
   if (!ts.isIdentifier(call.expression) || call.expression.text !== "spawn") return false;
   if (call.arguments.length !== 3) return false;
   const [command, args, options] = call.arguments;
@@ -581,23 +505,75 @@ function isMcpSmokeCall(call: ts.CallExpression, launch: LaunchCall): boolean {
   const [flag, spec] = args.elements;
   if (!ts.isStringLiteral(flag) || flag.text !== "-y") return false;
   if (!ts.isCallExpression(spec) || !ts.isIdentifier(spec.expression) || spec.expression.text !== "mcpServerSpec" || spec.arguments.length !== 0) return false;
-  if (!ts.isObjectLiteralExpression(options) || options.properties.length !== 2) return false;
+  if (!ts.isObjectLiteralExpression(options) || options.properties.length !== 2 || options.properties.some(ts.isSpreadAssignment)) return false;
   const env = memberValue(options, "env");
   const stdio = memberValue(options, "stdio");
   if (!env || !ts.isObjectLiteralExpression(env) || env.properties.length !== 3) return false;
-  const [spread, agentId, url] = env.properties;
+  const spread = env.properties[0];
   if (!ts.isSpreadAssignment(spread) || !ts.isPropertyAccessExpression(spread.expression) || spread.expression.name.text !== "env" ||
     !ts.isIdentifier(spread.expression.expression) || spread.expression.expression.text !== "process") return false;
-  if (!ts.isPropertyAssignment(agentId) || nameText(agentId.name) !== "FLAIR_AGENT_ID" || !ts.isIdentifier(agentId.initializer) || agentId.initializer.text !== "agentId") return false;
-  if (!ts.isPropertyAssignment(url) || nameText(url.name) !== "FLAIR_URL" || !ts.isIdentifier(url.initializer) || url.initializer.text !== "httpUrl") return false;
+  const wanted = new Map<string, string>([["FLAIR_AGENT_ID", "agentId"], ["FLAIR_URL", "httpUrl"]]);
+  const seen = new Set<string>();
+  for (const member of env.properties.slice(1)) {
+    if (!ts.isPropertyAssignment(member)) return false;
+    const name = nameText(member.name);
+    const value = name === undefined ? undefined : wanted.get(name);
+    if (value === undefined || seen.has(name!) || !ts.isIdentifier(member.initializer) || member.initializer.text !== value) return false;
+    seen.add(name!);
+  }
+  if (seen.size !== 2) return false;
   return !!stdio && ts.isArrayLiteralExpression(stdio) && stdio.elements.length === 3 &&
     stdio.elements.every((e) => ts.isStringLiteral(e) && e.text === "pipe");
 }
 
-/** init.ts: every process launch it can resolve, other than the one exact MCP smoke call, takes buildInitDirectLaunch's environment, and nothing else uses it. */
+/** init.ts: every `require(...)` call and every dynamic `import(...)`, whatever their argument. */
+function requireAndImportFindings(p: Parsed): string[] {
+  const findings: string[] = [];
+  walk(p.sf, (n) => {
+    if (!ts.isCallExpression(n)) return;
+    if (n.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      findings.push(`${at(p, n)}: a dynamic import in init.ts, whose header requires top-level imports only`);
+    } else if (ts.isIdentifier(n.expression) && n.expression.text === "require") {
+      findings.push(`${at(p, n)}: a require(...) call in init.ts, whose header requires top-level imports only`);
+    }
+  });
+  return findings;
+}
+
+/** Calls to a process-launch name that is not a declared launch binding, e.g. an unimported `spawn(...)`. */
+function unresolvedLaunchFindings(p: Parsed, bindings: Map<ts.Symbol, LaunchBinding>): string[] {
+  const findings: string[] = [];
+  const declared = (id: ts.Identifier): boolean => {
+    const symbol = symbolAt(p, id);
+    return symbol !== undefined && bindings.has(symbol);
+  };
+  walk(p.sf, (n) => {
+    if (!ts.isCallExpression(n) || !ts.isIdentifier(n.expression)) return;
+    const name = n.expression.text;
+    if (name === "require" || !PROCESS_LAUNCH_FUNCTIONS.has(name) || declared(n.expression)) return;
+    findings.push(`${at(p, n)}: the process launch ${name}(...) is not a declared launch binding`);
+  });
+  return findings;
+}
+
+/** init.ts: every launch binding is used only as the direct callee of a three-argument launch call (the one exact MCP smoke call excepted), and nothing else uses buildInitDirectLaunch's environment. */
 function directLaunchFindings(p: Parsed): string[] {
   const findings: string[] = [];
-  const imports = childProcessImports(p, findings);
+  const bindings = launchBindings(p, findings);
+  const uses: { id: ts.Identifier; binding: LaunchBinding }[] = [];
+  for (const binding of bindings.values()) {
+    if (binding.decl) for (const ref of referencesTo(p, binding.decl)) uses.push({ id: ref, binding });
+  }
+  walk(p.sf, (n) => {
+    if (!ts.isIdentifier(n) || n.text !== "Bun" || symbolAt(p, n) !== undefined) return;
+    if (ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) return;
+    uses.push({ id: n, binding: { form: "global Bun" } });
+  });
+  const accepted: AcceptedLaunch[] = [];
+  for (const use of uses) {
+    const finding = launchUseFinding(p, use.id, use.binding, accepted);
+    if (finding) findings.push(finding);
+  }
 
   const builds = callsTo(p.sf, "buildInitDirectLaunch");
   if (builds.length !== 1) return [...findings, `${p.file}: buildInitDirectLaunch is called ${builds.length} times, not once`];
@@ -612,8 +588,9 @@ function directLaunchFindings(p: Parsed): string[] {
   const launch = constBinding(build);
   if (!launch) return [...findings, `${at(p, build)}: buildInitDirectLaunch's result is not bound to a const`];
 
+  const launchSymbol = p.checker.getSymbolAtLocation(launch);
   const isLaunchEnv = (e: ts.Expression): boolean =>
-    ts.isPropertyAccessExpression(e) && e.name.text === "env" && ts.isIdentifier(e.expression) && symbolAt(p, e.expression) === p.checker.getSymbolAtLocation(launch);
+    ts.isPropertyAccessExpression(e) && e.name.text === "env" && ts.isIdentifier(e.expression) && symbolAt(p, e.expression) === launchSymbol;
   /** `{ ...launch.env, NAME: value, ... }` whose other members name no authentication input. */
   const isDerivedEnv = (e: ts.Expression): boolean =>
     ts.isObjectLiteralExpression(e) &&
@@ -622,33 +599,32 @@ function directLaunchFindings(p: Parsed): string[] {
       ts.isSpreadAssignment(m)
         ? isLaunchEnv(m.expression)
         : (ts.isPropertyAssignment(m) || ts.isShorthandPropertyAssignment(m)) && nameText(m.name) !== undefined && !isLaunchAuthenticationInput(nameText(m.name)!));
-  /** The options object, when `value` is the `env` member of a resolved launch call's options. */
-  const launchOptionsOf = (value: ts.Node): ts.CallExpression | undefined => {
-    const options = memberOf(value, "env");
-    if (!options) return undefined;
-    const call = options.parent;
-    if (!ts.isCallExpression(call)) return undefined;
-    const info = launchCallOf(p, imports, call);
-    return info && optionArgumentsOf(call, info.form).includes(options) ? call : undefined;
+  /** The accepted launch whose third argument's `env` is `value`. */
+  const acceptedWithEnv = (value: ts.Node): ts.CallExpression | undefined => {
+    for (const { call } of accepted) {
+      const options = call.arguments[2];
+      if (ts.isObjectLiteralExpression(options) && memberValue(options, "env") === value) return call;
+    }
+    return undefined;
   };
 
-  // Every use of the launch is `launch.env`, given to a launch directly or spread into one object with no authentication input added.
+  // Every use of the launch is "launch.env", given to an accepted launch directly or spread into one object with no authentication input added.
   for (const ref of referencesTo(p, launch)) {
     const access = ref.parent;
     if (!ts.isPropertyAccessExpression(access) || access.expression !== ref || access.name.text !== "env" || !isRead(access)) {
       findings.push(`${at(p, ref)}: the direct launch is used other than as launch.env`);
       continue;
     }
-    if (launchOptionsOf(access)) continue;
+    if (acceptedWithEnv(access)) continue;
     const derived = access.parent;
     if (ts.isSpreadAssignment(derived) && isDerivedEnv(derived.parent)) {
       const obj = derived.parent;
-      if (launchOptionsOf(obj)) continue;
+      if (acceptedWithEnv(obj)) continue;
       const alias = constBinding(obj);
       if (alias) {
         const aliasRefs = referencesTo(p, alias);
         for (const r of aliasRefs) {
-          if (!launchOptionsOf(r)) findings.push(`${at(p, r)}: ${alias.text} is used other than as a spawn environment`);
+          if (!acceptedWithEnv(r)) findings.push(`${at(p, r)}: ${alias.text} is used other than as a spawn environment`);
         }
         if (aliasRefs.length > 0) continue;
       }
@@ -656,43 +632,34 @@ function directLaunchFindings(p: Parsed): string[] {
     findings.push(`${at(p, access)}: launch.env is used other than as a spawn environment`);
   }
 
-  // Every resolved launch but the one exact MCP smoke call takes the launch environment.
-  const launches: LaunchCall[] = [];
-  walk(p.sf, (n) => {
-    if (!ts.isCallExpression(n)) return;
-    const info = launchCallOf(p, imports, n);
-    if (info) launches.push(info);
-  });
-  const npx = launches.filter((l) => {
-    const command = l.call.arguments[0];
-    return l.form === "direct" && l.target.kind === "child_process" && l.target.name === "spawn" &&
-      command !== undefined && ts.isStringLiteral(command) && command.text === "npx";
-  });
-  let exempt: LaunchCall | undefined;
+  // Exactly one MCP smoke call exists, and it is the exact call; every other accepted launch takes the direct launch environment.
+  const npx = accepted.filter(({ ref, binding, call }) =>
+    binding.form === "named import" && binding.launch === "spawn" && ref.text === "spawn" &&
+    call.arguments[0] !== undefined && ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "npx");
+  let exempt: AcceptedLaunch | undefined;
   if (npx.length !== 1) {
     findings.push(`${p.file}: the MCP smoke call (spawn("npx", ...)) occurs ${npx.length} times, not once`);
-  } else if (!isMcpSmokeCall(npx[0].call, npx[0])) {
+  } else if (!isMcpSmokeCall(npx[0].call)) {
     findings.push(`${at(p, npx[0].call)}: the MCP smoke call's arguments or environment changed`);
   } else {
     exempt = npx[0];
   }
 
-  for (const info of launches) {
+  for (const info of accepted) {
     if (info === exempt) continue;
-    const env = launchEnvOf(info.call, info.form);
-    let ok = env !== "unresolved" && (isLaunchEnv(env) || isDerivedEnv(env));
-    if (!ok && env !== "unresolved" && ts.isIdentifier(env)) {
+    const options = info.call.arguments[2] as ts.ObjectLiteralExpression;
+    const env = memberValue(options, "env");
+    let ok = env !== undefined && (isLaunchEnv(env) || isDerivedEnv(env));
+    if (!ok && env !== undefined && ts.isIdentifier(env)) {
       const decl = symbolAt(p, env)?.valueDeclaration;
       ok = decl !== undefined && ts.isVariableDeclaration(decl) && decl.initializer !== undefined &&
         constBinding(decl.initializer) !== undefined && isDerivedEnv(decl.initializer);
     }
-    if (!ok) {
-      const name = info.target.kind === "bun" ? `Bun.${info.target.name}` : info.target.name;
-      findings.push(`${at(p, info.call)}: a ${name} whose environment is not the direct launch environment`);
-    }
+    if (!ok) findings.push(`${at(p, info.call)}: a spawn whose environment is not the direct launch environment`);
   }
 
-  findings.push(...unresolvedLaunchFindings(p, imports));
+  findings.push(...requireAndImportFindings(p));
+  findings.push(...unresolvedLaunchFindings(p, bindings));
   return findings;
 }
 
@@ -851,14 +818,16 @@ function plistWriterFindings(p: Parsed): string[] {
 
 /**
  * Findings, each naming a file (and the line when it is anchored to a node),
- * against init's launch sites: in init.ts, every process launch it can resolve
- * (a child_process import, rename or namespace, a const alias, a parenthesized
- * or .call/.apply form, or Bun.spawn), other than the one exact MCP smoke
- * call, takes buildInitDirectLaunch's environment, directly or spread into one
- * object with no authentication input added, a launch form it cannot resolve
- * is a finding, and nothing else uses that environment; the launchd
- * HARPER_SET_CONFIG is initHarperSetConfig's string and is used only as
- * registerInitLaunchdService's write.setConfig. In cli.ts,
+ * against init's launch sites: in init.ts, every node:child_process binding
+ * (named, renamed, namespace, default or import-equals) and every global `Bun`
+ * is used only as the direct callee of a three-argument call whose second
+ * argument is an array literal and whose third is an object literal with no
+ * top-level spread, the one exact MCP smoke call is that exact call, every
+ * other such call takes buildInitDirectLaunch's environment (directly or
+ * spread into one object with no authentication input added), every require
+ * or dynamic import is a finding, and nothing else uses that environment; the
+ * launchd HARPER_SET_CONFIG is initHarperSetConfig's string and is used only
+ * as registerInitLaunchdService's write.setConfig. In cli.ts,
  * registerInitLaunchdService passes that `write` to writeInitLaunchdPlist and
  * otherwise reads it or passes it to a callee that only reads it, and
  * writeInitLaunchdPlist passes `setConfig` from its options to
