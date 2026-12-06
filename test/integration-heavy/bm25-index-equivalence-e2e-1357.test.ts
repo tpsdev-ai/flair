@@ -31,8 +31,9 @@
  * THE BOOT WINDOW (flair#3263): right after a boot, SemanticSearch can answer
  * keyword-only, with `_warning`, until its embedding leg is ready. Each boot's
  * comparison starts only after a probe is answered by both legs
- * (untilBothLegsServed), and boot 2 holds the guard's boot scan so its first
- * SemanticSearch is answered keyword-only.
+ * (test/helpers/both-legs-ready.ts). Boot 2 holds the guard's boot scan, and a
+ * case asserts that the first probe to reach the guard got its not-yet-verified
+ * warning while the scan was still held.
  *
  * WHAT IS EXCLUDED FROM THE COMPARISON, AND WHY: `retrievalCount` and
  * `lastRetrieved` are hit-tracking side effects that `SemanticSearch.post()`
@@ -44,11 +45,12 @@
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import nacl from "tweetnacl";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startHarper, stopHarper, HarperInstance } from "../helpers/harper-lifecycle";
-import { TEST_FAULT_INJECTION_ENV, TEST_PAUSE_DIR_ENV } from "../../resources/txn-pause-point.ts";
+import { HARPER_STARTUP_BUDGET_MS, startHarper, stopHarper, HarperInstance } from "../helpers/harper-lifecycle";
+import { BOTH_LEGS_BUDGET_MS, untilBothLegsServed } from "../helpers/both-legs-ready";
+import { TEST_FAULT_INJECTION_ENV, TEST_PAUSE_DIR_ENV, TEST_PAUSE_LIMIT_ENV } from "../../resources/txn-pause-point.ts";
 
 interface TestAgent { id: string; publicKey: string; secretKey: Uint8Array; }
 function mkAgent(id: string): TestAgent {
@@ -188,52 +190,48 @@ async function runQueries(h: HarperInstance, who: TestAgent): Promise<Record<str
   return out;
 }
 
-/**
- * flair#3263. Until the embedding backend is registered and the embedding-space
- * guard reads `uniform`, SemanticSearch answers a text query keyword-only, with
- * `_warning` (flair#2530). startHarper returns once the HTTP port answers, which
- * can be inside that window, so a boot's first query could be compared without
- * its semantic leg. This waits until a probe is answered without `_warning` and
- * /Health reports the guard `uniform`. The probe's tag matches no seed, so it
- * returns no rows and records no hit stats. Returns the number of keyword-only
- * answers.
- */
-async function untilBothLegsServed(h: HarperInstance, who: TestAgent): Promise<number> {
-  const path = "/SemanticSearch";
-  const deadline = Date.now() + 90_000;
-  let keywordOnly = 0;
-  let lastWarning = "";
-  while (Date.now() < deadline) {
-    const res = await fetch(`${h.httpURL}${path}`, {
-      method: "POST",
-      headers: { Authorization: ed25519Header(who, "POST", path), "Content-Type": "application/json" },
-      body: JSON.stringify({ agentId: who.id, q: QUERY_TEXTS[0], limit: 1, tag: "readiness-probe" }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    const text = await res.text();
-    expect(res.status, `readiness probe → ${res.status}: ${text.slice(0, 200)}`).toBe(200);
-    const body = JSON.parse(text);
-    expect(body.results).toEqual([]);
-    if (body._warning === undefined) {
-      const health = await fetch(`${h.httpURL}/Health`, { signal: AbortSignal.timeout(30_000) });
-      const guard = (await health.json())?.embeddingSpace?.state;
-      if (guard === "uniform") return keywordOnly;
-      lastWarning = `no _warning, but /Health embeddingSpace.state is ${String(guard)}`;
-    } else {
-      keywordOnly++;
-      lastWarning = String(body._warning);
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(`SemanticSearch not served by both legs after 90s: ${lastWarning}`);
+/** flair#3263: the readiness probe's tag matches no seed, so it returns no rows and records no hit stats. */
+function bothLegs(h: HarperInstance): Promise<string[]> {
+  return untilBothLegsServed({
+    httpURL: h.httpURL,
+    probe: () => ({
+      headers: { Authorization: ed25519Header(owner, "POST", "/SemanticSearch"), "Content-Type": "application/json" },
+      body: JSON.stringify({ agentId: owner.id, q: QUERY_TEXTS[0], limit: 1, tag: "readiness-probe" }),
+    }),
+  });
 }
 
-/** Boot 2 holds the guard's boot scan at this test-only pause point. */
+/** Boot 2 holds the guard's boot scan at this test-only pause point, for longer
+ *  than Harper's startup budget plus the readiness budget. */
 const GUARD_SCAN = "space-guard-scan";
+const GUARD_SCAN_HOLD_MS = HARPER_STARTUP_BUDGET_MS + BOTH_LEGS_BUDGET_MS + 30_000;
+/** SemanticSearch's warning when the query embedding failed; such a probe never reaches the guard. */
+const EMBEDDING_FAILED_WARNING = "semantic search unavailable — results are keyword-only";
 
 let dataDir = "";
 let pauseDir = "";
-let indexedKeywordOnlyProbes = 0;
+let indexedWarnings: string[] = [];
+let indexedPause: { paused: string | null; released: string | null } = { paused: null, released: null };
+let indexedReleasedAs: string | null = null;
+
+/** A pause marker's content, or null when the file does not exist. */
+async function readMarker(name: string): Promise<string | null> {
+  try {
+    return await readFile(join(pauseDir, name), "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/** Writes the go file, then waits up to 1 s for a still-held scan to record its release. */
+async function releaseGuardScan(): Promise<void> {
+  await writeFile(join(pauseDir, `go.${GUARD_SCAN}`), "");
+  for (let i = 0; i < 50 && (await readMarker(`released.${GUARD_SCAN}`)) === ""; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
 let legacyResults: Record<string, string> = {};
 let legacyRepeat: Record<string, string> = {};
 let legacyRestart: Record<string, string> = {};
@@ -270,6 +268,9 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
     });
     expect(res.status).toBe(200);
 
+    // A seed written before the embedding backend is ready is stored without
+    // its vector, so the seeds wait for both legs too.
+    await bothLegs(h);
     for (const s of SEEDS) {
       const who = s.agentId === owner.id ? owner : peer;
       const path = `/Memory/${s.id}`;
@@ -281,7 +282,7 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
       if (![200, 204].includes(r.status)) throw new Error(`seed ${s.id} → ${r.status}: ${await r.text()}`);
     }
 
-    await untilBothLegsServed(h, owner);
+    await bothLegs(h);
     legacyResults = await runQueries(h, owner);
     legacyRepeat = await runQueries(h, owner); // same boot, same code — determinism control
     legacyResultCount = Object.values(legacyResults)
@@ -289,34 +290,44 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
     await stopHarper(h);
 
     // ── BOOT 2: the persistent index ─────────────────────────────────────────
-    // The guard's boot scan is held, so no verdict is published before this
-    // boot's first SemanticSearch, and that request is answered keyword-only.
-    // Its consult starts a fresh scan; the comparison starts only after a probe
-    // is answered by both legs.
+    // The guard's boot scan is held for longer than startup plus the readiness
+    // budget. A case below asserts that the first probe to reach the guard got
+    // its not-yet-verified warning. That consult starts a fresh scan, which is
+    // not held: the boot scan already consumed the arm.
     pauseDir = await mkdtemp(join(tmpdir(), "flair-1357-pause-"));
     await writeFile(join(pauseDir, `arm.${GUARD_SCAN}`), "");
     let hi: HarperInstance;
     hi = await startHarper({
       installDir: dataDir,
-      serverEnv: { FLAIR_BM25_INDEX: "true", [TEST_FAULT_INJECTION_ENV]: "1", [TEST_PAUSE_DIR_ENV]: pauseDir },
+      serverEnv: {
+        FLAIR_BM25_INDEX: "true",
+        [TEST_FAULT_INJECTION_ENV]: "1",
+        [TEST_PAUSE_DIR_ENV]: pauseDir,
+        [TEST_PAUSE_LIMIT_ENV]: String(GUARD_SCAN_HOLD_MS),
+      },
     });
-    indexedKeywordOnlyProbes = await untilBothLegsServed(hi, owner);
+    indexedWarnings = await bothLegs(hi);
+    indexedPause = { paused: await readMarker(`paused.${GUARD_SCAN}`), released: await readMarker(`released.${GUARD_SCAN}`) };
     indexedResults = await runQueries(hi, owner);
-    await writeFile(join(pauseDir, `go.${GUARD_SCAN}`), ""); // release the held scan
+    await releaseGuardScan();
+    indexedReleasedAs = await readMarker(`released.${GUARD_SCAN}`);
     await stopHarper(hi);
     delete process.env.ZZ_NO_FEED;
 
     // ── BOOT 3: legacy AGAIN — the pure control, at the SAME boot distance ────
     let hc: HarperInstance;
     hc = await startHarper({ installDir: dataDir, serverEnv: { FLAIR_BM25_INDEX: "false" } });
-    await untilBothLegsServed(hc, owner);
+    await bothLegs(hc);
     legacyRestart = await runQueries(hc, owner);
     await stopHarper(hc);
   }, 900_000);
 
   afterAll(async () => {
     if (dataDir) await rm(dataDir, { recursive: true, force: true }).catch(() => {});
-    if (pauseDir) await rm(pauseDir, { recursive: true, force: true }).catch(() => {});
+    if (pauseDir) {
+      await releaseGuardScan().catch(() => {}); // never leave the scan held
+      await rm(pauseDir, { recursive: true, force: true }).catch(() => {});
+    }
   });
 
   test("the fixture actually retrieves something (the comparison is not over empty sets)", () => {
@@ -332,6 +343,7 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
     console.log(`\n  same-boot repeat diverged : ${JSON.stringify(repeat)}`);
     console.log(`  legacy-vs-legacy CONTROL  : ${JSON.stringify(restart)}   (boot1 vs boot3)`);
     console.log(`  indexed diverged          : ${JSON.stringify(indexed)}`);
+    console.log(`  indexed boot keyword-only : ${JSON.stringify(indexedWarnings)}   (pause ${JSON.stringify(indexedPause)})`);
     for (const n of indexed.slice(0, 3)) {
       console.log(`\n  --- ${n} (A=legacy boot1, B=indexed) ---\n${firstRecordDiff(legacyResults[n], indexedResults[n])}`);
     }
@@ -341,8 +353,12 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
     expect(true).toBe(true);
   });
 
-  test("the indexed boot started inside the keyword-only window (flair#3263)", () => {
-    expect(indexedKeywordOnlyProbes).toBeGreaterThan(0);
+  test("the indexed boot's first probe to reach the guard got its not-yet-verified warning while the scan was held (flair#3263)", () => {
+    expect(indexedPause.paused, "the guard's boot scan never claimed the pause").not.toBeNull();
+    expect(indexedPause.released, "the held scan was released before both legs served").toBe("");
+    const firstGuardAnswer = indexedWarnings.find((w) => w !== EMBEDDING_FAILED_WARNING);
+    expect(String(firstGuardAnswer)).toContain("embedding space not yet verified");
+    expect(indexedReleasedAs, "the held scan was not released by the go file").toBe("go");
   });
 
   test("every query returns an IDENTICAL response on both paths", () => {
