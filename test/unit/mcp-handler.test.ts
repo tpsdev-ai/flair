@@ -1626,6 +1626,21 @@ describe("checkToolArguments — every native tool's declared property types are
   });
 });
 
+describe("checkToolArguments — declared string lengths", () => {
+  it("accepts soul_get keys of 1 and 256 Unicode code points and refuses 0 and 257", async () => {
+    const { TOOLS } = await import("../../resources/mcp-tools.ts");
+    const { checkToolArguments } = await import("../../resources/mcp-tool-arguments.ts");
+    const schema = (TOOLS as any).soul_get.def.inputSchema;
+    expect(checkToolArguments(schema, { key: "k" })).toBeNull();
+    expect(checkToolArguments(schema, { key: "k".repeat(256) })).toBeNull();
+    expect(checkToolArguments(schema, { key: "\u{1F600}".repeat(256) })).toBeNull();
+    expect(checkToolArguments(schema, { key: "\u{1F600}".repeat(129) })).toBeNull();
+    expect(checkToolArguments(schema, { key: "" })).toBe('argument "key" length must be at least 1 Unicode code point');
+    expect(checkToolArguments(schema, { key: "k".repeat(257) })).toBe('argument "key" length must be at most 256 Unicode code points');
+    expect(checkToolArguments(schema, { key: "\u{1F600}".repeat(257) })).toBe('argument "key" length must be at most 256 Unicode code points');
+  });
+});
+
 // ─── flair#2537 — write replies report the STORED (redacted) content ──────────
 //
 // A redacted write's response carries `stored`, the post-redaction text that

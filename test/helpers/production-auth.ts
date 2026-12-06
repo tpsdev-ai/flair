@@ -1,37 +1,60 @@
 /**
- * The authentication configuration `flair init` writes, applied to every
- * Harper the census and current-policy checks start, and the checks that keep
- * the two equal.
+ * The authentication configuration `flair init` pins on the launch inputs it
+ * newly generates (the direct-spawn environment and a newly written plist),
+ * and the checks that keep those inputs equal to that block. An
+ * already-adopted plist keeps its environment entries, and the launchd service
+ * environment is not covered; both are deferred.
  *
- * `flair init` (src/commands/init.ts) starts Harper, and writes the launchd
- * service, with HARPER_SET_CONFIG carrying an `authentication` block. These
- * checks layer the same block on the shared test Harper (startHarper) through
- * its serverEnv, and remove any ambient environment that would override it.
- * initAuthentication() reads every `authentication` entry in init.ts, written
- * out or shorthand, and requires each launch configuration init.ts sets
- * (HARPER_SET_CONFIG, setConfig) to carry one, so a change there that the
- * layered block does not follow fails, naming the key;
- * runningAuthentication() reads the started instance's own configuration, so
- * a layer that did not take effect fails the same way.
+ * repoInitAuthentication() checks init's launch sites in source
+ * (initLaunchSiteFindings), builds both launches with the builders they use,
+ * the direct one from a hostile base environment (initLaunchInputs), and
+ * requires each launch to carry the block in two copies that agree,
+ * HARPER_SET_CONFIG and one AUTHENTICATION_<KEY> variable per key, with no
+ * other authentication input in those generated launch inputs
+ * (launchAuthentication).
+ *
+ * initLaunchSiteFindings is a regression guard that fails on these forms, not
+ * a proof about any code: in init.ts, a spawn other than the MCP smoke whose
+ * environment is not buildInitDirectLaunch's (alone, or spread into one object
+ * that adds no authentication input), or another use of that environment, or
+ * a launchd HARPER_SET_CONFIG other than initHarperSetConfig's string handed
+ * unchanged to registerInitLaunchdService; in cli.ts, a use of `write` or of
+ * writeInitLaunchdPlist's options other than a property read or an argument
+ * its callee only reads, a buildLaunchdPlist setConfig other than
+ * opts.setConfig, or a use of buildLaunchdPlist's result other than as a
+ * const written unchanged by writeFileAtomic to opts.plistPath; in both, an
+ * assignment, destructuring, for-in/for-of, delete, ++ or -- target among
+ * those reads, also through parentheses or type assertions; a computed member
+ * name, a spread after the member it reads or a duplicate of that member, in
+ * an object literal it reads one member of; and a builder name declared other
+ * than by its import (buildLaunchdPlist: by its own declaration in cli.ts).
+ * The tests that build and write the real launches carry the behaviour claim.
+ *
+ * `withProductionAuth` layers the same block on the shared test Harper, and
+ * `assertProductionAuth` compares the running instance's own configuration
+ * with it.
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { buildLaunchdPlist } from "../../src/cli.ts";
+import { buildInitDirectLaunch, initHarperSetConfig, type AuthValue, type Authentication } from "../../src/lib/init-launch-auth.js";
+import { readPlistStructure } from "../../src/lib/service-repoint.js";
 import type { HarperInstance } from "./harper-lifecycle";
 
-export type AuthValue = string | number | boolean | null;
-export type Authentication = Record<string, AuthValue>;
+export type { AuthValue, Authentication };
 
 /** The `authentication` block `flair init` writes. */
 export const PRODUCTION_AUTHENTICATION: Readonly<Authentication> = Object.freeze({ authorizeLocal: false, enableSessions: true });
 
-/** Where `flair init` writes it, relative to the repository root. */
-export const INIT_SOURCE = join("src", "commands", "init.ts");
-
 /** The repository these helpers belong to. */
 const HELPER_REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/** The files whose launch sites initLaunchSiteFindings checks, relative to the repository root. */
+export const INIT_SOURCE = join("src", "commands", "init.ts");
+export const CLI_SOURCE = join("src", "cli.ts");
 
 export class ProductionAuthError extends Error {
   constructor(detail: string) {
@@ -58,110 +81,608 @@ export function withProductionAuth(serverEnv: Record<string, string | undefined>
   return layered;
 }
 
-function literal(node: ts.Expression, sf: ts.SourceFile, at: string): AuthValue {
-  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
-  if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
-  if (node.kind === ts.SyntaxKind.NullKeyword) return null;
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
-  if (ts.isNumericLiteral(node)) return Number(node.text);
-  throw new ProductionAuthError(`${at}: authentication value is not a literal: ${node.getText(sf)}`);
+/** One `flair init` Harper launch: the configuration string and the environment it receives. */
+export interface LaunchInputs {
+  /** Human-readable launch path, named in failures. */
+  path: string;
+  /** The HARPER_SET_CONFIG value the launch site built. */
+  setConfig: string;
+  /** The environment handed to Harper. */
+  env: Record<string, string | undefined>;
 }
 
-/** The properties that carry a launch configuration in init.ts: the env var, and the launchd writer's input. */
-const LAUNCH_CONFIG_KEYS = new Set(["HARPER_SET_CONFIG", "setConfig"]);
-
-function propertyName(n: ts.Node): string | undefined {
-  if (!(ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n))) return undefined;
-  return ts.isIdentifier(n.name) || ts.isStringLiteral(n.name) ? n.name.text : undefined;
+/** The authentication one launch carries, with the launch path. */
+export interface LaunchedAuthentication {
+  path: string;
+  authentication: Authentication;
 }
 
-/** The identifiers an assignment target writes, including destructuring targets. */
-function assignedNames(target: ts.Expression, out: ts.Identifier[]): void {
-  if (ts.isIdentifier(target)) out.push(target);
-  else if (ts.isParenthesizedExpression(target)) assignedNames(target.expression, out);
-  else if (ts.isArrayLiteralExpression(target)) target.elements.forEach((e) => assignedNames(ts.isSpreadElement(e) ? e.expression : e, out));
-  else if (ts.isObjectLiteralExpression(target)) {
-    for (const p of target.properties) {
-      if (ts.isShorthandPropertyAssignment(p)) out.push(p.name);
-      else if (ts.isPropertyAssignment(p)) assignedNames(p.initializer, out);
-      else if (ts.isSpreadAssignment(p)) assignedNames(p.expression, out);
+const OTHER_AUTHENTICATION_INPUTS: ReadonlySet<string> = new Set(["HARPER_SET_CONFIG", "HARPER_CONFIG", "HARPER_DEFAULT_CONFIG", "DEV_MODE"]);
+
+/**
+ * Whether the check counts `name` as an authentication input: AUTHENTICATION_*,
+ * HARPER_SET_CONFIG, HARPER_CONFIG, HARPER_DEFAULT_CONFIG or DEV_MODE,
+ * compared case-insensitively.
+ */
+export function isLaunchAuthenticationInput(name: string): boolean {
+  const upper = name.toUpperCase();
+  return upper.startsWith("AUTHENTICATION_") || OTHER_AUTHENTICATION_INPUTS.has(upper);
+}
+
+const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+
+/**
+ * The authentication block `launch` carries. Fails unless the environment's
+ * HARPER_SET_CONFIG is `launch.setConfig`, that configuration is a JSON object
+ * whose authentication object holds only strings, numbers, booleans or null,
+ * each with an AUTHENTICATION_<KEY> variable equal to `String(value)`, and the
+ * environment has no other authentication input.
+ */
+export function launchAuthentication(launch: LaunchInputs): Authentication {
+  const at = launch.path;
+  if (!hasOwn(launch.env, "HARPER_SET_CONFIG") || launch.env.HARPER_SET_CONFIG !== launch.setConfig) {
+    throw new ProductionAuthError(`${at}: the environment's HARPER_SET_CONFIG is not the launch configuration`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(launch.setConfig);
+  } catch {
+    throw new ProductionAuthError(`${at}: HARPER_SET_CONFIG is not JSON`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ProductionAuthError(`${at}: HARPER_SET_CONFIG is not an object`);
+  }
+  const block = (parsed as Record<string, unknown>).authentication;
+  if (!block || typeof block !== "object" || Array.isArray(block)) {
+    throw new ProductionAuthError(`${at}: HARPER_SET_CONFIG carries no authentication block`);
+  }
+  const pinned = new Set<string>(["HARPER_SET_CONFIG"]);
+  const authentication: Authentication = {};
+  for (const [key, value] of Object.entries(block as Record<string, unknown>)) {
+    if (value !== null && typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+      throw new ProductionAuthError(`${at}: authentication.${key} is not a string, number, boolean or null`);
+    }
+    const name = `AUTHENTICATION_${key.toUpperCase()}`;
+    if (!hasOwn(launch.env, name) || launch.env[name] === undefined) {
+      throw new ProductionAuthError(`${at}: authentication.${key} has no ${name} in the environment`);
+    }
+    if (launch.env[name] !== String(value)) {
+      throw new ProductionAuthError(`${at}: ${name} is ${JSON.stringify(launch.env[name])}, authentication.${key} is ${JSON.stringify(value)}`);
+    }
+    pinned.add(name);
+    authentication[key] = value;
+  }
+  const others = Object.keys(launch.env).filter((name) => isLaunchAuthenticationInput(name) && !pinned.has(name));
+  if (others.length > 0) {
+    throw new ProductionAuthError(`${at}: the environment also carries ${others.sort().join(", ")}`);
+  }
+  return authentication;
+}
+
+/**
+ * Fails, naming the launch path, unless every launch passes
+ * launchAuthentication and carries exactly `PRODUCTION_AUTHENTICATION`.
+ */
+export function assertLaunchAuthentication(launches: LaunchInputs[]): LaunchedAuthentication[] {
+  return launches.map((launch) => {
+    const authentication = launchAuthentication(launch);
+    const diffs = authenticationDiffs(PRODUCTION_AUTHENTICATION, authentication, `${launch.path} carries`, true);
+    if (diffs.length > 0) throw new ProductionAuthError(`${launch.path}: ${diffs.join("; ")}`);
+    return { path: launch.path, authentication };
+  });
+}
+
+/**
+ * Variables whose values no direct-spawn launch in this fixture may pass on
+ * to Harper; initLaunchInputs builds the direct launch on top of them. The
+ * launchd service's inherited environment is out of scope.
+ */
+export const HOSTILE_LAUNCH_ENV: Readonly<Record<string, string>> = Object.freeze({
+  AUTHENTICATION_AUTHORIZELOCAL: "true",
+  authentication_authorizeLocal: "true",
+  AUTHENTICATION_ENABLESESSIONS: "false",
+  AUTHENTICATION_CACHETTL: "1",
+  HARPER_SET_CONFIG: JSON.stringify({ authentication: { authorizeLocal: true } }),
+  harper_set_config: JSON.stringify({ authentication: { authorizeLocal: true } }),
+  HARPER_CONFIG: JSON.stringify({ authentication: { authorizeLocal: true } }),
+  HARPER_DEFAULT_CONFIG: JSON.stringify({ authentication: { authorizeLocal: true } }),
+  DEV_MODE: "true",
+});
+
+/** A launch configuration that carries its own authentication entry, which the builders must replace. */
+const HOSTILE_CONFIG = Object.freeze({
+  rootPath: "/tmp/flair-s0",
+  localStudio: { enabled: false },
+  authentication: { authorizeLocal: true, enableSessions: false },
+});
+
+/** The EnvironmentVariables dict of a plist, read structurally. */
+export function plistEnvironment(xml: string): Record<string, string> {
+  const parsed = readPlistStructure(xml);
+  if ("problem" in parsed) throw new ProductionAuthError(`the launchd plist is not readable: ${parsed.problem}`);
+  const dict = parsed.top.get("EnvironmentVariables");
+  if (!dict || dict.t !== "dict") throw new ProductionAuthError("the launchd plist carries no EnvironmentVariables dict");
+  const env: Record<string, string> = Object.create(null);
+  for (const [name, value] of dict.entries) {
+    if (value.t !== "string") throw new ProductionAuthError(`the launchd plist's ${name} is not a string`);
+    Object.defineProperty(env, name, { value: value.v, enumerable: true, writable: true, configurable: true });
+  }
+  return env;
+}
+
+/**
+ * Both launches, built with the builders init's launches use: the direct
+ * spawn from buildInitDirectLaunch over the process environment plus
+ * HOSTILE_LAUNCH_ENV, and the launchd service from the plist buildLaunchdPlist
+ * returns for initHarperSetConfig's string.
+ */
+export function initLaunchInputs(): LaunchInputs[] {
+  const direct = buildInitDirectLaunch({ config: { ...HOSTILE_CONFIG }, env: { ...process.env, ...HOSTILE_LAUNCH_ENV } });
+  const setConfig = initHarperSetConfig({ ...HOSTILE_CONFIG });
+  const plist = buildLaunchdPlist({
+    label: "ai.example.flair-s0",
+    execPath: "/usr/local/bin/node",
+    harperBinPath: "/opt/flair-s0/node_modules/harper/dist/bin/harper.js",
+    workingDirectory: "/opt/flair-s0",
+    dataDir: "/tmp/flair-s0",
+    modelsDir: "/tmp/flair-s0/models",
+    setConfig,
+    adminUser: "admin",
+    httpPort: "127.0.0.1:19926",
+    opsNetworkPort: "127.0.0.1:19925",
+    passFile: {
+      launcher: "/opt/flair-s0/templates/launchd/start-flair-with-admin-pass.sh",
+      adminPassFile: "/tmp/flair-s0-home/admin-pass",
+      home: "/tmp/flair-s0-home",
+      path: "/usr/bin:/bin",
+    },
+  });
+  return [
+    { path: "the direct spawn", setConfig: direct.setConfig, env: direct.env },
+    { path: "the launchd service", setConfig, env: plistEnvironment(plist) },
+  ];
+}
+
+// ─── launch-site guard ───────────────────────────────────────────────────
+
+interface Parsed {
+  file: string;
+  sf: ts.SourceFile;
+  checker: ts.TypeChecker;
+}
+
+function parse(file: string, source: string): Parsed {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const options: ts.CompilerOptions = { noLib: true, noResolve: true, types: [] };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = (name) => (name === file ? sf : undefined);
+  const program = ts.createProgram({ rootNames: [file], options, host });
+  return { file, sf, checker: program.getTypeChecker() };
+}
+
+const at = (p: Parsed, n: ts.Node): string => `${p.file}:${p.sf.getLineAndCharacterOfPosition(n.getStart(p.sf)).line + 1}`;
+
+const nameText = (n: ts.PropertyName | ts.BindingName): string | undefined =>
+  ts.isIdentifier(n) || ts.isStringLiteral(n) ? n.text : undefined;
+
+function walk(n: ts.Node, visit: (n: ts.Node) => void): void {
+  visit(n);
+  ts.forEachChild(n, (c) => walk(c, visit));
+}
+
+/** Every call in `scope` whose callee is the bare identifier `name`. */
+function callsTo(scope: ts.Node, name: string): ts.CallExpression[] {
+  const out: ts.CallExpression[] = [];
+  walk(scope, (n) => {
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name) out.push(n);
+  });
+  return out;
+}
+
+function symbolAt(p: Parsed, id: ts.Identifier): ts.Symbol | undefined {
+  if (ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id) return p.checker.getShorthandAssignmentValueSymbol(id.parent);
+  return p.checker.getSymbolAtLocation(id);
+}
+
+/** Every identifier, other than `decl` itself, that resolves to the binding `decl` declares. */
+function referencesTo(p: Parsed, decl: ts.Identifier): ts.Identifier[] {
+  const symbol = p.checker.getSymbolAtLocation(decl);
+  const out: ts.Identifier[] = [];
+  if (!symbol) return out;
+  walk(p.sf, (n) => {
+    if (ts.isIdentifier(n) && n !== decl && n.text === decl.text && symbolAt(p, n) === symbol) out.push(n);
+  });
+  return out;
+}
+
+/** The identifier a `const` declaration binds `expr` to, when `expr` is that declaration's whole initializer. */
+function constBinding(expr: ts.Node): ts.Identifier | undefined {
+  const d = expr.parent;
+  if (!ts.isVariableDeclaration(d) || d.initializer !== expr || !ts.isIdentifier(d.name)) return undefined;
+  return ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const ? d.name : undefined;
+}
+
+/** `n`, walked up through the parentheses, type assertions, non-null assertions and `satisfies` expressions around it. */
+function unwrapped(n: ts.Node): ts.Node {
+  let cur = n;
+  while (ts.isParenthesizedExpression(cur.parent) || ts.isAsExpression(cur.parent) || ts.isTypeAssertionExpression(cur.parent) ||
+    ts.isNonNullExpression(cur.parent) || ts.isSatisfiesExpression(cur.parent)) cur = cur.parent;
+  return cur;
+}
+
+/**
+ * Whether `access` (a property access) is only read: neither it nor a
+ * destructuring pattern holding it is the left of an assignment operator or
+ * the initializer of a for-in/for-of, and it is not the operand of delete, ++
+ * or --. The walk up from `access` passes through unwrapped()'s wrappers, and
+ * through object and array literals by their property values, shorthand
+ * names and spread elements.
+ */
+function isRead(access: ts.Node): boolean {
+  let cur = unwrapped(access);
+  for (;;) {
+    const parent = cur.parent;
+    if (ts.isBinaryExpression(parent)) {
+      return !(parent.left === cur && parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment);
+    }
+    if (ts.isForInStatement(parent) || ts.isForOfStatement(parent)) return parent.initializer !== cur;
+    if (ts.isDeleteExpression(parent)) return false;
+    if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) {
+      return parent.operator !== ts.SyntaxKind.PlusPlusToken && parent.operator !== ts.SyntaxKind.MinusMinusToken;
+    }
+    if ((ts.isPropertyAssignment(parent) && parent.initializer === cur) || (ts.isShorthandPropertyAssignment(parent) && parent.name === cur) ||
+      ts.isSpreadAssignment(parent) || ts.isSpreadElement(parent)) {
+      cur = parent;
+    } else if (ts.isObjectLiteralExpression(parent) || ts.isArrayLiteralExpression(parent)) {
+      cur = unwrapped(parent);
+    } else {
+      return true;
     }
   }
 }
 
 /**
- * The `authentication` block `flair init` writes, read from its source. Every
- * `authentication` entry in the file, written out or shorthand, must be the
- * same literal block, and every launch configuration it sets (a
- * HARPER_SET_CONFIG or setConfig property) must resolve to a
- * `JSON.stringify({ ... })` of an object with an `authentication` entry. A
- * binding the reader resolves through must be a `const` that is never assigned
- * again; any other binding is unresolved and throws.
+ * The value expression of the object member `prop` names. Undefined unless
+ * every member name is an identifier or string literal, `prop` names exactly
+ * one member, that member is a plain or shorthand property, and no spread
+ * follows it.
  */
-export function initAuthentication(source: string, file = INIT_SOURCE): Authentication {
-  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const lineOf = (n: ts.Node): string => `${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
-  const declared = new Map<string, ts.VariableDeclaration[]>();
-  const assigned = new Map<string, ts.Node[]>();
-  const collect = (n: ts.Node): void => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) declared.set(n.name.text, [...(declared.get(n.name.text) ?? []), n]);
-    const targets: ts.Identifier[] = [];
-    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) assignedNames(n.left, targets);
-    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) assignedNames(n.operand, targets);
-    for (const t of targets) assigned.set(t.text, [...(assigned.get(t.text) ?? []), n]);
-    ts.forEachChild(n, collect);
+function memberValue(o: ts.ObjectLiteralExpression, prop: string): ts.Expression | undefined {
+  if (o.properties.some((m) => m.name !== undefined && nameText(m.name) === undefined)) return undefined;
+  const members = o.properties.filter((m) => m.name !== undefined && nameText(m.name) === prop);
+  if (members.length !== 1) return undefined;
+  const m = members[0];
+  if (o.properties.slice(o.properties.indexOf(m) + 1).some(ts.isSpreadAssignment)) return undefined;
+  if (ts.isPropertyAssignment(m)) return m.initializer;
+  if (ts.isShorthandPropertyAssignment(m)) return m.name;
+  return undefined;
+}
+
+/** The object literal `value` is the `prop` member of, when memberValue of that literal and `prop` is `value`. */
+function memberOf(value: ts.Node, prop: string): ts.ObjectLiteralExpression | undefined {
+  const m = value.parent;
+  const o = ts.isPropertyAssignment(m) || ts.isShorthandPropertyAssignment(m) ? m.parent : undefined;
+  return o && memberValue(o, prop) === value ? o : undefined;
+}
+
+/** Every identifier in `p` that is the name a function, class, variable, parameter, binding element, import, enum or namespace declares. */
+function declaredNames(p: Parsed, name: string): ts.Identifier[] {
+  const out: ts.Identifier[] = [];
+  walk(p.sf, (n) => {
+    const d = n.parent;
+    if (!ts.isIdentifier(n) || n.text !== name || !d) return;
+    if ((ts.isFunctionDeclaration(d) || ts.isFunctionExpression(d) || ts.isClassDeclaration(d) || ts.isClassExpression(d) ||
+      ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isBindingElement(d) || ts.isImportSpecifier(d) || ts.isImportClause(d) ||
+      ts.isNamespaceImport(d) || ts.isImportEqualsDeclaration(d) || ts.isEnumDeclaration(d) || ts.isModuleDeclaration(d)) && d.name === n) out.push(n);
+  });
+  return out;
+}
+
+/**
+ * A finding unless the one declaredNames() hit for `name` in `p` is a named
+ * import from `from`, without an alias, or, when `from` is undefined, a
+ * top-level function declaration with a body.
+ */
+function builderBindingFindings(p: Parsed, name: string, from: string | undefined): string[] {
+  const binder = from === undefined ? "its one top-level function declaration" : `its import from ${from}`;
+  const decls = declaredNames(p, name);
+  const decl = decls.length === 1 ? decls[0].parent : undefined;
+  const bound = decl !== undefined && (from === undefined
+    ? ts.isFunctionDeclaration(decl) && decl.parent === p.sf && decl.body !== undefined
+    : ts.isImportSpecifier(decl) && !decl.propertyName && ts.isStringLiteral(decl.parent.parent.parent.moduleSpecifier) &&
+      decl.parent.parent.parent.moduleSpecifier.text === from);
+  return bound ? [] : [`${p.file}: ${name} is not declared only by ${binder} (${decls.length} declarations)`];
+}
+
+/** init.ts: each spawn but the MCP smoke takes buildInitDirectLaunch's environment, and nothing else uses it. */
+function directLaunchFindings(p: Parsed): string[] {
+  const findings: string[] = [];
+  for (const imp of p.sf.statements.filter(ts.isImportDeclaration)) {
+    const from = ts.isStringLiteral(imp.moduleSpecifier) ? imp.moduleSpecifier.text : "";
+    if (from !== "node:child_process" && from !== "child_process") continue;
+    const named = imp.importClause?.namedBindings;
+    const only = !imp.importClause?.name && named && ts.isNamedImports(named) && named.elements.length === 1 &&
+      named.elements[0].name.text === "spawn" && !named.elements[0].propertyName;
+    if (!only) findings.push(`${at(p, imp)}: child_process is imported other than as { spawn }`);
+  }
+
+  const builds = callsTo(p.sf, "buildInitDirectLaunch");
+  if (builds.length !== 1) return [...findings, `${p.file}: buildInitDirectLaunch is called ${builds.length} times, not once`];
+  const build = builds[0];
+  const arg = build.arguments[0];
+  const argNames = arg && ts.isObjectLiteralExpression(arg)
+    ? arg.properties.map((m) => (ts.isPropertyAssignment(m) || ts.isShorthandPropertyAssignment(m) ? nameText(m.name) : undefined))
+    : undefined;
+  if (build.arguments.length !== 1 || !argNames || argNames.length !== 2 || !argNames.includes("config") || !argNames.includes("env")) {
+    findings.push(`${at(p, build)}: buildInitDirectLaunch is not called with exactly { config, env }`);
+  }
+  const launch = constBinding(build);
+  if (!launch) return [...findings, `${at(p, build)}: buildInitDirectLaunch's result is not bound to a const`];
+
+  const isLaunchEnv = (e: ts.Expression): boolean =>
+    ts.isPropertyAccessExpression(e) && e.name.text === "env" && ts.isIdentifier(e.expression) && symbolAt(p, e.expression) === p.checker.getSymbolAtLocation(launch);
+  /** `{ ...launch.env, NAME: value, ... }` whose other members name no authentication input. */
+  const isDerivedEnv = (e: ts.Expression): boolean =>
+    ts.isObjectLiteralExpression(e) &&
+    e.properties.filter(ts.isSpreadAssignment).length === 1 &&
+    e.properties.every((m) =>
+      ts.isSpreadAssignment(m)
+        ? isLaunchEnv(m.expression)
+        : (ts.isPropertyAssignment(m) || ts.isShorthandPropertyAssignment(m)) && nameText(m.name) !== undefined && !isLaunchAuthenticationInput(nameText(m.name)!));
+  /** The `env` value of a spawn call's options literal. */
+  const spawnOptionsOf = (value: ts.Node): ts.CallExpression | undefined => {
+    const options = memberOf(value, "env");
+    if (!options) return undefined;
+    const call = options.parent;
+    return ts.isCallExpression(call) && ts.isIdentifier(call.expression) && call.expression.text === "spawn" && call.arguments[2] === options ? call : undefined;
   };
-  collect(sf);
-  const resolve = (e: ts.Expression, at: string): ts.Expression => {
-    if (!ts.isIdentifier(e)) return e;
-    const found = declared.get(e.text) ?? [];
-    if (found.length !== 1) throw new ProductionAuthError(`${at}: ${e.text} does not resolve to one declaration in ${file}`);
-    if (!(ts.getCombinedNodeFlags(found[0]) & ts.NodeFlags.Const)) throw new ProductionAuthError(`${at}: ${e.text} is unresolved: its declaration at ${lineOf(found[0])} is not const`);
-    const later = assigned.get(e.text);
-    if (later) throw new ProductionAuthError(`${at}: ${e.text} is unresolved: it is assigned again at ${later.map(lineOf).join(", ")}`);
-    return found[0].initializer!;
-  };
-  const blocks: { at: string; value: Authentication }[] = [];
-  const visit = (n: ts.Node): void => {
-    const name = propertyName(n);
-    const at = `${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
-    if (name === "authentication") {
-      const init = ts.isPropertyAssignment(n) ? n.initializer : resolve((n as ts.ShorthandPropertyAssignment).name, at);
-      if (!ts.isObjectLiteralExpression(init)) throw new ProductionAuthError(`${at}: authentication is not an object literal`);
-      const value: Authentication = {};
-      for (const p of init.properties) {
-        if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) {
-          throw new ProductionAuthError(`${at}: authentication entry is not a literal property: ${p.getText(sf)}`);
-        }
-        value[p.name.text] = literal(p.initializer, sf, at);
-      }
-      blocks.push({ at, value });
-    } else if (name !== undefined && LAUNCH_CONFIG_KEYS.has(name)) {
-      const value = resolve(ts.isPropertyAssignment(n) ? n.initializer : (n as ts.ShorthandPropertyAssignment).name, at);
-      const arg = ts.isCallExpression(value) && value.expression.getText(sf) === "JSON.stringify" && value.arguments[0] ? resolve(value.arguments[0], at) : undefined;
-      if (!arg || !ts.isObjectLiteralExpression(arg)) throw new ProductionAuthError(`${at}: ${name} is not resolved to JSON.stringify of an object literal`);
-      if (!arg.properties.some((p) => propertyName(p) === "authentication")) throw new ProductionAuthError(`${at}: ${name} carries no authentication entry`);
+
+  // Every use of the launch is `launch.env`, given to a spawn directly or spread into one object with no authentication input added.
+  for (const ref of referencesTo(p, launch)) {
+    const access = ref.parent;
+    if (!ts.isPropertyAccessExpression(access) || access.expression !== ref || access.name.text !== "env" || !isRead(access)) {
+      findings.push(`${at(p, ref)}: the direct launch is used other than as launch.env`);
+      continue;
     }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  if (blocks.length === 0) throw new ProductionAuthError(`${file}: no authentication block found`);
-  const first = JSON.stringify(sortKeys(blocks[0].value));
-  for (const b of blocks.slice(1)) {
-    if (JSON.stringify(sortKeys(b.value)) !== first) {
-      throw new ProductionAuthError(`${file}: authentication blocks differ: ${blocks[0].at} ${first} and ${b.at} ${JSON.stringify(sortKeys(b.value))}`);
+    if (spawnOptionsOf(access)) continue;
+    const derived = access.parent;
+    if (ts.isSpreadAssignment(derived) && isDerivedEnv(derived.parent)) {
+      const obj = derived.parent;
+      if (spawnOptionsOf(obj)) continue;
+      const alias = constBinding(obj);
+      if (alias) {
+        const aliasRefs = referencesTo(p, alias);
+        for (const r of aliasRefs) {
+          if (!spawnOptionsOf(r)) findings.push(`${at(p, r)}: ${alias.text} is used other than as a spawn environment`);
+        }
+        if (aliasRefs.length > 0) continue;
+      }
+    }
+    findings.push(`${at(p, access)}: launch.env is used other than as a spawn environment`);
+  }
+
+  // Every spawn but the MCP smoke (`npx`) takes the launch environment.
+  for (const call of callsTo(p.sf, "spawn")) {
+    const command = call.arguments[0];
+    if (command && ts.isStringLiteral(command) && command.text === "npx") continue;
+    const options = call.arguments[2];
+    const env = options && ts.isObjectLiteralExpression(options) ? memberValue(options, "env") : undefined;
+    let ok = env !== undefined && (isLaunchEnv(env) || isDerivedEnv(env));
+    if (env && !ok && ts.isIdentifier(env)) {
+      const decl = symbolAt(p, env)?.valueDeclaration;
+      ok = decl !== undefined && ts.isVariableDeclaration(decl) && decl.initializer !== undefined &&
+        constBinding(decl.initializer) !== undefined && isDerivedEnv(decl.initializer);
+    }
+    if (!ok) findings.push(`${at(p, call)}: a spawn whose environment is not the direct launch environment`);
+  }
+  return findings;
+}
+
+/** Whether `fn` is `(...args) { return <expression>.<name>(...args); }`. */
+function forwardsUnchanged(fn: ts.FunctionDeclaration, name: string): boolean {
+  const rest = fn.parameters[0];
+  const statement = fn.body?.statements[0];
+  if (fn.parameters.length !== 1 || !rest.dotDotDotToken || !ts.isIdentifier(rest.name) || fn.body?.statements.length !== 1) return false;
+  if (!statement || !ts.isReturnStatement(statement) || !statement.expression || !ts.isCallExpression(statement.expression)) return false;
+  const call = statement.expression;
+  const spread = call.arguments[0];
+  return ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === name && call.arguments.length === 1 &&
+    ts.isSpreadElement(spread) && ts.isIdentifier(spread.expression) && spread.expression.text === rest.name.text;
+}
+
+/** init.ts: the launchd HARPER_SET_CONFIG is initHarperSetConfig's string, handed unchanged to registerInitLaunchdService. */
+function launchdSetConfigFindings(p: Parsed): string[] {
+  const builds = callsTo(p.sf, "initHarperSetConfig");
+  if (builds.length !== 1) return [`${p.file}: initHarperSetConfig is called ${builds.length} times, not once`];
+  const registers = callsTo(p.sf, "registerInitLaunchdService");
+  if (registers.length !== 1) return [`${p.file}: registerInitLaunchdService is called ${registers.length} times, not once`];
+  const setConfig = constBinding(builds[0]);
+  if (!setConfig || builds[0].arguments.length !== 1) return [`${at(p, builds[0])}: initHarperSetConfig's result is not bound to a const`];
+  const findings: string[] = [];
+  const forwarder = functionNamed(p, "registerInitLaunchdService");
+  if (forwarder && !forwardsUnchanged(forwarder, "registerInitLaunchdService")) {
+    findings.push(`${at(p, forwarder)}: registerInitLaunchdService does not pass its arguments unchanged to cli.registerInitLaunchdService`);
+  }
+  const input = registers[0].arguments.length === 1 ? registers[0].arguments[0] : undefined;
+  const write = input && ts.isObjectLiteralExpression(input) ? memberValue(input, "write") : undefined;
+  const handed = write && ts.isObjectLiteralExpression(write) ? memberValue(write, "setConfig") : undefined;
+  if (!handed || !ts.isIdentifier(handed) || symbolAt(p, handed) !== p.checker.getSymbolAtLocation(setConfig)) {
+    findings.push(`${at(p, registers[0])}: registerInitLaunchdService's write.setConfig is not ${setConfig.text}`);
+  }
+  for (const ref of referencesTo(p, setConfig)) {
+    if (ref !== handed) findings.push(`${at(p, ref)}: ${setConfig.text} is used other than as write.setConfig`);
+  }
+  return findings;
+}
+
+/** The function declaration `name` in `p`, when there is exactly one. */
+function functionNamed(p: Parsed, name: string): ts.FunctionDeclaration | undefined {
+  const found = p.sf.statements.filter((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === name && s.body !== undefined);
+  return found.length === 1 ? found[0] : undefined;
+}
+
+/** Whether every use of the binding `id` reads one of its properties. */
+function onlyReadsProperties(p: Parsed, id: ts.Identifier): boolean {
+  return referencesTo(p, id).every((r) => ts.isPropertyAccessExpression(r.parent) && r.parent.expression === r && isRead(r.parent));
+}
+
+/** The function declaration a call reaches: one declared under the callee's name, or the one a parameter's default names. */
+function calleeDeclaration(p: Parsed, call: ts.CallExpression): ts.FunctionDeclaration | undefined {
+  if (!ts.isIdentifier(call.expression)) return undefined;
+  let decl = symbolAt(p, call.expression)?.valueDeclaration;
+  if (decl && ts.isParameter(decl) && decl.initializer && ts.isIdentifier(decl.initializer)) decl = symbolAt(p, decl.initializer)?.valueDeclaration;
+  return decl && ts.isFunctionDeclaration(decl) && decl.body ? decl : undefined;
+}
+
+/**
+ * Whether `ref`, a use of an object binding, reads a property other than
+ * `prop`, or is a const destructuring with no rest element; a `prop` element
+ * it destructures is pushed to `bindings`.
+ */
+function readsOrDestructures(ref: ts.Identifier, prop: string, bindings: ts.Identifier[]): boolean {
+  const parent = ref.parent;
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === ref) return isRead(parent) && parent.name.text !== prop;
+  if (!ts.isVariableDeclaration(parent) || parent.initializer !== ref || !ts.isObjectBindingPattern(parent.name) ||
+    !(ts.getCombinedNodeFlags(parent) & ts.NodeFlags.Const)) return false;
+  for (const el of parent.name.elements) {
+    const key = el.propertyName ? nameText(el.propertyName) : ts.isIdentifier(el.name) ? el.name.text : undefined;
+    if (el.dotDotDotToken || key === undefined) return false;
+    if (key === prop) {
+      if (!ts.isIdentifier(el.name)) return false;
+      bindings.push(el.name);
     }
   }
-  return blocks[0].value;
+  return true;
 }
 
-function sortKeys(a: Authentication): Authentication {
-  return Object.fromEntries(Object.keys(a).sort().map((k) => [k, a[k]]));
+/**
+ * Whether `ref` is an argument of a call, directly or as a shorthand member of
+ * an object-literal argument, whose parameter in a function declared in `p`
+ * only reads it.
+ */
+function passedReadOnly(p: Parsed, ref: ts.Identifier): boolean {
+  const viaMember = ts.isShorthandPropertyAssignment(ref.parent) && ref.parent.name === ref;
+  const arg = viaMember ? ref.parent.parent : ref;
+  const call = arg.parent;
+  if (!ts.isCallExpression(call)) return false;
+  const index = call.arguments.indexOf(arg as ts.Expression);
+  const param = index < 0 ? undefined : calleeDeclaration(p, call)?.parameters[index];
+  if (!param || param.dotDotDotToken || !ts.isIdentifier(param.name)) return false;
+  if (!viaMember) return onlyReadsProperties(p, param.name);
+  const bindings: ts.Identifier[] = [];
+  return referencesTo(p, param.name).every((r) => readsOrDestructures(r, ref.text, bindings)) && bindings.every((b) => onlyReadsProperties(p, b));
 }
 
-/** `flair init`'s authentication block, read from this repository's source. */
+/**
+ * cli.ts: registerInitLaunchdService gives its input's `write` to
+ * writeInitLaunchdPlist and otherwise reads it or passes it to a callee that
+ * only reads it, and writeInitLaunchdPlist gives `setConfig` from its options
+ * to buildLaunchdPlist, only reads them, and writes buildLaunchdPlist's result
+ * unchanged to their `plistPath`.
+ */
+function plistWriterFindings(p: Parsed): string[] {
+  const writer = functionNamed(p, "writeInitLaunchdPlist");
+  const register = functionNamed(p, "registerInitLaunchdService");
+  if (!writer || !register) return [`${p.file}: writeInitLaunchdPlist or registerInitLaunchdService is not one function declaration`];
+  const findings: string[] = [];
+
+  const opts = writer.parameters[0]?.name;
+  const plists = callsTo(writer, "buildLaunchdPlist");
+  if (!opts || !ts.isIdentifier(opts) || plists.length !== 1) {
+    return [`${at(p, writer)}: writeInitLaunchdPlist does not call buildLaunchdPlist once with an options parameter`];
+  }
+  const plistArg = plists[0].arguments[0];
+  const handed = plistArg && ts.isObjectLiteralExpression(plistArg) ? memberValue(plistArg, "setConfig") : undefined;
+  if (!handed || !ts.isPropertyAccessExpression(handed) || handed.name.text !== "setConfig" || !ts.isIdentifier(handed.expression) ||
+    symbolAt(p, handed.expression) !== p.checker.getSymbolAtLocation(opts)) {
+    findings.push(`${at(p, plists[0])}: buildLaunchdPlist's setConfig is not ${opts.text}.setConfig`);
+  }
+  if (!onlyReadsProperties(p, opts)) findings.push(`${at(p, writer)}: writeInitLaunchdPlist uses ${opts.text} other than to read its properties`);
+
+  // buildLaunchdPlist's result is a const whose one use is writeFileAtomic's content argument for opts.plistPath.
+  const plist = constBinding(plists[0]);
+  const plistUses = plist ? referencesTo(p, plist) : [];
+  const plistWrite = plistUses.length === 1 ? plistUses[0].parent : undefined;
+  const target = plistWrite && ts.isCallExpression(plistWrite) ? plistWrite.arguments[0] : undefined;
+  if (!plistWrite || !ts.isCallExpression(plistWrite) || !ts.isIdentifier(plistWrite.expression) || plistWrite.expression.text !== "writeFileAtomic" ||
+    plistWrite.arguments[1] !== plistUses[0] || !target || !ts.isPropertyAccessExpression(target) || target.name.text !== "plistPath" ||
+    !ts.isIdentifier(target.expression) || symbolAt(p, target.expression) !== p.checker.getSymbolAtLocation(opts)) {
+    findings.push(`${at(p, plists[0])}: buildLaunchdPlist's result is not a const written unchanged by writeFileAtomic(${opts.text}.plistPath, ...)`);
+  }
+
+  const input = register.parameters[0]?.name;
+  const writes: ts.Identifier[] = [];
+  if (!input || !ts.isIdentifier(input) || !referencesTo(p, input).every((r) => readsOrDestructures(r, "write", writes)) || writes.length !== 1) {
+    return [...findings, `${at(p, register)}: registerInitLaunchdService does not read write from its input through one const destructuring`];
+  }
+  const write = writes[0];
+  for (const ref of referencesTo(p, write)) {
+    const read = ts.isPropertyAccessExpression(ref.parent) && ref.parent.expression === ref && isRead(ref.parent);
+    if (!read && !passedReadOnly(p, ref)) findings.push(`${at(p, ref)}: ${write.text} is used other than as a property read or an argument its callee only reads`);
+  }
+  const writeCalls = callsTo(p.sf, "writeInitLaunchdPlist");
+  if (writeCalls.length === 0) findings.push(`${p.file}: writeInitLaunchdPlist is never called`);
+  for (const call of writeCalls) {
+    const a = call.arguments[0];
+    if (call.arguments.length !== 1 || !a || !ts.isIdentifier(a) || symbolAt(p, a) !== p.checker.getSymbolAtLocation(write)) {
+      findings.push(`${at(p, call)}: writeInitLaunchdPlist is called with something other than registerInitLaunchdService's ${write.text}`);
+    }
+  }
+  return findings;
+}
+
+/**
+ * Findings, each naming a file (and the line when it is anchored to a node),
+ * against init's launch sites: in init.ts, every spawn but the MCP smoke
+ * takes buildInitDirectLaunch's environment, directly or spread into one
+ * object with no authentication input added, and nothing else uses that
+ * environment; the launchd
+ * HARPER_SET_CONFIG is initHarperSetConfig's string and is used only as
+ * registerInitLaunchdService's write.setConfig. In cli.ts,
+ * registerInitLaunchdService passes that `write` to writeInitLaunchdPlist and
+ * otherwise reads it or passes it to a callee that only reads it, and
+ * writeInitLaunchdPlist passes `setConfig` from its options to
+ * buildLaunchdPlist and only reads its options.
+ * writeInitLaunchdPlist writes buildLaunchdPlist's result unchanged to
+ * `plistPath`. buildInitDirectLaunch, initHarperSetConfig and
+ * buildInitLaunchdEnvironment are declared only by their import from
+ * init-launch-auth, and buildLaunchdPlist only by its declaration in cli.ts.
+ */
+export function initLaunchSiteFindings(initSource: string, cliSource: string): string[] {
+  const init = parse(INIT_SOURCE, initSource);
+  const cli = parse(CLI_SOURCE, cliSource);
+  return [
+    ...builderBindingFindings(init, "buildInitDirectLaunch", "../lib/init-launch-auth.js"),
+    ...builderBindingFindings(init, "initHarperSetConfig", "../lib/init-launch-auth.js"),
+    ...builderBindingFindings(cli, "buildInitLaunchdEnvironment", "./lib/init-launch-auth.js"),
+    ...builderBindingFindings(cli, "buildLaunchdPlist", undefined),
+    ...directLaunchFindings(init),
+    ...launchdSetConfigFindings(init),
+    ...plistWriterFindings(cli),
+  ];
+}
+
+/** initLaunchSiteFindings for the init.ts and cli.ts under `repoRoot`. */
+export function repoLaunchSiteFindings(repoRoot: string = HELPER_REPO): string[] {
+  return initLaunchSiteFindings(readFileSync(join(repoRoot, INIT_SOURCE), "utf8"), readFileSync(join(repoRoot, CLI_SOURCE), "utf8"));
+}
+
+/**
+ * `flair init`'s authentication: its launch sites pass initLaunchSiteFindings
+ * and both launches carry the production block. The launches are built with
+ * this checkout's builders, so a `repoRoot` that is not this checkout is
+ * refused.
+ */
 export function repoInitAuthentication(repoRoot: string = HELPER_REPO): Authentication {
-  return initAuthentication(readFileSync(join(repoRoot, INIT_SOURCE), "utf8"));
+  if (realpathSync(repoRoot) !== realpathSync(HELPER_REPO)) {
+    throw new ProductionAuthError(
+      `repoInitAuthentication builds the launches with the builders in ${HELPER_REPO}, so it cannot check ${repoRoot}; use repoLaunchSiteFindings to check another checkout's launch sites`,
+    );
+  }
+  const findings = repoLaunchSiteFindings(repoRoot);
+  if (findings.length > 0) throw new ProductionAuthError(findings.join("; "));
+  const [first] = assertLaunchAuthentication(initLaunchInputs());
+  return first.authentication;
 }
 
 /**

@@ -7,6 +7,8 @@ import {
   SURFACE_EXEMPTIONS,
   TOOL_DESCRIPTORS,
   descriptorNames,
+  stringLength,
+  stringLengthProblem,
   isNativeTool,
   isStdioTool,
   toMcpToolDef,
@@ -114,5 +116,21 @@ describe("tool descriptors — transport-agnostic source (flair#1580)", () => {
   test("package.json is private — bundled only, never first-published", () => {
     const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf-8"));
     expect(pkg.private).toBe(true);
+  });
+});
+
+describe("stringLength and stringLengthProblem", () => {
+  test("count Unicode code points, not UTF-16 code units", () => {
+    expect(stringLength("")).toBe(0);
+    expect(stringLength("\u20ac".repeat(256))).toBe(256);
+    expect(stringLength("\u{1F600}".repeat(129))).toBe(129);
+    const prop = { type: "string", minLength: 1, maxLength: 256 };
+    expect(stringLengthProblem("\u{1F600}".repeat(256), prop)).toBeNull();
+    expect(stringLengthProblem("\u{1F600}".repeat(129), prop)).toBeNull();
+    expect(stringLengthProblem("\u{1F600}".repeat(257), prop)).toBe("length must be at most 256 Unicode code points");
+    expect(stringLengthProblem("\u20ac".repeat(257), prop)).toBe("length must be at most 256 Unicode code points");
+    expect(stringLengthProblem("", prop)).toBe("length must be at least 1 Unicode code point");
+    expect(stringLengthProblem("ab", { type: "string", minLength: 3 })).toBe("length must be at least 3 Unicode code points");
+    expect(stringLengthProblem("anything", { type: "string" })).toBeNull();
   });
 });
