@@ -1,6 +1,13 @@
 import { describe, it, expect, mock, beforeEach, afterEach } from "bun:test";
 import { ensureFlairAgentRole } from "../../src/cli";
-import { FLAIR_AGENT_PERMISSION, alignFlairAgentRole } from "../../src/lib/flair-agent-role";
+import {
+  FLAIR_AGENT_PERMISSION,
+  alignFlairAgentRole,
+  describeFlairAgentAccountProblems,
+  ensureFlairAgentAccount,
+  flairAgentAccountProblems,
+  flairAgentAccountRemedy,
+} from "../../src/lib/flair-agent-role";
 
 // Mirrors the federation-pair-role.test.ts pattern: a sequenced global-fetch mock
 // that captures the ops-API bodies ensureFlairAgentRole sends.
@@ -191,5 +198,226 @@ describe("alignFlairAgentRole — the server's startup check (flair#2141 S1)", (
       await expect(alignFlairAgentRole(op)).rejects.toThrow();
       expect(calls.map((c) => c.operation)).toEqual(["list_roles"]);
     }
+  });
+});
+
+// ─── The agent account: role + user (ensureFlairAgentAccount) ────────────────
+//
+// A fake of the six Harper operations the provisioning uses. Each write reads,
+// yields a turn, then writes, as Harper's add_role / add_user do, so two
+// parallel callers can interleave between the read and the write.
+type FakeRole = { id: string; role: string; permission: unknown };
+type FakeUser = { username: string; password: string; role: string; active: boolean };
+
+function fakeHarper(seed: { roles?: FakeRole[]; users?: FakeUser[] } = {}) {
+  const roles: FakeRole[] = (seed.roles ?? []).map((r) => ({ ...r }));
+  const users: FakeUser[] = (seed.users ?? []).map((u) => ({ ...u }));
+  const calls: Array<Record<string, any>> = [];
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const roleNamed = (name: unknown) => roles.filter((r) => r.role === name);
+  const op = async (body: Record<string, any>): Promise<unknown> => {
+    calls.push(body);
+    switch (body.operation) {
+      case "list_roles":
+        return JSON.parse(JSON.stringify(roles));
+      case "list_users":
+        return users.map((u) => ({ username: u.username, active: u.active, role: JSON.parse(JSON.stringify(roles.find((r) => r.id === u.role) ?? null)) ?? undefined }));
+      case "add_role": {
+        const exists = roleNamed(body.role).length > 0;
+        await tick();
+        if (exists) throw new Error(`A role with name '${body.role}' already exists`);
+        const id = body.id ?? body.role;
+        if (!roles.some((r) => r.id === id)) roles.push({ id, role: body.role, permission: JSON.parse(JSON.stringify(body.permission)) });
+        return { role: body.role };
+      }
+      case "alter_role": {
+        const row = roles.find((r) => r.id === body.id);
+        if (!row) throw new Error("Invalid role id");
+        row.permission = JSON.parse(JSON.stringify(body.permission));
+        return { id: body.id };
+      }
+      case "add_user": {
+        const found = roleNamed(body.role);
+        if (found.length !== 1) throw new Error(found.length === 0 ? `${body.role} role not found` : `Multiple ${body.role} roles found`);
+        const exists = users.some((u) => u.username === body.username);
+        await tick();
+        if (exists || users.some((u) => u.username === body.username)) throw new Error(`User ${body.username} already exists`);
+        users.push({ username: body.username, password: body.password, role: found[0].id, active: body.active });
+        return `${body.username} successfully added`;
+      }
+      case "alter_user": {
+        const user = users.find((u) => u.username === body.username);
+        if (!user) throw new Error("user not found");
+        if (body.role !== undefined) {
+          const found = roleNamed(body.role);
+          if (found.length !== 1) throw new Error(`Update failed.  Requested '${body.role}' role not found.`);
+          user.role = found[0].id;
+        }
+        if (body.active !== undefined) user.active = body.active;
+        if (body.password !== undefined) user.password = body.password;
+        return { message: "updated 1 of 1 records" };
+      }
+      default:
+        throw new Error(`unexpected operation ${body.operation}`);
+    }
+  };
+  return { op, calls, roles, users };
+}
+
+const AGENT_USER = "flair-agent";
+const canonicalRole = (): FakeRole => ({ id: ROLE_NAME, role: ROLE_NAME, permission: JSON.parse(JSON.stringify(FLAIR_AGENT_PERMISSION)) });
+const agentUser = (over: Partial<FakeUser> = {}): FakeUser => ({ username: AGENT_USER, password: "existing-password", role: ROLE_NAME, active: true, ...over });
+const writesIn = (calls: Array<Record<string, any>>) => calls.map((c) => c.operation).filter((o) => !String(o).startsWith("list_"));
+
+describe("ensureFlairAgentAccount — provisions the role and the user", () => {
+  it("an instance with neither gets the role with the exact grants and an active user carrying it", async () => {
+    const h = fakeHarper();
+    const { writes } = await ensureFlairAgentAccount(h.op);
+    expect(writes).toEqual(["add_role", "add_user"]);
+    expect(h.roles).toEqual([canonicalRole()]);
+    expect(h.users).toHaveLength(1);
+    expect(h.users[0]).toMatchObject({ username: AGENT_USER, role: ROLE_NAME, active: true });
+    expect(h.users[0].password.length).toBeGreaterThanOrEqual(32);
+    expect(flairAgentAccountProblems(await h.op({ operation: "list_roles" }), await h.op({ operation: "list_users" }))).toEqual([]);
+  });
+
+  it("a user whose role does not resolve is given the role; its password is kept", async () => {
+    const h = fakeHarper({ roles: [canonicalRole()], users: [agentUser({ role: "dropped-role-id" })] });
+    expect((await ensureFlairAgentAccount(h.op)).writes).toEqual(["alter_user"]);
+    const alter = h.calls.find((c) => c.operation === "alter_user")!;
+    expect(alter).toEqual({ operation: "alter_user", username: AGENT_USER, role: ROLE_NAME, active: true });
+    expect(h.users[0]).toEqual(agentUser());
+  });
+
+  it("an inactive user is made active", async () => {
+    const h = fakeHarper({ roles: [canonicalRole()], users: [agentUser({ active: false })] });
+    expect((await ensureFlairAgentAccount(h.op)).writes).toEqual(["alter_user"]);
+    expect(h.users[0]).toEqual(agentUser());
+  });
+
+  it("a user carrying another role is given the flair_agent role", async () => {
+    const other: FakeRole = { id: "other", role: "other", permission: { super_user: false } };
+    const h = fakeHarper({ roles: [canonicalRole(), other], users: [agentUser({ role: "other" })] });
+    expect((await ensureFlairAgentAccount(h.op)).writes).toEqual(["alter_user"]);
+    expect(h.users[0].role).toBe(ROLE_NAME);
+  });
+
+  it("a role with other grants is aligned to the exact grants", async () => {
+    const h = fakeHarper({ roles: [{ id: "role-row-7", role: ROLE_NAME, permission: { super_user: false, flair: { tables: {} } } }], users: [agentUser({ role: "role-row-7" })] });
+    expect((await ensureFlairAgentAccount(h.op)).writes).toEqual(["alter_role"]);
+    expect(h.roles[0].permission).toEqual(FLAIR_AGENT_PERMISSION);
+  });
+
+  it("an account already provisioned is only read: no write operation", async () => {
+    const h = fakeHarper({ roles: [canonicalRole()], users: [agentUser()] });
+    expect((await ensureFlairAgentAccount(h.op)).writes).toEqual([]);
+    expect(writesIn(h.calls)).toEqual([]);
+  });
+
+  it("two parallel calls on an empty instance converge to one role and one user", async () => {
+    const h = fakeHarper();
+    const results = await Promise.all([ensureFlairAgentAccount(h.op), ensureFlairAgentAccount(h.op)]);
+    expect(h.roles).toEqual([canonicalRole()]);
+    expect(h.users.map((u) => u.username)).toEqual([AGENT_USER]);
+    expect(h.users[0]).toMatchObject({ role: ROLE_NAME, active: true });
+    // One add_user succeeded; the other call's was answered "already exists".
+    expect(results.flatMap((r) => r.writes).filter((w) => w === "add_user")).toHaveLength(1);
+  });
+
+  it("an add_role answered 'already exists' re-reads and aligns the role another writer added", async () => {
+    const h = fakeHarper();
+    const racing = async (body: Record<string, any>) => {
+      if (body.operation === "add_role") {
+        h.roles.push({ id: ROLE_NAME, role: ROLE_NAME, permission: { super_user: false } });
+        throw new Error(`A role with name '${ROLE_NAME}' already exists`);
+      }
+      return h.op(body);
+    };
+    const { writes } = await ensureFlairAgentAccount(racing);
+    expect(writes).toEqual(["alter_role", "add_user"]);
+    expect(h.roles).toEqual([canonicalRole()]);
+  });
+
+  it("an add_user answered 'already exists' re-reads and repairs the user another writer added", async () => {
+    const h = fakeHarper({ roles: [canonicalRole()] });
+    const racing = async (body: Record<string, any>) => {
+      if (body.operation === "add_user") {
+        h.users.push(agentUser({ password: "other-writer", active: false }));
+        throw new Error(`User ${AGENT_USER} already exists`);
+      }
+      return h.op(body);
+    };
+    expect((await ensureFlairAgentAccount(racing)).writes).toEqual(["alter_user"]);
+    expect(h.users).toEqual([agentUser({ password: "other-writer" })]);
+  });
+
+  it("a failing operation is thrown naming the operation; nothing after it runs", async () => {
+    const h = fakeHarper();
+    const failing = async (body: Record<string, any>) => {
+      if (body.operation === "add_user") throw new Error("injected failure");
+      return h.op(body);
+    };
+    await expect(ensureFlairAgentAccount(failing)).rejects.toThrow("add_user failed: injected failure");
+    expect(h.users).toEqual([]);
+  });
+
+  it("an unreadable list is thrown, and nothing is written", async () => {
+    for (const bad of ["list_roles", "list_users"]) {
+      const h = fakeHarper();
+      const unreadable = async (body: Record<string, any>) => (body.operation === bad ? { error: "not a list" } : h.op(body));
+      await expect(ensureFlairAgentAccount(unreadable)).rejects.toThrow(`${bad} did not return a list`);
+      expect(h.users).toEqual([]);
+      if (bad === "list_roles") expect(h.roles).toEqual([]);
+    }
+  });
+
+  it("two roles named flair_agent are refused before any write", async () => {
+    const h = fakeHarper({ roles: [canonicalRole(), { ...canonicalRole(), id: "second" }] });
+    await expect(ensureFlairAgentAccount(h.op)).rejects.toThrow(`2 roles are named ${ROLE_NAME}`);
+    expect(writesIn(h.calls)).toEqual([]);
+  });
+
+  it("a state the steps do not reach is thrown after two passes, naming it", async () => {
+    // alter_user answers success but changes nothing: the read-back still finds the user inactive.
+    const h = fakeHarper({ roles: [canonicalRole()], users: [agentUser({ active: false })] });
+    let alters = 0;
+    const inert = async (body: Record<string, any>) => {
+      if (body.operation !== "alter_user") return h.op(body);
+      alters++;
+      return { message: "updated 0 of 1 records" };
+    };
+    await expect(ensureFlairAgentAccount(inert)).rejects.toThrow(`after provisioning, the ${AGENT_USER} user is inactive`);
+    expect(alters).toBe(2);
+  });
+});
+
+describe("flairAgentAccountProblems — what flair doctor reports", () => {
+  const roles = (...rows: FakeRole[]) => rows;
+  const usersOf = (h: ReturnType<typeof fakeHarper>) => h.op({ operation: "list_users" });
+
+  it("names each failing state", async () => {
+    expect(flairAgentAccountProblems([], [])).toEqual(["role-missing", "user-missing"]);
+    const roleLess = fakeHarper({ roles: [canonicalRole()], users: [agentUser({ role: "gone" })] });
+    expect(flairAgentAccountProblems(roles(canonicalRole()), await usersOf(roleLess))).toEqual(["user-role-less"]);
+    const inactive = fakeHarper({ roles: [canonicalRole()], users: [agentUser({ active: false })] });
+    expect(flairAgentAccountProblems(roles(canonicalRole()), await usersOf(inactive))).toEqual(["user-inactive"]);
+    const drift = { ...canonicalRole(), permission: { super_user: false } };
+    const drifted = fakeHarper({ roles: [drift], users: [agentUser()] });
+    expect(flairAgentAccountProblems(roles(drift), await usersOf(drifted))).toEqual(["role-grants-differ"]);
+    const dup = fakeHarper({ roles: [canonicalRole()], users: [agentUser()] });
+    expect(flairAgentAccountProblems(roles(canonicalRole(), { ...canonicalRole(), id: "second" }), await usersOf(dup))).toEqual(["role-duplicated"]);
+    const ok = fakeHarper({ roles: [canonicalRole()], users: [agentUser()] });
+    expect(flairAgentAccountProblems(roles(canonicalRole()), await usersOf(ok))).toEqual([]);
+  });
+
+  it("an answer that is not a list throws rather than reading as a state", () => {
+    expect(() => flairAgentAccountProblems({ error: "x" }, [])).toThrow("list_roles did not return a list");
+    expect(() => flairAgentAccountProblems([], { error: "x" })).toThrow("list_users did not return a list");
+  });
+
+  it("describes the problems and names a remedy", () => {
+    expect(describeFlairAgentAccountProblems(["user-missing", "user-inactive"])).toBe(`the ${AGENT_USER} user does not exist; the ${AGENT_USER} user is inactive`);
+    expect(flairAgentAccountRemedy(["user-missing"])).toContain("flair restart");
+    expect(flairAgentAccountRemedy(["role-duplicated"])).toContain("drop_role");
   });
 });
