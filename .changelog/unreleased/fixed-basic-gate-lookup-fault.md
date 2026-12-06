@@ -1,1 +1,1 @@
-- **The auth gate refuses a Basic user-lookup fault instead of continuing as anonymous, and rejects a WebSocket upgrade on a user or principal lookup fault.**
+- **The auth gate refuses a failed Basic credential-verification user lookup instead of continuing as anonymous, and rejects a WebSocket upgrade on a failed Agent-row read.**

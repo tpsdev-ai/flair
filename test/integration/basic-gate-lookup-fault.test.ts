@@ -8,12 +8,15 @@
 // throw an untagged error for one username (recording each such call), and it
 // serves a WebSocket target that sends one message when a connection reaches it.
 //
-// A failed lookup stops at the gate: over HTTP it answers the 500
+// A failed credential-verification user lookup (Path 2) and a failed Agent-row
+// read stop at the gate: over HTTP the gate answers the 500
 // `agent_lookup_failed` refusal; on a WebSocket upgrade the connection closes
 // 1011 with that refusal as its reason and the target is not reached, and for
-// a user-lookup fault Harper's authentication layer makes no second lookup. A
-// credential Harper rejects with its own tag, a credential atob cannot decode,
-// and a valid user without super_user continue past the gate as before.
+// the user-lookup fault Harper's authentication layer makes no second lookup.
+// Harper's own tagged rejections continue past the gate as anonymous, as before:
+// a wrong password, an inactive user (a real `active: false` user), and a
+// credential atob cannot decode (it takes the same lookup). A valid user without
+// super_user also continues and reaches the WebSocket target.
 //
 // The unit side (each Basic path, both transports) is
 // test/unit-isolated/basic-gate-lookup-fault.test.ts.
@@ -34,6 +37,8 @@ const AGENT_FAULT_USER = "basic-gate-agent-fault";
 const USER_FAULT_USER = "basic-gate-user-fault";
 // A valid user whose role has no super_user permission.
 const ORDINARY_USER = "basic-gate-ordinary";
+// A real Harper user created with `active: false`.
+const INACTIVE_USER = "basic-gate-inactive";
 const PASS = "pw-basic-gate";
 
 let harper: HarperInstance;
@@ -109,6 +114,8 @@ describe("Basic gate on real Harper: a failed credential lookup stops at the gat
       const res = await adminOp(harper, { operation: "add_user", username, password: PASS, role, active: true });
       expect([200, 409], `add_user ${username} returned ${res.status}: ${await res.text()}`).toContain(res.status);
     }
+    const inactive = await adminOp(harper, { operation: "add_user", username: INACTIVE_USER, password: PASS, role: ordinaryRole, active: false });
+    expect([200, 409], `add_user ${INACTIVE_USER} returned ${inactive.status}: ${await inactive.text()}`).toContain(inactive.status);
 
     const arm = await fetch(`${harper.httpURL}/BasicGateLookupFault`, {
       method: "POST",
@@ -169,16 +176,18 @@ describe("Basic gate on real Harper: a failed credential lookup stops at the gat
 
   for (const [label, authorization] of [
     ["a wrong password (Harper's tagged rejection)", basic(ORDINARY_USER, "wrong-pw")],
+    ["an inactive user (Harper's tagged rejection)", basic(INACTIVE_USER, PASS)],
     ["a credential atob cannot decode", ATOB_UNDECODABLE],
   ] as const) {
-    test(`${label} continues past the gate: no gate refusal on either transport`, async () => {
+    test(`${label} continues past the gate as anonymous: Harper's own authentication answers on both transports`, async () => {
       const outcome = await openWs(authorization);
-      expect(outcome.code, `close ${outcome.code} ${outcome.reason}`).not.toBe(1011);
-      expect(outcome.reason).not.toContain("agent_lookup_failed");
+      expect(outcome.reason, `close ${outcome.code} ${outcome.reason}`).not.toContain("agent_lookup_failed");
+      expect(outcome.code, `close ${outcome.code} ${outcome.reason}`).toBe(3000);
+      expect(outcome.messages).toEqual([]);
       const res = await fetch(`${harper.httpURL}/Agent`, { headers: { Authorization: authorization } });
       const text = await res.text();
-      expect(res.status, `got ${res.status}: ${text}`).not.toBe(500);
-      expect(text).not.toContain("agent_lookup_failed");
+      expect(text, `got ${res.status}: ${text}`).not.toContain("agent_lookup_failed");
+      expect(res.status, `got ${res.status}: ${text}`).toBe(401);
     }, 30_000);
   }
 });

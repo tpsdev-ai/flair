@@ -1,13 +1,17 @@
 // basic-gate-lookup-fault.test.ts — the auth gate's Basic paths when a
 // credential lookup fails, over HTTP and on a WebSocket upgrade.
 //
-// A lookup that FAILS (a getUser error without Harper's credential-rejection
-// tag, or an Agent-row read error) stops at the gate: the 500
-// `agent_lookup_failed` refusal is returned over HTTP and thrown on a WebSocket
-// upgrade, and the next layer is not called. What continues past the gate is
-// unchanged: a tagged rejection, a user without super_user, a pair-bootstrap
-// user (admitted on /FederationPair, anonymous elsewhere), a deactivated
-// principal, a credential atob cannot decode.
+// A failed credential-verification user lookup in Path 2 or 3 (a getUser error
+// without Harper's credential-rejection tag) and a failed Agent-row read stop at
+// the gate: the 500 `agent_lookup_failed` refusal is returned over HTTP and
+// thrown on a WebSocket upgrade, and the next layer is not called. When the tag
+// cannot be read (the marker missing, throwing, returning a non-object or
+// setting more than one tag; an accessor on the error), the error is treated as
+// untagged. A request no path admits continues as anonymous, as before: a tagged
+// rejection (a credential atob cannot decode takes that lookup too), a user
+// without super_user, an inactive pair-bootstrap user, an active one without the
+// flair_pair_initiator role, a deactivated principal. A pair-bootstrap user is
+// admitted on /FederationPair.
 //
 // Lives in test/unit-isolated/ because mock.module is process-global: this file
 // mocks `harper` with a getUser that THROWS on demand, so it must not race a
@@ -38,25 +42,34 @@ let getUserImpl: (user: string, pass: string | null, call: number) => any = () =
 };
 let getUserCalls = 0;
 
-mock.module("harper", () => ({
-  databases: {
-    flair: {
-      Agent: {
-        get: async (id: string) => {
-          if (failAgentIds.has(id)) throw new Error("injected Agent read failure");
-          return agentStore.get(id) ?? null;
-        },
-        search: async function* () {},
+const databasesMock = {
+  flair: {
+    Agent: {
+      get: async (id: string) => {
+        if (failAgentIds.has(id)) throw new Error("injected Agent read failure");
+        return agentStore.get(id) ?? null;
       },
+      search: async function* () {},
     },
   },
-  server: {
-    getUser: async (user: string, pass: string | null) => getUserImpl(user, pass, ++getUserCalls),
-    http: (fn: any) => { middlewareCapture.value = fn; },
-  },
-  markCredentialRejection,
-  Resource: class {},
-}));
+};
+const serverMock = {
+  getUser: async (user: string, pass: string | null) => getUserImpl(user, pass, ++getUserCalls),
+  http: (fn: any) => { middlewareCapture.value = fn; },
+};
+class ResourceMock {}
+
+// Re-mocking an imported module updates its exports in place, so a test can
+// swap the marker export and afterEach puts the faithful one back.
+function mockHarper(marker: unknown) {
+  mock.module("harper", () => ({
+    databases: databasesMock,
+    server: serverMock,
+    markCredentialRejection: marker,
+    Resource: ResourceMock,
+  }));
+}
+mockHarper(markCredentialRejection);
 
 await import("../../resources/auth-middleware.ts");
 const gate = middlewareCapture.value;
@@ -114,6 +127,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  mockHarper(markCredentialRejection);
   for (const [name, value] of [["HDB_ADMIN_PASSWORD", savedAdminPass.hdb], ["FLAIR_ADMIN_PASSWORD", savedAdminPass.flair], ["FLAIR_ADMIN_TOKEN", savedAdminPass.token]] as const) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
@@ -221,6 +235,13 @@ describe("Basic gate: a failed Agent-row read", () => {
     expectThrownRefusal(await runGate(request), request);
   });
 
+  it("Path 3 (pair bootstrap on /FederationPair) Agent-row read fault over HTTP returns the 500 refusal", async () => {
+    getUserImpl = (user) => pairUser(user);
+    failAgentIds.add("pair-bootstrap-a1");
+    const request = makeRequest({ authorization: basic("pair-bootstrap-a1", "pw-p"), url: "/FederationPair", transport: "http" });
+    await expectReturnedRefusal(await runGate(request), request);
+  });
+
   it("Path 2 (super_user) Agent-row read fault over HTTP still returns the 500 refusal", async () => {
     getUserImpl = (user) => superUser(user);
     failAgentIds.add("super-a");
@@ -288,11 +309,69 @@ describe("Basic gate: what continues past the gate", () => {
       expect(request.tpsAnonymous).toBeUndefined();
     });
 
+    it(`an active pair-bootstrap user without the flair_pair_initiator role continues as anonymous on /FederationPair (${transport})`, async () => {
+      getUserImpl = (user) => ({ username: user, active: true, role: { role: "other_role", permission: {} } });
+      agentStore.set("pair-bootstrap-a1", activeAgent("pair-bootstrap-a1"));
+      const request = makeRequest({ authorization: basic("pair-bootstrap-a1", "pw-p"), url: "/FederationPair", transport });
+      expectAnonymousContinue(await runGate(request), request);
+    });
+
     it(`a pair-bootstrap user elsewhere continues as anonymous (${transport})`, async () => {
       getUserImpl = (user) => pairUser(user);
       agentStore.set("pair-bootstrap-a1", activeAgent("pair-bootstrap-a1"));
       const request = makeRequest({ authorization: basic("pair-bootstrap-a1", "pw-p"), url: "/Memory", transport });
       expectAnonymousContinue(await runGate(request), request);
+    });
+  }
+});
+
+// ─── when the tag cannot be read, the error is a failed lookup ───────────────
+
+describe("Basic gate: a tag that cannot be read is a failed lookup", () => {
+  const OTHER_TAG = Symbol("other.tag");
+  const markers: Array<[string, unknown]> = [
+    ["the marker export is missing", undefined],
+    ["the marker sets two tags", (error: object) => {
+      Object.defineProperty(error, OTHER_TAG, { value: true });
+      return markCredentialRejection(error);
+    }],
+    ["the marker returns a non-object", () => null],
+    ["the marker throws", () => { throw new Error("marker failed"); }],
+  ];
+
+  for (const transport of TRANSPORTS) {
+    for (const [label, marker] of markers) {
+      it(`${label}: a lookup error is refused by name, with no crash (${transport})`, async () => {
+        mockHarper(marker);
+        const harper: any = await import("harper");
+        expect(harper.markCredentialRejection).toBe(marker);
+        // An error that carries Harper's tag (and the other tag, for the two-tag marker).
+        getUserImpl = () => {
+          const error = tagged("Login failed");
+          Object.defineProperty(error, OTHER_TAG, { value: true });
+          throw error;
+        };
+        const request = makeRequest({ authorization: basic("user-a", "pw-a"), transport });
+        const outcome = await runGate(request);
+        if (transport === "ws") expectThrownRefusal(outcome, request);
+        else await expectReturnedRefusal(outcome, request);
+      });
+    }
+
+    it(`an accessor at the tag on the error is not invoked, and the error is refused by name (${transport})`, async () => {
+      let accessorCalls = 0;
+      getUserImpl = () => {
+        const error = new Error("Login failed");
+        Object.defineProperty(error, CREDENTIAL_REJECTION, {
+          get() { accessorCalls++; throw new Error("accessor read"); },
+        });
+        throw error;
+      };
+      const request = makeRequest({ authorization: basic("user-a", "pw-a"), transport });
+      const outcome = await runGate(request);
+      expect(accessorCalls, "the tag must be read as an own data property, never through an accessor").toBe(0);
+      if (transport === "ws") expectThrownRefusal(outcome, request);
+      else await expectReturnedRefusal(outcome, request);
     });
   }
 });

@@ -372,12 +372,12 @@ async function backfillEmbedding(memoryId: string): Promise<void> {
 // ─── HTTP middleware ──────────────────────────────────────────────────────────
 
 /**
- * Refuse a credentialed request whose user or Agent row could not be READ: log
- * the named error and return it. A read that FAILED is never an absent
- * principal (flair#2403); the same rule resources/AgentSeed.ts applies as
- * `agent_lookup_failed`. On a WebSocket upgrade the refusal is THROWN: Harper
- * does not read a Response the chain returns there, and it closes the
- * connection when the chain rejects.
+ * Refuse a credentialed request whose Agent row, or whose credential-verification
+ * user lookup (Basic Paths 2 and 3), could not be READ: log the named error and
+ * return it. A read that FAILED is never an absent principal (flair#2403); the
+ * same rule resources/AgentSeed.ts applies as `agent_lookup_failed`. On a
+ * WebSocket upgrade the refusal is THROWN: Harper does not read a Response the
+ * chain returns there, and it closes the connection when the chain rejects.
  */
 function credentialedLookupRefusal(request: any, username: string, error: unknown): Response {
   console.error(
@@ -402,19 +402,35 @@ function credentialedLookupRefusal(request: any, username: string, error: unknow
  * which Harper's user lookup sets on the error it throws for a wrong password,
  * an unknown user or an inactive user. Harper exports the function that sets
  * the tag (`markCredentialRejection`), not the symbol, so the symbol is read
- * off an object that function marked. False for every error when it is not
- * exported or marks other than exactly one symbol.
+ * off an object that function marked. The tag counts only as an own DATA
+ * property whose value is `true`; no accessor is invoked. False when the
+ * marker is not exported, throws, returns a non-object or sets other than
+ * exactly one such symbol, and when reading the error throws: the caller then
+ * treats the error as a failed lookup.
  */
 function isHarperCredentialRejection(error: unknown): boolean {
-  const mark = (harper as any).markCredentialRejection;
-  if (typeof mark !== "function" || error === null || typeof error !== "object") return false;
-  const marked = mark({});
-  const tags = Object.getOwnPropertySymbols(marked).filter((symbol) => marked[symbol] === true);
-  return tags.length === 1 && (error as any)[tags[0]] === true;
+  try {
+    const mark = (harper as any).markCredentialRejection;
+    if (typeof mark !== "function") return false;
+    if (error === null || (typeof error !== "object" && typeof error !== "function")) return false;
+    const marked = mark({});
+    if (marked === null || typeof marked !== "object") return false;
+    const tags = Object.getOwnPropertySymbols(marked).filter((symbol) => ownDataPropertyIsTrue(marked, symbol));
+    return tags.length === 1 && ownDataPropertyIsTrue(error, tags[0]);
+  } catch {
+    return false;
+  }
+}
+
+/** True when `target` has an own data property `key` whose value is `true`. Reads the descriptor; never invokes an accessor. */
+function ownDataPropertyIsTrue(target: object, key: symbol): boolean {
+  const descriptor = Object.getOwnPropertyDescriptor(target, key);
+  return descriptor !== undefined && "value" in descriptor && descriptor.value === true;
 }
 
 /**
- * Harper's user lookup for a Basic credential. `{ ok: true, user: null }` when
+ * The credential-verification user lookup of Basic Paths 2 and 3: Harper's
+ * getUser with the credential's password. `{ ok: true, user: null }` when
  * Harper rejected the credential with its own tag; `{ ok: false }` for any
  * other error: a lookup that FAILED, which the gate refuses.
  */
@@ -699,18 +715,17 @@ server.http(async (request: any, nextLayer: any) => {
   // 2. Harper super_user check — any user with super_user:true permission accepted
   // Checked BEFORE Ed25519 so admin tools can use simple auth.
   //
-  // A request no path admits continues past this block as anonymous. The lookup
-  // outcomes that lead there, each an explicit branch:
-  //  - Harper's user lookup rejects the credential with its own tag (a wrong
-  //    password, an unknown user, an inactive user). parseBasicAuthHeader does
-  //    not throw, so a credential Harper's atob cannot decode takes the same
-  //    lookups as any other;
-  //  - the user has no super_user permission and is not an active
-  //    flair_pair_initiator on /FederationPair;
-  //  - the principal is deactivated.
-  // A failed user lookup in Path 2 or 3 (an error without Harper's tag), or a
-  // failed Agent-row read, is refused here by credentialedLookupRefusal:
-  // returned over HTTP, thrown on a WebSocket upgrade.
+  // A request no path admits continues past this block as anonymous. That
+  // includes a credential Harper's user lookup rejects with its own tag (a wrong
+  // password, an unknown user, an inactive user), a user without super_user that
+  // is not an active flair_pair_initiator on /FederationPair, and a deactivated
+  // principal. A credential Harper's atob cannot decode takes the same lookup,
+  // because parseBasicAuthHeader does not throw; Harper's tagged rejection of it
+  // continues as above. A failed credential-verification user lookup in Path 2
+  // or 3 (an error without Harper's tag), or a failed Agent-row read, is refused
+  // here by credentialedLookupRefusal: returned over HTTP, thrown on a WebSocket
+  // upgrade. Path 1's getUser("admin", null), after the env password matched,
+  // still ignores its own errors.
   if (isBasic) {
     const parsed = parseBasicAuthHeader(header);
     if (parsed) {
