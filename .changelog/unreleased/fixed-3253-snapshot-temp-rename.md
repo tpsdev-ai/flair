@@ -1,0 +1,1 @@
+- A failed data snapshot no longer leaves a partial archive under a snapshot name, so it is never listed, offered for restore, or kept by pruning in place of a good snapshot. On macOS and Linux, an existing snapshot directory that is a symbolic link, is owned by another user, or is writable by group or others is now refused, with an error naming the fix.
