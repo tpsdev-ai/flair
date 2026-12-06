@@ -1,0 +1,1 @@
+- **`flair init` bounds retry preflight reads and skill-row write attempts with a monotonic deadline.** This prevents stalled reads and wall-clock adjustments from extending the write budget. If another writer makes the row current during retry, the seed skips a redundant write.

@@ -1,6 +1,7 @@
 // skill-seed.test.ts — flair#2141 S2. The seed decision and its fail-closed
 // orchestration, over an injected IO seam (no server).
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import { createServer } from "node:http";
 import {
   decideSkillSeed,
   runSkillSeed,
@@ -66,7 +67,7 @@ function fakeIo(opts: {
   row: SeedRead<SeedRowShape>;
   assignment?: SeedRead<SeedAssignment>;
   operatorAgent?: SeedRead<unknown>;
-  putRow?: () => SeedWrite & { rowAfter?: SeedRead<SeedRowShape> };
+  putRow?: (timeoutMs?: number) => SeedWrite & { rowAfter?: SeedRead<SeedRowShape> };
   putAssignment?: () => SeedWrite & { assignmentAfter?: SeedRead<SeedAssignment> };
 }): Fake {
   const calls = { putRow: 0, putAssignment: 0 };
@@ -83,7 +84,7 @@ function fakeIo(opts: {
     putRow: async (timeoutMs?: number) => {
       calls.putRow += 1;
       rowBudgets.push(timeoutMs);
-      const outcome = opts.putRow?.() ?? { ok: true };
+      const outcome = opts.putRow?.(timeoutMs) ?? { ok: true };
       if (outcome.ok) row = outcome.rowAfter ?? { ok: true, row: liveRow(CURRENT) };
       return outcome.ok
         ? { ok: true }
@@ -487,6 +488,141 @@ describe("runSkillSeed — a skill-row write refused with 503 memory_provider_ti
     expect(io.calls).toEqual({ putRow: 1, putAssignment: 0 });
   }, 5_000);
 
+  it("re-reads before the retry: when another writer makes the row current, it skips a redundant PUT", async () => {
+    // The first 503 correctly means nothing was written by that request. Another
+    // writer makes the row current before the retry pass, so the re-read finds
+    // the current text and the seed skips a redundant PUT. The assignment is
+    // then written exactly once.
+    const clock = fakeClock();
+    let putAttempts = 0;
+    const io = fakeIo({
+      row: { ok: true, row: null },
+      assignment: { ok: true, row: null },
+      putRow: () => {
+        putAttempts++;
+        // First PUT is correctly refused without writing the row. The test
+        // models another writer making the current row visible before retry.
+        return PROVIDER_TIMEOUT;
+      },
+    });
+    const pause = clock.pause;
+    clock.pause = async (ms) => {
+      await pause(ms);
+      // Another writer makes the current row visible before the retry read.
+      io.readRow = async () => ({ ok: true, row: liveRow(CURRENT) });
+    };
+    const out = await runSkillSeed(io, current, clock);
+    expect(out).toMatchObject({ kind: "ok", action: "unchanged", skillId: SEED_SKILL_ID, assignmentId: SEED_ASSIGNMENT_ID });
+    // putRow fired once (the initial refused attempt); the retry pass skipped it.
+    expect(putAttempts).toBe(1);
+    expect(io.calls).toEqual({ putRow: 1, putAssignment: 1 });
+    expect(clock.waits).toEqual([SEED_SKILL_WRITE_RETRY_BACKOFF_MS]);
+  }, 5_000);
+
+  it("keeps the retry deadline when the wall clock moves backward", async () => {
+    let wallNow = Date.now();
+    let putAttempts = 0;
+    const wallClock = spyOn(Date, "now").mockImplementation(() => wallNow);
+    const io = fakeIo({
+      row: { ok: true, row: null },
+      assignment: { ok: true, row: null },
+      putRow: (timeoutMs) => {
+        if (++putAttempts === 1) {
+          // A wall-clock correction must not extend the monotonic write budget.
+          wallNow -= 60_000;
+          return PROVIDER_TIMEOUT;
+        }
+        return timeoutMs !== undefined && timeoutMs < 1_000
+          ? { ok: false, detail: "no answer within the remaining budget", timedOut: true }
+          : { ok: true };
+      },
+    });
+    io.skillWriteTimeoutMs = 2_500;
+    try {
+      const out = await runSkillSeed(io, current);
+      expect(out).toMatchObject({ kind: "refused", error: "skill_seed_write_failed" });
+      expect(io.calls).toEqual({ putRow: 2, putAssignment: 0 });
+      expect(io.rowBudgets[1]).toBeGreaterThan(0);
+      expect(io.rowBudgets[1]).toBeLessThan(1_000);
+    } finally {
+      wallClock.mockRestore();
+    }
+  }, 10_000);
+
+  it("uses one positive remaining budget value for each retry read timeout", async () => {
+    let now = 0;
+    let advanceOnRead = false;
+    const clock: SeedClock = {
+      now: () => {
+        const value = now;
+        if (advanceOnRead) now += 2;
+        return value;
+      },
+      pause: async (ms) => {
+        now += ms;
+      },
+    };
+    const io = fakeIo({
+      row: { ok: true, row: null },
+      assignment: { ok: true, row: null },
+      putRow: () => {
+        now = 997;
+        advanceOnRead = true;
+        return PROVIDER_TIMEOUT;
+      },
+    });
+    io.skillWriteTimeoutMs = 3_000;
+    const rowTimeouts: Array<number | undefined> = [];
+    const readRow = io.readRow;
+    io.readRow = async (timeoutMs?: number) => {
+      rowTimeouts.push(timeoutMs);
+      return readRow(timeoutMs);
+    };
+
+    const out = await runSkillSeed(io, current, clock);
+    expect(out).toMatchObject({ kind: "refused", error: "skill_seed_write_failed" });
+    expect(rowTimeouts).toEqual([undefined, 1]);
+    expect(io.calls).toEqual({ putRow: 1, putAssignment: 0 });
+  });
+
+  it("refuses without reads when the bound is already exhausted before a retry pass starts", async () => {
+    // After the first 503 refusal the backoff is skipped when the budget is gone.
+    // But if the budget is somehow not gone yet (the runSkillSeed guard passes),
+    // the pre-read check in seedPass must catch an exhausted budget right away,
+    // without spending a read timeout on reads that cannot lead to a write.
+    const clock = fakeClock();
+    let putAttempts = 0;
+    const io = fakeIo({
+      row: { ok: true, row: null },
+      assignment: { ok: true, row: null },
+      putRow: () => {
+        putAttempts++;
+        clock.t += REFUSAL_AFTER_MS;
+        return PROVIDER_TIMEOUT;
+      },
+    });
+    // Override pause: the backoff advances time enough to exhaust the budget so
+    // that the pre-read check in the next seedPass fires before any read.
+    let reads = 0;
+    const readRow = io.readRow;
+    io.readRow = async () => {
+      reads++;
+      return readRow();
+    };
+    const pause = clock.pause;
+    clock.pause = async (ms) => {
+      await pause(ms);
+      // Exhaust whatever remains of the bound so peekBudget() <= 0 on entry.
+      clock.t += SEED_SKILL_WRITE_TIMEOUT_MS;
+    };
+    const out = await runSkillSeed(io, current, clock);
+    expect(out).toMatchObject({ kind: "refused", error: "skill_seed_write_failed" });
+    expect((out as { message: string }).message).toContain("memory_provider_timeout");
+    // The retry pass must not have done any reads (the pre-read budget guard fired).
+    expect(reads).toBe(1);
+    expect(putAttempts).toBe(1);
+  }, 5_000);
+
   it("refuses without another write when the bound passes while a retried pass re-reads", async () => {
     // The stub stops refusing after 50 calls, so a retry loop without a bound
     // ends in success instead of hanging.
@@ -751,4 +887,147 @@ describe("skillSeedRestIo — the instance's 503 refusals of the skill-row write
     expect(instance.puts).toEqual([`Memory/${SEED_SKILL_ID}`, `Memory/${SEED_SKILL_ID}`, `OrgSkillAssignment/${SEED_ASSIGNMENT_ID}`]);
     expect(notices).toHaveLength(1);
   }, 5_000);
+
+  it("says the remaining budget (not the full bound) in the notice when the write fires on a retry pass", async () => {
+    // On a retry pass the seed passes `budgetMs` (the time left) to putRow,
+    // not `skillWriteMs` (the full bound). The notice must say the former.
+    // The first (refused) write answers immediately without triggering the notice,
+    // but consumes 28 s of fake clock time. The second write is slow (80 ms)
+    // so the notice fires during the retry pass with the remaining 150 s budget.
+    const instance = refusingInstance([memoryProviderTimeoutResponse], 0);
+    instance.delays.memoryPut = 80;
+    const notices: string[] = [];
+    const clock = fakeClock();
+    const inner503 = instance.fetch;
+    instance.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const result = await inner503(input, init);
+      if (result.status === 503) clock.t += REFUSAL_AFTER_MS;
+      return result;
+    }) as typeof fetch;
+    const io = skillSeedRestIo(
+      restOptions(instance, { skillWriteNoticeMs: 20, notify: (line) => notices.push(line) }),
+      current,
+    );
+    expect(await runSkillSeed(io, current, clock)).toMatchObject({ kind: "ok", action: "create" });
+    // The retry write should have fired with the remaining budget, not the full bound.
+    expect(notices).toHaveLength(1);
+    // "150 s" is the remaining budget (180 - 28 - 2); the full bound is "180 s".
+    expect(notices[0]).toContain("waiting up to 150 s");
+    expect(notices[0]).not.toContain("waiting up to 180 s");
+  }, 5_000);
+
+  it("bounds preflight reads on a retry pass by the remaining budget so a stalled read cannot outlast the bound", async () => {
+    // A retry pass starts with ~1 s left (bound 3 s - 2 s backoff = 1 s).
+    // In pass 1 reads answer at once; only the retry pass's read stalls for 15 s.
+    // Its timeout signal is bounded by the remaining 1 s budget, so the pass ends
+    // in ~3 s total, not 17 s later.
+    const instance = refusingInstance([memoryProviderTimeoutResponse]);
+    let puts = 0;
+    const innerFetch = instance.fetch;
+    instance.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const isMemoryPut = (init?.method ?? "GET") === "PUT" && new URL(String(input)).pathname.startsWith("/Memory/");
+      if (isMemoryPut) puts++;
+      // Once the first PUT has run, stall subsequent reads on the retry pass
+      if (puts > 0 && (init?.method ?? "GET") === "GET") {
+        instance.delays.read = 15_000;
+      }
+      return innerFetch(input, init);
+    }) as typeof fetch;
+
+    const io = skillSeedRestIo(restOptions(instance, { skillWriteTimeoutMs: 3_000 }), current);
+    const start = performance.now();
+    const out = await runSkillSeed(io, current);
+    const elapsed = performance.now() - start;
+    expect(out).toMatchObject({ kind: "refused", error: "skill_seed_write_failed" });
+    expect((out as { message: string }).message).toContain("the bound passed while the seed re-read the instance");
+    // Finished around ~3 s (well under the 15 s read delay + 2 s backoff = 17 s).
+    expect(elapsed).toBeLessThan(6_000);
+    expect(elapsed).toBeGreaterThanOrEqual(2_800);
+  }, 10_000);
+
+  for (const target of [
+    { label: "operator Agent", pathPrefix: "/Agent/" },
+    { label: "org assignment", pathPrefix: "/OrgSkillAssignment/" },
+  ]) {
+    it(`bounds a stalled ${target.label} read on retry and does not issue another PUT`, async () => {
+      const instance = refusingInstance([memoryProviderTimeoutResponse]);
+      let stalledReads = 0;
+      const innerFetch = instance.fetch;
+      instance.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        const path = new URL(String(input)).pathname;
+        if (instance.puts.length > 0 && method === "GET" && path.startsWith(target.pathPrefix)) {
+          stalledReads++;
+          instance.delays.read = 15_000;
+        }
+        return innerFetch(input, init);
+      }) as typeof fetch;
+
+      const io = skillSeedRestIo(restOptions(instance, { skillWriteTimeoutMs: 3_000 }), current);
+      const start = performance.now();
+      const out = await runSkillSeed(io, current);
+      const elapsed = performance.now() - start;
+      expect(out).toMatchObject({ kind: "refused", error: "skill_seed_write_failed" });
+      expect((out as { message: string }).message).toContain("the bound passed while the seed re-read the instance");
+      expect(stalledReads).toBe(1);
+      expect(instance.puts).toEqual([`Memory/${SEED_SKILL_ID}`]);
+      expect(elapsed).toBeLessThan(6_000);
+      expect(elapsed).toBeGreaterThanOrEqual(2_800);
+    }, 10_000);
+  }
+
+  it("bounds a stalled retry read over native HTTP and does not issue another PUT", async () => {
+    let memoryPuts = 0;
+    let stalledRetryReads = 0;
+    const server = createServer((request, response) => {
+      const path = request.url ?? "";
+      if (request.method === "GET" && memoryPuts > 0 && path.startsWith("/Memory/")) {
+        stalledRetryReads++;
+        // Deliberately never answer. The client's native fetch must enforce its
+        // AbortSignal.timeout against a real socket, not a fetch mock.
+        return;
+      }
+      if (request.method === "PUT" && path.startsWith("/Memory/")) {
+        memoryPuts++;
+        if (memoryPuts === 1) {
+          response.writeHead(503, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: "memory_provider_timeout", message: "nothing was written" }));
+          return;
+        }
+      }
+      if (request.method === "GET") {
+        response.writeHead(404);
+        response.end();
+        return;
+      }
+      response.writeHead(204);
+      response.end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("expected the test HTTP server to bind a TCP port");
+    try {
+      // No fetchImpl is supplied: skillSeedRestIo uses native fetch here.
+      const io = skillSeedRestIo(
+        { baseUrl: `http://127.0.0.1:${address.port}`, user: "admin", pass: "pw", skillWriteTimeoutMs: 3_000 },
+        current,
+      );
+      const start = performance.now();
+      const out = await runSkillSeed(io, current);
+      const elapsed = performance.now() - start;
+      expect(out).toMatchObject({ kind: "refused", error: "skill_seed_write_failed" });
+      expect((out as { message: string }).message).toContain("the bound passed while the seed re-read the instance");
+      expect(stalledRetryReads).toBe(1);
+      expect(memoryPuts).toBe(1);
+      expect(elapsed).toBeLessThan(6_000);
+      expect(elapsed).toBeGreaterThanOrEqual(2_800);
+    } finally {
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      server.closeAllConnections();
+      await closed;
+    }
+  }, 10_000);
 });
