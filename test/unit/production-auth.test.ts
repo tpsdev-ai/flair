@@ -280,6 +280,58 @@ describe("the launch-site guard", () => {
     expect(initLaunchSiteFindings(INIT_TEXT, CLI_TEXT)).toEqual([]);
   });
 
+  test("the real MCP smoke call passes; the listed launch-binding forms are refused", () => {
+    const append = (code: string): string => `${INIT_TEXT}\n${code}\n`;
+    const refused = (code: string, finding: string): boolean =>
+      initLaunchSiteFindings(append(code), CLI_TEXT).join("\n").includes(finding);
+    const cases: [string, string, string][] = [
+      // Rule A/B/C: a launch binding used other than as a direct three-argument callee.
+      ["a const alias (two links)", 'const first = spawn;\nconst second = first;\nsecond(process.execPath, ["run", "."], { env: { ...process.env } });', "bound to a variable alias"],
+      ["a const alias (five links)", 'const a = spawn;\nconst b = a;\nconst c = b;\nconst d = c;\nconst e = d;\ne(process.execPath, ["run", "."], { env: { ...process.env } });', "bound to a variable alias"],
+      ["a parenthesized callee", '(spawn)(process.execPath, ["run", "."], { env: { ...process.env } });', "parenthesized or asserted named import callee"],
+      ["a .call callee with a fourth argument", 'spawn.call(null, process.execPath, ["run", "."], { cwd: ".", detached: true, stdio: "ignore" }, { env: { ...process.env } });', "named import invoked through .call"],
+      ["an .apply callee", 'spawn.apply(null, [process.execPath, ["run", "."], { env: { ...process.env } }]);', "named import invoked through .apply"],
+      ["a direct call with a fourth argument", 'spawn(process.execPath, ["run", "."], { cwd: ".", detached: true, stdio: "ignore" }, { env: { ...process.env } });', "named import launch with 4 arguments, not three"],
+      ["a non-literal argument 1", 'spawn(process.execPath, launchArgs, { env: { ...process.env } });', "named import launch whose argument 1 is not an array literal"],
+      ["a non-literal argument 2", 'spawn(process.execPath, ["run", "."], launchOptions);', "named import launch whose argument 2 is not an object literal"],
+      ["a top-level spread in the options", 'spawn(process.execPath, ["run", "."], { ...launchOptions, env: { ...process.env } });', "named import launch whose options carry a top-level spread"],
+      ["a property access", "void spawn.name;", "named import property or element access"],
+      ["passed as an argument", "const useLater = (fn: unknown): unknown => fn;\nvoid useLater(spawn);", "named import passed as an argument"],
+      // Rule A/B/C: other declarations and names.
+      ["a namespace import element access", 'import * as cpNamespace from "node:child_process";\ncpNamespace["spawn"](process.execPath, ["run", "."], { env: { ...process.env } });', "namespace import property or element access"],
+      ["a parenthesized global Bun property access", 'const f = (Bun).spawn;\nf(process.execPath, ["run", "."], { env: { ...process.env } });', "parenthesized or asserted global Bun property or element access"],
+      ["a global Bun alias", 'const b = Bun;\nb.spawn({ cmd: ["npx", "-y", "other-server"], env: { ...process.env } });', "global Bun bound to a variable alias"],
+      ["a child_process default import", 'import cpDefault from "node:child_process";\nvoid cpDefault;', "a child_process default import is not a launch function the guard accepts"],
+      // Rule D: require/import, whatever the argument.
+      ["a require with a parenthesized argument", 'const { spawn: requiredSpawn } = require(("node:child_process"));\nrequiredSpawn(process.execPath, ["run", "."], { env: { ...process.env } });', "a require(...) call in init.ts"],
+      ["a require with a variable argument", 'const moduleName = "node:child_process";\nrequire(moduleName);', "a require(...) call in init.ts"],
+      ["a plain require", 'require("node:child_process");', "a require(...) call in init.ts"],
+      ["a dynamic import", 'const loaded = import("node:child_process");', "a dynamic import in init.ts"],
+      // An unresolved name that looks like a child_process launch.
+      ["an unknown launch-like name", 'exec("some command");', "is not a declared launch binding"],
+    ];
+    const missing = cases.filter(([, code, finding]) => !refused(code, finding)).map(([label]) => label);
+    expect(missing).toEqual([]);
+    expect(initLaunchSiteFindings(INIT_TEXT, CLI_TEXT)).toEqual([]);
+  });
+
+  test("the exact MCP smoke call is required, and the two named env properties may be reordered", () => {
+    const smoke = [
+      '          const mcpProc = spawn("npx", ["-y", mcpServerSpec()], {',
+      '            env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl },',
+      '            stdio: ["pipe", "pipe", "pipe"],',
+      '          });',
+    ].join("\n");
+    const findings = (init: string): string => initLaunchSiteFindings(init, CLI_TEXT).join("\n");
+    expect(findings(edit(INIT_TEXT, smoke, "          const mcpProc = undefined as never;"))).toContain('the MCP smoke call (spawn("npx", ...)) occurs 0 times, not once');
+    expect(findings(edit(INIT_TEXT, 'const mcpProc = spawn("npx"', 'const mcpProc = (spawn)("npx"'))).toContain("parenthesized or asserted named import callee");
+    expect(findings(edit(INIT_TEXT, 'const mcpProc = spawn("npx"', 'const smokeAlias = spawn;\n          const mcpProc = smokeAlias("npx"'))).toContain("bound to a variable alias");
+    expect(findings(edit(INIT_TEXT, 'spawn("npx", ["-y", mcpServerSpec()], {', 'spawn("npx", ["-y", "other-server"], {'))).toContain("the MCP smoke call's arguments or environment changed");
+    expect(findings(edit(INIT_TEXT, 'stdio: ["pipe", "pipe", "pipe"],', 'stdio: "inherit",'))).toContain("the MCP smoke call's arguments or environment changed");
+    const reordered = edit(INIT_TEXT, "env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl },", "env: { ...process.env, FLAIR_URL: httpUrl, FLAIR_AGENT_ID: agentId },");
+    expect(initLaunchSiteFindings(reordered, CLI_TEXT)).toEqual([]);
+  });
+
   test("a direct-spawn site that changes or bypasses the launch environment fails", () => {
     const cases: [string, string, string][] = [
       ["        // models (flair#504 Phase 1): the embedding backend", '        launch.env.AUTHENTICATION_AUTHORIZELOCAL = "true";\n', "launch.env is used other than as a spawn environment"],
@@ -372,15 +424,15 @@ describe("the launch-site guard", () => {
       [label, (init, cli) => [init, edit(cli, plistSite, replacement)], "buildLaunchdPlist's setConfig is not opts.setConfig"];
     expect(unflagged([
       initCase("spawn env, computed", spawnSite, 'env: launch.env, ["env"]: undefined, detached: true', spawnFinding),
-      initCase("spawn env, later spread", spawnSite, "env: launch.env, ...spawnOverrides, detached: true", spawnFinding),
+      initCase("spawn env, later spread", spawnSite, "env: launch.env, ...spawnOverrides, detached: true", "options carry a top-level spread"),
       initCase("spawn env, duplicate", spawnSite, "env: launch.env, env: process.env, detached: true", spawnFinding),
       initCase("write.setConfig, duplicate", writeSite, '              setConfig,\n              setConfig: "{}",\n              port: httpPort,', "write.setConfig is not setConfig"),
       initCase("write.setConfig, computed", writeSite, '              setConfig,\n              ["setConfig"]: "{}",\n              port: httpPort,', "write.setConfig is not setConfig"),
       cliCase("plist setConfig, duplicate", plistSite.replace("    adminUser:", '    setConfig: "{}",\n    adminUser:')),
       cliCase("plist setConfig, later spread", plistSite.replace("    adminUser:", "    ...plistOverrides,\n    adminUser:")),
     ])).toEqual([]);
-    // A spread before the member cannot override it.
-    expect(initLaunchSiteFindings(edit(INIT_TEXT, spawnSite, "...spawnDefaults, env: launch.env, detached: true"), CLI_TEXT)).toEqual([]);
+    // The allowlist accepts no top-level spread in a launch call's options, before the env member or after it.
+    expect(initLaunchSiteFindings(edit(INIT_TEXT, spawnSite, "...spawnDefaults, env: launch.env, detached: true"), CLI_TEXT).join("\n")).toContain("options carry a top-level spread");
   });
 
   test("a builder name declared other than by its import, or by cli.ts's own declaration, fails", () => {
