@@ -32,6 +32,9 @@ function ed25519Header(a: TestAgent, method: string, path: string): string {
 const sfx = Date.now().toString(36);
 const AGENT = mkAgent(`keyless-agent-a-${sfx}`);
 const OTHER = mkAgent(`keyless-agent-b-${sfx}`);
+// The owner-scoped write guard's answer to an agent's DELETE of a Presence row
+// that another agent owns (resources/record-owner-guard.ts ownerMutationRefusal).
+const CROSS_AGENT_DELETE_REFUSAL = "forbidden: cannot modify Presence owned by another principal";
 
 let harper: HarperInstance;
 let appDir: string;
@@ -286,6 +289,27 @@ describe("Presence keyless write refusal (flair#2624)", () => {
       expect(await presenceCount()).toBe(before - 1);
     }, 30_000);
   }
+
+  test("addressed DELETE of another agent's row from a verified agent is refused, and both rows survive", async () => {
+    const own = await seedPresence(AGENT, "own row kept beside a refused delete");
+    const other = await seedPresence(OTHER, "other row kept after a refused delete");
+    const before = await presenceCount();
+    const path = `/Presence/${OTHER.id}`;
+    const res = await fetch(`${harper.httpURL}${path}`, {
+      method: "DELETE",
+      headers: { Authorization: ed25519Header(AGENT, "DELETE", path) },
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await res.text();
+    expect(res.status, `cross-agent DELETE: ${text.slice(0, 200)}`).toBe(403);
+    expect(JSON.parse(text).error).toBe(CROSS_AGENT_DELETE_REFUSAL);
+    expect(await readPresenceRow(OTHER.id)).toEqual(other);
+    expect(await readPresenceRow(AGENT.id)).toEqual(own);
+    expect(await presenceCount()).toBe(before);
+    // Leave no row for the agent, as the addressed-DELETE cases above do.
+    await ops({ operation: "delete", table: "Presence", ids: [AGENT.id] });
+    expect(await readPresenceRow(AGENT.id)).toBeNull();
+  }, 30_000);
 
   test("a normal self-addressed PUT still stores; a normal self-addressed PATCH still stores", async () => {
     const before = await presenceCount();

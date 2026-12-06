@@ -505,7 +505,12 @@ import {
   register as registerIntegrity,
 } from "./commands/integrity.js";
 import { resolveHome } from "./lib/home.js";
-import { FLAIR_AGENT_PERMISSION } from "./lib/flair-agent-role.js";
+import {
+  FLAIR_AGENT_ROLE_NAME,
+  FLAIR_AGENT_USERNAME,
+  ensureFlairAgentRoleWith,
+  ensureFlairAgentUserWith,
+} from "./lib/flair-agent-role.js";
 
 // Federation crypto helpers + private-visibility filter live with the
 // federation command group (src/commands/federation.ts, flair#1620). Inlined
@@ -4653,8 +4658,8 @@ export async function ensureFlairPairInitiatorRole(
 
 /**
  * Idempotently ensures the `flair_agent` role exists on the Harper instance at
- * `opsUrl` with the canonical least-privilege spec. Same list/add/alter shape as
- * ensureFlairPairInitiatorRole.
+ * `opsUrl` with the canonical least-privilege spec (ensureFlairAgentRoleWith,
+ * shared with the server's start).
  *
  * - absent → `add_role`
  * - exists with different permissions → `alter_role`
@@ -4665,62 +4670,22 @@ export async function ensureFlairAgentRole(
   adminUser: string,
   adminPass: string,
 ): Promise<void> {
-  const ROLE_NAME = "flair_agent";
-
-  let roles: any[] = [];
-  try {
-    const result = await callOpsApi(opsUrl, { operation: "list_roles" }, adminUser, adminPass);
-    roles = Array.isArray(result) ? result : [];
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`ensureFlairAgentRole: list_roles failed: ${msg}`);
-  }
-
-  const existing = roles.find(
-    (r: any) => r.role === ROLE_NAME || r.name === ROLE_NAME,
-  );
-
-  if (!existing) {
-    console.log(`Creating role '${ROLE_NAME}'...`);
-    await callOpsApi(opsUrl, {
-      operation: "add_role",
-      role: ROLE_NAME,
-      permission: FLAIR_AGENT_PERMISSION,
-    }, adminUser, adminPass);
-    console.log(`Role '${ROLE_NAME}' created ✓`);
-    return;
-  }
-
-  const existingPerm = existing.permission ?? existing.role?.permission;
-  const canonicalStr = JSON.stringify(FLAIR_AGENT_PERMISSION);
-  const existingStr  = JSON.stringify(existingPerm);
-
-  if (existingStr === canonicalStr) {
-    console.log(`Role '${ROLE_NAME}' already exists with correct permissions — skipping`);
-    return;
-  }
-
-  console.log(`Role '${ROLE_NAME}' exists but permissions differ — updating...`);
-  await callOpsApi(opsUrl, {
-    operation: "alter_role",
-    id: alterRoleId(ROLE_NAME, existing),
-    role: ROLE_NAME,
-    permission: FLAIR_AGENT_PERMISSION,
-  }, adminUser, adminPass);
-  console.log(`Role '${ROLE_NAME}' updated ✓`);
+  const outcome = await ensureFlairAgentRoleWith((body) => callOpsApi(opsUrl, body, adminUser, adminPass));
+  if (outcome === "created") console.log(`Role '${FLAIR_AGENT_ROLE_NAME}' created ✓`);
+  else if (outcome === "updated") console.log(`Role '${FLAIR_AGENT_ROLE_NAME}' updated ✓`);
+  else console.log(`Role '${FLAIR_AGENT_ROLE_NAME}' already exists with correct permissions — skipping`);
 }
 
 /**
  * Shared Harper user that verified Ed25519 agents are resolved to.
- * MUST match FLAIR_AGENT_USERNAME in resources/agent-auth.ts (the gate side).
- * Not imported from there because cli.ts is standalone and that module pulls in
- * Harper's native bindings — kept as a cross-referenced literal instead.
+ * The gate side (resources/agent-auth.ts) defines the same name.
  */
-export const FLAIR_AGENT_USERNAME = "flair-agent";
+export { FLAIR_AGENT_USERNAME };
 
 /**
  * Idempotently ensures the shared `flair-agent` Harper user exists with the
- * `flair_agent` role. Verified Ed25519 agents are resolved to THIS user
+ * `flair_agent` role (ensureFlairAgentUserWith, shared with the server's start).
+ * Verified Ed25519 agents are resolved to THIS user
  * (`getUser("flair-agent", null)` — no password check, identity already proven
  * cryptographically), replacing the old `getUser("admin")` super_user elevation.
  *
@@ -4737,31 +4702,9 @@ export async function ensureFlairAgentUser(
   adminUser: string,
   adminPass: string,
 ): Promise<void> {
-  const unusedPassword = randomBytes(32).toString("base64url");
-  try {
-    await callOpsApi(opsUrl, {
-      operation: "add_user",
-      username: FLAIR_AGENT_USERNAME,
-      password: unusedPassword,
-      role: "flair_agent",
-      active: true,
-    }, adminUser, adminPass);
-    console.log(`User '${FLAIR_AGENT_USERNAME}' created ✓`);
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("already exists") || msg.includes("duplicate")) {
-      // Idempotent: ensure the role is correct without churning the password.
-      await callOpsApi(opsUrl, {
-        operation: "alter_user",
-        username: FLAIR_AGENT_USERNAME,
-        role: "flair_agent",
-        active: true,
-      }, adminUser, adminPass);
-      console.log(`User '${FLAIR_AGENT_USERNAME}' already exists — role ensured ✓`);
-    } else {
-      throw err;
-    }
-  }
+  const outcome = await ensureFlairAgentUserWith((body) => callOpsApi(opsUrl, body, adminUser, adminPass));
+  if (outcome === "created") console.log(`User '${FLAIR_AGENT_USERNAME}' created ✓`);
+  else console.log(`User '${FLAIR_AGENT_USERNAME}' already exists — role ensured ✓`);
 }
 
 // ─── Upgrade presence probes ──────────────────────────────────────────────────

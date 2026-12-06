@@ -1108,9 +1108,32 @@ function expectAllCallsAs(calls: RecordedCall[], username: string, password: str
     `${label}: every later call must carry the selected principal's credentials`,
   ).toBe(true);
   expect(calls.map((c) => c.operation), `${label}: the role calls`).toContain("list_roles");
-  expect(calls.map((c) => c.operation), `${label}: the shared agent user`).toContain("add_user");
+  // The shared agent user: a server start provisions it, so init's check
+  // (list_users) normally finds it current and writes nothing; init writes the
+  // user only to add or repair it (see "init repairs an inactive shared agent user").
+  expect(calls.map((c) => c.operation), `${label}: the shared agent user check`).toContain("list_users");
   expect(calls.some((c) => c.path.startsWith("/Memory/")), `${label}: the skill seed`).toBe(true);
   expect(calls.map((c) => c.path), `${label}: the verification read`).toContain("/FederationInstance");
+}
+
+/** The shared agent user exists once, is active and carries the flair_agent role. */
+function expectSharedAgentUserCurrent(listUsers: unknown): void {
+  const rows = ((listUsers as any[]) ?? []).filter((u) => u?.username === "flair-agent");
+  expect(rows.length, "exactly one shared agent user").toBe(1);
+  expect(rows[0].active, "the shared agent user is active").toBe(true);
+  expect(rows[0].role?.role ?? rows[0].role?.name, "the shared agent user's role").toBe("flair_agent");
+}
+
+/** Waits (bounded) until the server start has provisioned the shared agent user. */
+async function sharedAgentUserProvisioned(h: HarperInstance, user: string, pass: string): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    const users = await harperOps(h, user, pass, { operation: "list_users" });
+    const row = ((users.body as any[]) ?? []).find((u) => u?.username === "flair-agent");
+    if (row?.active === true && (row.role?.role ?? row.role?.name) === "flair_agent") return;
+    if (Date.now() > deadline) throw new Error(`the server start did not provision the shared agent user: list_users ${users.status}`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
 }
 
 async function expectWritesLanded(h: HarperInstance, principal: RemoteInitPrincipal, agentId: string): Promise<string> {
@@ -1122,7 +1145,7 @@ async function expectWritesLanded(h: HarperInstance, principal: RemoteInitPrinci
 
   const users = await harperOps(h, principal.username, principal.password, { operation: "list_users" });
   expect(users.status).toBe(200);
-  expect(((users.body as any[]) ?? []).map((u) => u.username)).toContain("flair-agent");
+  expectSharedAgentUserCurrent(users.body);
 
   const agent = await harperGet(h, `/Agent/${agentId}`, principal.username, principal.password);
   expect(agent.status, `Agent ${agentId} read as the principal: body ${JSON.stringify(agent.body)?.slice(0, 200)}`).toBe(200);
@@ -1225,6 +1248,28 @@ describe("flair#3106 — existing super_user branch (real Harper)", () => {
       recorder.restore();
     }
   }, 150_000);
+
+  test("init repairs an inactive shared agent user, and makes that write as the cluster administrator", async () => {
+    await sharedAgentUserProvisioned(harper, "admin", "test123");
+    const deactivated = await harperOps(harper, "admin", "test123", { operation: "alter_user", username: "flair-agent", active: false });
+    expect(deactivated.status, `deactivate the shared agent user: ${deactivated.text.slice(0, 200)}`).toBe(200);
+    const before = await harperOps(harper, "admin", "test123", { operation: "list_users" });
+    expect(((before.body as any[]) ?? []).find((u) => u?.username === "flair-agent")?.active).toBe(false);
+
+    const recorder = installRecorder({ user: "cluster-north", pass: "cluster-north-pass" });
+    try {
+      const principal: RemoteInitPrincipal = { username: "cluster-north", password: "cluster-north-pass", created: false };
+      await finishRemoteInit(principal, laterOptions(harper, "agent-north-repair", join(tmpDir, "keys-north-repair")));
+      expectAllCallsAs(recorder.calls, "cluster-north", "cluster-north-pass", "shared agent user repair");
+      const ops = recorder.calls.map((c) => c.operation);
+      expect(ops, "init repaired the shared agent user").toContain("alter_user");
+      expect(ops, "the user existed, so init did not add it").not.toContain("add_user");
+      expect(ops.indexOf("list_users"), "init read the users before repairing").toBeLessThan(ops.indexOf("alter_user"));
+      await expectWritesLanded(harper, principal, "agent-north-repair");
+    } finally {
+      recorder.restore();
+    }
+  }, 120_000);
 
 });
 
