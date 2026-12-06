@@ -167,7 +167,7 @@ function heldAddUser() {
   return { op, release };
 }
 
-/** Every console line written while `fn` runs, as text, and `fn`'s outcome. */
+/** Every line written to console.log, info, warn, error and debug while `fn` runs, as text. */
 async function consoleLinesDuring(fn: () => Promise<unknown>): Promise<string[]> {
   const lines: string[] = [];
   const record = (...args: unknown[]) => {

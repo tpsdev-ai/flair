@@ -353,7 +353,9 @@ function verifySemanticSearch(...args: any[]): any {
 /**
  * One operation on the probed instance's ops API, sent with the admin
  * credential through this command's credential guard
- * (src/lib/instance-credential-send.ts). A refusal is thrown, with nothing sent.
+ * (src/lib/instance-credential-send.ts). A credential-guard refusal is thrown
+ * before anything is sent; an error answer from the ops API is thrown after the
+ * request was sent.
  */
 function doctorOpsOperation(httpPort: number, opsPort: number, user: string, pass: string): RoleOperation {
   const endpoints = { httpUrl: `http://127.0.0.1:${httpPort}`, opsUrl: `http://127.0.0.1:${opsPort}` };
