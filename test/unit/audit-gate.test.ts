@@ -2749,6 +2749,9 @@ describe("compareVersions: SemVer 2.0.0 precedence", () => {
     ["major compares numerically", "9.0.0", "10.0.0"],
     ["minor compares numerically", "1.9.0", "1.10.0"],
     ["patch compares numerically", "1.0.9", "1.0.10"],
+    ["major compares without precision loss above 2^53", "9007199254740992.0.0", "9007199254740993.0.0"],
+    ["minor compares without precision loss above 2^53", "1.9007199254740992.0", "1.9007199254740993.0"],
+    ["patch compares without precision loss above 2^53", "1.0.9007199254740992", "1.0.9007199254740993"],
     ["a prerelease is lower than its release", "1.0.0-rc.1", "1.0.0"],
     ["numeric identifiers compare numerically", "1.0.0-beta.2", "1.0.0-beta.10"],
     ["alphanumeric identifiers compare in ASCII order", "1.0.0-alpha", "1.0.0-beta"],
@@ -2769,6 +2772,7 @@ describe("compareVersions: SemVer 2.0.0 precedence", () => {
     ["build metadata is ignored", "1.0.0+build.1", "1.0.0"],
     ["build metadata is ignored on a prerelease", "1.0.0-rc.1+a", "1.0.0-rc.1+b"],
     ["equal prereleases are equal", "1.0.0-beta.10", "1.0.0-beta.10"],
+    ["identical majors above 2^53 are equal", "9007199254740993.0.0", "9007199254740993.0.0"],
   ];
 
   it.each(ORDERED)("%s: %s < %s", (_rule, lower, higher) => {
@@ -2784,6 +2788,11 @@ describe("compareVersions: SemVer 2.0.0 precedence", () => {
   it("a range check orders prerelease versions by precedence", () => {
     expect(isVulnerable("1.0.0-beta.10", "<1.0.0-beta.2")).toBe(false);
     expect(isVulnerable("1.0.0-beta.2", "<1.0.0-beta.10")).toBe(true);
+  });
+
+  it("a range check compares majors above 2^53 without precision loss", () => {
+    expect(isVulnerable("9007199254740993.0.0", "<=9007199254740992.0.0")).toBe(false);
+    expect(isVulnerable("9007199254740993.0.0", "<=9007199254740993.0.0")).toBe(true);
   });
 });
 

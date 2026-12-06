@@ -603,6 +603,13 @@ describe("B04 complete_row_set_equality", () => {
     expect(bind("tar", copies, "<1.0.0-beta.2", beta)).toEqual([
       differs("tar", 'vulnerable range: expected a stated version inside "<1.0.0-beta.2", observed 1.0.0-beta.10'),
     ]);
+    // Majors above 2^53 compare without precision loss.
+    const huge = bunLockInventory(variant(SKELETON, '"tar": ["tar@8.0.2"', '"tar": ["tar@9007199254740993.0.0"'));
+    const hugeCopies = [{ key: "tar", version: "9007199254740993.0.0" }];
+    expect(bind("tar", hugeCopies, "<=9007199254740993.0.0", huge)).toEqual([]);
+    expect(bind("tar", hugeCopies, "<=9007199254740992.0.0", huge)).toEqual([
+      differs("tar", 'vulnerable range: expected a stated version inside "<=9007199254740992.0.0", observed 9007199254740993.0.0'),
+    ]);
   });
 
   it("B04 range: an empty range is refused", () => {
@@ -665,11 +672,11 @@ function runRoute(route: Route, over: Partial<GateOptions> = {}) {
 const VALIDATE_ROW = '"validate.js": ["validate.js@0.13.1"';
 const bindingLine = (detail: string) => `bun binding refused for ${VALIDATE_GHSA} (validate.js): ${detail}. ${REMEDY}`;
 
-/** The route with bun.lock's validate.js at 1.0.0-beta.10, stated as such, and Bun reporting `range`. */
-function runPrerelease(route: Route, range: string) {
+/** The route with bun.lock's validate.js at `version`, stated as such, and Bun reporting `range`. */
+function runStatedCopy(route: Route, version: string, range: string) {
   return runRoute(route, {
-    entries: route.entries().map((entry: any) => (entry.sources[0] === "bun" ? { ...entry, bunCopies: [{ key: "validate.js", version: "1.0.0-beta.10" }] } : entry)),
-    lock: variant(REPO_BUN_LOCK, VALIDATE_ROW, '"validate.js": ["validate.js@1.0.0-beta.10"'),
+    entries: route.entries().map((entry: any) => (entry.sources[0] === "bun" ? { ...entry, bunCopies: [{ key: "validate.js", version }] } : entry)),
+    lock: variant(REPO_BUN_LOCK, VALIDATE_ROW, `"validate.js": ["validate.js@${version}"`),
     bun: validateBun(range),
   });
 }
@@ -686,7 +693,11 @@ describe.each(ROUTES)("B05 binding_routes_and_diagnostics — $name route", (rou
   }
 
   it(`B05 control (${route.name}): the committed statement and the one-in-range copy pass`, () => {
-    for (const res of [runRoute(route), runPrerelease(route, "<1.0.0-beta.11")]) {
+    for (const res of [
+      runRoute(route),
+      runStatedCopy(route, "1.0.0-beta.10", "<1.0.0-beta.11"),
+      runStatedCopy(route, "9007199254740993.0.0", "<=9007199254740993.0.0"),
+    ]) {
       console.log(`[B05/${route.name}] control`, res.status, summary(res));
       expect(res.status).toBe(0);
       expect(res.stdout).toContain(`  allowlisted (justified + dated):  ${route.allowlistedWhenRefused + 1}\n`);
@@ -707,7 +718,11 @@ describe.each(ROUTES)("B05 binding_routes_and_diagnostics — $name route", (rou
   it(`B05 refuses a range every copy is outside (${route.name})`, () => {
     const res = runRoute(route, { bun: validateBun("<0.13.0") });
     expectRefused(res, bindingLine('vulnerable range: expected a stated version inside "<0.13.0", observed 0.13.1'));
-    expectRefused(runPrerelease(route, "<1.0.0-beta.2"), bindingLine('vulnerable range: expected a stated version inside "<1.0.0-beta.2", observed 1.0.0-beta.10'));
+    expectRefused(runStatedCopy(route, "1.0.0-beta.10", "<1.0.0-beta.2"), bindingLine('vulnerable range: expected a stated version inside "<1.0.0-beta.2", observed 1.0.0-beta.10'));
+    expectRefused(
+      runStatedCopy(route, "9007199254740993.0.0", "<=9007199254740992.0.0"),
+      bindingLine('vulnerable range: expected a stated version inside "<=9007199254740992.0.0", observed 9007199254740993.0.0'),
+    );
   }, CASE_MS);
 
   it(`B05 refuses an empty range (${route.name})`, () => {

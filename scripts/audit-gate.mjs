@@ -207,8 +207,9 @@ function parseVersion(v) {
   const dash = text.indexOf("-");
   const core = dash === -1 ? text : text.slice(0, dash);
   const pre = dash === -1 ? "" : text.slice(dash + 1);
-  const parts = core.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  return { parts: [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0], pre: pre === "" ? [] : pre.split(".") };
+  // Core components are BigInts, so a value above 2^53 keeps its precision.
+  const parts = core.split(".").map((n) => BigInt(/^\s*(\d+)/.exec(n)?.[1] ?? 0));
+  return { parts: [parts[0] ?? 0n, parts[1] ?? 0n, parts[2] ?? 0n], pre: pre === "" ? [] : pre.split(".") };
 }
 
 const NUMERIC_IDENTIFIER = /^\d+$/;
