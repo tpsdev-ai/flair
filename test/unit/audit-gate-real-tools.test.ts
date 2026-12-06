@@ -713,6 +713,61 @@ describe("two ADK uuid copies from real npm audit, one allowlist entry per copy"
   }
 });
 
+describe("Bun binding from real bun audit", () => {
+  const BINDING = `bun binding refused for ${GHSA} (${DEP}):`;
+  for (const { bound, bunCopies, title } of [
+    { bound: true, bunCopies: [{ key: DEP, version: "1.0.0" }], title: "admits the advisory when bunCopies states the bun.lock row" },
+    {
+      bound: false,
+      bunCopies: [{ key: DEP, version: "1.0.1" }, { key: `extra-a/${DEP}`, version: "1.0.0" }],
+      title: "refuses the advisory when bunCopies states a wrong version and an extra key",
+    },
+  ]) {
+    it(title, async () => {
+      const bunRegistry = await startRegistry("advisory");
+      const npmRegistry = await startRegistry("clean");
+      try {
+        const f = makeFixture({ bunRegistry: bunRegistry.url, npmRegistry: npmRegistry.url });
+        writeFileSync(join(f.root, ".github/audit-allowlist.json"), JSON.stringify({ policy: ALLOWLIST_POLICY, entries: [{
+          ghsa: GHSA,
+          package: DEP,
+          severity: "high",
+          class: "remediation-available",
+          sources: ["bun"],
+          bunCopies,
+          approvedBy: "reviewer-a",
+          introducedBy: DEP,
+          reason: "Fixture exception for the fixture advisory.",
+          added: "2026-10-09",
+          expires: "2026-11-30",
+          removeWhen: "The fixture moves to a patched version.",
+        }] }));
+        commitAllowlistHistory(f.root);
+        expect(allowlistProblems(f.root)).toEqual([]);
+        const run = await runProcess(process.execPath, [
+          join(f.root, "scripts/audit-gate.mjs"),
+          ...prefixArgs((input) => f.prefixes[input.source]!),
+        ], f.root, f.env, GATE_TIMEOUT_MS);
+        expect(run.timedOut).toBe(false);
+        expect(run.stderr).not.toContain("FAILED TO RUN");
+        expect(bunRegistry.requests).toContain(BULK_REQUEST);
+        if (bound) {
+          expect(run.status).toBe(0);
+          expect(run.stdout).toContain(PASS_MARKER);
+        } else {
+          expect(run.status).toBe(1);
+          expect(run.stdout).toContain(`${BINDING} key "${DEP}": expected 1.0.1, observed 1.0.0.`);
+          expect(run.stdout).toContain(`${BINDING} key "extra-a/${DEP}": expected 1.0.0, observed no bun.lock row.`);
+          expect(run.stdout).toContain("  blocking:                         1\n");
+          expect(run.stdout).not.toContain(PASS_MARKER);
+        }
+      } finally {
+        await Promise.all([bunRegistry.close(), npmRegistry.close()]);
+      }
+    }, CASE_BUDGET_MS);
+  }
+});
+
 describe("prefix identity against real npm installs (flair#2757)", () => {
   /** Deadline for one npm command run while building the real installs. */
   const NPM_TIMEOUT_MS = 30_000;

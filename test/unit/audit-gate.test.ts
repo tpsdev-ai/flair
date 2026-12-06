@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 // @ts-expect-error — plain .mjs helper, no type declarations by design.
 import {
+  compareVersions,
   isVulnerable,
   validateAllowlist,
   MAX_LIFETIME_DAYS_BY_SEVERITY,
@@ -2739,6 +2740,50 @@ describe("isVulnerable", () => {
   it("treats an empty range as matching nothing rather than everything", () => {
     // Failing open here would silently allowlist an advisory with no range.
     expect(isVulnerable("1.0.0", "")).toBe(false);
+  });
+});
+
+describe("compareVersions: SemVer 2.0.0 precedence", () => {
+  // [rule, lower, higher]: each pair is checked in both directions.
+  const ORDERED: [string, string, string][] = [
+    ["major compares numerically", "9.0.0", "10.0.0"],
+    ["minor compares numerically", "1.9.0", "1.10.0"],
+    ["patch compares numerically", "1.0.9", "1.0.10"],
+    ["a prerelease is lower than its release", "1.0.0-rc.1", "1.0.0"],
+    ["numeric identifiers compare numerically", "1.0.0-beta.2", "1.0.0-beta.10"],
+    ["alphanumeric identifiers compare in ASCII order", "1.0.0-alpha", "1.0.0-beta"],
+    ["ASCII order puts uppercase before lowercase", "1.0.0-Beta", "1.0.0-alpha"],
+    ["a hyphen belongs to its identifier", "1.0.0-x-1", "1.0.0-x-2"],
+    ["a numeric identifier is lower than an alphanumeric one", "1.0.0-1", "1.0.0-alpha"],
+    ["a shorter identifier list is lower when all preceding identifiers are equal", "1.0.0-alpha", "1.0.0-alpha.1"],
+    // SemVer 2.0.0 section 11's own example chain, pair by pair.
+    ["spec chain", "1.0.0-alpha", "1.0.0-alpha.1"],
+    ["spec chain", "1.0.0-alpha.1", "1.0.0-alpha.beta"],
+    ["spec chain", "1.0.0-alpha.beta", "1.0.0-beta"],
+    ["spec chain", "1.0.0-beta", "1.0.0-beta.2"],
+    ["spec chain", "1.0.0-beta.2", "1.0.0-beta.11"],
+    ["spec chain", "1.0.0-beta.11", "1.0.0-rc.1"],
+    ["spec chain", "1.0.0-rc.1", "1.0.0"],
+  ];
+  const EQUAL: [string, string, string][] = [
+    ["build metadata is ignored", "1.0.0+build.1", "1.0.0"],
+    ["build metadata is ignored on a prerelease", "1.0.0-rc.1+a", "1.0.0-rc.1+b"],
+    ["equal prereleases are equal", "1.0.0-beta.10", "1.0.0-beta.10"],
+  ];
+
+  it.each(ORDERED)("%s: %s < %s", (_rule, lower, higher) => {
+    expect(compareVersions(lower, higher)).toBe(-1);
+    expect(compareVersions(higher, lower)).toBe(1);
+  });
+
+  it.each(EQUAL)("%s: %s = %s", (_rule, a, b) => {
+    expect(compareVersions(a, b)).toBe(0);
+    expect(compareVersions(b, a)).toBe(0);
+  });
+
+  it("a range check orders prerelease versions by precedence", () => {
+    expect(isVulnerable("1.0.0-beta.10", "<1.0.0-beta.2")).toBe(false);
+    expect(isVulnerable("1.0.0-beta.2", "<1.0.0-beta.10")).toBe(true);
   });
 });
 

@@ -202,22 +202,47 @@ const warn = (m) => warnings.push(m);
  * ------------------------------------------------------------------ */
 
 function parseVersion(v) {
-  const [core, pre = ""] = String(v).trim().replace(/^v/, "").split("-");
+  // Build metadata (after the first "+") is ignored; the prerelease is everything after the first "-".
+  const text = String(v).trim().replace(/^v/, "").split("+")[0];
+  const dash = text.indexOf("-");
+  const core = dash === -1 ? text : text.slice(0, dash);
+  const pre = dash === -1 ? "" : text.slice(dash + 1);
   const parts = core.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  return { parts: [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0], pre };
+  return { parts: [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0], pre: pre === "" ? [] : pre.split(".") };
 }
 
-function compareVersions(a, b) {
+const NUMERIC_IDENTIFIER = /^\d+$/;
+
+/** SemVer 2.0.0 section 11 precedence of two prerelease identifier lists ([] = no prerelease). */
+function comparePrerelease(a, b) {
+  // A prerelease sorts below its own release (1.0.0-rc < 1.0.0).
+  if (a.length === 0 || b.length === 0) return a.length === b.length ? 0 : a.length === 0 ? 1 : -1;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    const xNumeric = NUMERIC_IDENTIFIER.test(x);
+    const yNumeric = NUMERIC_IDENTIFIER.test(y);
+    if (xNumeric && yNumeric) {
+      const [bx, by] = [BigInt(x), BigInt(y)];
+      if (bx !== by) return bx < by ? -1 : 1;
+    } else if (xNumeric !== yNumeric) {
+      return xNumeric ? -1 : 1;
+    } else {
+      return x < y ? -1 : 1;
+    }
+  }
+  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
+}
+
+/** -1, 0 or 1 as `a` sorts below, equal to or above `b` by SemVer 2.0.0 precedence. */
+export function compareVersions(a, b) {
   const va = parseVersion(a);
   const vb = parseVersion(b);
   for (let i = 0; i < 3; i++) {
     if (va.parts[i] !== vb.parts[i]) return va.parts[i] < vb.parts[i] ? -1 : 1;
   }
-  // A prerelease sorts below its own release (1.0.0-rc < 1.0.0).
-  if (va.pre && !vb.pre) return -1;
-  if (!va.pre && vb.pre) return 1;
-  if (va.pre === vb.pre) return 0;
-  return va.pre < vb.pre ? -1 : 1;
+  return comparePrerelease(va.pre, vb.pre);
 }
 
 function satisfiesComparator(version, comparator) {
