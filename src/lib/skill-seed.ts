@@ -335,8 +335,9 @@ async function checkSeed(
     return left === undefined ? undefined : Math.min(SEED_REQUEST_TIMEOUT_MS, Math.max(0, Math.round(left)));
   };
 
-  if ((peekBudget?.() ?? 1) <= 0) return { kind: "no_time" };
-  const rowRead = await io.readRow(readBudget());
+  const rowTimeoutMs = readBudget();
+  if (rowTimeoutMs === 0) return { kind: "no_time" };
+  const rowRead = await io.readRow(rowTimeoutMs);
   if ((peekBudget?.() ?? 1) <= 0) return { kind: "no_time" };
   if (!rowRead.ok) {
     return refused(
@@ -346,7 +347,9 @@ async function checkSeed(
     );
   }
 
-  const agentRead = await io.readOperatorAgent(readBudget());
+  const agentTimeoutMs = readBudget();
+  if (agentTimeoutMs === 0) return { kind: "no_time" };
+  const agentRead = await io.readOperatorAgent(agentTimeoutMs);
   if ((peekBudget?.() ?? 1) <= 0) return { kind: "no_time" };
   if (!agentRead.ok) {
     return refused(
@@ -390,7 +393,9 @@ async function checkSeed(
   }
   const storedContent = typeof stored?.content === "string" ? stored.content : null;
 
-  const assignRead = await io.readAssignment(readBudget());
+  const assignmentTimeoutMs = readBudget();
+  if (assignmentTimeoutMs === 0) return { kind: "no_time" };
+  const assignRead = await io.readAssignment(assignmentTimeoutMs);
   if ((peekBudget?.() ?? 1) <= 0) return { kind: "no_time" };
   if (!assignRead.ok) {
     return refused(

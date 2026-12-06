@@ -549,6 +549,42 @@ describe("runSkillSeed — a skill-row write refused with 503 memory_provider_ti
     }
   }, 10_000);
 
+  it("uses one positive remaining budget value for each retry read timeout", async () => {
+    let now = 0;
+    let advanceOnRead = false;
+    const clock: SeedClock = {
+      now: () => {
+        const value = now;
+        if (advanceOnRead) now += 2;
+        return value;
+      },
+      pause: async (ms) => {
+        now += ms;
+      },
+    };
+    const io = fakeIo({
+      row: { ok: true, row: null },
+      assignment: { ok: true, row: null },
+      putRow: () => {
+        now = 997;
+        advanceOnRead = true;
+        return PROVIDER_TIMEOUT;
+      },
+    });
+    io.skillWriteTimeoutMs = 3_000;
+    const rowTimeouts: Array<number | undefined> = [];
+    const readRow = io.readRow;
+    io.readRow = async (timeoutMs?: number) => {
+      rowTimeouts.push(timeoutMs);
+      return readRow(timeoutMs);
+    };
+
+    const out = await runSkillSeed(io, current, clock);
+    expect(out).toMatchObject({ kind: "refused", error: "skill_seed_write_failed" });
+    expect(rowTimeouts).toEqual([undefined, 1]);
+    expect(io.calls).toEqual({ putRow: 1, putAssignment: 0 });
+  });
+
   it("refuses without reads when the bound is already exhausted before a retry pass starts", async () => {
     // After the first 503 refusal the backoff is skipped when the budget is gone.
     // But if the budget is somehow not gone yet (the runSkillSeed guard passes),
