@@ -13,21 +13,26 @@
  * other authentication input in those generated launch inputs
  * (launchAuthentication).
  *
- * initLaunchSiteFindings checks init.ts by token, not by symbol. (A) The file
- * has exactly one node:child_process import, `import { spawn } from
- * "node:child_process"`, with one named specifier, no rename and no type-only
- * form; a bare child_process import, any other import or re-export of
- * node:child_process, and any import or re-export of node:worker_threads,
- * worker_threads, node:module or module is a finding. (B) Every identifier
- * whose text is `spawn`, other than that import specifier, is the direct
- * callee of a non-optional call with exactly three arguments, none spread, an
- * array literal first and an object literal without a spread second; every
- * other `spawn` token is a finding. (C) No identifier or string literal may
- * read require, Bun, exec, execSync, execFile, execFileSync, fork, spawnSync,
- * createRequire or getBuiltinModule, and no string literal outside the import
- * in A may contain child_process or worker_threads. (D) Exactly one accepted
- * call is the MCP smoke call, matching its exact text, and only that call is
- * exempt from the check that argument 2's env is buildInitDirectLaunch's.
+ * initLaunchSiteFindings checks init.ts's rules A-D by token, not by symbol.
+ * (A) Among the top-level static import, import-equals and export-from
+ * declarations, and every dynamic import() call, the file has exactly one
+ * node:child_process import, `import { spawn } from "node:child_process"`,
+ * with one named specifier, no rename and no type-only form; a bare
+ * child_process import, any other import or re-export of node:child_process,
+ * and any import or re-export of node:worker_threads, worker_threads,
+ * node:module or module is a finding. (B) Every identifier whose text is
+ * `spawn`, other than that import specifier, is the direct callee of a
+ * non-optional call with exactly three arguments, none spread, the second
+ * argument (an array literal) and the third (an object literal without a
+ * spread); every other `spawn` token is a finding. (C) No identifier or string
+ * literal may read require, Bun, exec, execSync, execFile, execFileSync, fork,
+ * spawnSync, createRequire or getBuiltinModule, and no string literal outside
+ * the import in A may contain child_process or worker_threads. (D) Exactly one
+ * accepted call is the MCP smoke call, an AST shape where only the order of
+ * the two option properties and of the two named env properties may vary, and
+ * the sole process.env spread comes first; identifier and string-literal
+ * property names are both accepted. Only that call is exempt from the check
+ * that argument 2's env is buildInitDirectLaunch's.
  * The guard checks the launch sites in this file against an accidental
  * unauthenticated launch; it does not sandbox adversarial code.
  * The launchd HARPER_SET_CONFIG is initHarperSetConfig's string handed
@@ -418,10 +423,10 @@ const BANNED_NAMES: ReadonlySet<string> = new Set([
 /** The module names that provide the launch function. */
 const CHILD_PROCESS_MODULES: ReadonlySet<string> = new Set(["node:child_process", "child_process"]);
 
-/** Rule A's result: its findings, the accepted `spawn` import specifier, and that import's module specifier. */
+/** Rule A's result: its findings and the candidate `spawn` import specifier, possibly with findings. */
 interface ImportShape {
   findings: string[];
-  /** The `spawn` specifier of the one node:child_process import, when that import carries exactly that one specifier. */
+  /** The candidate `spawn` specifier of the node:child_process import, possibly with findings. */
   spawnSpecifier?: ts.Identifier;
   /** The module specifier of that import, which rule C exempts. */
   moduleSpecifier?: ts.StringLiteral;
@@ -490,13 +495,19 @@ function importShapeFindings(p: Parsed): ImportShape {
       }
     }
   }
+  walk(p.sf, (n) => {
+    if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      findings.push(`${at(p, n)}: a dynamic import() call`);
+    }
+  });
   if (childProcessImports !== 1) findings.push(`${p.file}: the file imports node:child_process ${childProcessImports} times, not one`);
   return childProcessImports === 1 ? { findings, spawnSpecifier, moduleSpecifier } : { findings };
 }
 
 /**
  * Rule B: every identifier whose text is `spawn`, other than that import specifier, is the direct callee of a non-optional
- * call with exactly three arguments, none spread, an array literal first and an object literal without a spread second.
+ * call with exactly three arguments, none spread, the second argument (an array literal) and the third (an object literal
+ * without a spread).
  */
 function spawnTokenFindings(p: Parsed, spawnSpecifier: ts.Identifier | undefined): { findings: string[]; calls: ts.CallExpression[] } {
   const findings: string[] = [];
@@ -548,7 +559,10 @@ function spawnTokenFindings(p: Parsed, spawnSpecifier: ts.Identifier | undefined
   return { findings, calls };
 }
 
-/** Rule C: no identifier or string literal names a launcher, and no string outside the import in A names child_process or worker_threads. */
+/**
+ * Rule C: no identifier or string literal is one of require, Bun, exec, execSync, execFile, execFileSync, fork, spawnSync,
+ * createRequire or getBuiltinModule; no string literal outside the import in A contains child_process or worker_threads.
+ */
 function bannedNameFindings(p: Parsed, allowedImport: ts.StringLiteral | undefined): string[] {
   const findings: string[] = [];
   walk(p.sf, (n) => {
@@ -569,8 +583,10 @@ function bannedNameFindings(p: Parsed, allowedImport: ts.StringLiteral | undefin
 }
 
 /**
- * Rule D: `call` is exactly `spawn("npx", ["-y", mcpServerSpec()], { env: { ...process.env, FLAIR_AGENT_ID: agentId,
- * FLAIR_URL: httpUrl }, stdio: ["pipe", "pipe", "pipe"] })`; the two named env properties may appear in either order.
+ * Rule D: `call` is the MCP smoke call when it is `spawn("npx", ["-y", mcpServerSpec()], { env: { ...process.env,
+ * FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl }, stdio: ["pipe", "pipe", "pipe"] })`, an AST shape where only the order
+ * of the two option properties and of the two named env properties may vary, and the sole process.env spread comes first;
+ * identifier and string-literal property names are both accepted.
  */
 function isMcpSmokeCall(call: ts.CallExpression): boolean {
   if (!ts.isIdentifier(call.expression) || call.expression.text !== "spawn") return false;
@@ -589,8 +605,10 @@ function isMcpSmokeCall(call: ts.CallExpression): boolean {
   const spreads = env.properties.filter(ts.isSpreadAssignment);
   if (spreads.length !== 1) return false;
   const spread = spreads[0];
-  if (!ts.isPropertyAccessExpression(spread.expression) || spread.expression.name.text !== "env" ||
-    !ts.isIdentifier(spread.expression.expression) || spread.expression.expression.text !== "process") return false;
+  if (env.properties[0] !== spread) return false;
+  if (!ts.isPropertyAccessExpression(spread.expression) || spread.expression.questionDotToken ||
+    spread.expression.name.text !== "env" || !ts.isIdentifier(spread.expression.expression) ||
+    spread.expression.expression.text !== "process") return false;
   const wanted = new Map<string, string>([["FLAIR_AGENT_ID", "agentId"], ["FLAIR_URL", "httpUrl"]]);
   const seen = new Set<string>();
   for (const member of env.properties) {
@@ -616,7 +634,7 @@ function identifiersNamed(p: Parsed, name: string): ts.Identifier[] {
 }
 
 /**
- * init.ts: rules A-D, and every accepted `spawn` call except the one exact MCP smoke call takes buildInitDirectLaunch's
+ * init.ts: rules A-D, and every accepted `spawn` call except the one MCP smoke call takes buildInitDirectLaunch's
  * environment as argument 2's `env`, directly or spread into one object with no authentication input added.
  */
 function launchFindings(p: Parsed): string[] {
@@ -854,7 +872,7 @@ function plistWriterFindings(p: Parsed): string[] {
 /**
  * Findings, each naming a file (and the line when it is anchored to a node),
  * against init's launch sites: in init.ts, rules A-D below, and every accepted
- * spawn call except the one exact MCP smoke call takes buildInitDirectLaunch's
+ * spawn call except the one MCP smoke call takes buildInitDirectLaunch's
  * environment (directly or spread into one object with no authentication input
  * added); the launchd HARPER_SET_CONFIG is initHarperSetConfig's string and is
  * used only as registerInitLaunchdService's write.setConfig. In cli.ts,
