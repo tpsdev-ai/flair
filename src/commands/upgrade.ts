@@ -592,13 +592,13 @@ export async function createDataSnapshot(
   // Set immediately after openSync creates the temporary file; cleared once it is renamed.
   let tempCreated = false;
   try {
-    // Create the file owner-only up front (mode 0600) — the archive can
-    // contain 0600 key/admin-pass material, and the rename preserves this
-    // inode's mode, so the final file is never broader than this for a
-    // moment when the snapshot directory and every directory above it can be
-    // written only by their owners; ensureSafeSnapshotRoot checks the
-    // snapshot directory itself (its owner and write bits where
-    // process.getuid exists), not its parents.
+    // On POSIX systems the temporary file is created with mode 0600 before
+    // any data is written, and the archive keeps that mode through the
+    // rename, provided every directory on the snapshot path, after symlinks
+    // are resolved, is owned by the invoking user or by root and is writable
+    // only by its owner, for the whole write. createDataSnapshot checks only
+    // the snapshot directory itself; it does not check the directories above
+    // it.
     const fd = openSync(tempPath, "wx", 0o600);
     tempCreated = true;
     closeTemp(fd);

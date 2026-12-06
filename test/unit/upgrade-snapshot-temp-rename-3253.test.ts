@@ -12,7 +12,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
+  chmodSync, closeSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
   symlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,6 +39,7 @@ if (foreignOwnedDir === null) {
 }
 if (uid === undefined) {
   console.log("skipping the 0777 and 0770 cases: process.getuid is missing");
+  console.log("skipping the mode-at-creation case: process.getuid is missing");
 }
 
 // The names `snapshot list` and pruneOldSnapshots read.
@@ -179,9 +180,10 @@ describe("createDataSnapshot — temp file + rename (#3253)", () => {
     expect(readdirSync(snapshotRoot)).toEqual([name]);
   });
 
-  // (f) The real readers, `flair snapshot list --json` (spawned with HOME
-  // isolated), pruneOldSnapshots and buildRecoveryLines, skip a leftover
-  // temporary file next to three good snapshots.
+  // (f) The real readers, `flair snapshot list --json` (spawned with HOME and
+  // USERPROFILE set to the fixture directory), pruneOldSnapshots and
+  // buildRecoveryLines, skip a leftover temporary file next to three good
+  // snapshots.
   test("a leftover temporary file is not listed, counted, pruned or offered for restore", () => {
     const dir = join(root, ".flair", "upgrade-snapshots");
     mkdirSync(dir, { recursive: true });
@@ -199,10 +201,12 @@ describe("createDataSnapshot — temp file + rename (#3253)", () => {
     const list = spawnSync(process.execPath, [CLI, "snapshot", "list", "--json"], {
       encoding: "utf8",
       timeout: 20_000,
-      env: { ...process.env, HOME: root },
+      env: { ...process.env, HOME: root, USERPROFILE: root },
     });
     expect(list.status, `${list.stderr}`).toBe(0);
-    const rows = JSON.parse(list.stdout) as Array<{ file: string }>;
+    const rows = JSON.parse(list.stdout) as Array<{ file: string; path: string }>;
+    // The child read the fixture directory.
+    expect(rows.map((r) => r.path).sort()).toEqual(goodNames.map((name) => join(dir, name)).sort());
     expect(rows.map((r) => r.file).sort()).toEqual([...goodNames].sort());
 
     expect(pruneOldSnapshots(3, dir)).toEqual([]);
@@ -404,5 +408,24 @@ describe("createDataSnapshot — temp file + rename (#3253)", () => {
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toBe("refusing an empty snapshot directory path; pass the directory to write the snapshot to");
     expect(readdirSync(cwdDir)).toEqual([]);
+  });
+
+  // (j) The mode at creation, read from the real temporary descriptor in the
+  // close hook, which runs before tar writes to the file.
+  test.skipIf(uid === undefined)("the temporary file is mode 0600 and empty when it is created", async () => {
+    writeFileSync(join(dataDir, "harper-config.yaml"), "some: config\n");
+    const atCreation: Array<{ mode: number; size: number }> = [];
+    setDataSnapshotFsForTests({
+      close: (fd) => {
+        const st = fstatSync(fd);
+        atCreation.push({ mode: st.mode & 0o777, size: st.size });
+        closeSync(fd);
+      },
+    });
+
+    const { path: snapshotPath } = await createDataSnapshot(dataDir, snapshotRoot);
+
+    expect(atCreation).toEqual([{ mode: 0o600, size: 0 }]);
+    expect(readdirSync(snapshotRoot)).toEqual([basename(snapshotPath)]);
   });
 });
