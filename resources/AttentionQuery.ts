@@ -84,6 +84,7 @@ import { withDetachedTxn } from "./table-helpers.js";
 import { checkRateLimit, rateLimitResponse } from "./rate-limiter.js";
 import { wrapUntrusted } from "./content-safety.js";
 import { getPresenceRoster } from "./presence-internal.js";
+import { closedSkillPayloadReadable } from "./skill-version-write.js";
 
 // ─── Tunables ─────────────────────────────────────────────────────────────────
 
@@ -179,13 +180,21 @@ async function queryMemory(ctx: any, entity: string, auth: AgentAuthVerdict): Pr
     select: [
       "id", "agentId", "content", "summary", "subject", "tags", "durability",
       "visibility", "createdAt", "updatedAt", "entities", "_safetyFlags",
+      // The fields the skill-version read rule needs: a projection without
+      // them would make an already-retained version look open-live.
+      "archived", "validTo", "expiresAt", "skillSubjectId",
     ],
   };
   const rows = withDetachedTxn(ctx, () => (databases as any).flair.Memory.search(query));
 
   const callerAgent = auth.kind === "agent" ? auth.agentId : undefined;
+  // The read rule Memory.get and search apply to retained skill versions: a
+  // non-admin agent does not receive a retained skill version through this
+  // cross-agent path. Open rows pass.
+  const enforceClosedSkill = auth.kind === "agent" && !auth.isAdmin;
   const hits: MemoryHit[] = [];
   for await (const r of rows as AsyncIterable<any>) {
+    if (enforceClosedSkill && callerAgent !== undefined && !(await closedSkillPayloadReadable(r, callerAgent))) continue;
     const isFlagged = Array.isArray(r._safetyFlags) && r._safetyFlags.length > 0;
     const fromOther = callerAgent !== undefined && r.agentId !== callerAgent;
     hits.push({
