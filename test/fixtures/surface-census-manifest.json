@@ -359,12 +359,24 @@
       "requiredScope": "memory:read",
       "forms": {
         "native-text": {
-          "disposition": "deferred",
-          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+          "disposition": "exercised",
+          "witness": "HTTP 200 result: a memory:read token mapped to an agent returns that agent's entry for a committed key, also for keys of 256 BMP, 256 non-BMP and 129 non-BMP characters (the bound counts Unicode code points, as on the other transport); an empty, over-bound or non-string key gets JSON-RPC error -32602 (invalid arguments)",
+          "cases": [
+            "mcp:tools/call:soul_get-own-key",
+            "mcp:tools/call:soul_get-invalid-key-refused",
+            "stdio:tools/call:soul_get-key-bound-matches-native"
+          ],
+          "deferred": "other credential kinds (an administrator-role agent, an unmapped subject) are deferred to the output-form coverage checks"
         },
         "native-structured": {
-          "disposition": "deferred",
-          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+          "disposition": "exercised",
+          "witness": "HTTP 200 result: a memory:read token mapped to an agent returns that agent's entry for a committed key, also for keys of 256 BMP, 256 non-BMP and 129 non-BMP characters (the bound counts Unicode code points, as on the other transport); an empty, over-bound or non-string key gets JSON-RPC error -32602 (invalid arguments)",
+          "cases": [
+            "mcp:tools/call:soul_get-own-key",
+            "mcp:tools/call:soul_get-invalid-key-refused",
+            "stdio:tools/call:soul_get-key-bound-matches-native"
+          ],
+          "deferred": "other credential kinds (an administrator-role agent, an unmapped subject) are deferred to the output-form coverage checks"
         }
       }
     },
@@ -592,8 +604,14 @@
       "selected": "invalid arguments refused",
       "forms": {
         "stdio-text": {
-          "disposition": "deferred",
-          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+          "disposition": "exercised",
+          "witness": "tools/call as an Ed25519 agent returns that agent's value for a committed key, also for keys of 256 BMP, 256 non-BMP and 129 non-BMP characters (the bound counts Unicode code points, as on the other transport); an empty, over-bound or non-string key gets an error result carrying MCP error -32602 (input validation)",
+          "cases": [
+            "stdio:tools/call:soul_get-own-key",
+            "stdio:tools/call:soul_get-invalid-key-refused",
+            "stdio:tools/call:soul_get-key-bound-matches-native"
+          ],
+          "deferred": "other credential kinds are deferred to the output-form coverage checks"
         }
       }
     },

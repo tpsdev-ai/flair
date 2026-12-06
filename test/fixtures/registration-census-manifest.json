@@ -578,13 +578,20 @@
             "Credential:get:admin-other",
             "Credential:get:other-refused",
             "Credential:get:anonymous",
-            "Credential:get:deactivated"
+            "Credential:get:deactivated",
+            "Credential:get:collection-own",
+            "Credential:get:collection-admin",
+            "Credential:get:collection-token-hash-refused",
+            "Credential:get:collection-unlisted-query-refused",
+            "Credential:get:collection-listed-query",
+            "Credential:get:collection-anonymous",
+            "Credential:get:collection-deactivated"
           ],
           "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
         },
         "search": {
           "cases": [],
-          "deferred": "the collection read is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+          "deferred": "the collection read cases are listed under get, which answers a collection request through search; other output forms and credential kinds are deferred to the output-form coverage checks"
         },
         "post": {
           "cases": [
@@ -2500,6 +2507,7 @@
       "dist/resources/client-version-gate.js": [],
       "dist/resources/collision-lib.js": [],
       "dist/resources/content-safety.js": [],
+      "dist/resources/credential-collection-query.js": [],
       "dist/resources/dcr-gate.js": [],
       "dist/resources/dedup-cluster.js": [],
       "dist/resources/dedup.js": [],
