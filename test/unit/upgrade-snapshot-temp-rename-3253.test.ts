@@ -12,7 +12,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, closeSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
+  chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
   symlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -294,7 +294,7 @@ describe("createDataSnapshot — temp file + rename (#3253)", () => {
 
     expect(err).toBeInstanceOf(Error);
     const message = (err as Error).message;
-    expect(message).toStartWith(`refusing snapshot directory "${link}" (owner uid ${uid}, mode `);
+    expect(message).toStartWith(`refusing snapshot directory "${link}" (owner uid ${lstatSync(link).uid}, mode `);
     expect(message).toEndWith(`: it is a symbolic link; remove the link and run mkdir -m 700 "${link}"`);
     expect(readdirSync(target)).toEqual([]);
   });
@@ -308,7 +308,7 @@ describe("createDataSnapshot — temp file + rename (#3253)", () => {
 
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toBe(
-      refusal(notADir, uid as number, "600", "it is not a directory; move it aside so the next snapshot can create the directory"),
+      refusal(notADir, lstatSync(notADir).uid, (lstatSync(notADir).mode & 0o777).toString(8).padStart(3, "0"), "it is not a directory; move it aside so the next snapshot can create the directory"),
     );
     expect(readFileSync(notADir, "utf8")).toBe("not a directory");
   });
@@ -326,7 +326,7 @@ describe("createDataSnapshot — temp file + rename (#3253)", () => {
 
     expect(err).toBeInstanceOf(Error);
     const message = (err as Error).message;
-    expect(message).toStartWith(`refusing snapshot directory "${link}" (owner uid ${uid}, mode `);
+    expect(message).toStartWith(`refusing snapshot directory "${link}" (owner uid ${lstatSync(link).uid}, mode `);
     expect(message).toEndWith(`: it is a symbolic link; remove the link and run mkdir -m 700 "${link}"`);
     expect(readdirSync(target)).toEqual([]);
   }
@@ -373,7 +373,7 @@ describe("createDataSnapshot — temp file + rename (#3253)", () => {
 
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toBe(
-      refusal(notADir, uid as number, "600", "it is not a directory; move it aside so the next snapshot can create the directory"),
+      refusal(notADir, lstatSync(notADir).uid, (lstatSync(notADir).mode & 0o777).toString(8).padStart(3, "0"), "it is not a directory; move it aside so the next snapshot can create the directory"),
     );
     expect(readFileSync(notADir, "utf8")).toBe("not a directory");
   });
