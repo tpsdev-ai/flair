@@ -1,0 +1,1 @@
+- **The MCP endpoint rejects OAuth tokens whose subject the authorization server quarantined, with 401 invalid_token.**

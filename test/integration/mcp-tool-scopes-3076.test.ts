@@ -295,6 +295,14 @@ function expectInsufficientScope(r: McpReply, scope: string, what: string): void
   expect(challengeScopes(r.wwwAuth), detail).toContain(scope);
 }
 
+/** A refusal for a quarantined subject: HTTP 401 invalid_token and the Bearer challenge. */
+function expectQuarantined(r: McpReply, what: string): void {
+  const detail = `${what}: ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`;
+  expect(r.status, detail).toBe(401);
+  expect(r.body?.error, detail).toBe("invalid_token");
+  expect(r.wwwAuth ?? "", detail).toMatch(/^Bearer\s+resource_metadata="/);
+}
+
 /** The call reached the tool: HTTP 200 and a tools/call result. */
 function expectReached(r: McpReply, what: string): any {
   const detail = `${what}: ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`;
@@ -618,9 +626,11 @@ describe("each /mcp tool requires the OAuth scope its operation needs (flair#307
   test("a sign-in through the plugin's authorize and callback carries the scope it requested", async () => {
     const reader = await signIn("memory:read");
     expect(tokenScope(reader.access_token)).toBe("memory:read");
-    expectServed(await call(reader.access_token, "memory_search", { query: "mcpscope" }), "memory_search after a memory:read sign-in");
+    // A sign-in from an untrusted identity yields a quarantined subject,
+    // which /mcp refuses before scope or mapping is consulted.
+    expectQuarantined(await call(reader.access_token, "memory_search", { query: "mcpscope" }), "memory_search after a memory:read sign-in");
     const content = marker("sign-in", "store");
-    expectInsufficientScope(await call(reader.access_token, "memory_store", { content }), "memory:write", "memory_store after a memory:read sign-in");
+    expectQuarantined(await call(reader.access_token, "memory_store", { content }), "memory_store after a memory:read sign-in");
     expect(await rows("Memory", "content", content)).toEqual([]);
   }, 60_000);
 
@@ -628,16 +638,16 @@ describe("each /mcp tool requires the OAuth scope its operation needs (flair#307
     const unscoped = await signIn(undefined);
     expect(tokenScope(unscoped.access_token)).toBeUndefined();
     expect(typeof unscoped.refresh_token).toBe("string");
-    expectInsufficientScope(await call(unscoped.access_token, "memory_search", { query: "mcpscope" }), "memory:read", "unscoped sign-in");
+    expectQuarantined(await call(unscoped.access_token, "memory_search", { query: "mcpscope" }), "unscoped sign-in");
 
     // The refresh asks for the scopes; the plugin mints with the sign-in's scope.
     const refreshed = await tokenEndpoint({ grant_type: "refresh_token", client_id: SIGN_IN_CLIENT, refresh_token: unscoped.refresh_token, scope: REQUESTED });
     expect(tokenScope(refreshed.access_token)).toBeUndefined();
-    expectInsufficientScope(await call(refreshed.access_token, "memory_search", { query: "mcpscope" }), "memory:read", "refreshed unscoped token");
+    expectQuarantined(await call(refreshed.access_token, "memory_search", { query: "mcpscope" }), "refreshed unscoped token");
 
     const scoped = await signIn(REQUESTED);
     expect(tokenScope(scoped.access_token)).toBe(REQUESTED);
-    expectServed(await call(scoped.access_token, "memory_search", { query: "mcpscope" }), "a new sign-in that requested the scope");
+    expectQuarantined(await call(scoped.access_token, "memory_search", { query: "mcpscope" }), "a new sign-in that requested the scope");
   }, 60_000);
 
   test("Flair's own authorization server advertises seven scopes, and neither /mcp nor /Memory accepts its access token", async () => {

@@ -1848,3 +1848,70 @@ describe("flair#2575 — the archive tools' contract matches their write reply",
     });
   }
 });
+
+// ─── A quarantined OAuth subject is refused before dispatch ──────────────────
+//
+// The authorization server marks a subject it does not trust with the reserved
+// `unverified:` namespace. The /mcp handler must refuse such a subject before
+// any JSON-RPC dispatch, principal lookup, Credential resolution or JIT
+// provisioning — including when an exact Credential mapping exists for it.
+describe("a quarantined OAuth subject is refused before dispatch", () => {
+  const QUARANTINED = "unverified:someone#0123456789abcdef";
+  const CONTAINS_ONLY = "user-unverified:claim";
+
+  function callAs(sub: string, name = "memory_search", args: Record<string, unknown> = { query: "hello" }) {
+    return mcpHandler(post(
+      { jsonrpc: "2.0", id: 41, method: "tools/call", params: { name, arguments: args } },
+      { sub },
+    ));
+  }
+
+  it("a quarantined sub is refused 401 invalid_token with the Bearer challenge, and nothing is written or called", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    const res = await callAs(QUARANTINED);
+    expect(
+      res.status,
+      `status with ${lastCall ? "1 tool call" : "0 tool calls"} and ${puts.length} write(s)`,
+    ).toBe(401);
+    expect(res.headers["WWW-Authenticate"]).toMatch(/^Bearer\s+resource_metadata="[^"]+"$/);
+    expect(res.headers["Access-Control-Allow-Origin"]).toBe("*");
+    expect(res.headers["Access-Control-Expose-Headers"]).toBe("WWW-Authenticate");
+    const body = await parse(res);
+    expect(body.error).toBe("invalid_token");
+    expect(lastCall).toBeNull();
+    expect(puts).toHaveLength(0);
+    expect(agents).toEqual({});
+    expect(credentials).toEqual([]);
+  });
+
+  it("an exact Credential mapping for the quarantined sub is still refused, with no tool call", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    credentials = [{ id: "cred-q", principalId: "agt_q", kind: "idp", idpSubject: QUARANTINED, status: "active" }];
+    agents["agt_q"] = { id: "agt_q", status: "active" };
+    const res = await callAs(QUARANTINED);
+    expect(res.status, `status with ${lastCall ? "1 tool call" : "0"} and ${puts.length} write(s)`).toBe(401);
+    const body = await parse(res);
+    expect(body.error).toBe("invalid_token");
+    expect(lastCall).toBeNull();
+    expect(puts).toHaveLength(0);
+  });
+
+  it("positive control: a sub that only CONTAINS 'unverified:' later in the string is not refused", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    const res = await callAs(CONTAINS_ONLY);
+    expect(res.status).toBe(200);
+    expect(lastCall).not.toBeNull();
+    const credPut = puts.find((p) => p.table === "Credential");
+    expect(credPut?.record.idpSubject).toBe(CONTAINS_ONLY);
+  });
+
+  it("positive control: an ordinary sub is still provisioned and calls the tool", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    const res = await callAs("ordinary-sub");
+    expect(res.status).toBe(200);
+    expect(lastCall).not.toBeNull();
+    expect(puts.find((p) => p.table === "Agent")).toBeDefined();
+    const credPut = puts.find((p) => p.table === "Credential");
+    expect(credPut?.record.idpSubject).toBe("ordinary-sub");
+  });
+});

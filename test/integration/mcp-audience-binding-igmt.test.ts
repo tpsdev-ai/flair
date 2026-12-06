@@ -46,31 +46,64 @@ async function adminOp(op: Record<string, any>): Promise<Response> {
   });
 }
 
-async function signToken(opts: { audience: string; issuer: string }): Promise<string> {
+async function signToken(opts: { audience: string; issuer: string; subject?: string; scope?: string }): Promise<string> {
   const key = await importPKCS8(privateKeyPem, "RS256");
-  return new SignJWT({ client_id: "igmt-client" })
+  return new SignJWT({ client_id: "igmt-client", ...(opts.scope ? { scope: opts.scope } : {}) })
     .setProtectedHeader({ alg: "RS256", kid: KID, typ: "at+jwt" })
     .setIssuer(opts.issuer)
     .setAudience(opts.audience)
-    .setSubject("igmt-agent")
+    .setSubject(opts.subject ?? "igmt-agent")
     .setExpirationTime("5m")
     .sign(key);
 }
 
 async function postMcp(token: string): Promise<{ status: number; wwwAuth: string | null; body: string }> {
+  return postMcpBody(token, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+}
+
+async function postMcpBody(token: string, payload: unknown): Promise<{ status: number; wwwAuth: string | null; body: string }> {
   const res = await fetch(`${harper.httpURL}/mcp`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    body: JSON.stringify(payload),
   });
   return {
     status: res.status,
     wwwAuth: res.headers.get("www-authenticate"),
     body: await res.text(),
   };
+}
+
+async function adminSearch(table: string, attribute: string, value: string): Promise<any[]> {
+  const res = await fetch(harper.opsURL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: basicHeader() },
+    body: JSON.stringify({
+      operation: "search_by_value",
+      database: "flair",
+      table,
+      search_attribute: attribute,
+      search_value: value,
+      get_attributes: ["*"],
+    }),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`admin search ${table}.${attribute} -> HTTP ${res.status}: ${text.slice(0, 300)}`);
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new Error(`admin search ${table}.${attribute} answered a body that is not JSON: ${text.slice(0, 300)}`);
+  }
+  if (!Array.isArray(body)) throw new Error(`admin search ${table}.${attribute} answered a non-list: ${text.slice(0, 300)}`);
+  return body;
+}
+
+async function allAgents(): Promise<any[]> {
+  return adminSearch("Agent", "id", "*");
 }
 
 describe("MCP audience binding (ops-igmt) — executed must-fail", () => {
@@ -89,6 +122,7 @@ describe("MCP audience binding (ops-igmt) — executed must-fail", () => {
       serverEnv: {
         FLAIR_MCP_OAUTH: "true",
         FLAIR_MCP_ISSUER: ISSUER,
+        FLAIR_MCP_JIT_PROVISION: "1",
         OAUTH_GITHUB_CLIENT_ID: "audience-binding-client",
         OAUTH_GITHUB_CLIENT_SECRET: "audience-binding-secret",
         OAUTH_GITHUB_REDIRECT_URI: `${ISSUER}/oauth`,
@@ -141,5 +175,47 @@ describe("MCP audience binding (ops-igmt) — executed must-fail", () => {
     expect(r.status).toBe(401);
     expect(r.wwwAuth).toMatch(/^Bearer\s+resource_metadata="/);
     expect(r.body).toContain("invalid_token");
+  });
+
+  test("(4) a quarantined subject -> 401 invalid_token and no Agent or Credential row", async () => {
+    const sub = "unverified:igmt-claim#0123456789abcdef";
+    const token = await signToken({ audience: RESOURCE, issuer: ISSUER, subject: sub, scope: "memory:read" });
+    const before = await allAgents();
+    const r = await postMcpBody(token, {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "memory_search", arguments: { query: "hello" } },
+    });
+    const creds = await adminSearch("Credential", "idpSubject", sub);
+    const after = await allAgents();
+    expect(
+      r.status,
+      `status with ${creds.length} Credential row(s) and ${after.length - before.length} new Agent row(s)`,
+    ).toBe(401);
+    expect(r.wwwAuth).toMatch(/^Bearer\s+resource_metadata="/);
+    expect(r.body).toContain("invalid_token");
+    expect(creds, "no Credential row for the quarantined subject").toEqual([]);
+    expect(after, "no Agent row was created").toEqual(before);
+  });
+
+  test("(5) an ordinary subject -> accepted and provisioned (control)", async () => {
+    const sub = `igmt-ordinary-${Date.now().toString(36)}`;
+    const token = await signToken({ audience: RESOURCE, issuer: ISSUER, subject: sub, scope: "memory:read" });
+    const before = await allAgents();
+    const r = await postMcpBody(token, {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "memory_search", arguments: { query: "hello" } },
+    });
+    expect(r.status).toBe(200);
+    const creds = await adminSearch("Credential", "idpSubject", sub);
+    expect(creds).toHaveLength(1);
+    expect(creds[0].kind).toBe("idp");
+    expect(creds[0].status).toBe("active");
+    const after = await allAgents();
+    expect(after).toHaveLength(before.length + 1);
+    expect(after.map((a) => a.id)).toContain(creds[0].principalId);
   });
 });
