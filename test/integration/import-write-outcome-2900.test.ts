@@ -10,7 +10,7 @@
  * Build prerequisite: `bun run build:cli` (this file exits in beforeAll if
  * dist/cli.js is absent).
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { nodeBin } from "../helpers/node-runtime";
 import { tempDir } from "../helpers/temp-dir";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance";
 
 const CLI = join(process.cwd(), "dist", "cli.js");
 const CREATED_AT = "2026-10-01T00:00:00.000Z";
@@ -61,10 +62,23 @@ const adminAuth = () => `Basic ${btoa(`${harper.admin.username}:${harper.admin.p
 
 interface FakeReply { status: number; body: string }
 
-/** Run `run` against a local REST target that answers each PUT from `reply`. */
+// flair#3232: import's admin-password requests go through the credential
+// guard, which proves a local destination from the OS listener table. A test's
+// own REST target sits behind a Harper-shaped front (HTTP and ops ports held
+// by one Harper-shaped process) that relays its HTTP port to the target and its
+// ops port to this test's Harper, unchanged.
+const fronts = harperShapedFronts();
+afterEach(async () => {
+  await fronts.stopAll();
+});
+
+/** A Harper-shaped front for the local REST target on `port`: the base URL and ops URL to give import. */
+const frontFor = (port: number) => fronts.pair(`http://127.0.0.1:${port}`, harper.opsURL);
+
+/** Run `run` against a local REST target that answers each PUT from `reply`, through a Harper-shaped front. */
 async function withFakeRest(
   reply: (path: string) => FakeReply,
-  run: (url: string) => Promise<RunResult>,
+  run: (url: string, opsUrl: string) => Promise<RunResult>,
 ): Promise<RunResult> {
   const seen: string[] = [];
   const server = createServer((req, res) => {
@@ -79,7 +93,8 @@ async function withFakeRest(
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const address = server.address() as AddressInfo;
   try {
-    return await run(`http://127.0.0.1:${address.port}`);
+    const { url, opsUrl } = await frontFor(address.port);
+    return await run(url, opsUrl);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -123,9 +138,10 @@ function importFile(
   home: string,
   extraEnv: Record<string, string> = {},
   restUrl: string = harper.httpURL,
+  opsUrl: string = harper.opsURL,
 ): Promise<RunResult> {
   return runCli([
-    "import", exportPath, "--url", restUrl, "--ops-target", harper.opsURL, "--keys-dir", join(home, "keys"),
+    "import", exportPath, "--url", restUrl, "--ops-target", opsUrl, "--keys-dir", join(home, "keys"),
   ], home, { FLAIR_ADMIN_PASS: harper.admin.password, ...extraEnv });
 }
 
@@ -204,7 +220,8 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
     const address = stalls.address() as AddressInfo;
     let result: RunResult;
     try {
-      result = await importFile(exportPath, home, { FLAIR_REQUEST_TIMEOUT_MS: "1000" }, `http://127.0.0.1:${address.port}`);
+      const { url, opsUrl } = await frontFor(address.port);
+      result = await importFile(exportPath, home, { FLAIR_REQUEST_TIMEOUT_MS: "1000" }, url, opsUrl);
     } finally {
       stalls.closeAllConnections();
       await new Promise<void>((resolve) => stalls.close(() => resolve()));
@@ -252,7 +269,7 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
 
     const result = await withFakeRest(
       () => ({ status: 403, body: JSON.stringify({ error: `refused for ${rowValue} with key ${credentialShape}` }) }),
-      (url) => importFile(exportPath, home, { FLAIR_DEBUG: "1" }, url),
+      (url, opsUrl) => importFile(exportPath, home, { FLAIR_DEBUG: "1" }, url, opsUrl),
     );
 
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
@@ -281,7 +298,7 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
       (path) => path.includes("/Soul/")
         ? { status: 403, body: JSON.stringify({ error: `refused for ${rowValue} with key ${credentialShape}` }) }
         : { status: 400, body: JSON.stringify({ error: "invalid_durability" }) },
-      (url) => importFile(exportPath, home, {}, url),
+      (url, opsUrl) => importFile(exportPath, home, {}, url, opsUrl),
     );
 
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
@@ -302,7 +319,7 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
 
     const result = await withFakeRest(
       () => ({ status: 403, body: "" }),
-      (url) => importFile(exportPath, home, {}, url),
+      (url, opsUrl) => importFile(exportPath, home, {}, url, opsUrl),
     );
 
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
@@ -320,7 +337,7 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
 
     const result = await withFakeRest(
       () => ({ status: 500, body: JSON.stringify({ error: "soul_scope_fields_not_writable" }) }),
-      (url) => importFile(exportPath, home, {}, url),
+      (url, opsUrl) => importFile(exportPath, home, {}, url, opsUrl),
     );
 
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
@@ -339,7 +356,7 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
 
     const result = await withFakeRest(
       () => ({ status: 403, body: JSON.stringify({ error: "soul_scope_fields_not_writable" }) }),
-      (url) => importFile(exportPath, home, {}, url),
+      (url, opsUrl) => importFile(exportPath, home, {}, url, opsUrl),
     );
 
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);

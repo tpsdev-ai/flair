@@ -28,6 +28,13 @@ export const REQUIRED_CASES: readonly string[] = [
   "Credential:post:anonymous",
   "Credential:get:deactivated",
   "Credential:post:deactivated",
+  "Credential:get:collection-own",
+  "Credential:get:collection-admin",
+  "Credential:get:collection-token-hash-refused",
+  "Credential:get:collection-unlisted-query-refused",
+  "Credential:get:collection-listed-query",
+  "Credential:get:collection-anonymous",
+  "Credential:get:collection-deactivated",
   // Memory
   "Memory:get:own-private",
   "Memory:get:shared-other",
@@ -117,6 +124,12 @@ export const REQUIRED_CASES: readonly string[] = [
   // Native MCP tools/call
   "mcp:tools/call:memory_search-scoped",
   "mcp:tools/call:memory_search-unscoped-refused",
+  "mcp:tools/call:soul_get-own-key",
+  "mcp:tools/call:soul_get-invalid-key-refused",
+  // Stdio MCP tools/call
+  "stdio:tools/call:soul_get-own-key",
+  "stdio:tools/call:soul_get-invalid-key-refused",
+  "stdio:tools/call:soul_get-key-bound-matches-native",
   // A2A JSON-RPC through /a2a
   "a2a:post:exchange",
   "a2a:post:send-as-other-refused",

@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { program } from "../../src/cli.js";
 import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 const LOCAL_ID = "inst-local-2474";
 
@@ -33,7 +34,11 @@ let server: Server;
 let agentInserts: any[];
 let agents: Array<Record<string, unknown>>;
 
+/** import sends its admin credential through the guard (flair#3232); the loopback pair is proven against a simulated Harper listener. */
+let restoreGuards: () => void = () => {};
+
 beforeEach(async () => {
+  restoreGuards = simulateProvableInstances();
   tmpHome = mkdtempSync(join(tmpdir(), "flair-2474-paths-"));
   keysDir = join(tmpHome, "keys");
   agentInserts = [];
@@ -64,6 +69,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  restoreGuards();
   await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
   rmSync(tmpHome, { recursive: true, force: true });
 });

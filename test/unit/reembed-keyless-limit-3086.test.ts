@@ -223,6 +223,10 @@ for (const scenario of ["missing HTTP", "missing ops", "missing both", "unavaila
     if (expected === 0) {
       expect(output).not.toContain("different instance ids");
       expect(requests).toEqual([]);
+    } else if (expected === 1) {
+      // flair#3232: the ops listener is read before the credentialed
+      // configuration request, so an unreadable listener table sends nothing.
+      expect(requests).toEqual([]);
     } else {
       expect(requests).toEqual(["http://127.0.0.1:7925/"]);
     }

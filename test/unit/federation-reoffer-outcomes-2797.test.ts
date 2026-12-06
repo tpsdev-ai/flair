@@ -10,6 +10,13 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import nacl from "tweetnacl";
 import { retryEntryKey } from "../../src/lib/federation-retry-row.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+
+// A Basic or Bearer header leaves only through the credential guard (flair#3232):
+// these in-process tests prove each loopback instance on a simulated listener table.
+let restoreGuards = (): void => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => restoreGuards());
 
 const origFetch = globalThis.fetch;
 const HUB = "hub-a";

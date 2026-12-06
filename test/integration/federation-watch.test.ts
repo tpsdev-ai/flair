@@ -1,5 +1,15 @@
 import { describe, expect, test, mock, beforeEach, afterEach } from "bun:test";
 import { runFederationSyncOnce, runFederationWatch } from "../../src/cli.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+
+// These cases mock fetch for an instance that is not running. An admin
+// credential leaves only through the credential guard (flair#3232), which
+// reads a simulated listener table here; the mocks still receive every request.
+let restoreGuards: () => void = () => {};
+beforeEach(() => {
+  restoreGuards = simulateProvableInstances();
+});
+afterEach(() => restoreGuards());
 
 /**
  * Await `p`, but fail with a CLEAR message if it has not settled within `ms`.

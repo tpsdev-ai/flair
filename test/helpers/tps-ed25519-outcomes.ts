@@ -29,7 +29,7 @@ export const TPS_GET_ROUTE_STATUS: Record<string, number | readonly number[]> = 
   AutoPromoteCandidates: 404,
   BootstrapMemories: 404,
   ConsolidateMemories: 404,
-  Credential: 404,
+  Credential: 200,
   FederationInstance: 403,
   FederationPair: 404,
   FederationPeers: 403,
@@ -141,6 +141,17 @@ export function assertTpsRouteOutcome(method: string, path: string, status: numb
   }
   if (status === 403) {
     expect(json()).toMatchObject({ code: "AccessViolation", title: "Unauthorized access to resource", status: 403 });
+    return;
+  }
+  if (name === "Credential") {
+    expect(status).toBe(200);
+    const rows = json();
+    expect(Array.isArray(rows)).toBe(true);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.principalId).toBe(agentId);
+      expect(row).not.toHaveProperty("tokenHash");
+    }
     return;
   }
   if (collections.has(name) || ["Presence", "MessageInbox", "MessageDeadLetter"].includes(name)) {

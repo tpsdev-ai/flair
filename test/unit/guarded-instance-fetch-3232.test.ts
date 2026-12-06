@@ -890,14 +890,15 @@ describe("intent rule: credential source x destination", () => {
 // ─── The seam itself ──────────────────────────────────────────────────────────
 
 describe("guarded fetch", () => {
-  test("every send goes out with redirect: error, whatever the caller passed", async () => {
+  test("no send follows a redirect: error unless the caller asked for manual, which hands the 3xx back unfollowed", async () => {
     const host = FakeHost.harper();
     const { calls, fetchImpl } = recorder();
     const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: host.darwin() });
     await send(`http://127.0.0.1:${HTTP_PORT}/Agent`, { ...AUTH, redirect: "follow" });
+    await send(`http://127.0.0.1:${HTTP_PORT}/Agent`, { ...AUTH });
     const remote = createGuardedInstanceFetch("--admin-pass", { httpUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925" }, { fetchImpl });
     await remote("https://host-a.example/Agent", { ...AUTH, redirect: "manual" });
-    expect(calls.map((c) => c.init.redirect)).toEqual(["error", "error"]);
+    expect(calls.map((c) => c.init.redirect)).toEqual(["error", "error", "manual"]);
   });
 
   test("a request to an origin other than the guard's two endpoints is refused", async () => {

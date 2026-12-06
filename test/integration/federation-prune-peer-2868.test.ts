@@ -26,6 +26,7 @@ import nacl from "tweetnacl";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle.js";
+import { startHarperShapedFront } from "../helpers/harper-shaped-instance.ts";
 
 const ROOT = join(import.meta.dirname ?? __dirname, "..", "..");
 const CLI_PATH = join(ROOT, "dist", "cli.js");
@@ -181,8 +182,29 @@ async function startStub(opts: { deleteStatus: number; deleteBody?: string; read
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { url, id, deleteAuth, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  // The CLI talks to a Harper-shaped front that relays every request and answer
+  // to the stub unchanged, so the credential guard (flair#3232) checks the
+  // endpoint the admin credential goes to.
+  const frontDir = mkdtempSync(join(tmpdir(), "flair-2868-front-"));
+  let front: Awaited<ReturnType<typeof startHarperShapedFront>>;
+  try {
+    front = await startHarperShapedFront(frontDir, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  } catch (err) {
+    // No caller holds the stub yet, so a front that fails to start releases it here.
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(frontDir, { recursive: true, force: true });
+    throw err;
+  }
+  return {
+    url: front.url,
+    id,
+    deleteAuth,
+    close: async () => {
+      await front.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(frontDir, { recursive: true, force: true });
+    },
+  };
 }
 
 beforeAll(async () => {

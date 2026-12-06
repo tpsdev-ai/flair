@@ -30,7 +30,7 @@ const getOutcomes: Array<[string, number | readonly number[], string]> = [
   ["AutoPromoteCandidates", 404, "resources/AutoPromoteCandidates.ts:59: no get/search/allowRead override"],
   ["BootstrapMemories", 404, "resources/MemoryBootstrap.ts:316: no get/search/allowRead override"],
   ["ConsolidateMemories", 404, "resources/MemoryConsolidate.ts:24: no get/search/allowRead override"],
-  ["Credential", 404, "resources/Credential.ts:31: allowRead allowVerified; get:103 drops target in super.get(); search:82 unused"],
+  ["Credential", 200, "resources/Credential.ts:113: allowRead allowVerified; get:191 delegates collection to owner-scoped search:170"],
   ["FederationInstance", 403, "resources/Federation.ts:262: allowRead allowAdmin refuses before get:266; no search"],
   ["FederationPair", 404, "resources/Federation.ts:459: no get/search/allowRead override"],
   ["FederationPeers", 403, "resources/Federation.ts:1024: allowRead allowAdmin refuses before get:1028; no search"],
@@ -103,6 +103,7 @@ function getBody(name: string, status: number): string {
   if (status === 400) return JSON.stringify({ error: name === "OAuthAuthorize" ? "unsupported_response_type" : `${name === "OrgEventCatchup" ? "participantId" : "agentId"} required in path: GET /${name}/{${name === "OrgEventCatchup" ? "participantId" : "agentId"}}` });
   if (name === "OAuthMetadata") return JSON.stringify({ issuer: "https://example.test", response_types_supported: ["code"] });
   if (name === "A2AAdapter" || name === "a2a") return JSON.stringify({ capabilities: { streaming: true, pushNotifications: false } });
+  if (name === "Credential") return JSON.stringify([{ id: "c1", principalId: "test-agent" }]);
   return "[]";
 }
 
@@ -151,6 +152,13 @@ for (const [method, name, body] of [
     expect(() => assertTpsRouteOutcome(method, `/${name}`, 200, poisoned, "test-agent")).toThrow();
   });
 }
+
+test("GET /Credential: rejects an empty list, a row of another principal and a row with tokenHash", () => {
+  assertTpsRouteOutcome("GET", "/Credential", 200, JSON.stringify([{ id: "c1", principalId: "test-agent" }]), "test-agent");
+  expect(() => assertTpsRouteOutcome("GET", "/Credential", 200, "[]", "test-agent")).toThrow();
+  expect(() => assertTpsRouteOutcome("GET", "/Credential", 200, JSON.stringify([{ id: "c2", principalId: "other-agent" }]), "test-agent")).toThrow();
+  expect(() => assertTpsRouteOutcome("GET", "/Credential", 200, JSON.stringify([{ id: "c3", principalId: "test-agent", tokenHash: "h" }]), "test-agent")).toThrow();
+});
 
 test("A2A POST probes request tasks/list", () => {
   for (const path of ["/A2AAdapter", "/a2a"]) {

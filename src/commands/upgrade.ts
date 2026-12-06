@@ -15,6 +15,7 @@ import { renderFleetSweepTable, sweepFleet } from "../fleet-verify.js";
 import { resolveNpmGlobalPrefix } from "../install/global-bin-path.js";
 import { defaultKeysDir } from "../lib/auth-resolve.js";
 import { classifyDaemonState, type DaemonEvidence } from "../lib/daemon-liveness.js";
+import { forgetCommandInstanceGuards } from "../lib/guarded-instance-fetch.js";
 import { renderVerifiedSummary } from "../lib/doctor-run.js";
 import { isDetached, renderDetachedWarning } from "../lib/launchd-management.js";
 import { FLAIR_MCP_PACKAGE, clearFlairCliVersionCache } from "../lib/mcp-spec.js";
@@ -223,6 +224,19 @@ function upgradeStatusSuffix(...args: any[]): any {
 
 function verifyAuthedGet(...args: any[]): any {
   return cli.verifyAuthedGet(...args);
+}
+
+/**
+ * Restart a plain tree's systemd units (upgrade's restart and its rollback).
+ * The restarted instance is a new process, so this command's next credentialed
+ * request checks it afresh (flair#3232). `restart` is a test seam.
+ */
+export function restartTreeUnits(
+  units: Parameters<typeof restartSystemdUnits>[0],
+  restart: (units: Parameters<typeof restartSystemdUnits>[0]) => void = restartSystemdUnits,
+): void {
+  restart(units);
+  forgetCommandInstanceGuards();
 }
 
 /**
@@ -1914,7 +1928,7 @@ program
       try {
         if (treePlan && treePlan.systemdUnits.length > 0) {
           console.log(`  (restarting systemd unit: ${treePlan.systemdUnits.map((u) => u.name).join(", ")})`);
-          restartSystemdUnits(treePlan.systemdUnits);
+          restartTreeUnits(treePlan.systemdUnits);
         } else {
           await restartAfterUpgrade(port, upgradeDataDir, rolledBackCli.ok ? rolledBackCli : null);
         }
@@ -2003,7 +2017,7 @@ program
     try {
       if (treePlan && treePlan.systemdUnits.length > 0) {
         console.log(`  (restarting systemd unit: ${treePlan.systemdUnits.map((u) => u.name).join(", ")})`);
-        restartSystemdUnits(treePlan.systemdUnits);
+        restartTreeUnits(treePlan.systemdUnits);
         restartWasDelegated = true;
         console.log("✅ Flair restarted (systemd unit)");
       } else {

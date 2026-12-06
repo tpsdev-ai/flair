@@ -8,8 +8,9 @@
  * Before this fix, `flair reembed` failed with "Admin password required" when
  * FLAIR_ADMIN_PASS was set to an empty string in the environment.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { authedRequest, envAdminPass } from "../../src/lib/auth-resolve.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 const savedFlairPass = process.env.FLAIR_ADMIN_PASS;
 const savedHdbPass = process.env.HDB_ADMIN_PASSWORD;
@@ -87,6 +88,12 @@ describe("envAdminPass helper truth table (#3093)", () => {
 });
 
 describe("authedRequest tier 2 — empty FLAIR_ADMIN_PASS fallback (#3093)", () => {
+  // The Basic header leaves only through the credential guard (flair#3232):
+  // a loopback instance the guard proves on a simulated listener table.
+  let restoreGuards: () => void;
+  beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+  afterEach(() => restoreGuards());
+
   test("treats empty FLAIR_ADMIN_PASS as unset and falls back to HDB_ADMIN_PASSWORD", async () => {
     delete process.env.FLAIR_TOKEN;
     process.env.FLAIR_ADMIN_USER = "admin";
@@ -102,7 +109,7 @@ describe("authedRequest tier 2 — empty FLAIR_ADMIN_PASS fallback (#3093)", () 
     }) as typeof fetch;
 
     try {
-      await authedRequest("GET", "/HealthDetail", undefined, { baseUrl: "http://127.0.0.1:19999" });
+      await authedRequest("GET", "/HealthDetail", undefined, { baseUrl: "http://127.0.0.1:19999", opsUrl: "http://127.0.0.1:19998" });
       const expectedBasic = `Basic ${Buffer.from("admin:hdb-fallback-pass").toString("base64")}`;
       expect(capturedAuth).toBe(expectedBasic);
     } finally {
@@ -125,7 +132,7 @@ describe("authedRequest tier 2 — empty FLAIR_ADMIN_PASS fallback (#3093)", () 
     }) as typeof fetch;
 
     try {
-      await authedRequest("GET", "/HealthDetail", undefined, { baseUrl: "http://127.0.0.1:19999" });
+      await authedRequest("GET", "/HealthDetail", undefined, { baseUrl: "http://127.0.0.1:19999", opsUrl: "http://127.0.0.1:19998" });
       const expectedBasic = `Basic ${Buffer.from("admin:flair-preferred-pass").toString("base64")}`;
       expect(capturedAuth).toBe(expectedBasic);
     } finally {

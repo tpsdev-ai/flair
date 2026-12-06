@@ -35,6 +35,7 @@ import {
   emitIdentityOverrideNotice,
   resetIdentityOverrideNotices,
 } from "../../src/lib/auth-resolve.ts";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 // ─── Layer 1: the pure predicate — signer IS the named identity, or not? ─────
 
@@ -83,9 +84,14 @@ describe("describeIdentityOverride — names the substitution, or null when the 
 
 interface CapturedRequest { method: string; path: string; authorization: string | undefined }
 
+// The CLI talks to a Harper-shaped front that relays to the mock, so the
+// credential guard (flair#3232) proves the endpoint the admin credential goes to.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
+
 function startMockFlairServer(): Promise<{ server: Server; url: string; requests: CapturedRequest[] }> {
   const requests: CapturedRequest[] = [];
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       requests.push({ method: req.method ?? "", path: req.url ?? "", authorization: req.headers.authorization });
       if (req.url === "/Health") {
@@ -99,10 +105,16 @@ function startMockFlairServer(): Promise<{ server: Server; url: string; requests
         memoriesIncluded: 0, memoriesTruncated: 0,
       }));
     });
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(0, "127.0.0.1", async () => {
       const addr = server.address();
       const port = typeof addr === "object" && addr ? addr.port : 0;
-      resolve({ server, url: `http://127.0.0.1:${port}`, requests });
+      // A front that fails to start rejects the setup and closes the mock (nothing else owns it yet).
+      try {
+        resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`), requests });
+      } catch (err) {
+        server.close();
+        reject(err);
+      }
     });
   });
 }

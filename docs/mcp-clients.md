@@ -306,7 +306,7 @@ Clients on this page talk to the stdio server `@tpsdev-ai/flair-mcp`. Its `tools
 | `relationship_store` | Assert a subject-predicate-object triple (for example "nathan manages flair"). Asserting the same triple again updates that row |
 | `bootstrap` | Session-start context: soul, memories, and predicted context. Pass `subjects` for predictive loading |
 | `soul_set` | Advertised as setting a soul entry. Verified administrator Basic credentials are accepted; Ed25519 agent calls, including this tool's, are refused. Operators use `flair soul set` |
-| `soul_get` | Get a soul entry |
+| `soul_get` | Get a soul entry. `key` is 1 to 256 Unicode code points; an empty, longer or non-string key gets an argument error (-32602) |
 | `flair_workspace_set` | Set this agent's workspace state (ref, label, provider, task, phase, summary) in the Office Space |
 | `flair_orgevent` | Publish an org-wide coordination event (claim, release, or status), attributed to the caller |
 | `flair_catchup` | Drain this agent's own org-event catch-up feed. Page with `after`; advance the watermark with `ack` |

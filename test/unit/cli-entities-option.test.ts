@@ -48,6 +48,7 @@ import {
   entityFormatHint as canonicalEntityFormatHint,
   invalidEntitiesResponse,
 } from "../../resources/entity-vocab";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 const REPO_ROOT = join(import.meta.dirname ?? __dirname, "..", "..");
 
@@ -70,8 +71,13 @@ function makeTmpDir(): string {
   return dir;
 }
 
+// The CLI talks to a Harper-shaped front that relays to the mock, so the
+// credential guard (flair#3232) proves the endpoint the admin credential goes to.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
+
 function startCaptureServer(captures: Capture[]): Promise<{ server: Server; url: string }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       let body = "";
       req.on("data", (c) => (body += c));
@@ -83,9 +89,15 @@ function startCaptureServer(captures: Capture[]): Promise<{ server: Server; url:
         res.end(JSON.stringify({ ok: true, id: "mock-id" }));
       });
     });
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(0, "127.0.0.1", async () => {
       const port = (server.address() as any).port;
-      resolve({ server, url: `http://127.0.0.1:${port}` });
+      // A front that fails to start rejects the setup and closes the mock (nothing else owns it yet).
+      try {
+        resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`) });
+      } catch (err) {
+        server.close();
+        reject(err);
+      }
     });
   });
 }

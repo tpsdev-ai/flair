@@ -10,14 +10,20 @@
 import { Command } from "commander";
 import {
   addAdminPassOptions,
+  adminPassSource,
   ApiHttpError,
   ApiRequestOutcomeUnknown,
   apiErrorRawBody,
   defaultKeysDir,
-  isLocalBase,
   resolveAdminUser,
-  sendJsonRequest,
 } from "../lib/auth-resolve.js";
+import {
+  endCommandOnRefusal,
+  instanceOpsFetcher,
+  instanceTerminalRestRequest,
+  type InstanceCredential,
+  type InstanceEndpoints,
+} from "../lib/instance-credential-send.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { SOUL_SCOPE_FIELDS_REFUSAL, suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
@@ -87,20 +93,23 @@ type RowWrite =
   | { kind: "failed"; status: number | undefined; error: string | undefined }
   | { kind: "unknown"; status: number | undefined; message: string };
 
-/** Write one imported row. Only a 2xx response counts as imported. */
+/**
+ * Write one imported row. Only a 2xx response counts as imported. A guard
+ * refusal ends the command (`endCommandOnRefusal`), so no later row is tried.
+ */
 async function writeRow(
-  baseUrl: string,
+  endpoints: InstanceEndpoints,
+  credential: InstanceCredential,
   table: "Soul" | "Memory",
   row: { id: string },
-  auth: string,
 ): Promise<RowWrite> {
   try {
-    await sendJsonRequest(
-      new URL(`${baseUrl}/${table}/${encodeRecordId(row.id)}`),
+    await endCommandOnRefusal(instanceTerminalRestRequest)(
+      endpoints,
+      credential,
       "PUT",
+      `/${table}/${encodeRecordId(row.id)}`,
       row,
-      auth,
-      isLocalBase(baseUrl),
       { withholdResponseBodyDebug: true },
     );
     return { kind: "imported" };
@@ -261,8 +270,21 @@ addAdminPassOptions(
       : nacl.sign.keyPair.fromSeed(new Uint8Array(decodedSeed.subarray(0, 32))).publicKey;
     const pubKeyB64url = b64url(pubKey);
 
+    // The admin password goes only through this command's credential guard,
+    // for baseUrl and the seed's ops endpoint (flair#3232). import writes as
+    // admin, so a refusal is not replaced by an agent signature, and the first
+    // refusal ends the command.
+    const endpoints: InstanceEndpoints = {
+      httpUrl: baseUrl,
+      opsUrl: typeof seedOpsTarget === "string" ? seedOpsTarget : `http://127.0.0.1:${seedOpsTarget}`,
+    };
+    const credential: InstanceCredential = {
+      scheme: "basic", user: resolveAdminUser(opts.adminUser), secret: adminPass, source: adminPassSource(adminPass),
+    };
+
     // Register agent via ops API (remote when --url/--ops-target points off-box)
-    await seedAgentWithLocalHome(seedOpsTarget, agentId, pubKeyB64url, resolveAdminUser(opts.adminUser), adminPass);
+    await seedAgentWithLocalHome(seedOpsTarget, agentId, pubKeyB64url, resolveAdminUser(opts.adminUser), undefined, undefined,
+      endCommandOnRefusal(instanceOpsFetcher(endpoints, credential)));
     console.log(
       typeof seedOpsTarget === "string"
         ? `  Agent registered (ops: ${seedOpsTarget})`
@@ -270,14 +292,13 @@ addAdminPassOptions(
     );
 
     // Restore souls before memories: refuseLearnedSoulWrite matches Memory text.
-    const auth = `Basic ${Buffer.from(`${resolveAdminUser(opts.adminUser)}:${adminPass}`).toString("base64")}`;
     let soulCount = 0;
     let memCount = 0;
     let failedCount = 0;
     let unknownCount = 0;
 
     for (const soul of data.souls ?? []) {
-      const outcome = await writeRow(baseUrl, "Soul", soul, auth);
+      const outcome = await writeRow(endpoints, credential, "Soul", soul);
       if (outcome.kind === "imported") {
         soulCount++;
         continue;
@@ -305,7 +326,7 @@ addAdminPassOptions(
     }
 
     for (const mem of data.memories ?? []) {
-      const outcome = await writeRow(baseUrl, "Memory", mem, auth);
+      const outcome = await writeRow(endpoints, credential, "Memory", mem);
       if (outcome.kind === "imported") {
         memCount++;
         continue;

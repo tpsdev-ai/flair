@@ -8,13 +8,19 @@
  * disable` and `principal enable` are the pair the review demonstrated could
  * drop the call unnoticed; `idp list` and `federation instance list` had no
  * wire test.
+ *
+ * flair#3232: `federation instance list` sends its operations API reads
+ * through the credential guard, so its stub sits behind a Harper-shaped front
+ * (HTTP port and ops port held by one Harper-shaped process) that the guard
+ * proves; the front relays every request to the stub unchanged.
  */
 
-import { describe, expect, test, afterAll } from "bun:test";
+import { describe, expect, test, afterAll, afterEach } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnCli } from "../helpers/build-cli-once.js";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 const PASS = "fixture-admin-pass-2889";
 const ADMIN_USER = "admin";
@@ -22,8 +28,21 @@ const CASES = [
   { name: "principal disable", args: ["principal", "disable", "principal-a"] },
   { name: "principal enable", args: ["principal", "enable", "principal-a"] },
   { name: "idp list", args: ["idp", "list"] },
-  { name: "federation instance list", args: ["federation", "instance", "list"] },
+  { name: "federation instance list", args: ["federation", "instance", "list"], front: true },
 ] as const;
+
+const fronts = harperShapedFronts();
+afterEach(async () => {
+  await fronts.stopAll();
+});
+
+/** The endpoint flags for `stub`: its port as --ops-port, or a Harper-shaped front's ports relaying to it. */
+async function endpointArgs(stub: Stub, front: boolean): Promise<string[]> {
+  if (!front) return ["--ops-port", String(stub.port)];
+  const stubUrl = `http://127.0.0.1:${stub.port}`;
+  const { url, opsUrl } = await fronts.pair(stubUrl, stubUrl);
+  return ["--port", new URL(url).port, "--ops-port", new URL(opsUrl).port];
+}
 
 const homes: string[] = [];
 const servers: ReturnType<typeof Bun.serve>[] = [];
@@ -61,14 +80,14 @@ function startStub(): Stub {
   return { port: Number(server.port), requests };
 }
 
-function run(args: string[], passFile: string, stub: Stub) {
+function run(args: string[], passFile: string, endpoint: string[]) {
   const home = mkdtempSync(join(tmpdir(), "flair-2889-wired-"));
   homes.push(home);
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key) && key !== "ROOTPATH"),
   );
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = spawnCli([...args, "--ops-port", String(stub.port), "--admin-pass-file", passFile], {
+    const child = spawnCli([...args, ...endpoint, "--admin-pass-file", passFile], {
       env: { ...env, HOME: home, USERPROFILE: home },
       timeout: 20_000,
     });
@@ -97,7 +116,7 @@ describe("flair#2889 — the pair is applied before the action for the sampled w
   for (const testCase of CASES) {
     test(`${testCase.name}: a 0644 file exits 1 with the permission text and sends nothing`, async () => {
       const stub = startStub();
-      const result = await run([...testCase.args], passFile(0o644), stub);
+      const result = await run([...testCase.args], passFile(0o644), await endpointArgs(stub, "front" in testCase));
       expect(result.code).toBe(1);
       expect(result.stderr).toContain("permissions 644 are too open");
       expect(result.stderr).toContain("chmod 600");
@@ -107,7 +126,7 @@ describe("flair#2889 — the pair is applied before the action for the sampled w
 
     test(`${testCase.name}: a 0600 file sends its password as Basic auth`, async () => {
       const stub = startStub();
-      const result = await run([...testCase.args], passFile(0o600), stub);
+      const result = await run([...testCase.args], passFile(0o600), await endpointArgs(stub, "front" in testCase));
       if (result.code !== 0) throw new Error(`${testCase.name} failed:\n${result.stdout}\n${result.stderr}`);
       expect(result.code).toBe(0);
       expect(stub.requests.length).toBeGreaterThan(0);
