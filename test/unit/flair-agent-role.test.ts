@@ -336,6 +336,27 @@ describe("ensureFlairAgentAccount — provisions the role and the user", () => {
     expect((err as Error).message).not.toContain('password":');
   });
 
+  it("omits a code that is not one of the known operation codes, even an uppercase base64url-shaped one", async () => {
+    const h = fakeHarper();
+    // 43 characters, uppercase base64url alphabet: matches the round-4 shape check.
+    const shaped = "A".repeat(20) + "Z9_".repeat(7) + "QQ";
+    let sent = "";
+    const op = async (body: Record<string, any>) => {
+      if (body.operation === "add_user") {
+        sent = body.password;
+        // The password-shaped code alongside a request that also echoes the password.
+        throw Object.assign(new Error(JSON.stringify(body)), { code: shaped });
+      }
+      return h.op(body);
+    };
+    const err = await ensureFlairAgentAccount(op).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(sent.length).toBeGreaterThanOrEqual(32);
+    expect((err as Error).message).toBe("add_user failed");
+    expect((err as Error).message).not.toContain(shaped);
+    expect((err as Error).message).not.toContain(sent);
+  });
+
   it("keeps a known status or code in the message, without the echoed request text", async () => {
     const cases: Array<[Record<string, unknown>, string]> = [
       [{ status: 503 }, "add_user failed: HTTP 503"],
@@ -430,6 +451,26 @@ describe("ensureFlairAgentAccount — provisions the role and the user", () => {
     };
     expect((await ensureFlairAgentAccount(racing)).writes).toEqual(["alter_user"]);
     expect(h.users).toEqual([agentUser({ password: "other-writer" })]);
+  });
+
+  it("an add_role answered 'already exists' whose re-read still omits the role is refused", async () => {
+    const h = fakeHarper();
+    const vanished = async (body: Record<string, any>) => {
+      if (body.operation === "add_role") throw new Error(`A role with name '${ROLE_NAME}' already exists`);
+      return h.op(body);
+    };
+    await expect(ensureFlairAgentAccount(vanished)).rejects.toThrow("does not list it");
+    expect(h.roles).toEqual([]);
+  });
+
+  it("an add_user answered 'already exists' whose re-read still omits the user is refused", async () => {
+    const h = fakeHarper({ roles: [canonicalRole()] });
+    const vanished = async (body: Record<string, any>) => {
+      if (body.operation === "add_user") throw new Error(`User ${AGENT_USER} already exists`);
+      return h.op(body);
+    };
+    await expect(ensureFlairAgentAccount(vanished)).rejects.toThrow("does not list it");
+    expect(h.users).toEqual([]);
   });
 
   it("a failing operation is thrown naming the operation; nothing after it runs", async () => {

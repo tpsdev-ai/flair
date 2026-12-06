@@ -8,7 +8,7 @@
  * to settle, at most FLAIR_AGENT_ACCOUNT_WAIT_MS
  * (src/lib/flair-agent-account-ready.ts). A failure is logged with the
  * `[flair-agent-role]` marker and the server keeps serving; `flair doctor`
- * reports the account's state.
+ * reports the account check's result, which can be UNVERIFIED.
  *
  * Plain module (no Resource export), loaded at boot like
  * resources/migration-boot.ts.

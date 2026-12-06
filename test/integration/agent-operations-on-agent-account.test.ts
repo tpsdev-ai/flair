@@ -1,6 +1,6 @@
 /**
  * The stdio MCP tools' core operations succeed for a non-admin agent under the
- * agent account a successful server start provisions (the `flair-agent` user
+ * agent account that successful provisioning creates (the `flair-agent` user
  * with the `flair_agent` role, src/lib/flair-agent-role.ts): 16 of them succeed,
  * and soul_set is refused as an operator-only write.
  *
@@ -226,16 +226,22 @@ describe("the stdio MCP tools' operations run under the agent account (16 succee
     expect(out.text).toContain(email);
   }, 60_000);
 
-  test("memory_search runs", async () => {
-    await tool("memory_search", { query: "agent account census memory" });
+  test("memory_search returns the seeded memory by its content", async () => {
+    const out = await tool("memory_search", { query: "agent account census memory" });
+    expect(out.text).toContain(`agent account census memory ${sfx}`);
+    expect(out.text).toContain(memoryId);
   }, 60_000);
 
-  test("bootstrap runs", async () => {
-    await tool("bootstrap", { maxTokens: 500 });
+  test("bootstrap includes the seeded memory", async () => {
+    const out = await tool("bootstrap", { maxTokens: 500 });
+    expect(out.text).toContain(`agent account census memory ${sfx}`);
   }, 60_000);
 
   test("record_usage records the use of a memory", async () => {
     await tool("record_usage", { memoryId });
+    const usage = await rowsWhere("MemoryUsage", "memoryId", memoryId);
+    expect(usage.length, JSON.stringify(usage).slice(0, 300)).toBeGreaterThan(0);
+    expect((await row("Memory", memoryId))?.usageCount).toBeGreaterThanOrEqual(1);
   }, 60_000);
 
   test("relationship_store stores a relationship", async () => {
@@ -249,7 +255,8 @@ describe("the stdio MCP tools' operations run under the agent account (16 succee
     skillId = /id: ([^)\s]+)/.exec(out.text)?.[1] ?? "";
     expect(skillId, out.text).not.toBe("");
     expect((await row("Memory", skillId))?.agentId).toBe(AGENT);
-    await tool("skill_search", { task: "checking the census" });
+    const found = await tool("skill_search", { task: "checking the census" });
+    expect(found.text).toContain(`census-${sfx}`);
     const got = await tool("skill_get", { id: skillId });
     expect(got.text).toContain(`census procedure ${sfx}`);
   }, 60_000);

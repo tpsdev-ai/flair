@@ -1108,8 +1108,8 @@ function expectAllCallsAs(calls: RecordedCall[], username: string, password: str
     `${label}: every later call must carry the selected principal's credentials`,
   ).toBe(true);
   expect(calls.map((c) => c.operation), `${label}: the role calls`).toContain("list_roles");
-  // The shared agent user: a successful server start provisions it, so init's
-  // check (list_users) normally finds it current and writes nothing; init writes
+  // The shared agent user: after successful provisioning, init's check
+  // (list_users) normally finds the user current and writes nothing; init writes
   // the user only to add or repair it (see "init repairs an inactive shared agent user").
   expect(calls.map((c) => c.operation), `${label}: the shared agent user check`).toContain("list_users");
   expect(calls.some((c) => c.path.startsWith("/Memory/")), `${label}: the skill seed`).toBe(true);

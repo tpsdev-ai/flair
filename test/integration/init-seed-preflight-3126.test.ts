@@ -253,8 +253,8 @@ describe("flair#3126 — remote init checks the skill seed before its role, user
 
     // The run reached the seed preflight's read and was recorded…
     expect(run.sent.some((r) => r.method === "GET" && r.path === ROW_PATH), "the recorder saw the preflight read").toBe(true);
-    // …and sent no role, user or Agent write before refusing. (A successful
-    // server start provisions the agent role and user itself, so their presence is not init's.)
+    // …and sent no role, user or Agent write before refusing. (Successful
+    // provisioning at server start creates the agent role and user itself, so their presence is not init's.)
     const roleOrUserWrites = run.sent.filter((r) => ["add_role", "alter_role", "drop_role", "add_user", "alter_user", "drop_user"].includes(r.operation ?? ""));
     expect(roleOrUserWrites, "a refused init sends no role or user write").toEqual([]);
     const agentWrites = run.sent.filter((r) =>

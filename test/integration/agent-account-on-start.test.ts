@@ -1,5 +1,5 @@
 /**
- * A successful server start provisions the agent account: the `flair_agent` role with
+ * Successful provisioning at server start leaves the agent account in place: the `flair_agent` role with
  * this release's grants and the active `flair-agent` user carrying it
  * (resources/flair-agent-role-boot.ts, src/lib/flair-agent-role.ts).
  *

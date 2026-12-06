@@ -270,6 +270,35 @@ describe("the generated agent-account password is never logged", () => {
     }
   }, 10_000);
 
+  it("a failed add_user whose code is an uppercase base64url-shaped string leaves it out of the error and every log line", async () => {
+    resetStore();
+    // 43 characters, uppercase base64url alphabet: matches the round-4 shape check.
+    const shaped = "A".repeat(20) + "Z9_".repeat(7) + "QQ";
+    const echoing = async (body: Record<string, any>) => {
+      if (body.operation === "add_user") throw Object.assign(new Error(JSON.stringify(body)), { code: shaped });
+      return storeOperation(body);
+    };
+    const err = await ensureFlairAgentAccount(echoing).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe("add_user failed");
+    expect((err as Error).message).not.toContain(shaped);
+
+    resetStore();
+    const rec = recordingPasswords(async (body) => {
+      if (body.operation === "add_user") throw Object.assign(new Error(JSON.stringify(body)), { code: shaped });
+      return storeOperation(body);
+    });
+    const lines = await consoleLinesDuring(() => boot.scheduleFlairAgentAccountProvisioning(rec.op));
+    expect(rec.passwords).toHaveLength(1);
+    const failure = lines.filter((l) => l.includes("[flair-agent-role]") && l.includes("could not be provisioned"));
+    expect(failure, lines.join("\n")).toHaveLength(1);
+    expect(failure[0]).toContain("add_user failed");
+    for (const line of lines) {
+      expect(line).not.toContain(shaped);
+      expect(line).not.toContain(rec.passwords[0]);
+    }
+  }, 10_000);
+
   it("a failed add_user logs its failure, and neither the log nor the error carries the password", async () => {
     resetStore();
     let thrown = "";
@@ -326,7 +355,9 @@ describe("the gate waits for this worker's provisioning before resolving a non-a
     const held = heldAddUser();
     const provisioning = boot.scheduleFlairAgentAccountProvisioning(held.op);
     const { state, done } = throughGate(ADMIN_AGENT);
-    await done;
+    const outcome = await Promise.race([done.then(() => "done"), ticks(1000).then(() => "still held")]);
+    expect(outcome, "the admin request was held while provisioning ran").toBe("done");
+    expect(state.seen, "the admin request reached the next layer before provisioning finished").not.toBeNull();
     expect(state.status).toBe(200);
     expect(state.seen?.tpsAgentIsAdmin).toBe(true);
     held.release();

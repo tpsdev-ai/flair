@@ -128,14 +128,32 @@ function statusOf(err: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/** The operation codes kept in a provisioning error's message. */
+const KNOWN_OPERATION_CODES: ReadonlySet<string> = Object.freeze(
+  new Set([
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "ECONNABORTED",
+    "ETIMEDOUT",
+    "EPIPE",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "EACCES",
+    "EPERM",
+    "ENOENT",
+  ]),
+);
+
 /**
- * A code an operation error carries, kept only when it matches the fixed shape
- * of a known code (`ECONNREFUSED`, `EACCES`). Any other code text is dropped:
+ * A code an operation error carries, kept only when it is one of the known
+ * operation codes in KNOWN_OPERATION_CODES. Any other code text is omitted:
  * an error that echoes its request can put a password in `code`.
  */
 function codeOf(err: unknown): string | null {
   const value = (err as { code?: unknown })?.code;
-  return typeof value === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(value) ? value : null;
+  return typeof value === "string" && KNOWN_OPERATION_CODES.has(value) ? value : null;
 }
 
 /**
@@ -306,7 +324,7 @@ export function flairAgentAccountRemedy(problems: readonly FlairAgentAccountProb
   if (problems.includes("role-duplicated")) {
     return `keep one ${FLAIR_AGENT_ROLE_NAME} role (drop_role the others), then restart Flair (flair restart)`;
   }
-  return "restart Flair (flair restart), which provisions the account at start; if the state remains, read the server log line marked [flair-agent-role]";
+  return "restart Flair (flair restart) for another provisioning attempt; if the state remains, read the server log line marked [flair-agent-role]";
 }
 
 /**
