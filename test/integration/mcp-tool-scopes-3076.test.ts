@@ -24,7 +24,7 @@ import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SignJWT, importPKCS8 } from "jose";
+import { SignJWT, importPKCS8, generateKeyPair, exportJWK } from "jose";
 import { startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
 import { assertOwnInstance, basicAuthOf } from "../helpers/own-harper-instance";
 import { provisionIdpIdentityMapping } from "../../src/lib/mcp-enable";
@@ -47,6 +47,14 @@ const SIGN_IN_CLIENT = `mcp-scope-sign-in-client-${sfx}`;
 const SIGN_IN_REDIRECT = "https://client.example/callback";
 // A redirect URI Flair's own authorization server accepts.
 const FLAIR_AS_REDIRECT = "https://claude.com/api/mcp/auth_callback";
+// The upstream provider's own id-token signing key (its JWKS is served below).
+const UPSTREAM_KID = "scope-upstream-key";
+let upstreamSigningKey: any;
+let upstreamJwks: any;
+let upstreamOrigin = "";
+// The fixture authenticates a verified identity by default; the untrusted case
+// switches this off so the real callback mints a quarantined subject.
+let upstreamVerified = true;
 
 const ALL_SCOPES = [
   "memory:read", "memory:write", "memory:admin",
@@ -84,7 +92,8 @@ let workDir: string | undefined;
 
 /**
  * The upstream provider: /authorize approves at once and redirects back with a
- * code and the state; /token exchanges that code once for an access token;
+ * code and the state; /token exchanges that code once for an access token (and,
+ * while verified, a signed OIDC id token whose JWKS is served at /jwks);
  * /userinfo answers for that token.
  */
 function startUpstream(): ReturnType<typeof Bun.serve> {
@@ -95,6 +104,9 @@ function startUpstream(): ReturnType<typeof Bun.serve> {
     port: 0,
     async fetch(req) {
       const url = new URL(req.url);
+      if (req.method === "GET" && url.pathname === "/jwks") {
+        return Response.json(upstreamJwks);
+      }
       if (req.method === "GET" && url.pathname === "/authorize") {
         const back = new URL(url.searchParams.get("redirect_uri") ?? "");
         const code = randomBytes(16).toString("base64url");
@@ -109,7 +121,18 @@ function startUpstream(): ReturnType<typeof Bun.serve> {
         if (!known || !codes.delete(form.get("code") ?? "")) return Response.json({ error: "invalid_grant" }, { status: 400 });
         const token = randomBytes(16).toString("base64url");
         tokens.add(token);
-        return Response.json({ access_token: token, token_type: "bearer" });
+        const body: Record<string, unknown> = { access_token: token, token_type: "bearer" };
+        if (upstreamVerified) {
+          body.id_token = await new SignJWT({ email: UPSTREAM.email, email_verified: true })
+            .setProtectedHeader({ alg: "RS256", kid: UPSTREAM_KID, typ: "JWT" })
+            .setIssuer(upstreamOrigin)
+            .setAudience(UPSTREAM.clientId)
+            .setSubject("upstream-user-r")
+            .setIssuedAt()
+            .setExpirationTime("10m")
+            .sign(upstreamSigningKey);
+        }
+        return Response.json(body);
       }
       if (req.method === "GET" && url.pathname === "/userinfo") {
         if (!tokens.has((req.headers.get("authorization") ?? "").replace(/^Bearer /, ""))) {
@@ -134,6 +157,8 @@ function makeWorkDir(upstreamOrigin: string): string {
     `      clientId: ${UPSTREAM.clientId}`,
     `      clientSecret: ${UPSTREAM.clientSecret}`,
     `      redirectUri: ${ISSUER}/oauth`,
+    `      issuer: ${upstreamOrigin}`,
+    `      jwksUri: ${upstreamOrigin}/jwks`,
     `      authorizationUrl: ${upstreamOrigin}/authorize`,
     `      tokenUrl: ${upstreamOrigin}/token`,
     `      userInfoUrl: ${upstreamOrigin}/userinfo`,
@@ -232,7 +257,7 @@ const tokenScope = (token: string) => tokenClaims(token).scope;
  * /oauth/<provider>/callback, then the code exchange at /oauth/mcp/token. The
  * token's subject is then mapped to R.
  */
-async function signIn(scope: string | undefined): Promise<any> {
+async function signIn(scope: string | undefined, principal: string = R.id): Promise<any> {
   assertOwnInstance(harper);
   const verifier = randomBytes(32).toString("base64url");
   const clientState = randomBytes(8).toString("hex");
@@ -275,7 +300,7 @@ async function signIn(scope: string | undefined): Promise<any> {
     opsPortOrUrl: opsPort,
     adminUser: harper.admin.username,
     adminPass: harper.admin.password,
-    principal: R.id,
+    principal,
     principalKind: "agent",
     idpProvider: "scope-test-idp",
     idpSubject: String(tokenClaims(tokens.access_token).sub),
@@ -475,8 +500,13 @@ describe("each /mcp tool requires the OAuth scope its operation needs (flair#307
     });
     privateKeyPem = privateKey;
 
+    const upstreamKeys = await generateKeyPair("RS256");
+    upstreamSigningKey = upstreamKeys.privateKey;
+    upstreamJwks = { keys: [{ ...(await exportJWK(upstreamKeys.publicKey)), kid: UPSTREAM_KID, alg: "RS256", use: "sig" }] };
+
     upstream = startUpstream();
-    workDir = makeWorkDir(`http://127.0.0.1:${upstream.port}`);
+    upstreamOrigin = `http://127.0.0.1:${upstream.port}`;
+    workDir = makeWorkDir(upstreamOrigin);
     harper = await startHarper({
       cwd: workDir,
       harperBinDir: REPO_ROOT,
@@ -626,11 +656,9 @@ describe("each /mcp tool requires the OAuth scope its operation needs (flair#307
   test("a sign-in through the plugin's authorize and callback carries the scope it requested", async () => {
     const reader = await signIn("memory:read");
     expect(tokenScope(reader.access_token)).toBe("memory:read");
-    // A sign-in from an untrusted identity yields a quarantined subject,
-    // which /mcp refuses before scope or mapping is consulted.
-    expectQuarantined(await call(reader.access_token, "memory_search", { query: "mcpscope" }), "memory_search after a memory:read sign-in");
+    expectServed(await call(reader.access_token, "memory_search", { query: "mcpscope" }), "memory_search after a memory:read sign-in");
     const content = marker("sign-in", "store");
-    expectQuarantined(await call(reader.access_token, "memory_store", { content }), "memory_store after a memory:read sign-in");
+    expectInsufficientScope(await call(reader.access_token, "memory_store", { content }), "memory:write", "memory_store after a memory:read sign-in");
     expect(await rows("Memory", "content", content)).toEqual([]);
   }, 60_000);
 
@@ -638,16 +666,36 @@ describe("each /mcp tool requires the OAuth scope its operation needs (flair#307
     const unscoped = await signIn(undefined);
     expect(tokenScope(unscoped.access_token)).toBeUndefined();
     expect(typeof unscoped.refresh_token).toBe("string");
-    expectQuarantined(await call(unscoped.access_token, "memory_search", { query: "mcpscope" }), "unscoped sign-in");
+    expectInsufficientScope(await call(unscoped.access_token, "memory_search", { query: "mcpscope" }), "memory:read", "unscoped sign-in");
 
     // The refresh asks for the scopes; the plugin mints with the sign-in's scope.
     const refreshed = await tokenEndpoint({ grant_type: "refresh_token", client_id: SIGN_IN_CLIENT, refresh_token: unscoped.refresh_token, scope: REQUESTED });
     expect(tokenScope(refreshed.access_token)).toBeUndefined();
-    expectQuarantined(await call(refreshed.access_token, "memory_search", { query: "mcpscope" }), "refreshed unscoped token");
+    expectInsufficientScope(await call(refreshed.access_token, "memory_search", { query: "mcpscope" }), "memory:read", "refreshed unscoped token");
 
     const scoped = await signIn(REQUESTED);
     expect(tokenScope(scoped.access_token)).toBe(REQUESTED);
-    expectQuarantined(await call(scoped.access_token, "memory_search", { query: "mcpscope" }), "a new sign-in that requested the scope");
+    expectServed(await call(scoped.access_token, "memory_search", { query: "mcpscope" }), "a new sign-in that requested the scope");
+  }, 60_000);
+
+  test("an untrusted identity goes through the real sign-in and gets a quarantined subject that /mcp refuses, even with its Credential mapping", async () => {
+    const U = { id: `mcpscope-u-${sfx}` };
+    upstreamVerified = false;
+    let tokens: any;
+    try {
+      tokens = await signIn("memory:read", U.id);
+    } finally {
+      upstreamVerified = true;
+    }
+    const sub = String(tokenClaims(tokens.access_token).sub);
+    expect(sub.startsWith("unverified:")).toBe(true);
+
+    // The sign-in already provisioned the quarantined subject's Credential (and
+    // its principal), so the refusal is not for a missing mapping.
+    expect((await rows("Credential", "idpSubject", sub)).length, "a Credential maps the quarantined subject").toBe(1);
+    expect((await rows("Agent", "id", U.id)).length, "its principal exists").toBe(1);
+
+    expectQuarantined(await call(tokens.access_token, "memory_search", { query: "mcpscope" }), "a quarantined sign-in with a Credential mapping");
   }, 60_000);
 
   test("Flair's own authorization server advertises seven scopes, and neither /mcp nor /Memory accepts its access token", async () => {

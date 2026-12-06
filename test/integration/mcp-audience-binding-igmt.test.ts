@@ -193,10 +193,33 @@ describe("MCP audience binding (ops-igmt) — executed must-fail", () => {
       r.status,
       `status with ${creds.length} Credential row(s) and ${after.length - before.length} new Agent row(s)`,
     ).toBe(401);
-    expect(r.wwwAuth).toMatch(/^Bearer\s+resource_metadata="/);
+    expect(r.wwwAuth).toContain(`resource_metadata="${ISSUER}/.well-known/oauth-protected-resource/mcp"`);
     expect(r.body).toContain("invalid_token");
     expect(creds, "no Credential row for the quarantined subject").toEqual([]);
     expect(after, "no Agent row was created").toEqual(before);
+
+    // The transport's own predicate requires the random suffix; a subject in
+    // the reserved namespace without one reaches the handler's refusal. Its
+    // challenge names the protected-resource document exactly.
+    const handlerSub = "unverified:igmt-handler";
+    const handlerToken = await signToken({ audience: RESOURCE, issuer: ISSUER, subject: handlerSub, scope: "memory:read" });
+    const own = await postMcpBody(handlerToken, {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "memory_search", arguments: { query: "hello" } },
+    });
+    expect(own.status).toBe(401);
+    expect(own.wwwAuth).toBe(`Bearer resource_metadata="${ISSUER}/.well-known/oauth-protected-resource/mcp", scope="memory:read memory:write principal:read"`);
+    expect(own.body).toContain("invalid_token");
+    expect(await adminSearch("Credential", "idpSubject", handlerSub)).toEqual([]);
+
+    // The named discovery document, served by this instance, names this
+    // instance's /mcp resource.
+    const prm = await fetch(`${harper.httpURL}/.well-known/oauth-protected-resource/mcp`);
+    expect(prm.status).toBe(200);
+    const document: any = await prm.json();
+    expect(document.resource).toBe(`${ISSUER}/mcp`);
   });
 
   test("(5) an ordinary subject -> accepted and provisioned (control)", async () => {

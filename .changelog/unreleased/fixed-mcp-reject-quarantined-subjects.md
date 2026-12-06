@@ -1,1 +1,1 @@
-- **The MCP endpoint rejects OAuth tokens whose subject the authorization server quarantined, with 401 invalid_token.**
+- **The MCP JSON-RPC handler returns 401 invalid_token for a verified quarantined subject when the request reaches it.**
