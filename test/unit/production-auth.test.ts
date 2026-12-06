@@ -348,6 +348,7 @@ describe("the launch-site guard", () => {
     expect(refusedForms([
       ["globalThis.Bun", 'globalThis.Bun.spawn({ cmd: ["run"], env: { ...process.env } });', "the banned name Bun"],
       ["globalThis string", 'void globalThis["Bun"];', 'the banned name "Bun"'],
+      ["globalThis template", 'void globalThis[`Bun`];', 'the banned name "Bun"'],
       ["declare const Bun", "declare const Bun: unknown;", "the banned name Bun"],
       ["parenthesized require", '(require)("node:child_process");', "the banned name require"],
       ["require.call", 'require.call(null, "node:child_process");', "the banned name require"],
@@ -356,6 +357,7 @@ describe("the launch-site guard", () => {
       ["createRequire", "const load = createRequire;", "the banned name createRequire"],
       ["getBuiltinModule", 'process.getBuiltinModule("node:child_process");', "the banned name getBuiltinModule"],
       ["a child_process string", 'void "node:child_process";', "a string naming child_process"],
+      ["a child_process template", 'void `node:child_process`;', "a string naming child_process"],
       ["exec identifier", 'exec("true");', "the banned name exec"],
       ["exec string", 'void "exec";', 'the banned name "exec"'],
       ["execFile identifier", 'execFile("true");', "the banned name execFile"],

@@ -24,12 +24,14 @@
  * `spawn`, other than that import specifier, is the direct callee of a
  * non-optional call with exactly three arguments, none spread, the second
  * argument (an array literal) and the third (an object literal without a
- * spread); every other `spawn` token is a finding. (C) No identifier or string
- * literal may read require, Bun, exec, execSync, execFile, execFileSync, fork,
- * spawnSync, createRequire or getBuiltinModule, and no string literal outside
- * the import in A may contain child_process or worker_threads. (D) Exactly one
- * accepted call is the MCP smoke call. It checks the callee names, the
- * argument and property counts, each property's name and value expression, and
+ * spread); every other `spawn` token is a finding. (C) No identifier, string
+ * literal or no-substitution template literal may read require, Bun, exec,
+ * execSync, execFile, execFileSync, fork, spawnSync, createRequire or
+ * getBuiltinModule, and no string literal or no-substitution template literal
+ * outside the import in A may contain child_process or worker_threads. (D)
+ * Exactly one accepted call is the MCP smoke call. It checks the callee
+ * names, the argument and property counts, each property's name and value
+ * expression, and
  * the single leading `...process.env` spread; property order and quoted or
  * unquoted property names may vary, and type arguments are not checked. Only
  * that call is exempt from the check that argument 2's env is
@@ -562,8 +564,10 @@ function spawnTokenFindings(p: Parsed, spawnSpecifier: ts.Identifier | undefined
 }
 
 /**
- * Rule C: no identifier or string literal is one of require, Bun, exec, execSync, execFile, execFileSync, fork, spawnSync,
- * createRequire or getBuiltinModule; no string literal outside the import in A contains child_process or worker_threads.
+ * Rule C: no identifier, string literal or no-substitution template literal is one of require, Bun, exec, execSync,
+ * execFile, execFileSync, fork, spawnSync, createRequire or getBuiltinModule; no string literal or no-substitution
+ * template literal outside the import in A contains child_process or worker_threads. A template with substitutions is
+ * not evaluated.
  */
 function bannedNameFindings(p: Parsed, allowedImport: ts.StringLiteral | undefined): string[] {
   const findings: string[] = [];
@@ -572,7 +576,7 @@ function bannedNameFindings(p: Parsed, allowedImport: ts.StringLiteral | undefin
       if (BANNED_NAMES.has(n.text)) findings.push(`${at(p, n)}: the banned name ${n.text}`);
       return;
     }
-    if (!ts.isStringLiteral(n) || n === allowedImport) return;
+    if (!(ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) || n === allowedImport) return;
     if (BANNED_NAMES.has(n.text)) {
       findings.push(`${at(p, n)}: the banned name ${JSON.stringify(n.text)}`);
     } else if (n.text.includes("child_process")) {
