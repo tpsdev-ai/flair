@@ -454,13 +454,15 @@ describe("§4 closedDirectSpawnEnv — an inherited HARPER_SET_CONFIG cannot out
 describe("§2 wiring — all seven emitters go through httpBind.bindValue", () => {
   const cliSrc = readFileSync(join(import.meta.dir, "..", "..", "src", "cli.ts"), "utf8");
   const initSrc = readFileSync(join(import.meta.dir, "..", "..", "src", "commands", "init.ts"), "utf8");
+  const launchdEnvSrc = readFileSync(join(import.meta.dir, "..", "..", "src", "lib", "init-launch-auth.ts"), "utf8");
   const count = (s: string, re: RegExp) => [...s.matchAll(re)].length;
 
   test("cli.ts buildDirectSpawnEnv emits the qualified HTTP_PORT", () => {
     expect(count(cliSrc, /HTTP_PORT:\s*httpBind\(opts\.httpBindHost, opts\.httpPort\)\.bindValue/g)).toBe(1);
   });
   test("cli.ts buildLaunchdPlist serialises opts.httpPort (callers pass the qualified value)", () => {
-    expect(cliSrc).toMatch(/<key>HTTP_PORT<\/key><string>\$\{e\(String\(opts\.httpPort\)\)\}<\/string>/);
+    expect(cliSrc).toMatch(/buildInitLaunchdEnvironment\(\{[^}]*\bhttpPort: opts\.httpPort,/);
+    expect(launchdEnvSrc).toMatch(/HTTP_PORT: String\(input\.httpPort\),/);
   });
   test("cli.ts buildRepairPlist uses the preserved bind for BOTH channels", () => {
     expect(count(cliSrc, /port:\s*httpBindValue/g)).toBe(1);
