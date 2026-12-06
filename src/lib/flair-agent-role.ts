@@ -118,19 +118,24 @@ function messageOf(err: unknown): string {
 }
 
 /**
- * The status or code an operation error carries, as a number/string only.
- * Never the message or the request that produced it: an operation that carries
- * a password could otherwise copy the password into a log line through an
- * error that echoes its request.
+ * The status an operation error carries, as a finite number only. A status is
+ * never the message or the request that produced it, so an operation that
+ * carries a password cannot copy the password into a log line through an error
+ * that echoes its request.
  */
 function statusOf(err: unknown): number | null {
   const value = (err as { status?: unknown })?.status ?? (err as { statusCode?: unknown })?.statusCode;
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/**
+ * A code an operation error carries, kept only when it matches the fixed shape
+ * of a known code (`ECONNREFUSED`, `EACCES`). Any other code text is dropped:
+ * an error that echoes its request can put a password in `code`.
+ */
 function codeOf(err: unknown): string | null {
   const value = (err as { code?: unknown })?.code;
-  return typeof value === "string" && value.length > 0 ? value : null;
+  return typeof value === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(value) ? value : null;
 }
 
 /**

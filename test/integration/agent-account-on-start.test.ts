@@ -1,5 +1,5 @@
 /**
- * Every server start provisions the agent account: the `flair_agent` role with
+ * A successful server start provisions the agent account: the `flair_agent` role with
  * this release's grants and the active `flair-agent` user carrying it
  * (resources/flair-agent-role-boot.ts, src/lib/flair-agent-role.ts).
  *
@@ -92,8 +92,8 @@ const ops: RoleOperation = async (body) => {
 
 /**
  * The ops API's answer to a Basic credential. Harper authenticates a user with
- * no operations grant (403) and refuses a wrong password (401), so "not 401"
- * is proof the password is the stored one.
+ * no operations grant and answers 403; a wrong password answers 401. So the
+ * stored password is the one that answers 403.
  */
 async function opsStatus(user: string, pass: string): Promise<number> {
   const res = await fetch(harper.opsURL, {
@@ -343,7 +343,7 @@ describe("restarts", () => {
 
     expect(await problems()).toEqual([]);
     // The repair changed role and active only: the known password still authenticates.
-    expect(await opsStatus(FLAIR_AGENT_USERNAME, knownPassword), "the repaired account must still authenticate with the password it had").not.toBe(401);
+    expect(await opsStatus(FLAIR_AGENT_USERNAME, knownPassword), "the repaired account must still authenticate with the password it had").toBe(403);
     expect(await opsStatus(FLAIR_AGENT_USERNAME, `${knownPassword}-wrong`)).toBe(401);
     const after = userRow(await ops({ operation: "list_users" }));
     expect(after.active).toBe(true);

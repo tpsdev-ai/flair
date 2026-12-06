@@ -1443,7 +1443,7 @@ program
     }
 
     // 4d. Agent account: the flair_agent role and the flair-agent user that
-    // every server start provisions (src/lib/flair-agent-role.ts), read through
+    // a successful server start provisions (src/lib/flair-agent-role.ts), read through
     // the ops API with the admin credential the Instance identity check uses.
     // When the instance refuses that credential, this check reports NOT RUN
     // with the refusal's reason.

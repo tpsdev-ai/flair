@@ -4685,7 +4685,7 @@ export { FLAIR_AGENT_USERNAME };
 /**
  * Idempotently ensures the shared `flair-agent` Harper user exists with the
  * `flair_agent` role (ensureFlairAgentUserWith, shared with the server's start).
- * Verified Ed25519 agents are resolved to THIS user
+ * After successful provisioning, verified agents resolve to this user
  * (`getUser("flair-agent", null)` — no password check, identity already proven
  * cryptographically), replacing the old `getUser("admin")` super_user elevation.
  *

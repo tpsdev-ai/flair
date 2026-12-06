@@ -206,9 +206,10 @@ describe("alignFlairAgentRole — the server's startup check (flair#2141 S1)", (
 
 // ─── The agent account: role + user (ensureFlairAgentAccount) ────────────────
 //
-// A fake of the six Harper operations the provisioning uses. Each write reads,
-// yields a turn, then writes, as Harper's add_role / add_user do, so two
-// parallel callers can interleave between the read and the write.
+// A fake of the six Harper operations the provisioning uses. add_role and
+// add_user yield a turn after their existence check and before the write, as
+// Harper's do, so two parallel callers can interleave between the read and the
+// write; alter_role and alter_user write without yielding.
 type FakeRole = { id: string; role: string; permission: unknown };
 type FakeUser = { username: string; password: string; role: string; active: boolean };
 
@@ -312,6 +313,53 @@ describe("ensureFlairAgentAccount — provisions the role and the user", () => {
     expect((err as Error).message).not.toContain(sent);
     expect((err as Error).message).not.toContain('password":');
     expect(String((err as Error).stack ?? "")).not.toContain(sent);
+  });
+
+  it("drops code text that does not match a known code shape, so an echoed request cannot leak the password", async () => {
+    const h = fakeHarper();
+    let sent = "";
+    const op = async (body: Record<string, any>) => {
+      if (body.operation === "add_user") {
+        sent = body.password;
+        // The whole request, password included, in BOTH message and code.
+        const err = new Error(JSON.stringify(body));
+        (err as any).code = JSON.stringify(body);
+        throw err;
+      }
+      return h.op(body);
+    };
+    const err = await ensureFlairAgentAccount(op).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(sent.length).toBeGreaterThanOrEqual(32);
+    expect((err as Error).message).toContain("add_user failed");
+    expect((err as Error).message).not.toContain(sent);
+    expect((err as Error).message).not.toContain('password":');
+  });
+
+  it("keeps a known status or code in the message, without the echoed request text", async () => {
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ status: 503 }, "add_user failed: HTTP 503"],
+      [{ code: "ECONNREFUSED" }, "add_user failed: ECONNREFUSED"],
+    ];
+    for (const [extra, expected] of cases) {
+      const h = fakeHarper();
+      let sent = "";
+      const op = async (body: Record<string, any>) => {
+        if (body.operation === "add_user") {
+          sent = body.password;
+          // The request text is echoed alongside the status/code; neither the
+          // password nor that text may reach the message.
+          throw Object.assign(new Error(JSON.stringify(body)), extra);
+        }
+        return h.op(body);
+      };
+      const err = await ensureFlairAgentAccount(op).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(sent.length).toBeGreaterThanOrEqual(32);
+      expect((err as Error).message).toBe(expected);
+      expect((err as Error).message).not.toContain(sent);
+      expect((err as Error).message).not.toContain('password":');
+    }
   });
 
   it("a user whose role does not resolve is given the role; its password is kept", async () => {
@@ -453,7 +501,9 @@ describe("flairAgentAccountProblems — what flair doctor reports", () => {
   it("a read failure that echoes a password-carrying request is reported without the password or its field name", async () => {
     const password = "generated-agent-password-3276";
     const echo = async (body: Record<string, any>): Promise<unknown> => {
-      throw new Error(JSON.stringify({ operation: "add_user", username: AGENT_USER, password }));
+      const request = JSON.stringify({ operation: "add_user", username: AGENT_USER, password });
+      // The read's error carries the request text in its code as well as its message.
+      throw Object.assign(new Error(request), { code: request });
     };
     const err = await readFlairAgentAccountProblems(echo).then(() => null, (e: unknown) => e);
     expect(err).toBeInstanceOf(Error);

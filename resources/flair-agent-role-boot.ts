@@ -1,5 +1,5 @@
 /**
- * flair-agent-role-boot.ts — at server start, provisions the agent account:
+ * flair-agent-role-boot.ts — attempts to provision the agent account at server start:
  * the `flair_agent` role with this release's grants, and the active
  * `flair-agent` user carrying it (src/lib/flair-agent-role.ts).
  *

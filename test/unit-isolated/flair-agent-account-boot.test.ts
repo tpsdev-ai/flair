@@ -243,8 +243,8 @@ describe("the generated agent-account password is never logged", () => {
     const echo = async (body: Record<string, any>) => {
       if (body.operation === "add_user") {
         sent = body.password;
-        // An operation error that echoes its FULL request, password included.
-        throw new Error(JSON.stringify(body));
+        // An operation error that echoes its FULL request in message AND code.
+        throw Object.assign(new Error(JSON.stringify(body)), { code: JSON.stringify(body) });
       }
       return storeOperation(body);
     };
@@ -256,7 +256,7 @@ describe("the generated agent-account password is never logged", () => {
 
     resetStore();
     const rec = recordingPasswords(async (body) => {
-      if (body.operation === "add_user") throw new Error(JSON.stringify(body));
+      if (body.operation === "add_user") throw Object.assign(new Error(JSON.stringify(body)), { code: JSON.stringify(body) });
       return storeOperation(body);
     });
     const lines = await consoleLinesDuring(() => boot.scheduleFlairAgentAccountProvisioning(rec.op));

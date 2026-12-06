@@ -1,16 +1,16 @@
 /**
- * Every MCP tool's core operation succeeds for a non-admin agent under the
- * agent account a server start provisions (the `flair-agent` user with the
- * `flair_agent` role, src/lib/flair-agent-role.ts).
+ * The stdio MCP tools' core operations succeed for a non-admin agent under the
+ * agent account a successful server start provisions (the `flair-agent` user
+ * with the `flair_agent` role, src/lib/flair-agent-role.ts): 16 of them succeed,
+ * and soul_set is refused as an operator-only write.
  *
  * One real Harper (the inproc-app fixture, Flair loaded as a sub-component).
  * A non-admin agent registered with a real Ed25519 key drives the shipped
  * stdio tool handlers (packages/flair-mcp/src/adapter-tools.ts) over the real
  * FlairClient, plus the presence heartbeat the MCP server sends
  * (packages/flair-mcp/src/presence.ts) and the agent's removal of its own
- * presence row. Each operation must succeed, and each write is read back
- * through the operations API. A grant change that refuses one of these
- * operations to the agent account fails here.
+ * presence row. Writes are read back through the operations API. A grant change
+ * that refuses one of these operations to the agent account fails here.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, writeFileSync } from "node:fs";
@@ -144,7 +144,7 @@ afterAll(async () => {
   }
 }, HARPER_STOP_BUDGET_MS);
 
-describe("an agent's MCP tool operations succeed under the agent account", () => {
+describe("the stdio MCP tools' operations run under the agent account (16 succeed, soul_set refused as an operator-only write)", () => {
   let memoryId = "";
   let skillId = "";
 
