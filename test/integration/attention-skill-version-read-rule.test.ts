@@ -247,7 +247,7 @@ beforeAll(async () => {
   adminRestIds = await attentionMemoryIds(ADMIN_AGENT);
 
   // B3(a): a current version that has EXPIRED, planted the way the 2139 suite
-  // expires one. The retained/current row carries expiresAt in the past.
+  // expires one. The current Memory row carries expiresAt in the past.
   await putSkill(A, EXPIRED_ID, `${MARKER}-expired`, "shared");
   const expiredRow = await memoryRow(EXPIRED_ID);
   expect(expiredRow, "the expired fixture row exists").not.toBeNull();
