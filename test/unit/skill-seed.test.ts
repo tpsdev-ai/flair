@@ -549,41 +549,59 @@ describe("runSkillSeed — a skill-row write refused with 503 memory_provider_ti
     }
   }, 10_000);
 
-  it("uses one positive remaining budget value for each retry read timeout", async () => {
-    let now = 0;
-    let advanceOnRead = false;
-    const clock: SeedClock = {
-      now: () => {
-        const value = now;
-        if (advanceOnRead) now += 2;
-        return value;
-      },
-      pause: async (ms) => {
-        now += ms;
-      },
-    };
-    const io = fakeIo({
-      row: { ok: true, row: null },
-      assignment: { ok: true, row: null },
-      putRow: () => {
-        now = 997;
-        advanceOnRead = true;
-        return PROVIDER_TIMEOUT;
-      },
-    });
-    io.skillWriteTimeoutMs = 3_000;
-    const rowTimeouts: Array<number | undefined> = [];
-    const readRow = io.readRow;
-    io.readRow = async (timeoutMs?: number) => {
-      rowTimeouts.push(timeoutMs);
-      return readRow(timeoutMs);
-    };
+  for (const target of ["readRow", "readOperatorAgent", "readAssignment"] as const) {
+    it(`uses one positive remaining budget snapshot for the retry ${target} timeout`, async () => {
+      let now = 0;
+      let retrying = false;
+      const clock: SeedClock = {
+        now: () => now,
+        pause: async (ms) => {
+          now += ms;
+        },
+      };
+      const io = fakeIo({
+        row: { ok: true, row: null },
+        assignment: { ok: true, row: null },
+        putRow: () => {
+          now = 999;
+          retrying = true;
+          return PROVIDER_TIMEOUT;
+        },
+      });
+      io.skillWriteTimeoutMs = 3_000;
+      const timeouts = {
+        readRow: [] as Array<number | undefined>,
+        readOperatorAgent: [] as Array<number | undefined>,
+        readAssignment: [] as Array<number | undefined>,
+      };
+      const readRow = io.readRow;
+      io.readRow = async (timeoutMs?: number) => {
+        timeouts.readRow.push(timeoutMs);
+        const result = await readRow(timeoutMs);
+        if (retrying && target === "readRow") now = 3_001;
+        return result;
+      };
+      const readOperatorAgent = io.readOperatorAgent;
+      io.readOperatorAgent = async (timeoutMs?: number) => {
+        timeouts.readOperatorAgent.push(timeoutMs);
+        const result = await readOperatorAgent(timeoutMs);
+        if (retrying && target === "readOperatorAgent") now = 3_001;
+        return result;
+      };
+      const readAssignment = io.readAssignment;
+      io.readAssignment = async (timeoutMs?: number) => {
+        timeouts.readAssignment.push(timeoutMs);
+        const result = await readAssignment(timeoutMs);
+        if (retrying && target === "readAssignment") now = 3_001;
+        return result;
+      };
 
-    const out = await runSkillSeed(io, current, clock);
-    expect(out).toMatchObject({ kind: "refused", error: "skill_seed_write_failed" });
-    expect(rowTimeouts).toEqual([undefined, 1]);
-    expect(io.calls).toEqual({ putRow: 1, putAssignment: 0 });
-  });
+      const out = await runSkillSeed(io, current, clock);
+      expect(out).toMatchObject({ kind: "refused", error: "skill_seed_write_failed" });
+      expect(timeouts[target]).toEqual([undefined, 1]);
+      expect(io.calls).toEqual({ putRow: 1, putAssignment: 0 });
+    });
+  }
 
   it("refuses without reads when the bound is already exhausted before a retry pass starts", async () => {
     // After the first 503 refusal the backoff is skipped when the budget is gone.
@@ -839,6 +857,68 @@ describe("skillSeedRestIo — the instance's 503 refusals of the skill-row write
     expect(instance.rows.get(`Memory/${SEED_SKILL_ID}`)).toMatchObject({ content: CURRENT, agentId: "admin" });
     expect(clock.waits).toEqual([SEED_SKILL_WRITE_RETRY_BACKOFF_MS]);
   }, 5_000);
+
+  for (const target of [
+    { table: "Memory", id: SEED_SKILL_ID, error: "skill_seed_row_unreadable" },
+    { table: "Agent", id: OPERATOR, error: "skill_seed_operator_unreadable" },
+    { table: "OrgSkillAssignment", id: SEED_ASSIGNMENT_ID, error: "skill_seed_assignment_unreadable" },
+  ] as const) {
+    it(`keeps the configured request timeout on the retry ${target.table} read`, async () => {
+      let now = 0;
+      let retrying = false;
+      let putAttempts = 0;
+      let stalledReadMs: number | undefined;
+      const clock: SeedClock = {
+        now: () => now,
+        pause: async (ms) => {
+          now += ms;
+        },
+      };
+      const targetPath = `/${target.table}/${encodeURIComponent(target.id)}`;
+      const fetchImpl: typeof fetch = async (input, init) => {
+        const url = new URL(String(input));
+        const method = init?.method ?? "GET";
+        if (method === "PUT") {
+          putAttempts++;
+          if (putAttempts === 1) {
+            retrying = true;
+            return memoryProviderTimeoutResponse();
+          }
+          return new Response(null, { status: 200 });
+        }
+        if (retrying && url.pathname === targetPath) {
+          const signal = init?.signal;
+          const started = performance.now();
+          return new Promise<Response>((_resolve, reject) => {
+            const onAbort = () => {
+              stalledReadMs = performance.now() - started;
+              reject(signal?.reason);
+            };
+            if (signal?.aborted) onAbort();
+            else signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        }
+        return new Response(null, { status: 404 });
+      };
+      const io = skillSeedRestIo(
+        {
+          baseUrl: "http://flair.test",
+          user: OPERATOR,
+          pass: "secret",
+          fetchImpl,
+          requestTimeoutMs: 30,
+          skillWriteTimeoutMs: 3_000,
+        },
+        current,
+      );
+
+      const out = await runSkillSeed(io, current, clock);
+      expect(out).toMatchObject({ kind: "refused", error: target.error });
+      expect(stalledReadMs).toBeDefined();
+      expect(stalledReadMs).toBeLessThan(500);
+      expect(putAttempts).toBe(1);
+    }, 2_000);
+  }
 
   it("refuses once the io's own skill-write bound leaves no time for another attempt", async () => {
     const instance = refusingInstance(Array.from({ length: 50 }, () => memoryProviderTimeoutResponse));

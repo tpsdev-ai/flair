@@ -574,11 +574,12 @@ export function skillSeedRestIo(opts: SkillSeedRestOptions, current: SeedCurrent
   const skillNoticeMs = opts.skillWriteNoticeMs ?? SEED_SKILL_WRITE_NOTICE_MS;
 
   const readById = async <T>(table: string, id: string, timeoutMs: number = requestMs): Promise<SeedRead<T>> => {
+    const readTimeoutMs = Math.min(timeoutMs, requestMs);
     let res: Response;
     try {
       res = await fetchImpl(`${base}/${table}/${encodeURIComponent(id)}`, {
         headers: { Authorization: auth },
-        signal: AbortSignal.timeout(Math.max(0, Math.round(timeoutMs))),
+        signal: AbortSignal.timeout(Math.max(0, Math.round(readTimeoutMs))),
       });
     } catch (err) {
       return { ok: false, detail: `the request failed: ${detailOf(err)}` };
