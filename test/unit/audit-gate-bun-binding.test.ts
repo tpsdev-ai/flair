@@ -140,9 +140,31 @@ describe("B01 lock_input_contract: the JSON reader", () => {
     }
   });
 
-  it("B01 refuses nesting deeper than 256 levels", () => {
+  it("B01 refuses a value at a depth above 256, counting the top-level value as depth 0", () => {
     expect(parseJsonText(`${"[".repeat(256)}${"]".repeat(256)}`)).toBeDefined();
     expect(() => parseJsonText(`${"[".repeat(300)}${"]".repeat(300)}`)).toThrow("nesting deeper than 256");
+    const outcome = (text: string) => {
+      try {
+        parseJsonText(text);
+        return "accepted";
+      } catch (e) {
+        const message = (e as Error).message;
+        return message.includes("nesting deeper than 256") ? "refused: nesting deeper than 256" : `other error: ${message}`;
+      }
+    };
+    expect({
+      "256 arrays around a scalar": outcome(`${"[".repeat(256)}1${"]".repeat(256)}`),
+      "257 nested empty arrays": outcome(`${"[".repeat(257)}${"]".repeat(257)}`),
+      "257 nested objects ending in {}": outcome(`${'{"a":'.repeat(256)}{}${"}".repeat(256)}`),
+      "257 arrays around a scalar": outcome(`${"[".repeat(257)}1${"]".repeat(257)}`),
+      "257 nested objects around a scalar": outcome(`${'{"a":'.repeat(257)}1${"}".repeat(257)}`),
+    }).toEqual({
+      "256 arrays around a scalar": "accepted",
+      "257 nested empty arrays": "accepted",
+      "257 nested objects ending in {}": "accepted",
+      "257 arrays around a scalar": "refused: nesting deeper than 256",
+      "257 nested objects around a scalar": "refused: nesting deeper than 256",
+    });
   });
 
   it("B01 reads a JSON-parsable text to the value JSON.parse gives", () => {

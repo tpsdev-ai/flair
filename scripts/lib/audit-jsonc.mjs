@@ -10,7 +10,7 @@
  * block comments and a trailing comma before `}` or `]`.
  */
 
-/** Deepest object/array nesting the reader accepts. */
+/** Deepest value depth the reader accepts, counting the top-level value as depth 0: a value at a depth above MAX_DEPTH is refused, so a container at depth MAX_DEPTH may still be empty. */
 const MAX_DEPTH = 256;
 
 export class JsonTextError extends Error {
