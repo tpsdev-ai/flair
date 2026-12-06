@@ -251,9 +251,11 @@ export async function alignFlairAgentRole(op: RoleOperation): Promise<"updated" 
 
 /**
  * Ensures the `flair_agent` role exists with FLAIR_AGENT_PERMISSION: "created"
- * after an `add_role`, else as alignFlairAgentRole. An `add_role` answered
- * "already exists" (another worker or node added it after the read) re-reads
- * and aligns.
+ * after an `add_role`, else as alignFlairAgentRole. An `add_role` that the
+ * operation reports as "already exists" (another worker or node added it after
+ * the read) re-reads and aligns. The server start's operation reports it; the
+ * CLI's ops API adapter reports only a duplicate user, so there a duplicate
+ * role still fails.
  */
 export async function ensureFlairAgentRoleWith(op: RoleOperation): Promise<"created" | "updated" | "unchanged"> {
   const aligned = await alignFlairAgentRole(op);
