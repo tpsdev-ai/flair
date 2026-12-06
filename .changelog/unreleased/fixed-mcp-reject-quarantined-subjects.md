@@ -1,0 +1,1 @@
+- **The MCP JSON-RPC handler returns 401 invalid_token for POST requests with a verified quarantined subject.**

@@ -190,6 +190,9 @@ let credentialSearchError: Error | null = null;
 let agentGetError: Error | null = null;
 // Set to make the credential's lastUsedAt patch fail.
 let credentialPatchError: Error | null = null;
+// Counters for the handler's principal lookups (Credential.search, Agent.get), so a refusal can prove it made neither.
+let credentialReads = 0;
+let agentReads = 0;
 
 /** Store a credential row the way Harper does: a put replaces it, a patch merges into it (and creates it when missing). */
 function storeCredential(id: any, fields: any, merge: boolean): void {
@@ -215,6 +218,7 @@ const databasesMock = {
   flair: {
     Credential: Object.assign(class extends NoopBase {}, {
       search: async function* (q: any) {
+        credentialReads++;
         if (credentialSearchError) throw credentialSearchError;
         for (const c of credentials) if (credentialMatches(c, q)) yield c;
       },
@@ -228,6 +232,7 @@ const databasesMock = {
     }),
     Agent: Object.assign(class extends NoopBase {}, {
       get: async (id: string) => {
+        agentReads++;
         if (agentGetError) throw agentGetError;
         return agents[id] ?? null;
       },
@@ -287,6 +292,8 @@ beforeEach(() => {
   credentialSearchError = null;
   agentGetError = null;
   credentialPatchError = null;
+  credentialReads = 0;
+  agentReads = 0;
   delete process.env.FLAIR_MCP_JIT_PROVISION;
 });
 afterEach(() => {
@@ -1847,4 +1854,161 @@ describe("flair#2575 — the archive tools' contract matches their write reply",
       }
     });
   }
+});
+
+// ─── A quarantined OAuth subject is refused before dispatch ──────────────────
+//
+// The authorization server marks a subject it does not trust with the reserved
+// `unverified:` namespace. The /mcp handler must refuse such a subject before
+// the body is read, before any JSON-RPC dispatch, and before any principal
+// lookup, Credential resolution or JIT provisioning — including when an exact
+// Credential mapping exists for it.
+describe("a quarantined OAuth subject is refused before dispatch", () => {
+  const QUARANTINED = "unverified:someone#0123456789abcdef";
+  const CONTAINS_ONLY = "user-unverified:claim";
+  // Counts text() calls, so a case can prove the body was never read.
+  let bodyReads = 0;
+  beforeEach(() => { bodyReads = 0; });
+
+  function quarantinedRequest(method: string, text: () => Promise<string>) {
+    return { method: "POST", mcp: { sub: QUARANTINED }, text: async () => { bodyReads++; return text(); } };
+  }
+
+  function expectNoReads() {
+    expect(credentialReads, "Credential reads").toBe(0);
+    expect(agentReads, "Agent reads").toBe(0);
+  }
+
+  async function expectQuarantined(res: any) {
+    expect(res.status).toBe(401);
+    expect(res.headers["WWW-Authenticate"]).toMatch(/^Bearer\s+resource_metadata="[^"]+"$/);
+    expect(res.headers["Access-Control-Allow-Origin"]).toBe("*");
+    expect(res.headers["Access-Control-Expose-Headers"]).toBe("WWW-Authenticate");
+    return parse(res);
+  }
+
+  it("a quarantined sub is refused 401 invalid_token with the Bearer challenge, and nothing is written or called", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    credentialSearchError = new Error("must not read Credential");
+    agentGetError = new Error("must not read Agent");
+    const res = await mcpHandler(post(
+      { jsonrpc: "2.0", id: 41, method: "tools/call", params: { name: "memory_search", arguments: { query: "hello" } } },
+      { sub: QUARANTINED },
+    ));
+    const body = await expectQuarantined(res);
+    expect(body.error).toBe("invalid_token");
+    expect(lastCall).toBeNull();
+    expect(puts).toHaveLength(0);
+    expect(agents).toEqual({});
+    expect(credentials).toEqual([]);
+    expectNoReads();
+  });
+
+  it("an exact Credential mapping for the quarantined sub is still refused, with no tool call", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    credentialSearchError = new Error("must not read Credential");
+    agentGetError = new Error("must not read Agent");
+    credentials = [{ id: "cred-q", principalId: "agt_q", kind: "idp", idpSubject: QUARANTINED, status: "active" }];
+    agents["agt_q"] = { id: "agt_q", status: "active" };
+    const res = await mcpHandler(post(
+      { jsonrpc: "2.0", id: 42, method: "tools/call", params: { name: "memory_search", arguments: { query: "hello" } } },
+      { sub: QUARANTINED },
+    ));
+    const body = await expectQuarantined(res);
+    expect(body.error).toBe("invalid_token");
+    expect(lastCall).toBeNull();
+    expect(puts).toHaveLength(0);
+    expectNoReads();
+  });
+
+  for (const method of ["initialize", "tools/list", "ping", "notifications/initialized"]) {
+    it(`${method} with a quarantined sub -> 401 before the body is read`, async () => {
+      credentialSearchError = new Error("must not read Credential");
+      agentGetError = new Error("must not read Agent");
+      const res = await mcpHandler(quarantinedRequest(method, async () => JSON.stringify({ jsonrpc: "2.0", id: 43, method })));
+      const body = await expectQuarantined(res);
+      expect(body.error).toBe("invalid_token");
+      expect(bodyReads, "the request body was not read").toBe(0);
+      expect(lastCall).toBeNull();
+      expectNoReads();
+    });
+  }
+
+  it("a quarantined sub with a text() that throws -> 401, and text() is never called", async () => {
+    credentialSearchError = new Error("must not read Credential");
+    agentGetError = new Error("must not read Agent");
+    const res = await mcpHandler(quarantinedRequest("tools/call", async () => { throw new Error("must not read the body"); }));
+    const body = await expectQuarantined(res);
+    expect(body.error).toBe("invalid_token");
+    expect(bodyReads, "text() was not called").toBe(0);
+    expectNoReads();
+  });
+
+  it("a quarantined sub with invalid JSON -> 401, and text() is never called", async () => {
+    credentialSearchError = new Error("must not read Credential");
+    agentGetError = new Error("must not read Agent");
+    const res = await mcpHandler(quarantinedRequest("tools/call", async () => "{not json"));
+    const body = await expectQuarantined(res);
+    expect(body.error).toBe("invalid_token");
+    expect(bodyReads, "text() was not called").toBe(0);
+    expectNoReads();
+  });
+
+  it("positive control: a sub that only CONTAINS 'unverified:' later in the string is not refused", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    const res = await mcpHandler(post(
+      { jsonrpc: "2.0", id: 44, method: "tools/call", params: { name: "memory_search", arguments: { query: "hello" } } },
+      { sub: CONTAINS_ONLY },
+    ));
+    expect(res.status).toBe(200);
+    expect(lastCall).not.toBeNull();
+    const credPut = puts.find((p) => p.table === "Credential");
+    expect(credPut?.record.idpSubject).toBe(CONTAINS_ONLY);
+  });
+
+  it("positive control: an ordinary sub is still provisioned and calls the tool", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    const res = await mcpHandler(post(
+      { jsonrpc: "2.0", id: 45, method: "tools/call", params: { name: "memory_search", arguments: { query: "hello" } } },
+      { sub: "ordinary-sub" },
+    ));
+    expect(res.status).toBe(200);
+    expect(lastCall).not.toBeNull();
+    expect(puts.find((p) => p.table === "Agent")).toBeDefined();
+    const credPut = puts.find((p) => p.table === "Credential");
+    expect(credPut?.record.idpSubject).toBe("ordinary-sub");
+  });
+});
+
+// ─── The 401 challenge names the protected-resource metadata URL ──────────────
+//
+// The URL is the issuer's origin (a path component is dropped) plus
+// PRM_PATH and the resource's own `/mcp` path; with no issuer configured the
+// path-relative form is the only URL that can be named.
+describe("the 401 challenge names the protected-resource metadata URL exactly", () => {
+  const savedIssuer = process.env.FLAIR_MCP_ISSUER;
+  afterEach(() => {
+    if (savedIssuer === undefined) delete process.env.FLAIR_MCP_ISSUER;
+    else process.env.FLAIR_MCP_ISSUER = savedIssuer;
+  });
+
+  async function challenge(): Promise<string> {
+    const res = await mcpHandler({
+      method: "POST",
+      mcp: { sub: "unverified:someone#0123456789abcdef" },
+      text: async () => { throw new Error("must not read the body"); },
+    });
+    expect(res.status).toBe(401);
+    return res.headers["WWW-Authenticate"];
+  }
+
+  it("FLAIR_MCP_ISSUER unset -> the path-relative URL", async () => {
+    delete process.env.FLAIR_MCP_ISSUER;
+    expect(await challenge()).toBe('Bearer resource_metadata="/.well-known/oauth-protected-resource/mcp"');
+  });
+
+  it("an issuer with a path -> its origin plus the protected-resource path", async () => {
+    process.env.FLAIR_MCP_ISSUER = "https://flair.example:8443/path";
+    expect(await challenge()).toBe('Bearer resource_metadata="https://flair.example:8443/.well-known/oauth-protected-resource/mcp"');
+  });
 });

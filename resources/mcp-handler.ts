@@ -36,6 +36,8 @@ import { stampOriginatorOnCreate } from "./originator-instance.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../src/lib/agent-id-rule.js";
 import { credentialMapsPrincipal, credentialPrincipalId, credentialRefusal } from "../src/lib/credential-status-rule.js";
 import { resolveVersion } from "./version.js";
+import { PRM_PATH } from "./oauth-discovery.js";
+import { mcpIssuer } from "./mcp-oauth-flag.js";
 import { TEST_FAULT_INJECTION_ENV } from "./txn-pause-point.js";
 
 // The MCP protocol revision we implement (initialize handshake).
@@ -229,6 +231,53 @@ export function testReadFailureFiredCount(): number {
 function jitProvisionEnabled(): boolean {
   const raw = (process.env.FLAIR_MCP_JIT_PROVISION ?? "").trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+/**
+ * The reserved `unverified:` prefix the authorization server uses for a
+ * quarantined subject. This mirrors the package's reserved namespace and
+ * rejects the whole prefix rather than the random suffix's format; switch to
+ * the package's own predicate if it becomes a public export.
+ */
+function isQuarantinedSubject(sub: unknown): boolean {
+  return typeof sub === "string" && sub.startsWith("unverified:");
+}
+
+/**
+ * The protected-resource metadata URL the Bearer challenge names: the PRM path
+ * with the resource's own path appended, on the issuer's origin.
+ */
+function protectedResourceMetadataUrl(): string {
+  const issuer = mcpIssuer();
+  if (issuer) {
+    try {
+      return `${new URL(issuer).origin}${PRM_PATH}/mcp`;
+    } catch {
+      // Fall through to the path-relative form below.
+    }
+  }
+  return `${PRM_PATH}/mcp`;
+}
+
+/**
+ * The 401 for a quarantined subject. Same shape as the /mcp guard's own denial:
+ * JSON `invalid_token`, a Bearer challenge naming the protected-resource
+ * metadata document, and the denial CORS headers.
+ */
+function quarantineRefusal(): any {
+  return {
+    status: 401,
+    headers: {
+      ...JSON_HEADERS,
+      "WWW-Authenticate": `Bearer resource_metadata="${protectedResourceMetadataUrl()}"`,
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Expose-Headers": "WWW-Authenticate",
+    },
+    body: JSON.stringify({
+      error: "invalid_token",
+      error_description: "the token subject is not accepted for this resource",
+    }),
+  };
 }
 
 /**
@@ -489,6 +538,14 @@ export async function mcpHandler(request: any): Promise<any> {
   const method = String(request?.method ?? "POST").toUpperCase();
   if (method !== "POST") {
     return rpcError(null, -32600, "method not allowed: /mcp accepts JSON-RPC POST only", 405);
+  }
+
+  // A quarantined OAuth subject is refused here, before the body is parsed and
+  // before any JSON-RPC dispatch: no method runs for it, no Credential is read,
+  // and no principal is created — even when an exact Credential mapping exists
+  // for the subject.
+  if (isQuarantinedSubject(request?.mcp?.sub)) {
+    return quarantineRefusal();
   }
 
   // Parse the JSON-RPC body with a size cap. Harper's Request wraps a Node

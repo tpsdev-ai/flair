@@ -46,7 +46,7 @@ import { MCP_REQUESTED_SCOPES } from "./mcp-tool-scopes.js";
  */
 const OAUTH_COMPONENT_KEY = "@harperfast/oauth";
 
-// Mirrors withMCPAuth denial CORS headers in @harperfast/oauth 2.9.0.
+// Mirrors the CORS headers withMCPAuth sets on its 401 denials in @harperfast/oauth 2.12.0 (its 503 responses expose Retry-After instead).
 const MCP_DENIAL_CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Expose-Headers": "WWW-Authenticate",
@@ -278,9 +278,13 @@ function issuerFailedRule(issuer: unknown): string | undefined {
     const pathWithoutTrailingSlash = parsedIssuer.pathname.replace(/\/+$/, "");
     if (parsedIssuer.protocol !== "http:" && parsedIssuer.protocol !== "https:") failedRule = "not http/https";
     else if (pathWithoutTrailingSlash !== "") failedRule = "has a path";
-    // Stricter than @harperfast/oauth 2.9.0 on purpose: an empty `?` or `#` leaves
-    // URL.search/hash empty, so the component accepts it, then prefixes every endpoint
-    // with the raw value (`https://host?/oauth/mcp/token`). Refuse any raw delimiter.
+    // Stricter than @harperfast/oauth 2.12.0 on purpose: an empty `?` or `#` leaves
+    // URL.search/hash empty, so the component accepts it, then builds its
+    // authorization, token, registration (when DCR is on) and JWKS endpoint URLs
+    // from the raw value (`https://host?/oauth/mcp/authorize`,
+    // `https://host?/oauth/mcp/token`, `https://host?/oauth/mcp/register`,
+    // `https://host?/.well-known/jwks.json`). Its protected-resource metadata URL
+    // is built from the parsed origin instead. Refuse any raw delimiter.
     else if (parsedIssuer.search !== "" || parsedIssuer.hash !== "" || /[?#]/.test(issuer)) failedRule = "has a query/hash";
     else if (parsedIssuer.username !== "" || parsedIssuer.password !== "") failedRule = "has userinfo";
     else if (issuer.replace(/\/+$/, "") !== parsedIssuer.origin) failedRule = "not in canonical origin form";
