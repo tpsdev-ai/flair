@@ -128,7 +128,7 @@ describe("untilBothLegsServed keeps one deadline (flair#3263)", () => {
   });
 });
 
-describe("untilBothLegsServed ends a failed request with the deadline error only when that request's own deadline-capped signal fired (flair#3269)", () => {
+describe("untilBothLegsServed distinguishes deadline-capped aborts from earlier request failures (flair#3269)", () => {
   /** One request that fails at clock `at`, before the deadline; `abort` says whether its own signal fired first. */
   function failingRequest(at: number, abort: boolean, error: Error) {
     let t = 0;
