@@ -402,7 +402,7 @@ function builderBindingFindings(p: Parsed, name: string, from: string | undefine
 /** The child_process exports that start a process, by the name they are written as. */
 const PROCESS_LAUNCH_FUNCTIONS: ReadonlySet<string> = new Set(["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]);
 
-/** A binding that resolves to node:child_process or the global Bun, and how it is declared. */
+/** A launch binding the guard tracks, and how it is introduced. */
 interface LaunchBinding {
   /** The declaration form, named in a finding. */
   form: string;
@@ -412,7 +412,7 @@ interface LaunchBinding {
   decl?: ts.Identifier;
 }
 
-/** The launch bindings `p` declares: every child_process import binding and every global `Bun`. */
+/** The child_process import bindings `p` declares, by the symbol they bind. */
 function launchBindings(p: Parsed, findings: string[]): Map<ts.Symbol, LaunchBinding> {
   const bindings = new Map<ts.Symbol, LaunchBinding>();
   const bind = (name: ts.Identifier, binding: LaunchBinding): void => {
