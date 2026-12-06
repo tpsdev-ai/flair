@@ -69,7 +69,7 @@ function matchesCondition(record: any, cond: any): boolean {
  * by reference at CALL time (not at class-creation time), so `reset()`
  * reassigning the `let` variable to a fresh Map is always reflected.
  */
-function makeTableClass(getStore: () => Map<string, any>) {
+function makeTableClass(getStore: () => Map<string, any>, opts: { failGetId?: () => string | null } = {}) {
   return class TableStub {
     static search(query: any) {
       const conditions = Array.isArray(query) ? query : Array.isArray(query?.conditions) ? query.conditions : [];
@@ -81,12 +81,32 @@ function makeTableClass(getStore: () => Map<string, any>) {
       return gen();
     }
     static async get(id: any) {
-      return getStore().get(typeof id === "string" ? id : id?.id) ?? null;
+      const key = typeof id === "string" ? id : id?.id;
+      if (opts.failGetId && key === opts.failGetId()) throw new Error("table get failed");
+      return getStore().get(key) ?? null;
     }
     static async put(content: any) {
       getStore().set(content.id, { ...content });
       return { ...content };
     }
+  };
+}
+
+// The skill-version read rule reads the subject's head from InstructionVersion.
+// A controllable table lets the unit cases make that lookup fail on purpose.
+function instructionVersionTable() {
+  return {
+    async *search(query: any) {
+      if (instructionVersionSearchFails) throw new Error("instruction version lookup failed");
+      const conditions = Array.isArray(query?.conditions) ? query.conditions : [];
+      let records = Array.from(instructionVersionStore.values());
+      for (const cond of conditions) records = records.filter((r) => matchesCondition(r, cond));
+      for (const r of records) yield r;
+    },
+    async create(row: any) {
+      instructionVersionStore.set(row.id, { ...row });
+      return { ...row };
+    },
   };
 }
 
@@ -96,15 +116,19 @@ let workspaceStore: Map<string, any>;
 let orgEventStore: Map<string, any>;
 let presenceStore: Map<string, any>;
 let agentStore: Map<string, any>;
+let instructionVersionStore: Map<string, any>;
+let instructionVersionSearchFails = false;
+let memoryGetFailId: string | null = null;
 
 const databasesMock = {
   flair: {
-    get Memory() { return makeTableClass(() => memoryStore); },
+    get Memory() { return makeTableClass(() => memoryStore, { failGetId: () => memoryGetFailId }); },
     get Relationship() { return makeTableClass(() => relationshipStore); },
     get WorkspaceState() { return makeTableClass(() => workspaceStore); },
     get OrgEvent() { return makeTableClass(() => orgEventStore); },
     get Presence() { return makeTableClass(() => presenceStore); },
     get Agent() { return makeTableClass(() => agentStore); },
+    get InstructionVersion() { return instructionVersionTable(); },
   },
 };
 
@@ -132,6 +156,9 @@ function reset() {
   orgEventStore = new Map();
   presenceStore = new Map();
   agentStore = new Map();
+  instructionVersionStore = new Map();
+  instructionVersionSearchFails = false;
+  memoryGetFailId = null;
 }
 
 const E1 = "repo:tpsdev-ai/flair";
@@ -444,6 +471,48 @@ describe("AttentionQuery.post() — OrgEvent (org-open read model)", () => {
     const q = makeQuery(agentCtx("agent-1"));
     const res: any = await q.post({ entity: E1 });
     expect(res.groups.orgEvent.map((r: any) => r.id)).toEqual(["theirs"]);
+  });
+});
+
+describe("AttentionQuery.post() — skill-version read rule fails closed", () => {
+  // A retained skill version whose subject head and live row are readable.
+  function seedRetainedSkillChain() {
+    memoryStore.set("skill-retained", {
+      id: "skill-retained", agentId: "agent-owner", content: "retained skill", visibility: "shared",
+      tags: ["skill"], skillSubjectId: "skill-subject-1", validTo: isoDaysAgo(1), entities: [E1], createdAt: isoDaysAgo(2),
+    });
+    instructionVersionStore.set("skill-version-2", {
+      id: "skill-version-2", subjectType: "skill", subjectId: "skill-subject-1", agentId: "agent-owner",
+      kind: "update", memoryId: "skill-live", visibility: "shared", version: 2,
+    });
+    memoryStore.set("skill-live", {
+      id: "skill-live", agentId: "agent-owner", content: "live skill", visibility: "shared",
+      tags: ["skill"], skillSubjectId: "skill-subject-1", entities: [E1], createdAt: isoDaysAgo(1),
+    });
+  }
+
+  it("returns no retained skill version when the head lookup fails", async () => {
+    reset();
+    seedRetainedSkillChain();
+    const q = makeQuery(agentCtx("agent-1"));
+    const ok: any = await q.post({ entity: E1 });
+    expect(ok.groups.memory.map((r: any) => r.id)).toContain("skill-retained");
+
+    instructionVersionSearchFails = true;
+    const res: any = await q.post({ entity: E1 });
+    expect(res.groups.memory.map((r: any) => r.id)).not.toContain("skill-retained");
+  });
+
+  it("returns no retained skill version when the Memory lookup fails", async () => {
+    reset();
+    seedRetainedSkillChain();
+    const q = makeQuery(agentCtx("agent-1"));
+    const ok: any = await q.post({ entity: E1 });
+    expect(ok.groups.memory.map((r: any) => r.id)).toContain("skill-retained");
+
+    memoryGetFailId = "skill-live";
+    const res: any = await q.post({ entity: E1 });
+    expect(res.groups.memory.map((r: any) => r.id)).not.toContain("skill-retained");
   });
 });
 
