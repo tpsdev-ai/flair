@@ -6,6 +6,7 @@
 // already-adopted plist keeps its environment entries, and the launchd service
 // environment is not covered; both are deferred.
 import { describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -280,58 +281,97 @@ describe("the launch-site guard", () => {
     expect(initLaunchSiteFindings(INIT_TEXT, CLI_TEXT)).toEqual([]);
   });
 
-  test("the real MCP smoke call passes; the listed launch-binding forms are refused", () => {
-    const append = (code: string): string => `${INIT_TEXT}\n${code}\n`;
-    const refused = (code: string, finding: string): boolean =>
-      initLaunchSiteFindings(append(code), CLI_TEXT).join("\n").includes(finding);
-    const cases: [string, string, string][] = [
-      // Rule A/B/C: a launch binding used other than as a direct three-argument callee.
-      ["a const alias (two links)", 'const first = spawn;\nconst second = first;\nsecond(process.execPath, ["run", "."], { env: { ...process.env } });', "bound to a variable alias"],
-      ["a const alias (five links)", 'const a = spawn;\nconst b = a;\nconst c = b;\nconst d = c;\nconst e = d;\ne(process.execPath, ["run", "."], { env: { ...process.env } });', "bound to a variable alias"],
-      ["a parenthesized callee", '(spawn)(process.execPath, ["run", "."], { env: { ...process.env } });', "parenthesized or asserted named import callee"],
-      ["a .call callee with a fourth argument", 'spawn.call(null, process.execPath, ["run", "."], { cwd: ".", detached: true, stdio: "ignore" }, { env: { ...process.env } });', "named import invoked through .call"],
-      ["an .apply callee", 'spawn.apply(null, [process.execPath, ["run", "."], { env: { ...process.env } }]);', "named import invoked through .apply"],
-      ["a direct call with a fourth argument", 'spawn(process.execPath, ["run", "."], { cwd: ".", detached: true, stdio: "ignore" }, { env: { ...process.env } });', "named import launch with 4 arguments, not three"],
-      ["a non-literal argument 1", 'spawn(process.execPath, launchArgs, { env: { ...process.env } });', "named import launch whose argument 1 is not an array literal"],
-      ["a non-literal argument 2", 'spawn(process.execPath, ["run", "."], launchOptions);', "named import launch whose argument 2 is not an object literal"],
-      ["a top-level spread in the options", 'spawn(process.execPath, ["run", "."], { ...launchOptions, env: { ...process.env } });', "named import launch whose options carry a top-level spread"],
-      ["a property access", "void spawn.name;", "named import property or element access"],
-      ["passed as an argument", "const useLater = (fn: unknown): unknown => fn;\nvoid useLater(spawn);", "named import passed as an argument"],
-      // Rule A/B/C: other declarations and names.
-      ["a namespace import element access", 'import * as cpNamespace from "node:child_process";\ncpNamespace["spawn"](process.execPath, ["run", "."], { env: { ...process.env } });', "namespace import property or element access"],
-      ["a parenthesized global Bun property access", 'const f = (Bun).spawn;\nf(process.execPath, ["run", "."], { env: { ...process.env } });', "parenthesized or asserted global Bun property or element access"],
-      ["a global Bun alias", 'const b = Bun;\nb.spawn({ cmd: ["npx", "-y", "other-server"], env: { ...process.env } });', "global Bun bound to a variable alias"],
-      ["a child_process default import", 'import cpDefault from "node:child_process";\nvoid cpDefault;', "a child_process default import is not a launch function the guard accepts"],
-      // Rule D: require/import, whatever the argument.
-      ["a require with a parenthesized argument", 'const { spawn: requiredSpawn } = require(("node:child_process"));\nrequiredSpawn(process.execPath, ["run", "."], { env: { ...process.env } });', "a require(...) call in init.ts"],
-      ["a require with a variable argument", 'const moduleName = "node:child_process";\nrequire(moduleName);', "a require(...) call in init.ts"],
-      ["a plain require", 'require("node:child_process");', "a require(...) call in init.ts"],
-      ["a dynamic import", 'const loaded = import("node:child_process");', "a dynamic import in init.ts"],
-      // An unresolved name that looks like a child_process launch.
-      ["an unknown launch-like name", 'exec("some command");', "is not a declared launch binding"],
-    ];
-    const missing = cases.filter(([, code, finding]) => !refused(code, finding)).map(([label]) => label);
-    expect(missing).toEqual([]);
-    expect(initLaunchSiteFindings(INIT_TEXT, CLI_TEXT)).toEqual([]);
+  /** `cases` whose appended form `initLaunchSiteFindings` does not flag with the case's finding. */
+  const refusedForms = (cases: [string, string, string][]): string[] => {
+    const findings = (code: string): string => initLaunchSiteFindings(`${INIT_TEXT}\n${code}\n`, CLI_TEXT).join("\n");
+    return cases.filter(([, code, finding]) => !findings(code).includes(finding)).map(([label]) => label);
+  };
+
+  test("rule A: every import form but one named spawn specifier is refused", () => {
+    expect(refusedForms([
+      ["default", 'import cpDefault from "node:child_process";', 'a default import of "node:child_process"'],
+      ["namespace", 'import * as cpNamespace from "node:child_process";', 'a namespace import of "node:child_process"'],
+      ["renamed", 'import { spawn as runSpawn } from "node:child_process";', 'a renamed import of "node:child_process"'],
+      ["extra specifier", 'import { spawn, spawnSync as extraSpawn } from "node:child_process";', "an extra specifier (spawnSync)"],
+      ["bare child_process", 'import { spawn as bareSpawn } from "child_process";', 'a bare "child_process" import'],
+      ["import-equals", 'import cpEquals = require("node:child_process");', 'an import-equals declaration of "node:child_process"'],
+      ["export from", 'export { spawn as exportedSpawn } from "node:child_process";', 'an export ... from "node:child_process"'],
+      ["export star", 'export * from "node:child_process";', 'an export * from "node:child_process"'],
+      ["worker_threads", 'import { Worker } from "node:worker_threads";', 'an import of "node:worker_threads"'],
+      ["module", 'import { createRequire as makeRequire } from "node:module";', 'an import of "node:module"'],
+    ])).toEqual([]);
   });
 
-  test("the exact MCP smoke call is required, and the two named env properties may be reordered", () => {
-    const smoke = [
-      '          const mcpProc = spawn("npx", ["-y", mcpServerSpec()], {',
-      '            env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl },',
-      '            stdio: ["pipe", "pipe", "pipe"],',
-      '          });',
-    ].join("\n");
+  test("rule B: every spawn token but a direct three-argument callee is refused", () => {
+    expect(refusedForms([
+      ["export specifier", "export { spawn };", "spawn used other than as the direct callee of a call (ExportSpecifier)"],
+      ["const alias", 'const s = spawn;\ns(process.execPath, ["run", "."], { env: { ...process.env } });', "spawn used other than as the direct callee of a call (VariableDeclaration)"],
+      ["parenthesized callee", '(spawn)(process.execPath, ["run", "."], { env: { ...process.env } });', "spawn used other than as the direct callee of a call (ParenthesizedExpression)"],
+      ["asserted callee", '(spawn as typeof spawn)(process.execPath, ["run", "."], { env: { ...process.env } });', "spawn used other than as the direct callee of a call (AsExpression)"],
+      ["optional call", 'spawn?.(process.execPath, ["run", "."], { env: { ...process.env } });', "an optional spawn call"],
+      ["two arguments", 'spawn(process.execPath, ["run", "."]);', "a spawn call with 2 arguments, not three"],
+      ["four arguments", 'spawn(process.execPath, ["run", "."], { cwd: "." }, { env: { ...process.env } });', "a spawn call with 4 arguments, not three"],
+      ["spread argument", 'spawn(process.execPath, ["run", "."], ...rest);', "a spawn call with a spread argument"],
+      ["non-literal argument 1", 'spawn(process.execPath, launchArgs, { env: { ...process.env } });', "argument 1 is not an array literal"],
+      ["non-literal argument 2", 'spawn(process.execPath, ["run", "."], launchOptions);', "argument 2 is not an object literal"],
+      ["options spread", 'spawn(process.execPath, ["run", "."], { ...launchOptions, env: { ...process.env } });', "options carry a top-level spread"],
+      ["passed as an argument", "const useLater = (fn: unknown): unknown => fn;\nvoid useLater(spawn);", "spawn used other than as the direct callee of a call (CallExpression)"],
+      ["shorthand property", "const launchOptions = { spawn };", "spawn used in shorthand property syntax"],
+      ["property name", "void launchOptions.spawn;", "spawn used as a property name"],
+      ["member object", "void spawn.name;", "spawn used other than as the direct callee of a call (PropertyAccessExpression)"],
+    ])).toEqual([]);
+  });
+
+  test("rule C: a launcher name by identifier or string is refused", () => {
+    expect(refusedForms([
+      ["globalThis.Bun", 'globalThis.Bun.spawn({ cmd: ["run"], env: { ...process.env } });', "the banned name Bun"],
+      ["globalThis string", 'void globalThis["Bun"];', 'the banned name "Bun"'],
+      ["declare const Bun", "declare const Bun: unknown;", "the banned name Bun"],
+      ["parenthesized require", '(require)("node:child_process");', "the banned name require"],
+      ["require.call", 'require.call(null, "node:child_process");', "the banned name require"],
+      ["require alias", "const r = require;", "the banned name require"],
+      ["execSync", 'execSync("true", [], { env: launch.env });', "the banned name execSync"],
+      ["createRequire", "const load = createRequire;", "the banned name createRequire"],
+      ["getBuiltinModule", 'process.getBuiltinModule("node:child_process");', "the banned name getBuiltinModule"],
+      ["a child_process string", 'void "node:child_process";', "a string naming child_process"],
+    ])).toEqual([]);
+  });
+
+  test("rule D: the smoke call must match in full, and a second npx call is judged by rule B", () => {
     const findings = (init: string): string => initLaunchSiteFindings(init, CLI_TEXT).join("\n");
-    expect(findings(edit(INIT_TEXT, smoke, "          const mcpProc = undefined as never;"))).toContain('the MCP smoke call (spawn("npx", ...)) occurs 0 times, not once');
-    expect(findings(edit(INIT_TEXT, 'const mcpProc = spawn("npx"', 'const mcpProc = (spawn)("npx"'))).toContain("parenthesized or asserted named import callee");
-    expect(findings(edit(INIT_TEXT, 'const mcpProc = spawn("npx"', 'const smokeAlias = spawn;\n          const mcpProc = smokeAlias("npx"'))).toContain("bound to a variable alias");
-    expect(findings(edit(INIT_TEXT, 'spawn("npx", ["-y", mcpServerSpec()], {', 'spawn("npx", ["-y", "other-server"], {'))).toContain("the MCP smoke call's arguments or environment changed");
-    expect(findings(edit(INIT_TEXT, 'stdio: ["pipe", "pipe", "pipe"],', 'stdio: "inherit",'))).toContain("the MCP smoke call's arguments or environment changed");
-    const reordered = edit(INIT_TEXT, "env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl },", "env: { ...process.env, FLAIR_URL: httpUrl, FLAIR_AGENT_ID: agentId },");
+    const smoke = 'spawn("npx", ["-y", mcpServerSpec()], {\n            env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl },\n            stdio: ["pipe", "pipe", "pipe"],\n          });';
+    const variants: [string, string][] = [
+      ["shorthand env", "env: { ...process.env, FLAIR_AGENT_ID, FLAIR_URL: httpUrl }"],
+      ["extra authentication input", 'env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl, AUTHENTICATION_AUTHORIZELOCAL: "true" }'],
+      ["wrong identifier", "env: { ...process.env, FLAIR_AGENT_ID: otherAgentId, FLAIR_URL: httpUrl }"],
+      ["trailing spread", "env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl, ...process.env }"],
+    ];
+    for (const [, replacement] of variants) {
+      expect(findings(edit(INIT_TEXT, "env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl }", replacement)))
+        .toContain('the MCP smoke call (spawn("npx", ...)) occurs 0 times, not once');
+    }
+    expect(findings(edit(INIT_TEXT, "mcpServerSpec()]", "mcpServerSpec?.()]"))).toContain("occurs 0 times, not once");
+    expect(findings(`${INIT_TEXT}\n${smoke}\n`)).toContain("occurs 2 times, not once");
+    const other = `${INIT_TEXT}\n  spawn("npx", ["-y", "other-server"], { env: launch.env, stdio: ["pipe", "pipe", "pipe"] });\n`;
+    expect(initLaunchSiteFindings(other, CLI_TEXT)).toEqual([]);
+    const reordered = edit(INIT_TEXT, "env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl }",
+      "env: { ...process.env, FLAIR_URL: httpUrl, FLAIR_AGENT_ID: agentId }");
     expect(initLaunchSiteFindings(reordered, CLI_TEXT)).toEqual([]);
   });
 
+  test("the seam: the accepted options object is the child process's environment", async () => {
+    const child = spawn(process.execPath, ["-e", "process.stdout.write(process.env.FLAIR_SEAM ?? '')"], {
+      env: { FLAIR_SEAM: "from-options" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const printed = await new Promise<string>((resolve, reject) => {
+      let text = "";
+      child.stdout!.on("data", (chunk) => { text += chunk.toString(); });
+      child.on("error", reject);
+      child.on("close", (code) => (code === 0 ? resolve(text) : reject(new Error(`child exited with ${code}`))));
+    });
+    expect(printed).toBe("from-options");
+  }, 10_000);
   test("a direct-spawn site that changes or bypasses the launch environment fails", () => {
     const cases: [string, string, string][] = [
       ["        // models (flair#504 Phase 1): the embedding backend", '        launch.env.AUTHENTICATION_AUTHORIZELOCAL = "true";\n', "launch.env is used other than as a spawn environment"],
