@@ -38,7 +38,7 @@ const BOTH_LEGS = { results: [] };
 const UNIFORM = { embeddingSpace: { state: "uniform" } };
 
 describe("untilBothLegsServed keeps one deadline (flair#3263)", () => {
-  it("refuses readiness that is read after the deadline, even when every request beat its own timeout", async () => {
+  it("refuses readiness that is read after the deadline, even when every request took under 30 s", async () => {
     const { deps, clock } = scripted(
       [{ ms: 29_900, body: KEYWORD_ONLY }, { ms: 29_900, body: KEYWORD_ONLY }, { ms: 29_950, body: BOTH_LEGS }],
       [{ ms: 29_550, body: UNIFORM }],

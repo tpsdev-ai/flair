@@ -325,7 +325,7 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
   afterAll(async () => {
     if (dataDir) await rm(dataDir, { recursive: true, force: true }).catch(() => {});
     if (pauseDir) {
-      await releaseGuardScan().catch(() => {}); // never leave the scan held
+      await releaseGuardScan().catch(() => {}); // release the scan if a failure left it held
       await rm(pauseDir, { recursive: true, force: true }).catch(() => {});
     }
   });

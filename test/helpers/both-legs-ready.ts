@@ -3,7 +3,7 @@
  * query with both retrieval legs.
  *
  * Until the embedding backend is registered and the embedding-space guard reads
- * `uniform`, SemanticSearch answers a text query keyword-only, with `_warning`
+ * `uniform`, SemanticSearch can answer a text query keyword-only, with `_warning`
  * (flair#2530). The wait ends at a probe answered without `_warning`, followed
  * by a 200 /Health whose guard state is `uniform`.
  *
