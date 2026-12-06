@@ -19,7 +19,7 @@
     }
   },
   "dependencies": {
-    "@harperfast/oauth": "2.9.0"
+    "@harperfast/oauth": "2.12.0"
   },
   "entries": {
     "native-tool:attention": {

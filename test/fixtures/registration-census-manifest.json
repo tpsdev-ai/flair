@@ -2675,6 +2675,7 @@
           "prototype": [
             "(anonymous) get=assigned"
           ],
+          "exportTypes": { "mcp": false },
           "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
         }
       },
@@ -2757,6 +2758,7 @@
             "Resource @Resource.prototype",
             "(anonymous)"
           ],
+          "exportTypes": { "mcp": false },
           "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
         }
       },
