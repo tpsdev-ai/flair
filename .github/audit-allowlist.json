@@ -34,6 +34,15 @@
     "high 60, moderate and low 180 days) are pinned in scripts/audit-gate.mjs; the policy",
     "block below may set a shorter lifetime for a severity, never a longer one.",
     "",
+    "An entry naming bun has sources exactly [\"bun\"] and states bunCopies, a non-empty",
+    "array of {key, version}: bun.lock \"packages\" row keys (unique) and their exact",
+    "versions. For each Bun advisory the statement must equal, in both directions and",
+    "byte for byte, bun.lock's registry rows whose package (the row's name@version text",
+    "before its last @) is the advisory's package, and at least one stated version must",
+    "be inside the advisory's range. bun.lock is read before any advisory is matched,",
+    "even when Bun reports none; a missing, unreadable or unfamiliar lockfile, or a",
+    "bun.lockb beside it, fails the gate.",
+    "",
     "When an entry expires the build FAILS and a human re-decides. That is the mechanism",
     "working. Re-dating an entry without re-reading its reason is how this file rots back",
     "into the thing it replaced."
@@ -59,6 +68,12 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "@fastify/static",
+          "version": "9.3.0"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static",
@@ -101,6 +116,12 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "@fastify/static",
+          "version": "9.3.0"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static",
@@ -146,6 +167,12 @@
       "class": "no-patch-published",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "validate.js",
+          "version": "0.13.1"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> validate.js",
@@ -568,6 +595,12 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "stream-json",
+          "version": "1.9.1"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> stream-json",
       "reason": "Split 2026-11-01 from the vendor-pinned entry for this advisory: bun.lock resolves through this repository's root overrides, so its copy is remediable here. bun.lock resolves stream-json 1.9.1, pulled only by harper 5.3.1's exact 1.9.1, inside this advisory's affected range (<=3.4.0). A release outside the affected ranges of all three stream-json entries exists (3.7.0, published 2026-09-19), and a root override could move bun.lock's copy to it, but that is a major version change under the parser harper's bulk loader imports (dist/dataLayer/bulkLoad.js:55-56). Deferred to a separate, test-gated dependency PR. flair does not import stream-json. Re-checked 2026-11-17: bun.lock still resolves stream-json 1.9.1.",
@@ -598,6 +631,12 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "stream-json",
+          "version": "1.9.1"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> stream-json",
       "reason": "Split 2026-11-01 from the vendor-pinned entry for this advisory: bun.lock resolves through this repository's root overrides, so its copy is remediable here. bun.lock resolves stream-json 1.9.1, pulled only by harper 5.3.1's exact 1.9.1, inside this advisory's affected range (<3.6.0). A release outside the affected ranges of all three stream-json entries exists (3.7.0, published 2026-09-19), and a root override could move bun.lock's copy to it, but that is a major version change under the parser harper's bulk loader imports (dist/dataLayer/bulkLoad.js:55-56). Deferred to a separate, test-gated dependency PR. flair does not import stream-json. Re-checked 2026-11-17: bun.lock still resolves stream-json 1.9.1.",
@@ -627,6 +666,12 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "stream-json",
+          "version": "1.9.1"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> stream-json",
@@ -1025,6 +1070,12 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "glob",
+          "version": "13.0.6"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
       "reason": "Added 2026-11-01. bun.lock resolves glob 13.0.6, pulled by harper's @fastify/static 9.3.0 (^13.0.0) and by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair. 13.0.6 is in this advisory's affected range (>=9.0.0 <=14.0.1). Patched releases exist (14.0.2 and 14.0.3, published 2026-10-27 and 2026-10-28, inside the 7-day bake window), and a root override could move bun.lock's copy to one, but 14.x is outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob. Re-checked 2026-11-17: bun.lock still resolves glob 13.0.6.",
@@ -1071,6 +1122,12 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "glob",
+          "version": "13.0.6"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
       "reason": "Added 2026-12-01. bun.lock resolves glob 13.0.6, pulled by harper's @fastify/static 9.3.0 (^13.0.0) and by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair. 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5), and so is 13.0.7, the newest 13.x release on 2026-12-01, so no newer 13.x release available on 2026-12-01 clears it. Patched releases exist (14.0.6 and later), and a root override could move bun.lock's copy to one, but those are outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob.",
@@ -1100,6 +1157,12 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "glob",
+          "version": "13.0.6"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
@@ -1163,6 +1226,20 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "minimatch",
+          "version": "10.2.6"
+        },
+        {
+          "key": "@earendil-works/pi-coding-agent/minimatch",
+          "version": "10.2.5"
+        },
+        {
+          "key": "glob/minimatch",
+          "version": "10.2.5"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> minimatch; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> minimatch; harper -> @fastify/static -> glob -> minimatch",
       "reason": "Added 2026-11-01. bun.lock resolves minimatch 10.2.6, pulled by openclaw 2026.9.6 (exactly 10.2.6; openclaw is a peer and devDependency of @tpsdev-ai/openclaw-flair), and 10.2.5, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 10.2.5) and by glob 13.0.6 (^10.2.2). Both are in this advisory's affected range (<11.0.1). Patched releases exist (11.0.1 to 11.0.3, published 2026-10-27 and 2026-10-28, inside the 7-day bake window), and a root override could move bun.lock's copies to one, but 11.x is outside every dependent's declared range. Deferred to a separate, test-gated dependency PR. flair does not import minimatch. Re-checked 2026-11-17: bun.lock still resolves the same minimatch 10.2.6 and 10.2.5 copies.",
@@ -1208,6 +1285,20 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "minimatch",
+          "version": "10.2.6"
+        },
+        {
+          "key": "@earendil-works/pi-coding-agent/minimatch",
+          "version": "10.2.5"
+        },
+        {
+          "key": "glob/minimatch",
+          "version": "10.2.5"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> minimatch; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> minimatch; harper -> @fastify/static -> glob -> minimatch",
@@ -1417,6 +1508,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (>=7.5.22 <8.0.0).",
@@ -1448,6 +1557,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (>=7.5.5 <8.0.0).",
@@ -1479,6 +1606,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (>=7.5.5 <8.0.0).",
@@ -1510,6 +1655,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (>=7.5.22 <8.0.0).",
@@ -1541,6 +1704,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (>=7.5.22 <8.0.0).",
@@ -1571,6 +1752,24 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
@@ -1603,6 +1802,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6). flair's own copy is 8.0.2, outside this advisory's affected range (<8.0.0). The only fix is tar 8, which openclaw 2026.9.6 and cmake-js 8.0.0 cannot run: tar 8's tar.list and tar.extract take an input or file instead of a stream, so openclaw's worker-bundle list fails with \"list needs input, or file and fs\" and cmake-js's downloader extract fails with \"extract needs input or file\". These copies are not on flair's own extract paths.",
@@ -1633,6 +1850,24 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
@@ -1665,6 +1900,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (<8.0.0).",
@@ -1696,6 +1949,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (<8.0.0).",
@@ -1727,6 +1998,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (<8.0.0).",
@@ -1758,6 +2047,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (<8.0.0).",
@@ -1788,6 +2095,24 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
@@ -1820,6 +2145,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (<8.0.0).",
@@ -1851,6 +2194,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (<8.0.0).",
@@ -1881,6 +2242,24 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
@@ -1913,6 +2292,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (>=7.0.0 <7.5.24).",
@@ -1927,6 +2324,24 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
@@ -1958,6 +2373,24 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
@@ -1990,6 +2423,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (<8.0.0).",
@@ -2021,6 +2472,24 @@
       "sources": [
         "bun"
       ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6); flair's own copy is 8.0.2, outside this advisory's affected range. 7.5.22 is in this advisory's affected range (<8.0.0).",
@@ -2051,6 +2520,16 @@
       "class": "remediation-available",
       "sources": [
         "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "zod",
+          "version": "4.6.7"
+        },
+        {
+          "key": "n8n-workflow/zod",
+          "version": "3.25.67"
+        }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/n8n-nodes-flair -> n8n-workflow -> zod",

@@ -1,4 +1,5 @@
-import { pinFixtureHistory, readFixtureHistory } from "../helpers/audit-history.ts";
+import { copyAuditGate, pinFixtureHistory, readFixtureHistory } from "../helpers/audit-history.ts";
+import { bunLockText } from "../helpers/audit-bun-lock.ts";
 import { describe, it, expect } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -6,6 +7,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 // @ts-expect-error — plain .mjs helper, no type declarations by design.
 import {
+  compareVersions,
   isVulnerable,
   validateAllowlist,
   MAX_LIFETIME_DAYS_BY_SEVERITY,
@@ -286,7 +288,8 @@ describe("the four added consumer-install inputs, stand-in tools (flair#2757)", 
     const root = mkdtempSync(join(tmpdir(), "flair-audit-consumers-"));
     try {
       for (const dir of ["scripts", ".github", "bin", "home", "tmp"]) mkdirSync(join(root, dir));
-      writeFileSync(join(root, "scripts/audit-gate.mjs"), readFileSync(join(REPO_ROOT, "scripts/audit-gate.mjs")));
+      copyAuditGate(root);
+      writeFileSync(join(root, "bun.lock"), bunLockText());
       writeFileSync(join(root, ".github/audit-allowlist.json"), JSON.stringify({
         policy: ALLOWLIST.policy, entries: opts.entries ?? [],
       }));
@@ -755,7 +758,8 @@ describe("vendor-pinned npm-install nodes", () => {
         }));
         writeFileSync(join(tree, harperNode, "package.json"), JSON.stringify({ version: installedVersion }));
       }
-      writeFileSync(join(root, "scripts/audit-gate.mjs"), readFileSync(join(REPO_ROOT, "scripts/audit-gate.mjs")));
+      copyAuditGate(root);
+      writeFileSync(join(root, "bun.lock"), bunLockText());
       writeFileSync(join(root, ".github/audit-allowlist.json"), JSON.stringify({
         policy: ALLOWLIST.policy,
         entries: [adk ? {
@@ -1006,9 +1010,15 @@ describe("several allowlist entries for one advisory, per source and per locatio
   const RANGES: Record<string, string> = { uuid: "<11.1.1", glob: ">=9.0.0 <=14.0.1", minimatch: "<11.0.1" };
   const GHSAS: Record<string, string> = { uuid: UUID, glob: GLOB, minimatch: MINIMATCH };
 
+  /** The fixture bun.lock's one row for each package a bun entry names. */
+  const BUN_COPIES: Record<string, { key: string; version: string }[]> = {
+    glob: [{ key: "glob", version: "13.0.6" }],
+    minimatch: [{ key: "minimatch", version: "10.2.6" }],
+  };
   const entry = (ghsa: string, pkg: string, cls: string, sources: string[], introducedBy: string, extra: Record<string, unknown> = {}) => ({
     ghsa, package: pkg, severity: "moderate", class: cls, sources, approvedBy: "fixture", introducedBy,
     reason: "Fixture entry.", added: "2026-09-30", expires: "2026-10-14", removeWhen: "the fixture tree resolves a patched copy",
+    ...(sources.includes("bun") ? { bunCopies: BUN_COPIES[pkg] } : {}),
     ...extra,
   });
   const uuidEntry = (introducedBy: string, extra: Record<string, unknown> = {}) =>
@@ -1050,7 +1060,8 @@ describe("several allowlist entries for one advisory, per source and per locatio
     const root = mkdtempSync(join(tmpdir(), "flair-audit-multi-"));
     try {
       for (const dir of ["scripts", ".github", "bin", "home", "tmp"]) mkdirSync(join(root, dir));
-      writeFileSync(join(root, "scripts/audit-gate.mjs"), readFileSync(join(REPO_ROOT, "scripts/audit-gate.mjs")));
+      copyAuditGate(root);
+      writeFileSync(join(root, "bun.lock"), bunLockText({ glob: "glob@13.0.6", minimatch: "minimatch@10.2.6" }));
       writeFileSync(join(root, ".github/audit-allowlist.json"), JSON.stringify({ policy: ALLOWLIST.policy, entries: opts.entries }));
       if (opts.history !== "none") commitAllowlistHistory(root);
       if (opts.history === "unreadable") {
@@ -1353,6 +1364,7 @@ describe("cumulative allowlist lifetime (#2897)", () => {
     severity: "high",
     class: "remediation-available",
     sources: ["bun"],
+    bunCopies: [{ key: "pkg-a", version: "1.0.0" }],
     approvedBy: "fixture",
     introducedBy: "fixture -> pkg-a",
     reason: "Fixture entry.",
@@ -1957,6 +1969,7 @@ describe("pinned lifetime ceilings", () => {
     severity,
     class: "remediation-available",
     sources: ["bun"],
+    bunCopies: [{ key: "pkg-a", version: "1.0.0" }],
     approvedBy: "reviewer-a",
     introducedBy: "pkg-a -> pkg-b",
     reason: "Fixture entry for the pinned ceiling tests.",
@@ -2074,7 +2087,8 @@ describe("pinned lifetime ceilings", () => {
     const root = mkdtempSync(join(tmpdir(), "flair-audit-policy-"));
     try {
       for (const dir of ["scripts", ".github", "bin", "home", "tmp"]) mkdirSync(join(root, dir));
-      writeFileSync(join(root, "scripts/audit-gate.mjs"), readFileSync(join(REPO_ROOT, "scripts", "audit-gate.mjs")));
+      copyAuditGate(root);
+      writeFileSync(join(root, "bun.lock"), bunLockText());
       writeFileSync(join(root, ".github/audit-allowlist.json"), JSON.stringify({ policy: fixturePolicy, entries: [] }));
       commitAllowlistHistory(root);
       const prefixOf = (source: string) => join(root, `prefix-${source}`);
@@ -2598,10 +2612,8 @@ describe("the gate fails closed on a refused stage answer, stand-in tools (flair
       mkdirSync(join(root, "bin"));
       mkdirSync(join(root, "home"));
       mkdirSync(join(root, "tmp"));
-      writeFileSync(
-        join(root, "scripts/audit-gate.mjs"),
-        readFileSync(join(REPO_ROOT, "scripts", "audit-gate.mjs")),
-      );
+      copyAuditGate(root);
+      writeFileSync(join(root, "bun.lock"), bunLockText());
       writeFileSync(
         join(root, ".github/audit-allowlist.json"),
         JSON.stringify({ policy: ALLOWLIST.policy, entries: [] }),
@@ -2728,6 +2740,59 @@ describe("isVulnerable", () => {
   it("treats an empty range as matching nothing rather than everything", () => {
     // Failing open here would silently allowlist an advisory with no range.
     expect(isVulnerable("1.0.0", "")).toBe(false);
+  });
+});
+
+describe("compareVersions: SemVer 2.0.0 precedence", () => {
+  // [rule, lower, higher]: each pair is checked in both directions.
+  const ORDERED: [string, string, string][] = [
+    ["major compares numerically", "9.0.0", "10.0.0"],
+    ["minor compares numerically", "1.9.0", "1.10.0"],
+    ["patch compares numerically", "1.0.9", "1.0.10"],
+    ["major compares without precision loss above 2^53", "9007199254740992.0.0", "9007199254740993.0.0"],
+    ["minor compares without precision loss above 2^53", "1.9007199254740992.0", "1.9007199254740993.0"],
+    ["patch compares without precision loss above 2^53", "1.0.9007199254740992", "1.0.9007199254740993"],
+    ["a prerelease is lower than its release", "1.0.0-rc.1", "1.0.0"],
+    ["numeric identifiers compare numerically", "1.0.0-beta.2", "1.0.0-beta.10"],
+    ["alphanumeric identifiers compare in ASCII order", "1.0.0-alpha", "1.0.0-beta"],
+    ["ASCII order puts uppercase before lowercase", "1.0.0-Beta", "1.0.0-alpha"],
+    ["a hyphen belongs to its identifier", "1.0.0-x-1", "1.0.0-x-2"],
+    ["a numeric identifier is lower than an alphanumeric one", "1.0.0-1", "1.0.0-alpha"],
+    ["a shorter identifier list is lower when all preceding identifiers are equal", "1.0.0-alpha", "1.0.0-alpha.1"],
+    // SemVer 2.0.0 section 11's own example chain, pair by pair.
+    ["spec chain", "1.0.0-alpha", "1.0.0-alpha.1"],
+    ["spec chain", "1.0.0-alpha.1", "1.0.0-alpha.beta"],
+    ["spec chain", "1.0.0-alpha.beta", "1.0.0-beta"],
+    ["spec chain", "1.0.0-beta", "1.0.0-beta.2"],
+    ["spec chain", "1.0.0-beta.2", "1.0.0-beta.11"],
+    ["spec chain", "1.0.0-beta.11", "1.0.0-rc.1"],
+    ["spec chain", "1.0.0-rc.1", "1.0.0"],
+  ];
+  const EQUAL: [string, string, string][] = [
+    ["build metadata is ignored", "1.0.0+build.1", "1.0.0"],
+    ["build metadata is ignored on a prerelease", "1.0.0-rc.1+a", "1.0.0-rc.1+b"],
+    ["equal prereleases are equal", "1.0.0-beta.10", "1.0.0-beta.10"],
+    ["identical majors above 2^53 are equal", "9007199254740993.0.0", "9007199254740993.0.0"],
+  ];
+
+  it.each(ORDERED)("%s: %s < %s", (_rule, lower, higher) => {
+    expect(compareVersions(lower, higher)).toBe(-1);
+    expect(compareVersions(higher, lower)).toBe(1);
+  });
+
+  it.each(EQUAL)("%s: %s = %s", (_rule, a, b) => {
+    expect(compareVersions(a, b)).toBe(0);
+    expect(compareVersions(b, a)).toBe(0);
+  });
+
+  it("a range check orders prerelease versions by precedence", () => {
+    expect(isVulnerable("1.0.0-beta.10", "<1.0.0-beta.2")).toBe(false);
+    expect(isVulnerable("1.0.0-beta.2", "<1.0.0-beta.10")).toBe(true);
+  });
+
+  it("a range check compares majors above 2^53 without precision loss", () => {
+    expect(isVulnerable("9007199254740993.0.0", "<=9007199254740992.0.0")).toBe(false);
+    expect(isVulnerable("9007199254740993.0.0", "<=9007199254740993.0.0")).toBe(true);
   });
 });
 
