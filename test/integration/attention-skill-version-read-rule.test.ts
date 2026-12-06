@@ -1,8 +1,9 @@
-// A shared, entity-tagged skill version carries a unique marker. A reader can
-// read it through attention before the current version changes. After the
-// current version is replaced with one the reader cannot read, the direct
-// Memory paths omit it (get and search) and attention must omit it too, over
-// REST and through the native /mcp attention tool.
+// A shared, entity-tagged skill subject keeps a readable retained version while
+// the current version of that subject is readable. Once the current version is
+// one the reader cannot read, the direct Memory paths omit the retained version
+// (get and search) and attention omits it too, over REST and through the native
+// /mcp attention tool. An expired current version and an admin caller are
+// covered as well.
 //
 // Every request targets this test's own spawned Harper (assertOwnInstance).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -23,9 +24,11 @@ const mkAgent = (id: string): TestAgent => {
 const sfx = Date.now().toString(36);
 const A = mkAgent(`agent-a-${sfx}`);
 const B = mkAgent(`agent-b-${sfx}`);
+const ADMIN_AGENT = mkAgent(`agent-admin-${sfx}`);
 const ENTITY = `repo:fixture/attention-read-rule-${sfx}`;
 const MARKER = `attention-read-rule-marker-${sfx}`;
 const SEED_ID = `skill-version-${sfx}`;
+const EXPIRED_ID = `skill-version-expired-${sfx}`;
 const now = () => new Date().toISOString();
 
 // Native /mcp harness (the mcp-principal-status pattern): an ephemeral Harper
@@ -74,13 +77,16 @@ async function memoryRow(id: string): Promise<any | null> {
   return rows[0] ?? null;
 }
 
-async function attentionMarker(who: TestAgent): Promise<string | null> {
+function idsOf(res: { status: number; text: string }): string[] {
+  expect(res.status, res.text.slice(0, 300)).toBe(200);
+  return (JSON.parse(res.text) as any[]).map((r) => r.id);
+}
+
+async function attentionMemoryIds(who: TestAgent): Promise<string[]> {
   const res = await call(who, "POST", "/AttentionQuery", { entity: ENTITY, days: 7 });
   expect(res.status, res.text.slice(0, 300)).toBe(200);
   const body = JSON.parse(res.text);
-  const hit = (body.groups?.memory ?? []).find((m: any) => typeof m.content === "string" && m.content.includes(MARKER));
-  console.log(`ATTENTION REST ${who.id}: ${hit ? `MARKER PRESENT (id=${hit.id}, visibility=${hit.visibility})` : "marker absent"}`);
-  return hit ? hit.content : null;
+  return (body.groups?.memory ?? []).map((m: any) => m.id).filter((id: unknown) => typeof id === "string");
 }
 
 let rpcId = 0;
@@ -99,11 +105,9 @@ async function mcpCall(token: string, name: string, args: Record<string, unknown
   return reply.result?.structuredContent;
 }
 
-async function attentionMarkerMcp(): Promise<string | null> {
+async function attentionMemoryIdsMcp(): Promise<string[]> {
   const body = await mcpCall(bToken, "attention", { entity: ENTITY, days: 7 });
-  const hit = (body?.groups?.memory ?? []).find((m: any) => typeof m.content === "string" && m.content.includes(MARKER));
-  console.log(`ATTENTION /mcp attention: ${hit ? `MARKER PRESENT (id=${hit.id}, visibility=${hit.visibility})` : "marker absent"}`);
-  return hit ? hit.content : null;
+  return (body?.groups?.memory ?? []).map((m: any) => m.id).filter((id: unknown) => typeof id === "string");
 }
 
 async function mintToken(sub: string): Promise<string> {
@@ -128,15 +132,32 @@ function skillBody(who: TestAgent, id: string, content: string, extra: Record<st
   };
 }
 
+async function putSkill(who: TestAgent, id: string, content: string, visibility: string): Promise<any> {
+  const res = await call(who, "PUT", memPath(id), skillBody(who, id, content, { visibility }));
+  expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+  return JSON.parse(res.text);
+}
+
 // Observed once, in order, so the three tests below assert the same scenario
 // however the file is selected.
-let beforeRest: string | null = null;
-let beforeMcp: string | null = null;
-let retainedRow: any = null;
-let getBStatus = 0;
-let searchBIds: string[] = [];
-let probeRest: string | null = null;
-let probeMcp: string | null = null;
+let v2Id = "";
+let v3Id = "";
+let v4Id = "";
+let readableGetStatus = 0;
+let readableGetId = "";
+let readableSearchIds: string[] = [];
+let readableRestIds: string[] = [];
+let readableMcpIds: string[] = [];
+let privateGetStatus = 0;
+let privateSearchIds: string[] = [];
+let privateRestIds: string[] = [];
+let privateMcpIds: string[] = [];
+let ownerRestIds: string[] = [];
+let adminRestIds: string[] = [];
+let expiredGetStatus = 0;
+let expiredSearchIds: string[] = [];
+let expiredRestIds: string[] = [];
+let expiredMcpIds: string[] = [];
 
 beforeAll(async () => {
   if (process.env.HARPER_HTTP_URL) throw new Error("requires an isolated Harper; unset HARPER_HTTP_URL");
@@ -174,7 +195,10 @@ beforeAll(async () => {
   });
   await ops({
     operation: "upsert", database: "flair", table: "Agent",
-    records: [A, B].map((a) => ({ id: a.id, name: a.id, kind: "agent", type: "agent", role: "agent", status: "active", publicKey: a.publicKey, createdAt: now(), updatedAt: now() })),
+    records: [
+      ...([A, B] as TestAgent[]).map((a) => ({ id: a.id, name: a.id, kind: "agent", type: "agent", role: "agent", status: "active", publicKey: a.publicKey, createdAt: now(), updatedAt: now() })),
+      { id: ADMIN_AGENT.id, name: ADMIN_AGENT.id, kind: "agent", type: "agent", role: "admin", admin: true, status: "active", publicKey: ADMIN_AGENT.publicKey, createdAt: now(), updatedAt: now() },
+    ],
   });
   await provisionIdpIdentityMapping({
     opsPortOrUrl: opsPort,
@@ -189,36 +213,52 @@ beforeAll(async () => {
 
   console.log(`SEED ${SEED_ID} entity=${ENTITY}`);
 
-  // A creates the shared, entity-tagged skill version carrying the marker.
-  const created = await call(A, "PUT", memPath(SEED_ID), skillBody(A, SEED_ID, MARKER, { visibility: "shared" }));
-  expect(created.status, created.text.slice(0, 300)).toBeLessThan(300);
+  // A creates v1 (SEED_ID, shared), then updates the same subject to v2
+  // (shared) and v3 (shared). Each update keeps the entity tag.
+  await putSkill(A, SEED_ID, MARKER, "shared");
+  v2Id = (await putSkill(A, SEED_ID, `${MARKER}-v2`, "shared")).id;
+  expect(v2Id).not.toBe(SEED_ID);
+  v3Id = (await putSkill(A, v2Id, `${MARKER}-v3`, "shared")).id;
+  expect(v3Id).not.toBe(v2Id);
 
-  // Before the current version changes, B's attention query returns the marker
-  // over REST and through the native /mcp attention tool.
-  beforeRest = await attentionMarker(B);
-  beforeMcp = await attentionMarkerMcp();
+  // While the current version (v3) is readable, the retained v2 is readable
+  // through the direct Memory paths, REST attention and /mcp attention.
+  const readableGet = await call(B, "GET", memPath(v2Id));
+  readableGetStatus = readableGet.status;
+  readableGetId = readableGetStatus === 200 ? JSON.parse(readableGet.text).id : "";
+  readableSearchIds = idsOf(await call(B, "GET", searchById(v2Id)));
+  readableRestIds = await attentionMemoryIds(B);
+  readableMcpIds = await attentionMemoryIdsMcp();
 
-  // A writes a NEW current version the reader cannot read; the predecessor
-  // remains retained (validTo set).
-  const upd = await call(A, "PUT", memPath(SEED_ID), skillBody(A, SEED_ID, `${MARKER}-v2`, { visibility: "private" }));
-  expect(upd.status, upd.text.slice(0, 300)).toBeLessThan(300);
-  const successorId = JSON.parse(upd.text).id;
-  expect(successorId).not.toBe(SEED_ID);
-  retainedRow = await memoryRow(SEED_ID);
+  // A then updates the lineage to v4 (private).
+  v4Id = (await putSkill(A, v3Id, `${MARKER}-v4`, "private")).id;
+  expect(v4Id).not.toBe(v3Id);
 
-  // The direct Memory paths omit the retained version for B.
-  const getB = await call(B, "GET", memPath(SEED_ID));
-  getBStatus = getB.status;
-  const searchB = await call(B, "GET", searchById(SEED_ID));
-  expect(searchB.status, searchB.text.slice(0, 300)).toBe(200);
-  searchBIds = (JSON.parse(searchB.text) as any[]).map((r) => r.id);
+  // B receives neither the root nor the retained v2 through the direct Memory
+  // paths; attention must omit both too.
+  privateGetStatus = (await call(B, "GET", memPath(v2Id))).status;
+  privateSearchIds = idsOf(await call(B, "GET", searchById(v2Id)));
+  privateRestIds = await attentionMemoryIds(B);
+  privateMcpIds = await attentionMemoryIdsMcp();
+  // The owner A still receives the retained v2 via attention.
+  ownerRestIds = await attentionMemoryIds(A);
 
-  // After the current version changes, B's attention query on the same entity,
-  // over REST and through the native /mcp attention tool.
-  probeRest = await attentionMarker(B);
-  probeMcp = await attentionMarkerMcp();
-  console.log(`PROBE REST attention(B): ${probeRest ? "MARKER PRESENT" : "marker absent"}`);
-  console.log(`PROBE /mcp attention(B): ${probeMcp ? "MARKER PRESENT" : "marker absent"}`);
+  // An admin caller's attention still returns the retained v2.
+  adminRestIds = await attentionMemoryIds(ADMIN_AGENT);
+
+  // B3(a): a current version that has EXPIRED, planted the way the 2139 suite
+  // expires one. The retained/current row carries expiresAt in the past.
+  await putSkill(A, EXPIRED_ID, `${MARKER}-expired`, "shared");
+  const expiredRow = await memoryRow(EXPIRED_ID);
+  expect(expiredRow, "the expired fixture row exists").not.toBeNull();
+  await ops({
+    operation: "upsert", database: "flair", table: "Memory",
+    records: [{ ...expiredRow, expiresAt: "2020-01-01T00:00:00.000Z" }],
+  });
+  expiredGetStatus = (await call(B, "GET", memPath(EXPIRED_ID))).status;
+  expiredSearchIds = idsOf(await call(B, "GET", searchById(EXPIRED_ID)));
+  expiredRestIds = await attentionMemoryIds(B);
+  expiredMcpIds = await attentionMemoryIdsMcp();
 }, 240_000);
 
 afterAll(async () => {
@@ -226,21 +266,29 @@ afterAll(async () => {
 }, HARPER_STOP_BUDGET_MS);
 
 describe("attention skill-version read rule", () => {
-  test("attention returns a shared skill version the reader can read", () => {
-    expect(beforeRest, "attention REST returns the shared marker").not.toBeNull();
-    expect(beforeMcp, "attention /mcp returns the shared marker").not.toBeNull();
+  test("a reader receives a shared retained version while the current version is readable", () => {
+    expect(readableGetStatus, "the by-id read of the retained v2 is allowed").toBe(200);
+    expect(readableGetId).toBe(v2Id);
+    expect(readableSearchIds, "the collection read includes the retained v2").toContain(v2Id);
+    expect(readableRestIds, "REST attention returns the retained v2").toContain(v2Id);
+    expect(readableMcpIds, "the /mcp attention tool returns the retained v2").toContain(v2Id);
   }, 30_000);
 
-  test("memory get and search do not return a retained skill version the reader cannot read", () => {
-    expect(typeof retainedRow?.validTo, "the predecessor is retained").toBe("string");
-    expect(retainedRow?.visibility, "the retained version is still shared").toBe("shared");
-    expect(retainedRow?.content).toContain(MARKER);
-    expect(getBStatus, "the by-id read of the retained version is denied").toBe(404);
-    expect(searchBIds, "the collection read omits the retained version").not.toContain(SEED_ID);
+  test("Memory get and search omit retained versions the reader may not read", () => {
+    expect(privateGetStatus, "the by-id read of v2 is denied once v4 is private").toBe(404);
+    expect(privateSearchIds, "the collection read omits v2 once v4 is private").not.toContain(v2Id);
+    expect(expiredGetStatus, "the by-id read of an expired current version is denied").toBe(404);
+    expect(expiredSearchIds, "the collection read omits an expired current version").not.toContain(EXPIRED_ID);
   }, 30_000);
 
-  test("attention does not return a retained skill version the reader cannot read", () => {
-    expect(probeRest, "REST attention omits the retained version").toBeNull();
-    expect(probeMcp, "the /mcp attention tool omits the retained version").toBeNull();
+  test("attention omits a retained version the reader may not read, and keeps it for the owner and an admin", () => {
+    expect(privateRestIds, "REST attention omits the retained root").not.toContain(SEED_ID);
+    expect(privateRestIds, "REST attention omits the retained v2").not.toContain(v2Id);
+    expect(privateMcpIds, "the /mcp attention tool omits the retained root").not.toContain(SEED_ID);
+    expect(privateMcpIds, "the /mcp attention tool omits the retained v2").not.toContain(v2Id);
+    expect(ownerRestIds, "the owner still receives the retained v2").toContain(v2Id);
+    expect(adminRestIds, "an admin caller still receives the retained v2").toContain(v2Id);
+    expect(expiredRestIds, "REST attention omits an expired current version").not.toContain(EXPIRED_ID);
+    expect(expiredMcpIds, "the /mcp attention tool omits an expired current version").not.toContain(EXPIRED_ID);
   }, 30_000);
 });

@@ -189,8 +189,8 @@ async function queryMemory(ctx: any, entity: string, auth: AgentAuthVerdict): Pr
 
   const callerAgent = auth.kind === "agent" ? auth.agentId : undefined;
   // The read rule Memory.get and search apply to retained skill versions: a
-  // non-admin agent does not receive a retained skill version through this
-  // cross-agent path. Open rows pass.
+  // non-admin agent does not receive a retained skill version it may not read
+  // through this path. Open rows pass.
   const enforceClosedSkill = auth.kind === "agent" && !auth.isAdmin;
   const hits: MemoryHit[] = [];
   for await (const r of rows as AsyncIterable<any>) {
