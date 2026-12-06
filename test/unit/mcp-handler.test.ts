@@ -190,7 +190,7 @@ let credentialSearchError: Error | null = null;
 let agentGetError: Error | null = null;
 // Set to make the credential's lastUsedAt patch fail.
 let credentialPatchError: Error | null = null;
-// Read-attempt counters, so a refusal can prove it never touched either table.
+// Counters for the handler's principal lookups (Credential.search, Agent.get), so a refusal can prove it made neither.
 let credentialReads = 0;
 let agentReads = 0;
 
