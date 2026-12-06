@@ -30,7 +30,7 @@
  * Read from `FLAIR_MCP_OAUTH` — truthy values: "1", "true", "yes", "on"
  * (case-insensitive). Anything else (incl. unset / empty) → OFF.
  *
- * ASYMMETRY (load-bearing, flair#1152, measured on @harperfast/oauth 2.9.0):
+ * ASYMMETRY (load-bearing, flair#1152, measured on @harperfast/oauth 2.12.0):
  * config.yaml's `mcp.enabled: ${FLAIR_MCP_OAUTH}` hands the SAME env var to
  * @harperfast/oauth, but the two readers accept DIFFERENT vocabularies. The
  * component's coerceConfigBoolean trims and lowercases, mapping "true"/"false"

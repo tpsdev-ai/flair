@@ -40,6 +40,10 @@ const C = { id: `mcpstatus-c-${sfx}`, sub: `idp-sub-c-${sfx}` };
 const D = { id: `mcpstatus-d-${sfx}`, sub: `idp-sub-d-${sfx}` };
 // L: a principal record with no `status` field (a missing status counts as active).
 const L = { id: `mcpstatus-l-${sfx}`, sub: `idp-sub-l-${sfx}` };
+// U: a Harper user (not a flair principal) named for a token subject. Its
+// status is read by the package's user lookup before flair's handler.
+const U = { sub: `mcpstatus-u-${sfx}` };
+const U_PASSWORD = "fixture-inactive-user-pass";
 
 let harper: HarperInstance;
 let privateKeyPem: string;
@@ -335,6 +339,46 @@ describe("native MCP checks the principal's status on every tool call dispatched
     expect(res.error, JSON.stringify(res.error)).toBeUndefined();
     expect(res.result.isError).toBe(false);
   }, 30_000);
+
+  test("an INACTIVE Harper user for the token's subject is refused 401 before any tool runs", async () => {
+    // Positive control: while the user is active the token passes the user
+    // lookup and reaches flair, which refuses the unmapped subject in JSON-RPC
+    // (JIT is off here). That makes the 401 below the user-status refusal, not
+    // a bad token or a missing /mcp route.
+    await expectOk(await adminOp({
+      operation: "add_user", username: U.sub, password: U_PASSWORD, role: "super_user", active: true,
+    }), "seed active Harper user");
+    const token = await mintToken(U.sub);
+    const beforeMarker = `mcpstatus U active ${sfx}`;
+    const before = await callTool(token, "memory_store", { content: beforeMarker, visibility: "private" });
+    expect(before.error?.code, JSON.stringify(before)).toBe(-32001);
+    expect(before.error?.message).toContain("not a provisioned flair agent");
+    expect(await memoriesWithContent(beforeMarker), "the unmapped subject wrote no memory").toEqual([]);
+
+    await expectOk(await adminOp({
+      operation: "alter_user", username: U.sub, active: false,
+    }), "deactivate Harper user");
+
+    const marker = `mcpstatus U inactive ${sfx}`;
+    const res = await fetch(`${harper.httpURL}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 9001, method: "tools/call", params: { name: "memory_store", arguments: { content: marker, visibility: "private" } } }),
+    });
+    const text = await res.text();
+    expect(res.status, `an inactive Harper user's token got ${res.status}: ${text.slice(0, 300)}`).toBe(401);
+    expect(JSON.parse(text)).toMatchObject({ error: "invalid_token", error_description: "token subject is not an active user" });
+
+    expect(await memoriesWithContent(marker), "no tool call was served").toEqual([]);
+    expect(await adminRows({
+      operation: "search_by_value", database: "flair", table: "Agent",
+      search_attribute: "publicKey", search_value: `mcp-oauth:${U.sub}`, get_attributes: ["id"],
+    }), "no principal was created").toEqual([]);
+    expect(await adminRows({
+      operation: "search_by_value", database: "flair", table: "Credential",
+      search_attribute: "idpSubject", search_value: U.sub, get_attributes: ["id"],
+    }), "no credential was created").toEqual([]);
+  }, 60_000);
 
   test("a credential that maps to a principal that does not exist is refused", async () => {
     const ghost = { id: `mcpstatus-ghost-${sfx}`, sub: `idp-sub-ghost-${sfx}` };
