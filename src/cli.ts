@@ -155,6 +155,7 @@ import { AgentKeyPathRefusal, agentKeyPath, agentPubKeyPath } from "./lib/key-di
 import { validateSnapshotArchive, extractSnapshotSafely } from "./lib/safe-snapshot-extract.js";
 import { entityFormatHint, parseEntitiesCsv } from "./lib/entity-vocab-cli.js";
 import { escapeXml, unescapeXml } from "./lib/xml-escape.js";
+import { buildInitLaunchdEnvironment } from "./lib/init-launch-auth.js";
 import {
   assessLaunchdManagement,
   verifyLaunchdManagement,
@@ -696,23 +697,22 @@ export function buildLaunchdPlist(opts: LaunchdPlistOptions): string {
 
   // EnvironmentVariables: no HDB_ADMIN_PASSWORD (the secret is read from the
   // file by the launcher), plus HOME + PATH, which the launcher needs under
-  // launchd's minimal env to start Harper non-interactively.
+  // launchd's minimal env to start Harper non-interactively. The entries are
+  // buildInitLaunchdEnvironment's output.
+  const environment = buildInitLaunchdEnvironment({
+    dataDir: opts.dataDir,
+    modelsDir: opts.modelsDir,
+    setConfig: opts.setConfig,
+    adminUser: opts.adminUser,
+    httpPort: opts.httpPort,
+    opsNetworkPort: opts.opsNetworkPort,
+    home: passFile.home,
+    path: passFile.path,
+  });
   const environmentVariables = `<dict>
-    <key>ROOTPATH</key><string>${e(opts.dataDir)}</string>
-    <key>FLAIR_MODELS_DIR</key><string>${e(opts.modelsDir)}</string>
-    <key>HARPER_SET_CONFIG</key><string>${e(opts.setConfig)}</string>
-    <key>DEFAULTS_MODE</key><string>dev</string>
-    <key>HDB_ADMIN_USERNAME</key><string>${e(opts.adminUser)}</string>
-    <key>THREADS_COUNT</key><string>1</string>
-    <key>NODE_HOSTNAME</key><string>localhost</string>
-    <key>HTTP_PORT</key><string>${e(String(opts.httpPort))}</string>
-    <key>OPERATIONSAPI_NETWORK_PORT</key><string>${e(opts.opsNetworkPort)}</string>
-    <key>LOCAL_STUDIO</key><string>false</string>
-    <key>MQTT_NETWORK_PORT</key><string>null</string>
-    <key>MQTT_NETWORK_SECUREPORT</key><string>null</string>
-    <key>MQTT_WEBSOCKET</key><string>false</string>
-    <key>HOME</key><string>${e(passFile.home)}</string>
-    <key>PATH</key><string>${e(passFile.path)}</string>
+${Object.entries(environment)
+  .map(([key, value]) => `    <key>${e(key)}</key><string>${e(value)}</string>`)
+  .join("\n")}
   </dict>`;
 
   // Umask 077 (decimal 63): Harper bind()s operations-server at
