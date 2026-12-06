@@ -11,7 +11,11 @@
  * most the time left (and at most `requestMs`), an answer read after the
  * deadline is refused, and each sleep is cut to the time left. The number of
  * passes is capped as well, so a clock that does not advance cannot loop
- * forever.
+ * forever. The real clock is `performance.now()`, so a wall-clock step cannot
+ * stretch the wait. A request whose own deadline-capped signal fired ends with
+ * the deadline error, whatever the clock reads at that moment: the timer behind
+ * `AbortSignal.timeout` can fire a fraction of a millisecond before the clock
+ * reaches the deadline.
  */
 
 export type BothLegsDeps = {
@@ -23,7 +27,7 @@ export type BothLegsDeps = {
 
 export const realBothLegsDeps: BothLegsDeps = {
   fetch: (url, init) => fetch(url, init),
-  now: () => Date.now(),
+  now: () => performance.now(),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   timeoutSignal: (ms) => AbortSignal.timeout(ms),
 };
@@ -52,14 +56,16 @@ export async function untilBothLegsServed(opts: BothLegsOptions, deps: BothLegsD
   const within = async (url: string, init: RequestInit): Promise<{ status: number; text: string }> => {
     const left = deadline - deps.now();
     if (left <= 0) throw expired();
+    const cap = Math.min(requestMs, left);
+    const signal = deps.timeoutSignal(cap);
     let status: number;
     let text: string;
     try {
-      const res = await deps.fetch(url, { ...init, signal: deps.timeoutSignal(Math.min(requestMs, left)) });
+      const res = await deps.fetch(url, { ...init, signal });
       status = res.status;
       text = await res.text();
     } catch (err) {
-      if (deps.now() >= deadline) throw expired();
+      if ((cap === left && signal.aborted) || deps.now() >= deadline) throw expired();
       throw err;
     }
     if (deps.now() > deadline) throw expired();

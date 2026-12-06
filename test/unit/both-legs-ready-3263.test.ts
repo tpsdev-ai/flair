@@ -132,6 +132,12 @@ describe("untilBothLegsServed with the real fetch and AbortSignal.timeout (flair
   const BUDGET_MS = 200;
   const STALL_MS = 2_500;
   const realOpts = (url: string) => ({ httpURL: url, probe: () => ({ headers: {}, body: "{}" }), budgetMs: BUDGET_MS });
+  /** The stalled handlers' timers; cleared when each server stops, so none outlives its test. */
+  const stallTimers = new Set<ReturnType<typeof setTimeout>>();
+  const stall = () => new Promise<void>((resolve) => {
+    const timer = setTimeout(() => { stallTimers.delete(timer); resolve(); }, STALL_MS);
+    stallTimers.add(timer);
+  });
 
   /** Rejects with the deadline error well before the stalled server would answer. */
   async function expectAbortedAtDeadline(handler: (req: Request) => Response | Promise<Response>) {
@@ -143,21 +149,37 @@ describe("untilBothLegsServed with the real fetch and AbortSignal.timeout (flair
       expect(performance.now() - started).toBeLessThan(1_000);
     } finally {
       server.stop(true);
+      for (const timer of stallTimers) clearTimeout(timer);
+      stallTimers.clear();
     }
   }
 
   it("aborts a request whose answer is late", async () => {
     await expectAbortedAtDeadline(async () => {
-      await new Promise((r) => setTimeout(r, STALL_MS));
+      await stall();
       return Response.json(BOTH_LEGS);
     });
+  });
+
+  it("keeps the deadline error when the wall clock steps back during the wait", async () => {
+    const realDateNow = Date.now;
+    let calls = 0;
+    Date.now = () => (calls++ === 0 ? realDateNow() : realDateNow() - 60_000);
+    try {
+      await expectAbortedAtDeadline(async () => {
+        await stall();
+        return Response.json(BOTH_LEGS);
+      });
+    } finally {
+      Date.now = realDateNow;
+    }
   });
 
   it("aborts a body read that stalls after the headers", async () => {
     await expectAbortedAtDeadline(() => new Response(new ReadableStream<Uint8Array>({
       async start(controller) {
         controller.enqueue(new TextEncoder().encode('{"results":'));
-        await new Promise((r) => setTimeout(r, STALL_MS));
+        await stall();
         controller.enqueue(new TextEncoder().encode("[]}"));
         controller.close();
       },
