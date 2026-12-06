@@ -2,8 +2,10 @@
 // in the snapshot directory and renames it to the final snapshot name only
 // after packing succeeds. A failure must leave no snapshot-named partial
 // archive behind, so a later prune cannot keep the partial in place of a good
-// snapshot. On failure, including a failed close, createDataSnapshot unlinks
-// the temporary path; a failed removal is reported with its path. A snapshot
+// snapshot. On a failure after this call has created the temporary file,
+// including a failed close, createDataSnapshot unlinks the temporary path; a
+// failed removal is reported with its path. A file already at the temporary
+// path (EEXIST) is left untouched. A snapshot
 // directory that is a symbolic link or not a directory, or, where
 // process.getuid exists, is owned by another user or writable by group or
 // others, is refused before anything is written to it.

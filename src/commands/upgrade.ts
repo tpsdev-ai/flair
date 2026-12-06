@@ -608,10 +608,12 @@ export async function createDataSnapshot(
   try {
     // The temporary file is created exclusively (`wx`) with mode 0600 before
     // any data is written; tar then writes the archive to that path by name,
-    // and the file is renamed to its final name. Every step addresses the file
-    // by path, so this does not protect against a directory on the path being
-    // replaced during the write. createDataSnapshot checks only the snapshot
-    // directory itself; it does not check the directories above it.
+    // and the file is renamed to its final name. After the descriptor from that
+    // create is closed, tar writes by path, and the size read, the rename and
+    // any cleanup also use the path, so this does not protect against a
+    // directory on the path being replaced during the write. createDataSnapshot
+    // checks only the snapshot directory itself; it does not check the
+    // directories above it.
     const fd = openSync(tempPath, "wx", 0o600);
     tempCreated = true;
     closeTemp(fd);
@@ -622,9 +624,11 @@ export async function createDataSnapshot(
     tempCreated = false;
     return { path: snapshotPath, bytes };
   } catch (err) {
-    // A failed pack must leave no snapshot-named partial behind. On failure,
-    // including a failed close, createDataSnapshot unlinks the temporary path;
-    // a failed removal is reported with its path.
+    // A failed pack must leave no snapshot-named partial behind. On a failure
+    // after this call has created the temporary file, including a failed close,
+    // createDataSnapshot unlinks the temporary path; a failed removal is reported
+    // with its path. A file already at the temporary path (EEXIST) is left
+    // untouched.
     if (tempCreated) {
       try {
         unlinkTemp(tempPath);
