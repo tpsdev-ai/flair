@@ -1,2 +1,2 @@
 - **@harperfast/oauth moves to 2.12.0**
-  MCP requests now resolve `request.user` through Harper's `getUser` by default (from 2.10.0), so a token for a provisioned active user is attributed to that user and a failed lookup answers 401, or 503 on a lookup timeout.
+  From 2.10.0, MCP requests also look up the token's subject with Harper's `getUser`: a subject Harper rejects, an inactive Harper user or a lookup error answers 401, and a lookup timeout answers 503. A subject with no Harper user is still served, and flair still attributes each tool call through its own credential mapping, not `request.user`.
