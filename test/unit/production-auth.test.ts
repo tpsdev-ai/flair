@@ -280,6 +280,30 @@ describe("the launch-site guard", () => {
     expect(initLaunchSiteFindings(INIT_TEXT, CLI_TEXT)).toEqual([]);
   });
 
+  test("the real MCP smoke call passes, and each launch form with a bad environment is refused", () => {
+    const append = (code: string): string => `${INIT_TEXT}\n${code}\n`;
+    const cases: [string, string, string][] = [
+      ["a second npx spawn", 'spawn("npx", ["-y", "other-server"], { env: { ...process.env, AUTHENTICATION_AUTHORIZELOCAL: "true" } });', "the MCP smoke call"],
+      ["a launch through a const alias", 'const launchProcess = spawn;\nlaunchProcess(process.execPath, ["run", "."], { env: { ...process.env, AUTHENTICATION_AUTHORIZELOCAL: "true" } });', "a spawn whose environment is not the direct launch environment"],
+      ["a launch through a const alias of npx", 'const launchNpx = spawn;\nlaunchNpx("npx", ["-y", "other-server"], { env: { ...process.env } });', "the MCP smoke call"],
+      ["a parenthesized launch", '(spawn)(process.execPath, ["run", "."], { env: { ...process.env } });', "a spawn whose environment is not the direct launch environment"],
+      ["a .call launch", 'spawn.call(null, process.execPath, ["run", "."], { env: { ...process.env, AUTHENTICATION_AUTHORIZELOCAL: "true" } });', "a spawn whose environment is not the direct launch environment"],
+      ["an .apply launch", 'spawn.apply(null, [process.execPath, ["run", "."], { env: { ...process.env } }]);', "a spawn whose environment is not the direct launch environment"],
+      ["a namespace import launch", 'import * as childProcess from "node:child_process";\nchildProcess.spawn(process.execPath, ["run", "."], { env: { ...process.env } });', "a spawn whose environment is not the direct launch environment"],
+      ["a renamed import launch", 'import { spawn as launchAlias } from "node:child_process";\nlaunchAlias(process.execPath, ["run", "."], { env: { ...process.env } });', "a spawn whose environment is not the direct launch environment"],
+      ["a dynamic child_process import", 'async function loadChildProcess(): Promise<unknown> { return import("node:child_process"); }', "a dynamic import of node:child_process the guard cannot resolve"],
+      ["a Bun.spawn launch", 'void Bun.spawn({ cmd: ["npx", "-y", "other-server"], env: { ...process.env, AUTHENTICATION_AUTHORIZELOCAL: "true" } });', "a Bun.spawn whose environment is not the direct launch environment"],
+    ];
+    const missing = cases.filter(([, code, finding]) => !initLaunchSiteFindings(append(code), CLI_TEXT).join("\n").includes(finding)).map(([label]) => label);
+    expect(missing).toEqual([]);
+    expect(initLaunchSiteFindings(INIT_TEXT, CLI_TEXT)).toEqual([]);
+  });
+
+  test("a changed MCP smoke call is refused", () => {
+    const changed = edit(INIT_TEXT, "env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl },", 'env: { ...process.env, FLAIR_AGENT_ID: agentId, FLAIR_URL: "http://example.invalid" },');
+    expect(initLaunchSiteFindings(changed, CLI_TEXT).join("\n")).toContain("the MCP smoke call's arguments or environment changed");
+  });
+
   test("a direct-spawn site that changes or bypasses the launch environment fails", () => {
     const cases: [string, string, string][] = [
       ["        // models (flair#504 Phase 1): the embedding backend", '        launch.env.AUTHENTICATION_AUTHORIZELOCAL = "true";\n', "launch.env is used other than as a spawn environment"],
