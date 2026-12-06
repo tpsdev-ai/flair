@@ -12,6 +12,8 @@
  * non-strict entry into the strict check.
  */
 import { encodeRecordId } from "../lib/record-id-path.js";
+import { forgetCommandInstanceGuards, InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
+import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { normalizeHubUrl } from "../lib/hub-url.js";
 import { PEER_STATUS, isPeerMemberStatus } from "../lib/peer-status.js";
 import { protoSafeRecord } from "../lib/proto-safe-record.js";
@@ -29,9 +31,11 @@ import {
   rewriteFederationPairLocalAccessError,
 } from "../lib/federation-pair-access.js";
 import {
+  adminPassSource,
   ApiHttpError,
   apiErrorRawBody,
   defaultAdminPassPath,
+  envAdminPass,
   isLocalBase,
   resolveAdminUser,
   addAdminPassOptions,
@@ -133,6 +137,28 @@ function resolveFederationAdminPass(
   const pass = opts.adminPass ?? envPass ?? "";
   if (pass) opts.adminPass = pass;
   return pass;
+}
+
+/** A fetch to this instance's operations API that carries the admin credential itself. */
+export type FederationOpsFetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+/**
+ * The fetch a federation command sends `adminPass` to its ops endpoint with
+ * (flair#3232): through this command's credential guard for the HTTP endpoint
+ * `opts` names (resolveBaseUrl) and `opsEndpoint`. The guard refuses an
+ * ambient password (FLAIR_ADMIN_PASS, HDB_ADMIN_PASSWORD) for a non-loopback
+ * endpoint, and a loopback one it cannot prove is this instance, before any
+ * request; the refusal is thrown with nothing sent.
+ */
+function federationOpsFetcher(
+  opts: { target?: string; url?: string; port?: string | number; adminUser?: string },
+  opsEndpoint: string,
+  adminPass: string,
+): FederationOpsFetch {
+  return instanceOpsFetcher(
+    { httpUrl: resolveBaseUrl(opts), opsUrl: opsEndpoint },
+    { scheme: "basic", user: resolveAdminUser(opts.adminUser), secret: adminPass, source: adminPassSource(adminPass) },
+  );
 }
 function addSharedCredentialOptions(cmd: Command): Command {
   return cli.addSharedCredentialOptions(cmd);
@@ -330,13 +356,13 @@ export function pairingTokenRollbackLine(result: unknown, tokenId: string): stri
  */
 export async function rollbackPairingToken(
   opsEndpoint: string,
-  auth: string,
+  opsFetch: FederationOpsFetch,
   tokenId: string,
 ): Promise<string> {
   try {
-    const res = await fetch(`${opsEndpoint}/`, {
+    const res = await opsFetch(`${opsEndpoint}/`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: auth },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         operation: "delete",
         database: "flair",
@@ -381,11 +407,10 @@ async function loadInstanceSecretKey(instanceId: string, opts: { adminPass?: str
   // legacy-key spoke cannot pass preflight and then fail here for a different
   // endpoint or a credential the fallback would not send.
   const opsEndpoint = resolveEffectiveOpsUrl(opts) ?? `http://127.0.0.1:${resolveOpsPort(opts)}`;
-  const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? process.env.HDB_ADMIN_PASSWORD ?? "";
-  const auth = `Basic ${Buffer.from(`${resolveAdminUser(opts.adminUser)}:${adminPass}`).toString("base64")}`;
-  const res = await fetch(`${opsEndpoint}/`, {
+  const adminPass: string = opts.adminPass ?? envAdminPass() ?? "";
+  const res = await federationOpsFetcher(opts, opsEndpoint, adminPass)(`${opsEndpoint}/`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: auth },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ operation: "search_by_value", schema: "flair", table: "Instance", search_attribute: "id", search_type: "equals", search_value: instanceId, get_attributes: ["*"] }),
   });
   if (res.ok) {
@@ -459,12 +484,13 @@ const signBodyFresh = signRequestBody;
  */
 export async function persistLocalPeerLastSyncAt(args: {
   opsEndpoint: string;
-  auth: string;
+  /** Carries the admin credential itself (federationOpsFetcher). */
+  opsFetch: FederationOpsFetch;
   peerId: string;
   lastSyncAt: string;
 }): Promise<{ ok: boolean; status: number; error?: string }> {
-  const headers = { "Content-Type": "application/json", Authorization: args.auth };
-  const updateRes = await fetch(`${args.opsEndpoint}/`, {
+  const headers = { "Content-Type": "application/json" };
+  const updateRes = await args.opsFetch(`${args.opsEndpoint}/`, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -512,12 +538,13 @@ export async function persistLocalPeerLastSyncAt(args: {
  */
 export async function persistLocalPeerPresenceSyncAt(args: {
   opsEndpoint: string;
-  auth: string;
+  /** Carries the admin credential itself (federationOpsFetcher). */
+  opsFetch: FederationOpsFetch;
   peerId: string;
   presenceLastSyncAt: string;
 }): Promise<{ ok: boolean; status: number; error?: string }> {
-  const headers = { "Content-Type": "application/json", Authorization: args.auth };
-  const updateRes = await fetch(`${args.opsEndpoint}/`, {
+  const headers = { "Content-Type": "application/json" };
+  const updateRes = await args.opsFetch(`${args.opsEndpoint}/`, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -821,13 +848,17 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
   // Same allowAdmin listing as federation verify — flag/file admin pass
   // must reach GET /FederationPeers and /FederationInstance, not just the
   // ops-API Basic header used later in this function.
-  const apiOpts = (baseUrl || opts.adminPass || opts.adminUser)
-    ? {
-      ...(baseUrl ? { baseUrl } : {}),
-      ...(opts.adminPass ? { explicitAdminPass: opts.adminPass as string } : {}),
-      ...(opts.adminUser ? { adminUser: opts.adminUser as string } : {}),
-    }
-    : undefined;
+  // The credential guard (flair#3232) checks the ops endpoint these options
+  // name, not one an earlier command in this process recorded.
+  const apiOpts = {
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(opts.adminPass ? { explicitAdminPass: opts.adminPass as string } : {}),
+    ...(opts.adminUser ? { adminUser: opts.adminUser as string } : {}),
+    opsFlags: {
+      ...(typeof opts.opsPort === "string" || typeof opts.opsPort === "number" ? { opsPort: opts.opsPort } : {}),
+      ...(typeof opts.opsTarget === "string" && opts.opsTarget !== "" ? { opsTarget: opts.opsTarget } : {}),
+    },
+  };
   let totalMerged = 0;
   let totalSkipped = 0;
   try {
@@ -848,7 +879,11 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
     const queriedAt = new Date().toISOString();
     const opsEndpoint = resolveEffectiveOpsUrl(opts) ?? `http://127.0.0.1:${resolveOpsPort(opts)}`;
     const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
-    const auth = `Basic ${Buffer.from(`${resolveAdminUser(opts.adminUser)}:${adminPass}`).toString("base64")}`;
+    // Every ops request below carries the admin password through this
+    // command's guard (flair#3232). A refusal is thrown with nothing sent and
+    // ends this sync run ({ error }); `federation watch` forgets the guards
+    // before its next cycle.
+    const opsFetch = federationOpsFetcher(opts, opsEndpoint, adminPass);
     const tables = ["Memory", "Soul", "Agent", "Relationship"];
     const instance = await api("GET", "/FederationInstance", undefined, apiOpts);
 
@@ -863,7 +898,7 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
     // refusal ends the obligation; the retry path in one sender run does not
     // select a terminal row again, and concurrent sender runs for one peer are
     // not serialized (a separate issue).
-    const retryHeaders = { "Content-Type": "application/json", Authorization: auth };
+    const retryHeaders = { "Content-Type": "application/json" };
     // One projection for every Memory read: the cursor query and the retry
     // re-read must not differ in what a row exposes to the signed batch.
     const memorySelect = [...FEDERATION_MEMORY_SELECT];
@@ -882,7 +917,7 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
     }
 
     async function loadPendingRetries(): Promise<void> {
-      const res = await fetch(`${opsEndpoint}/`, {
+      const res = await opsFetch(`${opsEndpoint}/`, {
         method: "POST",
         headers: retryHeaders,
         body: JSON.stringify({
@@ -909,7 +944,7 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
     async function readStoredRetryRows(keys: string[]): Promise<Map<string, Record<string, unknown>>> {
       const out = new Map<string, Record<string, unknown>>();
       if (keys.length === 0) return out;
-      const res = await fetch(`${opsEndpoint}/`, {
+      const res = await opsFetch(`${opsEndpoint}/`, {
         method: "POST",
         headers: retryHeaders,
         body: JSON.stringify({ operation: "search_by_hash", database: "flair", table: "FederationRetry", hash_values: keys, get_attributes: ["*"] }),
@@ -926,7 +961,7 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
 
     /** Read one retry row back and check it with retryRowConfirmation. */
     async function confirmRetryRow(operation: "upsert" | "update", record: Record<string, unknown>): Promise<void> {
-      const read = await fetch(`${opsEndpoint}/`, {
+      const read = await opsFetch(`${opsEndpoint}/`, {
         method: "POST",
         headers: retryHeaders,
         body: JSON.stringify({ operation: "search_by_hash", database: "flair", table: "FederationRetry", hash_values: [record.id], get_attributes: ["*"] }),
@@ -944,7 +979,7 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
 
     /** Write one retry row; an unconfirmed write is an error, never a silent success. */
     async function writeRetryRow(operation: "upsert" | "update", record: Record<string, unknown>): Promise<void> {
-      const res = await fetch(`${opsEndpoint}/`, {
+      const res = await opsFetch(`${opsEndpoint}/`, {
         method: "POST",
         headers: retryHeaders,
         body: JSON.stringify({ operation, database: "flair", table: "FederationRetry", records: [record] }),
@@ -969,7 +1004,7 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
     }
 
     async function loadMemoryRow(id: string): Promise<any | null> {
-      const res = await fetch(`${opsEndpoint}/`, {
+      const res = await opsFetch(`${opsEndpoint}/`, {
         method: "POST",
         headers: retryHeaders,
         body: JSON.stringify({
@@ -1198,9 +1233,9 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
       ]) {
         let res: Response;
         try {
-          res = await fetch(`${opsEndpoint}/`, {
+          res = await opsFetch(`${opsEndpoint}/`, {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: auth },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ operation: "search_by_conditions", schema: "flair", table, operator: "and", conditions: [query], get_attributes: table === "Memory" ? memorySelect : ["*"] }),
             signal: AbortSignal.timeout(15_000),
           });
@@ -1355,7 +1390,7 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
       try {
         const advanced = await persistLocalPeerLastSyncAt({
           opsEndpoint,
-          auth,
+          opsFetch,
           peerId: hub.id,
           lastSyncAt: queriedAt,
         });
@@ -1363,13 +1398,14 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
           console.warn(`⚠️  Local hub.lastSyncAt advance failed (${advanced.status}): ${advanced.error ?? ""}. Next poll will re-send memories.`);
         }
       } catch (advErr: any) {
+        if (advErr instanceof InstanceGuardRefusal) throw advErr;
         console.warn(`⚠️  Local hub.lastSyncAt advance error: ${advErr?.message ?? advErr}. Next poll will re-send memories.`);
       }
     };
 
     const genericBatches = totalBatches;
     const failPresence = async (err: unknown) => {
-      if (genericBatches > 0) await stampLocalContact();
+      if (genericBatches > 0 && !(err instanceof InstanceGuardRefusal)) await stampLocalContact();
       return { pushed: totalMerged, skipped: totalSkipped, error: err instanceof Error ? err : new Error(String(err)) };
     };
 
@@ -1384,9 +1420,9 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
     try {
       if (presenceSendEnabled()) {
         const presenceScanAtMs = Date.now();
-        const presenceRes = await fetch(`${opsEndpoint}/`, {
+        const presenceRes = await opsFetch(`${opsEndpoint}/`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: auth },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ operation: "sql", sql: "SELECT * FROM flair.Presence" }),
           signal: AbortSignal.timeout(15_000),
         });
@@ -1474,7 +1510,7 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
       try {
         const advanced = await persistLocalPeerPresenceSyncAt({
           opsEndpoint,
-          auth,
+          opsFetch,
           peerId: hub.id,
           presenceLastSyncAt: new Date(presenceMs).toISOString(),
         });
@@ -1482,6 +1518,7 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
           console.warn(`⚠️  Local hub.presenceLastSyncAt advance failed (${advanced.status}): ${advanced.error ?? ""}.`);
         }
       } catch (advErr: any) {
+        if (advErr instanceof InstanceGuardRefusal) throw advErr;
         console.warn(`⚠️  Local hub.presenceLastSyncAt advance error: ${advErr?.message ?? advErr}.`);
       }
     };
@@ -1511,6 +1548,7 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
           pingOk = true;
         }
       } catch (pingErr: any) {
+        if (pingErr instanceof InstanceGuardRefusal) throw pingErr;
         console.warn(`⚠️  Liveness ping error: ${pingErr?.message ?? pingErr}. Hub won't update spoke liveness.`);
       }
       if (pingOk) await stampLocalContact();
@@ -1547,6 +1585,10 @@ export async function runFederationWatch(opts: any): Promise<void> {
   try {
     while (!stopped) {
       try {
+        // flair#3232: each sync is its own command for the credential guard, so
+        // an instance that restarted or came up since the last one is checked
+        // afresh rather than refused for the life of this loop.
+        forgetCommandInstanceGuards();
         const r = await runFederationSyncOnce(opts);
         const ts = new Date().toISOString();
         if (r.error) console.error(`[${ts}] sync error: ${r.error.message}`);
@@ -2031,7 +2073,7 @@ export function register(program: Command): void {
       // ops preflight and the signing-key fallback below both read.
       const adminPass = resolveFederationAdminPass(
         opts,
-        process.env.FLAIR_ADMIN_PASS ?? process.env.HDB_ADMIN_PASSWORD,
+        envAdminPass(),
       );
       // One URL for the identity GET and the named error. resolveBaseUrl
       // honors --target / FLAIR_TARGET / FLAIR_URL / --port — the same host
@@ -2111,9 +2153,11 @@ export function register(program: Command): void {
           );
           process.exit(1);
         }
-        const auth = `Basic ${Buffer.from(`${resolveAdminUser(opts.adminUser)}:${adminPass}`).toString("base64")}`;
         const opsEndpoint = resolveEffectiveOpsUrl(opts) ?? `http://127.0.0.1:${resolveOpsPort(opts)}`;
         const safeOps = redactUrl(opsEndpoint);
+        // The spoke admin password goes to the ops endpoint only through this
+        // command's credential guard (flair#3232); a refusal ends the command.
+        const opsFetch = federationOpsFetcher(opts, opsEndpoint, adminPass);
 
         // Preflight the credential against the LOCAL ops API before the hub
         // request. user_info reports the credential's own role/permissions, so
@@ -2121,13 +2165,17 @@ export function register(program: Command): void {
         // but is refused by the upsert, and by then the hub has burned the token.
         let preflightRes: Awaited<ReturnType<typeof fetch>>;
         try {
-          preflightRes = await fetch(`${opsEndpoint}/`, {
+          preflightRes = await opsFetch(`${opsEndpoint}/`, {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: auth },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ operation: "user_info" }),
             signal: AbortSignal.timeout(10_000),
           });
         } catch (err) {
+          if (err instanceof InstanceGuardRefusal) {
+            console.error(`Error: ${err.message} ${NOTHING_SENT_TO_HUB}`);
+            process.exit(1);
+          }
           // Never print err.message: a rejected fetch to the user-supplied ops
           // URL can carry the full URL (credentials included) in its message.
           console.error(
@@ -2237,9 +2285,9 @@ export function register(program: Command): void {
         // (or a failed upsert) is a genuine post-pair failure: the token is gone.
         let peerRes: Awaited<ReturnType<typeof fetch>>;
         try {
-          peerRes = await fetch(`${opsEndpoint}/`, {
+          peerRes = await opsFetch(`${opsEndpoint}/`, {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: auth },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               operation: "upsert", database: "flair", table: "Peer",
               records: [{
@@ -2254,6 +2302,10 @@ export function register(program: Command): void {
             signal: AbortSignal.timeout(10_000),
           });
         } catch (err) {
+          if (err instanceof InstanceGuardRefusal) {
+            console.error(`Error: paired on the hub, but the local hub-peer record was not written: ${err.message} ${PAIR_TOKEN_CONSUMED}`);
+            process.exit(1);
+          }
           // A THROWN upsert (network error) after the hub returned 200 is the same
           // post-pair failure as an HTTP error: the token is already consumed.
           // Name the error, never print its message (the ops URL is user-supplied).
@@ -2311,12 +2363,14 @@ export function register(program: Command): void {
         // an explicit --admin-pass-file or --admin-pass overrides FLAIR_ADMIN_PASS,
         // and file+flag is a usage error.
         const adminPass = resolveFederationAdminPass(opts, process.env.FLAIR_ADMIN_PASS);
-        const auth = `Basic ${Buffer.from(`${resolveAdminUser(opts.adminUser)}:${adminPass}`).toString("base64")}`;
+        // The admin password goes to the ops endpoint only through this
+        // command's credential guard (flair#3232); a refusal ends the command.
+        const opsFetch = federationOpsFetcher(opts, opsEndpoint, adminPass);
 
         // 1. Persist the PairingToken record
-        const opsRes = await fetch(`${opsEndpoint}/`, {
+        const opsRes = await opsFetch(`${opsEndpoint}/`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: auth },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             operation: "upsert", database: "flair", table: "PairingToken",
             records: [{
@@ -2343,9 +2397,9 @@ export function register(program: Command): void {
 
         let addUserRes: Response;
         try {
-          addUserRes = await fetch(`${opsEndpoint}/`, {
+          addUserRes = await opsFetch(`${opsEndpoint}/`, {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: auth },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               operation: "add_user",
               username: bootstrapUsername,
@@ -2356,10 +2410,18 @@ export function register(program: Command): void {
             signal: AbortSignal.timeout(10_000),
           });
         } catch (err: any) {
+          if (err instanceof InstanceGuardRefusal) {
+            // The first refusal ends the command: no rollback request is sent.
+            console.error(
+              `Pairing token ${token.slice(0, 8)}… was written but not rolled back: the admin credential was refused before add_user. ` +
+              `Check the PairingToken table.`,
+            );
+            throw err;
+          }
           // Network failure creating bootstrap user — roll back PairingToken. The
           // rollback outcome is an ADDITIONAL line; the command still exits on the
           // original (network) failure below.
-          console.error(await rollbackPairingToken(opsEndpoint, auth, token));
+          console.error(await rollbackPairingToken(opsEndpoint, opsFetch, token));
           throw new Error(`Failed to create bootstrap user (network): ${err.message}`);
         }
 
@@ -2367,7 +2429,7 @@ export function register(program: Command): void {
           // add_user failed — roll back PairingToken so the two stay in sync. The
           // rollback outcome is an ADDITIONAL line; the command still exits on the
           // original add_user failure below.
-          console.error(await rollbackPairingToken(opsEndpoint, auth, token));
+          console.error(await rollbackPairingToken(opsEndpoint, opsFetch, token));
           const detail = await addUserRes.text().catch(() => "");
           throw new Error(`Failed to create bootstrap user (${addUserRes.status}): ${detail || "no body"}`);
         }
@@ -2705,7 +2767,9 @@ export function register(program: Command): void {
     // uses (the shared idiom: the secret stays out of ps and shell history).
     const opsUrl = resolveEffectiveOpsUrl(opts) ?? `http://127.0.0.1:${resolveOpsPort(opts)}`;
     const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
-    return { opsUrl, credentials: { user: resolveAdminUser(opts.adminUser), pass: adminPass } };
+    // The password goes only through this command's credential guard
+    // (flair#3232); the endpoint carries no credentials of its own.
+    return { opsUrl, fetchImpl: federationOpsFetcher(opts, opsUrl, adminPass) as typeof fetch };
   };
 
   addSharedCredentialOptions(instanceCmd.command("list"))

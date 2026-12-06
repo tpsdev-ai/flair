@@ -59,6 +59,7 @@ async function status(args: string[], baseUrl = "http://127.0.0.1:9926", rem?: R
       asked.push(query);
       return diverged;
     },
+    credentialOpsUrl: () => undefined,
     __pkgVersion: "0.55.2",
   });
   const program = new Command();

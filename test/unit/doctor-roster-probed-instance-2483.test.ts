@@ -341,13 +341,11 @@ describe("proveLocalInstancePair — the configuration must pair the ops port wi
     expect((await proveLocalInstancePair(serverPort, AUTH, oneHarperOnBoth())).kind).toBe("unproven");
   });
 
-  test("an ops port with nothing listening is unproven", async () => {
+  test("an ops port with nothing listening is unproven, from the listener table before any request (flair#3232)", async () => {
     const deadPort = await freePort();
-    expect(await proveLocalInstancePair(deadPort, AUTH)).toEqual({
-      kind: "unproven",
-      status: null,
-      detail: "the configuration request got no answer",
-    });
+    const proof = await proveLocalInstancePair(deadPort, AUTH);
+    expect(proof.kind).toBe("unproven");
+    expect(proof.kind === "unproven" && proof.detail).toBe(`the listener table shows no process this CLI can see listening on ops port ${deadPort}`);
   });
 });
 
@@ -431,7 +429,7 @@ describe("proveLocalInstancePair — the OS listener table must show one process
       kind: "unproven",
       status: null,
       detail: `the listener table shows no process this CLI can see listening on ops port ${serverPort}`,
-      remedy: LISTENER_VISIBILITY_REMEDY,
+      remedy: `Point this command at the ops port of the instance it should reach, or start the instance that serves ops port ${serverPort}. ${LISTENER_VISIBILITY_REMEDY}`,
     });
   });
 
@@ -446,6 +444,7 @@ describe("proveLocalInstancePair — the OS listener table must show one process
       kind: "unproven",
       status: null,
       detail: `the listener table for ops port ${serverPort} cannot be read: lsof is not installed or not on PATH, and this check reads the listener table with \`lsof -nP -iTCP:${serverPort} -sTCP:LISTEN -Fp\``,
+      reason: "listener-table-unavailable",
       remedy: "Install lsof or put it on PATH (macOS ships it as /usr/sbin/lsof), then re-run this command on the host where Harper runs.",
     });
   });

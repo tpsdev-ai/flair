@@ -10,7 +10,7 @@ Every agent framework gives you chat history. None give you *identity*. Flair gi
 
 ## Quick start
 
-Runs on a laptop, a VPS, or anywhere Node does. Needs **Node.js 22+**.
+Runs on a laptop, a VPS, or anywhere Node does. Needs **Node.js `^22.18.0 || >=24.0.0`**.
 
 ```bash
 # 1. Install the CLI (no sudo)
@@ -41,7 +41,7 @@ Step 5 finds the memory you never keyword-matched:
 
 ```
   Harper v5 sandbox blocks node:module but process.dlopen works
-  ( 2026-07-28 · standard · 100% )
+  ( 2026-07-28 · standard · <score>% )
 ```
 
 By default, that percentage displays semantic similarity with a small keyword-match
@@ -57,14 +57,14 @@ Full walkthrough with expected output at every step: **[docs/quickstart.md](docs
 
 ### One install, one binary
 
-`npm install -g @tpsdev-ai/flair` puts a single command on your `PATH`: `flair`. That is the whole install, and it needs a **user-writable npm global prefix** — which is why step 1 says *no sudo*. A root-owned install can't write the embedding model into its own package directory, so semantic search silently degrades to keyword-only. Use `nvm`, or point npm at your home directory — `npm config set prefix ~/.npm-global`, then add `~/.npm-global/bin` to `PATH`. `flair init` and `flair doctor` both check for this and say so loudly.
+`npm install -g @tpsdev-ai/flair` puts a single command on your `PATH`: `flair`. Use a **user-writable npm global prefix** to install without sudo. The embedding model downloads to `<data-dir>/models` (default `~/.flair/data/models`), or `FLAIR_MODELS_DIR` when set.
 
 > **Known install-size issue.** `npm install -g @tpsdev-ai/flair` currently pulls roughly 130 MB of React Native tooling that a Node install never uses — an optional dependency of Harper's SQL engine. It is inert and Flair runs normally. The durable fix is upstream ([harperfast/harper#1937](https://github.com/harperfast/harper/issues/1937)). Do **not** install with `--omit=optional` to avoid it: that also drops Harper's platform RocksDB binding, and Flair will not start.
 
 Two MCP paths, on purpose. A client on this machine and a remote connector are different trust situations, and each has its own mechanism. The write-up that joins them is [docs/mcp-clients.md — Two MCP paths](docs/mcp-clients.md#two-mcp-paths).
 
-- **Local client: the `npx` stdio adapter.** `@tpsdev-ai/flair-mcp` is a separate package and is not installed globally. `flair init --agent <id>` attempts to wire detected clients when wiring is enabled, using `npx -y @tpsdev-ai/flair-mcp@<version>` pinned to the CLI's version. The adapter sends requests to `FLAIR_URL`, signing with an Ed25519 key when one resolves and otherwise using configured administrator Basic credentials when available. Loopback HTTP is the right scheme on this machine (the default is `http://127.0.0.1:19926`). A remote `FLAIR_URL` should use HTTPS. This is the path for Claude Code, Cursor, Codex, Gemini, and every other local MCP client.
-- **Remote client: native `/mcp`.** A JSON-RPC endpoint inside the server, OAuth bearer, exposing the curated tools that the JSON-RPC `tools/list` method on `/mcp` returns. It is off by default: an unset `FLAIR_MCP_OAUTH` leaves `/mcp` unregistered; a truthy flag and a configured issuer make Flair attempt to mount it, while only the literal value `true` also enables the OAuth component. `true` is the value that turns on both Flair's route and the OAuth component; `1`, `yes`, and `on` leave the component off and every call 401s. OAuth client-metadata is fetched over HTTPS and refuses a private, loopback, or link-local host. Remote connectors need a publicly reachable HTTPS origin; `flair mcp enable` accepts loopback or unspecified targets for the local restart but refuses local issuers, while route registration itself does not enforce a public HTTPS issuer.
+- **Local client: the `npx` stdio adapter.** `@tpsdev-ai/flair-mcp` is a separate package and is not installed globally. `flair init --agent <id>` attempts to wire detected clients when wiring is enabled, using `npx -y @tpsdev-ai/flair-mcp@<version>` pinned to the CLI's version. The adapter sends requests to `FLAIR_URL`, signing with an Ed25519 key when one resolves and otherwise using configured administrator Basic credentials when available. Loopback HTTP is the right scheme on this machine (the adapter default is `http://localhost:19926`). A remote `FLAIR_URL` should use HTTPS.
+- **Remote client: native `/mcp`.** A JSON-RPC endpoint inside the server, OAuth bearer, exposing the curated tools that the JSON-RPC `tools/list` method on `/mcp` returns. It is off by default: an unset `FLAIR_MCP_OAUTH` leaves `/mcp` unregistered; a truthy flag and a configured issuer make Flair attempt to mount it, while only a string that normalizes to `true` after trimming and case folding also enables the OAuth component. Set `FLAIR_MCP_OAUTH=true` to turn on both Flair's route and the OAuth component; `1`, `yes`, and `on` leave the component off, so the boot guard refuses to mount `/mcp`. Disabling the live component after mounting returns 503. OAuth client-metadata is fetched over HTTPS and refuses a private, loopback, or link-local host. Remote connectors need a publicly reachable HTTPS origin; `flair mcp enable` accepts loopback or unspecified targets for the local restart but refuses local issuers, while route registration itself does not enforce a public HTTPS issuer.
 `@tpsdev-ai/flair-client` is likewise its own package: add it to a project when you want to call Flair from your own code ([JavaScript / TypeScript](#javascript--typescript)).
 
 ### Where the agent's key lives
@@ -101,7 +101,7 @@ flair uninstall --purge   # remove data, keys, secrets, schedulers, and client w
 `flair status` and `flair doctor` compare your installed version against the latest published release and print a nudge when you're behind:
 
 ```
-⚠ flair 0.16.1 is behind — latest is 0.20.1 (4 releases behind). Upgrade: npm i -g @tpsdev-ai/flair@latest
+⚠ flair 0.16.1 is behind — latest is 0.20.1 (4 minor versions behind). Run: flair upgrade
 ```
 
 ```bash
@@ -164,7 +164,7 @@ Agent ──[Ed25519-signed request]──▶ Flair (Harper)
 
 Embeddings are generated in-process by [nomic-embed-text](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF) (768-dim) via a Harper plugin, on CPU or GPU (Metal, CUDA). No API calls, no sidecar, no network hop. **[Supply-chain policy](docs/supply-chain-policy.md)** covers the bake-time and dependency pinning that keep it that way.
 
-Requests are signed as `agentId:timestamp:nonce:METHOD:/path` and verified against the agent's registered public key, with a 30-second replay window and nonce deduplication.
+Requests are signed as `agentId:timestamp:nonce:METHOD:<path+query>` and verified against the agent's registered public key, with a 30-second replay window and nonce deduplication.
 
 See **[DESIGN.md](https://github.com/tpsdev-ai/flair/blob/main/DESIGN.md)** for the invariants behind the three primitives — why they're shaped the way they are.
 
@@ -233,7 +233,7 @@ Then add to your `CLAUDE.md`: <!-- docs-freshness-allow: names a file in the rea
 
 (`mcp__flair__bootstrap` is Claude Code's namespaced name for the server's `bootstrap` tool.) Use `flair bootstrap --agent <id>` when MCP is not wired — previewing context, scripts, or any agent that can run a shell command.
 
-The `flair-mcp` server exposes `memory_store`, `memory_search`, `memory_update`, `memory_get`, `memory_delete`, `relationship_store`, `bootstrap`, `soul_set`, `soul_get`, `flair_workspace_set` and `flair_orgevent`. Memory follows the agent across CLIs — same instance, same identity, switch harness without losing state.
+The `flair-mcp` tools are listed in the [shared tool descriptors](https://github.com/tpsdev-ai/flair/blob/main/packages/flair-tool-descriptors/src/index.ts). Memory follows the agent across CLIs — same instance, same identity, switch harness without losing state.
 
 Per-CLI config snippets (Gemini CLI's `~/.gemini/settings.json`, Codex CLI's `~/.codex/config.toml`) are in **[docs/mcp-clients.md](docs/mcp-clients.md)**; a deeper Claude Code walk-through is in [docs/claude-code.md](docs/claude-code.md).
 
@@ -262,7 +262,7 @@ flair memory add --agent mybot "learned something important"
 flair search --agent mybot "that important thing"
 flair soul set --agent mybot --key role --value "Security reviewer" --admin-pass-file ~/.flair/admin-pass
 flair bootstrap --agent mybot --max-tokens 4000        # cold-start: soul + relevant memories
-flair backup --admin-pass-file ~/.flair/admin-pass     # logical JSON export
+flair backup --output ./backup.json --admin-pass-file ~/.flair/admin-pass # logical JSON export
 FLAIR_ADMIN_PASS="$(cat ~/.flair/admin-pass)" flair restore ./backup.json
 ```
 
@@ -305,26 +305,27 @@ curl -H "Authorization: TPS-Ed25519 mybot:$TS:$NONCE:$SIG" \
   -d '{"id": "mybot-123", "agentId": "mybot", "content": "...", "durability": "standard"}'
 ```
 
-Sign `agentId:timestamp:nonce:METHOD:/path` with the agent's private key. Protocol in [SECURITY.md](SECURITY.md). Consolidated endpoint, auth-per-resource, and schema catalog: **[docs/api-reference.md](docs/api-reference.md)**.
+Sign `agentId:timestamp:nonce:METHOD:<path+query>` with the agent's private key. Protocol in [SECURITY.md](SECURITY.md). Consolidated endpoint, auth-per-resource, and schema catalog: **[docs/api-reference.md](docs/api-reference.md)**.
 
 ### Embedded in a Harper app (in-process)
 
 The second front door, and the one to take if your code already runs on Harper.
 
-Flair *is* a Harper component. Deploy it into the instance your application already runs in and call its resources directly — `await h.post({ agentId, content })` is a **method call**, not a network call. No second service to operate, no HTTP round trip, and no key to distribute: a caller in the same process is already inside the trust boundary and names the agent it is acting as, per call.
+Flair *is* a Harper component. Deploy it into the instance your application already runs in and call its facade directly — `await agent.memory.write(...)` is a **method call**, not a network call. No second service to operate, no HTTP round trip, and no key to distribute: a caller in the same process is already inside the trust boundary and names the agent it is acting as, per call.
 
 Adding it takes nothing away. The HTTP surface keeps serving MCP clients and remote agents exactly as before.
 
 ```javascript
 import { server } from "harper";
-import { agentContext, collectionResource } from "@tpsdev-ai/flair/dist/resources/in-process.js";
+import { Flair } from "@tpsdev-ai/flair";
 
-// The RESOURCE — auth, read-scoping, visibility, embedding.
-// Registry keys carry no leading slash: get("Memory"), never get("/Memory").
-const Memory = server.resources.get("Memory").Resource;
+const flair = new Flair(server);
+const agent = flair.as("mybot");
 
-const h = await collectionResource(Memory, agentContext("mybot"));
-await h.post({ agentId: "mybot", content: "...", durability: "standard" });
+await agent.memory.write("deploy runs at 0200 UTC", { durability: "standard" });
+const hits = await agent.recall("deploy schedule", { limit: 5 });   // an array of hits
+const record = await agent.memory.get(hits[0].id);                  // the stored row, or null
+const recent = await agent.memory.search({ limit: 10 });           // an array of at most 10 rows
 ```
 
 `databases.flair.Memory` is the **table** (raw storage); the exported `Memory` class is the **resource**, where auth, read-scoping, visibility and embedding live. `new Memory(...)` is not a substitute for `collectionResource` — a create needs a collection-bound instance only Harper can produce. Both helpers refuse a missing agent id rather than defaulting it, because a resource invoked with no context resolves to Flair's trusted `internal` verdict and runs unfiltered across every agent.
@@ -332,6 +333,19 @@ await h.post({ agentId: "mybot", content: "...", durability: "standard" });
 **This path needs no key at all.** Keys are how an agent *outside* the process proves who it is. Code running inside the same Harper instance asserts identity through the call context instead — `agentContext("mybot")` — which Flair reads and acts on with no signature, no `Agent`-table lookup and no registration. That is deliberate: same-process code could write the storage tables directly, so demanding a signature from it would be theatre. It is also why that id must come from your own server-side state and never from request data.
 
 **→ [Embedding Flair in a Harper app](docs/embedding-in-a-harper-app.md)** — the whole in-process contract, measured against a real instance: resolving the resource, the table-vs-resource distinction that decides whether your memories are scoped at all, N agents in one process, and registering agents with no shell on the node.
+
+### Co-hosted components
+
+When another component runs in the same Harper as Flair, Flair owns its own admin and deactivation rules. Use the in-process facade (`new Flair(server).as(id)`) for its operations rather than `databases.flair.*` directly. For Flair's admin and deactivation answers, use the exported rules or the facade verdict:
+
+```javascript
+import { agentIsAdmin, isPrincipalDeactivated, Flair } from "@tpsdev-ai/flair";
+
+const flair = new Flair(server);
+const { exists, admin, active } = await flair.admin.principal("mybot");
+```
+
+`agentIsAdmin(agentId, row)` and `isPrincipalDeactivated(row)` are the predicate implementations Flair's own auth path uses — both re-export the same implementations — so they apply the same rule. A configured id decides admin with no row; a role-based admin decision and `active` need the current row. Admin is the configured `FLAIR_ADMIN_AGENTS` set or `role: "admin"` on the row; the `admin` Boolean is a stored mirror, not the authority (a stale or raw-written row can differ). `isPrincipalDeactivated(row)` returns true when `status` is present and not exactly `"active"`; that is what the deactivation check reports. `principal()` reads the Agent through Flair and returns `{ exists, admin, active }`; `exists` is true only for a row object for the requested id that carries no `error` field. A `null`, `undefined` or 404 read is absent; any other read result that is not such a row rejects. `active` is `exists && !isPrincipalDeactivated(row)`, so it is true only for a row the deactivation check does not flag, not the predicate's own result. It never returns the row itself.
 
 ### Auth across surfaces
 
@@ -356,14 +370,20 @@ Data stays on your machine. A single Harper process — no Docker, no cloud, no 
 Run Flair on a VPS or cloud instance; agents connect over HTTPS.
 
 ```bash
-# On the server
+# On the server: HTTP :19926 and the ops API :19925 stay on loopback (the default)
 flair init --agent mybot --port 19926
+# A TLS proxy on this host publishes them on other ports:
+#   https :443 -> 127.0.0.1:19926, https :8443 -> 127.0.0.1:19925
 
-# On each client — --target seeds the agent on the remote instance
-flair agent add otherbot --target https://your-server:19926
+# On each client, once, with an agent id of its own (an id that is already
+# registered is refused). This step needs the remote instance's admin credential,
+# which grants instance-wide administrator access: run it only on hosts the
+# operator controls, and delete the file once the agent is added.
+flair agent add otherbot --target https://your-server \
+  --ops-target https://your-server:8443 --admin-pass-file ./remote-admin-pass
 ```
 
-`--target` derives the operations API as *REST port − 1*. If that isn't where your ops API lives, pass `--ops-target` explicitly. Good for teams with multiple machines or always-on agents.
+`--ops-target` names the operations API explicitly when it differs from the URL derived from `--target`.
 
 ### Harper Fabric
 
@@ -385,7 +405,8 @@ Full model, threat analysis and recommendations in [SECURITY.md](SECURITY.md).
 
 ```
 flair/
-├── src/cli.ts                 # CLI: init, agent, status, backup, grant
+├── src/cli.ts                 # CLI entry point
+├── src/commands/              # CLI command handlers
 ├── config.yaml                # Harper app configuration
 ├── schemas/*.graphql          # Agent, Memory, Soul, Federation, OAuth tables
 ├── resources/
@@ -412,7 +433,7 @@ Key decisions:
 ```bash
 bun install          # install dependencies
 bun run build        # compile TypeScript → dist/
-bun test             # unit + integration tests
+bun run test:unit    # shared unit lane
 ```
 
 Integration tests spin up a real Harper instance on a random port and tear it down afterwards — no mocks for the database layer. CI for pull requests to main and pushes to main runs unit and integration tests, type checks, dependency audit, Semgrep and CodeQL SAST. See [CONTRIBUTING.md](https://github.com/tpsdev-ai/flair/blob/main/CONTRIBUTING.md).

@@ -62,10 +62,14 @@ async function restore(source: string): Promise<{ exitCode: number; stdout: stri
       }
       return new Response(null, { status: 204 });
     };
-    bindCli({ resolveHttpPort: () => { throw new Error("unexpected port lookup"); } });
+    bindCli({
+        // flair#3232: an https instance with its ops endpoint on the same host, the remote shape the guard sends --admin-pass to.
+        credentialOpsUrl: () => "https://restore.invalid:9925",
+        resolveHttpPort: () => { throw new Error("unexpected port lookup"); },
+      });
     const program = new Command();
     register(program);
-    await program.parseAsync(["restore", ${JSON.stringify(archivePath)}, "--replace", "--url", "http://restore.invalid", "--admin-pass", "fixture"], { from: "user" });
+    await program.parseAsync(["restore", ${JSON.stringify(archivePath)}, "--replace", "--url", "https://restore.invalid", "--admin-pass", "fixture"], { from: "user" });
   `);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
   const child = Bun.spawn([process.execPath, driver], { env: { ...env, HOME: dir, USERPROFILE: dir }, stdout: "pipe", stderr: "pipe", timeout: 30_000 });

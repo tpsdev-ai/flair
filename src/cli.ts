@@ -32,7 +32,7 @@ import { spawn, execFileSync, spawnSync, execSync } from "node:child_process";
 import { createConnection } from "node:net";
 import { createRequire } from "node:module";
 import { createHash, randomUUID, randomBytes } from "node:crypto";
-import { create as tarCreate } from "tar";
+import { createTar } from "./lib/tar-limits.js";
 // flair#901 — tar listings/extracts type their entry callbacks against
 // node-tar's own export so an upstream property rename fails compilation.
 import { deploy as deployToFabric, validateOptions as validateDeployOptions, buildTargetUrl as buildDeployUrl, resolveDeployPublicUrl } from "./deploy.js";
@@ -74,7 +74,7 @@ import { flairConfigPath, flairDataDir } from "./lib/flair-paths.js";
 import { encodeRecordId } from "./lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./lib/agent-id-rule.js";
 import { agentHomeEndpoint, decideProbedPairIdentity, readHttpInstanceIdentity, resolveTargetInstanceId, resolveTargetInstanceIdentity, stampAgentHome, type ProbedPairIdentity } from "./lib/agent-home.js";
-import { proveLocalInstancePair, type LocalInstancePairProof } from "./lib/local-instance-pair.js";
+import { IncompleteInstancePairError, proveLocalInstancePair, type LocalInstancePairProof } from "./lib/local-instance-pair.js";
 import {
   httpBind,
   httpCorsAccessList,
@@ -131,6 +131,7 @@ import {
   defaultAdminPassPath,
   defaultKeysDir,
   resolveLocalAdminPass,
+  envAdminPass,
   addAdminPassOptions,
   DEFAULT_ADMIN_USER,
   resolveAdminUser,
@@ -140,17 +141,21 @@ import {
   KeyLoadError,
   isLocalBase,
   authedRequest,
+  type AgentSigner,
   type RequestDeadlineSource,
 } from "./lib/auth-resolve.js";
+import { forgetCommandInstanceGuards, InstanceGuardRefusal, isLoopbackHostname } from "./lib/guarded-instance-fetch.js";
 import {
   resolveSigningIdentity,
   emitSigningIdentityDebug,
   type ResolvedSigningIdentity,
   type SigningIdentitySource,
 } from "./lib/signing-identity.js";
+import { AgentKeyPathRefusal, agentKeyPath, agentPubKeyPath } from "./lib/key-dir.js";
 import { validateSnapshotArchive, extractSnapshotSafely } from "./lib/safe-snapshot-extract.js";
 import { entityFormatHint, parseEntitiesCsv } from "./lib/entity-vocab-cli.js";
 import { escapeXml, unescapeXml } from "./lib/xml-escape.js";
+import { buildInitLaunchdEnvironment } from "./lib/init-launch-auth.js";
 import {
   assessLaunchdManagement,
   verifyLaunchdManagement,
@@ -217,11 +222,11 @@ import {
   type TreeAssessment,
 } from "./lib/tree-divergence.js";
 import { planPlistRuntimeRepoint, type PlistOwnership, type RepointDeps, type RepointTargets } from "./lib/service-repoint.js";
-import { applyRepointPlan, repointSystemdUserUnit, restartOnLinux, type MainServiceRepointResult } from "./lib/service-repoint-apply.js";
+import { applyRepointPlan, repointSystemdUserUnit, restartOnLinux, type LinuxRestartDeps, type MainServiceRepointResult } from "./lib/service-repoint-apply.js";
 // Aliased: this file also declares its own FileSnapshot (flair#2040's raw-bytes
 // snapshot for byte-exact restores); this is atomic-write's regular-file snapshot.
 import { snapshotRegularFile, type AtomicWriteHooks, type FileSnapshot as AtomicFileSnapshot } from "./lib/atomic-write.js";
-import { preferVersionManagerAlias } from "./lib/node-alias-path.js";
+import { homebrewOptAlias, preferVersionManagerAlias } from "./lib/node-alias-path.js";
 import { stabilizeMqttNetworkKeyOrder } from "./lib/stabilize-mqtt-network.js";
 import { MQTT_DISABLED_CONFIG } from "./lib/mqtt-config.js";
 import { FABRIC_OPS_PORT, resolveOpsUrlFromTarget } from "./lib/ops-url.js";
@@ -692,23 +697,22 @@ export function buildLaunchdPlist(opts: LaunchdPlistOptions): string {
 
   // EnvironmentVariables: no HDB_ADMIN_PASSWORD (the secret is read from the
   // file by the launcher), plus HOME + PATH, which the launcher needs under
-  // launchd's minimal env to start Harper non-interactively.
+  // launchd's minimal env to start Harper non-interactively. The entries are
+  // buildInitLaunchdEnvironment's output.
+  const environment = buildInitLaunchdEnvironment({
+    dataDir: opts.dataDir,
+    modelsDir: opts.modelsDir,
+    setConfig: opts.setConfig,
+    adminUser: opts.adminUser,
+    httpPort: opts.httpPort,
+    opsNetworkPort: opts.opsNetworkPort,
+    home: passFile.home,
+    path: passFile.path,
+  });
   const environmentVariables = `<dict>
-    <key>ROOTPATH</key><string>${e(opts.dataDir)}</string>
-    <key>FLAIR_MODELS_DIR</key><string>${e(opts.modelsDir)}</string>
-    <key>HARPER_SET_CONFIG</key><string>${e(opts.setConfig)}</string>
-    <key>DEFAULTS_MODE</key><string>dev</string>
-    <key>HDB_ADMIN_USERNAME</key><string>${e(opts.adminUser)}</string>
-    <key>THREADS_COUNT</key><string>1</string>
-    <key>NODE_HOSTNAME</key><string>localhost</string>
-    <key>HTTP_PORT</key><string>${e(String(opts.httpPort))}</string>
-    <key>OPERATIONSAPI_NETWORK_PORT</key><string>${e(opts.opsNetworkPort)}</string>
-    <key>LOCAL_STUDIO</key><string>false</string>
-    <key>MQTT_NETWORK_PORT</key><string>null</string>
-    <key>MQTT_NETWORK_SECUREPORT</key><string>null</string>
-    <key>MQTT_WEBSOCKET</key><string>false</string>
-    <key>HOME</key><string>${e(passFile.home)}</string>
-    <key>PATH</key><string>${e(passFile.path)}</string>
+${Object.entries(environment)
+  .map(([key, value]) => `    <key>${e(key)}</key><string>${e(value)}</string>`)
+  .join("\n")}
   </dict>`;
 
   // Umask 077 (decimal 63): Harper bind()s operations-server at
@@ -1541,6 +1545,19 @@ function resolveOpsPort(opts: { opsPort?: string | number; port?: string | numbe
 /** The named refusal for a configured-pair conflict or an unpaired one-sided target (flair#2474). */
 export const AMBIGUOUS_INSTANCE_TARGET_ERROR = "ambiguous_instance_target";
 
+/**
+ * The port pair one target addresses, and whether config bound it
+ * (flair#2474, flair#3135). `pairBound` is true when the pair came from a
+ * COMPLETE configured pair: both ports were recorded, and the target equals
+ * that pair (an unnamed port is taken from it). A pair the caller named that
+ * matches no complete configured pair, and a derived one, are not bound.
+ */
+export interface AgentHomeTarget {
+  httpPort: number;
+  opsPort: number;
+  pairBound: boolean;
+}
+
 /** The remedy appended to an {@link AMBIGUOUS_INSTANCE_TARGET_ERROR} refusal. */
 export const INSTANCE_TARGET_REMEDY = "Pass both ports (--port and --ops-port) for one instance.";
 
@@ -1579,7 +1596,7 @@ export interface AgentHomeTargetInputs {
  * Ports used "as given" are NOT VERIFIED: nothing here contacts an instance to
  * confirm that two named ports belong to one instance.
  */
-export function decideAgentHomeTarget(i: AgentHomeTargetInputs): { httpPort: number; opsPort: number } {
+export function decideAgentHomeTarget(i: AgentHomeTargetInputs): AgentHomeTarget {
   const { httpPort, httpNamed, namedOps, configuredHttp, configuredOps } = i;
   const remedy = INSTANCE_TARGET_REMEDY;
   if (configuredHttp !== null && configuredOps !== null) {
@@ -1592,18 +1609,22 @@ export function decideAgentHomeTarget(i: AgentHomeTargetInputs): { httpPort: num
           + `the config pairs HTTP ${configuredHttp} with ops ${configuredOps}. ${remedy}`,
       );
     }
-    return { httpPort, opsPort };
+    // Both sides equal the configured pair (or neither does — only when the
+    // caller named both, since an unnamed port is taken from the pair).
+    return { httpPort, opsPort, pairBound: httpMatches && opsMatches };
   }
   const opsNamed = namedOps !== null;
   if (httpNamed !== opsNamed) {
-    const [named, namedPort, other] = httpNamed ? ["HTTP", httpPort, "ops"] : ["ops", namedOps, "HTTP"];
-    throw new Error(
+    const [named, namedPort, other]: ["HTTP" | "ops", number, "HTTP" | "ops"] = httpNamed ? ["HTTP", httpPort, "ops"] : ["ops", namedOps!, "HTTP"];
+    throw new IncompleteInstancePairError(
       `${AMBIGUOUS_INSTANCE_TARGET_ERROR}: only the ${named} port (${namedPort}) was named, and no complete port pair could be resolved from config `
         + `(HTTP ${configuredHttp ?? "none"}, ops ${configuredOps ?? "none"}) to take the ${other} port from, so the two ports could address different instances. ${remedy}`,
+      named,
+      other,
     );
   }
-  if (namedOps !== null) return { httpPort, opsPort: namedOps };
-  return { httpPort, opsPort: i.deriveOps() };
+  if (namedOps !== null) return { httpPort, opsPort: namedOps, pairBound: false };
+  return { httpPort, opsPort: i.deriveOps(), pairBound: false };
 }
 
 /**
@@ -1626,10 +1647,7 @@ export function decideAgentHomeTarget(i: AgentHomeTargetInputs): { httpPort: num
  * ports when there is no complete pair) are used as given, without
  * verification. Every refusal is `ambiguous_instance_target`.
  */
-export function resolveAgentHomeTarget(opts: { port?: string | number; opsPort?: string | number; dataDir?: string }, httpPortOverride?: number): {
-  httpPort: number;
-  opsPort: number;
-} {
+export function resolveAgentHomeTarget(opts: { port?: string | number; opsPort?: string | number; dataDir?: string }, httpPortOverride?: number): AgentHomeTarget {
   // `flair doctor` probes the port it actually reached (a PID-discovered
   // `effectivePort` can differ from the configured one), so it passes that port
   // here; every other caller lets the resolver resolve it. When neither port is
@@ -1646,7 +1664,7 @@ export function resolveAgentHomeTarget(opts: { port?: string | number; opsPort?:
     const n = Number(opts.opsPort);
     if (!(Number.isInteger(n) && n >= 1 && n <= 65535)) {
       // An invalid --ops-port is refused by resolveOpsPort, which exits.
-      return { httpPort, opsPort: resolveOpsPort(opts) };
+      return { httpPort, opsPort: resolveOpsPort(opts), pairBound: false };
     }
     namedOps = n;
   } else if (process.env.FLAIR_OPS_PORT) {
@@ -2551,6 +2569,72 @@ function resolveEffectiveOpsUrl(opts: { target?: string; opsTarget?: string }): 
   return undefined;
 }
 
+/** The --ops-port / --ops-target a command was given (flair#3232). */
+export interface OpsFlags {
+  opsPort?: string | number;
+  opsTarget?: string;
+}
+
+// The --ops-port and --ops-target this command was given, recorded by the
+// program's preAction hook, so the ops endpoint credentialOpsUrl derives is
+// the one the command resolves (flair#3232). A function that takes its own
+// --ops-port / --ops-target options passes those to api() as opsFlags.
+let commandOpsFlags: OpsFlags = {};
+
+/** Test hook: forget the --ops-port / --ops-target an earlier in-process command recorded. */
+export function resetCommandOpsFlags(): void {
+  commandOpsFlags = {};
+}
+
+/**
+ * The ops port the credential guard checks with loopback HTTP port `httpPort`
+ * (flair#3232): --ops-port or FLAIR_OPS_PORT when named; else the ops port
+ * recorded WITH that HTTP port (Harper's config in the default data directory,
+ * then ~/.flair/config.yaml); else `httpPort - 1`. A recorded ops port is used
+ * only from a record whose HTTP port is `httpPort`, so a base URL that names
+ * another instance is not paired with the configured instance's ops port.
+ */
+function credentialOpsPort(httpPort: number, flags: OpsFlags): number {
+  if (flags.opsPort !== undefined || process.env.FLAIR_OPS_PORT) {
+    return resolveOpsPort({ opsPort: flags.opsPort }, httpPort);
+  }
+  const harper = readHarperConfig(defaultDataDir());
+  const harperOps = harperPortValue(harper?.operationsApi?.network?.port);
+  if (harperOps !== null && harperPortValue(harper?.http?.port) === httpPort) return harperOps;
+  const configOps = readOpsPortFromConfig();
+  if (configOps !== null && readPortFromConfig() === httpPort) return configOps;
+  return httpPort - 1;
+}
+
+/**
+ * The ops endpoint of the instance at `baseUrl`, for the credential guard
+ * (flair#3232): --ops-target or FLAIR_OPS_TARGET when given; for a loopback
+ * base (127.0.0.0/8, `[::1]`, `localhost`), the same host on
+ * `credentialOpsPort`'s port; otherwise the derivation `--target` uses
+ * (`resolveOpsUrlFromTarget`). Undefined when none can be derived, and the
+ * guard then refuses a credentialed request. `flags` are the --ops-port /
+ * --ops-target to use: by default the running command's.
+ */
+export function credentialOpsUrl(baseUrl: string, flags: OpsFlags = commandOpsFlags): string | undefined {
+  const opsTarget = resolveOpsTarget(flags);
+  if (opsTarget) return opsTarget.replace(/\/$/, "");
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return undefined;
+  }
+  if (isLoopbackHostname(url.hostname)) {
+    const port = url.port !== "" ? Number(url.port) : 80;
+    return `http://${url.hostname}:${credentialOpsPort(port, flags)}`;
+  }
+  try {
+    return resolveOpsUrlFromTarget(baseUrl);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Persist the instance coordinates other commands need to find and re-assert
  * this install (flair#863).
@@ -2604,11 +2688,11 @@ function persistDefaultInstallCoordinates(dataDir: string, port: number, opsPort
 }
 
 function privKeyPath(agentId: string, keysDir: string): string {
-  return join(keysDir, `${agentId}.key`);
+  return agentKeyPath(keysDir, agentId);
 }
 
 function pubKeyPath(agentId: string, keysDir: string): string {
-  return join(keysDir, `${agentId}.pub`);
+  return agentPubKeyPath(keysDir, agentId);
 }
 
 
@@ -2798,7 +2882,7 @@ function b64url(bytes: Uint8Array): string {
  * / disabling authorizeLocal there) is tracked separately in flair#654 and is
  * out of scope for this HTTP/REST auth path.
  */
-async function api(method: string, path: string, body?: any, options?: { baseUrl?: string; keysDir?: string; agentId?: string | null; agentIdSource?: SigningIdentitySource; explicitAdminPass?: string; adminUser?: string; signedOnly?: boolean; refuseRedirects?: boolean; deadlineMs?: number; deadlineSource?: RequestDeadlineSource; tolerateUnparsedSuccessBody?: boolean }): Promise<any> {
+async function api(method: string, path: string, body?: any, options?: { baseUrl?: string; opsUrl?: string; opsFlags?: OpsFlags; keysDir?: string; agentId?: string | null; agentIdSource?: SigningIdentitySource; explicitAdminPass?: string; adminUser?: string; signedOnly?: boolean; refuseRedirects?: boolean; deadlineMs?: number; deadlineSource?: RequestDeadlineSource; tolerateUnparsedSuccessBody?: boolean }): Promise<any> {
   // Resolve port via the canonical path (flair#1129): options.baseUrl > FLAIR_URL > resolveHttpPort.
   // api() callers mean the default install, so resolveHttpPort({}) with no --data-dir is correct.
   const hasExplicitBase = !!(options?.baseUrl || process.env.FLAIR_URL);
@@ -2824,6 +2908,10 @@ async function api(method: string, path: string, body?: any, options?: { baseUrl
 
   const requestOptions = {
     baseUrl: base,
+    // flair#3232: the ops endpoint the credential guard checks with the HTTP
+    // one. A caller that holds its own --ops-port / --ops-target passes them
+    // in opsFlags; otherwise the running command's are used.
+    opsUrl: options?.opsUrl ?? credentialOpsUrl(base, options?.opsFlags ?? commandOpsFlags),
     agentId,
     keysDir: options?.keysDir,
     explicitAdminPass: options?.explicitAdminPass,
@@ -2858,11 +2946,15 @@ async function api(method: string, path: string, body?: any, options?: { baseUrl
     // flair#1719: the resolved port came from Harper's boot record, which can
     // be stale for the default install. Before surfacing a connect failure,
     // try the port the operator actually wrote in ~/.flair/config.yaml. Only a
-    // connect-phase failure qualifies (flair#2869).
-    if (altPort !== null && isConnectPhaseFailure(err)) {
+    // connect-phase failure qualifies (flair#2869), or a credential-guard
+    // refusal because nothing this CLI can see listens on the resolved port
+    // (flair#3232: nothing was sent). The alternate port is another instance
+    // endpoint, so it gets its own ops endpoint and its own guard.
+    const unserved = err instanceof InstanceGuardRefusal && err.httpUnserved;
+    if (altPort !== null && (isConnectPhaseFailure(err) || unserved)) {
       const altUrl = `http://127.0.0.1:${altPort}`;
       try {
-        return await authedRequest(method, path, body, { ...requestOptions, baseUrl: altUrl });
+        return await authedRequest(method, path, body, { ...requestOptions, baseUrl: altUrl, opsUrl: credentialOpsUrl(altUrl, options?.opsFlags ?? commandOpsFlags) });
       } catch (altErr) {
         throw describeApiConnectFailure(altErr, altUrl);
       }
@@ -2999,7 +3091,7 @@ export interface ProbeSigningIdentity {
 /** `<keysDir>/<id>.key` — the fallback key location for tests and non-standard
  *  key dirs; the standard `resolveKeyPath` lookup is always tried first. */
 function fallbackKeyPath(keysDir: string, agentId: string): string | null {
-  const candidate = join(keysDir, `${agentId}.key`);
+  const candidate = agentKeyPath(keysDir, agentId);
   return existsSync(candidate) ? candidate : null;
 }
 
@@ -3038,7 +3130,7 @@ export async function resolveProbeSigningIdentity(
   } catch { /* keysDir missing */ }
   const candidates = keyFiles
     .map((f) => f.replace(/\.key$/, ""))
-    .filter((id) => !isNodeKeyId(id, keysDir));
+    .filter((id) => isValidAgentId(id) && !isNodeKeyId(id, keysDir));
   if (candidates.length === 0) {
     return { agentId: null, source: "none", detail: "no agent id or key found" };
   }
@@ -3451,10 +3543,16 @@ export async function checkAgentRegistered(
   agentId: string,
   keysDir: string,
 ): Promise<{ state: AgentGateState; detail?: string }> {
-  let keyPath = resolveKeyPath(agentId);
-  if (!keyPath) {
-    const candidate = join(keysDir, `${agentId}.key`);
-    if (existsSync(candidate)) keyPath = candidate;
+  let keyPath: string | null;
+  try {
+    keyPath = resolveKeyPath(agentId);
+    if (!keyPath) {
+      const candidate = agentKeyPath(keysDir, agentId);
+      if (existsSync(candidate)) keyPath = candidate;
+    }
+  } catch (err) {
+    if (err instanceof AgentKeyPathRefusal) return { state: "no-key", detail: err.message };
+    throw err;
   }
   if (!keyPath) {
     return { state: "no-key", detail: `no local key for agent '${agentId}' to sign the check` };
@@ -3613,6 +3711,11 @@ interface OpsSeedRequest {
   /** Raw target URL (sanitised before it reaches any message). */
   url: string;
   auth?: string;
+  /**
+   * The fetch to send with: a credential helper's (src/lib/instance-credential-send.ts),
+   * which sets the Authorization header itself, so `auth` is then unset. Default: the global fetch.
+   */
+  fetchImpl?: (input: string, init: RequestInit) => Promise<Response>;
   body: unknown;
   /** Message label, e.g. "Agent" / "Federation Instance". */
   kind: string;
@@ -3672,8 +3775,9 @@ async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<void> {
     // A FRESH deadline per attempt; the response-body read runs under the SAME
     // signal, so it too is bounded by this attempt's timeout.
     const signal = AbortSignal.timeout(OPS_AGENT_SEED_TIMEOUT_MS);
+    const fetchFn = req.fetchImpl ?? fetch;
     try {
-      const res = await fetch(req.url, {
+      const res = await fetchFn(req.url, {
         method: "POST",
         headers,
         body: JSON.stringify(req.body),
@@ -3754,6 +3858,8 @@ export async function seedAgentViaOpsApi(
    * off the row.
    */
   homeInstanceId?: string | null,
+  /** A credential helper's fetch, which carries the admin credential itself; `adminPass` is then omitted. */
+  fetchImpl?: (input: string, init: RequestInit) => Promise<Response>,
 ): Promise<void> {
   // flair#2359 — the ONE agent-ID rule, before the operations-API insert. This
   // is the write path for `flair agent add`, `flair import` and `flair init`,
@@ -3800,6 +3906,7 @@ export async function seedAgentViaOpsApi(
   await opsSeedInsertWithRetry({
     url,
     auth,
+    ...(fetchImpl ? { fetchImpl } : {}),
     body,
     kind: "Agent",
     noun: "agent",
@@ -3807,7 +3914,7 @@ export async function seedAgentViaOpsApi(
     id: agentId,
     auth401Message: (text) => {
       if (!occupiedListener) {
-        return `Operations API insert failed (401): ${text}${opsAuth401Hint(auth === undefined ? undefined : adminUser)}`;
+        return `Operations API insert failed (401): ${text}${opsAuth401Hint(auth === undefined && fetchImpl === undefined ? undefined : adminUser)}`;
       }
       let after: OccupiedHarperListener;
       try {
@@ -3847,9 +3954,11 @@ export async function seedAgentWithLocalHome(
   adminUser: string,
   adminPass?: string,
   occupiedListener?: OperationsPortAttribution,
+  /** A credential helper's fetch for both requests, which carries the admin credential itself; `adminPass` is then omitted. */
+  fetchImpl?: (input: string, init: RequestInit) => Promise<Response>,
 ): Promise<void> {
-  const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPortOrUrl, adminUser, adminPass));
-  await seedAgentViaOpsApi(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass, occupiedListener, home);
+  const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPortOrUrl, adminUser, adminPass, fetchImpl as typeof fetch | undefined));
+  await seedAgentViaOpsApi(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass, occupiedListener, home, fetchImpl);
 }
 
 // ─── FederationInstance seed via ops API ──────────────────────────────────────
@@ -4005,6 +4114,100 @@ async function assertSingleInstanceRowAfterWrite(endpoint: OpsEndpoint, expected
 // tarball with .env baked in, deploys via ops API, waits for restart, and
 // creates the super_user admin account.
 
+/**
+ * Categories of ops API refusal that select fixed descriptions. `callOpsApi` reads the
+ * parsed body's `error` string, or `message` only when the body has no `error`
+ * key at all, classifies it only when the response's status (and, for
+ * already-exists, operation) is the one that category describes, and throws a
+ * fixed, code-defined description; the body itself never reaches the message, in
+ * any encoding (issue #3144). already-exists requires the captured name to equal
+ * the username this request submitted.
+ */
+export type OpsApiErrorCategory = "already-exists" | "not-permitted" | "authentication-failed";
+
+const OPS_API_ERROR_DESCRIPTIONS: Record<OpsApiErrorCategory, string> = {
+  "already-exists": "the user already exists",
+  "not-permitted": "the operation is not permitted for this role",
+  "authentication-failed": "authentication failed",
+};
+
+const OPS_API_REFUSAL_DESCRIPTION = "the ops API refused the request (details withheld)";
+
+/**
+ * Harper's exact wording for each category, anchored to the whole field value.
+ * These strings are read here, for classification only, and are never copied
+ * into a message.
+ */
+const OPS_API_ERROR_PATTERNS: ReadonlyArray<readonly [OpsApiErrorCategory, RegExp]> = [
+  ["already-exists", /^User (.+) already exists$/],
+  ["not-permitted", /^This operation is not authorized due to role restrictions and\/or invalid database items$/],
+  ["authentication-failed", /^Login failed$/],
+];
+
+/** The status (and, for already-exists, operation) each category is defined by. */
+function categoryMatches(category: OpsApiErrorCategory, status: number, operation: string): boolean {
+  switch (category) {
+    case "already-exists":
+      return status === 409 && operation === "add_user";
+    case "not-permitted":
+      return status === 403;
+    case "authentication-failed":
+      return status === 401;
+  }
+}
+
+/** A non-2xx ops API response, reduced to a category and a fixed description. */
+export class OpsApiError extends Error {
+  readonly status: number;
+  readonly operation: string;
+  readonly category: OpsApiErrorCategory | null;
+
+  constructor(status: number, operation: string, category: OpsApiErrorCategory | null) {
+    super(
+      `Ops API call failed (${status}) for '${operation}': ` +
+        (category === null ? OPS_API_REFUSAL_DESCRIPTION : OPS_API_ERROR_DESCRIPTIONS[category]),
+    );
+    this.name = "OpsApiError";
+    this.status = status;
+    this.operation = operation;
+    this.category = category;
+  }
+}
+
+function classifyOpsApiError(
+  status: number,
+  operation: string,
+  body: Record<string, unknown>,
+  text: string,
+): OpsApiErrorCategory | null {
+  // Classify the parsed body's `error` string, or `message` only when the body
+  // has no `error` key at all, and only when the status (and, for already-exists,
+  // operation) is the category's own. Anything else — a non-JSON body, a value
+  // that is not a string, another field, another status, or another operation for
+  // already-exists — is unclassified. The value is never returned or printed.
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  const value = "error" in record ? record.error : record.message;
+  if (typeof value !== "string") return null;
+  for (const [category, pattern] of OPS_API_ERROR_PATTERNS) {
+    if (!categoryMatches(category, status, operation)) continue;
+    const match = pattern.exec(value);
+    if (match === null) continue;
+    if (category === "already-exists") {
+      // Match the submitted username, not another user named by the response.
+      if (typeof body.username !== "string" || match[1] !== body.username) return null;
+    }
+    return category;
+  }
+  return null;
+}
+
 export async function callOpsApi(
   opsUrl: string,
   body: Record<string, unknown>,
@@ -4022,16 +4225,35 @@ export async function callOpsApi(
       signal: AbortSignal.timeout(30_000),
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    let target = "the configured ops target";
+    try {
+      const parsed = new URL(opsUrl);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") target = parsed.origin;
+    } catch {}
+    let category = "no response";
+    const seen = new Set<unknown>();
+    for (let current = err; current && typeof current === "object" && !seen.has(current);) {
+      seen.add(current);
+      const failure = current as { code?: unknown; name?: unknown; cause?: unknown };
+      if (failure.code === "ECONNREFUSED" || failure.code === "ConnectionRefused") {
+        category = "connection refused";
+        break;
+      }
+      if (failure.name === "TimeoutError" || failure.code === "ETIMEDOUT" || failure.code === "UND_ERR_CONNECT_TIMEOUT") {
+        category = "timed out";
+        break;
+      }
+      current = failure.cause;
+    }
     throw new Error(
-      `ops API unreachable at ${opsUrl} (derived from --target). ` +
-      `Set --ops-target or FLAIR_OPS_TARGET to override. ` +
-      `(${message})`,
+      `ops API request got no response from ${target} (${category}). ` +
+      `Set --ops-target or FLAIR_OPS_TARGET to override.`,
     );
   }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`Ops API call failed (${res.status}): ${text}`);
+    const operation = typeof body.operation === "string" ? body.operation : "unknown";
+    throw new OpsApiError(res.status, operation, classifyOpsApiError(res.status, operation, body, text));
   }
   return res.json();
 }
@@ -4100,7 +4322,7 @@ export async function buildDeployTarball(
 
     // Build compressed tarball
     const tarballPath = join(tmpDir, "deploy.tar.gz");
-    await tarCreate(
+    await createTar(
       { gzip: true, cwd: tmpDir, file: tarballPath, portable: true },
       entries,
     );
@@ -4140,17 +4362,138 @@ export async function waitForFlairRestart(
   throw new Error(`Flair did not respond within ${maxWaitMs / 1000}s`);
 }
 
+/**
+ * The Harper user provisioning selected for the rest of a remote `flair init`
+ * run, and the password that user has.
+ *
+ * `created` is true when provisioning set this user's password to the chosen
+ * Flair admin password (which init writes to the admin-pass file):
+ * `add_user` created `admin`, or `alter_user` reset an `admin` that already
+ * existed. It is false when the run reused an existing super_user cluster
+ * administrator, in which case `password` is the cluster administrator's own
+ * password that the operator supplied.
+ */
+export interface ProvisionedFabricPrincipal {
+  username: string;
+  password: string;
+  created: boolean;
+}
+
+/**
+ * Callbacks a caller (remote `flair init`) uses to persist the Flair
+ * administrator password around the cluster change (flair#3130).
+ */
+export interface FabricProvisionHooks {
+  /**
+   * Runs after the existing-user read decides this run will attempt to set `admin`'s
+   * password, and BEFORE the first cluster write. A throw aborts with nothing
+   * changed on the cluster.
+   */
+  beforeAdminPasswordApplied?: () => void;
+  /**
+   * Runs before attempting the add_user or alter_user request that sets
+   * `admin`'s password. A failure after this point may have reached the cluster
+   * even when this function throws.
+   */
+  adminPasswordRequestSent?: () => void;
+  /** Runs after add_user/alter_user for `admin` succeeded. */
+  afterAdminPasswordApplied?: () => void;
+}
+
 export async function provisionFabric(
   target: string,
   opsTarget: string,
   clusterAdminUser: string,
   clusterAdminPass: string,
   flairAdminPass: string,
-): Promise<void> {
+  hooks: FabricProvisionHooks = {},
+): Promise<ProvisionedFabricPrincipal> {
   const projectRoot = process.cwd();
 
-  // 1. Build and deploy component tarball. `target` is the served URL this
-  // function verifies against in step 2 — the same value the component must
+  // 1. Read the cluster's existing users BEFORE any cluster write. The answer
+  // decides whether this run attempts to set `admin`'s password, and a read that fails
+  // must refuse: treating an unknown as "not a super_user" would go on to
+  // change a cluster we could not read.
+  console.log("Checking existing cluster users via ops API...");
+  let userInfo: any;
+  try {
+    userInfo = await callOpsApi(opsTarget, {
+      operation: "list_users",
+    }, clusterAdminUser, clusterAdminPass);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Could not read the cluster's existing users, so provisioning refused to change anything: ${message}`,
+    );
+  }
+  // list_users returns an array of user objects with role/permission info.
+  // A success response of any other shape is unknown, and an unknown is never
+  // "no super_user": refuse before the password is saved or anything is written.
+  if (!Array.isArray(userInfo)) {
+    throw new Error(
+      "The cluster's list_users response was not an array, so provisioning refused to change anything",
+    );
+  }
+  const users = userInfo;
+  const usernames: string[] = [];
+  const superUsers: (boolean | undefined)[] = [];
+  for (const record of users) {
+    const username =
+      record !== null && typeof record === "object" && !Array.isArray(record)
+        ? typeof record.username === "string"
+          ? record.username
+          : typeof record.user?.username === "string"
+            ? record.user.username
+            : undefined
+        : undefined;
+    // A record with no readable username could be the cluster administrator,
+    // so it still refuses before anything is staged or written.
+    if (username === undefined || username === "") {
+      throw new Error(
+        "The cluster's list_users response contained a record with no readable username, so provisioning refused to change anything",
+      );
+    }
+    usernames.push(username);
+    // Only the authenticated cluster administrator and `admin` decide
+    // provisioning, so only their records need a boolean super_user. Harper
+    // accepts a role that holds database grants and no super_user flag, and
+    // such an unrelated user must not make remote init refuse.
+    if (username === clusterAdminUser || username === DEFAULT_ADMIN_USER) {
+      const permission = record?.role?.permission ?? record?.permission;
+      const superUser = permission?.super_user;
+      if (typeof superUser !== "boolean") {
+        throw new Error(
+          "The cluster's list_users response contained a malformed record for a user that decides provisioning, so provisioning refused to change anything",
+        );
+      }
+      superUsers.push(superUser);
+    } else {
+      superUsers.push(undefined);
+    }
+  }
+  const clusterAdminRecords = usernames.filter((name) => name === clusterAdminUser).length;
+  if (clusterAdminRecords !== 1) {
+    throw new Error(
+      `The cluster's list_users response does not confirm the cluster administrator '${clusterAdminUser}' exactly once, so provisioning refused to change anything`,
+    );
+  }
+  const adminRecords = usernames.filter((name) => name === DEFAULT_ADMIN_USER).length;
+  if (adminRecords > 1) {
+    throw new Error(
+      `The cluster's list_users response lists more than one Flair administrator '${DEFAULT_ADMIN_USER}' record, so provisioning refused to change anything`,
+    );
+  }
+  const clusterAdminIndex = usernames.indexOf(clusterAdminUser);
+  const clusterAdminIsSuperUser = superUsers[clusterAdminIndex] === true;
+  const adminExists = adminRecords === 1;
+
+  if (!clusterAdminIsSuperUser) {
+    // Save the password before anything on the cluster changes.
+    hooks.beforeAdminPasswordApplied?.();
+  }
+
+  // 2. Build and deploy component tarball. `target` is the served URL this
+  // function verifies against in step 3 — the same value the component must
   // advertise in OAuth/A2A discovery, so it is what FLAIR_PUBLIC_URL is set from
   // (flair#1005). A loopback target supplies nothing: see resolveDeployPublicUrl.
   console.log("Building deploy tarball...");
@@ -4164,64 +4507,33 @@ export async function provisionFabric(
     restart: "rolling",
   }, clusterAdminUser, clusterAdminPass);
 
-  // 2. Wait for restart
+  // 3. Wait for restart
   console.log("Waiting for Flair to restart...");
   await waitForFlairRestart(target);
   console.log("Flair is running ✓");
 
-  // 3. Provision Harper super_user
+  // 4. Provision Harper super_user
   // Since custom-admin-username support is merged, the username doesn't have to be "admin".
   // We can use the cluster-admin user directly if it's already a super_user.
-  // Check if cluster admin is already a super_user first:
-  let clusterAdminIsSuperUser = false;
-  try {
-    const userInfo = await callOpsApi(opsTarget, {
-      operation: "list_users",
-    }, clusterAdminUser, clusterAdminPass);
-    // list_users returns an array of user objects with role/permission info
-    const users = Array.isArray(userInfo) ? userInfo : [];
-    const adminRecord = users.find(
-      (u: any) => u.username === clusterAdminUser || u.user?.username === clusterAdminUser,
-    );
-    clusterAdminIsSuperUser = !!(
-      adminRecord?.role?.permission?.super_user ??
-      adminRecord?.permission?.super_user ??
-      false
-    );
-  } catch {
-    // If we can't check, assume not and proceed with add_user
-  }
-
   if (clusterAdminIsSuperUser) {
-    console.log(`Cluster admin '${clusterAdminUser}' is already a super_user — skipping user provisioning`);
+    // Reuse branch: the cluster administrator is already a super_user, so the
+    // later calls authenticate as that administrator with the password the
+    // operator supplied; this run did not create `admin`.
+    console.log(`Cluster admin '${clusterAdminUser}' is already a super_user — reusing it as the init principal`);
+    return { username: clusterAdminUser, password: clusterAdminPass, created: false };
   } else {
     console.log(`Provisioning Harper user 'admin' as super_user...`);
-    try {
-      await callOpsApi(opsTarget, {
-        operation: "add_user",
-        username: "admin",
-        password: flairAdminPass,
-        role: "super_user",
-        active: true,
-      }, clusterAdminUser, clusterAdminPass);
-      console.log("User 'admin' created ✓");
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("already exists") || msg.includes("duplicate")) {
-        // Idempotent: fall back to alter_user
-        console.log("User 'admin' already exists — updating password...");
-        await callOpsApi(opsTarget, {
-          operation: "alter_user",
-          username: "admin",
-          password: flairAdminPass,
-          role: "super_user",
-          active: true,
-        }, clusterAdminUser, clusterAdminPass);
-        console.log("User 'admin' updated ✓");
-      } else {
-        throw err;
-      }
-    }
+    hooks.adminPasswordRequestSent?.();
+    await callOpsApi(opsTarget, {
+      operation: adminExists ? "alter_user" : "add_user",
+      username: "admin",
+      password: flairAdminPass,
+      role: "super_user",
+      active: true,
+    }, clusterAdminUser, clusterAdminPass);
+    console.log(adminExists ? "User 'admin' updated ✓" : "User 'admin' created ✓");
+    hooks.afterAdminPasswordApplied?.();
+    return { username: "admin", password: flairAdminPass, created: true };
   }
 }
 
@@ -4877,6 +5189,15 @@ program.configureHelp({ showGlobalOptions: true });
 // a richer version triple (CLI/installed, running, latest-published) plus
 // migration state, so a global hook nudge on top of that would be
 // redundant noise on the one command whose whole job is this exact report.
+// flair#3232: record this command's --ops-port / --ops-target for credentialOpsUrl.
+program.hook("preAction", (_thisCommand, actionCommand) => {
+  const opts = (actionCommand.optsWithGlobals?.() ?? {}) as { opsPort?: unknown; opsTarget?: unknown };
+  commandOpsFlags = {
+    ...(typeof opts.opsPort === "string" || typeof opts.opsPort === "number" ? { opsPort: String(opts.opsPort) } : {}),
+    ...(typeof opts.opsTarget === "string" && opts.opsTarget !== "" ? { opsTarget: opts.opsTarget } : {}),
+  };
+});
+
 program.hook("preAction", async (_thisCommand, actionCommand) => {
   if (actionCommand.name() === "doctor") return;
   // flair#2887: `help` only prints. Skip the handshake probe so showing help
@@ -4917,7 +5238,7 @@ program.hook("preAction", async (_thisCommand, actionCommand) => {
 
 // ─── flair init ────────────────────────────────────────────────────────────
 // Command registration lives in src/commands/init.ts (flair#1636).
-// Bind shared cli-locals first so the extracted module never imports this file.
+// Bind shared cli-locals first so the extracted module never imports this file at runtime.
 bindInitCli({
   api,
   b64url,
@@ -4927,6 +5248,7 @@ bindInitCli({
   ensureFlairAgentRole,
   ensureFlairAgentUser,
   ensureFlairPairInitiatorRole,
+  FLAIR_AGENT_USERNAME,
   flairPackageDir,
   harperBin,
   harperConfigPath,
@@ -4943,6 +5265,7 @@ bindInitCli({
   resolveHttpPort,
   writeAdminPassFile,
   proveAdminPassAgainstInstance,
+  loopbackOpsUrl,
   resolveOpsBindHost,
   resolveHttpBindFor,
   resolveOpsPort,
@@ -5125,25 +5448,26 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
   healthy: boolean;
   baseUrl: string;
   healthData: any | null;
+  /** The base URL whose /Health probe got a 401 response, when no probed /Health succeeded. */
+  unauthorizedUrl: string | null;
+  /** The agent and key file whose signed /HealthDetail request got a 2xx answer after a refused credential (flair#3232). */
+  detailSigner?: AgentSigner;
 }> {
   const port = resolveHttpPort(opts);
   // --target takes precedence, then --url, then FLAIR_TARGET, then FLAIR_URL, then localhost
   let baseUrl = opts.target || opts.url || process.env.FLAIR_TARGET || (process.env.FLAIR_URL ?? `http://127.0.0.1:${port}`);
   let healthy = false;
   let healthData: any = null;
+  // flair#3232: /Health is public on a current Flair, so these requests carry
+  // no credential, and a 401 is not retried with one. A 401 is reported as
+  // a 401 only when no probed /Health succeeds.
+  let unauthorizedUrl: string | null = null;
+  let detailSigner: AgentSigner | undefined;
 
   try {
-    let res = await fetch(`${baseUrl}/Health`, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok && res.status === 401) {
-      const adminPass = process.env.FLAIR_ADMIN_PASS ?? process.env.HDB_ADMIN_PASSWORD;
-      if (adminPass) {
-        res = await fetch(`${baseUrl}/Health`, {
-          headers: { Authorization: `Basic ${Buffer.from(`${resolveAdminUser(undefined)}:${adminPass}`).toString("base64")}` },
-          signal: AbortSignal.timeout(5000),
-        });
-      }
-    }
+    const res = await fetch(`${baseUrl}/Health`, { signal: AbortSignal.timeout(5000) });
     healthy = res.ok;
+    if (res.status === 401) unauthorizedUrl = baseUrl;
   } catch { /* unreachable */ }
 
   // flair#1719: the resolved URL for the default install comes from Harper's
@@ -5156,19 +5480,13 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
     if (altPort !== null) {
       const altUrl = `http://127.0.0.1:${altPort}`;
       try {
-        let res = await fetch(`${altUrl}/Health`, { signal: AbortSignal.timeout(5000) });
-        if (!res.ok && res.status === 401) {
-          const adminPass = process.env.FLAIR_ADMIN_PASS ?? process.env.HDB_ADMIN_PASSWORD;
-          if (adminPass) {
-            res = await fetch(`${altUrl}/Health`, {
-              headers: { Authorization: `Basic ${Buffer.from(`${resolveAdminUser(undefined)}:${adminPass}`).toString("base64")}` },
-              signal: AbortSignal.timeout(5000),
-            });
-          }
-        }
+        const res = await fetch(`${altUrl}/Health`, { signal: AbortSignal.timeout(5000) });
         if (res.ok) {
           baseUrl = altUrl;
           healthy = true;
+          unauthorizedUrl = null;
+        } else if (res.status === 401 && unauthorizedUrl === null) {
+          unauthorizedUrl = altUrl;
         }
       } catch { /* configured port also unreachable — fall through to the primary */ }
     }
@@ -5187,18 +5505,23 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
     try {
       healthData = await authedRequest("GET", "/HealthDetail", undefined, {
         baseUrl,
+        opsUrl: credentialOpsUrl(baseUrl),
         agentId: signingAgentIdOverride !== undefined
           ? (signingAgentIdOverride ?? undefined)
           : (opts.agent || process.env.FLAIR_AGENT_ID),
         agentIdSource: signingAgentSource,
+        onSignedFallback: (signer) => { detailSigner = signer; },
       });
-    } catch {
+    } catch (err) {
       // No credential tier resolved a verified read — healthData stays
-      // null; callers already render an "unauthenticated" / limited view.
+      // null; callers already render an "unauthenticated" / limited view. A
+      // credential the guard refused is named, so that view is not mistaken
+      // for an instance that rejected the credential (flair#3232).
+      if (err instanceof InstanceGuardRefusal) console.error(`Warning: ${err.message}`);
     }
   }
 
-  return { healthy, baseUrl, healthData };
+  return { healthy, baseUrl, healthData, unauthorizedUrl, detailSigner };
 }
 
 // ─── flair status ────────────────────────────────────────────────────────────
@@ -5215,6 +5538,7 @@ bindStatusCli({
   readPortFromConfig,
   resolveHttpPort,
   assessInstallTree,
+  credentialOpsUrl: (baseUrl: string) => credentialOpsUrl(baseUrl),
   __pkgVersion,
 });
 registerStatus(program);
@@ -5474,8 +5798,8 @@ function readProcessState(pid: number, timeoutMs: number, onReadError?: StateRea
  * still answers signal 0. After the signal-0 probe succeeds, read the process
  * state and report a zombie as `gone`, so `flair doctor`'s stop wait stops
  * waiting on a process that has already exited (flair#2313). An unreadable
- * state stays `alive` — a read failure must never report a live process as
- * exited.
+ * state stays `alive` unless a re-probe reports ESRCH — a read failure must
+ * never report a live process as exited.
  *
  * The state reader is injectable so the unreadable and retried branches are
  * unit-testable without a real unreadable process.
@@ -5502,6 +5826,17 @@ export function probePidLiveness(
     state = readState(pid, timeoutMs, onReadError);
     if (state !== null) break;
   }
+  if (state === null) {
+    // The pid can exit between the signal-0 probe and the state reads: signal 0
+    // then says it exists while the reads find nothing. Re-probe the pid; ESRCH
+    // is evidence it is gone, where an unreadable state alone stays fail-safe.
+    try {
+      process.kill(pid, 0);
+    } catch (err: any) {
+      if (err?.code === "ESRCH") return { kind: "gone" };
+    }
+    return { kind: "alive" };
+  }
   return isExitedState(state) ? { kind: "gone" } : { kind: "alive" };
 }
 
@@ -5510,7 +5845,8 @@ export function probePidLiveness(
  * `deadlineMs` passes; return whether `gone` was read and the last read
  * (flair#2330). This is `flair doctor`'s stop wait.
  *
- * If both state reads fail, that poll stays `alive`.
+ * If both state reads fail and the pid still answers signal 0, that poll stays
+ * `alive`; an ESRCH at the re-probe reports it `gone`.
  * Check expiry before each read; an admitted read gets at least 1s to finish.
  * Readers honoring their timeout allow deadline + 1s, plus scheduling and subprocess overhead.
  */
@@ -6172,6 +6508,7 @@ function realRepointDeps(): RepointDeps {
     samePath: samePathCanonical,
     canonical: canonicalOr,
     treeVersion: (dir) => readFlairPackageAt(dir)?.version ?? null,
+    homebrewOptAlias: (nodeBin) => homebrewOptAlias(nodeBin),
   };
 }
 
@@ -6787,7 +7124,7 @@ function resolveAdminPassAvailability(path: string): AdminPassAvailability {
       };
     }
   }
-  if (process.env.FLAIR_ADMIN_PASS || process.env.HDB_ADMIN_PASSWORD) {
+  if (envAdminPass()) {
     return { kind: "candidate", source: "env" };
   }
   return {
@@ -6798,18 +7135,28 @@ function resolveAdminPassAvailability(path: string): AdminPassAvailability {
   };
 }
 
+/**
+ * Check `adminPass` against the instance on loopback `port`: null when it
+ * authenticates, else why not. `opsUrl` is the instance's ops endpoint for the
+ * credential guard; omitted, `credentialOpsUrl` derives it. A guard refusal
+ * (flair#3232) is thrown as `InstanceGuardRefusal`, not returned: nothing was
+ * sent, so it says nothing about the credential.
+ */
 export async function proveAdminPassAgainstInstance(
   port: number,
   adminPass: string,
+  opsUrl?: string,
 ): Promise<string | null> {
   try {
     await api("GET", "/FederationPeers", undefined, {
       baseUrl: `http://127.0.0.1:${port}`,
+      ...(opsUrl !== undefined ? { opsUrl } : {}),
       explicitAdminPass: adminPass,
       adminUser: DEFAULT_ADMIN_USER,
     });
     return null;
   } catch (err) {
+    if (err instanceof InstanceGuardRefusal) throw err;
     if (err instanceof Error && err.cause instanceof ApiHttpError) err = err.cause;
     if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
       return `the supplied admin credential was rejected (HTTP ${err.status})`;
@@ -6867,8 +7214,12 @@ export interface WriteInitLaunchdPlistOptions {
 
 /** Dependencies `writeInitLaunchdPlist` accepts so tests need no real network. */
 export interface WriteInitLaunchdPlistDeps {
-  /** Prove a credential against the live instance; returns an error string, or null when proven. */
-  prove?: (port: number, credential: string) => Promise<string | null>;
+  /**
+   * Prove a credential against the live instance; returns an error string, or
+   * null when proven. `opsUrl` is the instance's ops endpoint for the
+   * credential guard, whose refusal is thrown (flair#3232).
+   */
+  prove?: (port: number, credential: string, opsUrl?: string) => Promise<string | null>;
   /** Filesystem hooks for the adopted-plist re-point's read, re-check and write (tests). */
   atomic?: AtomicWriteHooks;
 }
@@ -6878,8 +7229,8 @@ export interface WriteInitLaunchdPlistDeps {
  *
  * `unchanged`, `not-repointed` and `refused` all mean NO plist write happened:
  * `unchanged` when the instance is already adopted with the pass-file shape
- * and already serves this CLI's tree, or pins another node for it (flair#1693 —
- * init must not downgrade it, and re-writing would only churn the file);
+ * and the re-point plan (src/lib/service-repoint.ts) has nothing to replace
+ * (flair#1693 — init must not downgrade it, and re-writing would only churn the file);
  * `not-repointed` when an adopted plist serves another tree but may not be
  * moved (flair#2034 — the detail names the file, what did not match and the
  * hand edit: a separately managed tree, a possible downgrade, a plist not
@@ -6911,8 +7262,8 @@ export type WriteInitLaunchdPlistResult =
  *   1. An on-disk plist that is provably ours IN THE PASS-FILE SHAPE is never
  *      regenerated. An adopted instance is never downgraded, and a re-run of
  *      init does not churn mtime / flap launchd state. Its runtime paths alone
- *      are re-pointed when it serves another npm-global tree (flair#2034,
- *      src/lib/service-repoint.ts); otherwise it is left byte-for-byte unchanged.
+ *      are re-pointed in the cases src/lib/service-repoint.ts lists (flair#2034);
+ *      otherwise it is left byte-for-byte unchanged.
  *   2. A plist that is provably another instance's (`foreign`) or cannot be
  *      attributed (`unattributable`) is refused, naming `flair doctor --fix`.
  *   3. Otherwise, resolve the pass file BEFORE writing anything: reuse an
@@ -6922,6 +7273,35 @@ export type WriteInitLaunchdPlistResult =
  *      launcher argv cannot be satisfied.
  *
  */
+/**
+ * The loopback ops endpoint for a Harper `operationsApi.network.port` value
+ * ("host:port" or a bare port; see opsNetworkPortValue): the bind host when it
+ * is a loopback address, else 127.0.0.1. Undefined when it names no port.
+ */
+export function loopbackOpsUrl(opsNetworkPort: string | undefined): string | undefined {
+  if (!opsNetworkPort) return undefined;
+  const colon = opsNetworkPort.lastIndexOf(":");
+  const host = colon === -1 ? "" : opsNetworkPort.slice(0, colon);
+  const port = Number(colon === -1 ? opsNetworkPort : opsNetworkPort.slice(colon + 1));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  return `http://${isLoopbackHostname(urlHost) ? urlHost : "127.0.0.1"}:${port}`;
+}
+
+/**
+ * The ops endpoint a launchd credential check proves with, from the ops bind
+ * the instance records (flair#3232): `{ opsUrl: undefined }` when none is
+ * recorded (undefined or null), and the check derives one; the loopback URL
+ * when the recorded value is a port or host:port; otherwise a refusal, never
+ * another port source.
+ */
+export function recordedOpsBindUrl(bind: unknown): { opsUrl: string | undefined } | { malformed: true } {
+  if (bind === undefined || bind === null) return { opsUrl: undefined };
+  const text = typeof bind === "number" ? String(bind) : typeof bind === "string" ? bind.trim() : "";
+  const opsUrl = loopbackOpsUrl(text);
+  return opsUrl === undefined ? { malformed: true } : { opsUrl };
+}
+
 export async function writeInitLaunchdPlist(
   opts: WriteInitLaunchdPlistOptions,
   deps: WriteInitLaunchdPlistDeps = {},
@@ -7020,7 +7400,7 @@ export async function writeInitLaunchdPlist(
   // 0600, else refuse with no plist.
   if (resolveAdminPassAvailability(adminPassPath).kind !== "existing-valid") {
     const candidate =
-      opts.adminPass || process.env.FLAIR_ADMIN_PASS || process.env.HDB_ADMIN_PASSWORD;
+      opts.adminPass || envAdminPass();
     if (!candidate) {
       return {
         kind: "refused",
@@ -7031,7 +7411,26 @@ export async function writeInitLaunchdPlist(
       };
     }
     if (opts.liveInstance !== false) {
-      const proof = await prove(opts.port, candidate);
+      const recorded = recordedOpsBindUrl(opts.opsNetworkPort);
+      if ("malformed" in recorded) {
+        return {
+          kind: "refused",
+          detail:
+            "refusing to write the launchd plist: its ops bind (OPERATIONSAPI_NETWORK_PORT) is not a port or host:port, " +
+            "so the credential check cannot name the instance's ops endpoint. Re-run 'flair init' with --ops-port <port>. " +
+            `No pass file was written to ${adminPassPath}.`,
+        };
+      }
+      let proof: string | null;
+      try {
+        proof = await prove(opts.port, candidate, recorded.opsUrl);
+      } catch (err) {
+        if (!(err instanceof InstanceGuardRefusal)) throw err;
+        return {
+          kind: "refused",
+          detail: `refusing to write the launchd plist: ${err.message} No pass file was written to ${adminPassPath}.`,
+        };
+      }
       if (proof) {
         return {
           kind: "refused",
@@ -7369,35 +7768,43 @@ async function registerInitLaunchdService(input: {
   if (outcome.kind === "unchanged" && outcome.pinnedNode) out(`Launchd plist left as it is — ${outcome.pinnedNode}`);
 
   // The legacy job IS the serving instance: replace it and verify, or restore.
+  // flair#3232: either way the process serving the instance may have changed,
+  // so this command's cached credential checks are forgotten on every exit
+  // from this block, and init's next request through the credential guard
+  // (the soul wizard's api() writes) checks the serving process afresh.
   const legacyPid = legacyJob.pid!;
   try {
-    const gone = ensureLaunchdJobAbsent({ run: realLaunchctlCommand, domain, label: LEGACY_LAUNCHD_LABEL });
-    if (gone !== null) throw new Error(`could not unload the legacy job: ${gone}`);
-    await waitForProcessExit(legacyPid, STARTUP_TIMEOUT_MS);
-    unlinkSync(legacyPath);
-    const bounceAt = Date.now();
-    unlinkStaleOpsSocket(dataDir);
-    loadLaunchdJob({ run: realLaunchctlCommand, domain, label: write.label, plistPath: write.plistPath, strict: true });
-    await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
-    // STRICT: launchd's pid must be the IDENTIFIED serving pid (flair#2040).
-    const after = observeLaunchdManagement(dataDir, port);
-    const verdict = verifyLaunchdManagement(after);
-    if (!verdict.verified) throw new Error(after.detail);
-    await readyOpsSocketPostureAfterStart(dataDir, { notBeforeMs: bounceAt });
-    out(`Migrated launchd service off the legacy label (${LEGACY_LAUNCHD_LABEL}) → ${write.label}; ${verdict.detail} ✓`);
-    if (outcome.kind === "repointed") {
-      out(`   Its plist was re-pointed at this CLI's install tree before it was loaded (${outcome.detail}).`);
+    try {
+      const gone = ensureLaunchdJobAbsent({ run: realLaunchctlCommand, domain, label: LEGACY_LAUNCHD_LABEL });
+      if (gone !== null) throw new Error(`could not unload the legacy job: ${gone}`);
+      await waitForProcessExit(legacyPid, STARTUP_TIMEOUT_MS);
+      unlinkSync(legacyPath);
+      const bounceAt = Date.now();
+      unlinkStaleOpsSocket(dataDir);
+      loadLaunchdJob({ run: realLaunchctlCommand, domain, label: write.label, plistPath: write.plistPath, strict: true });
+      await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
+      // STRICT: launchd's pid must be the IDENTIFIED serving pid (flair#2040).
+      const after = observeLaunchdManagement(dataDir, port);
+      const verdict = verifyLaunchdManagement(after);
+      if (!verdict.verified) throw new Error(after.detail);
+      await readyOpsSocketPostureAfterStart(dataDir, { notBeforeMs: bounceAt });
+      out(`Migrated launchd service off the legacy label (${LEGACY_LAUNCHD_LABEL}) → ${write.label}; ${verdict.detail} ✓`);
+      if (outcome.kind === "repointed") {
+        out(`   Its plist was re-pointed at this CLI's install tree before it was loaded (${outcome.detail}).`);
+      }
+      return { kind: "managed", lines };
+    } catch (e: any) {
+      const cause = e?.message ?? String(e);
+      if (isProcessAlive(legacyPid) && existsSync(legacyPath) && (await probeHealth(port)).kind === "ok") {
+        // Nothing was stopped: the legacy job's process still serves.
+        restoreFile(write.plistPath, priorNew);
+        err(`⚠️  Launchd: not re-registered — ${cause}. The legacy job's process is still serving; its plist was left as it was.`);
+        return { kind: "skipped", lines };
+      }
+      return await restoreLegacyAfterFailedMigration({ dataDir, port, write, domain, legacyPath, priorNew, priorLegacy, cause, lines });
     }
-    return { kind: "managed", lines };
-  } catch (e: any) {
-    const cause = e?.message ?? String(e);
-    if (isProcessAlive(legacyPid) && existsSync(legacyPath) && (await probeHealth(port)).kind === "ok") {
-      // Nothing was stopped: the legacy job's process still serves.
-      restoreFile(write.plistPath, priorNew);
-      err(`⚠️  Launchd: not re-registered — ${cause}. The legacy job's process is still serving; its plist was left as it was.`);
-      return { kind: "skipped", lines };
-    }
-    return restoreLegacyAfterFailedMigration({ dataDir, port, write, domain, legacyPath, priorNew, priorLegacy, cause, lines });
+  } finally {
+    forgetCommandInstanceGuards();
   }
 }
 
@@ -7804,6 +8211,74 @@ interface PreparedLaunchdRepair {
 }
 
 /**
+ * `flair doctor --fix`'s credential step for a launchd repair (flair#1685):
+ * prove the environment's admin credential against the running instance on
+ * `port`, through the credential check (flair#3232) for its HTTP port and the
+ * ops endpoint `config` names, then write it 0600 to the admin-pass file.
+ * Returns the refusal, and writes no file, when the environment holds no
+ * credential, when the check refuses the instance, or when the instance
+ * rejects the credential; null after the file is written.
+ */
+export async function materializeRepairAdminPass(
+  port: number,
+  config: Record<string, any>,
+  resolvedPlistPath: string,
+): Promise<LaunchdRepairResult | null> {
+  const adminPassPath = defaultAdminPassPath();
+  const untouched = "Nothing was stopped, unloaded or rewritten.";
+  const candidate = envAdminPass();
+  if (!candidate) {
+    return {
+      kind: "refused",
+      reason: "missing-credential",
+      detail:
+        `refusing to repair the launchd plist: ${adminPassPath} must be written from a credential, ` +
+        "but no credential is available in the environment.",
+      plistPath: resolvedPlistPath,
+    };
+  }
+  const recorded = recordedOpsBindUrl(config.operationsApi?.network?.port);
+  if ("malformed" in recorded) {
+    return {
+      kind: "refused",
+      reason: "missing-credential",
+      detail:
+        "refusing to repair the launchd plist: Harper's recorded ops bind (operationsApi.network.port) is not a port " +
+        "or host:port, so the credential check cannot name the instance's ops endpoint. Set operationsApi.network.port " +
+        "in the instance's harper-config.yaml to its ops port (for example 127.0.0.1:9925), then re-run 'flair doctor --fix'. " +
+        untouched,
+      plistPath: resolvedPlistPath,
+    };
+  }
+  let proof: string | null;
+  try {
+    proof = await proveAdminPassAgainstInstance(port, candidate, recorded.opsUrl);
+  } catch (err) {
+    if (!(err instanceof InstanceGuardRefusal)) throw err;
+    return {
+      kind: "refused",
+      reason: "missing-credential",
+      detail: `refusing to repair the launchd plist: ${err.message} ${untouched}`,
+      plistPath: resolvedPlistPath,
+    };
+  }
+  if (proof) {
+    return {
+      kind: "refused",
+      reason: "missing-credential",
+      detail:
+        "refusing to repair the launchd plist: the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
+        `does not authenticate against the running instance (${proof}), so writing it to ` +
+        `${adminPassPath} would create a pass file the instance rejects. Run 'flair init' to provision ` +
+        "the correct credential.",
+      plistPath: resolvedPlistPath,
+    };
+  }
+  writeAdminPassFile(adminPassPath, candidate);
+  return null;
+}
+
+/**
  * Phase 1 of the repair: every check that can be made without stopping the
  * running instance or changing launchd. Returns a refusal/failure or the
  * prepared repair. Every UNKNOWN answer here refuses (flair#2040): a check
@@ -7915,31 +8390,8 @@ async function prepareLaunchdRepair(
   // with no plist and no bounce, when nothing proves.
   const adminPassPath = defaultAdminPassPath();
   if (plan.credential.writeAdminPassFile) {
-    const candidate = process.env.FLAIR_ADMIN_PASS ?? process.env.HDB_ADMIN_PASSWORD;
-    if (!candidate) {
-      return {
-        kind: "refused",
-        reason: "missing-credential",
-        detail:
-          `refusing to repair the launchd plist: ${adminPassPath} must be written from a credential, ` +
-          "but no credential is available in the environment.",
-        plistPath: resolvedPlistPath,
-      };
-    }
-    const proof = await proveAdminPassAgainstInstance(port, candidate);
-    if (proof) {
-      return {
-        kind: "refused",
-        reason: "missing-credential",
-        detail:
-          "refusing to repair the launchd plist: the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
-          `does not authenticate against the running instance (${proof}), so writing it to ` +
-          `${adminPassPath} would create a pass file the instance rejects. Run 'flair init' to provision ` +
-          "the correct credential.",
-        plistPath: resolvedPlistPath,
-      };
-    }
-    writeAdminPassFile(adminPassPath, candidate);
+    const refused = await materializeRepairAdminPass(port, config, resolvedPlistPath);
+    if (refused) return refused;
   }
   // Validate the pass file against the launcher's OWN read contract before any
   // plist names it: an existing file that drifted to 0644 must refuse here,
@@ -8004,6 +8456,8 @@ interface RepairProgress {
 }
 
 async function commitLaunchdRepair(p: PreparedLaunchdRepair): Promise<LaunchdRepairResult> {
+  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
+  forgetCommandInstanceGuards();
   const done: RepairProgress = { unloadedPrior: false, stopped: false, wrotePlist: false, removedLegacy: false, wroteConfig: false, loaded: false };
   try {
     // 1. Unload whatever launchd holds for this instance FIRST, so KeepAlive
@@ -8240,6 +8694,8 @@ interface AdoptStopOutcome {
  * wait for exit — never kill -9.
  */
 async function stopDirectProcessForAdopt(port: number, dataDir: string): Promise<AdoptStopOutcome | null> {
+  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
+  forgetCommandInstanceGuards();
   const evidence = await gatherDaemonEvidence(port, dataDir);
   const state = classifyDaemonState(evidence, { port, dataDir });
   const stopDeadline = Date.now() + ADOPT_STOP_TIMEOUT_MS;
@@ -8363,11 +8819,13 @@ type StopExitOutcome = { pid: number | null; exited: boolean };
  * the liveness machine. Callers already treat a failed stop as fatal, which
  * is the point: refusing beats quiescing the wrong install.
  */
-async function stopFlairProcess(
+export async function stopFlairProcess(
   port: number,
   dataDir: string,
   opts: StopFlairDeps = {},
 ): Promise<StopExitOutcome> {
+  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
+  forgetCommandInstanceGuards();
   const waitForExit = opts.waitForExit ?? waitForProcessExit;
   let launchdExitFailure: { pid: number; exited: false } | null = null;
   const fallbackOutcome = (outcome: StopExitOutcome): StopExitOutcome => {
@@ -8540,6 +8998,8 @@ function guardEngineNotBackwards(dataDir: string): void {
 }
 
 async function startFlairProcess(port: number, dataDir: string): Promise<void> {
+  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
+  forgetCommandInstanceGuards();
   // Before anything is spawned or launchd is touched: an older engine opening a
   // newer store fails at the storage layer with an error about compression
   // internals, minutes later and nowhere near the cause.
@@ -8613,6 +9073,8 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
  * does not answer within the startup budget.
  */
 async function startFlairDirect(port: number, dataDir: string): Promise<number | null> {
+  // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
+  forgetCommandInstanceGuards();
   console.log("Starting...");
   const harper = resolveHarperBin(harperSearchRoots());
   if (!harper.path) {
@@ -8678,6 +9140,13 @@ function refuseReplacementAfterExitTimeout(outcome: StopExitOutcome, detail?: st
 
 type RestartFlairDeps = StopFlairDeps & {
   startReplacement?: (port: number, dataDir: string) => Promise<void>;
+  /**
+   * Test seams: the platform whose restart path runs, and the Linux restart
+   * (through the systemd unit, or direct). `build` gathers the restart's
+   * evidence from this host only when called.
+   */
+  platform?: NodeJS.Platform;
+  restartOnLinux?: (build: () => LinuxRestartDeps) => Promise<"systemd" | "direct">;
 };
 
 /**
@@ -8718,43 +9187,58 @@ export async function restartFlair(port: number, dataDir: string, deps: RestartF
   // cannot be read. A process that merely sits in some service's cgroup (a CI
   // runner agent's child: the unit's MainPID is another process) was started
   // directly and is restarted directly.
-  if (process.platform === "linux") {
-    const ev = localPidEvidence(dataDir, port);
-    const how = await restartOnLinux({
-      serving: resolveServingTree(dataDir, port, { local: true }),
-      pids: [...(ev.pidFile !== null ? [ev.pidFile] : []), ...(ev.listeners ?? [])],
-      procCgroup: readProcCgroup,
-      uid: typeof process.getuid === "function" ? process.getuid() : -1,
-      unitMainPid: systemdUnitMainPid,
-      systemctl: (args) => {
-        execFileSync("systemctl", args, { stdio: "pipe", timeout: args[1] === "restart" ? STARTUP_TIMEOUT_MS * 2 : 30_000 });
-      },
-      waitHealthy: () => waitForHealth(port, DEFAULT_ADMIN_USER, process.env.HDB_ADMIN_PASSWORD ?? "", STARTUP_TIMEOUT_MS),
-      unitState: systemdUserUnitState,
-      cwdOf: (pid) => {
-        try {
-          return realpathSync(`/proc/${pid}/cwd`);
-        } catch {
-          return null;
-        }
-      },
-      samePath: samePathCanonical,
-      beforeRestart: (s) => {
-        if (s.unitTree !== null && samePathCanonical(s.unitTree, flairPackageDir())) guardEngineNotBackwards(dataDir);
-      },
-      direct: async () => {
-        await stopForRestart();
-        await startReplacement(port, dataDir);
-      },
-      log: (line) => console.log(line),
-    });
-    if (how === "systemd") {
-      readyOpsSocketPosture(dataDir);
-      stampEngineVersionIfRunning(dataDir);
+  //
+  // flair#3232: a restart, through a systemd unit or directly, replaces the
+  // process that serves the instance, so this command's next credentialed
+  // request checks the replacement afresh. The cached checks are forgotten in
+  // a `finally`: a restart that throws after the old process was stopped or
+  // replaced (a health wait that times out, say) has changed the serving
+  // process too, and a caller that carries on (doctor --fix) must not reuse
+  // the old process's proof.
+  try {
+    if ((deps.platform ?? process.platform) === "linux") {
+      const linuxRestart = deps.restartOnLinux ?? ((build: () => LinuxRestartDeps) => restartOnLinux(build()));
+      const how = await linuxRestart(() => {
+        const ev = localPidEvidence(dataDir, port);
+        return {
+          serving: resolveServingTree(dataDir, port, { local: true }),
+          pids: [...(ev.pidFile !== null ? [ev.pidFile] : []), ...(ev.listeners ?? [])],
+          procCgroup: readProcCgroup,
+          uid: typeof process.getuid === "function" ? process.getuid() : -1,
+          unitMainPid: systemdUnitMainPid,
+          systemctl: (args) => {
+            execFileSync("systemctl", args, { stdio: "pipe", timeout: args[1] === "restart" ? STARTUP_TIMEOUT_MS * 2 : 30_000 });
+          },
+          waitHealthy: () => waitForHealth(port, DEFAULT_ADMIN_USER, process.env.HDB_ADMIN_PASSWORD ?? "", STARTUP_TIMEOUT_MS),
+          unitState: systemdUserUnitState,
+          cwdOf: (pid) => {
+            try {
+              return realpathSync(`/proc/${pid}/cwd`);
+            } catch {
+              return null;
+            }
+          },
+          samePath: samePathCanonical,
+          beforeRestart: (s) => {
+            if (s.unitTree !== null && samePathCanonical(s.unitTree, flairPackageDir())) guardEngineNotBackwards(dataDir);
+          },
+          direct: async () => {
+            await stopForRestart();
+            await startReplacement(port, dataDir);
+          },
+          log: (line) => console.log(line),
+        };
+      });
+      if (how === "systemd") {
+        readyOpsSocketPosture(dataDir);
+        stampEngineVersionIfRunning(dataDir);
+      }
+    } else {
+      await stopForRestart();
+      await startReplacement(port, dataDir);
     }
-  } else {
-    await stopForRestart();
-    await startReplacement(port, dataDir);
+  } finally {
+    forgetCommandInstanceGuards();
   }
   // Bust the version-handshake cache so the next preAction nudge re-fetches
   // the LIVE version instead of the pre-restart cached one (the false
@@ -8836,47 +9320,54 @@ export function resolveInstalledFlairCli(
  * restart was delegated, so the caller can leave the success line to whichever
  * process actually printed one.
  */
-async function restartAfterUpgrade(
+export async function restartAfterUpgrade(
   port: number,
   dataDir: string,
   newCliArg: { cliPath: string; version: string } | null,
 ): Promise<boolean> {
-  let newCli = newCliArg;
-  if (newCli && resolve(dataDir) !== defaultDataDir()) {
-    console.error(
-      `warning: not delegating the restart to ${newCli.cliPath} — it would restart ${defaultDataDir()}, ` +
-      `not ${resolve(dataDir)}. Restarting with this process's own code instead.`,
-    );
-    newCli = null;
+  // flair#3232: the restart, in process or through the new CLI, changes which
+  // process serves the instance, so whichever way it ends, this command's next
+  // credentialed request checks the instance afresh.
+  try {
+    let newCli = newCliArg;
+    if (newCli && resolve(dataDir) !== defaultDataDir()) {
+      console.error(
+        `warning: not delegating the restart to ${newCli.cliPath} — it would restart ${defaultDataDir()}, ` +
+        `not ${resolve(dataDir)}. Restarting with this process's own code instead.`,
+      );
+      newCli = null;
+    }
+    if (!newCli) {
+      await restartFlair(port, dataDir);
+      return false;
+    }
+    console.log(`  (restarting via the newly installed CLI: ${newCli.cliPath} @ ${newCli.version})`);
+    const { spawnSync } = await import("node:child_process");
+    const res = spawnSync(process.execPath, [newCli.cliPath, "restart", "--port", String(port)], {
+      encoding: "utf-8",
+      // The child runs the same stop→start→waitForHealth sequence this process
+      // would have; give it the full startup budget plus slack for the stop leg
+      // rather than killing a restart that is merely slow.
+      timeout: STARTUP_TIMEOUT_MS * 3,
+      env: process.env,
+    });
+    if (res.stdout) process.stdout.write(res.stdout);
+    if (res.stderr) process.stderr.write(res.stderr);
+    if (res.error) {
+      throw new Error(`could not run the newly installed CLI (${newCli.cliPath}): ${res.error.message}`);
+    }
+    if (res.status !== 0) {
+      const detail = (res.stderr ?? "").trim().split("\n").filter(Boolean).pop();
+      throw new Error(
+        `the newly installed CLI (@tpsdev-ai/flair@${newCli.version}) failed to restart Flair` +
+        `${res.signal ? ` (killed by ${res.signal})` : ` (exit ${res.status})`}` +
+        `${detail ? `: ${detail}` : ""}`,
+      );
+    }
+    return true;
+  } finally {
+    forgetCommandInstanceGuards();
   }
-  if (!newCli) {
-    await restartFlair(port, dataDir);
-    return false;
-  }
-  console.log(`  (restarting via the newly installed CLI: ${newCli.cliPath} @ ${newCli.version})`);
-  const { spawnSync } = await import("node:child_process");
-  const res = spawnSync(process.execPath, [newCli.cliPath, "restart", "--port", String(port)], {
-    encoding: "utf-8",
-    // The child runs the same stop→start→waitForHealth sequence this process
-    // would have; give it the full startup budget plus slack for the stop leg
-    // rather than killing a restart that is merely slow.
-    timeout: STARTUP_TIMEOUT_MS * 3,
-    env: process.env,
-  });
-  if (res.stdout) process.stdout.write(res.stdout);
-  if (res.stderr) process.stderr.write(res.stderr);
-  if (res.error) {
-    throw new Error(`could not run the newly installed CLI (${newCli.cliPath}): ${res.error.message}`);
-  }
-  if (res.status !== 0) {
-    const detail = (res.stderr ?? "").trim().split("\n").filter(Boolean).pop();
-    throw new Error(
-      `the newly installed CLI (@tpsdev-ai/flair@${newCli.version}) failed to restart Flair` +
-      `${res.signal ? ` (killed by ${res.signal})` : ` (exit ${res.status})`}` +
-      `${detail ? `: ${detail}` : ""}`,
-    );
-  }
-  return true;
 }
 
 // ─── flair uninstall ────────────────────────────────────────────────────────────
@@ -8901,6 +9392,8 @@ bindReembedCli({
   privKeyPath,
   resolveHttpPort,
   resolveOpsPort,
+  resolveAgentHomeTarget,
+  ambiguousInstanceTargetError: AMBIGUOUS_INSTANCE_TARGET_ERROR,
 });
 registerReembed(program);
 
@@ -9047,6 +9540,7 @@ registerSearch(program);
 bindBootstrapCli({
   resolveBaseUrl,
   resolveSigningAgentId,
+  credentialOpsUrl,
 });
 registerBootstrap(program);
 
@@ -9096,6 +9590,7 @@ registerBackup(program);
 // Command registration lives in src/commands/restore.ts (flair#1636).
 // Bind shared cli-locals first so the extracted module never imports this file.
 bindRestoreCli({
+  credentialOpsUrl: (baseUrl: string) => credentialOpsUrl(baseUrl),
   resolveHttpPort,
 });
 registerRestore(program);
@@ -9113,6 +9608,7 @@ registerBackupApproval(program);
 // Command registration lives in src/commands/export.ts (flair#1636).
 // Bind shared cli-locals first so the extracted module never imports this file.
 bindExportCli({
+  credentialOpsUrl: (baseUrl: string) => credentialOpsUrl(baseUrl),
   privKeyPath,
   resolveHttpPort,
 });
@@ -9228,6 +9724,12 @@ async function runCli(): Promise<void> {
     // Report it exactly as `flair rem` does and exit 3 ("unknown"), so every
     // command that lets the error propagate gives the same answer.
     if (err instanceof ApiRequestOutcomeUnknown) exitUnknownOutcome(err);
+    // A credential-guard refusal (flair#3232) names the actor, state and
+    // remedy; nothing was sent.
+    if (err instanceof InstanceGuardRefusal) {
+      console.error(err.message);
+      process.exit(1);
+    }
     // Errors the API layer already translated (flair#1719) carry a sentence
     // naming the actor, state and remedy; print it without the undici stack.
     if (err && typeof err === "object" && err.flairFriendly === true) {

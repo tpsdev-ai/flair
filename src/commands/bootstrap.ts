@@ -8,11 +8,13 @@
  */
 import { Command } from "commander";
 import { ApiRequestOutcomeUnknown, authedRequest } from "../lib/auth-resolve.js";
+import { requireAgentId } from "../lib/key-dir.js";
 import * as render from "../render.js";
 
 export type BootstrapCli = {
   resolveBaseUrl: (...args: any[]) => any;
   resolveSigningAgentId: (...args: any[]) => any;
+  credentialOpsUrl: (baseUrl: string) => string | undefined;
 };
 
 let cli: BootstrapCli;
@@ -28,6 +30,10 @@ function resolveBaseUrl(...args: any[]): any {
 
 function resolveSigningAgentId(...args: any[]): any {
   return cli.resolveSigningAgentId(...args);
+}
+
+function credentialOpsUrl(baseUrl: string): string | undefined {
+  return cli.credentialOpsUrl(baseUrl);
 }
 
 export function register(program: Command): void {
@@ -64,6 +70,7 @@ program
       console.error(`${render.icons.error} --agent <id> required (or set FLAIR_AGENT_ID)`);
       process.exit(2);
     }
+    requireAgentId(agentId);
     const baseUrl = resolveBaseUrl(opts);
     const mode = render.resolveOutputMode(opts);
     try {
@@ -76,7 +83,7 @@ program
       // was found, relying on Harper's local passthrough.
       const result = (await authedRequest("POST", "/BootstrapMemories",
         { agentId, maxTokens: parseInt(opts.maxTokens, 10) },
-        { baseUrl, agentId, agentIdSource: source, explicitKeyPath: opts.key },
+        { baseUrl, opsUrl: credentialOpsUrl(baseUrl), agentId, agentIdSource: source, explicitKeyPath: opts.key },
       )) as any;
 
       if (mode === "json") {

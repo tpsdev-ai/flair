@@ -22,7 +22,7 @@ created (`local` if you followed the quickstart unchanged).
 
 > **`flair: command not found` right after installing?** Your npm global prefix's bin dir isn't on PATH (common with a user prefix like `~/.npm-global`) — run `export PATH="$(npm prefix -g)/bin:$PATH"`, persist that line in your shell profile, and `flair doctor` will print the exact line for your shell any time.
 
-Flair runs as a local server at `http://127.0.0.1:19926` by default. The MCP server this page configures connects to it on demand via Ed25519-signed requests; nothing leaves your machine unless you explicitly route to a remote Flair instance.
+Flair listens on `127.0.0.1:19926` by default; the stdio client's default URL is `http://localhost:19926`. The MCP server this page configures connects to it on demand, signing with an Ed25519 key when one resolves and otherwise using configured administrator Basic credentials when available; nothing leaves your machine unless you explicitly route to a remote Flair instance.
 
 ## Two MCP paths
 
@@ -231,7 +231,7 @@ FLAIR_AGENT_ID = "my-project"
 
 For project-scoped trust (per Codex's MCP guide), the same block in `.codex/config.toml` at the project root.
 
-Restart your Codex CLI session and the `flair_*` tools become available to the agent.
+Restart your Codex CLI session and the Flair MCP tools become available to the agent.
 
 #### Auto-recall on session start (optional hook)
 
@@ -306,7 +306,7 @@ Clients on this page talk to the stdio server `@tpsdev-ai/flair-mcp`. Its `tools
 | `relationship_store` | Assert a subject-predicate-object triple (for example "nathan manages flair"). Asserting the same triple again updates that row |
 | `bootstrap` | Session-start context: soul, memories, and predicted context. Pass `subjects` for predictive loading |
 | `soul_set` | Advertised as setting a soul entry. Verified administrator Basic credentials are accepted; Ed25519 agent calls, including this tool's, are refused. Operators use `flair soul set` |
-| `soul_get` | Get a soul entry |
+| `soul_get` | Get a soul entry. `key` is 1 to 256 Unicode code points; an empty, longer or non-string key gets an argument error (-32602) |
 | `flair_workspace_set` | Set this agent's workspace state (ref, label, provider, task, phase, summary) in the Office Space |
 | `flair_orgevent` | Publish an org-wide coordination event (claim, release, or status), attributed to the caller |
 | `flair_catchup` | Drain this agent's own org-event catch-up feed. Page with `after`; advance the watermark with `ack` |
@@ -325,7 +325,7 @@ The following structured-payload details describe the HTTP bootstrap response an
 
 `bootstrap` returns the canonical structured containers — `soul`, `memories`, `predicted`, `teammateFindings`, `events` — plus counts and a `tokenEstimate`. The containers are **always present** (empty `[]`/`{}` when there's nothing), so an empty container is distinguishable from an unsupported one.
 
-**The structured containers carry no host-source pointer (flair#2448).** A `memories` or `predicted` entry omits `hostSource`. A visible, bound pointer appears in the bootstrap PROSE only when `includeContext` is true, for an authenticated non-admin caller; the admin bootstrap prose is uncited. A non-admin structured consumer that needs the pointer reads the memory back through the gated Memory read — `memory_get` by id — which renders the pointer that caller may see. An admin `memory_get` takes no pointer join, so it does not render the pointer either.
+**The structured containers carry no host-source pointer (flair#2448).** A `memories` or `predicted` entry omits `hostSource`. A visible, bound pointer appears in the bootstrap PROSE only when `includeContext` is true, for an authenticated non-admin caller; the admin bootstrap prose is uncited. A non-admin structured consumer that needs the pointer reads the memory back through the gated Memory read — `memory_get` by id — which renders the pointer that caller may see. The stdio adapter's `memory_get` and `memory_search` render a citation derived from that pointer: its host, kind and first 8 id characters. An admin `memory_get` takes no pointer join, so it does not render the pointer either.
 
 **Skill assignments are reported in `skills` and `skillDiagnostics` (flair#2141).** A `skills` entry is `{ name, skillId, scope, priority, source }` for an assigned skill that won priority resolution; a `skillDiagnostics` entry is a refused, superseded, unresolved or ambiguous assignment with its `decision` and `reason`. Both arrays are present whatever `includeSoul` and `includeContext` say, and hold the entries admitted within the remaining token budget; `skillsTruncated` and `skillDiagnosticsTruncated` count the entries that did not fit. An entry names the skill and does not carry its procedure: fetch that with `skill_get` and the `skillId`, or over REST with a signed `GET /Memory/<skillId>`, which applies the same by-id read gate as `skill_get`. A name-only assignment that wins priority resolution resolves when the agent has exactly one live skill row of its own with that name (not archived, past `validTo` or past `expiresAt`); with none it is `unresolved`, with more than one `ambiguous`. An `OrgSkillAssignment` row is also a candidate when the target's Agent record has `kind` agent and `status` active (absent counts as agent and active); humans, deactivated principals and targets with no Agent record get no org candidates. A Soul `skill-assignment` row with `metadata.optOut: true` removes the org candidates with that name for that agent before priority resolution, when this instance's id can be read and the row's `originatorInstanceId` equals it. An org `skills` entry has `scope: "org"` and its `skillId` is the row's `skillRef`; an org assignment that wins priority resolution with a `skillRef` that is not a live skill row the agent can read is `unresolved`. The `name` and `source` strings come from Soul `skill-assignment` rows, and an org entry's `name` from its `OrgSkillAssignment` row; they reach the agent without SkillScan; that is safe only because no agent key can write those rows (admin agent keys included); only operator credentials and Flair's own internal paths can, so widening who may write them changes what reaches the agent's context.
 
@@ -342,10 +342,14 @@ The following structured-payload details describe the HTTP bootstrap response an
 | Env var | Default | Notes |
 |---|---|---|
 | `FLAIR_AGENT_ID` | (none — required) | Must match `flair agent add <id>` |
-| `FLAIR_URL` | `http://127.0.0.1:19926` | Override for remote Flair instances |
+| `FLAIR_URL` | `http://localhost:19926` | Override for remote Flair instances |
 | `FLAIR_KEY_PATH` | `~/.flair/keys/<agent>.key` | Path to the Ed25519 private key; `flair agent add` creates a raw 32-byte seed. |
-
-The MCP server has no client-side flags beyond these env vars; everything else (timeouts, dedup thresholds, error classification) is opinionated defaults from the underlying [`@tpsdev-ai/flair-client`](../packages/flair-client) package.
+| `FLAIR_CLIENT` | (unset) | Claimed client label sent with requests |
+| `FLAIR_KEY_DIR` | `~/.flair/keys` | Directory searched for agent keys |
+| `FLAIR_ADMIN_USER` / `FLAIR_ADMIN_PASSWORD` | (unset) | Basic administrator credentials used when no signing key resolves |
+| `FLAIR_MCP_PARENT_POLL_MS` | `5000` | Parent-liveness poll interval; accepts 100–30000 ms |
+| `FLAIR_PRESENCE_HEARTBEAT_MS` | `180000` | Presence write interval; accepts 30000–900000 ms |
+| `FLAIR_PRESENCE_TIMEOUT_MS` | `3000` | Presence write timeout; accepts 500–10000 ms |
 
 ---
 
@@ -379,7 +383,7 @@ Future MCP-capable agent CLIs (and there are more landing every month) will work
 
 **"FLAIR_AGENT_ID is required" on startup.** Set it in the MCP server's `env` block (per snippets above). The CLI's own env doesn't propagate to the spawned MCP subprocess unless declared.
 
-**"connection_error: could not reach Flair at http://127.0.0.1:19926".** The Flair server isn't running. Run `flair status` to check; `flair start` to bring it up.
+**"connection_error (retriable): could not reach Flair at http://localhost:19926. Is it running?".** The client could not reach its configured URL. Check the URL and connectivity, then run `flair status`; use `flair start` if the instance is stopped.
 
 **"auth_error: …" on every call.** Read the reported cause. For `unknown_agent`, no Agent row exists: run `flair agent add <id>`. For `invalid_signature`, the signature did not verify against the stored public key. Check the signing key and the signed request first. For a confirmed key mismatch, `agent add` refuses a well-formed existing row. On the Flair host, `flair agent rotate-key <id>` writes a new private key on that host. That file must be on the client host before the MCP process can sign with it. `FLAIR_KEY_PATH` only names a path on the signing host; point it at that local file when the key is not in the default location, then restart the MCP process. `flair agent remove <id>` and then add again is the other path for a well-formed row. `flair agent remove` tries to delete that agent's Memory and Soul rows. Other auth errors follow the cause they name. A by-id 404 is fail-closed ownership, not an existence signal — [Hosted Flair auth](integrations.md#hosted-flair-auth--your-agent-got-a-404).
 

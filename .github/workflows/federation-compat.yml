@@ -113,7 +113,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
         with:
-          bun-version: "1.3.10"
+          bun-version: "1.4.5"
 
       # Node 22+ is required by flair's engines, and harper-lifecycle.ts
       # spawns Harper under node (not bun) — see its own comment on
@@ -152,7 +152,8 @@ jobs:
       # startup crash. The compat test installs the same for the
       # npm-installed baseline's own temp directory itself (platform-gated).
       - name: Install linux-x64 native binary for embeddings (HEAD build)
-        run: bun add --no-save @node-llama-cpp/linux-x64@3
+        run: |
+          node scripts/ci/install-llama-native.mjs
 
       - name: Build Flair resources and CLI
         run: bun run build && bun run build:cli

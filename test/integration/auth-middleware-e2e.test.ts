@@ -233,6 +233,25 @@ describe("auth-middleware e2e (real Harper)", () => {
       });
       expect(seedRes.status, `seed ${r.table} returned ${seedRes.status}`).toBe(200);
     }
+
+    // 7. One credential owned by `agent`, with a token hash, and one owned by
+    //    `agent2`, for the TPS-signed GET /Credential/ collection read.
+    const credentialRes = await adminOp(harper, {
+      operation: "insert",
+      database: "flair",
+      table: "Credential",
+      records: [agent, agent2].map((owner) => ({
+        id: `tps-route-cred-${owner.id}`,
+        principalId: owner.id,
+        kind: "bearer-token",
+        label: "tps route",
+        status: "active",
+        tokenHash: `tps-route-hash-${owner.id}`,
+        tokenPrefix: "flair_at",
+        createdAt: new Date().toISOString(),
+      })),
+    });
+    expect(credentialRes.status).toBe(200);
   }, 180_000);
 
   afterAll(async () => {

@@ -6,6 +6,7 @@ import { applyKeyPrune, classifyKeysDir, program } from "../../src/cli.ts";
 import { makeReadInstanceIds } from "../../src/commands/keys.ts";
 import { readNodeSeedAdvisory } from "../../src/commands/doctor.ts";
 import { probeInstanceIds } from "../../src/lib/instance-identity-row.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 const realFetch = globalThis.fetch;
 const realLog = console.log;
@@ -25,6 +26,11 @@ test("--apply moves no node-shaped seed when two targets share a keys directory"
   process.env.FLAIR_ADMIN_PASS = "fixture-password";
   const lines: string[] = [];
   console.log = (...args) => { lines.push(args.join(" ")); };
+  // Both reads carry the admin credential through the command's credential
+  // guard (flair#3232); here it reads a simulated host on which each target is
+  // one Harper instance, and the fetch mock answers for it.
+  const restoreGuards = simulateProvableInstances();
+  try {
   for (const [index, port] of [19926, 29926].entries()) {
     globalThis.fetch = (async (_input, init) => {
       if (String(_input).endsWith("/HealthDetail")) return Response.json({ federation: { instance: { id: ids[index] } } });
@@ -35,6 +41,9 @@ test("--apply moves no node-shaped seed when two targets share a keys directory"
       "--instance", `http://127.0.0.1:${port}`, "--port", String(port)], { from: "user" });
     for (const id of ids) expect(readFileSync(join(dir, `${id}.key`))).toEqual(seed);
     expect(existsSync(join(dir, ".pruned"))).toBe(false);
+  }
+  } finally {
+    restoreGuards();
   }
   expect(lines.join("\n")).toContain("orphan candidate");
   expect(lines.join("\n")).toContain("ownership cannot be proven");
@@ -121,11 +130,19 @@ test("doctor excludes a registered Agent without .pub and reports only the other
     if (String(url).endsWith("/HealthDetail")) return Response.json({ federation: { instance: { id: "flair_2222bbbb" } } });
     return Response.json(JSON.parse(String(init?.body)).sql.includes("flair.Instance") ? [{ id: "flair_2222bbbb" }] : [{ id: "flair_deadbeef" }]);
   }) as typeof fetch;
-  const advisory = await readNodeSeedAdvisory({
-    nodeKeyIds: ["flair_deadbeef", "flair_1111aaaa"], keysDir: "/fixture/keys",
-    baseUrl: "http://127.0.0.1:29926", port: 29926,
-    resolveHttpPort: () => 29926, resolveOpsPort: () => 29925, resolveAdminPass: () => "pw",
-  });
+  // The reads carry the admin credential through the command's credential guard
+  // (flair#3232); here it reads a simulated host on which 29926/29925 are one Harper instance.
+  const restoreGuards = simulateProvableInstances();
+  let advisory: string | null;
+  try {
+    advisory = await readNodeSeedAdvisory({
+      nodeKeyIds: ["flair_deadbeef", "flair_1111aaaa"], keysDir: "/fixture/keys",
+      baseUrl: "http://127.0.0.1:29926", port: 29926,
+      resolveHttpPort: () => 29926, resolveOpsPort: () => 29925, resolveAdminPass: () => "pw",
+    });
+  } finally {
+    restoreGuards();
+  }
   expect(requests).toEqual(["http://127.0.0.1:29926/HealthDetail", "http://127.0.0.1:29925/", "http://127.0.0.1:29925/"]);
   expect(advisory).toContain("1 orphan candidate(s)");
   expect(advisory).toContain("#2200");

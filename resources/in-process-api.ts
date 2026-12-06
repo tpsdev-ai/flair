@@ -38,6 +38,8 @@ import {
   InProcessContextError,
   type CallContext,
 } from "./in-process.js";
+import { agentIsAdmin } from "./agent-admin.js";
+import { isPrincipalDeactivated } from "../src/lib/principal-status.js";
 
 /**
  * Minimal structural interface for a Harper server — only the members the
@@ -58,6 +60,14 @@ export interface FlairServer {
 // ─── Re-export for the "./server" entry point ────────────────────────────────
 export { agentContext, adminContext, internalContext, collectionResource, InProcessContextError };
 export type { CallContext };
+
+// ─── Co-hosted identity rules (flair#3236) ───────────────────────────────────
+//
+// A component that runs inside the same Harper as Flair needs Flair's own
+// admin and deactivation answers. These re-export the implementations Flair's
+// auth path uses, so both apply the same rule. A configured id decides admin
+// with no row; a role-based admin decision and `active` need the current row.
+export { agentIsAdmin, isPrincipalDeactivated };
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -118,7 +128,63 @@ export interface SearchResult {
   [key: string]: unknown;
 }
 
+/** Flair's verdict for one principal (flair#3236). */
+export interface PrincipalVerdict {
+  /** Whether the Agent read produced a row for the id. */
+  exists: boolean;
+  /** {@link agentIsAdmin} for the id and row; a configured id answers true with no row. */
+  admin: boolean;
+  /** True only for a row {@link isPrincipalDeactivated} does not report deactivated. */
+  active: boolean;
+}
+
 // ─── Resource resolution ─────────────────────────────────────────────────────
+
+/**
+ * A by-id read through the resource's static `get(id, context)` form, which
+ * binds the id before `get()` runs. Classifies the result into three outcomes:
+ *
+ *  - A ROW: a non-null object that is not an array, an `Error` or a `Response`,
+ *    whose `id` is a string equal to the requested id and that carries no
+ *    `error` field. Resolves to the row.
+ *  - ABSENT: `null`, `undefined`, a 404 `Response`, or an `{ error, status: 404 }`
+ *    object. Resolves to `null`.
+ *  - Anything else throws, so no caller can mistake it for a missing record:
+ *    an array, a primitive, an object with a missing or different `id`, an
+ *    object carrying `error` with any other status, or a non-404 `Response`.
+ *
+ * Callers map these outcomes themselves: `admin.principal()` turns a row into
+ * `exists: true` and `null` into `exists: false`; the memory `get()` methods
+ * return the row or `null`.
+ *
+ * Harper record instances may carry their own prototype, so this does not
+ * require `Object.prototype`.
+ */
+async function readRowById(Cls: any, label: string, id: string, context: CallContext): Promise<any> {
+  const result = await Cls.get(id, context);
+  if (result instanceof Response) {
+    if (result.status === 404) return null;
+    throw new Error(`${label}.get(${id}) failed with HTTP ${result.status}`);
+  }
+  if (result === null || result === undefined) return null;
+  const isObject = typeof result === "object" && !Array.isArray(result) && !(result instanceof Error);
+  if (isObject && "error" in result) {
+    const status = (result as any).status;
+    if (status === 404) return null;
+    if (status === undefined) {
+      throw new Error(`${label}.get(${id}) failed: ${(result as any).error}`);
+    }
+    throw new Error(`${label}.get(${id}) failed with HTTP ${status}: ${(result as any).error}`);
+  }
+  if (isObject && typeof (result as any).id === "string" && (result as any).id === id) {
+    return result;
+  }
+  throw new Error(`${label}.get(${id}) returned a result that is not a ${label} row`);
+}
+
+async function readMemoryById(Cls: any, id: string, context: CallContext): Promise<any> {
+  return readRowById(Cls, "Memory", id, context);
+}
 
 /**
  * Resolve a Flair resource class from the Harper server registry.
@@ -190,7 +256,13 @@ export class AgentHandle {
     if (opts?.tag) body.tag = opts.tag;
     if (opts?.subject) body.subject = opts.subject;
     if (opts?.subjects) body.subjects = opts.subjects;
-    return unwrap(await h.post(body));
+    const result = await unwrap(await h.post(body));
+    if (isFailureEnvelope(result)) {
+      throw new Error(`recall() failed: ${result.error} (HTTP ${result.status})`);
+    }
+    if (Array.isArray(result)) return result;
+    if (result && Array.isArray(result.results)) return result.results;
+    throw new Error(`recall() failed: ${result?.error ?? "unexpected response"}${result?.status ? ` (HTTP ${result.status})` : ""}`);
   }
 }
 
@@ -229,11 +301,10 @@ class AgentMemory {
     return unwrap(await h.post(body));
   }
 
-  /** Get a memory by id, scoped to this agent. */
+  /** Get a memory by id, scoped to this agent. Resolves to `null` when the record is absent or not readable by this agent. */
   async get(id: string): Promise<MemoryRecord | null> {
     const Cls = resolveResource(this.#server, "Memory");
-    const h = new Cls(undefined, this.#ctx);
-    return unwrap(await h.get(id));
+    return readMemoryById(Cls, id, this.#ctx);
   }
 
   /**
@@ -261,8 +332,23 @@ class AgentMemory {
     if (opts?.visibility) {
       conditions.push({ search_attribute: "visibility", search_type: "equals", search_value: opts.visibility });
     }
-    const query = conditions.length > 0 ? { conditions, operator: "and" } : undefined;
-    return unwrap(await h.search(query));
+    const limit = opts?.limit;
+    if (limit !== undefined && limit <= 0) return [];
+    const query: any = conditions.length > 0 ? { conditions, operator: "and" } : {};
+    if (limit !== undefined) query.limit = limit;
+    const source = await unwrap(await h.search(conditions.length > 0 || limit !== undefined ? query : undefined));
+    if (Array.isArray(source)) {
+      return limit !== undefined ? source.slice(0, limit) : source;
+    }
+    if (source && typeof source[Symbol.asyncIterator] === "function") {
+      const rows: MemoryRecord[] = [];
+      for await (const row of source) {
+        rows.push(row as MemoryRecord);
+        if (limit !== undefined && rows.length >= limit) break;
+      }
+      return rows;
+    }
+    throw new Error(`memory.search() failed: ${source?.error ?? "unexpected response"}${source?.status ? ` (HTTP ${source.status})` : ""}`);
   }
 }
 
@@ -314,6 +400,35 @@ export class AdminHandle {
   get memory(): AdminMemory {
     return new AdminMemory(this.#server, this.#ctx, this.agentId);
   }
+
+  /**
+   * Flair's verdict for one principal, read through Flair's Agent resource.
+   *
+   * Applies {@link agentIsAdmin} and {@link isPrincipalDeactivated} to the
+   * row and returns only the three answers; the row itself is not returned.
+   * The Agent read is classified by {@link readRowById}: only a row object
+   * whose `id` is the requested id and that carries no `error` field counts as
+   * existing. It rejects with no verdict when the Agent read throws, answers
+   * with a non-404 error response, or carries an error object other than a
+   * 404. On a 404 or a null read it resolves
+   * `{ exists: false, admin: agentIsAdmin(agentId, null), active: false }`, so
+   * `admin` still follows the configured-id rule. This PR does not assert what
+   * a real Harper read failure returns.
+   *
+   * ```ts
+   * const { exists, admin, active } = await flair.admin.principal("planner");
+   * ```
+   */
+  async principal(agentId: string): Promise<PrincipalVerdict> {
+    const Cls = resolveResource(this.#server, "Agent");
+    const row = await readRowById(Cls, "Agent", agentId, this.#ctx);
+    const exists = row !== null;
+    return {
+      exists,
+      admin: agentIsAdmin(agentId, row),
+      active: exists && !isPrincipalDeactivated(row),
+    };
+  }
 }
 
 // ─── AdminMemory ─────────────────────────────────────────────────────────────
@@ -329,11 +444,10 @@ class AdminMemory {
     this.#agentId = agentId;
   }
 
-  /** Read any memory by id, unfiltered. */
+  /** Read any memory by id, unfiltered. Resolves to `null` for an absent id. */
   async get(id: string): Promise<MemoryRecord | null> {
     const Cls = resolveResource(this.#server, "Memory");
-    const h = new Cls(undefined, this.#ctx);
-    return unwrap(await h.get(id));
+    return readMemoryById(Cls, id, this.#ctx);
   }
 
   /**
@@ -475,17 +589,37 @@ export class Flair {
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 /**
+ * A structured failure: an object carrying an `error` and a numeric
+ * `status` >= 400. Only these are rejected before results are extracted.
+ */
+function isFailureEnvelope(value: any): boolean {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    "error" in value &&
+    typeof value.status === "number" &&
+    value.status >= 400
+  );
+}
+
+/**
  * Unwrap a handler return value into a plain object.
  * Handlers may return a `Response` (the 401/403/400 guards) — surface its
  * JSON body so the caller sees the structured error rather than an opaque object.
+ * A 2xx `Response` resolves to its parsed body unchanged; a non-2xx one becomes
+ * `{ ...body, error, status }` with the response's own status winning.
  */
 async function unwrap(value: any): Promise<any> {
   if (value && typeof value === "object" && typeof value.json === "function" && "status" in value) {
+    const status = (value as any).status;
+    const ok = typeof status === "number" && status >= 200 && status < 300;
     try {
       const body = await value.json();
-      return { error: body?.error ?? "request failed", status: (value as any).status, ...body };
+      if (ok) return body;
+      return { ...body, error: body?.error ?? "request failed", status };
     } catch {
-      return { error: "request failed", status: (value as any).status };
+      return { error: "request failed", status };
     }
   }
   return value;

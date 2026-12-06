@@ -1,14 +1,18 @@
 /**
  * status.ts — extracted from src/cli.ts (flair#1636, epic #1618).
  *
- * Pure move, ZERO behavior change: `flair status` / `flair status --deep` (local probe, port auto-discovery, HealthDetail). Shared render helpers humanBytes()/relativeTime()/fetchHealthDetail() stay in cli.ts (other command modules bind them).
+ * Implements `flair status` and `flair status deep`; shared CLI helpers are supplied through `bindCli()`.
  * Shared cli-locals stay in cli.ts and are injected via bindCli() before
  * register(); this module never imports src/cli.ts. Top-level imports only
  * (no require(), #1653). Compiled strictly via tsconfig.check.src.json.
  */
 import { Command } from "commander";
-import { resolveAdminUser } from "../lib/auth-resolve.js";
+import { ApiHttpError, resolveAdminUser } from "../lib/auth-resolve.js";
+import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
+import { instanceRestRequest, SignedFallbackOtherAgent, type InstanceCredential } from "../lib/instance-credential-send.js";
 import { opsApiBindFinding } from "../lib/ops-api-bind.js";
+import { agentKeyLocations, formatKeyModeFinding, keyModesUnsupported, KEY_MODES_UNSUPPORTED_MESSAGE, type KeyLocation, scanAgentKeyModes } from "../lib/key-dir.js";
+import { escapeTerminalText } from "../lib/terminal-text.js";
 import * as render from "../render.js";
 import { checkVersion, formatVersionNudge, FLAIR_PKG_NAME } from "../version-check.js";
 import {
@@ -32,6 +36,7 @@ export type StatusCli = {
   readPortFromConfig: (...args: any[]) => any;
   resolveHttpPort: (...args: any[]) => any;
   assessInstallTree: (...args: any[]) => any;
+  credentialOpsUrl: (baseUrl: string) => string | undefined;
   __pkgVersion: any;
 };
 
@@ -143,9 +148,7 @@ export function statusVersionAdvice(input: {
  * Only judged for a loopback target: the LOCAL install's config says nothing
  * about a remote instance, and warning about the wrong machine is its own lie.
  *
- * `dataDir` defaults to `defaultDataDir()`, so both call sites (plain `status`
- * and `status deep`) behave as before. It is injectable so a test can drive the
- * decision against a temp data dir, without touching process.env.
+ * Both `flair status` and `flair status deep` use this local install check.
  */
 export function localOpsApiWarnings(
   baseUrl: string,
@@ -160,6 +163,27 @@ export function localOpsApiWarnings(
     out.push({ level: "warn", message: `${finding.message} — run \`flair doctor\` for the fix` });
   }
   return out;
+}
+
+/**
+ * Local agent-key mode warnings (flair#3077). Read-only, and judged for a
+ * loopback URL only: the keys directory belongs to this host.
+ */
+export function localKeyModeWarnings(
+  baseUrl: string,
+  locations: KeyLocation[] = agentKeyLocations(),
+): Array<{ level: string; message: string }> {
+  if (!isLocalhostUrl(baseUrl)) return [];
+  if (keyModesUnsupported()) return [{ level: "info", message: KEY_MODES_UNSUPPORTED_MESSAGE }];
+  const scan = scanAgentKeyModes(locations);
+  const warnings: Array<{ level: string; message: string }> = scan.unreadable.map(({ dir, code }) => ({
+    level: "warn",
+    message: `agent key directory ${dir} could not be read (${code}) — key file modes not checked`,
+  }));
+  for (const finding of scan.findings) {
+    warnings.push({ level: "warn", message: formatKeyModeFinding(finding) });
+  }
+  return warnings;
 }
 
 function federationPeerCountParts(peers: {
@@ -317,12 +341,20 @@ export function isLocalhostUrl(url: string): boolean {
  * completes in <1.5s on a healthy box, faster on an unhealthy one.
  */
 
-export async function discoverLocalFlairPort(originalUrl: string): Promise<number | null> {
+export async function discoverLocalFlairPort(originalUrl: string, unauthorizedUrl?: string | null): Promise<number | null> {
   if (!isLocalhostUrl(originalUrl)) return null;
   let originalPort: number | null = null;
   try { originalPort = Number(new URL(originalUrl).port) || null; } catch { /* ignore */ }
+  // flair#3232: the port of the reported unauthorizedUrl is not offered as a
+  // Flair daemon. That is the URL probed (after a redirect the server that
+  // answered can be on another port); other local ports that answer 401 are
+  // still offered.
+  let unauthorizedPort: number | null = null;
+  if (unauthorizedUrl && isLocalhostUrl(unauthorizedUrl)) {
+    try { unauthorizedPort = Number(new URL(unauthorizedUrl).port) || null; } catch { /* ignore */ }
+  }
   for (const port of LOCAL_FLAIR_PROBE_PORTS) {
-    if (port === originalPort) continue;
+    if (port === originalPort || port === unauthorizedPort) continue;
     try {
       const res = await fetch(`http://127.0.0.1:${port}/Health`, { signal: AbortSignal.timeout(500) });
       // Treat 401 (auth required) the same as 200 — the daemon is alive,
@@ -391,20 +423,20 @@ const statusCmd = program
   .option("--agent <id>", "Agent ID for authenticated detail (or set FLAIR_AGENT_ID)")
   .action(async (opts) => {
     const { agentId: statusAgentId, source: statusSource } = resolveSigningAgentId(opts, "status");
-    const { healthy, baseUrl, healthData } = await fetchHealthDetail(opts, statusAgentId, statusSource);
+    const { healthy, baseUrl, healthData, unauthorizedUrl } = await fetchHealthDetail(opts, statusAgentId, statusSource);
 
     // Local ops-API bind (flair#852). `flair doctor` reads this from the same
     // harper-config.yaml; the two commands must not disagree. A bare ops port
     // is Harper's all-interfaces default, so reporting "all checks passing"
     // while it is exposed is a lying green.
-    const localWarnings = localOpsApiWarnings(baseUrl);
+    const localWarnings = [...localOpsApiWarnings(baseUrl), ...localKeyModeWarnings(baseUrl)];
 
     // When unreachable on a localhost URL, probe candidate ports to detect
     // config-vs-daemon port drift. Surface the actually-listening
     // port with a fix recipe — better UX than just "unreachable."
     let discoveredPort: number | null = null;
     if (!healthy && isLocalhostUrl(baseUrl)) {
-      discoveredPort = await discoverLocalFlairPort(baseUrl);
+      discoveredPort = await discoverLocalFlairPort(baseUrl, unauthorizedUrl);
     }
 
     // Version-behind check (flair#587) — offline-tolerant + cached, so this
@@ -463,8 +495,16 @@ const statusCmd = program
     }
 
     if (!healthy) {
-      console.log(`Flair v${__pkgVersion} — 🔴 unreachable`);
-      console.log(`  URL:  ${baseUrl}`);
+      if (unauthorizedUrl) {
+        // flair#3232: a server answered, so this is not "unreachable".
+        console.log(`Flair v${__pkgVersion} — 🔴 /Health probe returned 401`);
+        console.log(`  Probed URL:  ${unauthorizedUrl}`);
+        console.log(`  A current Flair serves /Health without auth; this may be another server, a Flair older than public /Health, or a proxy that requires auth.`);
+      } else {
+        console.log(`Flair v${__pkgVersion} — 🔴 unreachable`);
+        console.log(`  URL:  ${baseUrl}`);
+      }
+      for (const warning of localWarnings) console.log(`  ⚠ ${warning.message}`);
       if (registryNotice.line) console.log(`  ${registryNotice.line}`);
       if (registryNotice.error) console.log(`  ⚠ ${registryNotice.error}`);
       if (discoveredPort != null) {
@@ -475,7 +515,7 @@ const statusCmd = program
         })) {
           console.log(line);
         }
-      } else {
+      } else if (!unauthorizedUrl) {
         for (const line of formatPortDriftGuidance({
           baseUrl,
           discoveredPort: null,
@@ -503,12 +543,10 @@ const statusCmd = program
     const pid = healthData?.pid ?? "";
     const agents = healthData?.agents;
     const memories = healthData?.memories;
-    const warnings: Array<{ level: string; message: string }> = [
-      ...localWarnings,
-      ...(Array.isArray(healthData?.warnings) ? healthData.warnings : []),
-    ];
+    const warnings: Array<{ level: string; message: string }> =
+      Array.isArray(healthData?.warnings) ? healthData.warnings : [];
     // Scope warnings to the filtered agent if --agent is set
-    const scopedWarnings = opts.agent && healthData?.agents?.perAgent
+    const scopedWarnings = [...localWarnings, ...(opts.agent && healthData?.agents?.perAgent
       ? warnings.filter((w: any) => {
           // Hash-fallback warnings contain agent-specific counts
           if (w.message.includes("hash-fallback")) {
@@ -535,7 +573,7 @@ const statusCmd = program
           // Default: keep fleet-wide warnings
           return !w.message.includes(opts.agent);
         })
-      : warnings;
+      : warnings)];
 
     const hasWarn = scopedWarnings.some((w) => w.level === "warn");
     const headerIcon = hasWarn ? render.icons.warn : render.icons.ok;
@@ -568,7 +606,7 @@ const statusCmd = program
       console.log(`\n${render.wrap(render.c.bold, "Warnings")}  ${render.wrap(render.c.dim, `(${scopedWarnings.length})`)}`);
       for (const w of scopedWarnings) {
         const icon = w.level === "warn" ? render.icons.warn : render.icons.info;
-        console.log(`  ${icon} ${w.message}`);
+        console.log(`  ${icon} ${escapeTerminalText(w.message)}`);
       }
     }
 
@@ -583,7 +621,7 @@ const statusCmd = program
           .filter(([, n]) => n > 0)
           .sort((a, b) => b[1] - a[1]);
         if (entries.length > 0) {
-          const formatted = entries.map(([k, n]: [string, number]) => `${render.wrap(render.c.cyan, k)}:${n}`).join(render.wrap(render.c.dim, ", "));
+          const formatted = entries.map(([k, n]: [string, number]) => `${render.wrap(render.c.cyan, escapeTerminalText(k))}:${n}`).join(render.wrap(render.c.dim, ", "));
           console.log(render.kv("Embeddings", formatted));
         }
       }
@@ -605,30 +643,48 @@ const statusCmd = program
     }
 
     const bm25Line = formatBm25StatusLine(healthData?.bm25);
-    if (bm25Line) console.log(render.kv("BM25 index", bm25Line));
+    if (bm25Line) console.log(render.kv("BM25 index", escapeTerminalText(bm25Line)));
 
-    if (agents && agents.count > 0) {
-      console.log(`\n${render.wrap(render.c.bold, "Agents")}`);
-      const nameStr = agents.names?.length > 0 ? ` ${render.wrap(render.c.dim, "—")} ${agents.names.join(render.wrap(render.c.dim, ", "))}` : "";
-      console.log(render.kv("Total", `${render.wrap(render.c.bold, String(agents.count))}${nameStr}`));
-      if (agents.count > 1 && Array.isArray(agents.perAgent) && agents.perAgent.length > 0) {
-        const hasDeep = agents.perAgent.some(
-          (r: any) => typeof r.hashFallback === "number" || typeof r.writes24h === "number",
+    if (agents) {
+      if (agents.count > 0) {
+        console.log(`\n${render.wrap(render.c.bold, "Agents")}`);
+        const nameStr = agents.names?.length > 0 ? ` ${render.wrap(render.c.dim, "—")} ${agents.names.map((n: string) => escapeTerminalText(n)).join(render.wrap(render.c.dim, ", "))}` : "";
+        console.log(render.kv("Total", `${render.wrap(render.c.bold, String(agents.count))}${nameStr}`));
+        if (Array.isArray(agents.perAgent) && agents.perAgent.length > 0) {
+          // When the Memory scan did not complete, every row's memory-derived
+          // value is null (unknown), never zero. The plain table displays
+          // memoryCount and lastWriteAt; the deep table displays those plus
+          // hashFallback and writes24h. usageCount is not displayed.
+          const idCell = (v: unknown) => escapeTerminalText(String(v ?? ""));
+          const countCell = (v: unknown) => (typeof v === "number" ? String(v) : "unknown");
+          const lastWriteCell = (v: unknown, row: Record<string, unknown>) =>
+            typeof row.memoryCount === "number" ? render.relativeTime(v as string | null) : "unknown";
+          const hasDeep = agents.perAgent.some(
+            (r: any) => typeof r.hashFallback === "number" || typeof r.writes24h === "number",
+          );
+          const cols: render.TableColumn[] = hasDeep
+            ? [
+                { label: "id", key: "id", format: idCell },
+                { label: "memories", key: "memoryCount", align: "right", format: countCell },
+                { label: "hash_fb", key: "hashFallback", align: "right", format: (v, row) => (typeof v === "number" ? String(v) : typeof row.memoryCount === "number" ? "—" : "unknown") },
+                { label: "24h", key: "writes24h", align: "right", format: (v, row) => (typeof v === "number" ? String(v) : typeof row.memoryCount === "number" ? "—" : "unknown") },
+                { label: "last_write", key: "lastWriteAt", format: lastWriteCell },
+              ]
+            : [
+                { label: "id", key: "id", format: idCell },
+                { label: "memories", key: "memoryCount", align: "right", format: countCell },
+                { label: "last_write", key: "lastWriteAt", format: lastWriteCell },
+              ];
+          console.log(render.table(cols, agents.perAgent as Array<Record<string, unknown>>));
+        }
+      }
+      if (agents.unregisteredMemoryAuthors === null) {
+        console.log(render.kv("Unregistered memory owners", render.wrap(render.c.dim, "unavailable — memory scan did not complete")));
+      } else if (Array.isArray(agents.unregisteredMemoryAuthors) && agents.unregisteredMemoryAuthors.length > 0) {
+        const owners = agents.unregisteredMemoryAuthors.map(
+          (r: any) => `${escapeTerminalText(String(r.id ?? ""))} (${r.memoryCount} ${r.memoryCount === 1 ? "memory" : "memories"})`,
         );
-        const cols: render.TableColumn[] = hasDeep
-          ? [
-              { label: "id", key: "id" },
-              { label: "memories", key: "memoryCount", align: "right" },
-              { label: "hash_fb", key: "hashFallback", align: "right", format: (v) => (typeof v === "number" ? String(v) : "—") },
-              { label: "24h", key: "writes24h", align: "right", format: (v) => (typeof v === "number" ? String(v) : "—") },
-              { label: "last_write", key: "lastWriteAt", format: (v) => render.relativeTime(v as string | null) },
-            ]
-          : [
-              { label: "id", key: "id" },
-              { label: "memories", key: "memoryCount", align: "right" },
-              { label: "last_write", key: "lastWriteAt", format: (v) => render.relativeTime(v as string | null) },
-            ];
-        console.log(render.table(cols, agents.perAgent as Array<Record<string, unknown>>));
+        console.log(render.kv("Unregistered memory owners", owners.join(render.wrap(render.c.dim, ", "))));
       }
     }
 
@@ -642,7 +698,7 @@ const statusCmd = program
       const s = healthData.soul;
       console.log(`\n${render.wrap(render.c.bold, "Soul")}`);
       const entries = sortSoulKeyEntries(s.byKey ?? {});
-      const parts = entries.map(([k, n]: [string, number]) => `${render.wrap(render.c.cyan, k)}:${n}`);
+      const parts = entries.map(([k, n]: [string, number]) => `${render.wrap(render.c.cyan, escapeTerminalText(k))}:${n}`);
       const suffix = parts.length > 0
         ? ` ${render.wrap(render.c.dim, "—")} ${parts.join(render.wrap(render.c.dim, " · "))}`
         : "";
@@ -680,7 +736,7 @@ const statusCmd = program
       console.log(`\n${render.wrap(render.c.bold, "Federation")}`);
       if (f.instance) {
         const statusColor = f.instance.status === "active" ? render.c.green : render.c.yellow;
-        console.log(render.kv("Instance", `${f.instance.id}  ${render.wrap(render.c.dim, "(")}${f.instance.role ?? "—"}${render.wrap(render.c.dim, ", ")}${render.wrap(statusColor, f.instance.status ?? "—")}${render.wrap(render.c.dim, ")")}`));
+        console.log(render.kv("Instance", `${escapeTerminalText(String(f.instance.id ?? ""))}  ${render.wrap(render.c.dim, "(")}${escapeTerminalText(String(f.instance.role ?? "—"))}${render.wrap(render.c.dim, ", ")}${render.wrap(statusColor, escapeTerminalText(String(f.instance.status ?? "—")))}${render.wrap(render.c.dim, ")")}`));
       }
       if (f.peers) {
         const parts = federationPeerCountParts(f.peers);
@@ -703,7 +759,7 @@ const statusCmd = program
     if (healthData?.bridges) {
       const b = healthData.bridges;
       console.log(`\n${render.wrap(render.c.bold, "Bridges")}`);
-      if (Array.isArray(b.installed) && b.installed.length > 0) console.log(render.kv("Installed", b.installed.join(render.wrap(render.c.dim, ", "))));
+      if (Array.isArray(b.installed) && b.installed.length > 0) console.log(render.kv("Installed", b.installed.map((n: string) => escapeTerminalText(n)).join(render.wrap(render.c.dim, ", "))));
       if (b.lastImport) console.log(render.kv("Last import", render.relativeTime(b.lastImport)));
       if (b.lastExport) console.log(render.kv("Last export", render.relativeTime(b.lastExport)));
     } else {
@@ -713,8 +769,8 @@ const statusCmd = program
     if (healthData?.disk) {
       const d = healthData.disk;
       console.log(`\n${render.wrap(render.c.bold, "Disk")}`);
-      console.log(render.kv("Data", `${render.wrap(render.c.dim, d.dataDir)} ${render.wrap(render.c.dim, "—")} ${render.wrap(render.c.bold, render.humanBytes(d.dataBytes ?? 0))}`));
-      console.log(render.kv("Snapshots", `${render.wrap(render.c.dim, d.snapshotDir)} ${render.wrap(render.c.dim, "—")} ${render.wrap(render.c.bold, render.humanBytes(d.snapshotBytes ?? 0))}`));
+      console.log(render.kv("Data", `${render.wrap(render.c.dim, escapeTerminalText(String(d.dataDir ?? "")))} ${render.wrap(render.c.dim, "—")} ${render.wrap(render.c.bold, render.humanBytes(d.dataBytes ?? 0))}`));
+      console.log(render.kv("Snapshots", `${render.wrap(render.c.dim, escapeTerminalText(String(d.snapshotDir ?? "")))} ${render.wrap(render.c.dim, "—")} ${render.wrap(render.c.bold, render.humanBytes(d.snapshotBytes ?? 0))}`));
     }
 
     console.log("");
@@ -758,7 +814,7 @@ statusCmd
         : render.wrap(render.c.dim, "unknown");
     console.log(render.kv("Nightly", nightlyTxt, 18));
     if (r.lastNightlyAt) {
-      console.log(render.kv("Last nightly", `${render.relativeTime(r.lastNightlyAt)} ${render.wrap(render.c.dim, `(${r.lastNightlyAt})`)}`, 18));
+      console.log(render.kv("Last nightly", `${render.relativeTime(r.lastNightlyAt)} ${render.wrap(render.c.dim, `(${escapeTerminalText(String(r.lastNightlyAt))})`)}`, 18));
     }
     const ds = distillationStaleness(r);
     if (typeof r.pendingCandidates === "number") {
@@ -798,7 +854,7 @@ statusCmd
     console.log(render.wrap(render.c.bold, "Federation"));
     if (f.instance) {
       const statusColor = f.instance.status === "active" ? render.c.green : render.c.yellow;
-      console.log(render.kv("Instance", `${f.instance.id}  ${render.wrap(render.c.dim, "(")}${f.instance.role ?? "—"}${render.wrap(render.c.dim, ", ")}${render.wrap(statusColor, f.instance.status ?? "—")}${render.wrap(render.c.dim, ")")}`));
+      console.log(render.kv("Instance", `${escapeTerminalText(String(f.instance.id ?? ""))}  ${render.wrap(render.c.dim, "(")}${escapeTerminalText(String(f.instance.role ?? "—"))}${render.wrap(render.c.dim, ", ")}${render.wrap(statusColor, escapeTerminalText(String(f.instance.status ?? "—")))}${render.wrap(render.c.dim, ")")}`));
     } else {
       console.log(render.kv("Instance", render.wrap(render.c.dim, "—")));
     }
@@ -812,15 +868,15 @@ statusCmd
     if (Array.isArray(f.peerList) && f.peerList.length > 0) {
       console.log();
       const cols: render.TableColumn[] = [
-        { label: "peer", key: "id" },
-        { label: "role", key: "role", format: (v) => String(v ?? "—") },
+        { label: "peer", key: "id", format: (v) => escapeTerminalText(String(v ?? "—")) },
+        { label: "role", key: "role", format: (v) => escapeTerminalText(String(v ?? "—")) },
         {
           label: "status",
           key: "status",
           format: (v) => {
             const s = String(v ?? "—");
             const color = s === "paired" || s === "connected" ? render.c.green : s === "revoked" ? render.c.red : render.c.yellow;
-            return render.wrap(color, s);
+            return render.wrap(color, escapeTerminalText(s));
           },
         },
         {
@@ -829,7 +885,7 @@ statusCmd
           format: (v) => {
             const s = String(v ?? "—");
             const color = s === "connected" ? render.c.green : s === "disconnected" ? render.c.yellow : s === "revoked" ? render.c.red : render.c.dim;
-            return render.wrap(color, s);
+            return render.wrap(color, escapeTerminalText(s));
           },
         },
         {
@@ -838,7 +894,7 @@ statusCmd
           format: (v) => {
             const iso = v as string | null;
             if (!iso) return render.wrap(render.c.dim, "never");
-            return `${render.relativeTime(iso)} ${render.wrap(render.c.dim, `(${iso})`)}`;
+            return `${render.relativeTime(iso)} ${render.wrap(render.c.dim, `(${escapeTerminalText(String(iso))})`)}`;
           },
         },
       ];
@@ -876,19 +932,19 @@ statusCmd
     if (Array.isArray(o?.clientList) && o.clientList.length > 0) {
       console.log(`\n  ${render.wrap(render.c.dim, "Clients")}`);
       const cols: render.TableColumn[] = [
-        { label: "id", key: "id" },
-        { label: "name", key: "name", format: (v) => String(v ?? "—") },
-        { label: "registered_by", key: "registeredBy", format: (v) => String(v ?? "—") },
-        { label: "created_at", key: "createdAt", format: (v) => String(v ?? "—") },
+        { label: "id", key: "id", format: (v) => escapeTerminalText(String(v ?? "")) },
+        { label: "name", key: "name", format: (v) => escapeTerminalText(String(v ?? "—")) },
+        { label: "registered_by", key: "registeredBy", format: (v) => escapeTerminalText(String(v ?? "—")) },
+        { label: "created_at", key: "createdAt", format: (v) => escapeTerminalText(String(v ?? "—")) },
       ];
       console.log(render.table(cols, o.clientList as Array<Record<string, unknown>>));
     }
     if (Array.isArray(o?.idpList) && o.idpList.length > 0) {
       console.log(`\n  ${render.wrap(render.c.dim, "IdPs")}`);
       const cols: render.TableColumn[] = [
-        { label: "id", key: "id" },
-        { label: "name", key: "name", format: (v) => String(v ?? "—") },
-        { label: "issuer", key: "issuer", format: (v) => String(v ?? "—") },
+        { label: "id", key: "id", format: (v) => escapeTerminalText(String(v ?? "")) },
+        { label: "name", key: "name", format: (v) => escapeTerminalText(String(v ?? "—")) },
+        { label: "issuer", key: "issuer", format: (v) => escapeTerminalText(String(v ?? "—")) },
       ];
       console.log(render.table(cols, o.idpList as Array<Record<string, unknown>>));
     }
@@ -924,17 +980,11 @@ statusCmd
     if (b.lastExport) console.log(render.kv("Last export", render.relativeTime(b.lastExport)));
   });
 
-// ─── flair status --deep ──────────────────────────────────────────────────────
+// `flair status deep` adds verbose sections. Its optional `--bootstrap` posts to
+// `/BootstrapMemories` for each selected agent to measure context size.
 //
-// Deeper observability than the default `flair status` summary — full
-// per-section detail with no condensing. Optional --bootstrap measures
-// cold-start context bytes per agent (slow; calls /MemoryBootstrap once per
-// agent, admin-auth required).
-//
-// Addresses ops-yph: Nathan's 2026-04-22 ask for "how much storage does my
-// memory take, how much context are bootstraps pulling, what's the real usage
-// pattern" — questions the default `flair status` summarizes but doesn't
-// surface in full. Agents should be able to self-audit via this too.
+// Plain status summarizes instance health; deep status shows additional
+// per-section details and optional bootstrap measurements.
 
 
 statusCmd
@@ -944,27 +994,31 @@ statusCmd
   .option("--max-tokens <n>", "Bootstrap maxTokens cap when --bootstrap is set", "4000")
   .action(async function (this: Command) {
     const opts = this.optsWithGlobals();
-    const { healthy, baseUrl, healthData } = await fetchHealthDetail(opts);
+    const { healthy, baseUrl, healthData, detailSigner } = await fetchHealthDetail(opts);
 
-    // Same local install-health facts the plain `status` renders, so `--deep`
-    // cannot end on "✅ no warnings" while the ops API is exposed (flair#852).
-    const localWarnings = localOpsApiWarnings(baseUrl);
+    // `flair status deep` reports the same local install warnings as plain status.
+    const localWarnings = [...localOpsApiWarnings(baseUrl), ...localKeyModeWarnings(baseUrl)];
 
     if (!healthy) {
       if (opts.json) {
-        console.log(JSON.stringify({ healthy: false, url: baseUrl, error: "unreachable" }, null, 2));
+        console.log(JSON.stringify({ healthy: false, url: baseUrl, error: "unreachable", warnings: localWarnings }, null, 2));
       } else {
         console.log(`Flair v${__pkgVersion} — 🔴 unreachable`);
         console.log(`  URL:  ${baseUrl}`);
+        for (const warning of localWarnings) console.log(`  ⚠ ${warning.message}`);
         console.log(`\n  Run: flair start  or  flair doctor`);
       }
       process.exit(1);
     }
 
-    // Optional: per-agent bootstrap context bytes. Calls /MemoryBootstrap with
-    // admin auth (so we can measure on behalf of any agent without holding
+    // Optional: per-agent bootstrap context bytes. Calls /BootstrapMemories
+    // with admin auth (so we can measure on behalf of any agent without holding
     // their keys). 15s timeout per call — bootstrap can be expensive on cold
-    // caches or large memory sets.
+    // caches or large memory sets. The admin password goes only through the
+    // command's credential guard (flair#3232). A refused password yields to the
+    // signature of the key whose signed /HealthDetail read got a 2xx answer
+    // (else the pinned agent's key), for that agent's own bootstrap only; every
+    // other agent is reported not measured, and nothing is sent for it.
     const agentList: string[] =
       (Array.isArray(healthData?.agents?.names) && healthData.agents.names.length > 0
         ? healthData.agents.names
@@ -972,39 +1026,58 @@ statusCmd
           ? healthData.agents.perAgent.map((r: any) => r.id).filter(Boolean)
           : []) as string[];
     const bootstrapBytes: Record<string, { bytes: number; tokenEstimate?: number; memoriesIncluded?: number; error?: string }> = {};
+    // Agents a signed fallback cannot measure (another agent's records), with the reason.
+    const bootstrapNotMeasured: Record<string, string> = {};
+    let signedAs: string | undefined;
     if (opts.bootstrap && agentList.length > 0) {
       const adminPass = process.env.HDB_ADMIN_PASSWORD || process.env.FLAIR_ADMIN_PASS;
+      // The variable the credential came from, which the credential check names (flair#3232).
+      const adminPassSource = process.env.HDB_ADMIN_PASSWORD ? "HDB_ADMIN_PASSWORD" : "FLAIR_ADMIN_PASS";
       if (!adminPass) {
         if (!opts.json) {
           console.log("⚠ --bootstrap requires HDB_ADMIN_PASSWORD or FLAIR_ADMIN_PASS env var");
         }
       } else {
-        const auth = `Basic ${Buffer.from(`${resolveAdminUser(undefined)}:${adminPass}`).toString("base64")}`;
+        const credential: InstanceCredential = {
+          scheme: "basic",
+          user: resolveAdminUser(undefined),
+          secret: adminPass,
+          source: adminPassSource,
+        };
+        const endpoints = { httpUrl: baseUrl, opsUrl: cli.credentialOpsUrl(baseUrl) };
         const maxTokens = Number.parseInt(String(opts.maxTokens ?? "4000"), 10);
         for (const agentId of agentList) {
+          let text = "";
           try {
-            const res = await fetch(`${baseUrl}/BootstrapMemories`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json", Authorization: auth },
-              body: JSON.stringify({ agentId, maxTokens }),
-              signal: AbortSignal.timeout(15000),
+            const json = await instanceRestRequest(endpoints, credential, "POST", "/BootstrapMemories", { agentId, maxTokens }, {
+              agentId: opts.agent || process.env.FLAIR_AGENT_ID,
+              // After a refusal, the key that signed the /HealthDetail read signs its own agent's bootstrap (flair#3232).
+              signer: detailSigner,
+              ownRecordsOf: agentId,
+              onSignedFallback: (signer) => { signedAs = signer; },
+              deadlineMs: 15000,
+              // A body that is not JSON still has a size.
+              tolerateUnparsedSuccessBody: true,
+              onBodyText: (body) => { text = body; },
             });
-            const text = await res.text();
-            const bytes = Buffer.byteLength(text, "utf8");
-            let tokenEstimate: number | undefined;
-            let memoriesIncluded: number | undefined;
-            try {
-              const json = JSON.parse(text);
-              tokenEstimate = typeof json.tokenEstimate === "number" ? json.tokenEstimate : undefined;
-              memoriesIncluded = typeof json.memoriesIncluded === "number" ? json.memoriesIncluded : undefined;
-            } catch { /* response wasn't JSON; bytes still valid */ }
-            if (!res.ok) {
-              bootstrapBytes[agentId] = { bytes, error: `HTTP ${res.status}` };
-            } else {
-              bootstrapBytes[agentId] = { bytes, tokenEstimate, memoriesIncluded };
-            }
+            const tokenEstimate = typeof json?.tokenEstimate === "number" ? json.tokenEstimate : undefined;
+            const memoriesIncluded = typeof json?.memoriesIncluded === "number" ? json.memoriesIncluded : undefined;
+            bootstrapBytes[agentId] = { bytes: Buffer.byteLength(text, "utf8"), tokenEstimate, memoriesIncluded };
           } catch (e: any) {
-            bootstrapBytes[agentId] = { bytes: 0, error: e?.message ?? String(e) };
+            if (e instanceof SignedFallbackOtherAgent) {
+              signedAs = e.signer;
+              bootstrapNotMeasured[agentId] = `not measured: needs admin credentials (signed as ${e.signer})`;
+              continue;
+            }
+            // A refusal with no signed fallback ends the command (flair#3232): no
+            // request goes out for the remaining agents.
+            if (e instanceof InstanceGuardRefusal) {
+              console.error(`Error: ${e.message}`);
+              process.exit(1);
+            }
+            bootstrapBytes[agentId] = e instanceof ApiHttpError
+              ? { bytes: Buffer.byteLength(text, "utf8"), error: `HTTP ${e.status}` }
+              : { bytes: 0, error: e?.message ?? String(e) };
           }
         }
       }
@@ -1019,6 +1092,7 @@ statusCmd
         ];
       }
       if (opts.bootstrap) out.bootstrapBytes = bootstrapBytes;
+      if (Object.keys(bootstrapNotMeasured).length > 0) out.bootstrapNotMeasured = bootstrapNotMeasured;
       console.log(JSON.stringify(out, null, 2));
       return;
     }
@@ -1048,7 +1122,7 @@ statusCmd
           .sort((a, b) => b[1] - a[1]);
         for (const [k, n] of entries) {
           const pct = ((n / memories.total) * 100).toFixed(1);
-          console.log(`  ${k.padEnd(28)} ${String(n).padStart(6)}  (${pct}%)`);
+          console.log(`  ${escapeTerminalText(k).padEnd(28)} ${String(n).padStart(6)}  (${pct}%)`);
         }
       }
       if (memories.byDurability) {
@@ -1057,29 +1131,42 @@ statusCmd
       }
       console.log(`Archived:     ${memories.archived ?? 0}`);
       console.log(`Expired:      ${memories.expired ?? 0}`);
-      if (healthData?.lastWrite) console.log(`Last write:   ${relativeTime(healthData.lastWrite)} (${healthData.lastWrite})`);
+      if (healthData?.lastWrite) console.log(`Last write:   ${relativeTime(healthData.lastWrite)} (${escapeTerminalText(String(healthData.lastWrite))})`);
     }
 
     const bm25DeepLine = formatBm25StatusLine(healthData?.bm25);
-    if (bm25DeepLine) console.log(`BM25 index:   ${bm25DeepLine}`);
+    if (bm25DeepLine) console.log(`BM25 index:   ${escapeTerminalText(bm25DeepLine)}`);
 
     const agents = healthData?.agents;
-    if (agents && agents.count > 0) {
-      console.log("\n═══ Agents ═══════════════════════════════════════");
-      console.log(`Total:        ${agents.count}`);
-      if (Array.isArray(agents.names) && agents.names.length > 0) {
-        console.log(`Names:        ${agents.names.join(", ")}`);
-      }
-      if (Array.isArray(agents.perAgent) && agents.perAgent.length > 0) {
-        const idW = Math.max(2, ...agents.perAgent.map((r: any) => (r.id ?? "").length));
-        console.log(`\n  ${"id".padEnd(idW)}  memories  hash_fb  24h  last_write`);
-        for (const r of agents.perAgent) {
-          const fb = typeof r.hashFallback === "number" ? String(r.hashFallback) : "—";
-          const w24 = typeof r.writes24h === "number" ? String(r.writes24h) : "—";
-          console.log(
-            `  ${(r.id ?? "").padEnd(idW)}  ${String(r.memoryCount).padStart(8)}  ${fb.padStart(7)}  ${w24.padStart(3)}  ${relativeTime(r.lastWriteAt)}`,
-          );
+    if (agents) {
+      if (agents.count > 0) {
+        console.log("\n═══ Agents ═══════════════════════════════════════");
+        console.log(`Total:        ${agents.count}`);
+        if (Array.isArray(agents.names) && agents.names.length > 0) {
+          console.log(`Names:        ${agents.names.map((n: string) => escapeTerminalText(n)).join(", ")}`);
         }
+        if (Array.isArray(agents.perAgent) && agents.perAgent.length > 0) {
+          const idW = Math.max(2, ...agents.perAgent.map((r: any) => escapeTerminalText(String(r.id ?? "")).length));
+          console.log(`\n  ${"id".padEnd(idW)}  memories  hash_fb  24h  last_write`);
+          for (const r of agents.perAgent) {
+            const known = typeof r.memoryCount === "number";
+            const fb = !known ? "unknown" : typeof r.hashFallback === "number" ? String(r.hashFallback) : "—";
+            const w24 = !known ? "unknown" : typeof r.writes24h === "number" ? String(r.writes24h) : "—";
+            const mems = known ? String(r.memoryCount).padStart(8) : "unknown".padStart(8);
+            const lastWrite = known ? relativeTime(r.lastWriteAt) : "unknown";
+            console.log(
+              `  ${escapeTerminalText(String(r.id ?? "")).padEnd(idW)}  ${mems}  ${fb.padStart(7)}  ${w24.padStart(3)}  ${lastWrite}`,
+            );
+          }
+        }
+      }
+      if (agents.unregisteredMemoryAuthors === null) {
+        console.log("Unregistered memory owners: unavailable — memory scan did not complete");
+      } else if (Array.isArray(agents.unregisteredMemoryAuthors) && agents.unregisteredMemoryAuthors.length > 0) {
+        const owners = agents.unregisteredMemoryAuthors.map(
+          (r: any) => `${escapeTerminalText(String(r.id ?? ""))} (${r.memoryCount} ${r.memoryCount === 1 ? "memory" : "memories"})`,
+        );
+        console.log(`Unregistered memory owners: ${owners.join(", ")}`);
       }
     }
 
@@ -1087,10 +1174,14 @@ statusCmd
     console.log("\n═══ Bootstrap context ═══════════════════════════");
     if (!opts.bootstrap) {
       console.log("  (not measured — pass --bootstrap to fetch per-agent context bytes)");
-    } else if (Object.keys(bootstrapBytes).length === 0) {
+    } else if (Object.keys(bootstrapBytes).length === 0 && Object.keys(bootstrapNotMeasured).length === 0) {
       console.log("  (no agents found, or admin pass missing — see HDB_ADMIN_PASSWORD)");
     } else {
-      const idW = Math.max(5, ...Object.keys(bootstrapBytes).map((id) => id.length));
+      if (signedAs !== undefined) {
+        console.log(`  Limited to ${escapeTerminalText(signedAs)}'s own bootstrap: the admin password was refused, and requests are signed as ${escapeTerminalText(signedAs)}.`);
+      }
+      const ids = [...Object.keys(bootstrapBytes), ...Object.keys(bootstrapNotMeasured)];
+      const idW = Math.max(5, ...ids.map((id) => id.length));
       console.log(`  ${"agent".padEnd(idW)}  ${"bytes".padStart(9)}  ${"~tokens".padStart(7)}  ${"mems".padStart(4)}  status`);
       // Sort by bytes desc so heaviest bootstraps surface first.
       const sortedEntries = Object.entries(bootstrapBytes).sort(
@@ -1100,8 +1191,11 @@ statusCmd
         const bytesStr = info.error ? "error" : humanBytes(info.bytes);
         const tok = info.tokenEstimate != null ? String(info.tokenEstimate) : "—";
         const mems = info.memoriesIncluded != null ? String(info.memoriesIncluded) : "—";
-        const status = info.error ? info.error.slice(0, 40) : "ok";
-        console.log(`  ${agentId.padEnd(idW)}  ${bytesStr.padStart(9)}  ${tok.padStart(7)}  ${mems.padStart(4)}  ${status}`);
+        const status = info.error ? escapeTerminalText(info.error.slice(0, 40)) : "ok";
+        console.log(`  ${escapeTerminalText(agentId).padEnd(idW)}  ${bytesStr.padStart(9)}  ${tok.padStart(7)}  ${mems.padStart(4)}  ${status}`);
+      }
+      for (const [agentId, reason] of Object.entries(bootstrapNotMeasured)) {
+        console.log(`  ${escapeTerminalText(agentId).padEnd(idW)}  ${"—".padStart(9)}  ${"—".padStart(7)}  ${"—".padStart(4)}  ${escapeTerminalText(reason)}`);
       }
     }
 
@@ -1117,7 +1211,7 @@ statusCmd
       console.log(`Total:        ${s.total} entries`);
       const entries = sortSoulKeyEntries(s.byKey ?? {});
       if (entries.length > 0) {
-        console.log(`Keys:         ${entries.map(([k, n]: [string, number]) => `${n} ${k}`).join(" / ")}`);
+        console.log(`Keys:         ${entries.map(([k, n]: [string, number]) => `${n} ${escapeTerminalText(k)}`).join(" / ")}`);
       }
     } else if (typeof healthData?.soulEntries === "number" && healthData.soulEntries > 0) {
       console.log("\n═══ Soul ═════════════════════════════════════════");
@@ -1132,11 +1226,11 @@ statusCmd
       console.log(`Last restorative:  ${relativeTime(r.lastRestorativeAt)}`);
       const nightly = r.nightlyEnabled === true ? "enabled" : r.nightlyEnabled === false ? "disabled" : "unknown";
       console.log(`Nightly:           ${nightly}`);
-      if (r.lastNightlyAt) console.log(`Last nightly:      ${relativeTime(r.lastNightlyAt)} (${r.lastNightlyAt})`);
+      if (r.lastNightlyAt) console.log(`Last nightly:      ${relativeTime(r.lastNightlyAt)} (${escapeTerminalText(String(r.lastNightlyAt))})`);
       if (typeof r.pendingCandidates === "number") console.log(`Pending candidates: ${r.pendingCandidates}`);
       const ds = distillationStaleness(r);
       if (typeof r.pendingCandidates === "number" || ds.lastDistilledAt || ds.stale) {
-        const base = ds.lastDistilledAt ? `${relativeTime(ds.lastDistilledAt)} (${ds.lastDistilledAt})` : "not observed";
+        const base = ds.lastDistilledAt ? `${relativeTime(ds.lastDistilledAt)} (${escapeTerminalText(ds.lastDistilledAt)})` : "not observed";
         console.log(`Last distilled:     ${base} (server-local log tail)${ds.stale ? DISTILL_STALE_HINT : ""}`);
       }
     }
@@ -1144,7 +1238,7 @@ statusCmd
     if (healthData?.federation) {
       const f = healthData.federation;
       console.log("\n═══ Federation ═══════════════════════════════════");
-      if (f.instance) console.log(`Instance:     ${f.instance.id} (${f.instance.role ?? "—"}, ${f.instance.status ?? "—"})`);
+      if (f.instance) console.log(`Instance:     ${escapeTerminalText(String(f.instance.id ?? ""))} (${escapeTerminalText(String(f.instance.role ?? "—"))}, ${escapeTerminalText(String(f.instance.status ?? "—"))})`);
       if (f.peers) {
         const unknown = Number(f.peers.unknown ?? 0);
         const unknownBit = unknown > 0 ? `, ${unknown} unknown` : "";
@@ -1152,10 +1246,10 @@ statusCmd
       }
       if (typeof f.pendingTokens === "number" && f.pendingTokens > 0) console.log(`Pairing:      ${f.pendingTokens} unconsumed token(s)`);
       if (Array.isArray(f.peerList) && f.peerList.length > 0) {
-        const idW = Math.max(4, ...f.peerList.map((p: any) => (p.id ?? "").length));
+        const idW = Math.max(4, ...f.peerList.map((p: any) => escapeTerminalText(String(p.id ?? "")).length));
         console.log(`\n  ${"peer".padEnd(idW)}  ${"role".padEnd(5)}  ${"status".padEnd(13)}  ${"liveness".padEnd(13)}  last_sync`);
         for (const p of f.peerList) {
-          console.log(`  ${(p.id ?? "").padEnd(idW)}  ${(p.role ?? "—").padEnd(5)}  ${(p.status ?? "—").padEnd(13)}  ${(p.liveness ?? "—").padEnd(13)}  ${p.lastSyncAt ? `${relativeTime(p.lastSyncAt)} (${p.lastSyncAt})` : "never"}`);
+          console.log(`  ${escapeTerminalText(String(p.id ?? "")).padEnd(idW)}  ${escapeTerminalText(String(p.role ?? "—")).padEnd(5)}  ${escapeTerminalText(String(p.status ?? "—")).padEnd(13)}  ${escapeTerminalText(String(p.liveness ?? "—")).padEnd(13)}  ${p.lastSyncAt ? `${relativeTime(p.lastSyncAt)} (${escapeTerminalText(String(p.lastSyncAt))})` : "never"}`);
         }
       }
     } else {
@@ -1172,7 +1266,7 @@ statusCmd
       if (Array.isArray(o.clientList) && o.clientList.length > 0) {
         console.log(`\n  Clients:`);
         for (const c of o.clientList) {
-          console.log(`    ${c.id}  ${c.name ?? "—"}  ${c.registeredBy ?? "—"}  ${c.createdAt ?? "—"}`);
+          console.log(`    ${escapeTerminalText(String(c.id ?? ""))}  ${escapeTerminalText(String(c.name ?? "—"))}  ${escapeTerminalText(String(c.registeredBy ?? "—"))}  ${escapeTerminalText(String(c.createdAt ?? "—"))}`);
         }
       }
     }
@@ -1180,7 +1274,7 @@ statusCmd
     if (healthData?.bridges) {
       const b = healthData.bridges;
       console.log("\n═══ Bridges ══════════════════════════════════════");
-      if (Array.isArray(b.installed) && b.installed.length > 0) console.log(`Installed:    ${b.installed.join(", ")}`);
+      if (Array.isArray(b.installed) && b.installed.length > 0) console.log(`Installed:    ${b.installed.map((n: string) => escapeTerminalText(n)).join(", ")}`);
       if (b.lastImport) console.log(`Last import:  ${relativeTime(b.lastImport)}`);
       if (b.lastExport) console.log(`Last export:  ${relativeTime(b.lastExport)}`);
     }
@@ -1188,8 +1282,8 @@ statusCmd
     if (healthData?.disk) {
       const d = healthData.disk;
       console.log("\n═══ Disk ═════════════════════════════════════════");
-      console.log(`Data:         ${d.dataDir} — ${humanBytes(d.dataBytes ?? 0)}`);
-      console.log(`Snapshots:    ${d.snapshotDir} — ${humanBytes(d.snapshotBytes ?? 0)}`);
+      console.log(`Data:         ${escapeTerminalText(String(d.dataDir ?? ""))} — ${humanBytes(d.dataBytes ?? 0)}`);
+      console.log(`Snapshots:    ${escapeTerminalText(String(d.snapshotDir ?? ""))} — ${humanBytes(d.snapshotBytes ?? 0)}`);
       console.log(`Total:        ${humanBytes((d.dataBytes ?? 0) + (d.snapshotBytes ?? 0))}`);
     }
 
@@ -1199,7 +1293,7 @@ statusCmd
     ];
     if (warnings.length > 0) {
       console.log("\n═══ Warnings ═════════════════════════════════════");
-      for (const w of warnings) console.log(`  ${w.level === "warn" ? "⚠" : "ℹ"} ${w.message}`);
+      for (const w of warnings) console.log(`  ${w.level === "warn" ? "⚠" : "ℹ"} ${escapeTerminalText(w.message)}`);
     } else {
       console.log("\n✅ no warnings");
     }

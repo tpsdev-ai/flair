@@ -243,6 +243,26 @@ try {
     expect(stderr).toContain("HARPER_HTTP_URL");
   }, 15_000);
 
+  test("opsBindHost refuses in external mode before any probe, naming the option and its value", async () => {
+    const { status, stdout, stderr } = await runScript(
+      "refuse-ops-bind-host",
+      `import { startHarper } from ${JSON.stringify(HELPER)};
+try {
+  await startHarper({ opsBindHost: "127.0.0.1" });
+  console.log("STARTED");
+} catch (err) {
+  console.error(err.message);
+  process.exit(3);
+}
+`,
+      { HARPER_HTTP_URL: "http://127.0.0.1:1" },
+    );
+    expect(status).toBe(3);
+    expect(stderr).toContain("external HARPER_HTTP_URL cannot honor opsBindHost: 127.0.0.1");
+    expect(stdout).not.toContain("STARTED");
+    expect(stderr).not.toContain("STARTED");
+  }, 15_000);
+
   test("without serverEnv it connects to the external service as before", async () => {
     const http = createServer((_req, res) => res.end("ok"));
     const ops = createServer((_req, res) => res.end("ok"));

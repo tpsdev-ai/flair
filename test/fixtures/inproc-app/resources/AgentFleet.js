@@ -23,6 +23,10 @@ import { Resource, server, transaction } from "harper";
 // way an application would — Flair ships `dist/`, and this module has no
 // dependencies of its own.
 import { agentContext, adminContext, internalContext, collectionResource } from "@tpsdev-ai/flair/server";
+// The public facade (package root). flair#3068: these ops drive it the way
+// an embedding application would, so the test can assert what each method
+// RETURNS against a real Harper resource rather than against a fake.
+import { Flair, agentIsAdmin, isPrincipalDeactivated } from "@tpsdev-ai/flair";
 
 /**
  * Resolve a Flair RESOURCE by its REST path.
@@ -203,6 +207,138 @@ async function semanticRecallUnscoped(q, limit = 20) {
   return Array.isArray(list) ? list.map(summarise) : list;
 }
 
+/**
+ * flair#3068 — the facade's own methods, driven through a real Harper resource.
+ *
+ * `facadeRecall` returns whatever `recall()` resolved to, unchanged: the test
+ * asserts its shape, so the fixture must not normalise it away.
+ */
+async function facadeRecall(agentId, q, limit) {
+  const agent = new Flair(server).as(agentId);
+  return agent.recall(q, { limit });
+}
+
+/**
+ * `memory.get()` classified, so a missing row, a `Response`, an `{error,status}`
+ * object and a stored row are distinguishable to the test (JSON drops
+ * `undefined`, so the raw value cannot be asserted on).
+ */
+async function facadeGet(agentId, id, asAdmin) {
+  const flair = new Flair(server);
+  const agent = asAdmin === true ? flair.admin : flair.as(agentId);
+  const row = await agent.memory.get(id);
+  if (row === null) return { kind: "null" };
+  if (row === undefined) return { kind: "undefined" };
+  if (row instanceof Response) return { kind: "response", status: row.status };
+  if (row && typeof row === "object" && "error" in row) {
+    return { kind: "error-object", error: String(row.error), status: row.status ?? null };
+  }
+  return { kind: "row", id: row?.id, agentId: row?.agentId, content: row?.content };
+}
+
+/**
+ * `memory.search()` normalised to a plain array for counting. Works whether it
+ * resolves to an array (the documented shape) or to the resource's async
+ * iterable (the shape before flair#3068), so a RED run reports the ignored
+ * limit rather than an iteration failure.
+ */
+async function facadeSearch(agentId, opts) {
+  const agent = new Flair(server).as(agentId);
+  const rows = await agent.memory.search(opts);
+  const out = [];
+  if (Array.isArray(rows)) {
+    out.push(...rows);
+  } else if (rows && typeof rows[Symbol.asyncIterator] === "function") {
+    for await (const row of rows) out.push(row);
+  } else {
+    return { kind: typeof rows, count: 0, ids: [] };
+  }
+  return { kind: Array.isArray(rows) ? "array" : "iterable", count: out.length, ids: out.map((r) => r?.id) };
+}
+
+/** flair#3236 — `admin.principal()` returns Flair's verdict, not the stored row. */
+async function facadePrincipal(agentId) {
+  return new Flair(server).admin.principal(agentId);
+}
+
+/**
+ * flair#3236 — compare the package-root copy (`agentIsAdmin` and
+ * `isPrincipalDeactivated`, exported above) against the built modules loaded
+ * through the package URL (`./agent-auth.js` and
+ * `../src/lib/principal-status.js`), row by row rather than by function object.
+ */
+async function packagePredicateIdentity() {
+  const pkgUrl = import.meta.resolve("@tpsdev-ai/flair");
+  const authPath = await import(new URL("./agent-auth.js", pkgUrl).href);
+  const statusPath = await import(new URL("../src/lib/principal-status.js", pkgUrl).href);
+
+  const configuredId = "package-parity-configured-admin";
+  const saved = process.env.FLAIR_ADMIN_AGENTS;
+  process.env.FLAIR_ADMIN_AGENTS = configuredId;
+  let admin;
+  try {
+    const rows = [
+      { label: "role admin", id: "package-parity-1", row: { role: "admin" }, expected: true },
+      { label: "admin mirror without role", id: "package-parity-2", row: { role: "researcher", admin: true }, expected: false },
+      { label: "configured id, plain row", id: configuredId, row: { role: "researcher" }, expected: true },
+      { label: "plain row not named", id: "package-parity-3", row: { role: "researcher" }, expected: false },
+    ];
+    admin = rows.map(({ label, id, row, expected }) => ({
+      label,
+      expected,
+      bare: agentIsAdmin(id, row),
+      loaded: authPath.agentIsAdmin(id, row),
+    }));
+  } finally {
+    if (saved === undefined) delete process.env.FLAIR_ADMIN_AGENTS;
+    else process.env.FLAIR_ADMIN_AGENTS = saved;
+  }
+
+  const deactivated = [
+    { label: "active", row: { status: "active" }, expected: false },
+    { label: "deactivated", row: { status: "deactivated" }, expected: true },
+    { label: "suspended", row: { status: "suspended" }, expected: true },
+    { label: "null status", row: { status: null }, expected: true },
+    { label: "absent status", row: {}, expected: false },
+  ].map(({ label, row, expected }) => ({
+    label,
+    expected,
+    bare: isPrincipalDeactivated(row),
+    loaded: statusPath.isPrincipalDeactivated(row),
+  }));
+
+  return { admin, deactivated };
+}
+
+/**
+ * flair#3236 — `principal()` rejects, with no verdict, when the `Agent` class
+ * it resolves through `server.resources` answers 503. The class is a
+ * substituted one answering 503; this does not fault the real Agent resource.
+ */
+async function facadePrincipalWithFailedAgentRead(agentId) {
+  const real = server.resources;
+  const failingAgent = {
+    Resource: class AgentReadFails {
+      static async get() {
+        return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+      }
+    },
+  };
+  const failingServer = {
+    resources: {
+      get: (name) => (name === "Agent" ? failingAgent : real.get(name)),
+      getMatch: (name) => (name === "Agent" ? failingAgent : real.getMatch?.(name)),
+      keys: () => real.keys(),
+    },
+  };
+  try {
+    const value = await new Flair(failingServer).admin.principal(agentId);
+    return { rejected: false, value };
+  } catch (e) {
+    return { rejected: true, message: String(e?.message ?? e) };
+  }
+}
+
 /** A single record by id, scoped to `agentId` — another agent's private record reads as absent. */
 async function recallById(agentId, id) {
   const record = await flair("Memory").get(id, agentContext(agentId));
@@ -327,11 +463,13 @@ async function mcpToolViaImpl(agentId, tool, args, isAdmin) {
 // The only production layer not in the loop is `withMCPAuth`'s RS256 JWT
 // verification itself (an @harperfast/oauth concern with its own coverage);
 // everything from `request.mcp.sub` down is the shipped code path.
-async function mcpRpc(sub, rpc, clientId) {
+async function mcpRpc(sub, rpc, clientId, scope) {
   const { mcpHandler } = await import("../node_modules/@tpsdev-ai/flair/dist/resources/mcp-handler.js");
   const mcp = {};
   if (sub != null) mcp.sub = sub;
   if (clientId != null) mcp.client_id = clientId;
+  // flair#3076: the token's granted scope (space-separated), as withMCPAuth passes it.
+  if (scope != null) mcp.scope = scope;
   const res = await mcpHandler({ method: "POST", mcp, body: JSON.stringify(rpc) });
   let parsed = null;
   try { parsed = res?.body ? JSON.parse(res.body) : null; } catch { parsed = { unparseable: String(res?.body).slice(0, 400) }; }
@@ -520,7 +658,7 @@ export class AgentFleet extends Resource {
       case "mcpTool":
         return run(() => mcpToolViaImpl(body.agentId, body.tool, body.args, body.isAdmin));
       case "mcpRpc":
-        return run(() => mcpRpc(body.sub, body.rpc, body.clientId));
+        return run(() => mcpRpc(body.sub, body.rpc, body.clientId, body.scope));
       case "buildContextWith":
         return run(() => buildContextWith(body.agentId));
       case "createWithNoContext":
@@ -531,6 +669,18 @@ export class AgentFleet extends Resource {
         return run(() => maintainAsAdmin(body.agentId, body.body, body.undefinedKeys));
       case "adminGate":
         return run(() => adminGate(body.context));
+      case "facadeRecall":
+        return run(() => facadeRecall(body.agentId, body.q, body.limit));
+      case "facadeGet":
+        return run(() => facadeGet(body.agentId, body.id, body.asAdmin));
+      case "facadeSearch":
+        return run(() => facadeSearch(body.agentId, body.opts));
+      case "facadePrincipal":
+        return run(() => facadePrincipal(body.agentId));
+      case "packagePredicateIdentity":
+        return run(() => packagePredicateIdentity());
+      case "facadePrincipalFailedRead":
+        return run(() => facadePrincipalWithFailedAgentRead(body.agentId));
       default:
         return new Response(JSON.stringify({ error: `unknown op '${op}'` }), { status: 400 });
     }

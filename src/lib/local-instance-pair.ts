@@ -9,26 +9,31 @@
  * written once.
  *
  * What it checks:
- *   1. it asks the loopback ops endpoint on `opsPort` for Harper's
- *      `get_configuration`, and continues only when that configuration
+ *   1. before any request, it reads the OS listener table
+ *      (src/lib/listener-table.ts: `/proc` on Linux, `lsof` elsewhere) for
+ *      `opsPort`, requires exactly one listening process there with a
+ *      recognized Harper command line (`isHarperProcessCommandLine`), and reads
+ *      its birth identity (pid plus start time: `/proc/<pid>/stat` on Linux,
+ *      `ps -o lstart=` elsewhere) (flair#2526, flair#3232). A listener that
+ *      fails this receives no request, so the admin credential is not sent to
+ *      it;
+ *   2. it asks that ops endpoint for Harper's `get_configuration`, and
+ *      continues only when that configuration
  *      - records a usable `http.port`,
  *      - binds that HTTP port on loopback or on all interfaces (127.0.0.1,
  *        localhost, 0.0.0.0, [::], or a bare port), and
  *      - records `operationsApi.network.port` equal to `opsPort`, the port asked;
- *   2. it reads the OS listener table (src/lib/listener-table.ts: `/proc` on
- *      Linux, `lsof` elsewhere) for `opsPort` and for that HTTP port, requires
- *      exactly one listening process on each, and reads each one's birth
- *      identity (pid plus start time: `/proc/<pid>/stat` on Linux, `ps -o
- *      lstart=` elsewhere) (flair#2526);
- *   3. it requires each listener to have a recognized Harper command line
- *      (`isHarperProcessCommandLine`), so a forwarder whose observed command
- *      line does not match Harper's (such as docker-proxy or ssh -L) is refused;
+ *   3. it reads the listener table for that HTTP port, requires exactly one
+ *      listening process there with a recognized Harper command line, so a
+ *      forwarder whose observed command line does not match Harper's (such as
+ *      docker-proxy or ssh -L) is refused, and reads its birth identity;
  *   4. it requires the two listeners to be one pid;
  *   5. it reads both listeners and their birth identities again and requires
- *      them unchanged, so a process replaced between reads under a reused pid
- *      is refused when its start time differs. On macOS the start time has
- *      one-second resolution, so a replacement started within the same second
- *      is not told apart (a finer birth identity is a follow-up).
+ *      them unchanged since steps 1 and 3, so a process replaced between reads
+ *      under a reused pid is refused when its start time differs. On macOS the
+ *      start time has one-second resolution, so a replacement started within
+ *      the same second is not told apart (a finer birth identity is a
+ *      follow-up).
  * Only then does it report the configured HTTP port. `flair doctor` requires it
  * to equal the HTTP port doctor probed. The delete paths compare it with
  * `--port` only when `--port` is given; otherwise they address that port.
@@ -69,9 +74,18 @@ const LOCAL_HTTP_BIND_HOSTS = ["127.0.0.1", "localhost", "0.0.0.0", "[::]", ""];
 /** The outcome of {@link proveLocalInstancePair}. */
 export type LocalInstancePairProof =
   | { kind: "proven"; httpPort: number }
-  | { kind: "unproven"; status: number | null; detail: string; remedy?: string };
+  | { kind: "unproven"; status: number | null; detail: string; remedy?: string; reason?: "listener-table-unavailable" };
 
-/** The OS reads behind steps 2 to 5. */
+export class IncompleteInstancePairError extends Error {
+  readonly reason: { kind: "one-sided"; supplied: "HTTP" | "ops"; missing: "HTTP" | "ops" };
+
+  constructor(message: string, supplied: "HTTP" | "ops", missing: "HTTP" | "ops") {
+    super(message);
+    this.reason = { kind: "one-sided", supplied, missing };
+  }
+}
+
+/** The OS reads behind steps 1, 3 and 5. */
 export interface InstancePairOsReads {
   /** The processes the OS lists as LISTENING on a TCP port. */
   listeners: (port: number) => ListenerRead;
@@ -104,12 +118,12 @@ export function setInstancePairOsReadsForTests(reads: Partial<InstancePairOsRead
 }
 
 /**
- * Ask the loopback ops endpoint on `opsPort` for its configuration, then prove
- * from the OS listener table that one process with a recognized Harper command
- * line listens on both that ops port and the configured HTTP port (see the
- * module comment). `authorization`
- * is the full `Authorization` header value; it is sent only to `opsPort`.
- * `status` is the HTTP status of a non-2xx answer, else null.
+ * Prove from the OS listener table that one process with a recognized Harper
+ * command line listens on `opsPort`, ask that loopback ops endpoint for its
+ * configuration, then prove that the same process listens on the configured
+ * HTTP port (see the module comment). `authorization` is the full
+ * `Authorization` header value; it is sent only to `opsPort`, and only after
+ * step 1 passes. `status` is the HTTP status of a non-2xx answer, else null.
  */
 export async function proveLocalInstancePair(
   opsPort: number,
@@ -121,7 +135,14 @@ export async function proveLocalInstancePair(
   const unproven = (detail: string, status: number | null = null, remedy?: string): LocalInstancePairProof =>
     remedy === undefined ? { kind: "unproven", status, detail } : { kind: "unproven", status, detail, remedy };
 
-  // 1. The ops endpoint's own configuration.
+  // 1. One process with a recognized Harper command line listens on the ops
+  // port, before the credential is sent there.
+  const opsFirst = observeListener(os, "ops", opsPort);
+  if (!("birth" in opsFirst)) return opsFirst;
+  const opsNotHarper = harperListenerRefusal(os, opsFirst.pid, "ops", opsPort);
+  if (opsNotHarper !== null) return opsNotHarper;
+
+  // 2. The ops endpoint's own configuration.
   let response: Response;
   try {
     response = await fetchImpl(`http://127.0.0.1:${opsPort}/`, {
@@ -154,13 +175,12 @@ export async function proveLocalInstancePair(
     return unproven(`its configuration binds HTTP to ${host}, not loopback or all interfaces`);
   }
 
-  // 2. One process listens on each port; note each one's birth identity.
-  const first = observeListeners(os, opsPort, httpPort);
-  if (!("ops" in first)) return first;
-
-  // 3. Each has a recognized Harper command line, not a forwarder's.
-  const notHarper = harperListenerRefusal(os, first.ops.pid, "ops", opsPort)
-    ?? (first.http.pid === first.ops.pid ? null : harperListenerRefusal(os, first.http.pid, "HTTP", httpPort));
+  // 3. One process listens on the HTTP port, with a recognized Harper command
+  // line, not a forwarder's; note its birth identity.
+  const httpFirst = observeListener(os, "HTTP", httpPort);
+  if (!("birth" in httpFirst)) return httpFirst;
+  const first = { ops: opsFirst, http: httpFirst };
+  const notHarper = first.http.pid === first.ops.pid ? null : harperListenerRefusal(os, first.http.pid, "HTTP", httpPort);
   if (notHarper !== null) return notHarper;
 
   // 4. They are one pid.
@@ -171,7 +191,7 @@ export async function proveLocalInstancePair(
     );
   }
 
-  // 5. Nothing changed since step 2: the same pid and birth on both ports.
+  // 5. Nothing changed since steps 1 and 3: the same pid and birth on both ports.
   const second = observeListeners(os, opsPort, httpPort);
   if (!("ops" in second)) return second;
   for (const [label, port, before, after] of [
@@ -271,16 +291,18 @@ function harperListenerRefusal(os: InstancePairOsReads, pid: number, label: "ops
 /** The one process listening on `port`, or an `unproven` proof naming why not. */
 function soleListener(read: ListenerRead, label: "ops" | "HTTP", port: number): { pid: number } | LocalInstancePairProof {
   if (read.kind === "unavailable") {
-    return { kind: "unproven", status: null, detail: `the listener table for ${label} port ${port} cannot be read: ${read.reason}`, remedy: read.remedy };
+    return { kind: "unproven", status: null, detail: `the listener table for ${label} port ${port} cannot be read: ${read.reason}`, remedy: read.remedy, reason: "listener-table-unavailable" };
   }
   if (read.pids.length === 0) {
     return {
       kind: "unproven",
       status: null,
       detail: `the listener table shows no process this CLI can see listening on ${label} port ${port}`,
+      // The ops port is the one the command chose (flair#3232, R3-1: read
+      // before any request), so a port nothing serves is named as such.
       remedy: label === "HTTP"
         ? `Start the instance that should serve HTTP port ${port}, or correct its configuration and restart it. ${LISTENER_VISIBILITY_REMEDY}`
-        : LISTENER_VISIBILITY_REMEDY,
+        : `Point this command at the ops port of the instance it should reach, or start the instance that serves ops port ${port}. ${LISTENER_VISIBILITY_REMEDY}`,
     };
   }
   if (read.pids.length > 1) {

@@ -1,5 +1,12 @@
 import { describe, it, expect, mock, beforeEach, afterEach, setSystemTime } from "bun:test";
 import nacl from "tweetnacl";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+
+// A Basic or Bearer header leaves only through the credential guard (flair#3232):
+// these in-process tests prove each loopback instance on a simulated listener table.
+let restoreGuards = (): void => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => restoreGuards());
 
 /**
  * No-change federation syncs must still ping the hub for liveness.

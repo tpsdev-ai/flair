@@ -50,6 +50,16 @@ describe("Dogfood fixes", () => {
       expect(output).toContain("Admin password required");
     });
 
+    it("reembed's updated credential read omits 'Admin password required' when empty FLAIR_ADMIN_PASS is set (#3093)", () => {
+      const output = run(`${FLAIR_BIN} reembed --stale-only --dry-run`, {
+        HOME: TEST_DIR,
+        FLAIR_URL: "http://127.0.0.1:19999", // no Harper running
+        FLAIR_ADMIN_PASS: "",
+        HDB_ADMIN_PASSWORD: "test-admin-password",
+      });
+      expect(output).not.toContain("Admin password required");
+    });
+
     it("should accept optional --agent flag", () => {
       const output = run(`${FLAIR_BIN} reembed --help`);
       expect(output).toContain("--agent <id>");
@@ -67,8 +77,9 @@ describe("Dogfood fixes", () => {
       // Should NOT error with missing_or_invalid_authorization
       // (it will fail to connect, but that's a transport error, not an auth error)
       expect(output).not.toContain("missing_or_invalid_authorization");
-      // Should attempt the request (connection refused is expected without Harper)
-      expect(output).toContain("ConnectionRefused");
+      // Should attempt the request (connection refused is expected without Harper).
+      // Bun 1.3 names it ConnectionRefused and Bun 1.4 ECONNREFUSED; either shows the attempt.
+      expect(output).toMatch(/ConnectionRefused|ECONNREFUSED/);
     });
   });
 

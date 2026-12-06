@@ -91,7 +91,7 @@ async function packedEntries(dir: string): Promise<string[]> {
   writeFileSync(tarPath, Buffer.from(b64, "base64"));
   const { list } = await import("tar");
   const names: string[] = [];
-  await list({ file: tarPath, onReadEntry: (e: any) => names.push(String(e.path).replace(/^\.\//, "")) });
+  await list({ file: tarPath, onEntry: (e: any) => names.push(String(e.path).replace(/^\.\//, "")) });
   return names.filter((n) => n !== "." && n !== "").sort();
 }
 

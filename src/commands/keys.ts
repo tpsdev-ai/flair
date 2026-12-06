@@ -1,10 +1,13 @@
 import { Command } from "commander";
-import { existsSync, lstatSync, mkdirSync, renameSync, readdirSync, type Stats } from "node:fs";
+import { existsSync, chmodSync, lstatSync, mkdirSync, renameSync, readdirSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import * as render from "../render.js";
+import { scanKeyDir } from "../lib/key-dir.js";
 import { loadEd25519PrivateKeyFromFile } from "../mcp-client-assertion.js";
 import { defaultAdminPassPath, defaultKeysDir, isLocalBase, resolveAdminUser, resolveLocalAdminPass } from "../lib/auth-resolve.js";
 import { probeInstanceIds, type OpsEndpoint } from "../lib/instance-identity-row.js";
+import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
+import { instanceOpsFetcher, instanceRestRequest, type InstanceCredential } from "../lib/instance-credential-send.js";
 import { SEED_OWNER_SUFFIX, readSeedOwnerAt } from "../keystore.js";
 import {
   describeAgentGateFinding,
@@ -117,24 +120,26 @@ export async function classifyKeysDir(
 ): Promise<KeysPruneResult> {
   if (!existsSync(keysDir)) return { aborted: false, entries: [], orphanRead: null };
 
-  const dirents = readdirSync(keysDir, { withFileTypes: true });
+  // One walk, shared with doctor and status (flair#3077).
+  const scan = scanKeyDir(keysDir);
+  if (scan.state === "unreadable") throw scan.error;
   const entries: KeysPruneEntry[] = [];
   const candidates: Array<{ name: string; agentId: string }> = [];
 
-  for (const d of dirents) {
-    if (d.isDirectory()) {
+  for (const e of scan.entries) {
+    if (e.kind === "dir") {
       entries.push({
-        name: d.name,
+        name: e.name,
         class: "ignored",
-        reason: d.name === PRUNED_DIR_NAME ? "prune archive directory" : "directory (not a key file)",
+        reason: e.name === PRUNED_DIR_NAME ? "prune archive directory" : "directory (not a key file)",
       });
       continue;
     }
-    if (!d.name.endsWith(".key")) {
-      entries.push({ name: d.name, class: "ignored", reason: "not a .key file" });
+    if (e.kind === "other") {
+      entries.push({ name: e.name, class: "ignored", reason: "not a .key file" });
       continue;
     }
-    candidates.push({ name: d.name, agentId: d.name.slice(0, -".key".length) });
+    candidates.push({ name: e.name, agentId: e.name.slice(0, -".key".length) });
   }
 
   const { nodeKeyIds } = partitionKeyIds(candidates.map((c) => c.agentId), keysDir);
@@ -236,6 +241,100 @@ export interface KeysPruneOutcome {
   skipped: KeysPruneSkip[];
 }
 
+/** Owner-only: no group or world permission bits. */
+const OWNER_ONLY_DIR_MODE = 0o700;
+const OWNER_ONLY_KEY_MODE = 0o600;
+
+function modeText(stats: Stats): string {
+  return (stats.mode & 0o777).toString(8).padStart(4, "0");
+}
+
+function currentUid(): number | undefined {
+  return typeof process.getuid === "function" ? process.getuid() : undefined;
+}
+
+/** Render a path as one shell word, so a remedy can be pasted for a path with
+ *  spaces or shell characters. */
+function shellWord(path: string): string {
+  return `'${path.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Create `dir` if absent, then require it to be a directory this user owns
+ *  with no group or world bits. A symlink, a non-directory or another owner's
+ *  directory is refused before anything moves; an existing wider directory is
+ *  tightened, and the mode is read back. Ownership is checked only where
+ *  `process.getuid` is available; where it is not, the move is refused before
+ *  anything is created. */
+function ensureArchiveComponent(
+  dir: string,
+  chmod: (path: string, mode: number) => void,
+): void {
+  const uid = currentUid();
+  if (uid === undefined) {
+    throw new Error(
+      `${dir}: cannot establish that the archive path is owned by the current user because process.getuid is unavailable on this platform; nothing was moved — re-run without --apply to report stale keys without archiving them`,
+    );
+  }
+  let stats: Stats;
+  try {
+    stats = lstatSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    try {
+      mkdirSync(dir, { mode: OWNER_ONLY_DIR_MODE });
+    } catch (mkdirError) {
+      if ((mkdirError as NodeJS.ErrnoException).code !== "EEXIST") throw mkdirError;
+    }
+    stats = lstatSync(dir);
+  }
+  if (stats.isSymbolicLink()) {
+    throw new Error(`${dir} is a symlink; the archive path must be a directory this user owns, so nothing was moved`);
+  }
+  if (!stats.isDirectory()) {
+    throw new Error(`${dir} is not a directory; the archive path must be a directory this user owns, so nothing was moved`);
+  }
+  if (stats.uid !== uid) {
+    throw new Error(`${dir} is not owned by the current user; the archive path must be a directory this user owns, so nothing was moved`);
+  }
+  if ((stats.mode & 0o077) !== 0) {
+    try {
+      chmod(dir, OWNER_ONLY_DIR_MODE);
+    } catch (error) {
+      throw new Error(`${dir} is mode ${modeText(stats)}; run \`chmod 700 ${shellWord(dir)}\` to make it owner-only`, { cause: error });
+    }
+    stats = lstatSync(dir);
+    if ((stats.mode & 0o077) !== 0) {
+      throw new Error(`${dir} is mode ${modeText(stats)} after tightening; run \`chmod 700 ${shellWord(dir)}\` to make it owner-only`);
+    }
+  }
+}
+
+/** Tighten an archived private key to 0600 after the move, read back. */
+function tightenArchivedKey(
+  path: string,
+  chmod: (path: string, mode: number) => void,
+  lstat: (path: string) => Stats,
+): void {
+  try {
+    chmod(path, OWNER_ONLY_KEY_MODE);
+  } catch (error) {
+    throw new Error(`${path} could not be made owner-only after the move; run \`chmod 600 ${shellWord(path)}\``, { cause: error });
+  }
+  let stats: Stats;
+  try {
+    stats = lstat(path);
+  } catch (error) {
+    throw new Error(
+      `${path} was moved to the archive but could not be checked after the move; ` +
+        `inspect the named path and its mode before repairing it with \`chmod 600 ${shellWord(path)}\``,
+      { cause: error },
+    );
+  }
+  if ((stats.mode & 0o777) !== OWNER_ONLY_KEY_MODE) {
+    throw new Error(`${path} is mode ${modeText(stats)} after the move; run \`chmod 600 ${shellWord(path)}\``);
+  }
+}
+
 /** Archive prunable agent keys; node-shaped files without .pub stay in place.
  *  The post-move check tests the archive path's type, not object identity.
  *  The source path can change after pre-move/absence checks; the archive path
@@ -245,6 +344,8 @@ export function applyKeyPrune(
   entries: KeysPruneEntry[],
   dateStamp: string,
   move: typeof renameSync = renameSync,
+  chmod: (path: string, mode: number) => void = chmodSync,
+  lstat: (path: string) => Stats = lstatSync,
 ): KeysPruneOutcome {
   const prunable = entries.filter((e) => {
     const nodeShaped = isNodeKeyId(e.name.replace(/\.key$/, ""), keysDir);
@@ -255,11 +356,12 @@ export function applyKeyPrune(
   if (prunable.length === 0) return { moved, skipped };
 
   const destDir = join(keysDir, PRUNED_DIR_NAME, dateStamp);
-  // Created before the first attempted move.
+  // Checked and created before the first attempted move, owner-only.
   let existing: Set<string> | undefined;
   const archiveNames = (): Set<string> => {
     if (!existing) {
-      mkdirSync(destDir, { recursive: true });
+      ensureArchiveComponent(join(keysDir, PRUNED_DIR_NAME), chmod);
+      ensureArchiveComponent(destDir, chmod);
       existing = new Set(readdirSync(destDir));
     }
     return existing;
@@ -327,12 +429,21 @@ export function applyKeyPrune(
       if (ownerMoved) move(toOwner, fromOwner);
       throw err;
     }
+    tightenArchivedKey(to, chmod, lstat);
     moved.push({ name: e.name, movedTo: to });
   }
   return { moved, skipped };
 }
 
-/** Require the HTTP target's Instance id to match the sole ops Instance id. */
+/**
+ * Require the HTTP target's Instance id to match the sole ops Instance id.
+ * Both reads carry the local admin credential only through this command's
+ * credential guard for the target and its ops port (flair#3232): /HealthDetail
+ * as a REST request (a refused credential yields to an agent key's signature),
+ * the ops read as an operations-API request. A refusal with no signed
+ * replacement ends the read as a refused binding, so `flair keys prune` exits 1
+ * with the refusal and moves nothing.
+ */
 export function makeReadInstanceIds(deps: {
   baseUrl: string;
   port?: string | number;
@@ -384,28 +495,45 @@ export function makeReadInstanceIds(deps: {
     if (!pass?.trim()) {
       return { state: "unreadable", reason: `no local admin credential at ${defaultAdminPassPath()} to read the Instance rows with` };
     }
-    const credentials = { user: resolveAdminUser(undefined), pass };
+    const credential: InstanceCredential = {
+      scheme: "basic",
+      user: resolveAdminUser(undefined),
+      secret: pass,
+      source: pass === process.env.FLAIR_ADMIN_PASS ? "FLAIR_ADMIN_PASS" : "~/.flair/admin-pass",
+    };
+    const opsUrl = `http://127.0.0.1:${opsPort}`;
+    const endpoints = { httpUrl: target.origin, opsUrl };
+    const refused = (err: InstanceGuardRefusal): InstanceIdsRead => ({ state: "unreadable", bindingRefused: true, reason: err.message });
     let targetId: string;
     try {
-      const response = await fetch(new URL("/HealthDetail", target).href, {
-        method: "GET",
-        headers: { Authorization: `Basic ${Buffer.from(`${credentials.user}:${pass}`).toString("base64")}` },
-        redirect: "error",
-        signal: AbortSignal.timeout(10_000),
+      const detail = await instanceRestRequest(endpoints, credential, "GET", "/HealthDetail", undefined, {
+        agentId: process.env.FLAIR_AGENT_ID,
+        deadlineMs: 10_000,
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const instance = (await response.json())?.federation?.instance;
+      const instance = detail?.federation?.instance;
       if (instance?.multiple || instance?.unreadable || typeof instance?.id !== "string" || !instance.id.trim()) {
         throw new Error("HealthDetail returned no single Instance id");
       }
       targetId = instance.id;
     } catch (err: unknown) {
+      if (err instanceof InstanceGuardRefusal) return refused(err);
       return { state: "unreadable", reason: `target identity unreadable (${err instanceof Error ? err.message : String(err)})` };
     }
+    // The ops read gets no credential of its own: the helper's fetch sets it, through the guard.
+    const opsFetch = instanceOpsFetcher(endpoints, credential);
+    let opsRefusal: InstanceGuardRefusal | undefined;
     const read = await probe({
-      opsUrl: `http://127.0.0.1:${opsPort}`,
-      credentials,
+      opsUrl,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        try {
+          return await opsFetch(input instanceof Request ? input.url : input, init);
+        } catch (err) {
+          if (err instanceof InstanceGuardRefusal) opsRefusal ??= err;
+          throw err;
+        }
+      }) as typeof fetch,
     });
+    if (opsRefusal !== undefined) return refused(opsRefusal);
     if (read.state === "unreadable") return read;
     if (read.ids.length !== 1) {
       return { state: "unreadable", reason: "ops identity unreadable: expected a single Instance id" };

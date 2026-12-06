@@ -1119,54 +1119,37 @@ function rewriteLock(root: string, change: (lock: Record<string, any>) => void) 
 }
 
 /*
- * The trust boundary, measured against the bun CI runs (1.3.10): the gate reads
- * bun.lock as written; a frozen install refuses these malformed locks, and for
- * a lock that records a workspace's range outside its declared range it
- * installs the recorded version, which is the version the gate checks.
+ * The trust boundary, measured with bun 1.4.5: the gate reads bun.lock as
+ * written, and a frozen install refuses these malformed locks and a lock that
+ * records a workspace's range outside its declared range, reporting "lockfile
+ * had changes, but lockfile is frozen".
  */
 describe("bun install --frozen-lockfile on the locks the gate reads", () => {
-  const refusedByFrozenInstall: Array<[string, (lock: Record<string, any>) => void]> = [
+  const refusedByFrozenInstall: Array<[string, (lock: Record<string, any>) => void, string?]> = [
     ["a workspaces array", (lock) => { lock.workspaces = []; }],
     ["a workspace entry with no name", (lock) => { delete lock.workspaces["packages/ws-a"].name; }],
     ["a missing workspace entry", (lock) => { delete lock.workspaces["packages/ws-a"]; }],
     ["a wrong workspace name", (lock) => { lock.workspaces["packages/ws-a"].name = "ws-other"; }],
+    [
+      "an out-of-range workspace lock whose own copy is removed, leaving the hoisted 1.0.5 under ws-a's ^2.0.0",
+      (lock) => { delete lock.packages[`ws-a/${FIXTURE_DEP}`]; },
+      "lockfile had changes, but lockfile is frozen",
+    ],
+    [
+      "an out-of-range workspace lock whose own copy records 1.0.5 under ws-a's ^2.0.0",
+      (lock) => { lock.packages[`ws-a/${FIXTURE_DEP}`] = structuredClone(lock.packages[FIXTURE_DEP]); },
+      "lockfile had changes, but lockfile is frozen",
+    ],
   ];
-  for (const [label, change] of refusedByFrozenInstall) {
+  for (const [label, change, reason] of refusedByFrozenInstall) {
     it(`refuses ${label}`, async () => {
       await withInstallableWorkspace(label.replace(/\W+/g, "-"), async (root, bun) => {
         const before = await bun(["install", "--frozen-lockfile", "--ignore-scripts"]);
         expect(before.exitCode).toBe(0);
         rewriteLock(root, change);
         const after = await bun(["install", "--frozen-lockfile", "--ignore-scripts"]);
-        expect(after.output).toContain("lockfile");
+        expect(after.output).toContain(reason ?? "lockfile");
         expect(after.exitCode).toBe(1);
-      });
-    }, 60_000);
-  }
-
-  const outOfRange: Array<[string, (lock: Record<string, any>) => void]> = [
-    ["the workspace's own copy is removed, leaving the hoisted 1.0.5", (lock) => { delete lock.packages[`ws-a/${FIXTURE_DEP}`]; }],
-    ["the workspace's own copy records 1.0.5", (lock) => { lock.packages[`ws-a/${FIXTURE_DEP}`] = structuredClone(lock.packages[FIXTURE_DEP]); }],
-  ];
-  for (const [label, change] of outOfRange) {
-    it(`installs the version the gate checks when ${label} under ws-a's ^2.0.0`, async () => {
-      await withInstallableWorkspace(label.replace(/\W+/g, "-"), async (root, bun) => {
-        rewriteLock(root, change);
-        const install = await bun(["install", "--frozen-lockfile", "--ignore-scripts"]);
-        expect(install.exitCode).toBe(0);
-        const installedPath = Bun.resolveSync(`${FIXTURE_DEP}/package.json`, join(root, "packages", "ws-a"));
-        const installed = JSON.parse(readFileSync(installedPath, "utf8")).version;
-        const { resolved, unresolved } = resolveRangedDeps(
-          collectRangedDeps([
-            { pkg: JSON.parse(readFileSync(join(root, "package.json"), "utf8")), path: "package.json" },
-            { pkg: JSON.parse(readFileSync(join(root, "packages", "ws-a", "package.json"), "utf8")), path: "packages/ws-a/package.json" },
-          ], new Set()),
-          parseBunLockText(readFileSync(join(root, "bun.lock"), "utf8")),
-        );
-        expect(unresolved).toEqual([]);
-        const checked = resolved.find((r) => r.declaredIn === "packages/ws-a/package.json")?.version;
-        expect(installed).toBe("1.0.5");
-        expect(checked).toBe(installed);
       });
     }, 60_000);
   }

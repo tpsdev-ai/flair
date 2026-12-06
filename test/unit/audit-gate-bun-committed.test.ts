@@ -1,0 +1,216 @@
+// flair#3222 slice 2 — the COMMITTED Bun exceptions against a pinned observation
+// of `bun audit --json` (test/fixtures/audit-bun-observation, see capture.json).
+// Case ids (C01, C02) group the cases by the rule they check.
+import { describe, it, expect } from "bun:test";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ALLOWLIST, REPO_ROOT, runGate, summary } from "../helpers/audit-npm-install-fixture.ts";
+// @ts-expect-error — plain .mjs helper, no type declarations by design.
+import { flattenAdvisories } from "../../scripts/audit-gate.mjs";
+
+const EVIDENCE = join(REPO_ROOT, "test/fixtures/audit-bun-observation");
+const LOCK = readFileSync(join(EVIDENCE, "bun.lock.txt"), "utf8");
+const STDOUT_PATH = join(EVIDENCE, "bun-audit-stdout.json");
+const CAPTURE = JSON.parse(readFileSync(join(EVIDENCE, "capture.json"), "utf8"));
+const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+/** The day the observation is replayed on, with the allowlist history committed that day. */
+const REPLAY_DAY = "2026-12-05";
+const CASE_MS = 60_000;
+
+const FASTIFY = [{ key: "@fastify/static", version: "9.3.0" }];
+const VALIDATE = [{ key: "validate.js", version: "0.13.1" }];
+const STREAM_JSON = [{ key: "stream-json", version: "1.9.1" }];
+const GLOB = [{ key: "glob", version: "13.0.6" }];
+const MINIMATCH = [
+  { key: "minimatch", version: "10.2.6" },
+  { key: "@earendil-works/pi-coding-agent/minimatch", version: "10.2.5" },
+  { key: "glob/minimatch", version: "10.2.5" },
+];
+const TAR = [
+  { key: "tar", version: "8.0.2" },
+  { key: "cmake-js/tar", version: "7.5.22" },
+  { key: "openclaw/tar", version: "7.5.22" },
+  { key: "openclaw-supported/tar", version: "7.5.22" },
+];
+const ZOD = [{ key: "zod", version: "4.6.7" }, { key: "n8n-workflow/zod", version: "3.25.67" }];
+const TAR_GHSAS = [
+  "GHSA-25mm-r35j-6hgm", "GHSA-3wwj-8j6r-q339", "GHSA-4pf9-5fpx-xmr6", "GHSA-6wwr-g865-f46r", "GHSA-72fp-85cc-g945",
+  "GHSA-7c32-79xj-j3jp", "GHSA-98v3-7xjr-fg83", "GHSA-9hmx-4f52-v64x", "GHSA-ffhw-4r4q-5cwv", "GHSA-gvrf-jx37-rjv5",
+  "GHSA-hqgx-p3r3-2cfg", "GHSA-jmj2-9c5q-vw73", "GHSA-mhqm-9wj8-w7r4", "GHSA-mpg7-vg3p-wc3m", "GHSA-p96f-8xj2-g85p",
+  "GHSA-ph3c-p786-j4rp", "GHSA-qv2w-fc3h-pm27", "GHSA-rgjp-p5j7-w36x", "GHSA-wpwg-r92p-fjjh", "GHSA-xm6h-2993-3ch9",
+  "GHSA-9239-v992-p74f",
+];
+
+/** The reviewed roster: every committed Bun exception, written out independently of the allowlist. */
+const ROSTER: { ghsa: string; package: string; bunCopies: { key: string; version: string }[] }[] = [
+  { ghsa: "GHSA-83w8-p2f5-377r", package: "@fastify/static", bunCopies: FASTIFY },
+  { ghsa: "GHSA-8pvw-jcv7-9cmj", package: "@fastify/static", bunCopies: FASTIFY },
+  { ghsa: "GHSA-rv73-9c8w-jp4c", package: "validate.js", bunCopies: VALIDATE },
+  { ghsa: "GHSA-528h-pc64-c93x", package: "stream-json", bunCopies: STREAM_JSON },
+  { ghsa: "GHSA-mjw6-4jj6-33hc", package: "stream-json", bunCopies: STREAM_JSON },
+  { ghsa: "GHSA-hqr4-qq8f-hg3x", package: "stream-json", bunCopies: STREAM_JSON },
+  { ghsa: "GHSA-3g3m-2fjr-6pw4", package: "glob", bunCopies: GLOB },
+  { ghsa: "GHSA-qxr8-q827-836c", package: "glob", bunCopies: GLOB },
+  { ghsa: "GHSA-c6wh-w8c3-cv3g", package: "glob", bunCopies: GLOB },
+  { ghsa: "GHSA-g3hv-75wg-m249", package: "minimatch", bunCopies: MINIMATCH },
+  { ghsa: "GHSA-c859-jr93-m5j4", package: "minimatch", bunCopies: MINIMATCH },
+  ...TAR_GHSAS.map((ghsa) => ({ ghsa, package: "tar", bunCopies: TAR })),
+  { ghsa: "GHSA-mrhx-c7xc-m3w5", package: "zod", bunCopies: ZOD },
+];
+const sortedCopies = (copies: { key: string; version: string }[]) =>
+  [...copies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+const identity = (r: { ghsa: string; package: string }) => `${r.ghsa} ${r.package}`;
+
+/** The committed entry for each roster record, selected by the roster, not by an allowlist filter. */
+const SELECTED = ROSTER.map((record) => {
+  const matches = ALLOWLIST.entries.filter((e: any) => e.ghsa === record.ghsa && e.package === record.package && e.sources?.includes("bun"));
+  return { record, entry: matches.length === 1 ? matches[0] : undefined, count: matches.length };
+});
+const ENTRIES = SELECTED.map(({ entry }) => entry);
+
+/** The observation's advisories by identity: severity and range as `bun audit` reported them. */
+const OBSERVED = new Map<string, { severity: string; vulnerableVersions: string }>(
+  flattenAdvisories(JSON.parse(readFileSync(STDOUT_PATH, "utf8"))).map((a: any) => [identity(a), a]),
+);
+
+/** Runs the real gate on the committed lock observation, with `bun` replaying the captured stdout and exit status 1. */
+function replay(entries: object[]) {
+  return runGate({
+    entries,
+    lock: LOCK,
+    today: REPLAY_DAY,
+    historyDate: `${REPLAY_DAY}T12:00:00Z`,
+    after: (root) => {
+      copyFileSync(STDOUT_PATH, join(root, "bun-audit-stdout.json"));
+      writeFileSync(join(root, "bin/bun"), `#!/bin/sh\ncat '${join(root, "bun-audit-stdout.json")}'\nexit 1\n`);
+      chmodSync(join(root, "bin/bun"), 0o755);
+    },
+  });
+}
+
+describe("C01 committed_bun_entries_match_pinned_observation", () => {
+  it("C01 the evidence files are the pinned capture", () => {
+    expect(sha256(join(EVIDENCE, "bun.lock.txt"))).toBe("216ff6fc3a90035f687ae2623261cb6c3cd2c50131dbe0a26dc84652ddd38e29");
+    expect(sha256(STDOUT_PATH)).toBe("758a658a1a8c55e6c7352e7186df354b74f0221747428843f8f31c1ea3e2e0f2");
+    expect(CAPTURE.sha256["bun.lock"]).toBe("216ff6fc3a90035f687ae2623261cb6c3cd2c50131dbe0a26dc84652ddd38e29");
+    expect(CAPTURE.sha256["bun-audit-stdout.json"]).toBe("758a658a1a8c55e6c7352e7186df354b74f0221747428843f8f31c1ea3e2e0f2");
+    expect(CAPTURE.revision).toBe("286641edd77a0e8e6628a3502ef4316cbcc99b87");
+    expect(CAPTURE.bun).toBe("1.4.5");
+    expect(CAPTURE.commands).toEqual(["bun install --frozen-lockfile --ignore-scripts", "bun audit --json"]);
+    expect(CAPTURE.install.status).toBe(0);
+    expect(CAPTURE.audit).toEqual({ status: 1, stderr: "" });
+  });
+
+  it("C01 the roster has 33 records, each with source bun", () => {
+    expect(ROSTER.length).toBe(33);
+    expect(new Set(ROSTER.map(identity)).size).toBe(33);
+  });
+
+  it("C01 the observation reports exactly the roster's advisories, with the captured severities and ranges", () => {
+    expect([...OBSERVED.keys()].sort()).toEqual(ROSTER.map(identity).sort());
+    const recorded = CAPTURE.advisories.map((a: any) => [identity(a), a.severity, a.range]);
+    const observed = [...OBSERVED].map(([id, a]) => [id, a.severity, a.vulnerableVersions]);
+    expect(recorded).toEqual(observed);
+  });
+
+  it("C01 the committed Bun entries are the roster, in both directions", () => {
+    for (const { record, entry, count } of SELECTED) {
+      expect(`${identity(record)}: ${count}`).toBe(`${identity(record)}: 1`);
+      expect(entry.sources).toEqual(["bun"]);
+      expect(sortedCopies(entry.bunCopies)).toEqual(sortedCopies(record.bunCopies));
+    }
+    const roster = new Set(ROSTER.map(identity));
+    const committed = ALLOWLIST.entries.filter((e: any) => Array.isArray(e.sources) && e.sources.includes("bun"));
+    expect(committed.map(identity).filter((id: string) => !roster.has(id))).toEqual([]);
+    expect(committed.length).toBe(ROSTER.length);
+  });
+
+  it("C01 the real gate admits every roster record against the replayed observation", () => {
+    const res = replay(ENTRIES);
+    console.log("[C01] replay", res.status, summary(res));
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain("  advisories reported: 33 (22 high, 11 moderate)\n");
+    expect(res.stdout).toContain("  allowlisted (justified + dated):  33\n");
+    for (const record of ROSTER) expect(res.stdout).toContain(`    - ${record.ghsa}  ${record.package.padEnd(30)} `);
+    expect(res.stdout).toContain("PASS —");
+  }, CASE_MS);
+});
+
+describe("C02 committed_binding_fields_are_mutation_sensitive", () => {
+  /** Runs the gate with `mutate` applied to every roster record's entry; returns its stdout. */
+  function mutated(mutate: (entry: any, record: (typeof ROSTER)[number], i: number) => any) {
+    const res = replay(ENTRIES.map((entry, i) => mutate(structuredClone(entry), ROSTER[i]!, i)));
+    expect(res.status).toBe(1);
+    expect(res.stdout).not.toContain("PASS —");
+    return res.stdout;
+  }
+  const range = (record: (typeof ROSTER)[number]) => OBSERVED.get(identity(record))!.vulnerableVersions;
+  const bindingLine = (record: (typeof ROSTER)[number], detail: string) =>
+    `bun binding refused for ${record.ghsa} (${record.package}): ${detail}. Restore the reviewed lockfile, fix the dependency, or submit a reviewed replacement exception.`;
+
+  it("C02 every record's GHSA, mutated, leaves its advisory unlisted and its entry stale", () => {
+    const mutant = (i: number) => `GHSA-zzzz-zzzz-${String(i).padStart(4, "0")}`;
+    const out = mutated((entry, _r, i) => ({ ...entry, ghsa: mutant(i) }));
+    ROSTER.forEach((record, i) => {
+      expect(out).toContain(`${record.ghsa} in ${record.package} (${range(record)}) is NOT allowlisted.`);
+      expect(out).toContain(`allowlist entry ${mutant(i)} (${record.package}) is STALE`);
+    });
+  }, CASE_MS);
+
+  it("C02 every record's package, mutated, is refused as another package", () => {
+    const out = mutated((entry) => ({ ...entry, package: `${entry.package}-mutant` }));
+    for (const record of ROSTER) {
+      expect(out).toContain(`allowlist entry ${record.ghsa} says package "${record.package}-mutant" but the advisory is against "${record.package}".`);
+    }
+  }, CASE_MS);
+
+  it("C02 every record's source, mutated, is a sources mismatch", () => {
+    const out = mutated((entry) => ({ ...entry, sources: ["npm-install-bench"] }));
+    for (const record of ROSTER) {
+      expect(out).toContain(`allowlist entry ${record.ghsa} (${record.package}) declares sources [npm-install-bench] but the advisory was observed in [bun]. SOURCES MISMATCH`);
+    }
+  }, CASE_MS);
+
+  it("C02 every record's statement, stripped, is refused", () => {
+    const out = mutated((entry) => {
+      delete entry.bunCopies;
+      return entry;
+    });
+    ROSTER.forEach((record, i) => {
+      expect(out).toContain(`entry[${i}] (${record.ghsa} / ${record.package}): an entry naming source "bun" must state "bunCopies"`);
+    });
+  }, CASE_MS);
+
+  for (const k of [0, 1, 2, 3]) {
+    it(`C02 every record's copy ${k} key, mutated, is refused`, () => {
+      const out = mutated((entry) => {
+        if (entry.bunCopies.length > k) entry.bunCopies[k].key += "-mutant";
+        return entry;
+      });
+      for (const record of ROSTER) {
+        const copy = record.bunCopies[k];
+        if (!copy) continue;
+        expect(out).toContain(bindingLine(record, `key "${copy.key}-mutant": expected ${copy.version}, observed no bun.lock row`));
+        expect(out).toContain(bindingLine(record, `key "${copy.key}": expected no row (not stated), observed ${copy.version}`));
+      }
+    }, CASE_MS);
+
+    it(`C02 every record's copy ${k} version, mutated, is refused`, () => {
+      const out = mutated((entry) => {
+        if (entry.bunCopies.length > k) entry.bunCopies[k].version += "-mutant";
+        return entry;
+      });
+      for (const record of ROSTER) {
+        const copy = record.bunCopies[k];
+        if (!copy) continue;
+        expect(out).toContain(bindingLine(record, `key "${copy.key}": expected ${copy.version}-mutant, observed ${copy.version}`));
+      }
+    }, CASE_MS);
+  }
+
+  it("C02 the copy cases reach every copy of every record", () => {
+    expect(Math.max(...ROSTER.map((r) => r.bunCopies.length))).toBe(4);
+    expect(SELECTED.length).toBe(ROSTER.length);
+  });
+});

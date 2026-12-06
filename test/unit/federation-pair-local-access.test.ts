@@ -308,7 +308,8 @@ describe("pair-access remedies resolve against CLI / docs (PLAN ACCEPTED #820)",
     expect(example).toContain(ADMIN_AGENTS_ENV);
     expect(example).toMatch(new RegExp(`${ADMIN_AGENTS_ENV}=agent-a,agent-b flair start`));
     expect(reader).toContain(`process.env.${ADMIN_AGENTS_ENV}`);
-    expect(gate).toContain("configuredAdminAgentIds()");
+    expect(reader).toContain("configuredAdminAgentIds()");
+    expect(gate).toContain("export { agentIsAdmin }");
   });
 
   test("flair principal add --admin is the admin-grant surface in principal.ts", () => {
