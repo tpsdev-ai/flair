@@ -137,6 +137,8 @@ describe("ensureFlairAgentRole — security invariants of the grant spec", () =>
     expect(tables.Asset).toEqual({ read: true, insert: true, update: true, delete: true, attribute_permissions: [] });
     expect(tables.OrgEvent.insert).toBe(true);
     expect(tables.WorkspaceState.update).toBe(true);
+    // An agent deletes its own presence row; Presence.delete() scopes it.
+    expect(tables.Presence).toEqual({ read: true, insert: true, update: true, delete: true, attribute_permissions: [] });
     // System/admin-only tables: no access at all.
     for (const t of ["Peer", "PairingToken", "SyncLog", "OAuthClient", "OAuthToken", "IdpConfig", "IdJagReplay", "MemoryHitStat"]) {
       expect(tables[t]).toEqual({ read: false, insert: false, update: false, delete: false, attribute_permissions: [] });
@@ -279,6 +281,34 @@ describe("ensureFlairAgentAccount — provisions the role and the user", () => {
     expect(h.users[0]).toMatchObject({ username: AGENT_USER, role: ROLE_NAME, active: true });
     expect(h.users[0].password.length).toBeGreaterThanOrEqual(32);
     expect(flairAgentAccountProblems(await h.op({ operation: "list_roles" }), await h.op({ operation: "list_users" }))).toEqual([]);
+  });
+
+  it("two fresh instances get two different generated passwords", async () => {
+    const first = fakeHarper();
+    const second = fakeHarper();
+    await ensureFlairAgentAccount(first.op);
+    await ensureFlairAgentAccount(second.op);
+    expect(first.users[0].password.length).toBeGreaterThanOrEqual(32);
+    expect(second.users[0].password.length).toBeGreaterThanOrEqual(32);
+    expect(first.users[0].password).not.toBe(second.users[0].password);
+  });
+
+  it("a failed add_user throws an error naming the operation, without the generated password", async () => {
+    const h = fakeHarper();
+    let sent = "";
+    const op = async (body: Record<string, any>) => {
+      if (body.operation === "add_user") {
+        sent = body.password;
+        throw new Error(`User ${body.username} could not be added`);
+      }
+      return h.op(body);
+    };
+    const err = await ensureFlairAgentAccount(op).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(sent.length).toBeGreaterThanOrEqual(32);
+    expect((err as Error).message).toContain("add_user failed");
+    expect((err as Error).message).not.toContain(sent);
+    expect(String((err as Error).stack ?? "")).not.toContain(sent);
   });
 
   it("a user whose role does not resolve is given the role; its password is kept", async () => {

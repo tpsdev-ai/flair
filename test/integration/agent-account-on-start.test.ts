@@ -9,8 +9,9 @@
  *   1. a fresh start: role and user read back through the ops API; the first
  *      verified non-admin agent request runs as the `flair-agent` user; the
  *      agents' usual operations succeed under it; `flair doctor` passes the
- *      account, and reports it NOT RUN when the instance refuses its
- *      credential; two parallel provisioning calls converge;
+ *      account, reports it NOT RUN when the instance refuses its credential,
+ *      and UNVERIFIED with no admin credential or an admin-pass file it
+ *      refuses to read; two parallel provisioning calls converge;
  *   2. a restart over a role with other grants and an inactive user whose role
  *      no longer exists: both repaired;
  *   3. a second restart: no write (no log line, records unchanged);
@@ -22,7 +23,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import nacl from "tweetnacl";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -125,17 +126,20 @@ function accountLog(): string[] {
   return (harper.getLog?.() ?? "").split("\n").filter((line) => line.includes("[flair-agent-role]"));
 }
 
-/** `flair doctor` against this instance, with an isolated HOME. */
-function doctor(adminPass: string = harper.admin.password): Promise<{ code: number | null; stdout: string; stderr: string }> {
+/** `flair doctor` against this instance, with an isolated HOME; `adminPass` null runs it with no admin password in the environment. */
+function doctor(adminPass: string | null = harper.admin.password): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const env: Record<string, string> = {
       ...(process.env as Record<string, string>),
       HOME: home,
+      USERPROFILE: home,
       FLAIR_URL: "",
       FLAIR_TOKEN: "",
-      FLAIR_ADMIN_PASS: adminPass,
       NO_COLOR: "1",
     };
+    delete env.FLAIR_ADMIN_PASS;
+    delete env.HDB_ADMIN_PASSWORD;
+    if (adminPass !== null) env.FLAIR_ADMIN_PASS = adminPass;
     delete env.FLAIR_OPS_PORT;
     delete env.FLAIR_AGENT_ID;
     delete env.FLAIR_ADMIN_USER;
@@ -256,6 +260,30 @@ describe("a fresh start", () => {
     const lines = agentAccountLines(stdout);
     expect(lines, `${stdout}\n${stderr}`).toHaveLength(1);
     expect(lines[0]).toContain("Agent account: NOT RUN");
+  }, 120_000);
+
+  test("flair doctor with no admin credential reports the Agent account check UNVERIFIED", async () => {
+    expect(existsSync(join(home, ".flair", "admin-pass")), "the doctor HOME holds no admin-pass file").toBe(false);
+    const { stdout, stderr } = await doctor(null);
+    const lines = agentAccountLines(stdout);
+    expect(lines, `${stdout}\n${stderr}`).toHaveLength(1);
+    expect(lines[0]).toContain("Agent account: UNVERIFIED (could not read roles and users via the ops API)");
+  }, 120_000);
+
+  test("flair doctor with an admin-pass file it refuses to read reports the Agent account check UNVERIFIED", async () => {
+    const passFile = join(home, ".flair", "admin-pass");
+    mkdirSync(join(home, ".flair"), { recursive: true });
+    writeFileSync(passFile, harper.admin.password, { mode: 0o644 });
+    chmodSync(passFile, 0o644);
+    try {
+      const { stdout, stderr } = await doctor(null);
+      const lines = agentAccountLines(stdout);
+      expect(lines, `${stdout}\n${stderr}`).toHaveLength(1);
+      expect(lines[0]).toContain("Agent account: UNVERIFIED (could not probe — ");
+      expect(lines[0]).toContain(passFile);
+    } finally {
+      rmSync(passFile, { force: true });
+    }
   }, 120_000);
 
   test("two parallel provisioning calls on an instance without the account converge to one role and one user", async () => {

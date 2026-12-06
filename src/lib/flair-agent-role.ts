@@ -61,7 +61,11 @@ export const FLAIR_AGENT_PERMISSION = {
       Message:         grant(true,  true,  false, false),
       Integration:     grant(true,  true,  true,  true),
       Credential:      grant(true,  true,  true,  true),
-      Presence:        grant(true,  true,  true,  false),
+      // Presence: an agent removes its own presence row with an addressed
+      // DELETE. Addressing and ownership stay with resources/Presence.ts
+      // delete() and the owner-scoped write guard, which refuse a keyless
+      // DELETE and a DELETE of another agent's row.
+      Presence:        grant(true,  true,  true,  true),
       // MemoryUsage (flair#683): the usage-feedback dedup ledger. Read (own
       // contributions, scoped in resources/MemoryUsage.ts) + insert (a fresh
       // contribution row) only — NO update/delete. This is load-bearing, not

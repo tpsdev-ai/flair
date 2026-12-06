@@ -129,6 +129,20 @@ function signedRequest(agent: string, method: string, path: string): any {
   };
 }
 
+/** An unsigned request (no Authorization header). */
+function unsignedRequest(method: string, path: string): any {
+  const headers = new Map<string, string>([["host", "localhost"]]);
+  return {
+    url: path,
+    method,
+    headers: {
+      get: (n: string) => headers.get(n.toLowerCase()) ?? null,
+      set: (n: string, v: string) => { headers.set(n.toLowerCase(), v); },
+      asObject: {},
+    },
+  };
+}
+
 /** Sends a signed GET through the gate; `seen` is the request the next layer received, once it has. */
 function throughGate(agent: string) {
   const state: { seen: any; status: number | null } = { seen: null, status: null };
@@ -150,6 +164,31 @@ function heldAddUser() {
     return storeOperation(body);
   };
   return { op, release };
+}
+
+/** Every console line written while `fn` runs, as text, and `fn`'s outcome. */
+async function consoleLinesDuring(fn: () => Promise<unknown>): Promise<string[]> {
+  const lines: string[] = [];
+  const record = (...args: unknown[]) => {
+    lines.push(args.map((a) => {
+      if (typeof a === "string") return a;
+      if (a instanceof Error) return `${a.name}: ${a.message}\n${a.stack ?? ""}`;
+      try { return JSON.stringify(a, (_k, v) => (v instanceof Error ? { message: v.message, stack: v.stack } : v)); } catch { return String(a); }
+    }).join(" "));
+  };
+  for (const method of ["log", "info", "warn", "error", "debug"] as const) spyOn(console, method).mockImplementation(record);
+  try { await fn(); } finally { mock.restore(); }
+  return lines;
+}
+
+/** Wraps `inner`, recording each add_user password it sends. */
+function recordingPasswords(inner: (body: Record<string, any>) => Promise<unknown>) {
+  const passwords: string[] = [];
+  const op = async (body: Record<string, any>) => {
+    if (body.operation === "add_user" && typeof body.password === "string") passwords.push(body.password);
+    return inner(body);
+  };
+  return { op, passwords };
 }
 
 describe("the server start provisions the agent account", () => {
@@ -185,6 +224,51 @@ describe("the server start provisions the agent account", () => {
   }, 10_000);
 });
 
+describe("the generated agent-account password is never logged", () => {
+  it("a fresh provisioning logs lines, none of which carries the generated password", async () => {
+    resetStore();
+    const rec = recordingPasswords(storeOperation);
+    const lines = await consoleLinesDuring(() => boot.scheduleFlairAgentAccountProvisioning(rec.op));
+    expect(rec.passwords).toHaveLength(1);
+    expect(rec.passwords[0].length).toBeGreaterThanOrEqual(32);
+    expect(lines.some((l) => l.includes("[flair-agent-role]")), "the provisioning logged its outcome").toBe(true);
+    for (const line of lines) expect(line).not.toContain(rec.passwords[0]);
+  }, 10_000);
+
+  it("a failed add_user logs its failure, and neither the log nor the error carries the password", async () => {
+    resetStore();
+    let thrown = "";
+    const rec = recordingPasswords(async (body) => {
+      if (body.operation === "add_user") {
+        // A failure whose message names the request it refused.
+        const err = new Error(`add_user refused for ${body.username}`);
+        thrown = err.message;
+        throw err;
+      }
+      return storeOperation(body);
+    });
+    const lines = await consoleLinesDuring(() => boot.scheduleFlairAgentAccountProvisioning(rec.op));
+    expect(rec.passwords).toHaveLength(1);
+    expect(thrown).not.toBe("");
+    const failure = lines.filter((l) => l.includes("[flair-agent-role]") && l.includes("could not be provisioned"));
+    expect(failure, lines.join("\n")).toHaveLength(1);
+    expect(failure[0]).toContain("add_user failed");
+    for (const line of lines) expect(line).not.toContain(rec.passwords[0]);
+  }, 10_000);
+
+  it("two fresh provisionings generate two different passwords", async () => {
+    const first = recordingPasswords(storeOperation);
+    resetStore();
+    await consoleLinesDuring(() => boot.scheduleFlairAgentAccountProvisioning(first.op));
+    const second = recordingPasswords(storeOperation);
+    resetStore();
+    await consoleLinesDuring(() => boot.scheduleFlairAgentAccountProvisioning(second.op));
+    expect(first.passwords).toHaveLength(1);
+    expect(second.passwords).toHaveLength(1);
+    expect(first.passwords[0]).not.toBe(second.passwords[0]);
+  }, 10_000);
+});
+
 describe("the gate waits for this worker's provisioning before resolving a non-admin agent", () => {
   it("a non-admin request made while provisioning runs is held, then resolves to the flair-agent user", async () => {
     resetStore();
@@ -211,6 +295,26 @@ describe("the gate waits for this worker's provisioning before resolving a non-a
     expect(state.seen?.tpsAgentIsAdmin).toBe(true);
     held.release();
     await provisioning;
+  }, 10_000);
+
+  it("an unsigned GET /Health is not held", async () => {
+    resetStore();
+    const held = heldAddUser();
+    // The default wait limit (seconds), so a held request cannot be served by the limit in this window.
+    const provisioning = boot.scheduleFlairAgentAccountProvisioning(held.op);
+    let reached = false;
+    const answered = gate(unsignedRequest("GET", "/Health"), () => {
+      reached = true;
+      return new Response("ok", { status: 200 });
+    }).then((res) => res.status);
+    const outcome = await Promise.race([answered, ticks(500).then(() => "still held")]);
+    expect(outcome, "the public route was answered while provisioning was still running").toBe(200);
+    expect(reached).toBe(true);
+    expect(store.users, "provisioning had not finished when the route was answered").toEqual([]);
+    held.release();
+    await provisioning;
+    await answered;
+    expect(store.users.map((u) => u.username)).toEqual(["flair-agent"]);
   }, 10_000);
 
   it("a non-admin request is held at most the wait limit, then served", async () => {
