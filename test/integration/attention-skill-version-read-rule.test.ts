@@ -230,7 +230,7 @@ beforeAll(async () => {
   readableRestIds = await attentionMemoryIds(B);
   readableMcpIds = await attentionMemoryIdsMcp();
 
-  // A then updates the lineage to v4 (private).
+  // A then updates the lineage to v4, a version B may not read.
   v4Id = (await putSkill(A, v3Id, `${MARKER}-v4`, "private")).id;
   expect(v4Id).not.toBe(v3Id);
 
@@ -275,8 +275,8 @@ describe("attention skill-version read rule", () => {
   }, 30_000);
 
   test("Memory get and search omit retained versions the reader may not read", () => {
-    expect(privateGetStatus, "the by-id read of v2 is denied once v4 is private").toBe(404);
-    expect(privateSearchIds, "the collection read omits v2 once v4 is private").not.toContain(v2Id);
+    expect(privateGetStatus, "the by-id read of v2 is denied once the current version is one B may not read").toBe(404);
+    expect(privateSearchIds, "the collection read omits v2 once the current version is one B may not read").not.toContain(v2Id);
     expect(expiredGetStatus, "the by-id read of an expired current version is denied").toBe(404);
     expect(expiredSearchIds, "the collection read omits an expired current version").not.toContain(EXPIRED_ID);
   }, 30_000);
