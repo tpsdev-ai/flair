@@ -51,6 +51,14 @@
  *      single-entry matching path; the class rule in 6b applies to it too.
  *   6b. CLASS PER SOURCE — `vendor-pinned` is refused on `bun`: bun.lock
  *      resolves through this repository's root overrides.
+ *   6d. BUN BINDING — an entry naming `bun` has sources exactly ["bun"] and
+ *      states `bunCopies`, the bun.lock rows it was reviewed against. A `bun
+ *      audit` advisory is admitted only when that statement equals, in both
+ *      directions, every bun.lock registry row (key and exact version) whose
+ *      package is the advisory's, and at least one stated version is inside
+ *      the advisory's range. bun.lock is read before matching, even when Bun
+ *      reports nothing;
+ *      a lockfile outside the grammar `bunLockInventory` accepts stops the run.
  *   6c. NPM-INSTALL CHAIN BINDING — a non-vendor-pinned npm-install
  *      exception names one dependency chain and an exact version. The chain
  *      must resolve inside the install prefix through package directories with
@@ -77,6 +85,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { parseJsonText } from "./lib/audit-jsonc.mjs";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ALLOWLIST_PATH = join(REPO_ROOT, ".github", "audit-allowlist.json");
@@ -193,22 +202,48 @@ const warn = (m) => warnings.push(m);
  * ------------------------------------------------------------------ */
 
 function parseVersion(v) {
-  const [core, pre = ""] = String(v).trim().replace(/^v/, "").split("-");
-  const parts = core.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  return { parts: [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0], pre };
+  // Build metadata (after the first "+") is ignored; the prerelease is everything after the first "-".
+  const text = String(v).trim().replace(/^v/, "").split("+")[0];
+  const dash = text.indexOf("-");
+  const core = dash === -1 ? text : text.slice(0, dash);
+  const pre = dash === -1 ? "" : text.slice(dash + 1);
+  // Core components are BigInts, so a value above 2^53 keeps its precision.
+  const parts = core.split(".").map((n) => BigInt(/^\s*(\d+)/.exec(n)?.[1] ?? 0));
+  return { parts: [parts[0] ?? 0n, parts[1] ?? 0n, parts[2] ?? 0n], pre: pre === "" ? [] : pre.split(".") };
 }
 
-function compareVersions(a, b) {
+const NUMERIC_IDENTIFIER = /^\d+$/;
+
+/** SemVer 2.0.0 section 11 precedence of two prerelease identifier lists ([] = no prerelease). */
+function comparePrerelease(a, b) {
+  // A prerelease sorts below its own release (1.0.0-rc < 1.0.0).
+  if (a.length === 0 || b.length === 0) return a.length === b.length ? 0 : a.length === 0 ? 1 : -1;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    const xNumeric = NUMERIC_IDENTIFIER.test(x);
+    const yNumeric = NUMERIC_IDENTIFIER.test(y);
+    if (xNumeric && yNumeric) {
+      const [bx, by] = [BigInt(x), BigInt(y)];
+      if (bx !== by) return bx < by ? -1 : 1;
+    } else if (xNumeric !== yNumeric) {
+      return xNumeric ? -1 : 1;
+    } else {
+      return x < y ? -1 : 1;
+    }
+  }
+  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
+}
+
+/** -1, 0 or 1 as `a` sorts below, equal to or above `b` by SemVer 2.0.0 precedence. */
+export function compareVersions(a, b) {
   const va = parseVersion(a);
   const vb = parseVersion(b);
   for (let i = 0; i < 3; i++) {
     if (va.parts[i] !== vb.parts[i]) return va.parts[i] < vb.parts[i] ? -1 : 1;
   }
-  // A prerelease sorts below its own release (1.0.0-rc < 1.0.0).
-  if (va.pre && !vb.pre) return -1;
-  if (!va.pre && vb.pre) return 1;
-  if (va.pre === vb.pre) return 0;
-  return va.pre < vb.pre ? -1 : 1;
+  return comparePrerelease(va.pre, vb.pre);
 }
 
 function satisfiesComparator(version, comparator) {
@@ -531,6 +566,16 @@ function loadAllowlist() {
   } catch (e) {
     throw new Error(`cannot read allowlist at .github/audit-allowlist.json: ${e.message}`);
   }
+  // JSON.parse keeps the last of two equal keys; the reviewed text is refused instead.
+  try {
+    parseJsonText(raw);
+  } catch (e) {
+    throw new Error(
+      e.code === "DUPLICATE_KEY"
+        ? `.github/audit-allowlist.json has a duplicate key: ${e.message}`
+        : `.github/audit-allowlist.json is not valid JSON: ${e.message}`,
+    );
+  }
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -541,6 +586,187 @@ function loadAllowlist() {
     throw new Error(`.github/audit-allowlist.json must have an "entries" array`);
   }
   return parsed;
+}
+
+/* ------------------------------------------------------------------ *
+ * bun.lock — the rows a Bun exception is bound to                    *
+ * ------------------------------------------------------------------ */
+
+/** The top-level bun.lock keys the gate reads. */
+const BUN_LOCK_KEYS = new Set(["lockfileVersion", "configVersion", "workspaces", "packages", "trustedDependencies", "overrides"]);
+
+/** An overrides value: a non-blank spec string, or a map of them. */
+function isOverrideSpec(value) {
+  if (typeof value === "string") return value.trim() !== "";
+  return isObject(value) && Object.values(value).every(isOverrideSpec);
+}
+
+/**
+ * bun.lock text as `{ rows, byPackage }`: `rows` maps every `packages` key to
+ * `{ name, version }` (a registry row) or `{ name, workspace }` (a workspace
+ * row); `byPackage` maps a package name to its registry rows' `{ key, version }`.
+ * A row's package name is its tuple text before the last `@`; keys are kept
+ * whole. Throws, naming the input, on anything else: lockfileVersion other
+ * than 3 or configVersion other than 1, another top-level key, workspaces
+ * without a root or without a name (or, below the root, a version),
+ * trustedDependencies that are not package names, overrides that are not
+ * specs or maps of them, and a row other than
+ * `["<name>@<exact version>", "", {metadata}, "<integrity>"]` or a
+ * `["<name>@workspace:<path>"]` whose path and name are in `workspaces`.
+ */
+export function bunLockInventory(text) {
+  let lock;
+  try {
+    lock = parseJsonText(text, { jsonc: true });
+  } catch (e) {
+    throw new Error(e.code === "DUPLICATE_KEY" ? `bun.lock has a duplicate key: ${e.message}` : `bun.lock is not valid JSONC: ${e.message}`);
+  }
+  if (!isObject(lock)) throw new Error(`bun.lock must be an object (found ${jsonShapeOf(lock)})`);
+  for (const key of Object.keys(lock)) {
+    if (!BUN_LOCK_KEYS.has(key)) throw new Error(`bun.lock has the unsupported top-level key ${JSON.stringify(key)}`);
+  }
+  if (lock.lockfileVersion !== 3) {
+    throw new Error(`bun.lock has the unsupported lockfileVersion ${JSON.stringify(lock.lockfileVersion)} (expected 3)`);
+  }
+  if (lock.configVersion !== 1) {
+    throw new Error(`bun.lock has the unsupported configVersion ${JSON.stringify(lock.configVersion)} (expected 1)`);
+  }
+  const { workspaces, packages } = lock;
+  if (!isObject(workspaces)) throw new Error(`bun.lock "workspaces" must be an object (found ${jsonShapeOf(workspaces)})`);
+  if (!Object.hasOwn(workspaces, "")) throw new Error('bun.lock "workspaces" has no root ("") workspace');
+  for (const [path, workspace] of Object.entries(workspaces)) {
+    if (!isObject(workspace) || typeof workspace.name !== "string" || workspace.name.trim() === "") {
+      throw new Error(`bun.lock workspace ${JSON.stringify(path)} must be an object with a non-blank "name"`);
+    }
+    if (path !== "" && (typeof workspace.version !== "string" || workspace.version.trim() === "")) {
+      throw new Error(`bun.lock workspace ${JSON.stringify(path)} must have a non-blank "version"`);
+    }
+  }
+  const trusted = lock.trustedDependencies;
+  if (trusted !== undefined && !(Array.isArray(trusted) && trusted.every(isChainPackageName))) {
+    throw new Error(`bun.lock "trustedDependencies" must be an array of package names (found ${jsonShapeOf(trusted)})`);
+  }
+  if (lock.overrides !== undefined && !(isObject(lock.overrides) && Object.values(lock.overrides).every(isOverrideSpec))) {
+    throw new Error('bun.lock "overrides" must map package names to spec strings or to maps of them');
+  }
+  if (!isObject(packages)) throw new Error(`bun.lock "packages" must be an object (found ${jsonShapeOf(packages)})`);
+
+  const rows = new Map();
+  const byPackage = new Map();
+  for (const [key, row] of Object.entries(packages)) {
+    const where = `bun.lock packages row ${JSON.stringify(key)}`;
+    if (!Array.isArray(row) || (row.length !== 1 && row.length !== 4) || typeof row[0] !== "string") {
+      throw new Error(`${where} has an unsupported shape (${Array.isArray(row) ? `a ${row.length}-element array` : jsonShapeOf(row)})`);
+    }
+    const at = row[0].lastIndexOf("@");
+    const name = at > 0 ? row[0].slice(0, at) : "";
+    if (!isChainPackageName(name)) throw new Error(`${where} names no package@resolution in ${JSON.stringify(row[0])}`);
+    const resolution = row[0].slice(at + 1);
+    if (row.length === 1) {
+      if (!resolution.startsWith("workspace:")) {
+        throw new Error(`${where} is a one-element row that is not a workspace reference (${JSON.stringify(row[0])})`);
+      }
+      const path = resolution.slice("workspace:".length);
+      if (!Object.hasOwn(workspaces, path)) {
+        throw new Error(`${where} references workspace ${JSON.stringify(path)}, which bun.lock "workspaces" does not have`);
+      }
+      if (workspaces[path].name !== name) {
+        throw new Error(`${where} names ${JSON.stringify(name)}, but workspace ${JSON.stringify(path)} is ${JSON.stringify(workspaces[path].name)}`);
+      }
+      rows.set(key, { name, workspace: path });
+      continue;
+    }
+    if (row[1] !== "") throw new Error(`${where} has the second field ${JSON.stringify(row[1])} (expected "")`);
+    if (!isObject(row[2])) throw new Error(`${where} has metadata that is not an object (found ${jsonShapeOf(row[2])})`);
+    if (typeof row[3] !== "string" || row[3].trim() === "") throw new Error(`${where} has no integrity string`);
+    if (!isExactVersion(resolution)) {
+      throw new Error(`${where} resolves ${JSON.stringify(row[0])}, which is not an exact registry version`);
+    }
+    rows.set(key, { name, version: resolution });
+    if (!byPackage.has(name)) byPackage.set(name, []);
+    byPackage.get(name).push({ key, version: resolution });
+  }
+  return { rows, byPackage };
+}
+
+/** Reads `repoRoot`'s bun.lock into `bunLockInventory`'s shape; refuses a bun.lockb beside it. */
+export function readBunLock(repoRoot = REPO_ROOT) {
+  const binaryPath = join(repoRoot, "bun.lockb");
+  let binaryPresent = true;
+  try {
+    lstatSync(binaryPath);
+  } catch (e) {
+    if (e?.code !== "ENOENT") throw new Error(`cannot check for ${binaryPath}: ${e.message}`);
+    binaryPresent = false;
+  }
+  if (binaryPresent) {
+    throw new Error(`${binaryPath} is present; the gate reads only the text bun.lock and refuses a binary lockfile beside it`);
+  }
+  const lockPath = join(repoRoot, "bun.lock");
+  let text;
+  try {
+    text = readFileSync(lockPath, "utf8");
+  } catch (e) {
+    throw new Error(`cannot read ${lockPath}: ${e.message}`);
+  }
+  return bunLockInventory(text);
+}
+
+/** The remedy every Bun binding refusal names. */
+const BUN_BINDING_REMEDY = "Restore the reviewed lockfile, fix the dependency, or submit a reviewed replacement exception.";
+
+/** One comparator of the syntax `isVulnerable` evaluates. */
+const SUPPORTED_COMPARATOR = /^(?:>=|<=|>|<|=)?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+/**
+ * Problems binding a `bun audit` advisory to `entry`'s bunCopies, against the
+ * `inventory` bunLockInventory returned. Bound when the stated `{ key, version }`
+ * pairs equal, in both directions, the registry rows of the advisory's package,
+ * and at least one stated version is inside the advisory's vulnerable range.
+ * Returns an empty array when bound.
+ */
+export function bunBindingProblems(adv, entry, inventory) {
+  const problem = (detail) => `bun binding refused for ${adv.ghsa} (${adv.package}): ${detail}. ${BUN_BINDING_REMEDY}`;
+  const stated = entry?.bunCopies;
+  if (
+    !Array.isArray(stated) || stated.length === 0 ||
+    !stated.every((copy) => isObject(copy) && typeof copy.key === "string" && typeof copy.version === "string")
+  ) {
+    return [problem(`bunCopies: expected a non-empty array of {key, version}, observed ${jsonShapeOf(stated)}`)];
+  }
+  const problems = [];
+  const observed = inventory.byPackage.get(adv.package) ?? [];
+  if (observed.length === 0) problems.push(problem(`bun.lock rows: expected at least one ${adv.package} row, observed none`));
+  const statedKeys = new Set();
+  for (const { key, version } of stated) {
+    statedKeys.add(key);
+    const row = inventory.rows.get(key);
+    const label = `key ${JSON.stringify(key)}`;
+    if (!row) {
+      problems.push(problem(`${label}: expected ${version}, observed no bun.lock row`));
+    } else if (row.workspace !== undefined) {
+      problems.push(problem(`${label}: expected ${adv.package}@${version}, observed workspace ${row.name} (workspace:${row.workspace}), wrong resolved package`));
+    } else if (row.name !== adv.package) {
+      problems.push(problem(`${label}: expected ${adv.package}@${version}, observed ${row.name}@${row.version}, wrong resolved package`));
+    } else if (row.version !== version) {
+      problems.push(problem(`${label}: expected ${version}, observed ${row.version}`));
+    }
+  }
+  for (const { key, version } of observed) {
+    if (!statedKeys.has(key)) problems.push(problem(`key ${JSON.stringify(key)}: expected no row (not stated), observed ${version}`));
+  }
+  const range = adv.vulnerableVersions;
+  const comparators = typeof range === "string" ? range.trim().split(/\s+/).filter(Boolean) : [];
+  if (comparators.length === 0) {
+    problems.push(problem(`vulnerable range: expected a comparator set, observed ${JSON.stringify(range)}`));
+  } else if (!comparators.every((c) => SUPPORTED_COMPARATOR.test(c))) {
+    problems.push(problem(`vulnerable range: expected space-separated comparators, observed ${JSON.stringify(range)}`));
+  } else if (!stated.some(({ version }) => isVulnerable(version, range))) {
+    problems.push(problem(
+      `vulnerable range: expected a stated version inside ${JSON.stringify(range)}, observed ${stated.map(({ version }) => version).join(", ")}`,
+    ));
+  }
+  return problems;
 }
 
 /* ------------------------------------------------------------------ *
@@ -857,6 +1083,35 @@ export function overCapApprovalProblems(entry, today, cap) {
   return problems;
 }
 
+/**
+ * Problems with a bunCopies statement: a non-empty array of objects with
+ * exactly `key` (a non-blank string, unique in the statement) and `version`
+ * (an exact version).
+ */
+function bunCopiesStatementProblems(copies) {
+  if (!Array.isArray(copies) || copies.length === 0) {
+    return ['an entry naming source "bun" must state "bunCopies", a non-empty array of {"key", "version"}: the bun.lock rows it was reviewed against'];
+  }
+  const problems = [];
+  const keys = new Set();
+  copies.forEach((copy, k) => {
+    const at = `"bunCopies[${k}]"`;
+    if (!isObject(copy) || Object.keys(copy).length !== 2 || !Object.hasOwn(copy, "key") || !Object.hasOwn(copy, "version")) {
+      problems.push(`${at} must be an object with exactly "key" and "version"`);
+      return;
+    }
+    if (typeof copy.key !== "string" || copy.key.trim() === "") {
+      problems.push(`${at}.key must be a non-blank bun.lock row key`);
+    } else if (keys.has(copy.key)) {
+      problems.push(`${at}.key ${JSON.stringify(copy.key)} is stated twice`);
+    } else {
+      keys.add(copy.key);
+    }
+    if (!isExactVersion(copy.version)) problems.push(`${at}.version must be an exact version, not ${JSON.stringify(copy.version)}`);
+  });
+  return problems;
+}
+
 export function validateAllowlist(allowlist, today, enforcedCaps) {
   const problems = [];
   const caps = enforcedCaps ?? lifetimeCapsFromPolicy(allowlist, problems);
@@ -930,6 +1185,13 @@ export function validateAllowlist(allowlist, today, enforcedCaps) {
             `repository's root overrides, so the bun copy is not in a tree we do not control. Give the bun ` +
             `copy its own entry classed remediation-available or no-patch-published.`,
         );
+      }
+      // A Bun exception is bound to the bun.lock rows it states (check 6d).
+      if (entry.sources.includes("bun")) {
+        if (entry.sources.length !== 1) {
+          problems.push(`${where}: an entry naming source "bun" must have sources exactly ["bun"]; give each other source its own entry.`);
+        }
+        for (const p of bunCopiesStatementProblems(entry.bunCopies)) problems.push(`${where}: ${p}`);
       }
     }
     if (npmInstallBindingRequired(entry)) {
@@ -2068,6 +2330,15 @@ async function main() {
     console.error("  The gate fails closed: an audit that cannot run is not an audit that passed.\n");
     process.exit(1);
   }
+  // Read before matching, whatever `bun audit` reported.
+  let bunLock;
+  try {
+    bunLock = readBunLock(REPO_ROOT);
+  } catch (e) {
+    console.error(`\n  DEPENDENCY AUDIT GATE: FAILED TO READ bun.lock\n\n  ${e.message}\n`);
+    console.error("  The gate fails closed: a Bun exception is admitted only against the bun.lock rows it states.\n");
+    process.exit(1);
+  }
 
   advisories.sort(
     (a, b) =>
@@ -2108,8 +2379,9 @@ async function main() {
   const blocked = [];
 
   /**
-   * The checks every covering entry passes: package, severity, expiry, and the
-   * vendor-pinned and harper evidence for its source. `chainChecked` skips the
+   * The checks every covering entry passes: package, severity, expiry, the Bun
+   * binding for a bun advisory, and the vendor-pinned and harper evidence for
+   * its source. `chainChecked` skips the
    * consumer-install chain check when the caller already matched the node.
    * `index` is set when the entry's GHSA has sibling entries; diagnostics then
    * name the entry. Records each failure; returns whether the entry admits the
@@ -2142,6 +2414,15 @@ async function main() {
           `      A human must now re-decide: fix it, or re-justify with a new date.`,
       );
       return false;
+    }
+
+    // Check 6d, on every route. A throw is not caught here: it ends the run.
+    if (adv.source === "bun") {
+      const bindingProblems = bunBindingProblems(adv, entry, bunLock);
+      if (bindingProblems.length) {
+        for (const problem of bindingProblems) fail(problem);
+        return false;
+      }
     }
 
     if (entry.class === "vendor-pinned" && adv.source !== "bun" && !chainChecked) {
