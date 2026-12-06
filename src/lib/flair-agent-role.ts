@@ -203,12 +203,10 @@ function flairAgentRoleRows(roles: unknown): any[] {
 
 /** JSON with every object's keys in sorted order, so key order does not matter. */
 function canonicalJson(value: unknown): string {
-  return JSON.stringify(value, (_key, val) => {
-    if (val === null || typeof val !== "object" || Array.isArray(val)) return val;
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(val).sort()) sorted[key] = (val as Record<string, unknown>)[key];
-    return sorted;
-  });
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
+  const obj = value as Record<string, unknown>;
+  return "{" + Object.keys(obj).filter((k) => obj[k] !== undefined).sort().map((k) => JSON.stringify(k) + ":" + canonicalJson(obj[k])).join(",") + "}";
 }
 
 function grantsMatch(roleRow: any): boolean {
