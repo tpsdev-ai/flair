@@ -132,6 +132,14 @@ describe("the launches init builds", () => {
     expect(JSON.parse(direct.setConfig)).toEqual({ rootPath: "/tmp/flair-s0", authentication: { authorizeLocal: false, enableSessions: true } });
   });
 
+  test("an exact-case HARPER_SET_CONFIG in the base environment keeps its position", () => {
+    const direct = buildInitDirectLaunch({
+      config: { rootPath: "/tmp/flair-s0" },
+      env: { BEFORE: "before", HARPER_SET_CONFIG: "{}", AFTER: "after" },
+    });
+    expect(Object.keys(direct.env)).toEqual(["BEFORE", "HARPER_SET_CONFIG", "AFTER", "AUTHENTICATION_AUTHORIZELOCAL", "AUTHENTICATION_ENABLESESSIONS"]);
+  });
+
   test("an inherited own __proto__ key stays an own property on a null-prototype launch environment", () => {
     const inherited: Record<string, string | undefined> = Object.create(null);
     Object.defineProperty(inherited, "__proto__", { value: "inherited", enumerable: true, writable: true, configurable: true });
