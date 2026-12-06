@@ -31,7 +31,8 @@ import { probeInstance } from "../probe.js";
 import * as render from "../render.js";
 import { FLAIR_PKG_NAME, primeVersionCheckCache, probeInstanceVersion } from "../version-check.js";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, type Stats } from "node:fs";
 
 import { join, resolve, sep } from "node:path";
 import { createTar } from "../lib/tar-limits.js";
@@ -457,6 +458,56 @@ function upgradeSnapshotFileName(): string {
 }
 
 /**
+ * Test seam for createDataSnapshot's temporary-file steps: the file name, the
+ * close, the size read and the removal. Production never sets it.
+ */
+export interface DataSnapshotFsHooks {
+  tempName?: () => string;
+  close?: (fd: number) => void;
+  statSize?: (path: string) => number;
+  unlink?: (path: string) => void;
+}
+
+let dataSnapshotFsForTests: DataSnapshotFsHooks | null = null;
+
+export function setDataSnapshotFsForTests(hooks: DataSnapshotFsHooks | null): void {
+  dataSnapshotFsForTests = hooks;
+}
+
+/**
+ * Create `snapshotRoot` (mode 0700) when it is missing, and refuse it when it
+ * is a symbolic link or not a directory, or, where process.getuid exists, is
+ * owned by another user or writable by group or others: a user who can write
+ * the directory could replace the temporary file before tar reopens it by
+ * path. The refusal names the path, its owner and mode, and the fix.
+ */
+function ensureSafeSnapshotRoot(snapshotRoot: string): void {
+  let st: Stats;
+  try {
+    st = lstatSync(snapshotRoot);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    mkdirSync(snapshotRoot, { recursive: true, mode: 0o700 });
+    st = lstatSync(snapshotRoot);
+  }
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const refuse = (problem: string, fix: string): Error =>
+    new Error(
+      `refusing snapshot directory "${snapshotRoot}" (owner uid ${st.uid}, mode ${(st.mode & 0o777).toString(8).padStart(3, "0")}): ${problem}; ${fix}`,
+    );
+  if (st.isSymbolicLink()) {
+    throw refuse("it is a symbolic link", `remove the link and run mkdir -m 700 "${snapshotRoot}"`);
+  }
+  if (!st.isDirectory()) throw refuse("it is not a directory", "move it aside so the next snapshot can create the directory");
+  if (uid !== undefined && st.uid !== uid) {
+    throw refuse(`it is not owned by the current user (uid ${uid})`, "move it aside so the next snapshot can create one you own");
+  }
+  if (uid !== undefined && (st.mode & 0o022) !== 0) {
+    throw refuse("it is writable by group or others", `run chmod 700 "${snapshotRoot}"`);
+  }
+}
+
+/**
  * Snapshot `dataDir` (normally ~/.flair/data) into a timestamped tar.gz
  * under ~/.flair/upgrade-snapshots/.
  *
@@ -493,8 +544,20 @@ export async function createDataSnapshot(
   dataDir: string,
   snapshotRoot: string = UPGRADE_SNAPSHOT_ROOT,
 ): Promise<{ path: string; bytes: number }> {
-  mkdirSync(snapshotRoot, { recursive: true, mode: 0o700 });
-  const snapshotPath = join(snapshotRoot, upgradeSnapshotFileName());
+  // An empty path would resolve to the current directory; refuse it.
+  if (snapshotRoot === "") throw new Error("refusing an empty snapshot directory path; pass the directory to write the snapshot to");
+  // Normalized once, so the path checked below is the path written to.
+  const root = resolve(snapshotRoot);
+  ensureSafeSnapshotRoot(root);
+  const snapshotPath = join(root, upgradeSnapshotFileName());
+  // Pack into a temporary file in the same directory (same
+  // filesystem, so the rename below is atomic) and only publish it under the
+  // snapshot name once packing succeeds. The `.partial-` prefix keeps it out
+  // of the `flair-data-*.tar.gz` names that list and prune read.
+  const tempPath = join(root, dataSnapshotFsForTests?.tempName?.() ?? `.partial-${randomBytes(8).toString("hex")}`);
+  const closeTemp = dataSnapshotFsForTests?.close ?? closeSync;
+  const statSize = dataSnapshotFsForTests?.statSize ?? ((path: string) => statSync(path).size);
+  const unlinkTemp = dataSnapshotFsForTests?.unlink ?? unlinkSync;
   // realpath, not just resolve() — on macOS (and some Linux distros) the
   // system temp dir itself sits behind a symlink (/tmp -> /private/tmp), so
   // a plain lexical resolve() of `dataDir` would never equal the realpath()
@@ -540,10 +603,46 @@ export async function createDataSnapshot(
   // `dataDir`) — this only affects symlink target text, restoring it
   // verbatim, which is exactly what a same-host restore into the original
   // ~/.flair/data path needs.
-  await createTar({ gzip: true, cwd: resolvedDataDir, file: snapshotPath, filter, preservePaths: true }, ["."]);
-  // Owner-only — the archive can contain 0600 key/admin-pass material.
-  chmodSync(snapshotPath, 0o600);
-  return { path: snapshotPath, bytes: statSync(snapshotPath).size };
+  // Set immediately after openSync creates the temporary file; cleared once it is renamed.
+  let tempCreated = false;
+  try {
+    // The temporary file is created exclusively (`wx`) with mode 0600 before
+    // any data is written; tar then writes the archive to that path by name,
+    // and the file is renamed to its final name. After the descriptor from that
+    // create is closed, tar writes by path, and the size read, the rename and
+    // any cleanup also use the path, so this does not protect against a
+    // directory on the path being replaced during the write. createDataSnapshot
+    // checks only the snapshot directory itself; it does not check the
+    // directories above it.
+    const fd = openSync(tempPath, "wx", 0o600);
+    tempCreated = true;
+    closeTemp(fd);
+    await createTar({ gzip: true, cwd: resolvedDataDir, file: tempPath, filter, preservePaths: true }, ["."]);
+    // Size from the temporary file, so the rename is the last step that can fail.
+    const bytes = statSize(tempPath);
+    renameSync(tempPath, snapshotPath);
+    tempCreated = false;
+    return { path: snapshotPath, bytes };
+  } catch (err) {
+    // A failed pack must leave no snapshot-named partial behind. On a failure
+    // after this call has created the temporary file, including a failed close,
+    // createDataSnapshot unlinks the temporary path; a failed removal is reported
+    // with its path. A file already at the temporary path (EEXIST) is left
+    // untouched.
+    if (tempCreated) {
+      try {
+        unlinkTemp(tempPath);
+      } catch (cleanupErr) {
+        const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+        throw new AggregateError(
+          [err, cleanupErr],
+          `${message(err)} (and the temporary file ${tempPath} could not be removed: ${message(cleanupErr)})`,
+          { cause: err },
+        );
+      }
+    }
+    throw err;
+  }
 }
 
 /**
