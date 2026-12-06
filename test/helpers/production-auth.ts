@@ -28,11 +28,12 @@
  * literal may read require, Bun, exec, execSync, execFile, execFileSync, fork,
  * spawnSync, createRequire or getBuiltinModule, and no string literal outside
  * the import in A may contain child_process or worker_threads. (D) Exactly one
- * accepted call is the MCP smoke call, an AST shape where only the order of
- * the two option properties and of the two named env properties may vary, and
- * the sole process.env spread comes first; identifier and string-literal
- * property names are both accepted. Only that call is exempt from the check
- * that argument 2's env is buildInitDirectLaunch's.
+ * accepted call is the MCP smoke call. It checks the callee names, the
+ * argument and property counts, each property's name and value expression, and
+ * the single leading `...process.env` spread; property order and quoted or
+ * unquoted property names may vary, and type arguments are not checked. Only
+ * that call is exempt from the check that argument 2's env is
+ * buildInitDirectLaunch's.
  * The guard checks the launch sites in this file against an accidental
  * unauthenticated launch; it does not sandbox adversarial code.
  * The launchd HARPER_SET_CONFIG is initHarperSetConfig's string handed
@@ -433,7 +434,8 @@ interface ImportShape {
 }
 
 /**
- * Rule A: the file has exactly one `import { spawn } from "node:child_process"`, with one named specifier, no rename and no
+ * Rule A: among top-level static import, import-equals and export-from declarations, and every dynamic import() call, the
+ * file has exactly one `import { spawn } from "node:child_process"`, with one named specifier, no rename and no
  * type-only form, and no import or re-export of node:worker_threads, worker_threads, node:module or module.
  */
 function importShapeFindings(p: Parsed): ImportShape {
@@ -584,9 +586,9 @@ function bannedNameFindings(p: Parsed, allowedImport: ts.StringLiteral | undefin
 
 /**
  * Rule D: `call` is the MCP smoke call when it is `spawn("npx", ["-y", mcpServerSpec()], { env: { ...process.env,
- * FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl }, stdio: ["pipe", "pipe", "pipe"] })`, an AST shape where only the order
- * of the two option properties and of the two named env properties may vary, and the sole process.env spread comes first;
- * identifier and string-literal property names are both accepted.
+ * FLAIR_AGENT_ID: agentId, FLAIR_URL: httpUrl }, stdio: ["pipe", "pipe", "pipe"] }). It checks the callee names, the
+ * argument and property counts, each property's name and value expression, and the single leading `...process.env`
+ * spread; property order and quoted or unquoted property names may vary, and type arguments are not checked.
  */
 function isMcpSmokeCall(call: ts.CallExpression): boolean {
   if (!ts.isIdentifier(call.expression) || call.expression.text !== "spawn") return false;
@@ -871,7 +873,7 @@ function plistWriterFindings(p: Parsed): string[] {
 
 /**
  * Findings, each naming a file (and the line when it is anchored to a node),
- * against init's launch sites: in init.ts, rules A-D below, and every accepted
+ * against init's launch sites: in init.ts, rules A-D above, and every accepted
  * spawn call except the one MCP smoke call takes buildInitDirectLaunch's
  * environment (directly or spread into one object with no authentication input
  * added); the launchd HARPER_SET_CONFIG is initHarperSetConfig's string and is
