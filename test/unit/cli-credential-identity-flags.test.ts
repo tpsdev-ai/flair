@@ -13,7 +13,7 @@
 //      and honors FLAIR_AGENT_ID without `--agent`. Commander never gets
 //      to say "required option '--agent <id>' not specified".
 
-import { describe, test, expect, it } from "bun:test";
+import { afterEach, describe, test, expect, it } from "bun:test";
 import { chmodSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,7 @@ import { spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { program, SHARED_CREDENTIAL_FLAGS, SHARED_IDENTITY_FLAGS } from "../../src/cli";
 import { childOverranDeadline } from "../helpers/child-deadline.js";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 function findCommand(root: { commands: readonly { name: () => string }[] }, path: string[]): any {
   let node: any = root;
@@ -93,8 +94,13 @@ describe("flair#1106 — sibling commands share one credential flag surface", ()
 
 type Capture = { method?: string; path?: string; body?: any; authorization?: string };
 
+// The CLI talks to a Harper-shaped front that relays to the mock, so the
+// credential guard (flair#3232) proves the endpoint the admin credential goes to.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
+
 function startMockServer(onRequest: (cap: Capture) => void): Promise<{ server: Server; url: string }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
       let body = "";
       req.on("data", (c) => (body += c));
@@ -111,9 +117,15 @@ function startMockServer(onRequest: (cap: Capture) => void): Promise<{ server: S
         res.end(JSON.stringify({ ok: true }));
       });
     });
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(0, "127.0.0.1", async () => {
       const port = (server.address() as any).port;
-      resolve({ server, url: `http://127.0.0.1:${port}` });
+      // A front that fails to start rejects the setup and closes the mock (nothing else owns it yet).
+      try {
+        resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`) });
+      } catch (err) {
+        server.close();
+        reject(err);
+      }
     });
   });
 }

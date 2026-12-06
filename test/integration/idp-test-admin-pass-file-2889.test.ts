@@ -1,8 +1,14 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnCli } from "../helpers/build-cli-once.ts";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
+
+// The stub is reached through a Harper-shaped front, so the CLI's credential
+// guard (flair#3232) proves the endpoint and the stub sees every request.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
 
 for (const status of [200, 401]) {
   test(`idp test receives HTTP ${status} with file credentials on the wire`, async () => {
@@ -32,7 +38,7 @@ for (const status of [200, 401]) {
         .filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key) && key !== "ROOTPATH"));
       Object.assign(env, {
         HOME: home, USERPROFILE: home,
-        FLAIR_URL: `http://127.0.0.1:${server.port}`,
+        FLAIR_URL: await fronts.front(`http://127.0.0.1:${server.port}`),
         FLAIR_TOKEN: "ambient-token", FLAIR_ADMIN_PASS: "ambient-password", FLAIR_ADMIN_USER: "ambient-user",
         FLAIR_AGENT_ID: "ambient-agent",
       });

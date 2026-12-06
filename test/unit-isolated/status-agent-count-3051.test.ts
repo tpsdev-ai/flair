@@ -111,7 +111,36 @@ mock.module("../../src/lib/instance-identity-row.js", () => ({
 }));
 mock.module("../../resources/Federation.js", () => ({ readAllInstanceRows: async () => [] }));
 mock.module("../../src/rem/scheduler.js", () => ({ queryActiveStateAsync: async () => false }));
-mock.module("../../src/lib/auth-resolve.js", () => ({ resolveAdminUser: () => "fixture" }));
+class FixtureApiHttpError extends Error {
+  readonly status: number;
+  constructor(status: number) { super(`HTTP ${status}`); this.status = status; }
+}
+mock.module("../../src/lib/auth-resolve.js", () => ({ ApiHttpError: FixtureApiHttpError, resolveAdminUser: () => "fixture" }));
+// flair#3232: status deep --bootstrap sends through the credential helper. This
+// test's subject is what status sends and prints, not the credential check, so
+// the stand-in sends as the helper does once the check has passed: the
+// credential status chose, as a Basic header, to the endpoint it named.
+mock.module("../../src/lib/instance-credential-send.js", () => ({
+  instanceRestRequest: async (
+    endpoints: { httpUrl: string },
+    credential: { user?: string; secret: string },
+    method: string,
+    path: string,
+    body: unknown,
+    opts: { onBodyText?: (text: string) => void } = {},
+  ) => {
+    const res = await fetch(`${endpoints.httpUrl}${path}`, {
+      method,
+      headers: { "Content-Type": "application/json", Authorization: `Basic ${Buffer.from(`${credential.user}:${credential.secret}`).toString("base64")}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    opts.onBodyText?.(text);
+    if (!res.ok) throw new FixtureApiHttpError(res.status);
+    try { return JSON.parse(text); } catch { return undefined; }
+  },
+  SignedFallbackOtherAgent: class extends Error {},
+}));
 mock.module("../../src/version-check.js", () => ({
   checkVersion: async () => ({}), formatVersionNudge: () => null, FLAIR_PKG_NAME: "fixture",
 }));
@@ -156,7 +185,7 @@ async function statusOutput(detail: Record<string, any>, args: string[]): Promis
     resolveSigningAgentId: () => ({ agentId: "agent-a", source: "flag" }),
     sortSoulKeyEntries: (byKey: Record<string, number>) => Object.entries(byKey ?? {}), defaultDataDir: () => HOME + "/data",
     readHarperConfig: () => null, readPortFromConfig: () => null, __pkgVersion: "fixture",
-    resolveHttpPort: () => 0, assessInstallTree: () => null,
+    resolveHttpPort: () => 0, assessInstallTree: () => null, credentialOpsUrl: () => undefined,
   });
   const program = new Command();
   register(program);

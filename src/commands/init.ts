@@ -21,6 +21,7 @@ import {
   resolveInitAdminPasswordSource,
 } from "../lib/init-admin-pass.js";
 import { canonicalLexicalPath } from "../lib/daemon-liveness.js";
+import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { mcpServerSpec, unpinnedSpecWarning } from "../lib/mcp-spec.js";
@@ -83,7 +84,8 @@ export type InitCli = {
   repointMainServiceUnit: (...args: any[]) => any;
   resolveHttpPort: (...args: any[]) => any;
   writeAdminPassFile: (...args: any[]) => any;
-  proveAdminPassAgainstInstance: (port: number, adminPass: string) => Promise<string | null>;
+  proveAdminPassAgainstInstance: (port: number, adminPass: string, opsUrl?: string) => Promise<string | null>;
+  loopbackOpsUrl: (opsNetworkPort: string | undefined) => string | undefined;
   resolveOpsBindHost: (...args: any[]) => any;
   resolveHttpBindFor: (...args: any[]) => any;
   resolveOpsPort: (...args: any[]) => any;
@@ -239,8 +241,12 @@ function writeAdminPassFile(...args: any[]): any {
   return cli.writeAdminPassFile(...args);
 }
 
-function proveAdminPassAgainstInstance(port: number, adminPass: string): Promise<string | null> {
-  return cli.proveAdminPassAgainstInstance(port, adminPass);
+function proveAdminPassAgainstInstance(port: number, adminPass: string, opsUrl?: string): Promise<string | null> {
+  return cli.proveAdminPassAgainstInstance(port, adminPass, opsUrl);
+}
+
+function loopbackOpsUrl(opsNetworkPort: string | undefined): string | undefined {
+  return cli.loopbackOpsUrl(opsNetworkPort);
 }
 
 function resolveOpsBindHost(...args: any[]): any {
@@ -1139,7 +1145,15 @@ addAdminPassOptions(
         process.exit(1);
       }
       if (alreadyRunning) {
-        const failure = await proveAdminPassAgainstInstance(httpPort, adminPass);
+        let failure: string | null;
+        try {
+          failure = await proveAdminPassAgainstInstance(httpPort, adminPass, loopbackOpsUrl(opsNetworkPortValue(opsBindHost, opsPort)));
+        } catch (err) {
+          // flair#3232: the credential guard refused; nothing was sent, so nothing is known about the credential.
+          if (!(err instanceof InstanceGuardRefusal)) throw err;
+          console.error(`Refusing to write ${adminPassPath}: ${err.message} No pass file was written; any existing file is unchanged.`);
+          process.exit(1);
+        }
         if (failure) {
           console.error(
             `Refusing to write ${adminPassPath}: ${failure} on port ${httpPort}. No pass file was written; any existing file is unchanged. ` +
