@@ -544,15 +544,23 @@ describe("agentAccountRefusalLine — the operator line for each state", () => {
     );
   });
 
-  it("a throwing lookup names the lookup's result", () => {
-    expect(agentAccountRefusalLine({ username: AGENT_USER }, new Error("the role could not be read"))).toBe(
-      "an agent request was refused: the flair-agent account is lookup failed. Remedy: see the lookup result at the end of this line Lookup result: the role could not be read",
+  it("a throwing lookup that is not Harper's inactive rejection is lookup failed with its message", () => {
+    expect(agentAccountRefusalLine({ username: AGENT_USER }, new Error("database connection inactive"))).toBe(
+      "an agent request was refused: the flair-agent account is lookup failed. Remedy: each request repeats the lookup; the lookup result at the end of this line names the error, and flair doctor reports whether the flair_agent role and an active flair-agent user are present Lookup result: database connection inactive",
     );
+  });
+
+  it("Harper's inactive-user rejection is the inactive line, with no lookup result", () => {
+    const line = agentAccountRefusalLine(null, Object.assign(new Error("Cannot complete request: User is inactive"), { statusCode: 401 }));
+    expect(line).toBe(
+      "an agent request was refused: the flair-agent account is inactive. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor reports why (for example, more than one role named flair_agent)",
+    );
+    expect(line).not.toContain(" Lookup result:");
   });
 
   it("a lookup that returns another user names that user", () => {
     expect(agentAccountRefusalLine({ active: true, username: "someone-else", role: { role: ROLE_NAME } }, null)).toBe(
-      "an agent request was refused: the flair-agent account is lookup failed. Remedy: see the lookup result at the end of this line Lookup result: returned user someone-else",
+      "an agent request was refused: the flair-agent account is lookup failed. Remedy: each request repeats the lookup; the lookup result at the end of this line names the error, and flair doctor reports whether the flair_agent role and an active flair-agent user are present Lookup result: returned user someone-else",
     );
   });
 

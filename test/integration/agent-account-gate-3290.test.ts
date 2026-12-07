@@ -496,7 +496,7 @@ describe("agentAccountState", () => {
   });
 
   test("Harper's inactive-user rejection is inactive", () => {
-    expect(agentAccountState(null, new Error("User inactive"))).toBe("inactive");
+    expect(agentAccountState(null, Object.assign(new Error("Cannot complete request: User is inactive"), { statusCode: 401 }))).toBe("inactive");
   });
 
   test("a lookup with no returned user or role is absent", () => {

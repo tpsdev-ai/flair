@@ -300,18 +300,20 @@ export function isProvisionedAgentAccount(user: unknown): boolean {
 /** Why a `flair-agent` lookup did not yield the provisioned account. */
 export type AgentAccountState = "lookup failed" | "absent" | "inactive" | "other role" | "other grants";
 
+// Harper 5.3.6's inactive-user rejection: USER_INACTIVE in
+// utility/errors/commonErrors.ts:116, raised by findAndValidateUser in
+// security/user.ts:585 with status 401.
+const HARPER_USER_INACTIVE_MESSAGE = "Cannot complete request: User is inactive";
+
 /**
  * The state of the account a refused agent request reports. A lookup that
- * threw is its own state, except Harper's inactive-user rejection, which is
- * `inactive`; a returned user not named `flair-agent` is `lookup failed` too.
- * Then: absent (no returned user or no role), inactive (a returned user with
- * `active !== true`, before any grant check), another role, or grants other
- * than this release's.
+ * threw is `lookup failed`, except Harper's inactive-user rejection (that
+ * exact message), which is `inactive`; a returned user not named `flair-agent`
+ * is `lookup failed`; then absent / inactive / other role / other grants.
  */
 export function agentAccountState(user: unknown, readError: unknown): AgentAccountState {
   if (readError !== null && readError !== undefined) {
-    const message = readError instanceof Error ? readError.message : String(readError);
-    return /inactive/i.test(message) ? "inactive" : "lookup failed";
+    return isHarperInactiveRejection(readError) ? "inactive" : "lookup failed";
   }
   if (user === null || typeof user !== "object") return "absent";
   const account = user as { active?: unknown; username?: unknown; role?: unknown };
@@ -323,13 +325,20 @@ export function agentAccountState(user: unknown, readError: unknown): AgentAccou
   return name === FLAIR_AGENT_ROLE_NAME ? "other grants" : "other role";
 }
 
+/** Whether `error` is Harper's inactive-user rejection. */
+function isHarperInactiveRejection(error: unknown): boolean {
+  if (!(error instanceof Error) || error.message !== HARPER_USER_INACTIVE_MESSAGE) return false;
+  const statusCode = (error as { statusCode?: unknown }).statusCode;
+  return statusCode === undefined || statusCode === 401;
+}
+
 /** The operator action logged for `state`. */
 export function agentAccountRemedy(state: AgentAccountState): string {
   switch (state) {
     case "absent":
       return "flair doctor reports why the account is missing (for example, more than one role named flair_agent); fix that, then flair restart creates the account at start";
     case "lookup failed":
-      return "see the lookup result at the end of this line";
+      return "each request repeats the lookup; the lookup result at the end of this line names the error, and flair doctor reports whether the flair_agent role and an active flair-agent user are present";
     case "inactive":
     case "other role":
     case "other grants":
