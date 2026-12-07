@@ -8,7 +8,7 @@
  * metadata-only snapshot, no content-hash gate (row-count + stamp
  * convergence only, same as `embedding-stamp`/`graph-heal`).
  *
- * WHY THIS EXISTS: `resources/Memory.ts`'s `defaultVisibilityForDurability`
+ * WHY THIS EXISTS: `resources/memory-visibility.ts`'s `defaultVisibilityForDurability`
  * (flair#509) only stamps `visibility` on a WRITE — a row that has sat
  * untouched since before that slice shipped has no `visibility` field at
  * all. `src/commands/federation.ts`'s federation push filter (`isFederationPrivateVisibility`)
@@ -25,24 +25,11 @@
  * becomes the empty set, and the existing filter (unchanged, zero new
  * behavior in it) is correct as-is for the cross-org case too.
  *
- * THE RULE (flair#509 — reused, not reinvented): `permanent`/`persistent`
- * durability -> `shared`; `standard`/`ephemeral` durability, OR durability
- * absent/unrecognised -> `private` (fail-safe: never widen access on a row
- * whose intent this migration cannot actually determine).
- * `deriveVisibilityFromDurability` below mirrors
- * `resources/Memory.ts`'s (unexported) `defaultVisibilityForDurability`
- * byte-for-byte. Deliberately DUPLICATED rather than imported: importing
- * `resources/Memory.ts` here would drag in its module-top-level
- * `export class Memory extends (databases as any).flair.Memory` — a class
- * EXTENDS that only resolves once a live Harper has already registered the
- * base `Memory` resource, which unit tests (no real Harper; see
- * `test/unit/migrations-visibility-backfill.test.ts`) cannot satisfy. Same
- * reasoning, same shape, as `src/commands/federation.ts`'s `isFederationPrivateVisibility`
- * duplicating `resources/memory-visibility.ts`'s `isPrivateVisibility`
- * rather than importing it (see that file's comment) — both are one-line,
- * pure, and load-bearing enough that a comment pointing at the canonical
- * definition is the safer contract than a shared import with a landmine
- * behind it. If this rule ever changes, both copies must change together.
+ * THE RULE (flair#509): `permanent`/`persistent` durability -> `shared`;
+ * `standard`/`ephemeral` durability, OR durability absent/unrecognised ->
+ * `private` (fail-safe: absent or unrecognised durability resolves to
+ * `private`). The migration applies
+ * `resources/memory-visibility.ts`'s `defaultVisibilityForDurability`.
  *
  * The per-id Memory lock shared with owner PUT/PATCH protects the missing-
  * visibility decision and write. Writers outside that lock are not serialized.
@@ -127,6 +114,7 @@ import { databases } from "harper";
 import { writeBackCommittedRow as writeBackCommittedRowImpl, type WriteBackFn } from "../write-back.js";
 import { txnPausePoint } from "../txn-pause-point.js";
 import { withMemoryWriteLockOnce } from "../memory-write-lock.js";
+import { defaultVisibilityForDurability } from "../memory-visibility.js";
 import { BatchOutcomeError, type Migration, type RunBatchResult } from "./types.js";
 
 export type BackfilledVisibility = "private" | "shared";
@@ -149,16 +137,12 @@ function defaultMemoryLockStore(): unknown {
 export const VISIBILITY_BACKFILL_ID = "visibility-backfill";
 
 /**
- * flair#509's rule, reused verbatim (see module doc for why this is a
- * deliberate duplicate of `resources/Memory.ts`'s
- * `defaultVisibilityForDurability` rather than an import). Total function —
- * every input maps to exactly one of the two valid outputs, and the
- * fail-safe branch (`private`) is the ELSE of the allowlist check, so any
- * absent/null/unrecognised/wrong-typed `durability` value falls into it by
- * construction, never needs its own case.
+ * flair#509's rule, applied via `resources/memory-visibility.ts`'s
+ * `defaultVisibilityForDurability`. Total function returning `private` or
+ * `shared`.
  */
 export function deriveVisibilityFromDurability(durability: unknown): BackfilledVisibility {
-  return durability === "permanent" || durability === "persistent" ? "shared" : "private";
+  return defaultVisibilityForDurability(durability);
 }
 
 /**
