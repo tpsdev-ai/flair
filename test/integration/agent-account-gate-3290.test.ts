@@ -284,7 +284,7 @@ describe("the agent account gate", () => {
     }
   });
 
-  test("a restart repairs a role with altered grants, and the same signed request then succeeds", async () => {
+  test("a restart repairs a role with altered grants, and a fresh signed request to the same path then succeeds", async () => {
     const roleId = await flairAgentRoleId();
     const altered = structuredClone(FLAIR_AGENT_PERMISSION);
     altered.flair.tables.Memory.read = false;
@@ -304,7 +304,7 @@ describe("the agent account gate", () => {
     expect(agentReads().length).toBeGreaterThan(before);
   }, RESTART_BUDGET_MS);
 
-  test("a restart repairs an inactive account, and the same signed request then succeeds", async () => {
+  test("a restart repairs an inactive account, and a fresh signed request to the same path then succeeds", async () => {
     await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: false });
     const path = `/Memory/${agent.id}-gate-restart-inactive`;
     const refusals = refusalLines().length;

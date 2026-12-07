@@ -907,10 +907,10 @@ server.http(async (request: any, nextLayer: any) => {
   // equal to this release's. Otherwise an HTTP request is answered 503
   // agent_account_unavailable before any resource runs, a WebSocket connection
   // is closed, and a [flair-agent-role] log line names the account's state,
-  // its remedy, and for a failed lookup the lookup's result. `getUser(name, null)`
-  // looks the user up without password validation; the Ed25519 signature already
-  // proved identity. Row-level ownership stays enforced via x-tps-agent /
-  // resolveAgentAuth.
+  // its remedy, and, when that state is `lookup failed`, the lookup's result.
+  // `getUser(name, null)` looks the user up without password validation; the
+  // Ed25519 signature already proved identity. Row-level ownership stays
+  // enforced via x-tps-agent / resolveAgentAuth.
   if (request.tpsAgentIsAdmin) {
     try {
       request.user = await (server as any).getUser("admin", null, request);
