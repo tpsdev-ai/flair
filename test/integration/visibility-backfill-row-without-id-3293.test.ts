@@ -23,6 +23,8 @@ import {
 } from "../helpers/harper-lifecycle";
 
 const ROW_ID = "row-without-id-3293";
+const KEYED_ID = "keyed-3293";
+const DECOY_ID = "decoy-3293";
 const PROTECTED_PORTS = new Set([9925, 9926, 19925, 19926]);
 const SEED_MODULE_REL = join("dist", "resources", "zz-test-seed-row-without-id-3293.js");
 
@@ -41,6 +43,8 @@ let harper: HarperInstance;
 let appDir: string;
 let homeDir: string;
 let bootCycleAt: string | null = null;
+let keyedBefore: Record<string, any> | null = null;
+let decoyBefore: Record<string, any> | null = null;
 
 const basic = () => "Basic " + Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64");
 
@@ -99,6 +103,19 @@ beforeAll(async () => {
   }
   expect(cycle.cyclePhase, "the boot migration cycle did not finish").toBe("done");
   bootCycleAt = cycle.lastCycleAt ?? null;
+  // A stored attribute named `$id` sits beside the primary key; the decoy row
+  // shares its value. Seeded after the boot cycle so the backfill's follow-up
+  // cycle stamps them together with the row the last test seeds.
+  const createdAt = new Date().toISOString();
+  await opsCall({
+    operation: "insert", database: "flair", table: "Memory",
+    records: [
+      { id: KEYED_ID, agentId: "agent-a-3293", content: "standard note keyed by its id", durability: "standard", archived: false, createdAt, "$id": DECOY_ID },
+      { id: DECOY_ID, agentId: "agent-a-3293", content: "decoy note with a stored visibility", durability: "standard", visibility: "shared", archived: false, createdAt },
+    ],
+  });
+  keyedBefore = await stored(KEYED_ID);
+  decoyBefore = await stored(DECOY_ID);
 }, HARPER_START_BUDGET_MS + 100_000);
 
 afterAll(async () => {
@@ -137,5 +154,32 @@ describe("flair#3293: the visibility backfill on a row stored with no id attribu
     expect(entry?.lastOutcome, JSON.stringify(entry)).toBe("success");
     expect(entry?.rowsRemaining).toBe(0);
     expect((await stored(ROW_ID))?.visibility).toBe("private");
+  }, 120_000);
+});
+
+describe("flair#3293: the visibility backfill on rows with a stored $id attribute", () => {
+  test("the backfill stamps the row its primary key names, and the decoy row keeps its stored visibility and content", async () => {
+    const keyed = await stored(KEYED_ID);
+    expect(Object.hasOwn(keyed ?? {}, "$id"), JSON.stringify(keyed)).toBe(true);
+    expect(keyed?.$id).toBe(DECOY_ID);
+    expect(keyed?.id).toBe(KEYED_ID);
+    expect(keyedBefore?.visibility).toBeUndefined();
+    expect(keyedBefore?.durability).toBe("standard");
+    expect(decoyBefore?.visibility).toBe("shared");
+
+    const state = await awaitMigrationStateFile({
+      statePath: join(harper.installDir, ".migrations", "state.json"),
+      entry: "visibility-backfill",
+      getLog: harper.getLog,
+      timeoutMs: 100_000,
+    });
+    const entry = state["visibility-backfill"];
+    expect(entry?.lastOutcome, JSON.stringify(entry)).toBe("success");
+    expect(entry?.rowsRemaining).toBe(0);
+
+    expect((await stored(KEYED_ID))?.visibility).toBe("private");
+    const decoyAfter = await stored(DECOY_ID);
+    expect(decoyAfter?.visibility).toBe("shared");
+    expect(decoyAfter?.content).toBe(decoyBefore?.content);
   }, 120_000);
 });

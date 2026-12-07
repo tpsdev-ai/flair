@@ -161,6 +161,39 @@ describe("flair#3293: the stored visibility of ephemeral rows written by patch()
     await expectNoCycleSinceBoot();
   }, 60_000);
 
+  test("a patch() that omits durability and visibility on an ephemeral row stores private", async () => {
+    const id = `eph-patch-omit-both-${randomUUID()}`;
+    await opsCall({
+      operation: "insert", database: "flair", table: "Memory",
+      records: [{ id, agentId: OWNER.id, content: `note ${id}`, durability: "ephemeral", archived: false, createdAt: new Date().toISOString() }],
+    });
+    const seeded = await stored(id);
+    expect(seeded?.durability).toBe("ephemeral");
+    expect(seeded?.visibility).toBeUndefined();
+    const res = await call("PATCH", `/Memory/${id}`, { content: "edited ephemeral note" }, OWNER);
+    expect(res.status, res.text).toBeLessThan(300);
+    await expectPrivateEphemeral(id);
+    // The visibility backfill also stamps such rows; lastCycleAt is still the boot cycle's.
+    await expectNoCycleSinceBoot();
+  }, 60_000);
+
+  test("a put() with a full body that omits durability and visibility on an ephemeral row stores private", async () => {
+    const id = `eph-put-omit-both-${randomUUID()}`;
+    const createdAt = new Date().toISOString();
+    await opsCall({
+      operation: "insert", database: "flair", table: "Memory",
+      records: [{ id, agentId: OWNER.id, content: `note ${id}`, durability: "ephemeral", archived: false, createdAt }],
+    });
+    const seeded = await stored(id);
+    expect(seeded?.durability).toBe("ephemeral");
+    expect(seeded?.visibility).toBeUndefined();
+    const res = await call("PUT", `/Memory/${id}`, { id, agentId: OWNER.id, content: "edited ephemeral note", archived: false, createdAt }, OWNER);
+    expect(res.status, res.text).toBeLessThan(300);
+    await expectPrivateEphemeral(id);
+    // The visibility backfill also stamps such rows; lastCycleAt is still the boot cycle's.
+    await expectNoCycleSinceBoot();
+  }, 60_000);
+
   test("control: a POST of an ephemeral row with visibility omitted stores private", async () => {
     const id = `eph-post-${randomUUID()}`;
     const res = await call("POST", "/Memory", { id, agentId: OWNER.id, content: "ephemeral entry by post", durability: "ephemeral" }, OWNER);
