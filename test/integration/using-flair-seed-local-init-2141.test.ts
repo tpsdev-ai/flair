@@ -3,7 +3,8 @@
 // The built CLI runs three local installations (no --target), each in a temp
 // data dir under a scratch HOME. The first two are fresh normal inits, one with
 // an agent and one without; each installs and starts Harper, then asserts the
-// skill row, org assignment, and a new agent's bootstrap entry. The third first
+// skill row, org assignment, a new agent's bootstrap entry and the agent
+// account (flair_agent role, active flair-agent user). The third first
 // installs normally, deletes both seed rows, stops Harper, and re-initializes
 // that already-installed default instance with --skip-start. It then checks one
 // start without the credential and another with FLAIR_ADMIN_PASS.
@@ -33,6 +34,7 @@ import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { SEED_ASSIGNMENT_ID, SEED_SKILL_ID } from "../../src/lib/skill-seed.js";
 import { skillSeedPendingPath } from "../../src/lib/skill-seed-pending.js";
 import { USING_FLAIR_SKILL_CONTENT } from "../../src/lib/using-flair-skill.js";
+import { flairAgentAccountProblems, FLAIR_AGENT_ROLE_NAME, FLAIR_AGENT_USERNAME } from "../../src/lib/flair-agent-role.js";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const CLI = join(ROOT, "dist", "cli.js");
@@ -236,6 +238,15 @@ async function newAgentSkills(install: Install): Promise<any[]> {
   return JSON.parse(text).skills ?? [];
 }
 
+/** The agent account a fresh init ends with: the flair_agent role and an active flair-agent user carrying it. */
+async function expectAgentAccount(install: Install): Promise<void> {
+  const roles = await ops(install, { operation: "list_roles" });
+  const users = await ops(install, { operation: "list_users" });
+  expect(flairAgentAccountProblems(roles, users)).toEqual([]);
+  const user = (users as any[]).find((u) => u.username === FLAIR_AGENT_USERNAME);
+  expect([user?.active, user?.role?.role]).toEqual([true, FLAIR_AGENT_ROLE_NAME]);
+}
+
 async function expectSeeded(install: Install): Promise<void> {
   const { row, assignments } = await seedRows(install);
   expect(row, "the using-flair Memory row exists").toBeTruthy();
@@ -296,6 +307,7 @@ describe("flair#2141 S2 — local init and installed-instance handoff", () => {
       expect(run.stdout).toContain("using-flair skill: seeded the using-flair skill");
       await waitForInstance(install, run.startedAt);
       await expectSeeded(install);
+      await expectAgentAccount(install);
     }, 232_250);
 
     test("with no agent registered (init's no-agent path)", async () => {
@@ -305,6 +317,7 @@ describe("flair#2141 S2 — local init and installed-instance handoff", () => {
       expect(run.stdout).toContain("using-flair skill: seeded the using-flair skill");
       await waitForInstance(install, run.startedAt);
       await expectSeeded(install);
+      await expectAgentAccount(install);
     }, 232_250);
   });
 

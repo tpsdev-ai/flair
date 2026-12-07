@@ -672,22 +672,30 @@ function embeddedRows(f: PolicyFixture) {
 type WriteCaller = { label: string; caller: Caller; answer: (path: string) => string };
 
 /** The callers a pinned refusal-only REST write is run for, with the answer each receives. */
-function writeCallers(f: PolicyFixture, refusal: (path: string) => string): WriteCaller[] {
+function writeCallers(
+  f: PolicyFixture,
+  refusal: (path: string) => string,
+  agentRefusal: (path: string) => string = refusal,
+): WriteCaller[] {
   return [
     { label: "operator", caller: "operator", answer: refusal },
     { label: "admin agent", caller: f.m, answer: refusal },
-    { label: "agent A", caller: f.a, answer: refusal },
+    { label: "agent A", caller: f.a, answer: agentRefusal },
     { label: "anonymous", caller: "anonymous", answer: (path) => `401 ${harperLoginRefusal(path)}` },
     { label: "deactivated D", caller: f.d, answer: () => `401 ${DEACTIVATED}` },
   ];
 }
 
-/** One REST write verb, refused for each pinned caller kind (operator, admin agent, agent, anonymous, deactivated) with the whole table byte-identical before and after. */
+/**
+ * One REST write verb, refused for each pinned caller kind (operator, admin agent, agent, anonymous, deactivated) with the whole table byte-identical before and after.
+ * `agentRefusal` is the non-admin agent's answer when it differs from `refusal`.
+ */
 function refusedTableWrite(
   registration: string,
   verb: "post" | "put" | "patch" | "delete",
   refusal: string,
   request: (f: PolicyFixture, value: string) => { path: string; body?: unknown },
+  agentRefusal: string = refusal,
 ): PolicyCase {
   const id = `${registration}:${verb}:refused`;
   return {
@@ -695,7 +703,7 @@ function refusedTableWrite(
     title: `each pinned caller kind's ${verb.toUpperCase()} is refused and the table is unchanged`,
     credentials: REST_WRITE_CREDENTIALS, refusal,
     async run(f) {
-      for (const w of writeCallers(f, (path) => refusal.replace("<path>", path))) {
+      for (const w of writeCallers(f, (path) => refusal.replace("<path>", path), (path) => agentRefusal.replace("<path>", path))) {
         const value = f.marker(`${registration}-${verb}`);
         const { path, body } = request(f, value);
         const what = `${w.label} ${verb.toUpperCase()} ${registration}`;
@@ -886,10 +894,11 @@ export const COMPOSITION_CASES: readonly PolicyCase[] = [
     title: "a deactivated agent's pointer query is refused",
     run: (f) => refusedRead(f, "D pointer query", f.d, `/MemoryHostSource/?authorId=${f.a.id}`, everyMarker(f), 401, DEACTIVATED),
   },
-  refusedTableWrite("MemoryHostSource", "post", MHS_REFUSAL, (f, v) => ({ path: "/MemoryHostSource/", body: pointerBody(f, v) })),
-  refusedTableWrite("MemoryHostSource", "put", MHS_REFUSAL, (f, v) => ({ path: `/MemoryHostSource/${f.ids.aPointer}`, body: pointerBody(f, v) })),
-  refusedTableWrite("MemoryHostSource", "patch", MHS_REFUSAL, (f, v) => ({ path: `/MemoryHostSource/${f.ids.aPointer}`, body: { hostSource: JSON.stringify({ v: 1, host: "policy-host", kind: "file", id: v }) } })),
-  refusedTableWrite("MemoryHostSource", "delete", MHS_REFUSAL, (f) => ({ path: `/MemoryHostSource/${f.ids.aPointer}` })),
+  // A non-admin agent's write is refused by Harper's check of the flair_agent role, which grants no write on this table.
+  refusedTableWrite("MemoryHostSource", "post", MHS_REFUSAL, (f, v) => ({ path: "/MemoryHostSource/", body: pointerBody(f, v) }), HARPER_ACCESS_REFUSAL_ANSWER),
+  refusedTableWrite("MemoryHostSource", "put", MHS_REFUSAL, (f, v) => ({ path: `/MemoryHostSource/${f.ids.aPointer}`, body: pointerBody(f, v) }), HARPER_ACCESS_REFUSAL_ANSWER),
+  refusedTableWrite("MemoryHostSource", "patch", MHS_REFUSAL, (f, v) => ({ path: `/MemoryHostSource/${f.ids.aPointer}`, body: { hostSource: JSON.stringify({ v: 1, host: "policy-host", kind: "file", id: v }) } }), HARPER_ACCESS_REFUSAL_ANSWER),
+  refusedTableWrite("MemoryHostSource", "delete", MHS_REFUSAL, (f) => ({ path: `/MemoryHostSource/${f.ids.aPointer}` }), HARPER_ACCESS_REFUSAL_ANSWER),
 
   // ─── InstructionVersion ───────────────────────────────────────────────────
   {

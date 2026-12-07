@@ -20,6 +20,7 @@ import { checkHttpRateLimit } from "./rate-limit.js";
 import { FLAIR_AUTH_MIDDLEWARE_HTTP_NAME } from "./multi-worker-guard.js";
 import { DECLARED_MEMORY_ATTRIBUTES } from "./memory-declared-attributes.js";
 import { idSegmentHasEncodedSlash, decodeMemoryIdSegment, MEMORY_CONTENT_SELECTOR_SUFFIX } from "../src/lib/memory-id-policy.js";
+import { flairAgentAccountSettled } from "../src/lib/flair-agent-account-ready.js";
 import { contentSuffixIdDenial } from "./memory-id-guard.js";
 import {
   isCanonicalRequestTarget,
@@ -915,6 +916,8 @@ server.http(async (request: any, nextLayer: any) => {
     if (request.tpsAgentIsAdmin) {
       request.user = await (server as any).getUser("admin", null, request);
     } else {
+      // Waits (bounded) for this worker's start-time provisioning of the account.
+      await flairAgentAccountSettled();
       let deElevated: any = null;
       try { deElevated = await (server as any).getUser(FLAIR_AGENT_USERNAME, null, request); } catch { /* not provisioned */ }
       // getUser(name, null) returns a ROLE-LESS phantom `{ username }` (not null,
