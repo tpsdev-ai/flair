@@ -1,1 +1,0 @@
-- **Bun audit exceptions require the declared package copies and versions to match the lockfile.** ([#3259](https://github.com/tpsdev-ai/flair/pull/3259))

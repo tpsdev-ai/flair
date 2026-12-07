@@ -1,1 +1,0 @@
-- **`flair status` probes `/Health` without administrator credentials.** ([#3234](https://github.com/tpsdev-ai/flair/pull/3234))

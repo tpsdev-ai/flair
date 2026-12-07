@@ -1,1 +1,0 @@
-- **Root npm-install audit exceptions without vendor pins require the installed package to match their declared dependency chain and version.** ([#3225](https://github.com/tpsdev-ai/flair/pull/3225))

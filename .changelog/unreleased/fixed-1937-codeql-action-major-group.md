@@ -1,1 +1,0 @@
-- **The preset assigns CodeQL Action major updates (`github-actions` manager) the group name `github/codeql-action`.** ([#2458](https://github.com/tpsdev-ai/flair/pull/2458))

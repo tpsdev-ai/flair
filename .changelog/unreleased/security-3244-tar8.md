@@ -1,1 +1,0 @@
-- **Flair uses tar 8.0.2 with capped archive decompression and strict archive creation.** ([#3246](https://github.com/tpsdev-ai/flair/pull/3246))

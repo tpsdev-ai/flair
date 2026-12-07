@@ -1,1 +1,0 @@
-- **cross-spawn 7.1.2 is subject to the dependency gate's seven-day bake window without an exemption.** ([#3262](https://github.com/tpsdev-ai/flair/pull/3262))

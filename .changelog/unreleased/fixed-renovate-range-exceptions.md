@@ -1,1 +1,0 @@
-- **Renovate uses its `auto` range strategy for `engines` and peer dependencies** ([#2643](https://github.com/tpsdev-ai/flair/pull/2643)), instead of the preset's global `replace`. Dockerfile and Compose digest-pin proposals join the Docker group.
