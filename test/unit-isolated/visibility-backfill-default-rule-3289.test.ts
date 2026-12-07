@@ -71,8 +71,10 @@ function makeFakeMemoryTable(seed: Row[]) {
         const rows = Array.from(store.values())
           .filter((r) => conditions.every((c: any) => matchesCondition(r, c)))
           .slice(0, limit);
+        // Real Harper's select (`*`, then `$id`) also returns the row's key
+        // as `$id`; run() addresses each row by it.
         async function* gen() {
-          for (const r of rows) yield { ...r };
+          for (const r of rows) yield { ...r, $id: r.id };
         }
         return gen();
       },
