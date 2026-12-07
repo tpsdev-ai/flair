@@ -175,6 +175,15 @@ function pendingCondition() {
 }
 
 /**
+ * The select of `run()`'s candidate search: every stored attribute, then
+ * Harper's `$id` property, which is the row's primary key. `run()` addresses
+ * a row by `$id`, so a row stored with no `id` attribute is stamped too
+ * (flair#3293). `$id` is listed last, so a stored attribute of that name does
+ * not replace it.
+ */
+const CANDIDATE_SELECT = ["*", "$id"];
+
+/**
  * `getTable` and the write-back are injectable so unit tests exercise this
  * migration's full detect/countPending/run logic against an in-memory fake
  * table and a fake write-back (matching `embedding-stamp.ts`'s DI style) — no
@@ -220,15 +229,15 @@ export function createVisibilityBackfillMigration(
     async run(batchSize: number): Promise<RunBatchResult> {
       const table = getTable();
 
-      const candidates: Record<string, unknown>[] = [];
-      for await (const row of table.search({ conditions: pendingCondition(), limit: batchSize })) {
-        candidates.push(row);
+      const candidates: { id: string; row: Record<string, unknown> }[] = [];
+      for await (const selected of table.search({ conditions: pendingCondition(), limit: batchSize, select: CANDIDATE_SELECT })) {
+        const { $id: key, ...row } = selected;
+        candidates.push({ id: String(key ?? ""), row });
       }
 
       const touchedIds: string[] = [];
       const unconfirmedIds: string[] = [];
-      for (const row of candidates) {
-        const id = String((row as { id?: unknown }).id ?? "");
+      for (const { id, row } of candidates) {
         if (!id) continue;
         // flair#2840: the write-back reports an attempt whose committed effect
         // its post-commit verification read did not show. The row is counted as
