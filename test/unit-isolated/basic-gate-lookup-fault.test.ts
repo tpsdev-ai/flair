@@ -287,7 +287,7 @@ describe("Basic gate: what continues past the gate", () => {
       expectAnonymousContinue(await runGate(request), request);
     });
 
-    it(`a deactivated super_user principal continues as anonymous (${transport})`, async () => {
+    it(`super-a, a deactivated super_user principal, continues as anonymous (${transport})`, async () => {
       getUserImpl = (user) => superUser(user);
       agentStore.set("super-a", { id: "super-a", status: "deactivated" });
       const request = makeRequest({ authorization: basic("super-a", "pw-s"), transport });
