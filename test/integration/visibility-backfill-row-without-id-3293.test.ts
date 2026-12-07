@@ -104,8 +104,7 @@ beforeAll(async () => {
   expect(cycle.cyclePhase, "the boot migration cycle did not finish").toBe("done");
   bootCycleAt = cycle.lastCycleAt ?? null;
   // A stored attribute named `$id` sits beside the primary key; the decoy row
-  // shares its value. Seeded after the boot cycle so the backfill's follow-up
-  // cycle stamps them together with the row the last test seeds.
+  // shares its value.
   const createdAt = new Date().toISOString();
   await opsCall({
     operation: "insert", database: "flair", table: "Memory",
