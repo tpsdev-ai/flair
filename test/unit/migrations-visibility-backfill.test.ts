@@ -110,6 +110,10 @@ describe("visibility-backfill migration — identity", () => {
 });
 
 describe("deriveVisibilityFromDurability — the flair#509 rule, exhaustively", () => {
+  it("is resources/memory-visibility.ts's defaultVisibilityForDurability", async () => {
+    const { defaultVisibilityForDurability } = await import("../../resources/memory-visibility.ts");
+    expect(deriveVisibilityFromDurability).toBe(defaultVisibilityForDurability);
+  });
   it("permanent -> shared", () => {
     expect(deriveVisibilityFromDurability("permanent")).toBe("shared");
   });

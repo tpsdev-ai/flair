@@ -137,13 +137,12 @@ function defaultMemoryLockStore(): unknown {
 export const VISIBILITY_BACKFILL_ID = "visibility-backfill";
 
 /**
- * flair#509's rule, applied via `resources/memory-visibility.ts`'s
- * `defaultVisibilityForDurability`. Total function returning `private` or
- * `shared`.
+ * flair#509's rule: `resources/memory-visibility.ts`'s
+ * `defaultVisibilityForDurability`, under the name this migration uses.
+ * Returns `private` or `shared`.
  */
-export function deriveVisibilityFromDurability(durability: unknown): BackfilledVisibility {
-  return defaultVisibilityForDurability(durability);
-}
+export const deriveVisibilityFromDurability: (durability: unknown) => BackfilledVisibility =
+  defaultVisibilityForDurability;
 
 /**
  * Rows this migration still needs to touch: `visibility` is neither
