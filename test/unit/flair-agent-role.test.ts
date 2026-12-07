@@ -540,27 +540,27 @@ describe("agentAccountRefusalLine — the operator line for each state", () => {
 
   it("absent names the doctor check and the restart that creates the account", () => {
     expect(agentAccountRefusalLine(null, null)).toBe(
-      "an agent request was refused: the flair-agent account is absent. Remedy: flair doctor reports why the account is missing (for example, more than one role named flair_agent); fix that, then flair restart creates the account at start",
+      "an agent request was refused: the flair-agent account is absent. Remedy: flair doctor lists the account's problems when it can read the operations API (for example, more than one role named flair_agent); fix them, then flair restart creates the account at start",
     );
   });
 
   it("a throwing lookup that is not Harper's inactive rejection is lookup failed with its message", () => {
     expect(agentAccountRefusalLine({ username: AGENT_USER }, new Error("database connection inactive"))).toBe(
-      "an agent request was refused: the flair-agent account is lookup failed. Remedy: each request repeats the lookup; the lookup result at the end of this line names the error, and flair doctor reports whether the flair_agent role and an active flair-agent user are present Lookup result: database connection inactive",
+      "an agent request was refused: the flair-agent account is lookup failed. Remedy: the lookup result at the end of this line is what the lookup threw or returned; a fresh signed request that reaches this check looks the account up again, and flair doctor lists the account's problems when it can read the operations API Lookup result: database connection inactive",
     );
   });
 
   it("Harper's inactive-user rejection is the inactive line, with no lookup result", () => {
     const line = agentAccountRefusalLine(null, Object.assign(new Error("Cannot complete request: User is inactive"), { statusCode: 401 }));
     expect(line).toBe(
-      "an agent request was refused: the flair-agent account is inactive. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor reports why (for example, more than one role named flair_agent)",
+      "an agent request was refused: the flair-agent account is inactive. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor lists the account's problems when it can read the operations API (for example, more than one role named flair_agent)",
     );
     expect(line).not.toContain(" Lookup result:");
   });
 
   it("a lookup that returns another user names that user", () => {
     expect(agentAccountRefusalLine({ active: true, username: "someone-else", role: { role: ROLE_NAME } }, null)).toBe(
-      "an agent request was refused: the flair-agent account is lookup failed. Remedy: each request repeats the lookup; the lookup result at the end of this line names the error, and flair doctor reports whether the flair_agent role and an active flair-agent user are present Lookup result: returned user someone-else",
+      "an agent request was refused: the flair-agent account is lookup failed. Remedy: the lookup result at the end of this line is what the lookup threw or returned; a fresh signed request that reaches this check looks the account up again, and flair doctor lists the account's problems when it can read the operations API Lookup result: returned user someone-else",
     );
   });
 
@@ -572,19 +572,19 @@ describe("agentAccountRefusalLine — the operator line for each state", () => {
 
   it("inactive names the restart and the doctor check that follows it", () => {
     expect(agentAccountRefusalLine({ ...canonical, active: false }, null)).toBe(
-      "an agent request was refused: the flair-agent account is inactive. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor reports why (for example, more than one role named flair_agent)",
+      "an agent request was refused: the flair-agent account is inactive. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor lists the account's problems when it can read the operations API (for example, more than one role named flair_agent)",
     );
   });
 
   it("other role names the restart and the doctor check that follows it", () => {
     expect(agentAccountRefusalLine({ ...canonical, role: { role: "another_role", permission: {} } }, null)).toBe(
-      "an agent request was refused: the flair-agent account is other role. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor reports why (for example, more than one role named flair_agent)",
+      "an agent request was refused: the flair-agent account is other role. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor lists the account's problems when it can read the operations API (for example, more than one role named flair_agent)",
     );
   });
 
   it("other grants names the restart and the doctor check that follows it", () => {
     expect(agentAccountRefusalLine(canonical, null)).toBe(
-      "an agent request was refused: the flair-agent account is other grants. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor reports why (for example, more than one role named flair_agent)",
+      "an agent request was refused: the flair-agent account is other grants. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor lists the account's problems when it can read the operations API (for example, more than one role named flair_agent)",
     );
   });
 });

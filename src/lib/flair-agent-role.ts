@@ -273,8 +273,8 @@ function systemGrantsNothing(system: unknown): boolean {
  * True when `user` is the account this release provisions: active, named
  * `flair-agent`, carrying a role named `flair_agent`, without `super_user` or
  * `structure_user`, with no grant key beyond the canonical ones (`flair`,
- * `system`, and the two flags), with a `system` block that grants nothing, and
- * with `flair` grants equal to FLAIR_AGENT_PERMISSION's.
+ * `system`, and the two flags), with any `system` block present granting
+ * nothing, and with `flair` grants equal to FLAIR_AGENT_PERMISSION's.
  */
 export function isProvisionedAgentAccount(user: unknown): boolean {
   if (user === null || typeof user !== "object") return false;
@@ -336,13 +336,13 @@ function isHarperInactiveRejection(error: unknown): boolean {
 export function agentAccountRemedy(state: AgentAccountState): string {
   switch (state) {
     case "absent":
-      return "flair doctor reports why the account is missing (for example, more than one role named flair_agent); fix that, then flair restart creates the account at start";
+      return "flair doctor lists the account's problems when it can read the operations API (for example, more than one role named flair_agent); fix them, then flair restart creates the account at start";
     case "lookup failed":
-      return "each request repeats the lookup; the lookup result at the end of this line names the error, and flair doctor reports whether the flair_agent role and an active flair-agent user are present";
+      return "the lookup result at the end of this line is what the lookup threw or returned; a fresh signed request that reaches this check looks the account up again, and flair doctor lists the account's problems when it can read the operations API";
     case "inactive":
     case "other role":
     case "other grants":
-      return "flair restart (sets the account up again at start); if this state remains after the restart, flair doctor reports why (for example, more than one role named flair_agent)";
+      return "flair restart (sets the account up again at start); if this state remains after the restart, flair doctor lists the account's problems when it can read the operations API (for example, more than one role named flair_agent)";
   }
 }
 
