@@ -1,6 +1,6 @@
 // basic-gate-lookup-fault.test.ts — the auth gate's Basic paths on an untagged
-// credential-verification lookup fault or a failed Agent-row read, and what
-// continues past the gate, over HTTP and on a WebSocket upgrade.
+// credential-verification lookup fault or a failed Agent-row read, and named
+// fixtures that continue past the gate, over HTTP and on a WebSocket upgrade.
 //
 // An untagged credential-verification lookup fault in Path 2 or 3 (a getUser
 // error without Harper's credential-rejection tag) and a failed Agent-row read stop at
@@ -8,12 +8,8 @@
 // thrown on a WebSocket upgrade, and the next layer is not called. When the tag
 // cannot be read (the marker missing, throwing, returning a non-object or
 // setting more than one tag; an accessor on the error), the error is treated as
-// untagged. These continue past the gate as anonymous, as before: a tagged
-// rejection (a credential atob cannot decode takes that lookup too), a user
-// without super_user, an inactive pair-bootstrap user, an active one without the
-// flair_pair_initiator role, a deactivated principal. An active
-// flair_pair_initiator user with an active Agent row is admitted on
-// /FederationPair.
+// untagged. Each continuation case names its fixture and continues past the gate
+// as anonymous, as before; the admission case is admitted on /FederationPair.
 //
 // Lives in test/unit-isolated/ because mock.module is process-global: this file
 // mocks `harper` with a getUser that THROWS on demand, so it must not race a
@@ -256,13 +252,13 @@ describe("Basic gate: a failed Agent-row read", () => {
 
 describe("Basic gate: what continues past the gate", () => {
   for (const transport of TRANSPORTS) {
-    it(`a credential Harper rejects with its tag continues as anonymous (${transport})`, async () => {
+    it(`user-a with a wrong password, which Harper rejects with its tag, continues as anonymous (${transport})`, async () => {
       getUserImpl = () => { throw tagged("Login failed"); };
       const request = makeRequest({ authorization: basic("user-a", "wrong-pw"), transport });
       expectAnonymousContinue(await runGate(request), request);
     });
 
-    it(`an inactive pair-bootstrap user continues as anonymous (${transport})`, async () => {
+    it(`pair-bootstrap-a1, inactive and without super_user, continues as anonymous (${transport})`, async () => {
       // Harper tags an inactive user's lookup; a returned inactive user is checked too.
       getUserImpl = (user, _pass, call) => {
         if (call === 1) throw tagged("Cannot complete request: User is inactive");
@@ -276,7 +272,7 @@ describe("Basic gate: what continues past the gate", () => {
       expectAnonymousContinue(await runGate(second), second);
     });
 
-    it(`a credential atob cannot decode continues as anonymous (${transport})`, async () => {
+    it(`the Basic %%%% header, which atob cannot decode, continues as anonymous after Harper's tagged rejection (${transport})`, async () => {
       const credential = "Basic %%%%";
       expect(() => atob(credential.slice(6))).toThrow();
       // The permissive decoder yields an unknown user, which Harper rejects with its tag.
@@ -285,7 +281,7 @@ describe("Basic gate: what continues past the gate", () => {
       expectAnonymousContinue(await runGate(request), request);
     });
 
-    it(`a valid user without super_user continues as anonymous (${transport})`, async () => {
+    it(`user-a, a valid user without super_user and not a pair-bootstrap user, continues as anonymous (${transport})`, async () => {
       getUserImpl = (user) => ordinaryUser(user);
       const request = makeRequest({ authorization: basic("user-a", "pw-a"), transport });
       expectAnonymousContinue(await runGate(request), request);
@@ -298,7 +294,7 @@ describe("Basic gate: what continues past the gate", () => {
       expectAnonymousContinue(await runGate(request), request);
     });
 
-    it(`an active flair_pair_initiator user with an active Agent row is admitted on /FederationPair (${transport})`, async () => {
+    it(`pair-bootstrap-a1, an active pair-bootstrap-* user with the flair_pair_initiator role and an active Agent row, is admitted on /FederationPair (${transport})`, async () => {
       getUserImpl = (user) => pairUser(user);
       agentStore.set("pair-bootstrap-a1", activeAgent("pair-bootstrap-a1"));
       const request = makeRequest({ authorization: basic("pair-bootstrap-a1", "pw-p"), url: "/FederationPair", transport });
@@ -311,14 +307,14 @@ describe("Basic gate: what continues past the gate", () => {
       expect(request.tpsAnonymous).toBeUndefined();
     });
 
-    it(`an active pair-bootstrap user without the flair_pair_initiator role continues as anonymous on /FederationPair (${transport})`, async () => {
+    it(`pair-bootstrap-a1, active and without super_user, with a role other than flair_pair_initiator continues as anonymous on /FederationPair (${transport})`, async () => {
       getUserImpl = (user) => ({ username: user, active: true, role: { role: "other_role", permission: {} } });
       agentStore.set("pair-bootstrap-a1", activeAgent("pair-bootstrap-a1"));
       const request = makeRequest({ authorization: basic("pair-bootstrap-a1", "pw-p"), url: "/FederationPair", transport });
       expectAnonymousContinue(await runGate(request), request);
     });
 
-    it(`a pair-bootstrap user elsewhere continues as anonymous (${transport})`, async () => {
+    it(`pair-bootstrap-a1 with the flair_pair_initiator role and without super_user continues as anonymous off /FederationPair (${transport})`, async () => {
       getUserImpl = (user) => pairUser(user);
       agentStore.set("pair-bootstrap-a1", activeAgent("pair-bootstrap-a1"));
       const request = makeRequest({ authorization: basic("pair-bootstrap-a1", "pw-p"), url: "/Memory", transport });

@@ -14,10 +14,11 @@
 // `agent_lookup_failed` refusal; on a WebSocket upgrade the connection closes
 // 1011 with that refusal as its reason and the target is not reached, and for
 // the user-lookup fault Harper's authentication layer makes no second lookup.
-// Harper's own tagged rejections continue past the gate as anonymous, as before:
-// a wrong password, an inactive user (a real `active: false` user), and a
-// credential atob cannot decode (it takes the same lookup). A valid user without
-// super_user also continues and reaches the WebSocket target.
+// These fixtures continue past the gate as anonymous, as before, and get Harper's
+// own answer: the ordinary user with a wrong password, the inactive user (a real
+// `active: false` user), and the `Basic %%%%` header, which atob cannot decode.
+// The ordinary user, which has no super_user, also continues and reaches the
+// WebSocket target.
 //
 // The unit side (each Basic path, both transports) is
 // test/unit-isolated/basic-gate-lookup-fault.test.ts.
@@ -169,16 +170,16 @@ describe("Basic gate on real Harper: an untagged lookup fault stops at the gate;
     expect(body?.error).toBe("agent_lookup_failed");
   }, 30_000);
 
-  test("a valid user without super_user continues past the gate and reaches the WebSocket target", async () => {
+  test("the ordinary user, without super_user, continues past the gate and reaches the WebSocket target", async () => {
     const outcome = await openWs(basic(ORDINARY_USER, PASS));
     expect(outcome.messages.length, `close ${outcome.code} ${outcome.reason}`).toBe(1);
     expect(JSON.parse(outcome.messages[0])).toEqual({ reached: true });
   }, 30_000);
 
   for (const [label, authorization] of [
-    ["a wrong password (Harper's tagged rejection)", basic(ORDINARY_USER, "wrong-pw")],
-    ["an inactive user (Harper's tagged rejection)", basic(INACTIVE_USER, PASS)],
-    ["a credential atob cannot decode", ATOB_UNDECODABLE],
+    ["the ordinary user with a wrong password (Harper's tagged rejection)", basic(ORDINARY_USER, "wrong-pw")],
+    ["the inactive user (Harper's tagged rejection)", basic(INACTIVE_USER, PASS)],
+    ["the Basic %%%% header, which atob cannot decode", ATOB_UNDECODABLE],
   ] as const) {
     test(`${label} continues past the gate as anonymous: Harper's own authentication answers on both transports`, async () => {
       const outcome = await openWs(authorization);
