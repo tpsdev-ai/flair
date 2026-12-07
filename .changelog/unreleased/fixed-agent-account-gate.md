@@ -1,1 +1,1 @@
-- **A signed request from an agent that is not an admin runs only as the provisioned `flair-agent` account**; when that account is absent, inactive, holds another role or other grants, an HTTP request is answered 503 `agent_account_unavailable` and a WebSocket connection is refused.
+- **A signed request from an agent that is not an admin runs only as the provisioned `flair-agent` account**; when that account is absent, inactive, holds another role or other grants, an HTTP request is answered 503 `agent_account_unavailable` and a WebSocket connection is closed.

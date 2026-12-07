@@ -3,7 +3,7 @@
  * `flair-agent` account only when that account is active, named `flair-agent`,
  * carries the `flair_agent` role and this release's grants, and holds no other
  * grant. Otherwise an HTTP request is answered 503 `agent_account_unavailable`
- * before any resource runs, and a WebSocket connection is refused.
+ * before any resource runs, and a WebSocket connection is closed.
  *
  * One real Harper, started from a composed copy of the built component that
  * adds the Memory read identity recorder (test/fixtures/agent-identity-probe):
@@ -132,8 +132,7 @@ async function flairAgentRoleId(): Promise<string> {
 
 /**
  * Open a signed WebSocket to `path` and report whether it opened and whether
- * it closed within the budget. A refused upgrade closes; a connection that
- * stays open runs no refusal.
+ * it closed within the budget.
  */
 function openSignedWebSocket(path: string): Promise<{ opened: boolean; closed: boolean }> {
   const url = harper.httpURL.replace(/^http/, "ws") + path;
@@ -213,7 +212,7 @@ describe("the agent account gate", () => {
     }
   });
 
-  test("a WebSocket connection is refused while the account is unavailable", async () => {
+  test("a WebSocket connection is closed while the account is unavailable", async () => {
     await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: false });
     try {
       const refusals = refusalLines().length;

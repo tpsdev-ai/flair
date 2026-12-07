@@ -905,8 +905,8 @@ server.http(async (request: any, nextLayer: any) => {
   // user only when isProvisionedAgentAccount holds for that account: active,
   // named `flair-agent`, role `flair_agent`, no other grant, and `flair` grants
   // equal to this release's. Otherwise an HTTP request is answered 503
-  // agent_account_unavailable and a WebSocket upgrade is refused, both before any
-  // resource runs, and a [flair-agent-role] log line names the account's state
+  // agent_account_unavailable before any resource runs, a WebSocket connection
+  // is closed, and a [flair-agent-role] log line names the account's state
   // (agentAccountState) and its remedy (agentAccountRemedy). `getUser(name, null)`
   // looks the user up without password validation; the Ed25519 signature already
   // proved identity. Row-level ownership stays enforced via x-tps-agent /
