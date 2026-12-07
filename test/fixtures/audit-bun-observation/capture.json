@@ -1,7 +1,7 @@
 {
-  "revision": "286641edd77a0e8e6628a3502ef4316cbcc99b87",
-  "startedAt": "2026-12-05T21:51:41Z",
-  "finishedAt": "2026-12-05T21:51:53Z",
+  "revision": "4cfc85c1cf2e11642b98f3cb6f278cc8b58f9f36",
+  "startedAt": "2026-12-07T18:14:51Z",
+  "finishedAt": "2026-12-07T18:14:56Z",
   "bun": "1.4.5",
   "platform": "darwin-arm64",
   "environment": "a git archive of the revision; HOME, TMPDIR and BUN_INSTALL_CACHE_DIR inside the capture directory; PATH=/usr/bin:/bin",
@@ -17,21 +17,21 @@
     "stderr": ""
   },
   "sha256": {
-    "bun.lock": "216ff6fc3a90035f687ae2623261cb6c3cd2c50131dbe0a26dc84652ddd38e29",
-    "bun-audit-stdout.json": "758a658a1a8c55e6c7352e7186df354b74f0221747428843f8f31c1ea3e2e0f2",
+    "bun.lock": "fc28269bbd0813a62c7abe8b019340296c8a379268cc357a31ca88e3ef5088fb",
+    "bun-audit-stdout.json": "70ae9d47ca408dbcd00d0edcde5af5c54c2c3bce7aa05b810d3ee724be185f8a",
     "manifests": {
-      "package.json": "7bcfc926c8b1ab2fa8d63518a2283d04a667a4aa5ed5a1bd70e69c0bbd49df0f",
-      "packages/adk-flair-js/package.json": "5d92d15be9d85e7103942efd2088ada2a75ae4953b220bc47c180cc272aa9373",
+      "package.json": "b4e0753b80b55f611d81d8153795b6dbb343f755b8661cf0f852634ec8ee566f",
+      "packages/adk-flair-js/package.json": "0d961314de864b34a0da40c5ec32482793060f5349df1ee21ed6e441aa8abdd3",
       "packages/cursor-flair/package.json": "c4b281375958864e61fce64483abf1ec1bd168ab69c3cbd18a067793102a85cc",
       "packages/cursor-wake-runner/package.json": "afd4d257455c5cf6cf6b847c5141b8d7c712d1e81de6da99e906c8e6fab035ad",
-      "packages/flair-bench/package.json": "7b811530de80173c39fd132eaf2f96b1ed1f65ff79c4c829fe8c7b4efc0cbf08",
-      "packages/flair-client/package.json": "4a60e679e706ca3e995292788a7752b2d622e5433fc0648614c91849f5438e60",
-      "packages/flair-mcp/package.json": "d18b78ac1f239803e0276ca32b98b93a876a396e50d1a6753bca1b6ae83737ff",
-      "packages/flair-tool-descriptors/package.json": "34957eaf6f9ccc5334706aa944d63697dbcbad3c87ba0286c4fc28adbea9dce4",
-      "packages/langgraph-flair/package.json": "cfcf9d511f5b8723d6ddbc96e00dcc80045c23726439dd8c92eff4ac981b6f22",
-      "packages/n8n-nodes-flair/package.json": "357abc036b4c0bfc9f405383e7ad9f749de7940c9076a17a0107ca0d713e5e1b",
-      "packages/openclaw-flair/package.json": "539e1ffcd64db70397522fc58361c7ad449cee67c968fee9f849d1c06a05458c",
-      "packages/pi-flair/package.json": "56ec74029073518e2ea5fd263dfca37e2b66cc6545fa7a51b3df6a50fbf75fd3"
+      "packages/flair-bench/package.json": "c6b0f497cb47f885a86a9190797b681b8c4b64d9f6a41e0ed6ab2965124ce7ce",
+      "packages/flair-client/package.json": "de90a5f40df29287ed6455446589af8891f8fc74cd0577578c969067421f760f",
+      "packages/flair-mcp/package.json": "cd415a2a4d2e83fec4c747e1b1b22033bd6a5c3599df6bfa0c23a0c3b06d3980",
+      "packages/flair-tool-descriptors/package.json": "b8fc38ea9ee3ccb55521afd8fa22911980f14bb1151552c6d015521ccae545c1",
+      "packages/langgraph-flair/package.json": "06e208aaaddc980e73e5baa19b3bc1019cd0876629f01c3f599c9bcf63fbafaa",
+      "packages/n8n-nodes-flair/package.json": "1a20d8fdc0daca75b7ec9e0cc5e029a08a2bffe791d810bbb3b169cc40e08568",
+      "packages/openclaw-flair/package.json": "22fdc61d6d8753f4c43d8d743f9146da5055d4b1ca3165bda242e1fc10b1f620",
+      "packages/pi-flair/package.json": "fd4a42db559521f81d154234038a675afa3f646685fb3e6bc399e9710d5d3077"
     }
   },
   "advisories": [
@@ -217,6 +217,18 @@
     },
     {
       "ghsa": "GHSA-9239-v992-p74f",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-5qxq-cgm8-6j7r",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-343g-5v7x-x325",
       "package": "tar",
       "severity": "high",
       "range": "<8.0.0"

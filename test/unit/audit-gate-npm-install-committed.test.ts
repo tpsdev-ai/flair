@@ -25,10 +25,10 @@ const BENCH_TAR_GHSAS = [
   "GHSA-7c32-79xj-j3jp", "GHSA-98v3-7xjr-fg83", "GHSA-ffhw-4r4q-5cwv", "GHSA-gvrf-jx37-rjv5", "GHSA-hqgx-p3r3-2cfg",
   "GHSA-jmj2-9c5q-vw73", "GHSA-mhqm-9wj8-w7r4", "GHSA-mpg7-vg3p-wc3m", "GHSA-p96f-8xj2-g85p", "GHSA-qv2w-fc3h-pm27",
   "GHSA-rgjp-p5j7-w36x", "GHSA-wpwg-r92p-fjjh", "GHSA-9hmx-4f52-v64x", "GHSA-xm6h-2993-3ch9",
-  "GHSA-9239-v992-p74f",
+  "GHSA-9239-v992-p74f", "GHSA-5qxq-cgm8-6j7r", "GHSA-343g-5v7x-x325",
 ];
 /** The day this observation was taken. */
-const OBSERVED_ON = "2026-12-05";
+const OBSERVED_ON = "2026-12-07";
 const severityOf = (ghsa: string) => (ghsa === "GHSA-p96f-8xj2-g85p" ? "moderate" : "high");
 const rangeOf = (ghsa: string) =>
   ghsa === "GHSA-7c32-79xj-j3jp" ? "<8.0.2" : ghsa === "GHSA-ph3c-p786-j4rp" ? ">=7.0.0 <7.5.24" : "<8.0.0";

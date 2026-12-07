@@ -15,7 +15,7 @@ const STDOUT_PATH = join(EVIDENCE, "bun-audit-stdout.json");
 const CAPTURE = JSON.parse(readFileSync(join(EVIDENCE, "capture.json"), "utf8"));
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 /** The day the observation is replayed on, with the allowlist history committed that day. */
-const REPLAY_DAY = "2026-12-05";
+const REPLAY_DAY = "2026-12-07";
 const CASE_MS = 60_000;
 
 const FASTIFY = [{ key: "@fastify/static", version: "9.3.0" }];
@@ -39,7 +39,7 @@ const TAR_GHSAS = [
   "GHSA-7c32-79xj-j3jp", "GHSA-98v3-7xjr-fg83", "GHSA-9hmx-4f52-v64x", "GHSA-ffhw-4r4q-5cwv", "GHSA-gvrf-jx37-rjv5",
   "GHSA-hqgx-p3r3-2cfg", "GHSA-jmj2-9c5q-vw73", "GHSA-mhqm-9wj8-w7r4", "GHSA-mpg7-vg3p-wc3m", "GHSA-p96f-8xj2-g85p",
   "GHSA-ph3c-p786-j4rp", "GHSA-qv2w-fc3h-pm27", "GHSA-rgjp-p5j7-w36x", "GHSA-wpwg-r92p-fjjh", "GHSA-xm6h-2993-3ch9",
-  "GHSA-9239-v992-p74f",
+  "GHSA-9239-v992-p74f", "GHSA-5qxq-cgm8-6j7r", "GHSA-343g-5v7x-x325",
 ];
 
 /** The reviewed roster: every committed Bun exception, written out independently of the allowlist. */
@@ -91,20 +91,20 @@ function replay(entries: object[]) {
 
 describe("C01 committed_bun_entries_match_pinned_observation", () => {
   it("C01 the evidence files are the pinned capture", () => {
-    expect(sha256(join(EVIDENCE, "bun.lock.txt"))).toBe("216ff6fc3a90035f687ae2623261cb6c3cd2c50131dbe0a26dc84652ddd38e29");
-    expect(sha256(STDOUT_PATH)).toBe("758a658a1a8c55e6c7352e7186df354b74f0221747428843f8f31c1ea3e2e0f2");
-    expect(CAPTURE.sha256["bun.lock"]).toBe("216ff6fc3a90035f687ae2623261cb6c3cd2c50131dbe0a26dc84652ddd38e29");
-    expect(CAPTURE.sha256["bun-audit-stdout.json"]).toBe("758a658a1a8c55e6c7352e7186df354b74f0221747428843f8f31c1ea3e2e0f2");
-    expect(CAPTURE.revision).toBe("286641edd77a0e8e6628a3502ef4316cbcc99b87");
+    expect(sha256(join(EVIDENCE, "bun.lock.txt"))).toBe("fc28269bbd0813a62c7abe8b019340296c8a379268cc357a31ca88e3ef5088fb");
+    expect(sha256(STDOUT_PATH)).toBe("70ae9d47ca408dbcd00d0edcde5af5c54c2c3bce7aa05b810d3ee724be185f8a");
+    expect(CAPTURE.sha256["bun.lock"]).toBe("fc28269bbd0813a62c7abe8b019340296c8a379268cc357a31ca88e3ef5088fb");
+    expect(CAPTURE.sha256["bun-audit-stdout.json"]).toBe("70ae9d47ca408dbcd00d0edcde5af5c54c2c3bce7aa05b810d3ee724be185f8a");
+    expect(CAPTURE.revision).toBe("4cfc85c1cf2e11642b98f3cb6f278cc8b58f9f36");
     expect(CAPTURE.bun).toBe("1.4.5");
     expect(CAPTURE.commands).toEqual(["bun install --frozen-lockfile --ignore-scripts", "bun audit --json"]);
     expect(CAPTURE.install.status).toBe(0);
     expect(CAPTURE.audit).toEqual({ status: 1, stderr: "" });
   });
 
-  it("C01 the roster has 33 records, each with source bun", () => {
-    expect(ROSTER.length).toBe(33);
-    expect(new Set(ROSTER.map(identity)).size).toBe(33);
+  it("C01 the roster has 35 records, each with source bun", () => {
+    expect(ROSTER.length).toBe(35);
+    expect(new Set(ROSTER.map(identity)).size).toBe(35);
   });
 
   it("C01 the observation reports exactly the roster's advisories, with the captured severities and ranges", () => {
@@ -130,8 +130,8 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     const res = replay(ENTRIES);
     console.log("[C01] replay", res.status, summary(res));
     expect(res.status).toBe(0);
-    expect(res.stdout).toContain("  advisories reported: 33 (22 high, 11 moderate)\n");
-    expect(res.stdout).toContain("  allowlisted (justified + dated):  33\n");
+    expect(res.stdout).toContain("  advisories reported: 35 (24 high, 11 moderate)\n");
+    expect(res.stdout).toContain("  allowlisted (justified + dated):  35\n");
     for (const record of ROSTER) expect(res.stdout).toContain(`    - ${record.ghsa}  ${record.package.padEnd(30)} `);
     expect(res.stdout).toContain("PASS —");
   }, CASE_MS);
