@@ -320,15 +320,29 @@ describe("flair#2645 — an AgentSeed response reports the stored rows", () => {
         { content: `${marker} standard`, durability: "standard" },
         { content: `${marker} persistent`, durability: "persistent" },
         { content: `${marker} ephemeral`, durability: "ephemeral" },
+        { content: `${marker} permanent`, durability: "permanent" },
+        { content: `${marker} omitted` },
       ],
     });
     const text = await res.text();
     expect(res.status, text.slice(0, 300)).toBe(200);
     const body = JSON.parse(text);
-    const forDurability = (durability: string) => body.memories.find((memory: any) => memory.durability === durability);
-    expect(forDurability("standard")?.visibility, JSON.stringify(body.memories)).toBe("private");
-    expect(forDurability("persistent")?.visibility, JSON.stringify(body.memories)).toBe("shared");
-    expect(forDurability("ephemeral")?.visibility, JSON.stringify(body.memories)).toBe("private");
+    const storedFor = async (label: string) => {
+      const reported = body.memories.find((memory: any) => memory.content === `${marker} ${label}`);
+      expect(reported, JSON.stringify(body.memories)).toBeDefined();
+      return rowIn("Memory", reported.id);
+    };
+    const standard = await storedFor("standard");
+    const persistent = await storedFor("persistent");
+    const ephemeral = await storedFor("ephemeral");
+    const permanent = await storedFor("permanent");
+    const omitted = await storedFor("omitted");
+    expect(standard?.visibility, JSON.stringify(standard)).toBe("private");
+    expect(persistent?.visibility, JSON.stringify(persistent)).toBe("shared");
+    expect(ephemeral?.visibility, JSON.stringify(ephemeral)).toBe("private");
+    expect(permanent?.visibility, JSON.stringify(permanent)).toBe("shared");
+    expect(omitted?.durability, JSON.stringify(omitted)).toBe("persistent");
+    expect(omitted?.visibility, JSON.stringify(omitted)).toBe("shared");
   }, 120_000);
 
   it("starter memory: another agent cannot read a private starter memory and can read a shared one", async () => {

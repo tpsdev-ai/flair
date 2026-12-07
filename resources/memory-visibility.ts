@@ -37,15 +37,10 @@ export const SHARED_VISIBILITY = "shared";
 export const WRITABLE_VISIBILITIES = [PRIVATE_VISIBILITY, SHARED_VISIBILITY] as const;
 
 /**
- * ─── Durability-keyed default visibility (Layer 1, part A) ─────────────────
- *
- * Writer intent: an explicit `visibility` on the write ALWAYS overrides this
- * (callers check `content.visibility == null` before calling this). When
- * unset, the default is keyed off durability — a durable write (the agent
- * chose to make this stick around) defaults to shared; anything else
- * defaults to private. "absent" durability (not yet defaulted by the caller)
- * falls into the private branch, matching the spec's
- * "standard|ephemeral|absent → private".
+ * Durability-keyed default visibility: "shared" for permanent and persistent
+ * durability, "private" for anything else (including absent). Memory.post()/put()
+ * apply it when a write carries no visibility; AgentSeed applies it to every
+ * starter memory it writes.
  */
 export function defaultVisibilityForDurability(durability: unknown): "private" | "shared" {
   return durability === "permanent" || durability === "persistent" ? "shared" : "private";
