@@ -38,9 +38,10 @@ export const WRITABLE_VISIBILITIES = [PRIVATE_VISIBILITY, SHARED_VISIBILITY] as 
 
 /**
  * Durability-keyed default visibility: "shared" for permanent and persistent
- * durability, "private" for anything else (including absent). Memory.post()/put()
- * apply it when a write carries no visibility; AgentSeed applies it to every
- * starter memory it writes.
+ * durability, "private" for anything else (including absent). Memory.post(), and
+ * a Memory.put() that creates a row, apply it when the write carries no
+ * visibility; a put() that updates a row keeps a stored private or shared
+ * visibility. AgentSeed applies it to every starter memory it writes.
  */
 export function defaultVisibilityForDurability(durability: unknown): "private" | "shared" {
   return durability === "permanent" || durability === "persistent" ? "shared" : "private";

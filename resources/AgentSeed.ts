@@ -261,7 +261,7 @@ export class AgentSeed extends Resource {
           // Memory.post()/put()).
           stampEphemeralExpiry(record);
           // the seed is a Memory writer: stamp the durability-keyed visibility
-          // default Memory.post()/put() stamp.
+          // default, as Memory.post() and a row-creating Memory.put() do.
           record.visibility = defaultVisibilityForDurability(record.durability);
           await (databases as any).flair.Memory.put(record, c);
           noteMemoryUpsert(record);
