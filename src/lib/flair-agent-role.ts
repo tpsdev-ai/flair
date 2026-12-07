@@ -233,25 +233,76 @@ function carriesFlairAgentRole(userRow: any): boolean {
 }
 
 /**
- * True when `user` is the account this release provisions: active, carrying a
- * role named `flair_agent`, without `super_user` or `structure_user`, and with
- * `flair` grants equal to FLAIR_AGENT_PERMISSION's. Harper adds system-table
- * permissions to the role it resolves, so only the `flair` database part is
- * compared.
+ * The permission keys the canonical account carries: this release's grant spec
+ * plus the `system` block Harper adds when it resolves a user's role.
+ */
+const PROVISIONED_PERMISSION_KEYS = new Set(["super_user", "structure_user", "flair", "system"]);
+
+/**
+ * True when `user` is the account this release provisions: active, named
+ * `flair-agent`, carrying a role named `flair_agent`, without `super_user` or
+ * `structure_user`, with no grant key beyond the canonical ones (`flair`,
+ * `system`, and the two flags), and with `flair` grants equal to
+ * FLAIR_AGENT_PERMISSION's.
  */
 export function isProvisionedAgentAccount(user: unknown): boolean {
   if (user === null || typeof user !== "object") return false;
-  const account = user as { active?: unknown; role?: unknown };
+  const account = user as { active?: unknown; username?: unknown; role?: unknown };
   if (account.active !== true) return false;
+  if (account.username !== FLAIR_AGENT_USERNAME) return false;
   const role = account.role;
   if (role === null || typeof role !== "object") return false;
   const named = role as { role?: unknown; name?: unknown; permission?: unknown };
   if ((named.role ?? named.name) !== FLAIR_AGENT_ROLE_NAME) return false;
   const permission = named.permission;
-  if (permission === null || typeof permission !== "object") return false;
-  const perms = permission as { super_user?: unknown; structure_user?: unknown; flair?: unknown };
-  if (perms.super_user === true || perms.structure_user === true) return false;
+  if (permission === null || typeof permission !== "object" || Array.isArray(permission)) return false;
+  const perms = permission as Record<string, unknown>;
+  if (perms.super_user !== undefined && perms.super_user !== false) return false;
+  if (perms.structure_user !== undefined && perms.structure_user !== false) return false;
+  for (const key of Object.keys(perms)) {
+    if (!PROVISIONED_PERMISSION_KEYS.has(key)) return false;
+  }
   return canonicalJson(perms.flair) === canonicalJson(FLAIR_AGENT_PERMISSION.flair);
+}
+
+/** Why a `flair-agent` lookup did not yield the provisioned account. */
+export type AgentAccountState = "lookup failed" | "absent" | "inactive" | "other role" | "other grants";
+
+/**
+ * The state of the account a refused agent request reports. A lookup that
+ * threw is its own state, except Harper's inactive-user rejection, which is
+ * `inactive`. Then: absent (no returned user or no role), inactive (a returned
+ * user with `active !== true`, before any grant check), another role, or
+ * grants other than this release's.
+ */
+export function agentAccountState(user: unknown, readError: unknown): AgentAccountState {
+  if (readError !== null && readError !== undefined) {
+    const message = readError instanceof Error ? readError.message : String(readError);
+    return /inactive/i.test(message) ? "inactive" : "lookup failed";
+  }
+  if (user === null || typeof user !== "object") return "absent";
+  const account = user as { active?: unknown; role?: unknown };
+  const role = account.role;
+  if (role === null || typeof role !== "object") return "absent";
+  if (account.active !== true) return "inactive";
+  const name = (role as { role?: unknown; name?: unknown }).role ?? (role as { name?: unknown }).name;
+  return name === FLAIR_AGENT_ROLE_NAME ? "other grants" : "other role";
+}
+
+/** The operator action that clears `state`. */
+export function agentAccountRemedy(state: AgentAccountState): string {
+  switch (state) {
+    case "absent":
+      // A restart provisions the account; when start-time provisioning is
+      // blocked (e.g. two roles named flair_agent), flair doctor reports it.
+      return "flair restart (sets the account up again at start); if it stays absent, flair doctor reports the cause";
+    case "lookup failed":
+      return "flair restart (retries the account lookup at start); if it stays unreadable, flair doctor reports the account check";
+    case "inactive":
+    case "other role":
+    case "other grants":
+      return "flair restart (sets the account up again at start)";
+  }
 }
 
 /**

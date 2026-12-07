@@ -1,13 +1,14 @@
 /**
  * A signed request from an agent that is not an admin runs as the provisioned
- * `flair-agent` account only when that account is active, carries the
- * `flair_agent` role and this release's flair grants. In every other state the
- * request is answered 503 `agent_account_unavailable` before any resource runs.
+ * `flair-agent` account only when that account is active, named `flair-agent`,
+ * carries the `flair_agent` role and this release's grants, and holds no other
+ * grant. Otherwise an HTTP request is answered 503 `agent_account_unavailable`
+ * before any resource runs, and a WebSocket connection is refused.
  *
  * One real Harper, started from a composed copy of the built component that
  * adds the Memory read identity recorder (test/fixtures/agent-identity-probe):
- * the account set up normally, then set inactive, given another role, and
- * absent after a restart whose start-time setup fails.
+ * the account set up normally, then set inactive, given another role, given
+ * altered grants, and absent after a restart whose start-time setup fails.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import nacl from "tweetnacl";
@@ -28,6 +29,8 @@ import {
   FLAIR_AGENT_PERMISSION,
   FLAIR_AGENT_ROLE_NAME,
   FLAIR_AGENT_USERNAME,
+  agentAccountRemedy,
+  agentAccountState,
   flairAgentAccountProblems,
   isProvisionedAgentAccount,
   type RoleOperation,
@@ -54,7 +57,14 @@ function assertOwnInstance(h: HarperInstance): void {
 }
 
 async function start(): Promise<void> {
-  harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot, installDir });
+  harper = await startHarper({
+    cwd: component.dir,
+    harperBinDir: component.sourceRoot,
+    installDir,
+    // An ambient admin designation would turn the fixture agent into an admin
+    // and skip the account gate. This file's server runs without one.
+    serverEnv: { FLAIR_ADMIN_AGENTS: undefined },
+  });
   assertOwnInstance(harper);
 }
 
@@ -77,19 +87,72 @@ const ops: RoleOperation = async (body) => {
 };
 
 async function signed(method: string, path: string, body?: unknown): Promise<{ status: number; text: string }> {
-  const ts = Date.now().toString();
-  const nonce = randomUUID();
-  const sig = nacl.sign.detached(new TextEncoder().encode(`${agent.id}:${ts}:${nonce}:${method}:${path}`), agent.secretKey);
   const res = await fetch(`${harper.httpURL}${path}`, {
     method,
     headers: {
-      Authorization: `TPS-Ed25519 ${agent.id}:${ts}:${nonce}:${Buffer.from(sig).toString("base64")}`,
+      Authorization: ed25519Header(method, path),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(30_000),
   });
   return { status: res.status, text: await res.text() };
+}
+
+function ed25519Header(method: string, path: string): string {
+  const ts = Date.now().toString();
+  const nonce = randomUUID();
+  const sig = nacl.sign.detached(new TextEncoder().encode(`${agent.id}:${ts}:${nonce}:${method}:${path}`), agent.secretKey);
+  return `TPS-Ed25519 ${agent.id}:${ts}:${nonce}:${Buffer.from(sig).toString("base64")}`;
+}
+
+/** The `[flair-agent-role]` refusal lines the running instance logged. */
+function refusalLines(): string[] {
+  return (harper.getLog?.() ?? "").split("\n").filter((line) => line.includes("an agent request was refused"));
+}
+
+/** Wait for the refusal line that follows `previousCount` earlier ones. */
+async function waitForLastRefusal(previousCount: number): Promise<string> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const lines = refusalLines();
+    if (lines.length > previousCount) return lines[lines.length - 1];
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`no new [flair-agent-role] refusal line after 5 s (${previousCount} before)`);
+}
+
+/** The id of the single role named `flair_agent`. */
+async function flairAgentRoleId(): Promise<string> {
+  const rows = await ops({ operation: "list_roles" }) as any[];
+  const row = rows.find((r) => r.role === FLAIR_AGENT_ROLE_NAME);
+  if (typeof row?.id !== "string" || row.id.length === 0) throw new Error("the flair_agent role has no id");
+  return row.id;
+}
+
+/**
+ * Open a signed WebSocket to `path` and report whether it opened and whether
+ * it closed within the budget. A refused upgrade closes; a connection that
+ * stays open runs no refusal.
+ */
+function openSignedWebSocket(path: string): Promise<{ opened: boolean; closed: boolean }> {
+  const url = harper.httpURL.replace(/^http/, "ws") + path;
+  return new Promise((resolve) => {
+    let opened = false;
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const finish = (closed: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ opened, closed });
+    };
+    const ws = new WebSocket(url, { headers: { Authorization: ed25519Header("GET", path) } } as any);
+    timer = setTimeout(() => finish(false), 10_000);
+    ws.onopen = () => { opened = true; };
+    ws.onclose = () => finish(true);
+    ws.onerror = () => { /* a close follows */ };
+  });
 }
 
 interface IdentityRead { tpsAgent: string | null; username: string | null; role: string | null; superUser: boolean }
@@ -137,27 +200,91 @@ describe("the agent account gate", () => {
     await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: false });
     try {
       const before = agentReads().length;
+      const refusals = refusalLines().length;
       const res = await signed("GET", `/Memory/${agent.id}-gate-b`);
       expect(res.status).toBe(503);
       expect(JSON.parse(res.text)).toEqual({ error: "agent_account_unavailable" });
       expect(agentReads().length).toBe(before);
+      const line = await waitForLastRefusal(refusals);
+      expect(line).toContain("the flair-agent account is inactive.");
+      expect(line).toContain(agentAccountRemedy("inactive"));
     } finally {
       await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: true });
     }
   });
+
+  test("a WebSocket connection is refused while the account is unavailable", async () => {
+    await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: false });
+    try {
+      const before = agentReads().length;
+      const refusals = refusalLines().length;
+      const outcome = await openSignedWebSocket("/FeedMemories");
+      expect(outcome.closed, "the refused connection must close").toBe(true);
+      expect(agentReads().length).toBe(before);
+      const line = await waitForLastRefusal(refusals);
+      expect(line).toContain("the flair-agent account is inactive.");
+      expect(line).toContain(agentAccountRemedy("inactive"));
+    } finally {
+      await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: true });
+    }
+  }, 15_000);
 
   test("a flair-agent account carrying another role answers 503 before any resource runs", async () => {
     await ops({ operation: "add_role", role: "agent_account_other_3290", permission: FLAIR_AGENT_PERMISSION });
     try {
       await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: "agent_account_other_3290", active: true });
       const before = agentReads().length;
+      const refusals = refusalLines().length;
       const res = await signed("GET", `/Memory/${agent.id}-gate-c`);
       expect(res.status).toBe(503);
       expect(JSON.parse(res.text)).toEqual({ error: "agent_account_unavailable" });
       expect(agentReads().length).toBe(before);
+      const line = await waitForLastRefusal(refusals);
+      expect(line).toContain("the flair-agent account is other role.");
+      expect(line).toContain(agentAccountRemedy("other role"));
     } finally {
       await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: true });
       await ops({ operation: "drop_role", id: "agent_account_other_3290" });
+    }
+  });
+
+  test("a flair-agent role with different flair grants answers 503 before any resource runs", async () => {
+    const roleId = await flairAgentRoleId();
+    const altered = structuredClone(FLAIR_AGENT_PERMISSION);
+    altered.flair.tables.Memory.read = false;
+    await ops({ operation: "alter_role", id: roleId, role: FLAIR_AGENT_ROLE_NAME, permission: altered });
+    try {
+      const before = agentReads().length;
+      const refusals = refusalLines().length;
+      const res = await signed("GET", `/Memory/${agent.id}-gate-drift-grants`);
+      expect(res.status).toBe(503);
+      expect(JSON.parse(res.text)).toEqual({ error: "agent_account_unavailable" });
+      expect(agentReads().length).toBe(before);
+      const line = await waitForLastRefusal(refusals);
+      expect(line).toContain("the flair-agent account is other grants.");
+      expect(line).toContain(agentAccountRemedy("other grants"));
+    } finally {
+      await ops({ operation: "alter_role", id: roleId, role: FLAIR_AGENT_ROLE_NAME, permission: FLAIR_AGENT_PERMISSION });
+    }
+  });
+
+  test("a flair-agent role holding an elevated permission answers 503 before any resource runs", async () => {
+    const roleId = await flairAgentRoleId();
+    const elevated = structuredClone(FLAIR_AGENT_PERMISSION);
+    elevated.structure_user = true;
+    await ops({ operation: "alter_role", id: roleId, role: FLAIR_AGENT_ROLE_NAME, permission: elevated });
+    try {
+      const before = agentReads().length;
+      const refusals = refusalLines().length;
+      const res = await signed("GET", `/Memory/${agent.id}-gate-drift-elevated`);
+      expect(res.status).toBe(503);
+      expect(JSON.parse(res.text)).toEqual({ error: "agent_account_unavailable" });
+      expect(agentReads().length).toBe(before);
+      const line = await waitForLastRefusal(refusals);
+      expect(line).toContain("the flair-agent account is other grants.");
+      expect(line).toContain(agentAccountRemedy("other grants"));
+    } finally {
+      await ops({ operation: "alter_role", id: roleId, role: FLAIR_AGENT_ROLE_NAME, permission: FLAIR_AGENT_PERMISSION });
     }
   });
 
@@ -172,11 +299,18 @@ describe("the agent account gate", () => {
 
     await restart();
 
+    const users = await ops({ operation: "list_users" });
+    expect((users as any[]).find((u) => u.username === FLAIR_AGENT_USERNAME), "the account stays absent after the restart").toBeUndefined();
+
     const before = agentReads().length;
+    const refusals = refusalLines().length;
     const res = await signed("GET", `/Memory/${agent.id}-gate-d`);
     expect(res.status).toBe(503);
     expect(JSON.parse(res.text)).toEqual({ error: "agent_account_unavailable" });
     expect(agentReads().length).toBe(before);
+    const line = await waitForLastRefusal(refusals);
+    expect(line).toContain("the flair-agent account is absent.");
+    expect(line).toContain(agentAccountRemedy("absent"));
   }, RESTART_BUDGET_MS);
 });
 
@@ -193,6 +327,30 @@ describe("isProvisionedAgentAccount", () => {
     expect(isProvisionedAgentAccount(canonical)).toBe(true);
   });
 
+  test("true for the canonical shape getuser returns on Harper", () => {
+    // Measured on Harper 5.3.6: the user has username/active/role; the role has
+    // id, role, hdb_user and record-time keys; permission has exactly
+    // flair, structure_user, super_user and the added system block.
+    const measured = {
+      username: FLAIR_AGENT_USERNAME,
+      active: true,
+      role: {
+        id: FLAIR_AGENT_ROLE_NAME,
+        role: FLAIR_AGENT_ROLE_NAME,
+        hdb_user: true,
+        __createdtime__: 1,
+        __updatedtime__: 2,
+        permission: {
+          super_user: false,
+          structure_user: false,
+          flair: structuredClone(FLAIR_AGENT_PERMISSION.flair),
+          system: { tables: { hdb_user: { read: false, insert: false, update: false, delete: false, attribute_permissions: [] } } },
+        },
+      },
+    };
+    expect(isProvisionedAgentAccount(measured)).toBe(true);
+  });
+
   test("true when the role carries extra system-table permissions beside the flair grants", () => {
     const permission = { ...structuredClone(FLAIR_AGENT_PERMISSION), system: { tables: { User: { read: true } } } };
     expect(isProvisionedAgentAccount(withPermission(permission))).toBe(true);
@@ -206,23 +364,90 @@ describe("isProvisionedAgentAccount", () => {
     expect(isProvisionedAgentAccount({ ...canonical, active: false })).toBe(false);
   });
 
+  test("false for a different username", () => {
+    expect(isProvisionedAgentAccount({ ...canonical, username: "flair-agent-2" })).toBe(false);
+  });
+
   test("false for another role name", () => {
     expect(isProvisionedAgentAccount(withRole({ role: "another_role", permission: structuredClone(FLAIR_AGENT_PERMISSION) }))).toBe(false);
     expect(isProvisionedAgentAccount(withRole(null))).toBe(false);
   });
 
-  test("false for super_user or structure_user", () => {
+  test("false for super_user", () => {
     const superUser = structuredClone(FLAIR_AGENT_PERMISSION);
     superUser.super_user = true;
     expect(isProvisionedAgentAccount(withPermission(superUser))).toBe(false);
+  });
+
+  test("false for structure_user true", () => {
     const structureUser = structuredClone(FLAIR_AGENT_PERMISSION);
     structureUser.structure_user = true;
     expect(isProvisionedAgentAccount(withPermission(structureUser))).toBe(false);
+  });
+
+  test("false for structure_user in array form", () => {
+    const structureUser: Record<string, unknown> = structuredClone(FLAIR_AGENT_PERMISSION);
+    structureUser.structure_user = ["flair"];
+    expect(isProvisionedAgentAccount(withPermission(structureUser))).toBe(false);
+  });
+
+  test("false for an operations grant", () => {
+    const permission: Record<string, unknown> = structuredClone(FLAIR_AGENT_PERMISSION);
+    permission.operations = { sql: true };
+    expect(isProvisionedAgentAccount(withPermission(permission))).toBe(false);
+  });
+
+  test("false for a grant on another database", () => {
+    const permission: Record<string, unknown> = structuredClone(FLAIR_AGENT_PERMISSION);
+    permission.another_database = { tables: { Memory: { read: true } } };
+    expect(isProvisionedAgentAccount(withPermission(permission))).toBe(false);
   });
 
   test("false for different flair grants", () => {
     const permission = structuredClone(FLAIR_AGENT_PERMISSION);
     permission.flair.tables.Memory.read = false;
     expect(isProvisionedAgentAccount(withPermission(permission))).toBe(false);
+  });
+});
+
+describe("agentAccountState", () => {
+  const canonical = {
+    active: true,
+    username: FLAIR_AGENT_USERNAME,
+    role: { role: FLAIR_AGENT_ROLE_NAME, permission: structuredClone(FLAIR_AGENT_PERMISSION) },
+  };
+
+  test("a lookup error that is not an inactive user is lookup failed", () => {
+    expect(agentAccountState({ username: FLAIR_AGENT_USERNAME }, new Error("the role could not be read"))).toBe("lookup failed");
+  });
+
+  test("Harper's inactive-user rejection is inactive", () => {
+    expect(agentAccountState(null, new Error("User inactive"))).toBe("inactive");
+  });
+
+  test("a lookup with no returned user or role is absent", () => {
+    expect(agentAccountState(null, null)).toBe("absent");
+    expect(agentAccountState({ username: FLAIR_AGENT_USERNAME }, null)).toBe("absent");
+  });
+
+  test("a returned user with active not true is inactive before grants", () => {
+    expect(agentAccountState({ ...canonical, active: false }, null)).toBe("inactive");
+    expect(agentAccountState({ ...canonical, active: undefined, role: { role: "another_role", permission: {} } }, null)).toBe("inactive");
+  });
+
+  test("another role name is other role", () => {
+    expect(agentAccountState({ ...canonical, role: { role: "another_role", permission: {} } }, null)).toBe("other role");
+  });
+
+  test("the provisioned role name with other grants is other grants", () => {
+    expect(agentAccountState(canonical, null)).toBe("other grants");
+  });
+
+  test("every state names a remedy", () => {
+    expect(agentAccountRemedy("absent")).toContain("flair doctor");
+    expect(agentAccountRemedy("lookup failed")).toContain("flair restart");
+    expect(agentAccountRemedy("inactive")).toContain("flair restart");
+    expect(agentAccountRemedy("other role")).toContain("flair restart");
+    expect(agentAccountRemedy("other grants")).toContain("flair restart");
   });
 });

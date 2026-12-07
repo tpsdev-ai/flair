@@ -21,7 +21,7 @@ import { FLAIR_AUTH_MIDDLEWARE_HTTP_NAME } from "./multi-worker-guard.js";
 import { DECLARED_MEMORY_ATTRIBUTES } from "./memory-declared-attributes.js";
 import { idSegmentHasEncodedSlash, decodeMemoryIdSegment, MEMORY_CONTENT_SELECTOR_SUFFIX } from "../src/lib/memory-id-policy.js";
 import { flairAgentAccountSettled } from "../src/lib/flair-agent-account-ready.js";
-import { FLAIR_AGENT_ROLE_NAME, isProvisionedAgentAccount } from "../src/lib/flair-agent-role.js";
+import { agentAccountRemedy, agentAccountState, isProvisionedAgentAccount } from "../src/lib/flair-agent-role.js";
 import { contentSuffixIdDenial } from "./memory-id-guard.js";
 import {
   isCanonicalRequestTarget,
@@ -372,21 +372,6 @@ async function backfillEmbedding(memoryId: string): Promise<void> {
 }
 
 // ─── HTTP middleware ──────────────────────────────────────────────────────────
-
-/** The `flair-agent` account state named in the refusal log line. */
-function agentAccountState(
-  user: any,
-  readError: unknown,
-): "absent" | "inactive" | "other role" | "other grants" {
-  if (readError !== null && readError !== undefined) {
-    const message = readError instanceof Error ? readError.message : String(readError);
-    return /inactive/i.test(message) ? "inactive" : "absent";
-  }
-  const role = user?.role;
-  if (role === null || typeof role !== "object") return "absent";
-  const name = role.role ?? role.name;
-  return name === FLAIR_AGENT_ROLE_NAME ? "other grants" : "other role";
-}
 
 /**
  * Refuse a credentialed request whose Agent row, or whose credential-verification
@@ -944,7 +929,7 @@ server.http(async (request: any, nextLayer: any) => {
     if (!isProvisionedAgentAccount(agentAccount)) {
       const state = agentAccountState(agentAccount, readError);
       console.error(
-        `[flair-agent-role] an agent request was refused: the flair-agent account is ${state}. Run: flair restart (sets the account up again at start); flair doctor`,
+        `[flair-agent-role] an agent request was refused: the flair-agent account is ${state}. Remedy: ${agentAccountRemedy(state)}`,
       );
       if (request.isWebSocket === true) {
         throw Object.assign(new Error("agent_account_unavailable"), { statusCode: 503 });
