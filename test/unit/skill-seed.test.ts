@@ -875,31 +875,34 @@ describe("skillSeedRestIo — the instance's 503 refusals of the skill-row write
         },
       };
       const targetPath = `/${target.table}/${encodeURIComponent(target.id)}`;
-      const fetchImpl: typeof fetch = async (input, init) => {
-        const url = new URL(String(input));
-        const method = init?.method ?? "GET";
-        if (method === "PUT") {
-          putAttempts++;
-          if (putAttempts === 1) {
-            retrying = true;
-            return memoryProviderTimeoutResponse();
+      const fetchImpl: typeof fetch = Object.assign(
+        async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+          const url = new URL(String(input));
+          const method = init?.method ?? "GET";
+          if (method === "PUT") {
+            putAttempts++;
+            if (putAttempts === 1) {
+              retrying = true;
+              return memoryProviderTimeoutResponse();
+            }
+            return new Response(null, { status: 200 });
           }
-          return new Response(null, { status: 200 });
-        }
-        if (retrying && url.pathname === targetPath) {
-          const signal = init?.signal;
-          const started = performance.now();
-          return new Promise<Response>((_resolve, reject) => {
-            const onAbort = () => {
-              stalledReadMs = performance.now() - started;
-              reject(signal?.reason);
-            };
-            if (signal?.aborted) onAbort();
-            else signal?.addEventListener("abort", onAbort, { once: true });
-          });
-        }
-        return new Response(null, { status: 404 });
-      };
+          if (retrying && url.pathname === targetPath) {
+            const signal = init?.signal;
+            const started = performance.now();
+            return new Promise<Response>((_resolve, reject) => {
+              const onAbort = () => {
+                stalledReadMs = performance.now() - started;
+                reject(signal?.reason);
+              };
+              if (signal?.aborted) onAbort();
+              else signal?.addEventListener("abort", onAbort, { once: true });
+            });
+          }
+          return new Response(null, { status: 404 });
+        },
+        { preconnect: fetch.preconnect },
+      );
       const io = skillSeedRestIo(
         {
           baseUrl: "http://flair.test",
