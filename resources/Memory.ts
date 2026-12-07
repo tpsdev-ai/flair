@@ -19,7 +19,7 @@ import { invalidEntitiesResponse } from "./entity-vocab.js";
 import { checkRateLimit, rateLimitResponse } from "./rate-limiter.js";
 import { resolveAllowedOwners } from "./memory-read-scope.js";
 import { isOpenLiveRow } from "../src/lib/open-live-row.js";
-import { assertValidVisibility, assertVisibilityAllowedForDurability, defaultVisibilityForDurability, PRIVATE_VISIBILITY, SHARED_VISIBILITY } from "./memory-visibility.js";
+import { assertValidVisibility, assertVisibilityAllowedForDurability, defaultVisibilityForDurability, PRIVATE_VISIBILITY, SHARED_VISIBILITY, stampEphemeralPrivate } from "./memory-visibility.js";
 import { validateHostSource } from "./host-source.js";
 import {
   buildPointerRow,
@@ -3296,11 +3296,18 @@ export class Memory extends (databases as any).flair.Memory {
       // (resources/table-patch-policy.ts) refuses the rest. See
       // resources/originator-instance.ts.
       await applyOriginatorInstanceId(content, existingForSkill);
+      // flair#3293: Harper adds the primary key to a row a PATCH creates only
+      // when the body carries it, so a create sets `id` to the URL-bound target.
+      if (existingForSkill == null && content.id == null) {
+        const targetId = (this as any).getId?.();
+        if (typeof targetId === "string" || typeof targetId === "number") content.id = targetId;
+      }
       // The receiver-side federation bookkeeping keeps its stored value (a patch
       // merges); a client body value is dropped.
       dropClientFederationBookkeeping(content);
       const expiryError = stampEphemeralExpiry(content, existingForSkill);
       if (expiryError) return Response.json({ error: "invalid_expiry", message: expiryError }, { status: 400 });
+      stampEphemeralPrivate(content, existingForSkill?.visibility);
       // flair#2466: this non-re-embed branch refreshes the embedding when the
       // body's `content` changes the compared row's text and `embedding` is absent
       // after redaction. Skill writes are refused above. A surviving
@@ -3855,6 +3862,7 @@ export class Memory extends (databases as any).flair.Memory {
 
         const expiryError = stampEphemeralExpiry(content, preExisting);
         if (expiryError) return Response.json({ error: "invalid_expiry", message: expiryError }, { status: 400 });
+        stampEphemeralPrivate(content);
 
         // supersedes: optional reference to the ID of the memory this one
         // replaces. Validates shape + cross-agent-write authorization (shared

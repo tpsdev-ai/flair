@@ -1,0 +1,1 @@
+- **A Memory `PATCH` or `PUT` that makes a row ephemeral, with no visibility in the body or on the stored row, stores `visibility: "private"`.** A `PATCH /Memory/<id>` that creates a row stores the row's `id`, so the visibility backfill can stamp it (flair#3293).

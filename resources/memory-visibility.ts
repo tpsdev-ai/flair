@@ -108,6 +108,19 @@ export function assertValidVisibility(visibility: unknown): string | null {
 export const EPHEMERAL_DURABILITY = "ephemeral";
 
 /**
+ * flair#3293: gives `body` visibility `private` when its durability is
+ * ephemeral and neither it nor the stored row has a visibility. Memory.put()
+ * and Memory.patch() call this after stampEphemeralExpiry, which carries a
+ * stored durability into a body that omits one. `storedVisibility` is the
+ * stored value a PATCH keeps when its body names none; put() passes none.
+ */
+export function stampEphemeralPrivate(body: Record<string, any>, storedVisibility?: unknown): void {
+  if (body.durability !== EPHEMERAL_DURABILITY) return;
+  if (body.visibility != null || storedVisibility != null) return;
+  body.visibility = PRIVATE_VISIBILITY;
+}
+
+/**
  * ─── flair#1257 hard precondition: ephemeral memories are private-only ───────
  *
  * `ephemeral` is the continuity-journal tier: auto-captured working state,
