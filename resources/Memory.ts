@@ -19,7 +19,7 @@ import { invalidEntitiesResponse } from "./entity-vocab.js";
 import { checkRateLimit, rateLimitResponse } from "./rate-limiter.js";
 import { resolveAllowedOwners } from "./memory-read-scope.js";
 import { isOpenLiveRow } from "../src/lib/open-live-row.js";
-import { assertValidVisibility, assertVisibilityAllowedForDurability, PRIVATE_VISIBILITY, SHARED_VISIBILITY } from "./memory-visibility.js";
+import { assertValidVisibility, assertVisibilityAllowedForDurability, defaultVisibilityForDurability, PRIVATE_VISIBILITY, SHARED_VISIBILITY } from "./memory-visibility.js";
 import { validateHostSource } from "./host-source.js";
 import {
   buildPointerRow,
@@ -1499,21 +1499,6 @@ function grantedCloseRefusal(err: unknown): Response | null {
   if (err instanceof GrantedCloseRevoked) return grantedCloseRevokedRefusal();
   if (err instanceof GrantedCloseTargetChanged) return storedRowChangedRefusal("Memory");
   return null;
-}
-
-/**
- * ─── Durability-keyed default visibility (Layer 1, part A) ─────────────────
- *
- * Writer intent: an explicit `visibility` on the write ALWAYS overrides this
- * (callers check `content.visibility == null` before calling this). When
- * unset, the default is keyed off durability — a durable write (the agent
- * chose to make this stick around) defaults to shared; anything else
- * defaults to private. "absent" durability (not yet defaulted by the caller)
- * falls into the private branch, matching the spec's
- * "standard|ephemeral|absent → private".
- */
-function defaultVisibilityForDurability(durability: unknown): "private" | "shared" {
-  return durability === "permanent" || durability === "persistent" ? "shared" : "private";
 }
 
 /**
