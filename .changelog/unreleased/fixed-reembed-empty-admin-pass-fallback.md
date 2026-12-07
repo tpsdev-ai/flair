@@ -1,2 +1,0 @@
-- **The updated credential reads treat an empty FLAIR_ADMIN_PASS environment variable as unset, falling back to HDB_ADMIN_PASSWORD.** ([#3105](https://github.com/tpsdev-ai/flair/pull/3105))
-  flair reembed failed with "Admin password required" when FLAIR_ADMIN_PASS was set to an empty string by a shell or other external setup, because nullish coalescing kept the empty string instead of falling back to a configured HDB_ADMIN_PASSWORD. The credential reads now share a single envAdminPass helper.

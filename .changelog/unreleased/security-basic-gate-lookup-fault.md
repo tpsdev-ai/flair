@@ -1,1 +1,0 @@
-- **Basic authentication requests and WebSocket upgrades are refused when the gate cannot read the required user or Agent record.** ([#3281](https://github.com/tpsdev-ai/flair/pull/3281))
