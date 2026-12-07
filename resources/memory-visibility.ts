@@ -36,6 +36,20 @@ export const SHARED_VISIBILITY = "shared";
  *  predicate below — see the asymmetry note on assertValidVisibility. */
 export const WRITABLE_VISIBILITIES = [PRIVATE_VISIBILITY, SHARED_VISIBILITY] as const;
 
+/**
+ * Durability-keyed default visibility: "shared" for permanent and persistent
+ * durability, "private" for anything else (including absent). Memory.post() and
+ * a Memory.put() that creates a row apply it when the write carries no
+ * visibility (a put() that updates a row keeps a stored private or shared
+ * visibility; a cross-agent write-grant supersede gives the successor the
+ * predecessor's). AgentSeed applies it to every starter memory it writes, and
+ * skillVersionVisibility() falls back to it for a row without a private or
+ * shared visibility.
+ */
+export function defaultVisibilityForDurability(durability: unknown): "private" | "shared" {
+  return durability === "permanent" || durability === "persistent" ? "shared" : "private";
+}
+
 /** True only when visibility is the literal string "private". Null, undefined,
  *  "shared", or any other value are all non-private (see migration invariant
  *  above) — never invert this to an allowlist of "shared". */
