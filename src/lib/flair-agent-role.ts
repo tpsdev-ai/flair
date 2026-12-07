@@ -238,12 +238,43 @@ function carriesFlairAgentRole(userRow: any): boolean {
  */
 const PROVISIONED_PERMISSION_KEYS = new Set(["super_user", "structure_user", "flair", "system"]);
 
+/** A non-null, non-array object. */
+function isGrantObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * True when `system` names no grant: its only key is `tables`, every table
+ * entry is an object using only `read`, `insert`, `update`, `delete` and
+ * `attribute_permissions`, the four flags are false where present, and
+ * `attribute_permissions` is absent or empty.
+ */
+function systemGrantsNothing(system: unknown): boolean {
+  if (!isGrantObject(system)) return false;
+  const keys = Object.keys(system);
+  if (keys.length !== 1 || keys[0] !== "tables") return false;
+  if (!isGrantObject(system.tables)) return false;
+  for (const grant of Object.values(system.tables)) {
+    if (!isGrantObject(grant)) return false;
+    for (const [key, value] of Object.entries(grant)) {
+      if (key === "attribute_permissions") {
+        if (!Array.isArray(value) || value.length !== 0) return false;
+      } else if (key === "read" || key === "insert" || key === "update" || key === "delete") {
+        if (value !== false) return false;
+      } else {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 /**
  * True when `user` is the account this release provisions: active, named
  * `flair-agent`, carrying a role named `flair_agent`, without `super_user` or
  * `structure_user`, with no grant key beyond the canonical ones (`flair`,
- * `system`, and the two flags), and with `flair` grants equal to
- * FLAIR_AGENT_PERMISSION's.
+ * `system`, and the two flags), with a `system` block that grants nothing, and
+ * with `flair` grants equal to FLAIR_AGENT_PERMISSION's.
  */
 export function isProvisionedAgentAccount(user: unknown): boolean {
   if (user === null || typeof user !== "object") return false;
@@ -259,6 +290,7 @@ export function isProvisionedAgentAccount(user: unknown): boolean {
   const perms = permission as Record<string, unknown>;
   if (perms.super_user !== undefined && perms.super_user !== false) return false;
   if (perms.structure_user !== undefined && perms.structure_user !== false) return false;
+  if (perms.system !== undefined && !systemGrantsNothing(perms.system)) return false;
   for (const key of Object.keys(perms)) {
     if (!PROVISIONED_PERMISSION_KEYS.has(key)) return false;
   }

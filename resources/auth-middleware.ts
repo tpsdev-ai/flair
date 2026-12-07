@@ -902,13 +902,15 @@ server.http(async (request: any, nextLayer: any) => {
   (request as any).tpsAgentAdminFromVerifiedRow = true;
 
   // A cryptographically verified non-admin agent resolves to the `flair-agent`
-  // user only when that account is active, carries the `flair_agent` role, and
-  // that role's `flair` grants equal this release's. Otherwise the request is
-  // refused with 503 agent_account_unavailable before any resource runs, and a
-  // [flair-agent-role] log line names the state and the commands that set the
-  // account up again. `getUser(name, null)` looks the user up without password
-  // validation; the Ed25519 signature already proved identity. Row-level
-  // ownership stays enforced via x-tps-agent / resolveAgentAuth.
+  // user only when isProvisionedAgentAccount holds for that account: active,
+  // named `flair-agent`, role `flair_agent`, no other grant, and `flair` grants
+  // equal to this release's. Otherwise an HTTP request is answered 503
+  // agent_account_unavailable and a WebSocket upgrade is refused, both before any
+  // resource runs, and a [flair-agent-role] log line names the account's state
+  // (agentAccountState) and its remedy (agentAccountRemedy). `getUser(name, null)`
+  // looks the user up without password validation; the Ed25519 signature already
+  // proved identity. Row-level ownership stays enforced via x-tps-agent /
+  // resolveAgentAuth.
   if (request.tpsAgentIsAdmin) {
     try {
       request.user = await (server as any).getUser("admin", null, request);

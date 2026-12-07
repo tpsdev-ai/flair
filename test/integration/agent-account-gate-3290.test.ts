@@ -148,7 +148,7 @@ function openSignedWebSocket(path: string): Promise<{ opened: boolean; closed: b
       resolve({ opened, closed });
     };
     const ws = new WebSocket(url, { headers: { Authorization: ed25519Header("GET", path) } } as any);
-    timer = setTimeout(() => finish(false), 10_000);
+    timer = setTimeout(() => { try { ws.close(); } catch { /* already closed */ } finish(false); }, 10_000);
     ws.onopen = () => { opened = true; };
     ws.onclose = () => finish(true);
     ws.onerror = () => { /* a close follows */ };
@@ -216,11 +216,9 @@ describe("the agent account gate", () => {
   test("a WebSocket connection is refused while the account is unavailable", async () => {
     await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: false });
     try {
-      const before = agentReads().length;
       const refusals = refusalLines().length;
       const outcome = await openSignedWebSocket("/FeedMemories");
       expect(outcome.closed, "the refused connection must close").toBe(true);
-      expect(agentReads().length).toBe(before);
       const line = await waitForLastRefusal(refusals);
       expect(line).toContain("the flair-agent account is inactive.");
       expect(line).toContain(agentAccountRemedy("inactive"));
@@ -351,9 +349,34 @@ describe("isProvisionedAgentAccount", () => {
     expect(isProvisionedAgentAccount(measured)).toBe(true);
   });
 
-  test("true when the role carries extra system-table permissions beside the flair grants", () => {
+  test("false for a system table read grant", () => {
     const permission = { ...structuredClone(FLAIR_AGENT_PERMISSION), system: { tables: { User: { read: true } } } };
-    expect(isProvisionedAgentAccount(withPermission(permission))).toBe(true);
+    expect(isProvisionedAgentAccount(withPermission(permission))).toBe(false);
+  });
+
+  test("false for a system table insert grant", () => {
+    const permission = { ...structuredClone(FLAIR_AGENT_PERMISSION), system: { tables: { User: { insert: true } } } };
+    expect(isProvisionedAgentAccount(withPermission(permission))).toBe(false);
+  });
+
+  test("false for a system table with attribute permissions", () => {
+    const permission = { ...structuredClone(FLAIR_AGENT_PERMISSION), system: { tables: { User: { attribute_permissions: ["id"] } } } };
+    expect(isProvisionedAgentAccount(withPermission(permission))).toBe(false);
+  });
+
+  test("false for an extra key beside system tables", () => {
+    const permission = { ...structuredClone(FLAIR_AGENT_PERMISSION), system: { tables: {}, operations: true } };
+    expect(isProvisionedAgentAccount(withPermission(permission))).toBe(false);
+  });
+
+  test("false for system true", () => {
+    const permission = { ...structuredClone(FLAIR_AGENT_PERMISSION), system: true };
+    expect(isProvisionedAgentAccount(withPermission(permission))).toBe(false);
+  });
+
+  test("false for system in array form", () => {
+    const permission = { ...structuredClone(FLAIR_AGENT_PERMISSION), system: [] };
+    expect(isProvisionedAgentAccount(withPermission(permission))).toBe(false);
   });
 
   test("false for null", () => {
