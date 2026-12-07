@@ -1,1 +1,1 @@
-- **The auth gate refuses a failed Basic credential-verification user lookup instead of continuing as anonymous, and rejects a WebSocket upgrade on a failed Agent-row read.**
+- **The auth gate refuses an untagged credential-verification lookup fault in Basic Paths 2 and 3 instead of continuing as anonymous, and rejects a WebSocket upgrade on a failed Agent-row read.**

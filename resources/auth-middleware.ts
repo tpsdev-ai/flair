@@ -715,14 +715,14 @@ server.http(async (request: any, nextLayer: any) => {
   // 2. Harper super_user check — any user with super_user:true permission accepted
   // Checked BEFORE Ed25519 so admin tools can use simple auth.
   //
-  // A request no path admits continues past this block as anonymous. That
-  // includes a credential Harper's user lookup rejects with its own tag (a wrong
-  // password, an unknown user, an inactive user), a user without super_user that
-  // is not an active flair_pair_initiator on /FederationPair, and a deactivated
-  // principal. A credential Harper's atob cannot decode takes the same lookup,
-  // because parseBasicAuthHeader does not throw; Harper's tagged rejection of it
-  // continues as above. A failed credential-verification user lookup in Path 2
-  // or 3 (an error without Harper's tag), or a failed Agent-row read, is refused
+  // These continue past this block as anonymous: a credential Harper's user
+  // lookup rejects with its own tag (a wrong password, an unknown user, an
+  // inactive user), a user without super_user that is not an active
+  // flair_pair_initiator on /FederationPair, and a deactivated principal. A
+  // credential Harper's atob cannot decode takes the same lookup, because
+  // parseBasicAuthHeader does not throw; Harper's tagged rejection of it
+  // continues as above. An untagged credential-verification lookup fault in
+  // Path 2 or 3 (an error without Harper's tag), or a failed Agent-row read, is refused
   // here by credentialedLookupRefusal: returned over HTTP, thrown on a WebSocket
   // upgrade. Path 1's getUser("admin", null), after the env password matched,
   // still ignores its own errors.

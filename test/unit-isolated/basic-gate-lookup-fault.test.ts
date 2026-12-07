@@ -1,17 +1,19 @@
-// basic-gate-lookup-fault.test.ts — the auth gate's Basic paths when a
-// credential lookup fails, over HTTP and on a WebSocket upgrade.
+// basic-gate-lookup-fault.test.ts — the auth gate's Basic paths on an untagged
+// credential-verification lookup fault or a failed Agent-row read, and what
+// continues past the gate, over HTTP and on a WebSocket upgrade.
 //
-// A failed credential-verification user lookup in Path 2 or 3 (a getUser error
-// without Harper's credential-rejection tag) and a failed Agent-row read stop at
+// An untagged credential-verification lookup fault in Path 2 or 3 (a getUser
+// error without Harper's credential-rejection tag) and a failed Agent-row read stop at
 // the gate: the 500 `agent_lookup_failed` refusal is returned over HTTP and
 // thrown on a WebSocket upgrade, and the next layer is not called. When the tag
 // cannot be read (the marker missing, throwing, returning a non-object or
 // setting more than one tag; an accessor on the error), the error is treated as
-// untagged. A request no path admits continues as anonymous, as before: a tagged
+// untagged. These continue past the gate as anonymous, as before: a tagged
 // rejection (a credential atob cannot decode takes that lookup too), a user
 // without super_user, an inactive pair-bootstrap user, an active one without the
-// flair_pair_initiator role, a deactivated principal. A pair-bootstrap user is
-// admitted on /FederationPair.
+// flair_pair_initiator role, a deactivated principal. An active
+// flair_pair_initiator user with an active Agent row is admitted on
+// /FederationPair.
 //
 // Lives in test/unit-isolated/ because mock.module is process-global: this file
 // mocks `harper` with a getUser that THROWS on demand, so it must not race a
@@ -165,7 +167,7 @@ function expectAnonymousContinue(outcome: { thrown?: any; response?: Response },
 
 // ─── a failed user lookup (getUser) ──────────────────────────────────────────
 
-describe("Basic gate: a failed user lookup", () => {
+describe("Basic gate: an untagged credential-verification lookup fault (Paths 2 and 3)", () => {
   it("Path 2 user lookup fault on a WebSocket upgrade must fail closed at the gate", async () => {
     getUserImpl = () => { throw new Error("user store read failed"); };
     const request = makeRequest({ authorization: basic("user-a", "pw-a"), transport: "ws" });
@@ -296,7 +298,7 @@ describe("Basic gate: what continues past the gate", () => {
       expectAnonymousContinue(await runGate(request), request);
     });
 
-    it(`a pair-bootstrap user is admitted on /FederationPair (${transport})`, async () => {
+    it(`an active flair_pair_initiator user with an active Agent row is admitted on /FederationPair (${transport})`, async () => {
       getUserImpl = (user) => pairUser(user);
       agentStore.set("pair-bootstrap-a1", activeAgent("pair-bootstrap-a1"));
       const request = makeRequest({ authorization: basic("pair-bootstrap-a1", "pw-p"), url: "/FederationPair", transport });
@@ -327,7 +329,7 @@ describe("Basic gate: what continues past the gate", () => {
 
 // ─── when the tag cannot be read, the error is a failed lookup ───────────────
 
-describe("Basic gate: a tag that cannot be read is a failed lookup", () => {
+describe("Basic gate: an error whose tag cannot be read counts as an untagged lookup fault", () => {
   const OTHER_TAG = Symbol("other.tag");
   const markers: Array<[string, unknown]> = [
     ["the marker export is missing", undefined],

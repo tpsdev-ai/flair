@@ -1,5 +1,6 @@
 // basic-gate-lookup-fault.test.ts — the auth gate's Basic paths on real Harper
-// when a credential lookup fails, over HTTP and on a WebSocket upgrade.
+// on an untagged credential-verification lookup fault or a failed Agent-row
+// read, and what continues past the gate, over HTTP and on a WebSocket upgrade.
 //
 // Real Harper: booted from a private copy of the built component with one
 // test-only resource file added (test/fixtures/basic-gate-lookup-fault/probe.js,
@@ -8,7 +9,7 @@
 // throw an untagged error for one username (recording each such call), and it
 // serves a WebSocket target that sends one message when a connection reaches it.
 //
-// A failed credential-verification user lookup (Path 2) and a failed Agent-row
+// An untagged credential-verification lookup fault (Path 2) and a failed Agent-row
 // read stop at the gate: over HTTP the gate answers the 500
 // `agent_lookup_failed` refusal; on a WebSocket upgrade the connection closes
 // 1011 with that refusal as its reason and the target is not reached, and for
@@ -94,7 +95,7 @@ function openWs(authorization: string): Promise<WsOutcome> {
   });
 }
 
-describe("Basic gate on real Harper: a failed credential lookup stops at the gate", () => {
+describe("Basic gate on real Harper: an untagged lookup fault stops at the gate; tagged rejections continue", () => {
   beforeAll(async () => {
     if (process.env.HARPER_HTTP_URL) throw new Error("basic-gate-lookup-fault requires an isolated Harper instance; unset HARPER_HTTP_URL");
     composed = componentWithReplayProbe({ probe: PROBE });
