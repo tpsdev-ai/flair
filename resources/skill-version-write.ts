@@ -14,7 +14,7 @@ import { skillWriteSource } from "./skill-write-policy.js";
 import type { AgentAuthVerdict } from "./agent-auth.js";
 import { keepsSuppliedVector } from "./memory-supplied-vector.js";
 import { FORBIDDEN } from "./record-type-kit.js";
-import { PRIVATE_VISIBILITY, SHARED_VISIBILITY } from "./memory-visibility.js";
+import { PRIVATE_VISIBILITY, SHARED_VISIBILITY, defaultVisibilityForDurability } from "./memory-visibility.js";
 import { maybeThrowSkillWriteFault } from "./skill-write-fault.js";
 import { supersedesTargetUnreadable } from "./memory-id-guard.js";
 import { grantedCloseRevokedRefusal, sameStoredRow, storedRowChangedRefusal, writeGrantHeld } from "./write-back.js";
@@ -22,11 +22,6 @@ import { isJoinableTransaction, withOwnedTransaction } from "./request-transacti
 import { txnPausePoint } from "./txn-pause-point.js";
 import { committedVisibilityDiffers, grantedSuccessorVisibilityDenial, predecessorVisibilityChangedRefusal } from "./grant-visibility.js";
 import { isOpenLiveRow } from "../src/lib/open-live-row.js";
-
-/** Durability-keyed default visibility (mirrors Memory's write default). */
-function defaultVisibilityForDurability(durability: unknown): "private" | "shared" {
-  return durability === "permanent" || durability === "persistent" ? "shared" : "private";
-}
 
 /**
  * The effective visibility stamped on a skill version row (flair#2139 S2

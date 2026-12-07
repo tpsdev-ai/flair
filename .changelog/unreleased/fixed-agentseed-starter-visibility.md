@@ -1,0 +1,1 @@
+- **AgentSeed's starter memories get the same durability-keyed visibility default as Memory writes.** Permanent and persistent starter memories are stored shared; every other durability is stored private.

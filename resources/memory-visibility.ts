@@ -36,6 +36,21 @@ export const SHARED_VISIBILITY = "shared";
  *  predicate below — see the asymmetry note on assertValidVisibility. */
 export const WRITABLE_VISIBILITIES = [PRIVATE_VISIBILITY, SHARED_VISIBILITY] as const;
 
+/**
+ * ─── Durability-keyed default visibility (Layer 1, part A) ─────────────────
+ *
+ * Writer intent: an explicit `visibility` on the write ALWAYS overrides this
+ * (callers check `content.visibility == null` before calling this). When
+ * unset, the default is keyed off durability — a durable write (the agent
+ * chose to make this stick around) defaults to shared; anything else
+ * defaults to private. "absent" durability (not yet defaulted by the caller)
+ * falls into the private branch, matching the spec's
+ * "standard|ephemeral|absent → private".
+ */
+export function defaultVisibilityForDurability(durability: unknown): "private" | "shared" {
+  return durability === "permanent" || durability === "persistent" ? "shared" : "private";
+}
+
 /** True only when visibility is the literal string "private". Null, undefined,
  *  "shared", or any other value are all non-private (see migration invariant
  *  above) — never invert this to an allowlist of "shared". */
