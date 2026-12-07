@@ -21,7 +21,7 @@ import { FLAIR_AUTH_MIDDLEWARE_HTTP_NAME } from "./multi-worker-guard.js";
 import { DECLARED_MEMORY_ATTRIBUTES } from "./memory-declared-attributes.js";
 import { idSegmentHasEncodedSlash, decodeMemoryIdSegment, MEMORY_CONTENT_SELECTOR_SUFFIX } from "../src/lib/memory-id-policy.js";
 import { flairAgentAccountSettled } from "../src/lib/flair-agent-account-ready.js";
-import { agentAccountRemedy, agentAccountState, isProvisionedAgentAccount } from "../src/lib/flair-agent-role.js";
+import { agentAccountRefusalLine, isProvisionedAgentAccount } from "../src/lib/flair-agent-role.js";
 import { contentSuffixIdDenial } from "./memory-id-guard.js";
 import {
   isCanonicalRequestTarget,
@@ -906,8 +906,8 @@ server.http(async (request: any, nextLayer: any) => {
   // named `flair-agent`, role `flair_agent`, no other grant, and `flair` grants
   // equal to this release's. Otherwise an HTTP request is answered 503
   // agent_account_unavailable before any resource runs, a WebSocket connection
-  // is closed, and a [flair-agent-role] log line names the account's state
-  // (agentAccountState) and its remedy (agentAccountRemedy). `getUser(name, null)`
+  // is closed, and a [flair-agent-role] log line names the account's state,
+  // its remedy, and for a failed lookup the lookup's result. `getUser(name, null)`
   // looks the user up without password validation; the Ed25519 signature already
   // proved identity. Row-level ownership stays enforced via x-tps-agent /
   // resolveAgentAuth.
@@ -929,10 +929,7 @@ server.http(async (request: any, nextLayer: any) => {
       readError = e;
     }
     if (!isProvisionedAgentAccount(agentAccount)) {
-      const state = agentAccountState(agentAccount, readError);
-      console.error(
-        `[flair-agent-role] an agent request was refused: the flair-agent account is ${state}. Remedy: ${agentAccountRemedy(state)}`,
-      );
+      console.error(`[flair-agent-role] ${agentAccountRefusalLine(agentAccount, readError)}`);
       if (request.isWebSocket === true) {
         throw Object.assign(new Error("agent_account_unavailable"), { statusCode: 503 });
       }

@@ -29,7 +29,6 @@ import {
   FLAIR_AGENT_PERMISSION,
   FLAIR_AGENT_ROLE_NAME,
   FLAIR_AGENT_USERNAME,
-  agentAccountRemedy,
   agentAccountState,
   flairAgentAccountProblems,
   isProvisionedAgentAccount,
@@ -185,6 +184,11 @@ afterAll(async () => {
 }, HARPER_STOP_BUDGET_MS);
 
 describe("the agent account gate", () => {
+  const RESTART_REMEDY =
+    "flair restart (sets the account up again at start); if this state remains after the restart, flair doctor reports why (for example, more than one role named flair_agent)";
+  const ABSENT_REMEDY =
+    "flair doctor reports why the account is missing (for example, more than one role named flair_agent); fix that, then flair restart creates the account at start";
+
   test("a non-admin agent's signed Memory read runs as the flair-agent account", async () => {
     const before = agentReads().length;
     const res = await signed("GET", `/Memory/${agent.id}-gate-a`);
@@ -205,8 +209,7 @@ describe("the agent account gate", () => {
       expect(JSON.parse(res.text)).toEqual({ error: "agent_account_unavailable" });
       expect(agentReads().length).toBe(before);
       const line = await waitForLastRefusal(refusals);
-      expect(line).toContain("the flair-agent account is inactive.");
-      expect(line).toContain(agentAccountRemedy("inactive"));
+      expect(line).toContain("the flair-agent account is inactive. Remedy: " + RESTART_REMEDY);
     } finally {
       await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: true });
     }
@@ -219,8 +222,7 @@ describe("the agent account gate", () => {
       const outcome = await openSignedWebSocket("/FeedMemories");
       expect(outcome.closed, "the refused connection must close").toBe(true);
       const line = await waitForLastRefusal(refusals);
-      expect(line).toContain("the flair-agent account is inactive.");
-      expect(line).toContain(agentAccountRemedy("inactive"));
+      expect(line).toContain("the flair-agent account is inactive. Remedy: " + RESTART_REMEDY);
     } finally {
       await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: true });
     }
@@ -237,8 +239,7 @@ describe("the agent account gate", () => {
       expect(JSON.parse(res.text)).toEqual({ error: "agent_account_unavailable" });
       expect(agentReads().length).toBe(before);
       const line = await waitForLastRefusal(refusals);
-      expect(line).toContain("the flair-agent account is other role.");
-      expect(line).toContain(agentAccountRemedy("other role"));
+      expect(line).toContain("the flair-agent account is other role. Remedy: " + RESTART_REMEDY);
     } finally {
       await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: true });
       await ops({ operation: "drop_role", id: "agent_account_other_3290" });
@@ -258,8 +259,7 @@ describe("the agent account gate", () => {
       expect(JSON.parse(res.text)).toEqual({ error: "agent_account_unavailable" });
       expect(agentReads().length).toBe(before);
       const line = await waitForLastRefusal(refusals);
-      expect(line).toContain("the flair-agent account is other grants.");
-      expect(line).toContain(agentAccountRemedy("other grants"));
+      expect(line).toContain("the flair-agent account is other grants. Remedy: " + RESTART_REMEDY);
     } finally {
       await ops({ operation: "alter_role", id: roleId, role: FLAIR_AGENT_ROLE_NAME, permission: FLAIR_AGENT_PERMISSION });
     }
@@ -278,12 +278,65 @@ describe("the agent account gate", () => {
       expect(JSON.parse(res.text)).toEqual({ error: "agent_account_unavailable" });
       expect(agentReads().length).toBe(before);
       const line = await waitForLastRefusal(refusals);
-      expect(line).toContain("the flair-agent account is other grants.");
-      expect(line).toContain(agentAccountRemedy("other grants"));
+      expect(line).toContain("the flair-agent account is other grants. Remedy: " + RESTART_REMEDY);
     } finally {
       await ops({ operation: "alter_role", id: roleId, role: FLAIR_AGENT_ROLE_NAME, permission: FLAIR_AGENT_PERMISSION });
     }
   });
+
+  test("a restart repairs a role with altered grants, and the same signed request then succeeds", async () => {
+    const roleId = await flairAgentRoleId();
+    const altered = structuredClone(FLAIR_AGENT_PERMISSION);
+    altered.flair.tables.Memory.read = false;
+    await ops({ operation: "alter_role", id: roleId, role: FLAIR_AGENT_ROLE_NAME, permission: altered });
+    const path = `/Memory/${agent.id}-gate-restart-grants`;
+    const refusals = refusalLines().length;
+    const refused = await signed("GET", path);
+    expect(refused.status).toBe(503);
+    const line = await waitForLastRefusal(refusals);
+    expect(line).toContain("the flair-agent account is other grants. Remedy: " + RESTART_REMEDY);
+
+    await restart();
+
+    const before = agentReads().length;
+    const accepted = await signed("GET", path);
+    expect(accepted.status, accepted.text).not.toBe(503);
+    expect(agentReads().length).toBeGreaterThan(before);
+  }, RESTART_BUDGET_MS);
+
+  test("a restart repairs an inactive account, and the same signed request then succeeds", async () => {
+    await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: false });
+    const path = `/Memory/${agent.id}-gate-restart-inactive`;
+    const refusals = refusalLines().length;
+    const refused = await signed("GET", path);
+    expect(refused.status).toBe(503);
+    const line = await waitForLastRefusal(refusals);
+    expect(line).toContain("the flair-agent account is inactive. Remedy: " + RESTART_REMEDY);
+
+    await restart();
+
+    const before = agentReads().length;
+    const accepted = await signed("GET", path);
+    expect(accepted.status, accepted.text).not.toBe(503);
+    expect(agentReads().length).toBeGreaterThan(before);
+  }, RESTART_BUDGET_MS);
+
+  test("two roles named flair_agent keep an inactive account inactive across the restart", async () => {
+    await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: false });
+    await ops({ operation: "add_role", role: "agent_account_shadow_3290", permission: FLAIR_AGENT_PERMISSION });
+    await ops({ operation: "alter_role", id: "agent_account_shadow_3290", role: FLAIR_AGENT_ROLE_NAME, permission: FLAIR_AGENT_PERMISSION });
+    await restart();
+    try {
+      const refusals = refusalLines().length;
+      const res = await signed("GET", `/Memory/${agent.id}-gate-restart-duplicate`);
+      expect(res.status).toBe(503);
+      const line = await waitForLastRefusal(refusals);
+      expect(line).toContain("the flair-agent account is inactive. Remedy: " + RESTART_REMEDY);
+    } finally {
+      await ops({ operation: "drop_role", id: "agent_account_shadow_3290" });
+      await restart();
+    }
+  }, RESTART_BUDGET_MS * 2);
 
   test("an absent flair-agent account answers 503 before any resource runs", async () => {
     // Start-time setup fails when two roles are named flair_agent, and the agent
@@ -306,8 +359,7 @@ describe("the agent account gate", () => {
     expect(JSON.parse(res.text)).toEqual({ error: "agent_account_unavailable" });
     expect(agentReads().length).toBe(before);
     const line = await waitForLastRefusal(refusals);
-    expect(line).toContain("the flair-agent account is absent.");
-    expect(line).toContain(agentAccountRemedy("absent"));
+    expect(line).toContain("the flair-agent account is absent. Remedy: " + ABSENT_REMEDY);
   }, RESTART_BUDGET_MS);
 });
 
@@ -461,15 +513,12 @@ describe("agentAccountState", () => {
     expect(agentAccountState({ ...canonical, role: { role: "another_role", permission: {} } }, null)).toBe("other role");
   });
 
-  test("the provisioned role name with other grants is other grants", () => {
-    expect(agentAccountState(canonical, null)).toBe("other grants");
+  test("a returned user with another username is lookup failed before grants", () => {
+    expect(agentAccountState({ active: true, username: "someone-else", role: { role: FLAIR_AGENT_ROLE_NAME, permission: {} } }, null)).toBe("lookup failed");
+    expect(agentAccountState({ active: true, username: "someone-else", role: { role: "another_role" } }, null)).toBe("lookup failed");
   });
 
-  test("every state names a remedy", () => {
-    expect(agentAccountRemedy("absent")).toContain("flair doctor");
-    expect(agentAccountRemedy("lookup failed")).toContain("flair restart");
-    expect(agentAccountRemedy("inactive")).toContain("flair restart");
-    expect(agentAccountRemedy("other role")).toContain("flair restart");
-    expect(agentAccountRemedy("other grants")).toContain("flair restart");
+  test("the provisioned role name with other grants is other grants", () => {
+    expect(agentAccountState(canonical, null)).toBe("other grants");
   });
 });

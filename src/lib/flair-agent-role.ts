@@ -303,9 +303,10 @@ export type AgentAccountState = "lookup failed" | "absent" | "inactive" | "other
 /**
  * The state of the account a refused agent request reports. A lookup that
  * threw is its own state, except Harper's inactive-user rejection, which is
- * `inactive`. Then: absent (no returned user or no role), inactive (a returned
- * user with `active !== true`, before any grant check), another role, or
- * grants other than this release's.
+ * `inactive`; a returned user not named `flair-agent` is `lookup failed` too.
+ * Then: absent (no returned user or no role), inactive (a returned user with
+ * `active !== true`, before any grant check), another role, or grants other
+ * than this release's.
  */
 export function agentAccountState(user: unknown, readError: unknown): AgentAccountState {
   if (readError !== null && readError !== undefined) {
@@ -313,7 +314,8 @@ export function agentAccountState(user: unknown, readError: unknown): AgentAccou
     return /inactive/i.test(message) ? "inactive" : "lookup failed";
   }
   if (user === null || typeof user !== "object") return "absent";
-  const account = user as { active?: unknown; role?: unknown };
+  const account = user as { active?: unknown; username?: unknown; role?: unknown };
+  if (account.username !== FLAIR_AGENT_USERNAME) return "lookup failed";
   const role = account.role;
   if (role === null || typeof role !== "object") return "absent";
   if (account.active !== true) return "inactive";
@@ -321,20 +323,33 @@ export function agentAccountState(user: unknown, readError: unknown): AgentAccou
   return name === FLAIR_AGENT_ROLE_NAME ? "other grants" : "other role";
 }
 
-/** The operator action that clears `state`. */
+/** The operator action logged for `state`. */
 export function agentAccountRemedy(state: AgentAccountState): string {
   switch (state) {
     case "absent":
-      // A restart provisions the account; when start-time provisioning is
-      // blocked (e.g. two roles named flair_agent), flair doctor reports it.
-      return "flair restart (sets the account up again at start); if it stays absent, flair doctor reports the cause";
+      return "flair doctor reports why the account is missing (for example, more than one role named flair_agent); fix that, then flair restart creates the account at start";
     case "lookup failed":
-      return "flair restart (retries the account lookup at start); if it stays unreadable, flair doctor reports the account check";
+      return "see the lookup result at the end of this line";
     case "inactive":
     case "other role":
     case "other grants":
-      return "flair restart (sets the account up again at start)";
+      return "flair restart (sets the account up again at start); if this state remains after the restart, flair doctor reports why (for example, more than one role named flair_agent)";
   }
+}
+
+/** The `[flair-agent-role]` refusal line for a refused agent request. */
+export function agentAccountRefusalLine(user: unknown, readError: unknown): string {
+  const state = agentAccountState(user, readError);
+  return `an agent request was refused: the flair-agent account is ${state}. Remedy: ${agentAccountRemedy(state)}${lookupResultSuffix(user, readError, state)}`;
+}
+
+/** The ` Lookup result: ...` suffix a `lookup failed` line carries. */
+function lookupResultSuffix(user: unknown, readError: unknown, state: AgentAccountState): string {
+  if (state !== "lookup failed") return "";
+  const firstLine = (value: string) => value.split(/\r?\n/)[0].slice(0, 200);
+  if (readError !== null && readError !== undefined) return ` Lookup result: ${firstLine(messageOf(readError))}`;
+  const username = (user as { username?: unknown } | null)?.username;
+  return ` Lookup result: returned user ${firstLine(String(username))}`;
 }
 
 /**
