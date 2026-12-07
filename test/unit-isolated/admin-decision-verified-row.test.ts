@@ -20,6 +20,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock 
 import { generateKeyPairSync, randomUUID, sign as edSign } from "node:crypto";
 import { createFakeReplayNonceTable, ensureGlobalHarperTransaction } from "../helpers/fake-replay-store.ts";
 import { HarperRequestTarget } from "../helpers/memory-route-registry.ts";
+import { provisionedAgentAccountFor } from "../helpers/flair-agent-account.ts";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 delete (process.env as any).FLAIR_PUBLIC;
@@ -64,7 +65,7 @@ function table() {
 
 let captured: any = null;
 const harperServer: any = {
-  getUser: async () => null,
+  getUser: async (name: string) => provisionedAgentAccountFor(name),
   http: (fn: any) => { captured = fn; },
 };
 mock.module("harper", () => ({

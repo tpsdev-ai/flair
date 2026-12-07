@@ -233,6 +233,28 @@ function carriesFlairAgentRole(userRow: any): boolean {
 }
 
 /**
+ * True when `user` is the account this release provisions: active, carrying a
+ * role named `flair_agent`, without `super_user` or `structure_user`, and with
+ * `flair` grants equal to FLAIR_AGENT_PERMISSION's. Harper adds system-table
+ * permissions to the role it resolves, so only the `flair` database part is
+ * compared.
+ */
+export function isProvisionedAgentAccount(user: unknown): boolean {
+  if (user === null || typeof user !== "object") return false;
+  const account = user as { active?: unknown; role?: unknown };
+  if (account.active !== true) return false;
+  const role = account.role;
+  if (role === null || typeof role !== "object") return false;
+  const named = role as { role?: unknown; name?: unknown; permission?: unknown };
+  if ((named.role ?? named.name) !== FLAIR_AGENT_ROLE_NAME) return false;
+  const permission = named.permission;
+  if (permission === null || typeof permission !== "object") return false;
+  const perms = permission as { super_user?: unknown; structure_user?: unknown; flair?: unknown };
+  if (perms.super_user === true || perms.structure_user === true) return false;
+  return canonicalJson(perms.flair) === canonicalJson(FLAIR_AGENT_PERMISSION.flair);
+}
+
+/**
  * Brings an existing `flair_agent` role to FLAIR_AGENT_PERMISSION (flair#2141
  * S1): "updated" after an `alter_role`, "unchanged" when it already matches,
  * "absent" when the instance has no such role (this never creates it). Throws

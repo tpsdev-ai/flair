@@ -1,0 +1,1 @@
+- **A signed request from an agent that is not an admin runs only as the provisioned `flair-agent` account**; when that account is absent, inactive, or carries another role or other grants, the request is answered 503 `agent_account_unavailable`.

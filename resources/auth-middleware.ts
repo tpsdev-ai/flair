@@ -21,6 +21,7 @@ import { FLAIR_AUTH_MIDDLEWARE_HTTP_NAME } from "./multi-worker-guard.js";
 import { DECLARED_MEMORY_ATTRIBUTES } from "./memory-declared-attributes.js";
 import { idSegmentHasEncodedSlash, decodeMemoryIdSegment, MEMORY_CONTENT_SELECTOR_SUFFIX } from "../src/lib/memory-id-policy.js";
 import { flairAgentAccountSettled } from "../src/lib/flair-agent-account-ready.js";
+import { FLAIR_AGENT_ROLE_NAME, isProvisionedAgentAccount } from "../src/lib/flair-agent-role.js";
 import { contentSuffixIdDenial } from "./memory-id-guard.js";
 import {
   isCanonicalRequestTarget,
@@ -371,6 +372,21 @@ async function backfillEmbedding(memoryId: string): Promise<void> {
 }
 
 // ─── HTTP middleware ──────────────────────────────────────────────────────────
+
+/** The `flair-agent` account state named in the refusal log line. */
+function agentAccountState(
+  user: any,
+  readError: unknown,
+): "absent" | "inactive" | "other role" | "other grants" {
+  if (readError !== null && readError !== undefined) {
+    const message = readError instanceof Error ? readError.message : String(readError);
+    return /inactive/i.test(message) ? "inactive" : "absent";
+  }
+  const role = user?.role;
+  if (role === null || typeof role !== "object") return "absent";
+  const name = role.role ?? role.name;
+  return name === FLAIR_AGENT_ROLE_NAME ? "other grants" : "other role";
+}
 
 /**
  * Refuse a credentialed request whose Agent row, or whose credential-verification
@@ -900,39 +916,45 @@ server.http(async (request: any, nextLayer: any) => {
   request.tpsAgentIsAdmin = agentIsAdmin(agentId, agent);
   (request as any).tpsAgentAdminFromVerifiedRow = true;
 
-  // RESHAPE (auth-rbac) — THE FLIP: per-agent DE-ELEVATION. A cryptographically-
-  // verified NON-admin agent resolves to the least-privilege `flair-agent` user,
-  // NOT admin super_user. The flair_agent role grants exactly the table CRUD agents
-  // need; with no operations grant, /sql + /graphql are natively 403 (the hand-
-  // rolled raw-query block below becomes belt-and-suspenders). Admins still resolve
-  // to admin. getUser(name, null) looks up WITHOUT password validation — safe
-  // because the Ed25519 signature already proved identity. Row-level ownership stays
-  // enforced via x-tps-agent / resolveAgentAuth, independent of request.user.
-  //
-  // GRACEFUL FALLBACK: if the flair-agent user isn't provisioned on this instance
-  // yet (pre-migration — ensureFlairAgentUser hasn't run), fall back to admin so
-  // agents keep working. De-elevation activates per-instance once the user exists.
-  try {
-    if (request.tpsAgentIsAdmin) {
+  // A cryptographically verified non-admin agent resolves to the `flair-agent`
+  // user only when that account is active, carries the `flair_agent` role, and
+  // that role's `flair` grants equal this release's. Otherwise the request is
+  // refused with 503 agent_account_unavailable before any resource runs, and a
+  // [flair-agent-role] log line names the state and the commands that set the
+  // account up again. `getUser(name, null)` looks the user up without password
+  // validation; the Ed25519 signature already proved identity. Row-level
+  // ownership stays enforced via x-tps-agent / resolveAgentAuth.
+  if (request.tpsAgentIsAdmin) {
+    try {
       request.user = await (server as any).getUser("admin", null, request);
-    } else {
-      // Waits (bounded) for this worker's start-time provisioning of the account.
-      await flairAgentAccountSettled();
-      let deElevated: any = null;
-      try { deElevated = await (server as any).getUser(FLAIR_AGENT_USERNAME, null, request); } catch { /* not provisioned */ }
-      // getUser(name, null) returns a ROLE-LESS phantom `{ username }` (not null,
-      // not a throw) for a nonexistent user — harper security/user.js
-      // findAndValidateUser: `if (!userTmp) { if (!validatePassword) return { username } }`.
-      // A phantom is truthy, so `deElevated ?? admin` would keep it and the request
-      // would carry NO role → 403 AccessViolation. Require a real role to use the
-      // de-elevated user; otherwise fall back to admin (pre-migration instances).
-      request.user = (deElevated && deElevated.role)
-        ? deElevated
-        : await (server as any).getUser("admin", null, request);
+    } catch {
+      // No usable user record — request proceeds as the verified tpsAgent without
+      // elevated perms; resource-level scoping (x-tps-agent) still applies.
     }
-  } catch {
-    // No usable user record — request proceeds as the verified tpsAgent without
-    // elevated perms; resource-level scoping (x-tps-agent) still applies.
+  } else {
+    // Waits (bounded) for this worker's start-time provisioning of the account.
+    await flairAgentAccountSettled();
+    let agentAccount: any = null;
+    let readError: unknown = null;
+    try {
+      agentAccount = await (server as any).getUser(FLAIR_AGENT_USERNAME, null, request);
+    } catch (e) {
+      readError = e;
+    }
+    if (!isProvisionedAgentAccount(agentAccount)) {
+      const state = agentAccountState(agentAccount, readError);
+      console.error(
+        `[flair-agent-role] an agent request was refused: the flair-agent account is ${state}. Run: flair restart (sets the account up again at start); flair doctor`,
+      );
+      if (request.isWebSocket === true) {
+        throw Object.assign(new Error("agent_account_unavailable"), { statusCode: 503 });
+      }
+      return new Response(JSON.stringify({ error: "agent_account_unavailable" }), {
+        status: 503,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    request.user = agentAccount;
   }
 
   // Propagate authenticated agent to downstream resources via header.

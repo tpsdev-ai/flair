@@ -18,6 +18,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { generateKeyPairSync, randomUUID, sign as edSign } from "node:crypto";
 import { agentStore, middlewareCapture } from "../helpers/harper-mock.js";
+import { provisionedAgentAccountFor } from "../helpers/flair-agent-account.ts";
 import { createFakeReplayNonceTable } from "../helpers/fake-replay-store.ts";
 import { memoryLockDouble } from "../helpers/memory-lock-double.ts";
 
@@ -92,7 +93,7 @@ function harperMock() {
       },
     },
     server: {
-      getUser: async () => null,
+      getUser: async (name: string) => provisionedAgentAccountFor(name),
       http: (fn: any) => {
         middlewareCapture.value = fn;
       },
