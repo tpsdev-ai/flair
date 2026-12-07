@@ -1,4 +1,4 @@
-- **`GET /Credential/` answers collection reads, and `soul_get` refuses invalid keys with an argument error.**
+- **`GET /Credential/` answers collection reads, and `soul_get` refuses invalid keys with an argument error.** ([#3249](https://github.com/tpsdev-ai/flair/pull/3249))
   A collection read returns an agent's own credentials, and other principals'
   credentials to an administrator, without token hashes. Collection reads
   refuse, with 400, a filter, sort or selection on any attribute outside

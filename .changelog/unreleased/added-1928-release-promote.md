@@ -1,4 +1,4 @@
-- **A privileged `release-promote` workflow runs the canary and promotes the certified package set.**
+- **A privileged `release-promote` workflow runs the canary and promotes the certified package set.** ([#2550](https://github.com/tpsdev-ai/flair/pull/2550))
   The poll's automatic dispatch on the version's tag ref requires a valid marker,
   public tarballs for every lockstep package matching the certified package-set
   digest, the workflow at that tag, and no visible non-dry-run tag attempt for the version.

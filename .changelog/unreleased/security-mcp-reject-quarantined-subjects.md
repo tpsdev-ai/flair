@@ -1,0 +1,1 @@
+- **Native `/mcp` refuses OAuth logins the authorization server has not verified.** ([#3278](https://github.com/tpsdev-ai/flair/pull/3278))

@@ -1,1 +1,0 @@
-- **The auth gate refuses an untagged credential-verification lookup fault in Basic Paths 2 and 3, and a WebSocket upgrade on a failed Agent-row read.** Such a lookup fault previously continued past the gate as anonymous.

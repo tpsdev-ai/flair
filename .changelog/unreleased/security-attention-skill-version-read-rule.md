@@ -1,0 +1,1 @@
+- **Attention results enforce the retained skill-version read rule.** ([#3280](https://github.com/tpsdev-ai/flair/pull/3280))
