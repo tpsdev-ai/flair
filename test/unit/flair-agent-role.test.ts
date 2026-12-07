@@ -498,13 +498,14 @@ describe("ensureFlairAgentAccount — provisions the role and the user", () => {
     expect(h.users).toEqual([]);
   });
 
-  it("an unreadable list is thrown, and nothing is written", async () => {
-    for (const bad of ["list_roles", "list_users"]) {
+  it("an unreadable list rejects provisioning without writing a user", async () => {
+    // An unreadable list_roles comes before any write; an unreadable list_users comes after add_role.
+    for (const [bad, writes] of [["list_roles", []], ["list_users", ["add_role"]]] as const) {
       const h = fakeHarper();
       const unreadable = async (body: Record<string, any>) => (body.operation === bad ? { error: "not a list" } : h.op(body));
       await expect(ensureFlairAgentAccount(unreadable)).rejects.toThrow(`${bad} did not return a list`);
       expect(h.users).toEqual([]);
-      if (bad === "list_roles") expect(h.roles).toEqual([]);
+      expect(writesIn(h.calls)).toEqual([...writes]);
     }
   });
 
