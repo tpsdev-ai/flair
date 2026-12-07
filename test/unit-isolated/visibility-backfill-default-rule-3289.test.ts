@@ -1,9 +1,9 @@
 /**
  * visibility-backfill-default-rule-3289.test.ts —
- * resources/migrations/visibility-backfill.ts's run() derives each absent
- * visibility by calling resources/memory-visibility.ts's
- * defaultVisibilityForDurability. Its own process so the module mock below
- * stays local to this file.
+ * when resources/migrations/visibility-backfill.ts's run() plans a backfill
+ * for an eligible row with absent visibility, it calls
+ * resources/memory-visibility.ts's defaultVisibilityForDurability. Its own
+ * process so the module mock below stays local to this file.
  */
 import { describe, it, expect, mock } from "bun:test";
 
@@ -19,8 +19,8 @@ mock.module("../../resources/memory-visibility.ts", () => ({
 }));
 
 // visibility-backfill.ts imports `{ databases } from "harper"` for its default
-// table accessor only, which this file never uses: every migration below is
-// given its own fake table.
+// Memory table and lock-store accessors; this file uses neither: each
+// migration below is given its own fake table and lock store.
 mock.module("harper", () => ({
   server: { http: () => {}, getUser: async () => null },
   databases: {},
