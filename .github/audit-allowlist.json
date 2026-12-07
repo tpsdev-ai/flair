@@ -1844,6 +1844,104 @@
       "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
     },
     {
+      "ghsa": "GHSA-5qxq-cgm8-6j7r",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6). flair's own copy is 8.0.2, outside this advisory's affected range (<8.0.0). The only fix is tar 8, which openclaw 2026.9.6 and cmake-js 8.0.0 cannot run: tar 8's tar.list and tar.extract take an input or file instead of a stream, so openclaw's worker-bundle list fails with \"list needs input, or file and fs\" and cmake-js's downloader extract fails with \"extract needs input or file\". These copies are not on flair's own extract paths.",
+      "added": "2026-12-07",
+      "expires": "2027-01-16",
+      "removeWhen": "openclaw and cmake-js release versions that run on tar 8"
+    },
+    {
+      "ghsa": "GHSA-5qxq-cgm8-6j7r",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "Added 2026-12-07. The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0); the patched line, tar 8.x, is outside cmake-js's ^7.5.6. A direct dependency or override in @tpsdev-ai/flair-bench cannot reach this copy. flair-bench's own code does not import tar. Expiry matches the other node-llama-cpp tar entries.",
+      "added": "2026-12-07",
+      "expires": "2027-01-16",
+      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+    },
+    {
+      "ghsa": "GHSA-343g-5v7x-x325",
+      "package": "tar",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.0.2"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6). flair's own copy is 8.0.2, outside this advisory's affected range (<8.0.0). The only fix is tar 8, which openclaw 2026.9.6 and cmake-js 8.0.0 cannot run: tar 8's tar.list and tar.extract take an input or file instead of a stream, so openclaw's worker-bundle list fails with \"list needs input, or file and fs\" and cmake-js's downloader extract fails with \"extract needs input or file\". These copies are not on flair's own extract paths.",
+      "added": "2026-12-07",
+      "expires": "2027-01-16",
+      "removeWhen": "openclaw and cmake-js release versions that run on tar 8"
+    },
+    {
+      "ghsa": "GHSA-343g-5v7x-x325",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "Added 2026-12-07. The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.0 (^7.5.6). 7.5.24 is in this advisory's affected range (<8.0.0); the patched line, tar 8.x, is outside cmake-js's ^7.5.6. A direct dependency or override in @tpsdev-ai/flair-bench cannot reach this copy. flair-bench's own code does not import tar. Expiry matches the other node-llama-cpp tar entries.",
+      "added": "2026-12-07",
+      "expires": "2027-01-16",
+      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range (<8.0.0), or the flair-bench consumer install no longer reports this advisory"
+    },
+    {
       "ghsa": "GHSA-98v3-7xjr-fg83",
       "package": "tar",
       "severity": "high",

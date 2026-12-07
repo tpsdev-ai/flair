@@ -5,7 +5,7 @@
     "": {
       "name": "@tpsdev-ai/flair",
       "dependencies": {
-        "@harperfast/oauth": "2.9.0",
+        "@harperfast/oauth": "2.12.0",
         "@types/js-yaml": "4.0.9",
         "commander": "14.0.3",
         "harper": "5.3.6",
@@ -26,7 +26,7 @@
     },
     "packages/adk-flair-js": {
       "name": "@tpsdev-ai/adk-flair",
-      "version": "0.63.1",
+      "version": "0.64.0",
       "dependencies": {
         "@google/adk": "^2.0.0",
         "@google/genai": "^2.9.0",
@@ -51,7 +51,7 @@
     },
     "packages/flair-bench": {
       "name": "@tpsdev-ai/flair-bench",
-      "version": "0.63.1",
+      "version": "0.64.0",
       "bin": {
         "flair-bench": "dist/cli-shim.cjs",
       },
@@ -74,14 +74,14 @@
     },
     "packages/flair-client": {
       "name": "@tpsdev-ai/flair-client",
-      "version": "0.63.1",
+      "version": "0.64.0",
       "devDependencies": {
         "typescript": "5.9.3",
       },
     },
     "packages/flair-mcp": {
       "name": "@tpsdev-ai/flair-mcp",
-      "version": "0.63.1",
+      "version": "0.64.0",
       "bin": {
         "flair-mcp": "dist/mcp-shim.cjs",
         "flair-precompact": "dist/precompact-hook.js",
@@ -93,7 +93,7 @@
       },
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.0",
-        "@tpsdev-ai/flair-client": "0.63.1",
+        "@tpsdev-ai/flair-client": "0.64.0",
         "zod": "4.6.7",
       },
       "devDependencies": {
@@ -102,16 +102,16 @@
     },
     "packages/flair-tool-descriptors": {
       "name": "@tpsdev-ai/flair-tool-descriptors",
-      "version": "0.63.1",
+      "version": "0.64.0",
       "devDependencies": {
         "typescript": "5.9.3",
       },
     },
     "packages/langgraph-flair": {
       "name": "@tpsdev-ai/langgraph-flair",
-      "version": "0.63.1",
+      "version": "0.64.0",
       "dependencies": {
-        "@tpsdev-ai/flair-client": "0.63.1",
+        "@tpsdev-ai/flair-client": "0.64.0",
       },
       "devDependencies": {
         "@langchain/core": "1.1.48",
@@ -124,9 +124,9 @@
     },
     "packages/n8n-nodes-flair": {
       "name": "@tpsdev-ai/n8n-nodes-flair",
-      "version": "0.63.1",
+      "version": "0.64.0",
       "dependencies": {
-        "@tpsdev-ai/flair-client": "0.63.1",
+        "@tpsdev-ai/flair-client": "0.64.0",
         "zod": "4.6.7",
       },
       "devDependencies": {
@@ -143,10 +143,10 @@
     },
     "packages/openclaw-flair": {
       "name": "@tpsdev-ai/openclaw-flair",
-      "version": "0.63.1",
+      "version": "0.64.0",
       "dependencies": {
         "@sinclair/typebox": "0.34.48",
-        "@tpsdev-ai/flair-client": "0.63.1",
+        "@tpsdev-ai/flair-client": "0.64.0",
       },
       "devDependencies": {
         "openclaw-supported": "npm:openclaw@2026.9.6",
@@ -158,10 +158,10 @@
     },
     "packages/pi-flair": {
       "name": "@tpsdev-ai/pi-flair",
-      "version": "0.63.1",
+      "version": "0.64.0",
       "dependencies": {
         "@sinclair/typebox": "0.34.48",
-        "@tpsdev-ai/flair-client": "0.63.1",
+        "@tpsdev-ai/flair-client": "0.64.0",
       },
       "devDependencies": {
         "@earendil-works/pi-coding-agent": "0.84.2",
@@ -397,7 +397,7 @@
 
     "@harperfast/hnsw-win32-x64": ["@harperfast/hnsw-win32-x64@0.4.0", "", { "os": "win32", "cpu": "x64" }, "sha512-4DUSTjmswEA+cEGhfALByDf/8qT67newuebJ3HeXaPS2IztppmhuoJfQ+GUeeAIay+ejd7hv2LH7bl1JU4+jIA=="],
 
-    "@harperfast/oauth": ["@harperfast/oauth@2.9.0", "", { "dependencies": { "jsonwebtoken": "^9.0.2", "jwks-rsa": "^3.1.0" }, "peerDependencies": { "harper": ">=5.0.0" } }, "sha512-RxVrtRgUWYW15D4g0RopEunVBfEoK+q/nZwPRHGlh9zoWBe1R/WNeO2XImwm16RmZIEwxOCIwRMiFh2sDfl6Mw=="],
+    "@harperfast/oauth": ["@harperfast/oauth@2.12.0", "", { "dependencies": { "jsonwebtoken": "^9.0.2", "jwks-rsa": "^3.1.0" }, "peerDependencies": { "harper": ">=5.0.0" } }, "sha512-X3dLKNQVxWvdlbxUqrZlqt7uJBw77hBS0DG394hy/bYjVB+cXYlkLsB0FQ0X5T4qEc6v3XC04X+cuLU+LGDbOg=="],
 
     "@harperfast/rocksdb-js": ["@harperfast/rocksdb-js@2.13.0", "", { "dependencies": { "@harperfast/extended-iterable": "^1.0.3", "msgpackr": "^2.0.6", "ordered-binary": "^1.6.1" }, "optionalDependencies": { "@harperfast/rocksdb-js-darwin-arm64": "2.13.0", "@harperfast/rocksdb-js-darwin-x64": "2.13.0", "@harperfast/rocksdb-js-linux-arm64-glibc": "2.13.0", "@harperfast/rocksdb-js-linux-arm64-musl": "2.13.0", "@harperfast/rocksdb-js-linux-x64-glibc": "2.13.0", "@harperfast/rocksdb-js-linux-x64-musl": "2.13.0", "@harperfast/rocksdb-js-win32-arm64": "2.13.0", "@harperfast/rocksdb-js-win32-x64": "2.13.0" }, "bin": { "rocksdb-js": "./bin/rocksdb-js.mjs" } }, "sha512-dtWsJH8pYe+hoU0n7t8dR+6iRjut5HvyrQPjgfPjk/Ysw0HNqo/1zVv/xsnApRZXT7h6w3t+aBdkZ4zQ8BbMhg=="],
 
