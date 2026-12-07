@@ -1,1 +1,1 @@
-- **The two init-plain test sites' detached keep-alive children exit when their wrapper is killed** ([#3247](https://github.com/tpsdev-ai/flair/issues/3247)). The child polls its parent and exits once it is gone, so a wrapper killed before its cleanup does not leave the child running.
+- **The two init-plain test sites' detached keep-alive children exit when their wrapper is killed** ([#3251](https://github.com/tpsdev-ai/flair/pull/3251)). The child polls its parent and exits once it is gone, so a wrapper killed before its cleanup does not leave the child running.

@@ -1,1 +1,0 @@
-- **Attention results apply the same read rule for retained skill versions that memory get and search apply.**
