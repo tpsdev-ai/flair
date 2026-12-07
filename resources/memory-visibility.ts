@@ -140,10 +140,7 @@ export function stampEphemeralPrivate(body: Record<string, any>, storedVisibilit
  * patch), but this
  * guard must stay fail-closed on its own — unknown means refused, not allowed.
  *
- * Absent (`undefined`/`null`) is accepted: it resolves through the
- * durability-keyed default, which for ephemeral is `private` — the documented,
- * intentional path (and the one the continuity hooks use, belt-and-suspenders
- * with an explicit `private`).
+ * Absent (`undefined`/`null`) is accepted.
  *
  * Returns an error message, or null when the combination is acceptable.
  * `durability` is the EFFECTIVE durability of the row being written — for
