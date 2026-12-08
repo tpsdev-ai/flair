@@ -5,6 +5,7 @@ const problems = [];
 for (const name of sentinels) {
   if (name in process.env) problems.push(name + " is present");
 }
+if (process.env.CI !== "1") problems.push("CI is not 1");
 const home = process.env.HOME ?? "";
 const tmp = process.env.TMPDIR ?? "";
 if (home === "" || tmp === "") {

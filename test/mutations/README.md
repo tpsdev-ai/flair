@@ -5,6 +5,15 @@ manifest declares one file edit, the test that must catch it, and the assertion
 text the test must report. Each entry runs in its own copy of the committed
 tree; the caller's work tree is not modified.
 
+## What the runner does not check
+
+The runner runs repository code — install, build and test scripts from the PR's
+own tree — with the same trust as the runner itself. It catches honest
+mistakes: a mutation that does not fail the declared test, a test that does not
+run, and residue a test leaves behind. A change that rewrites the runner's
+inputs or git metadata from inside those scripts is outside what these checks
+detect.
+
 ## Schema
 
 `test/mutations/<feature>.json`:
@@ -40,6 +49,9 @@ Unknown fields at either level are refused. Every field is required.
 | `test` | see the name-filter rule below |
 | `expect` | at least 12 characters; must appear in the target failure message |
 
+The `file` and `suite` checks run on the entry copy immediately before each
+suite run and before the mutation write.
+
 ## Name-filter rule
 
 `test` is Bun's test-name filter, written as the describe chain and title joined
@@ -63,6 +75,9 @@ bun test test/integration/feed-ephemeral-expiry-e2e.test.ts \
 
 Each focused run writes a JUnit report. The runner reads:
 
+- The report must be one well-formed XML document: one `testsuites` root
+  element, every element closed in order, and nothing but whitespace or an XML
+  declaration outside the root.
 - A testcase is executed when its element has no `<skipped>` child. Filtered
   tests are reported as `<skipped>` and are not counted.
 - The full test name is `classname` split on `" > "`, reversed, then followed
@@ -84,7 +99,7 @@ Per entry, in a fresh copy under the runner's temporary directory:
 4. Focused run passes again.
 5. Apply `old` → `new`, rebuild, focused run fails with `expect`.
 6. Restore the saved bytes, rebuild, focused run passes.
-7. Every tracked path in the working tree and the index matches the copy's initial commit, and no non-ignored untracked files exist. Ignored paths such as build outputs are outside this check.
+7. The tracked working tree and the index match the baseline tree recorded by `git write-tree` in the copy (the copy has no commit), and no non-ignored untracked files exist. Before this check, a tracked file whose `git ls-files -v` tag is lowercase (`assume-unchanged`) or `S` (`skip-worktree`) is refused with `E_INDEX_FLAGS`. Ignored paths such as build outputs are outside this check.
 
 Build and test phases receive only `PATH`, `CI`, and a per-entry `HOME` and
 `TMPDIR` inside the scratch. The offline install reads Bun's package cache from
@@ -103,24 +118,24 @@ these codes:
 `E_NOT_GIT`, `E_COPY`, `E_INSTALL`, `E_BUILD`, `E_UNPARSEABLE_REPORT`,
 `E_HOOK_FAILURE`, `E_ZERO_TESTS`, `E_MULTIPLE_TESTS`, `E_OTHER_TEST_FAILED`,
 `E_TIMEOUT`, `E_FAILURE_TYPE`, `E_FAILURE_TEXT`, `E_EXPECT_PRESENT`,
-`E_MUTATION_SURVIVED`, `E_PRISTINE_FAIL`, `E_RESIDUE`, `E_DIRTY_RESTORE`,
-`E_RESTORE_FAIL`.
-
-## Codes without a self-test
-
-`E_COPY`: the self-tests cannot make `git archive`, `tar`, or `git init` fail without faking the OS.
+`E_MUTATION_SURVIVED`, `E_PRISTINE_FAIL`, `E_RESIDUE`, `E_INDEX_FLAGS`,
+`E_DIRTY_RESTORE`, `E_RESTORE_FAIL`.
 
 ## Self-tests
 
 `test/mutations-selftest/mutations-selftest.test.ts` runs the runner against
 fixture repositories under `test/mutations-selftest/fixtures/` and asserts the
-named code for every other code above.
+named code for every code above.
 
 The cases include:
 
 - a timeout in the second pristine run, the mutated run, and the restored run
   is `E_TIMEOUT`
-- a suite reached through a symlinked parent is `E_SUITE`
+- a restored run that times out after changing the source is `E_TIMEOUT`
+- a suite reached through a symlinked parent, or a build that replaces the
+  suite with a symlink, is `E_SUITE`
+- a tracked file carrying an index flag is `E_INDEX_FLAGS`
+- an unborn repository is `E_COPY`
 - a staged edit during the restored run is `E_RESIDUE`
 - build and test children receive only `PATH`, `CI`, and the per-entry `HOME`
   and `TMPDIR`; ambient variables are absent in both
@@ -131,6 +146,8 @@ The cases include:
 - each entry gets a fresh copy
 - a nested describe name is accepted
 - a truncated report with a matching testcase is `E_UNPARSEABLE_REPORT`
+- a report with an unclosed element, or text before the root, is
+  `E_UNPARSEABLE_REPORT`
 - `E_EXPECT_PRESENT`, `E_FAILURE_TYPE`, `E_PRISTINE_FAIL`, `E_USAGE`,
   `E_MANIFEST_JSON`, `E_INVALID_FIELD`, `E_NO_ENTRIES`, `E_FILE_MISSING`,
   `E_NOT_GIT`, and `E_INSTALL` each have a case

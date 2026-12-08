@@ -1,9 +1,9 @@
 // Black-box self-tests for scripts/ci/mutation-manifests.mjs.
 //
-// Each case runs the runner against fixture repositories built once in beforeAll
-// and writes the manifest it needs (the no-manifests case writes none). Fixture
-// suites end in `.fixture` so the repo's own test discovery does not run them;
-// materialize() strips that suffix.
+// Most cases run the runner against fixture repositories built once in beforeAll;
+// some build their own directory or pass no repository. Each writes the manifest
+// it needs, if any. Fixture suites end in `.fixture` so the repo's own test
+// discovery does not run them; materialize() strips that suffix.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
@@ -51,8 +51,12 @@ let timeoutRepo = "";
 let restoreRepo = "";
 let stagedRepo = "";
 let suiteLinkRepo = "";
+let suiteSwapRepo = "";
+let indexFlagRepo = "";
 let fakeBin = "";
 let truncatedBin = "";
+let malformedBin = "";
+let prefixBin = "";
 let offlineBin = "";
 let installFailBin = "";
 
@@ -195,6 +199,14 @@ beforeAll(() => {
   symlinkSync(outsideSuiteDir, join(suiteLinkRepo, "test", "outside-suite"));
   initRepo(suiteLinkRepo);
 
+  suiteSwapRepo = join(root, "suite-swap");
+  materialize(join(HERE, "fixtures", "suite-swap"), suiteSwapRepo);
+  initRepo(suiteSwapRepo);
+
+  indexFlagRepo = join(root, "index-flag");
+  materialize(join(HERE, "fixtures", "index-flag"), indexFlagRepo);
+  initRepo(indexFlagRepo);
+
   fakeBin = join(root, "fake-bin");
   mkdirSync(fakeBin, { recursive: true });
   const quotedBun = `'${process.execPath.replace(/'/g, "'\\''")}'`;
@@ -217,25 +229,41 @@ beforeAll(() => {
     { mode: 0o755 },
   );
 
-  truncatedBin = join(root, "truncated-bin");
-  mkdirSync(truncatedBin, { recursive: true });
-  writeFileSync(
-    join(truncatedBin, "bun"),
-    [
-      "#!/bin/sh",
-      `${quotedBun} "$@"`,
-      "status=$?",
-      'out=""',
-      'for arg in "$@"; do',
-      '  case "$arg" in',
-      '    --reporter-outfile=*) out="${arg#--reporter-outfile=}" ;;',
-      "  esac",
-      "done",
-      `if [ -n "$out" ]; then printf '%s\\n' '<testsuites><testcase name="math adds numbers" classname="math" />' > "$out"; fi`,
-      'exit "$status"',
-      "",
-    ].join("\n"),
-    { mode: 0o755 },
+  const makeReportBin = (name: string, body: string): string => {
+    const bin = join(root, name);
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "bun"),
+      [
+        "#!/bin/sh",
+        `${quotedBun} "$@"`,
+        "status=$?",
+        'out=""',
+        'for arg in "$@"; do',
+        '  case "$arg" in',
+        '    --reporter-outfile=*) out="${arg#--reporter-outfile=}" ;;',
+        "  esac",
+        "done",
+        `if [ -n "$out" ]; then printf '%s\\n' '${body}' > "$out"; fi`,
+        'exit "$status"',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    return bin;
+  };
+
+  truncatedBin = makeReportBin(
+    "truncated-bin",
+    '<testsuites><testcase name="adds numbers" classname="math" />',
+  );
+  malformedBin = makeReportBin(
+    "malformed-bin",
+    '<testsuites><testcase name="adds numbers" classname="math" /><dangling></testsuites>',
+  );
+  prefixBin = makeReportBin(
+    "prefix-bin",
+    'prefix<testsuites><testcase name="adds numbers" classname="math" /></testsuites>',
   );
 
   offlineBin = join(root, "offline-bin");
@@ -494,12 +522,32 @@ describe("mutation-manifests runner", () => {
     expectCode(result, "E_TIMEOUT");
   });
 
+  test("a restored run that times out after changing the source is E_TIMEOUT", () => {
+    const result = runRunner(
+      timeoutRepo,
+      writeManifest("timeout-restored-dirty", [
+        entry({ suite: "test/integration/restored-dirty.test.ts" }),
+      ]),
+    );
+    expectCode(result, "E_TIMEOUT");
+  });
+
   test("a suite reached through a symlinked parent is E_SUITE", () => {
     const result = runRunner(
       suiteLinkRepo,
       writeManifest("suite-link", [entry({ suite: "test/outside-suite/suite.test.ts" })]),
     );
     expectCode(result, "E_SUITE");
+  });
+
+  test("a build that replaces the suite with a symlink is E_SUITE", () => {
+    const result = runRunner(suiteSwapRepo, writeManifest("suite-swap", [entry()]));
+    expectCode(result, "E_SUITE");
+  });
+
+  test("a tracked file with an index flag is E_INDEX_FLAGS", () => {
+    const result = runRunner(indexFlagRepo, writeManifest("index-flag", [entry()]));
+    expectCode(result, "E_INDEX_FLAGS");
   });
 
   test("a staged edit during the restored run is E_RESIDUE", () => {
@@ -632,6 +680,21 @@ describe("mutation-manifests runner", () => {
     expectCode(result, "E_USAGE");
   });
 
+  test("--phase-timeout-ms must be an integer at least 1", () => {
+    const manifest = writeManifest("phase-timeout", [entry()]);
+    for (const value of ["0", "0.1", "-1", "abc"]) {
+      const result = runRunnerArgs([
+        "--repo",
+        baseRepo,
+        "--manifest",
+        manifest,
+        "--phase-timeout-ms",
+        value,
+      ]);
+      expectCode(result, "E_USAGE");
+    }
+  });
+
   test("malformed manifest JSON is E_MANIFEST_JSON", () => {
     const dir = join(root, "manifests");
     mkdirSync(dir, { recursive: true });
@@ -669,6 +732,14 @@ describe("mutation-manifests runner", () => {
     expectCode(result, "E_NOT_GIT");
   });
 
+  test("an unborn repository is E_COPY", () => {
+    const unborn = join(root, "unborn");
+    mkdirSync(unborn, { recursive: true });
+    git(unborn, ["init", "-q"]);
+    const result = runRunner(unborn, writeManifest("unborn", [entry()]));
+    expectCode(result, "E_COPY");
+  });
+
   test("a failed install is E_INSTALL", () => {
     const result = runRunner(baseRepo, writeManifest("install-fail", [entry()]), {
       PATH: `${installFailBin}:${process.env.PATH ?? ""}`,
@@ -679,6 +750,20 @@ describe("mutation-manifests runner", () => {
   test("a truncated report with a matching testcase is E_UNPARSEABLE_REPORT", () => {
     const result = runRunner(baseRepo, writeManifest("truncated", [entry()]), {
       PATH: `${truncatedBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a report with an unclosed element is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("malformed", [entry()]), {
+      PATH: `${malformedBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("text before the root element is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("prefix", [entry()]), {
+      PATH: `${prefixBin}:${process.env.PATH ?? ""}`,
     });
     expectCode(result, "E_UNPARSEABLE_REPORT");
   });

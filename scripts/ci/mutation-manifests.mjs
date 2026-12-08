@@ -5,8 +5,9 @@
 // copy, build, run the declared test twice on the pristine copy, apply the
 // one-site mutation, rebuild and require the declared assertion to fail with
 // the declared message text, restore the saved bytes, rebuild, and require the
-// focused run to pass again. The copy's tracked working tree and index must
-// match the initial commit afterwards (ignored paths are not checked).
+// focused run to pass again. Afterwards the copy's tracked working tree and
+// index must match the baseline tree recorded by `git write-tree` (the copy has
+// no commit; ignored paths are not checked).
 //
 // Usage:
 //   node scripts/ci/mutation-manifests.mjs [--repo <root>] [--manifest <path>]
@@ -71,6 +72,7 @@ export const ERROR_CODES = Object.freeze([
   "E_MUTATION_SURVIVED",
   "E_PRISTINE_FAIL",
   "E_RESIDUE",
+  "E_INDEX_FLAGS",
   "E_DIRTY_RESTORE",
   "E_RESTORE_FAIL",
 ]);
@@ -101,9 +103,15 @@ function parseArgs(argv) {
       opts.manifest = argv[++i];
       if (!opts.manifest) fail("E_USAGE", "--manifest needs a value");
     } else if (arg === "--phase-timeout-ms") {
-      const value = Number(argv[++i]);
-      if (!Number.isFinite(value) || value <= 0) fail("E_USAGE", "--phase-timeout-ms needs a positive number");
-      opts.phaseTimeoutMs = Math.floor(value);
+      const raw = argv[++i];
+      if (typeof raw !== "string" || !/^[0-9]+$/.test(raw)) {
+        fail("E_USAGE", "--phase-timeout-ms needs an integer at least 1");
+      }
+      const value = Number(raw);
+      if (!Number.isSafeInteger(value) || value < 1) {
+        fail("E_USAGE", "--phase-timeout-ms needs an integer at least 1");
+      }
+      opts.phaseTimeoutMs = value;
     } else {
       fail("E_USAGE", `unknown argument: ${arg}`);
     }
@@ -320,6 +328,11 @@ function checkSuite(copyRoot, suite) {
   if (!stat.isFile()) fail("E_SUITE", `suite is not a regular file: ${suite}`);
 }
 
+function checkEntryPaths(entry, copyRoot) {
+  checkSourcePath(copyRoot, entry.file);
+  checkSuite(copyRoot, entry.suite);
+}
+
 function validateEntriesOnCopy(entries, copyRoot) {
   for (const entry of entries) {
     const filePath = checkSourcePath(copyRoot, entry.file);
@@ -358,12 +371,77 @@ function parseAttributes(raw) {
 }
 
 function isCompleteJunit(xml) {
-  if (!/<testsuites\b[^>]*>/.test(xml)) return false;
-  if (!/<\/testsuites>\s*$/.test(xml)) return false;
-  const opens = (xml.match(/<testcase\b/g) ?? []).length;
-  const closed = (xml.match(/<\/testcase>/g) ?? []).length;
-  const selfClosing = (xml.match(/<testcase\b[^>]*\/>/g) ?? []).length;
-  return opens - selfClosing === closed;
+  const source = xml.replace(/^\uFEFF/, "");
+  const skipTrivia = (text) => {
+    let rest = text;
+    for (;;) {
+      const before = rest;
+      rest = rest.replace(/^\s+/, "");
+      if (rest.startsWith("<!--")) {
+        const end = rest.indexOf("-->");
+        if (end === -1) return null;
+        rest = rest.slice(end + 3);
+        continue;
+      }
+      if (rest.startsWith("<?")) {
+        const end = rest.indexOf("?>");
+        if (end === -1) return null;
+        rest = rest.slice(end + 2);
+        continue;
+      }
+      if (rest === before) return rest;
+    }
+  };
+
+  const afterProlog = skipTrivia(source);
+  if (afterProlog === null) return false;
+  const root = /^<([A-Za-z_][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/.exec(afterProlog);
+  if (!root || root[1] !== "testsuites") return false;
+
+  const stack = [];
+  let index = 0;
+  while (index < afterProlog.length) {
+    const lt = afterProlog.indexOf("<", index);
+    if (lt === -1) {
+      if (stack.length > 0) return false;
+      return afterProlog.slice(index).trim() === "";
+    }
+    if (stack.length === 0 && afterProlog.slice(index, lt).trim() !== "") return false;
+    if (afterProlog.startsWith("<!--", lt)) {
+      const end = afterProlog.indexOf("-->", lt + 4);
+      if (end === -1) return false;
+      index = end + 3;
+      continue;
+    }
+    if (afterProlog.startsWith("<![CDATA[", lt)) {
+      if (stack.length === 0) return false;
+      const end = afterProlog.indexOf("]]>", lt + 9);
+      if (end === -1) return false;
+      index = end + 3;
+      continue;
+    }
+    if (afterProlog.startsWith("<?", lt)) {
+      const end = afterProlog.indexOf("?>", lt + 2);
+      if (end === -1) return false;
+      index = end + 2;
+      continue;
+    }
+    const close = /^<\/([A-Za-z_][\w:.-]*)\s*>/.exec(afterProlog.slice(lt));
+    if (close) {
+      if (stack.pop() !== close[1]) return false;
+      index = lt + close[0].length;
+      if (stack.length === 0) {
+        const tail = skipTrivia(afterProlog.slice(index));
+        return tail !== null && tail.trim() === "";
+      }
+      continue;
+    }
+    const open = /^<([A-Za-z_][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/.exec(afterProlog.slice(lt));
+    if (!open) return false;
+    index = lt + open[0].length;
+    if (open[3] !== "/") stack.push(open[1]);
+  }
+  return stack.length === 0;
 }
 
 function parseJunit(path) {
@@ -489,6 +567,15 @@ function checkMutatedRun(entry, run, report) {
   }
 }
 
+function assertNoIndexFlags(copy) {
+  const listed = git(["ls-files", "-v"], copy, 120_000);
+  if (listed.status !== 0) fail("E_COPY", `git ls-files -v failed: ${listed.stderr.trim()}`);
+  const flagged = listed.stdout.split("\n").filter((line) => /^[a-zS]/.test(line));
+  if (flagged.length > 0) {
+    fail("E_INDEX_FLAGS", `tracked files carry an index flag:\n${flagged.join("\n")}`);
+  }
+}
+
 function residuePaths(copy, baselineTree) {
   const modified = git(["diff", "--name-only", "--"], copy, 120_000);
   if (modified.status !== 0) fail("E_COPY", `git diff failed: ${modified.stderr.trim()}`);
@@ -546,6 +633,7 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     time("build", started);
     if (build1.timedOut) fail("E_TIMEOUT", `${entry.id}: build timed out`);
     if (build1.status !== 0) fail("E_BUILD", `${entry.id}: build failed (${build1.status}): ${(build1.stderr || build1.stdout).trim()}`);
+    checkEntryPaths(entry, copy);
 
     const run1Path = join(entryDir, "junit-pristine-1.xml");
     started = process.hrtime.bigint();
@@ -554,6 +642,7 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     checkPassingRun(entry, run1, parseJunit(run1Path), "first pristine run");
 
     const run2Path = join(entryDir, "junit-pristine-2.xml");
+    checkEntryPaths(entry, copy);
     started = process.hrtime.bigint();
     const run2 = runTestPhase(entry, copy, env, run2Path, phaseTimeoutMs);
     time("run2", started);
@@ -573,6 +662,7 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     }
     checkPassingRun(entry, run2, report2, "second pristine run");
 
+    checkEntryPaths(entry, copy);
     started = process.hrtime.bigint();
     writeFileSync(filePath, mutateOnce(savedBytes.toString("utf8"), entry.old, entry.new, entry.id));
     time("mutate", started);
@@ -584,6 +674,7 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     if (build2.status !== 0) fail("E_BUILD", `${entry.id}: mutated build failed (${build2.status}): ${(build2.stderr || build2.stdout).trim()}`);
 
     const run3Path = join(entryDir, "junit-mutated.xml");
+    checkEntryPaths(entry, copy);
     started = process.hrtime.bigint();
     const run3 = runTestPhase(entry, copy, env, run3Path, phaseTimeoutMs);
     time("mutatedRun", started);
@@ -600,18 +691,19 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     if (build3.status !== 0) fail("E_BUILD", `${entry.id}: restore build failed (${build3.status}): ${(build3.stderr || build3.stdout).trim()}`);
 
     const run4Path = join(entryDir, "junit-restored.xml");
+    checkEntryPaths(entry, copy);
     started = process.hrtime.bigint();
     const run4 = runTestPhase(entry, copy, env, run4Path, phaseTimeoutMs);
     time("restoreRun", started);
-    if (!readFileSync(filePath).equals(savedBytes)) {
-      fail("E_DIRTY_RESTORE", `${entry.id}: the restored file changed during the restore run`);
-    }
     if (run4.timedOut) fail("E_TIMEOUT", `${entry.id}: restore run timed out`);
     const report4 = parseJunit(run4Path);
     if (!report4) fail("E_UNPARSEABLE_REPORT", `${entry.id}: restore report is missing or not XML`);
     const restoredTarget = singleTarget(report4, entry);
     if (restoredTarget.failure && isTimeoutFailure(restoredTarget.failure)) {
       fail("E_TIMEOUT", `${entry.id}: restore run timed out`);
+    }
+    if (!readFileSync(filePath).equals(savedBytes)) {
+      fail("E_DIRTY_RESTORE", `${entry.id}: the restored file changed during the restore run`);
     }
     if (run4.status !== 0) fail("E_RESTORE_FAIL", `${entry.id}: restore run exited ${run4.status}`);
     if (restoredTarget.failure) {
@@ -622,6 +714,7 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     }
 
     started = process.hrtime.bigint();
+    assertNoIndexFlags(copy);
     const residue = residuePaths(copy, baselineTree);
     time("residue", started);
     if (residue !== "") fail("E_RESIDUE", `${entry.id}: copy is not clean after the run:\n${residue}`);
