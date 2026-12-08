@@ -553,10 +553,20 @@ describe("runSkillSeed — a skill-row write refused with 503 memory_provider_ti
     it(`uses one positive remaining budget snapshot for the retry ${target} timeout`, async () => {
       let now = 0;
       let retrying = false;
+      let retryClockReads = 0;
+      const targetSnapshotRead =
+        target === "readRow" ? 2 : target === "readOperatorAgent" ? 4 : 6;
       const clock: SeedClock = {
-        now: () => now,
+        now: () => {
+          if (retrying) {
+            retryClockReads++;
+            if (retryClockReads === targetSnapshotRead) now = 3_998;
+          }
+          return now;
+        },
         pause: async (ms) => {
           now += ms;
+          retryClockReads = 0;
         },
       };
       const io = fakeIo({
@@ -577,23 +587,17 @@ describe("runSkillSeed — a skill-row write refused with 503 memory_provider_ti
       const readRow = io.readRow;
       io.readRow = async (timeoutMs?: number) => {
         timeouts.readRow.push(timeoutMs);
-        const result = await readRow(timeoutMs);
-        if (retrying && target === "readRow") now = 3_001;
-        return result;
+        return readRow(timeoutMs);
       };
       const readOperatorAgent = io.readOperatorAgent;
       io.readOperatorAgent = async (timeoutMs?: number) => {
         timeouts.readOperatorAgent.push(timeoutMs);
-        const result = await readOperatorAgent(timeoutMs);
-        if (retrying && target === "readOperatorAgent") now = 3_001;
-        return result;
+        return readOperatorAgent(timeoutMs);
       };
       const readAssignment = io.readAssignment;
       io.readAssignment = async (timeoutMs?: number) => {
         timeouts.readAssignment.push(timeoutMs);
-        const result = await readAssignment(timeoutMs);
-        if (retrying && target === "readAssignment") now = 3_001;
-        return result;
+        return readAssignment(timeoutMs);
       };
 
       const out = await runSkillSeed(io, current, clock);
