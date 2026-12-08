@@ -3,8 +3,9 @@
  *
  * An ordinary, non-skill Memory DELETE whose row removal does not land answers
  * 409 `delete_not_applied` after its attempts are spent. Each dropped attempt
- * now logs one line naming the attempt transaction's timestamp, the stored
- * entry's version and whether an uncached read still finds the row.
+ * now logs one line of diagnostic evidence: the attempt transaction's timestamp
+ * and the stored entry's version (both can read `unknown`), and whether an
+ * uncached read still finds the row.
  *
  * This test keeps a stored row's version above each attempt transaction's
  * timestamp: it holds the delete at `memory-delete`, commits an operations-API
@@ -155,7 +156,7 @@ afterAll(async () => {
   if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
 }, HARPER_STOP_BUDGET_MS);
 
-describe("a Memory DELETE whose removal is dropped records the cause of each attempt (real Harper)", () => {
+describe("a Memory DELETE whose removal is dropped records diagnostic evidence for each attempt (real Harper)", () => {
   it("answers 409 delete_not_applied with the row, its content and the attempt evidence intact, then deletes", async () => {
     const row = {
       id: TARGET_ID, agentId: owner.id,
@@ -217,7 +218,7 @@ describe("a Memory DELETE whose removal is dropped records the cause of each att
     for (const point of ["memory-delete", "memory-delete-retry"]) clean(point);
     const after = await authSend(harper, owner, "DELETE", `/Memory/${TARGET_ID}`);
     const afterText = await after.text();
-    expect([200, 204], `follow-up DELETE returned ${after.status}: ${afterText.slice(0, 300)}`).toContain(after.status);
+    expect(after.status, `follow-up DELETE returned ${after.status}: ${afterText.slice(0, 300)}`).toBe(200);
     expect(await readRow(harper, "Memory", "id", TARGET_ID), "the row survived a clean owner delete").toBeNull();
   }, 120_000);
 });

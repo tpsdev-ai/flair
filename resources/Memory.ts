@@ -531,27 +531,35 @@ function deleteCompensationFailure(message: string): Response {
 }
 
 /**
- * The evidence a dropped removal carries for the next occurrence: the attempt
- * transaction's timestamp, the stored entry's version and whether an uncached
- * read of the id still finds the row. Diagnostics only — it decides nothing and
- * a failed read must not change the delete's outcome.
+ * The diagnostic evidence a dropped removal carries for the next occurrence:
+ * the attempt transaction's timestamp, the stored entry's version and whether
+ * an uncached read of the id still finds the row. Diagnostics only — it decides
+ * nothing and a failed read must not change the delete's outcome.
  */
 async function logDroppedRemoval(id: string, attempt: number, txnTime: number | null): Promise<void> {
   let storedVersion: number | null = null;
   let uncached = "unreadable";
-  try {
-    // PrimaryRocksDatabase.getEntry with uncachedRead reads the store directly;
-    // Memory.get(id, {}) is a fresh CONTEXT and can still answer from the cache.
-    const entry = await (databases as any).flair?.Memory?.primaryStore?.getEntry?.(id, { uncachedRead: true });
-    storedVersion = typeof entry?.version === "number" ? entry.version : null;
-    uncached = entry ? "present" : "absent";
-  } catch {
-    // leave the unknown values; the deletion proceeds as it would without this line.
+  const store = (databases as any).flair?.Memory?.primaryStore;
+  if (typeof store?.getEntry === "function") {
+    try {
+      // PrimaryRocksDatabase.getEntry with uncachedRead reads the store directly;
+      // Memory.get(id, {}) is a fresh CONTEXT and can still answer from the cache.
+      const entry = await store.getEntry(id, { uncachedRead: true });
+      const version = entry?.version;
+      storedVersion = typeof version === "number" && Number.isFinite(version) ? version : null;
+      uncached = entry ? "present" : "absent";
+    } catch {
+      // keep the unknown values; the deletion proceeds as it would without this line.
+    }
   }
   const logger = (harper as { logger?: { warn?: (message: string) => void } }).logger;
   const line = `Memory delete not applied: id=${id} attempt=${attempt}/${DELETE_APPLY_ATTEMPTS} ` +
     `txnTime=${txnTime ?? "unknown"} storedVersion=${storedVersion ?? "unknown"} uncached=${uncached}`;
-  logger?.warn?.(line);
+  try {
+    logger?.warn?.(line);
+  } catch {
+    // a throwing logger must not stop the delete.
+  }
 }
 
 function sameDeleteTarget(
@@ -4416,7 +4424,8 @@ export class Memory extends (databases as any).flair.Memory {
         break;
       }
       // Still stored: the removal was dropped while this attempt's history and
-      // pointer writes landed. Record why before undoing them, then undo.
+      // pointer writes landed. Record diagnostic evidence before undoing them,
+      // then undo.
       await logDroppedRemoval(targetId, attempt, attemptTxnTime);
       const compensation = await compensateDroppedRemoval(targetId, historyId, pointerBefore, ctx);
       if (compensation) return compensation;

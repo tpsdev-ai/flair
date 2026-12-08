@@ -1,7 +1,7 @@
 import { spawn, execFileSync, ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import type { AddressInfo, Server } from "node:net";
-import { mkdtemp, rm, cp } from "node:fs/promises";
+import { mkdtemp, rm, cp, mkdir } from "node:fs/promises";
 import { existsSync, rmSync, readdirSync, readFileSync, appendFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -295,9 +295,9 @@ export const HARPER_START_BUDGET_MS = 2 * HARPER_STARTUP_BUDGET_MS;
 export const HARPER_STOP_BUDGET_MS = 30_000;
 
 /**
- * Opt-in: a directory `stopHarper` copies the instance's Harper log files into
- * before its root is removed, so a failing CI job can upload them. Unset, the
- * stop is unchanged.
+ * Opt-in: `stopHarper` best-effort copies a helper-owned local install's log
+ * directory into this directory before its root is removed; the upload step
+ * ignores a missing archive. Unset, the stop is unchanged.
  */
 export const HARPER_LOG_ARCHIVE_ENV = "FLAIR_HARPER_LOG_ARCHIVE_DIR";
 
@@ -1514,6 +1514,7 @@ async function archiveHarperLogs(installDir: string, destination: string | undef
   const source = join(installDir, "log");
   try {
     if (!existsSync(source)) return;
+    await mkdir(destination, { recursive: true });
     await cp(source, join(destination, basename(installDir)), { recursive: true, force: true });
   } catch {
     // Diagnostics only.
