@@ -245,7 +245,12 @@ async function spawnWithHarness(env?: Record<string, string>):
   const component = componentWithoutMigrationBoot();
   let harper: HarperInstance;
   try {
-    harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot, ...(env ? { env } : {}) });
+    harper = await startHarper({
+      cwd: component.dir,
+      harperBinDir: component.sourceRoot,
+      ...(env ? { env } : {}),
+      serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid", ...env },
+    });
   } catch (err) {
     component.cleanup();
     throw err;

@@ -51,7 +51,9 @@ const ARCHIVED_ID = "hybrid-noq-archived";
 
 describe("SemanticSearch no-q/no-embedding listing (hybrid flag ON — regression guard)", () => {
   beforeAll(async () => {
-    harper = await startHarper({ serverEnv: { FLAIR_HYBRID_RETRIEVAL: "true" } });
+    harper = await startHarper({
+      serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid", FLAIR_HYBRID_RETRIEVAL: "true" },
+    });
 
     const res = await adminOp(harper, {
       operation: "insert", database: "flair", table: "Agent",

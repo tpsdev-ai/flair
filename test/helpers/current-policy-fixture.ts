@@ -140,7 +140,10 @@ export async function startPolicyFixture(
   const harper = await startHarper({
     cwd: opts.root,
     harperBinDir: opts.harperBinDir,
-    serverEnv: withProductionAuth(opts.mcpOAuth ? { ...MCP_OAUTH_ENV } : {}),
+    serverEnv: withProductionAuth({
+      ...(opts.mcpOAuth ? { ...MCP_OAUTH_ENV } : {}),
+      FLAIR_RETRIEVAL_MODE: "hybrid",
+    }),
     mqttWebSocket: opts.mqttWebSocket === true,
   });
   try {

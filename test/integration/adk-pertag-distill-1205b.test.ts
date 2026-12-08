@@ -163,8 +163,7 @@ let harper: HarperInstance;
 
 describe("ADK per-tag distillation — cross-user bleed (#1205b-1)", () => {
   beforeAll(async () => {
-    // These collection reads have no q; keep benchmark-only shell modes out.
-    harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
+    harper = await startHarper();
     await seedAgent(harper, appAgent);
     await seedAgent(harper, otherAgent);
 
