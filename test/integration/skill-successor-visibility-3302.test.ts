@@ -3,8 +3,8 @@
 // A skill successor stores the body's visibility, else the predecessor's
 // valid (private or shared) stored visibility, else the durability-keyed
 // default. A null visibility
-// counts as none named. The same builder serves PUT /Memory and
-// POST /FeedMemories, so both paths are exercised here.
+// counts as none named. The same builder serves PUT /Memory, POST /Memory
+// and POST /FeedMemories, so all three routes are exercised here.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import nacl from "tweetnacl";
 import { randomUUID } from "node:crypto";
