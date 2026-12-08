@@ -132,7 +132,8 @@ let sweep: any; // response of the main auto-promote sweep (as the app agent)
 
 describe("ADK auto-promote — unattended own-memory promotion (#1205b-2)", () => {
   beforeAll(async () => {
-    harper = await startHarper();
+    // These collection reads have no q; keep benchmark-only shell modes out.
+    harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
     await seedAgent(harper, appAgent);
     await seedAgent(harper, otherAgent);
 
