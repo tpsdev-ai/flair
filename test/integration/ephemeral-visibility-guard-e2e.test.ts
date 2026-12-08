@@ -259,9 +259,8 @@ describe("ephemeral memories are private-only (flair#1257)", () => {
   }, 30_000);
 
   test("(feed) ephemeral with visibility OMITTED lands STORED private — the omission leak is closed", async () => {
-    // This endpoint stamps no durability-keyed visibility default, so before
-    // the fix an ephemeral feed write with visibility omitted stored a row
-    // with NO visibility field — which the read side resolves to NON-private.
+    // With visibility omitted, the feed stores the durability-keyed default:
+    // `private` for an ephemeral row.
     const id = `feed-eph-default-${randomUUID()}`;
     const res = await authFetch(harper, agent, "POST", "/FeedMemories", {
       id, agentId: agent.id,
