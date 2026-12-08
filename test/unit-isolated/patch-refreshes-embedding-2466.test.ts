@@ -398,7 +398,7 @@ describe("flair#2466 — ordinary PATCH embedding cases", () => {
   });
 });
 
-describe("a Memory PATCH adds the committed row to the lexical index", () => {
+describe("a verified PATCH passes the stored row to the lexical index hook before it returns; a ready index applies it at once", () => {
   it("a PATCH that creates a row records one upsert with the new id and content", async () => {
     await adminMemoryFor("mem-new").patch({ agentId: AGENT, content: "lexical create body" });
     expect(lexicalUpserts.length).toBe(1);
@@ -413,6 +413,46 @@ describe("a Memory PATCH adds the committed row to the lexical index", () => {
     expect(lexicalUpserts[0].id).toBe("mem-1");
     expect(lexicalUpserts[0].content).toBe("new lexical text");
     expect(lexicalUpserts[0].agentId).toBe(AGENT);
+  });
+
+  it("a verification read that throws answers write_outcome_unknown and records no upsert", async () => {
+    seed("mem-unknown", "kept text");
+    const get = BaseMemory.get;
+    let reads = 0;
+    BaseMemory.get = async (id: any) => {
+      reads++;
+      if (reads >= 2) throw new Error("read failed");
+      return get(id);
+    };
+    try {
+      const res: any = await memoryFor("mem-unknown").patch({ subject: "a subject" });
+      expect(res.status).toBe(503);
+      expect((await res.json()).error).toBe("write_outcome_unknown");
+      expect(reads).toBe(2);
+      expect(lexicalUpserts.length).toBe(0);
+    } finally {
+      BaseMemory.get = get;
+    }
+  });
+
+  it("a verification read that returns altered content answers stored_row_changed and records no upsert", async () => {
+    seed("mem-changed", "kept text");
+    const get = BaseMemory.get;
+    let reads = 0;
+    BaseMemory.get = async (id: any) => {
+      reads++;
+      const stored = await get(id);
+      return reads >= 2 ? { ...stored, subject: "a concurrent subject" } : stored;
+    };
+    try {
+      const res: any = await memoryFor("mem-changed").patch({ subject: "a subject" });
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toBe("stored_row_changed");
+      expect(reads).toBe(2);
+      expect(lexicalUpserts.length).toBe(0);
+    } finally {
+      BaseMemory.get = get;
+    }
   });
 
   it("a refused PATCH records no upsert", async () => {

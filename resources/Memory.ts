@@ -3444,8 +3444,8 @@ export class Memory extends (databases as any).flair.Memory {
     const verified = await verifyWrittenRow((databases as any).flair.Memory, staged, (this as any).getId?.(), patched.identity, reembedRequest ? [] : declaredFields, locked ? { exactFields: locked.confirmFields } : undefined);
     if (verified.unknown) return writeOutcomeUnknownFor(content?.id ?? (this as any).getId?.());
     if (verified.mismatch) return storedRowChangedRefusal("Memory");
-    // As in post() and put(): read-your-write for the lexical leg, with the
-    // committed row the verification read.
+    // A verified PATCH passes the stored row to the lexical index hook before it
+    // returns; a ready index applies it at once (as in post() and put()).
     noteMemoryUpsert(verified.row);
     // A verified re-embed answers with its own response (it declares no text
     // fields, so its check is the row's identity).

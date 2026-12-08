@@ -1,1 +1,1 @@
-- **A Memory `PATCH` adds the row to the lexical search index when it returns, as `POST` and `PUT` do.**
+- **A verified Memory `PATCH` passes its stored row to the lexical index hook before it returns, as POST and PUT do.**
