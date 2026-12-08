@@ -1,5 +1,5 @@
-// flair#3299 item 5 — a Memory PATCH to an id whose body is not a JSON object
-// answers 400 `body_must_be_object`, and that id holds no row afterwards. A
+// flair#3299 item 5 — a Memory PATCH to a fresh id whose body is not a JSON
+// object answers 400 `body_must_be_object` and creates no row at that id. A
 // control object body still creates the row.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import nacl from "tweetnacl";
@@ -34,13 +34,13 @@ const PROTECTED_PORTS = new Set([9925, 9926, 19925, 19926]);
 let harper: HarperInstance;
 const basic = () => "Basic " + Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64");
 
-/** Refuse to run unless both URLs are 127.0.0.1 on an unprotected port, the instance is not marked external and has a process id, and its install dir is under the temp dir. */
+/** Refuse to run unless both URLs are 127.0.0.1 on an unprotected port, the instance is not marked external and has a process id, and its install dir path starts with the temp dir path (a string-prefix check). */
 function assertOwnInstance(h: HarperInstance): void {
   for (const url of [new URL(h.httpURL), new URL(h.opsURL)]) {
     const port = Number(url.port);
     if (url.hostname !== "127.0.0.1" || !(port > 0) || PROTECTED_PORTS.has(port)) throw new Error(`refusing ${url.href}`);
   }
-  if (h.external || !h.process?.pid || !h.installDir.startsWith(tmpdir())) throw new Error("refusing: not a spawned temp-dir Harper");
+  if (h.external || !h.process?.pid || !h.installDir.startsWith(tmpdir())) throw new Error("refusing: external, no process id, or install dir path outside the temp dir prefix");
 }
 
 async function opsCall(op: Record<string, unknown>): Promise<any> {
@@ -91,7 +91,7 @@ describe("flair#3299: a Memory PATCH with a non-object body", () => {
   ];
 
   for (const [label, body] of bodies) {
-    test(`${label} answers 400 body_must_be_object and leaves no row at its id`, async () => {
+    test(`${label} answers 400 body_must_be_object and creates no row at a fresh id`, async () => {
       const id = `tpatch-3299-${randomUUID()}`;
       const res = await patch(id, body);
       expect(res.status, `${label}: ${res.text}`).toBe(400);
