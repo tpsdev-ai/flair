@@ -21,6 +21,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { resolveAdminUser, DEFAULT_ADMIN_USER, authedRequest } from "../../src/lib/auth-resolve.js";
 import { seedAgentViaOpsApi, seedFederationInstanceViaOpsApi, program } from "../../src/cli.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 // ─── Env save/restore ─────────────────────────────────────────────────────────
 
@@ -183,12 +184,18 @@ describe("ops-API seed 401 hint (flair#1345)", () => {
 // ─── authedRequest Basic tiers honor FLAIR_ADMIN_USER ────────────────────────
 
 describe("authedRequest Basic tiers use resolveAdminUser (flair#1345)", () => {
+  // The Basic header leaves only through the credential guard (flair#3232):
+  // a loopback instance the guard proves on a simulated listener table.
+  let restoreGuards: () => void;
+  beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+  afterEach(() => restoreGuards());
+
   test("tier 2 (FLAIR_ADMIN_PASS env) sends FLAIR_ADMIN_USER, not hardcoded 'admin'", async () => {
     process.env.FLAIR_ADMIN_PASS = "envpass";
     process.env.FLAIR_ADMIN_USER = "customuser";
     const { captured, restore } = stubFetch(200, "{}");
     try {
-      await authedRequest("GET", "/Health", undefined, { baseUrl: "http://127.0.0.1:1" });
+      await authedRequest("GET", "/Health", undefined, { baseUrl: "http://127.0.0.1:1", opsUrl: "http://127.0.0.1:2" });
     } finally {
       restore();
     }
@@ -199,7 +206,7 @@ describe("authedRequest Basic tiers use resolveAdminUser (flair#1345)", () => {
     process.env.FLAIR_ADMIN_PASS = "envpass";
     const { captured, restore } = stubFetch(200, "{}");
     try {
-      await authedRequest("GET", "/Health", undefined, { baseUrl: "http://127.0.0.1:1" });
+      await authedRequest("GET", "/Health", undefined, { baseUrl: "http://127.0.0.1:1", opsUrl: "http://127.0.0.1:2" });
     } finally {
       restore();
     }
@@ -212,6 +219,7 @@ describe("authedRequest Basic tiers use resolveAdminUser (flair#1345)", () => {
     try {
       await authedRequest("GET", "/Health", undefined, {
         baseUrl: "http://127.0.0.1:1",
+        opsUrl: "http://127.0.0.1:2",
         explicitAdminPass: "flagpass",
         adminUser: "flaguser",
       });
@@ -279,5 +287,57 @@ describe("--admin-user flag wiring (flair#1345)", () => {
 
   test("wiring count is pinned (update the WIRED list deliberately, not by drift)", () => {
     expect(WIRED.length).toBe(26);
+  });
+});
+
+// ─── agent list keeps an explicit empty adminPass (S1 #3105 review) ───────────
+//
+// main read `opts.adminPass ?? env…`; the #3093 refactor made it `||`, so an
+// explicit empty value would fall through to FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD.
+// Drive the real agent list action with explicit "" and both env passwords set;
+// no request may carry either env password.
+describe("agent list — explicit empty adminPass does not fall back to env (#3105)", () => {
+  test("an explicit empty adminPass sends no env admin credential", async () => {
+    let agentList: any = program;
+    for (const name of ["agent", "list"]) {
+      agentList = agentList.commands.find((c: any) => c.name() === name);
+      if (!agentList) throw new Error(`command not found: agent ${name}`);
+    }
+    const handler = (agentList as any)._actionHandler;
+    const savedHdb = process.env.HDB_ADMIN_PASSWORD;
+    const savedAgentId = process.env.FLAIR_AGENT_ID;
+    delete process.env.FLAIR_AGENT_ID;
+    process.env.FLAIR_ADMIN_PASS = "flair-agent-list-pass";
+    process.env.HDB_ADMIN_PASSWORD = "hdb-agent-list-pass";
+    const auths: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get("Authorization");
+      if (auth) auths.push(auth);
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      agentList.setOptionValue("adminPass", "");
+      agentList.setOptionValue("port", "19926");
+      agentList.setOptionValue("opsPort", "19925");
+      await handler([]);
+    } finally {
+      console.log = origLog;
+      globalThis.fetch = origFetch;
+      if (savedHdb === undefined) delete process.env.HDB_ADMIN_PASSWORD;
+      else process.env.HDB_ADMIN_PASSWORD = savedHdb;
+      if (savedAgentId === undefined) delete process.env.FLAIR_AGENT_ID;
+      else process.env.FLAIR_AGENT_ID = savedAgentId;
+    }
+    const decodedPasswords = auths
+      .filter((auth) => auth.startsWith("Basic "))
+      .map((auth) => {
+        const decoded = Buffer.from(auth.slice(6), "base64").toString("utf-8");
+        return decoded.slice(decoded.indexOf(":") + 1);
+      });
+    expect(decodedPasswords).not.toContain("flair-agent-list-pass");
+    expect(decodedPasswords).not.toContain("hdb-agent-list-pass");
   });
 });

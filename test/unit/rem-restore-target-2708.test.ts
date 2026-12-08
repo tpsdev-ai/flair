@@ -14,7 +14,7 @@
  * redirect, and the other, the redirect destination, records every request it
  * receives.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -22,7 +22,8 @@ import nacl from "tweetnacl";
 import { createSnapshot } from "../../src/rem/snapshot.ts";
 import { resolveRestoreTarget } from "../../src/commands/rem.ts";
 import { resolveOpsUrlFromTarget } from "../../src/cli.ts";
-import { ApiHttpError, authedRequest } from "../../src/lib/auth-resolve.ts";
+import { ApiHttpError, ApiRequestOutcomeUnknown, authedRequest } from "../../src/lib/auth-resolve.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { STUB_ADMIN_PASS, startStubInstance, type StubInstance, type StubRequest, type StubSeed } from "../helpers/rem-restore-stub-instance.ts";
 
 const cliPath = join(import.meta.dirname, "..", "..", "src", "cli.ts");
@@ -297,22 +298,23 @@ describe("flair#2708 — rem restore target (CLI)", () => {
     expect(b.requests()).toEqual([]);
   }, 60_000);
 
-  test("with FLAIR_OPS_PORT naming another instance, lists and writes on the FLAIR_URL target only", async () => {
+  test("with FLAIR_OPS_PORT naming another instance, the admin credential is refused before any request (flair#3232)", async () => {
     const a = await startInstance();
     const b = await startInstance();
-    // No config.yaml. FLAIR_URL names B; FLAIR_OPS_PORT still names A, the
-    // endpoint restore used to list through. The restore must list and write
-    // on B only and leave A's candidate untouched.
+    // No config.yaml. FLAIR_URL names B; FLAIR_OPS_PORT still names A's
+    // operations port. The credential guard checks B's HTTP port with that ops
+    // port, finds two different processes, and sends nothing to either.
     const { home, date } = await makeHome();
 
     const result = await runRestore({ home, date, env: { FLAIR_URL: b.httpUrl, FLAIR_OPS_PORT: String(a.opsPort) } });
 
-    expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toContain("Status:       completed");
-    expect(result.stdout).toContain("1 candidates");
+    expect(result.code).not.toBe(0);
+    expect(result.stdout).toContain("Status:       failed");
+    expect(result.stdout).toContain("are held by different processes, so they are not one running instance");
+    expect(`${result.stdout}${result.stderr}`).not.toContain(STUB_ADMIN_PASS);
     expect(a.requests()).toEqual([]);
-    expect(b.requests().some((r) => r.endpoint === "http" && r.method === "DELETE" && r.path === "/MemoryCandidate/c-1")).toBe(true);
-    expect([...new Set(result.fetches.map((f) => f.host))]).toEqual([hostOf(b, "http")]);
+    expect(b.requests()).toEqual([]);
+    expect(result.fetches).toEqual([]);
   }, 60_000);
 
   test("sends nothing to a FLAIR_OPS_TARGET that names another endpoint, and refuses before any request", async () => {
@@ -593,6 +595,12 @@ describe("flair#2708 — resolveRestoreTarget", () => {
 // ─── The REST transport's per-call redirect refusal ─────────────────────────
 
 describe("flair#2708 — authedRequest refuseRedirects (real local servers)", () => {
+  // The admin credential leaves only through the credential guard (flair#3232),
+  // which proves each source server on a simulated listener table.
+  let restoreGuards = (): void => {};
+  beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+  afterEach(() => restoreGuards());
+
   function redirectPair() {
     const reached: string[] = [];
     const destination = Bun.serve({
@@ -612,6 +620,7 @@ describe("flair#2708 — authedRequest refuseRedirects (real local servers)", ()
     });
     return {
       baseUrl: `http://127.0.0.1:${source.port}`,
+      opsUrl: `http://127.0.0.1:${Number(source.port) - 1}`,
       reached,
       stop: () => {
         source.stop(true);
@@ -625,7 +634,7 @@ describe("flair#2708 — authedRequest refuseRedirects (real local servers)", ()
     try {
       let caught: unknown;
       try {
-        await authedRequest("PUT", "/Memory/m1", { id: "m1" }, { baseUrl: pair.baseUrl, explicitAdminPass: "test-admin-pass", refuseRedirects: true });
+        await authedRequest("PUT", "/Memory/m1", { id: "m1" }, { baseUrl: pair.baseUrl, opsUrl: pair.opsUrl, explicitAdminPass: "test-admin-pass", refuseRedirects: true });
       } catch (err) {
         caught = err;
       }
@@ -637,12 +646,34 @@ describe("flair#2708 — authedRequest refuseRedirects (real local servers)", ()
     }
   });
 
-  test("without the option, a caller's request follows the redirect as before", async () => {
+  test("without the option, a request with no shared secret follows the redirect as before", async () => {
     const pair = redirectPair();
+    // A HOME with no admin-password file and no agent keys: no credential resolves.
+    const savedHome = process.env.HOME;
+    const home = mkdtempSync(join(tmpdir(), "flair-2708-no-credential-"));
+    process.env.HOME = home;
     try {
-      const result = await authedRequest("PUT", "/Memory/m1", { id: "m1" }, { baseUrl: pair.baseUrl, explicitAdminPass: "test-admin-pass" });
+      const result = await authedRequest("PUT", "/Memory/m1", { id: "m1" }, { baseUrl: pair.baseUrl, keysDir: join(home, "keys") });
       expect(result).toEqual({ followed: true });
       expect(pair.reached).toEqual(["PUT /Memory/m1"]);
+    } finally {
+      process.env.HOME = savedHome;
+      rmSync(home, { recursive: true, force: true });
+      pair.stop();
+    }
+  });
+
+  test("without the option, an admin credential is still never sent after a redirect: the write's outcome is unknown (flair#3232)", async () => {
+    const pair = redirectPair();
+    try {
+      let caught: unknown;
+      try {
+        await authedRequest("PUT", "/Memory/m1", { id: "m1" }, { baseUrl: pair.baseUrl, opsUrl: pair.opsUrl, explicitAdminPass: "test-admin-pass" });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ApiRequestOutcomeUnknown);
+      expect(pair.reached).toEqual([]);
     } finally {
       pair.stop();
     }

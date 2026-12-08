@@ -11,6 +11,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 const cliPath = join(import.meta.dirname, "..", "..", "src", "cli.ts");
 
@@ -21,8 +22,11 @@ const basic = (pass: string) => `Basic ${Buffer.from(`admin:${pass}`).toString("
 let dir: string;
 let server: ReturnType<typeof Bun.serve>;
 let requests: { path: string; auth: string }[];
+/** A Harper-shaped front for the stub, so the credential guard (flair#3232) proves the endpoint pair. */
+const fronts = harperShapedFronts();
+let endpoints: { url: string; opsUrl: string };
 
-beforeEach(() => {
+beforeEach(async () => {
   dir = join(tmpdir(), `flair-backup-1910-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(dir, { recursive: true });
   requests = [];
@@ -42,9 +46,11 @@ beforeEach(() => {
       return Response.json([]);
     },
   });
+  endpoints = await fronts.pair(`http://127.0.0.1:${server.port}`, `http://127.0.0.1:${server.port}`);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await fronts.stopAll();
   server.stop(true);
   rmSync(dir, { recursive: true, force: true });
 });
@@ -55,7 +61,7 @@ async function runCli(args: string[]): Promise<{ stdout: string; stderr: string;
     delete env[key];
   }
   env.HOME = dir;
-  env.FLAIR_OPS_TARGET = `http://127.0.0.1:${server.port}`;
+  env.FLAIR_OPS_TARGET = endpoints.opsUrl;
   const proc = Bun.spawn(["bun", cliPath, ...args], { env, stdout: "pipe", stderr: "pipe" });
   const stdout = await new Response(proc.stdout).text();
   const stderr = await new Response(proc.stderr).text();
@@ -73,7 +79,7 @@ describe("backup — file/flag conflict is a usage error (flair#1910)", () => {
   const backupArgs = (extra: string[]) => [
     "backup",
     "--url",
-    `http://127.0.0.1:${server.port}`,
+    endpoints.url,
     "--output",
     join(dir, "out.json"),
     ...extra,
@@ -88,7 +94,7 @@ describe("backup — file/flag conflict is a usage error (flair#1910)", () => {
     expect(requests).toEqual([]);
 
     const ok = await runCli(backupArgs(["--admin-pass", INLINE_PASS]));
-    expect(ok.exitCode).toBe(0);
+    expect(ok.exitCode, ok.stderr).toBe(0);
     const agentReqs = requests.filter((r) => r.path === "/Agent/");
     expect(agentReqs.length).toBeGreaterThan(0);
     for (const r of agentReqs) expect(r.auth).toBe(basic(INLINE_PASS));

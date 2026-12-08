@@ -12,6 +12,16 @@ export {
   expandHomePrefix,
 } from "./auth.js";
 export type { KeyLookupState, KeyAuthMethod, HomeSources } from "./auth.js";
+export {
+  formatAuthorAttribution,
+  formatHostSourceCitation,
+  HOST_SOURCE_CITATION_FORMAT,
+  HOST_SOURCE_ID_DISPLAY_CHARS,
+  HOST_SOURCE_WITHHELD_CITATION,
+  HOST_SOURCE_PAIRS,
+  HOST_SOURCE_ID_RE,
+} from "./recall-provenance.js";
+export type { RenderedHostSource } from "./recall-provenance.js";
 export type {
   FlairClientConfig,
   Memory,

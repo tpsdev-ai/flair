@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
-import { HTTP_PORT, OPS_PORT, runPlain } from "../helpers/init-plain-attribution-fixture.ts";
+import { HTTP_PORT, OPS_PORT, runPlain, runPlainWatch } from "../helpers/init-plain-attribution-fixture.ts";
 
 beforeAll(() => ensureCliBuild(), 120_000);
 
@@ -193,3 +193,59 @@ test("a simulated HTTP listener whose injected PID changes after the health chec
   expect(refusal).toContain(`port ${HTTP_PORT}, pid 4243`);
   expect(refusal).toContain("attribution to this data directory was not confirmed");
 }, 30_000);
+
+async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (readFileSync(path, "utf8").trim()) return true;
+    } catch {
+      /* not written yet */
+    }
+    await Bun.sleep(25);
+  }
+  return false;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+test("the attribution fixture's keep-alive child survives poll ticks and exits with its wrapper", async () => {
+  const run = runPlainWatch("free");
+  const wrapperPid = run.proc.pid as number;
+  const pids = new Set<number>([wrapperPid]);
+  expect(wrapperPid).toBeGreaterThan(0);
+  try {
+    expect(await waitForFile(run.keepAlivePidFile, 20_000), "fixture spawns its keep-alive child").toBe(true);
+    const childPid = Number(readFileSync(run.keepAlivePidFile, "utf8").trim());
+    expect(childPid).toBeGreaterThan(0);
+    pids.add(childPid);
+    expect(await waitForFile(run.keepAliveReadyFile, 20_000), "fixture reaches its hold").toBe(true);
+    expect(alive(childPid)).toBe(true);
+
+    await Bun.sleep(400);
+    expect(alive(wrapperPid), "wrapper alive before the kill").toBe(true);
+    expect(alive(childPid), "child alive across poll ticks while its wrapper lives").toBe(true);
+
+    process.kill(wrapperPid, "SIGKILL");
+
+    const deadline = Date.now() + 5_000;
+    while (alive(childPid) && Date.now() < deadline) await Bun.sleep(50);
+    expect(alive(childPid), "child exits after its wrapper is killed").toBe(false);
+  } finally {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+}, 60_000);

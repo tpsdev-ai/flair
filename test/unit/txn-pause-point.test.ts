@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { InvalidPausePointError, PAUSE_POINT_PATTERN, TEST_FAULT_INJECTION_ENV, TEST_PAUSE_DIR_ENV, txnPausePoint, txnPausePointSync } from "../../resources/txn-pause-point.ts";
+import { InvalidPausePointError, PAUSE_LIMIT_MAX_MS, PAUSE_LIMIT_MS, PAUSE_POINT_PATTERN, TEST_FAULT_INJECTION_ENV, TEST_PAUSE_DIR_ENV, TEST_PAUSE_LIMIT_ENV, pauseLimitMs, txnPausePoint, txnPausePointSync } from "../../resources/txn-pause-point.ts";
 
 let dir: string;
 const env = (overrides: Record<string, string | undefined> = {}) => ({
@@ -108,6 +108,40 @@ describe("an armed point releases on go or timeout", () => {
   });
 });
 
+
+describe("the test-only pause limit setting (flair#3263)", () => {
+  it("applies only under the opt-in, and only to a whole number from 1 to the cap", () => {
+    expect(pauseLimitMs({ [TEST_PAUSE_LIMIT_ENV]: "60" } as NodeJS.ProcessEnv)).toBe(PAUSE_LIMIT_MS);
+    expect(pauseLimitMs(env({ [TEST_FAULT_INJECTION_ENV]: "true", [TEST_PAUSE_LIMIT_ENV]: "60" }))).toBe(PAUSE_LIMIT_MS);
+    expect(pauseLimitMs(env())).toBe(PAUSE_LIMIT_MS);
+    for (const bad of ["", "0", "-5", "1.5", "abc", "Infinity", String(PAUSE_LIMIT_MAX_MS + 1)]) {
+      expect(pauseLimitMs(env({ [TEST_PAUSE_LIMIT_ENV]: bad }))).toBe(PAUSE_LIMIT_MS);
+    }
+    expect(pauseLimitMs(env({ [TEST_PAUSE_LIMIT_ENV]: "60" }))).toBe(60);
+    expect(pauseLimitMs(env({ [TEST_PAUSE_LIMIT_ENV]: String(PAUSE_LIMIT_MAX_MS) }))).toBe(PAUSE_LIMIT_MAX_MS);
+  });
+
+  it("an armed point given no limit releases at the configured one", async () => {
+    arm();
+    const pause = txnPausePoint("supersede-close", env({ [TEST_PAUSE_LIMIT_ENV]: "60" }));
+    expect(pause).toBeInstanceOf(Promise);
+    try {
+      await Promise.race([pause, new Promise((r) => setTimeout(r, 2_000))]);
+      expect(readFileSync(join(dir, "released.supersede-close"), "utf8")).toBe("timeout");
+    } finally {
+      writeFileSync(join(dir, "go.supersede-close"), "");
+      await pause;
+    }
+  });
+
+  it("the synchronous form given no limit releases at the configured one", () => {
+    arm();
+    const started = Date.now();
+    txnPausePointSync("supersede-close", env({ [TEST_PAUSE_LIMIT_ENV]: "60" }));
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(readFileSync(join(dir, "released.supersede-close"), "utf8")).toBe("timeout");
+  });
+});
 
 describe("pause filesystem refusals", () => {
   it("refuses a symlinked directory", () => {

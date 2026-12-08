@@ -8,6 +8,11 @@ const collections = new Set([
 
 const healthReadinessStatuses = [200, 503] as const;
 
+// A POST-only route (no get(), no allowRead override) answers a verified
+// non-admin agent's GET with Harper's 403 AccessViolation: the role check runs
+// before the route, and the agent's role cannot read a route that serves no GET.
+const POST_ONLY_ROUTE_GET = 403;
+
 export const TPS_GET_ROUTE_STATUS: Record<string, number | readonly number[]> = {
   A2AAdapter: 200,
   Admin: 403,
@@ -20,22 +25,22 @@ export const TPS_GET_ROUTE_STATUS: Record<string, number | readonly number[]> = 
   AdminPrincipals: 403,
   Agent: 200,
   AgentCard: 400,
-  AgentKeyRegister: 404,
+  AgentKeyRegister: POST_ONLY_ROUTE_GET,
   AgentKeyRegistration: 403,
   AgentReadPosition: 400,
-  AgentSeed: 404,
+  AgentSeed: POST_ONLY_ROUTE_GET,
   Asset: 200,
-  AttentionQuery: 404,
-  AutoPromoteCandidates: 404,
-  BootstrapMemories: 404,
-  ConsolidateMemories: 404,
-  Credential: 404,
+  AttentionQuery: POST_ONLY_ROUTE_GET,
+  AutoPromoteCandidates: POST_ONLY_ROUTE_GET,
+  BootstrapMemories: POST_ONLY_ROUTE_GET,
+  ConsolidateMemories: POST_ONLY_ROUTE_GET,
+  Credential: 200,
   FederationInstance: 403,
-  FederationPair: 404,
+  FederationPair: POST_ONLY_ROUTE_GET,
   FederationPeers: 403,
   FederationRetries: 403,
   FederationRetry: 403,
-  FederationSync: 404,
+  FederationSync: POST_ONLY_ROUTE_GET,
   FeedMemories: 404,
   FeedSouls: 404,
   Health: healthReadinessStatuses,
@@ -46,14 +51,14 @@ export const TPS_GET_ROUTE_STATUS: Record<string, number | readonly number[]> = 
   Integration: 200,
   MCPClientMetadata: 400,
   Memory: 200,
-  MemoryArchive: 404,
+  MemoryArchive: POST_ONLY_ROUTE_GET,
   MemoryCandidate: 200,
-  MemoryDedupStats: 404,
+  MemoryDedupStats: POST_ONLY_ROUTE_GET,
   MemoryGrant: 200,
   MemoryHostSource: 403,
-  MemoryMaintenance: 404,
-  MemoryPurge: 404,
-  MemoryReindex: 404,
+  MemoryMaintenance: POST_ONLY_ROUTE_GET,
+  MemoryPurge: POST_ONLY_ROUTE_GET,
+  MemoryReindex: POST_ONLY_ROUTE_GET,
   MemoryUsage: 200,
   Message: 200,
   MessageAck: 404,
@@ -63,22 +68,22 @@ export const TPS_GET_ROUTE_STATUS: Record<string, number | readonly number[]> = 
   OAuthAuthorize: 400,
   OAuthClient: 403,
   OAuthMetadata: 200,
-  OAuthRegister: 404,
-  OAuthRevoke: 404,
-  OAuthToken: 404,
+  OAuthRegister: POST_ONLY_ROUTE_GET,
+  OAuthRevoke: POST_ONLY_ROUTE_GET,
+  OAuthToken: POST_ONLY_ROUTE_GET,
   OrgEvent: 200,
   OrgEventCatchup: 400,
-  OrgEventMaintenance: 404,
+  OrgEventMaintenance: POST_ONLY_ROUTE_GET,
   OrgSkillAssignment: 200,
   PairingToken: 403,
   Peer: 403,
   Presence: 200,
-  PromoteMemoryCandidate: 404,
-  RecordUsage: 404,
-  ReflectMemories: 404,
+  PromoteMemoryCandidate: POST_ONLY_ROUTE_GET,
+  RecordUsage: POST_ONLY_ROUTE_GET,
+  ReflectMemories: POST_ONLY_ROUTE_GET,
   Relationship: 200,
-  SemanticSearch: 404,
-  SkillScan: 404,
+  SemanticSearch: POST_ONLY_ROUTE_GET,
+  SkillScan: POST_ONLY_ROUTE_GET,
   Soul: 200,
   TeamDirectory: 200,
   WorkspaceLatest: 400,
@@ -141,6 +146,17 @@ export function assertTpsRouteOutcome(method: string, path: string, status: numb
   }
   if (status === 403) {
     expect(json()).toMatchObject({ code: "AccessViolation", title: "Unauthorized access to resource", status: 403 });
+    return;
+  }
+  if (name === "Credential") {
+    expect(status).toBe(200);
+    const rows = json();
+    expect(Array.isArray(rows)).toBe(true);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.principalId).toBe(agentId);
+      expect(row).not.toHaveProperty("tokenHash");
+    }
     return;
   }
   if (collections.has(name) || ["Presence", "MessageInbox", "MessageDeadLetter"].includes(name)) {

@@ -9,7 +9,14 @@
  *   (b) `memory.get(id)` resolves to the stored row, and to `null` for an
  *       absent id;
  *   (c) `memory.search({ limit })` resolves to at most `limit` rows when more
- *       match.
+ *       match;
+ *   (d) the package-root predicates answer each matrix row identically to the
+ *       built ./agent-auth.js and ../src/lib/principal-status.js modules
+ *       loaded through the package URL;
+ *   (e) `admin.principal(id)` resolves to Flair's `{ exists, admin, active }`
+ *       verdict (flair#3236);
+ *   (f) `admin.principal(id)` rejects, with no verdict, when the Agent
+ *       resource it resolves through fails its read.
  *
  * Build prerequisite: dist/resources/*.js (`bun run build`).
  */
@@ -130,5 +137,49 @@ describe("flair#3068 — the facade's read methods return what they document", (
     const page = await fleet("facadeSearch", { agentId: AGENT, opts: { limit: 2 } });
     expect(page.kind).toBe("array");
     expect(page.count, `memory.search({ limit: 2 }) returned ${page.count} rows: ${JSON.stringify(page.ids)}`).toBe(2);
+  }, 120_000);
+
+  test("(d) the package-root predicates answer each matrix row identically to the built modules loaded through the package URL", async () => {
+    const parity = await fleet("packagePredicateIdentity");
+    for (const row of parity.admin) {
+      expect(row.bare, `the package-root agentIsAdmin disagrees with ./agent-auth.js on: ${row.label}`).toBe(row.loaded);
+      expect(row.bare, `agentIsAdmin(${row.label})`).toBe(row.expected);
+    }
+    for (const row of parity.deactivated) {
+      expect(row.bare, `the package-root isPrincipalDeactivated disagrees with ../src/lib/principal-status.js on: ${row.label}`).toBe(row.loaded);
+      expect(row.bare, `isPrincipalDeactivated(${row.label})`).toBe(row.expected);
+    }
+  }, 120_000);
+
+  test("(e) admin.principal() resolves to Flair's verdict for a missing, admin, non-admin, deactivated and suspended agent", async () => {
+    const missing = `facade-principal-missing-${sfx}`;
+    const admin = `facade-principal-admin-${sfx}`;
+    const plain = `facade-principal-plain-${sfx}`;
+    const off = `facade-principal-off-${sfx}`;
+    const suspended = `facade-principal-suspended-${sfx}`;
+
+    for (const id of [admin, plain, off, suspended]) expect(await fleet("register", { id })).toBe(id);
+    await fleet("putAgent", {
+      record: { id: admin, name: admin, displayName: admin, publicKey: "pending", runtime: "headless", status: "active", role: "admin" },
+    });
+    await fleet("putAgent", {
+      record: { id: off, name: off, displayName: off, publicKey: "pending", runtime: "headless", status: "deactivated" },
+    });
+    await fleet("putAgent", {
+      record: { id: suspended, name: suspended, displayName: suspended, publicKey: "pending", runtime: "headless", status: "suspended" },
+    });
+
+    expect(await fleet("facadePrincipal", { agentId: missing }), "missing agent").toEqual({ exists: false, admin: false, active: false });
+    expect(await fleet("facadePrincipal", { agentId: admin }), "admin agent").toEqual({ exists: true, admin: true, active: true });
+    expect(await fleet("facadePrincipal", { agentId: plain }), "plain agent").toEqual({ exists: true, admin: false, active: true });
+    expect(await fleet("facadePrincipal", { agentId: off }), "deactivated agent").toEqual({ exists: true, admin: false, active: false });
+    expect(await fleet("facadePrincipal", { agentId: suspended }), "suspended agent").toEqual({ exists: true, admin: false, active: false });
+  }, 120_000);
+
+  test("(f) admin.principal() rejects, with no verdict, when the Agent resource's read fails", async () => {
+    const result = await fleet("facadePrincipalFailedRead", { agentId: AGENT });
+    expect(result.rejected, `principal() resolved to ${JSON.stringify(result.value)} instead of rejecting`).toBe(true);
+    expect(result.message).toMatch(/Agent\.get\(.*\) failed with HTTP 503/);
+    expect(result).not.toHaveProperty("value");
   }, 120_000);
 });

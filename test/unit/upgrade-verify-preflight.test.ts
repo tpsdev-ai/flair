@@ -24,8 +24,14 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import nacl from "tweetnacl";
 import { verifyAuthedGet } from "../../src/cli";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 const BASE_URL = "https://verify-test.invalid:19926";
+// An admin password from the environment is sent only to a loopback instance
+// the credential guard proves (flair#3232); the two cases that resolve one run
+// against this base on a simulated listener table. The password wins before the
+// admin-pass-file tier, so this machine's HOME is still never read.
+const LOCAL_BASE_URL = "http://127.0.0.1:19926";
 
 function writeAgentKey(keysDir: string, agentId: string): void {
   const kp = nacl.sign.keyPair();
@@ -125,33 +131,43 @@ describe("verifyAuthedGet — agent-key fallback (flair#741 fix #2)", () => {
   });
 
   test("admin credential resolves directly (FLAIR_ADMIN_PASS) → api() succeeds, keysDir never touched", async () => {
-    process.env.FLAIR_ADMIN_PASS = "a-real-admin-pass";
-    writeAgentKey(keysDir, "should-never-be-used");
-    let keyAttempted = false;
-    globalThis.fetch = (async (_url: any, opts: any) => {
-      const auth = authHeaderOf(opts);
-      if (auth?.startsWith("TPS-Ed25519 ")) keyAttempted = true;
-      expect(auth).toBe(`Basic ${Buffer.from("admin:a-real-admin-pass").toString("base64")}`);
-      return new Response(JSON.stringify({ ok: true, version: "1.0.0" }), { status: 200 });
-    }) as unknown as typeof fetch;
+    const restoreGuards = simulateProvableInstances();
+    try {
+      process.env.FLAIR_ADMIN_PASS = "a-real-admin-pass";
+      writeAgentKey(keysDir, "should-never-be-used");
+      let keyAttempted = false;
+      globalThis.fetch = (async (_url: any, opts: any) => {
+        const auth = authHeaderOf(opts);
+        if (auth?.startsWith("TPS-Ed25519 ")) keyAttempted = true;
+        expect(auth).toBe(`Basic ${Buffer.from("admin:a-real-admin-pass").toString("base64")}`);
+        return new Response(JSON.stringify({ ok: true, version: "1.0.0" }), { status: 200 });
+      }) as unknown as typeof fetch;
 
-    const body = await verifyAuthedGet(BASE_URL, "/HealthDetail", keysDir);
-    expect(body.version).toBe("1.0.0");
-    expect(keyAttempted).toBe(false);
+      const body = await verifyAuthedGet(LOCAL_BASE_URL, "/HealthDetail", keysDir);
+      expect(body.version).toBe("1.0.0");
+      expect(keyAttempted).toBe(false);
+    } finally {
+      restoreGuards();
+    }
   });
 
   test("credentials WERE sent but rejected (wrong admin pass) → fallback NOT attempted, server's own error surfaces", async () => {
-    process.env.FLAIR_ADMIN_PASS = "wrong-pass";
-    writeAgentKey(keysDir, "should-never-be-used");
-    let keyAttempted = false;
-    globalThis.fetch = (async (_url: any, opts: any) => {
-      const auth = authHeaderOf(opts);
-      if (auth?.startsWith("TPS-Ed25519 ")) keyAttempted = true;
-      return new Response("Forbidden: bad admin credentials", { status: 403 });
-    }) as unknown as typeof fetch;
+    const restoreGuards = simulateProvableInstances();
+    try {
+      process.env.FLAIR_ADMIN_PASS = "wrong-pass";
+      writeAgentKey(keysDir, "should-never-be-used");
+      let keyAttempted = false;
+      globalThis.fetch = (async (_url: any, opts: any) => {
+        const auth = authHeaderOf(opts);
+        if (auth?.startsWith("TPS-Ed25519 ")) keyAttempted = true;
+        return new Response("Forbidden: bad admin credentials", { status: 403 });
+      }) as unknown as typeof fetch;
 
-    await expect(verifyAuthedGet(BASE_URL, "/HealthDetail", keysDir)).rejects.toThrow(/Forbidden: bad admin credentials/);
-    expect(keyAttempted).toBe(false);
+      await expect(verifyAuthedGet(LOCAL_BASE_URL, "/HealthDetail", keysDir)).rejects.toThrow(/Forbidden: bad admin credentials/);
+      expect(keyAttempted).toBe(false);
+    } finally {
+      restoreGuards();
+    }
   });
 
   test("a non-403 server error (5xx) is not the 'no credentials' case → fallback NOT attempted", async () => {

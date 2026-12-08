@@ -1,0 +1,2834 @@
+{
+  "schema": 1,
+  "bases": {
+    "table.static": "_readTxnForContext _recordRelocate _updateResource addAttributes admittingCoordinator{get} assertFullTextRecordField assertFullTextSelection assertSchemaMutable cleanup clear closeMaintenance coerceId completeFullTextIndexRetirements connect delete deleteHistory dropTable enableAuditing evict evictionMS{get} expirationMS{get} fullTextFields{get,set} getAuditSize getHistory getHistoryOfRecord getNewId getRecordCount getResidency getResidencyRecord getResource getSize getStorageStats getStructureCounts hasCurrentFullTextIndexRetirements isCaching{get} isFullTextSearchEntryCurrent lock lockCoordinator{get} operation publish put removeAttributes resumeMaintenance setComputedAttribute setDecideAttribute setEmbedAttribute setResidency setResidencyById setTTLExpiration shouldRevalidateEvents{get} sourcedFrom subscribe subscribeOnThisThread transformEntryForSelect transformToOrderedSelect updatedAttributes writeLockControlEntry writeReloadMarker",
+    "Set.prototype": "add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys size{get} symmetricDifference union values",
+    "Resource.prototype": "addTo allowCreate allowDelete allowRead allowUpdate connect doesExist getContext getCurrentUser getId invalidate isCollection{get} post subscribe subtractFrom",
+    "Resource.static": "coerceId connect=assigned copy=assigned create delete=assigned get=assigned getNewId getResource invalidate=assigned isCollection move=assigned parsePath parseQuery patch=assigned post=assigned publish=assigned put=assigned query=assigned search=assigned subscribe=assigned update=assigned withSchema"
+  },
+  "resources": {
+    "A2AAdapter": {
+      "category": "resource",
+      "value": "class A2AAdapter",
+      "route": "static",
+      "source": "dist/resources/A2AAdapter.js",
+      "suppliers": [
+        "dist/resources/A2AAdapter.js#A2AAdapter"
+      ],
+      "static": [
+        "A2AAdapter connect=assigned",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "A2AAdapter allowCreate allowRead get post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "coverage": {
+        "get": {
+          "cases": [],
+          "deferred": "the public agent card is not exercised by the current-policy cases; its output forms are deferred to the output-form coverage checks"
+        },
+        "post": {
+          "cases": [
+            "A2AAdapter:post:exchange",
+            "A2AAdapter:post:send-as-other-refused",
+            "A2AAdapter:post:stream-as-other-refused",
+            "A2AAdapter:post:stream-stops-on-disconnect",
+            "A2AAdapter:post:operator",
+            "A2AAdapter:post:anonymous",
+            "A2AAdapter:post:deactivated"
+          ],
+          "deferred": "tasks/get and tasks/list, an administrator-role agent's own key, and other parameter and output forms are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "MQTT subscriptions are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "requests with an event-stream Accept header are run by the post cases; other connections are deferred to the stream checks"
+        }
+      }
+    },
+    "AUTHORIZED_SUBJECT_TYPES": {
+      "category": "non-class",
+      "value": "object Set",
+      "route": "static",
+      "source": "none",
+      "suppliers": [
+        "dist/resources/instruction-version-record.js#AUTHORIZED_SUBJECT_TYPES"
+      ],
+      "static": [],
+      "prototype": [
+        "(anonymous)",
+        "Set @Set.prototype"
+      ],
+      "deferred": "a registered constant value, not a resource class; its REST answers are deferred to the output-form coverage checks"
+    },
+    "Admin": {
+      "category": "resource",
+      "value": "class Admin",
+      "route": "static",
+      "source": "dist/resources/Admin.js",
+      "suppliers": [
+        "dist/resources/Admin.js#Admin"
+      ],
+      "static": [
+        "Admin",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Admin allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an administrator resource; its methods are deferred to the output-form coverage checks"
+    },
+    "AdminConnectors": {
+      "category": "resource",
+      "value": "class AdminConnectors",
+      "route": "static",
+      "source": "dist/resources/AdminConnectors.js",
+      "suppliers": [
+        "dist/resources/AdminConnectors.js#AdminConnectors"
+      ],
+      "static": [
+        "AdminConnectors",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AdminConnectors allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an administrator resource; its methods are deferred to the output-form coverage checks"
+    },
+    "AdminDashboard": {
+      "category": "resource",
+      "value": "class AdminDashboard",
+      "route": "static",
+      "source": "dist/resources/AdminDashboard.js",
+      "suppliers": [
+        "dist/resources/AdminDashboard.js#AdminDashboard"
+      ],
+      "static": [
+        "AdminDashboard",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AdminDashboard allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an administrator resource; its methods are deferred to the output-form coverage checks"
+    },
+    "AdminIdp": {
+      "category": "resource",
+      "value": "class AdminIdp",
+      "route": "static",
+      "source": "dist/resources/AdminIdp.js",
+      "suppliers": [
+        "dist/resources/AdminIdp.js#AdminIdp"
+      ],
+      "static": [
+        "AdminIdp",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AdminIdp allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an administrator resource; its methods are deferred to the output-form coverage checks"
+    },
+    "AdminInstance": {
+      "category": "resource",
+      "value": "class AdminInstance",
+      "route": "static",
+      "source": "dist/resources/AdminInstance.js",
+      "suppliers": [
+        "dist/resources/AdminInstance.js#AdminInstance"
+      ],
+      "static": [
+        "AdminInstance",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AdminInstance allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an administrator resource; its methods are deferred to the output-form coverage checks"
+    },
+    "AdminMemory": {
+      "category": "resource",
+      "value": "class AdminMemory",
+      "route": "static",
+      "source": "dist/resources/AdminMemory.js",
+      "suppliers": [
+        "dist/resources/AdminMemory.js#AdminMemory"
+      ],
+      "static": [
+        "AdminMemory",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AdminMemory allowRead get renderDetail renderFederationInfo renderList renderProvenancePane",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an administrator resource; its methods are deferred to the output-form coverage checks"
+    },
+    "AdminMemoryCandidates": {
+      "category": "resource",
+      "value": "class AdminMemoryCandidates",
+      "route": "static",
+      "source": "dist/resources/AdminMemoryCandidates.js",
+      "suppliers": [
+        "dist/resources/AdminMemoryCandidates.js#AdminMemoryCandidates"
+      ],
+      "static": [
+        "AdminMemoryCandidates",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AdminMemoryCandidates allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an administrator resource; its methods are deferred to the output-form coverage checks"
+    },
+    "AdminPrincipals": {
+      "category": "resource",
+      "value": "class AdminPrincipals",
+      "route": "static",
+      "source": "dist/resources/AdminPrincipals.js",
+      "suppliers": [
+        "dist/resources/AdminPrincipals.js#AdminPrincipals"
+      ],
+      "static": [
+        "AdminPrincipals",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AdminPrincipals allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an administrator resource; its methods are deferred to the output-form coverage checks"
+    },
+    "Agent": {
+      "category": "table",
+      "value": "class Agent",
+      "route": "static",
+      "source": "dist/resources/Agent.js",
+      "suppliers": [
+        "dist/resources/Agent.js#Agent"
+      ],
+      "static": [
+        "Agent",
+        "Agent @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Agent allowCreate allowDelete allowRead allowUpdate applyGuardedHomeStamp applyGuardedPrincipalWriteBack authorizePrincipalWrite patch post put",
+        "Agent _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo admin{get,set} allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} defaultTrustTier{get,set} delete deleteProperty displayName{get,set} doesExist ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate kind{get,set} lock name{get,set} originatorInstanceId{get,set} patch post publicKey{get,set} publish put role{get,set} runtime{get,set} runtimeEndpoint{get,set} save search set setRecord status{get,set} subjects{get,set} subscribe subtractFrom toJSON type{get,set} unlock update updatedAt{get,set} validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "Agent",
+      "database": "flair",
+      "coverage": {
+        "get": {
+          "cases": [
+            "Agent:get:verified",
+            "Agent:get:anonymous",
+            "Agent:get:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "search": {
+          "cases": [],
+          "deferred": "the collection read is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "post": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "put": {
+          "cases": [
+            "Agent:put:own-refused"
+          ],
+          "deferred": "the administrator PUT is not exercised; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "patch": {
+          "cases": [
+            "Agent:patch:own-field",
+            "Agent:patch:admin-other",
+            "Agent:patch:other-refused",
+            "Agent:patch:anonymous",
+            "Agent:patch:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "delete": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "publish": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        }
+      }
+    },
+    "AgentCard": {
+      "category": "resource",
+      "value": "class AgentCard",
+      "route": "static",
+      "source": "dist/resources/AgentCard.js",
+      "suppliers": [
+        "dist/resources/AgentCard.js#AgentCard"
+      ],
+      "static": [
+        "AgentCard",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AgentCard allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "AgentKeyRegister": {
+      "category": "resource",
+      "value": "class AgentKeyRegister",
+      "route": "static",
+      "source": "dist/resources/AgentKeyRegister.js",
+      "suppliers": [
+        "dist/resources/AgentKeyRegister.js#AgentKeyRegister"
+      ],
+      "static": [
+        "AgentKeyRegister",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AgentKeyRegister allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "AgentKeyRegistration": {
+      "category": "table",
+      "value": "class AgentKeyRegistration",
+      "route": "static",
+      "source": "dist/resources/AgentKeyRegistration.js",
+      "suppliers": [
+        "dist/resources/AgentKeyRegistration.js#AgentKeyRegistration"
+      ],
+      "static": [
+        "AgentKeyRegistration",
+        "AgentKeyRegistration @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AgentKeyRegistration allowCreate allowDelete allowRead allowUpdate",
+        "AgentKeyRegistration _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate actorId{get,set} addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} delete deleteProperty doesExist ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} instanceId{get,set} invalidate keyFingerprint{get,set} lock operator{get,set} patch post publish put save search set setRecord subscribe subtractFrom toJSON unlock update validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "AgentKeyRegistration",
+      "database": "flair",
+      "coverage": {
+        "get": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "search": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "post": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "put": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "patch": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "delete": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [
+            "AgentKeyRegistration:subscribe:operator"
+          ],
+          "deferred": "other credential kinds and by-id topics are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "server-sent event and WebSocket connections are deferred to the stream checks"
+        },
+        "publish": {
+          "cases": [
+            "AgentKeyRegistration:publish:operator",
+            "AgentKeyRegistration:publish:operator-retained"
+          ],
+          "deferred": "other credential kinds, retained deletes and QoS 0 publishes are deferred to the stream checks"
+        }
+      }
+    },
+    "AgentReadPosition": {
+      "category": "resource",
+      "value": "class AgentReadPosition",
+      "route": "static",
+      "source": "dist/resources/AgentReadPosition.js",
+      "suppliers": [
+        "dist/resources/AgentReadPosition.js#AgentReadPosition"
+      ],
+      "static": [
+        "AgentReadPosition",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AgentReadPosition allowCreate allowRead get post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "AgentSeed": {
+      "category": "resource",
+      "value": "class AgentSeed",
+      "route": "static",
+      "source": "dist/resources/AgentSeed.js",
+      "suppliers": [
+        "dist/resources/AgentSeed.js#AgentSeed"
+      ],
+      "static": [
+        "AgentSeed",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AgentSeed allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "Asset": {
+      "category": "table",
+      "value": "class Asset",
+      "route": "static",
+      "source": "dist/resources/Asset.js",
+      "suppliers": [
+        "dist/resources/Asset.js#Asset"
+      ],
+      "static": [
+        "Asset",
+        "Asset @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Asset allowRead delete get patch post put search",
+        "Asset _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate contentType{get,set} create createdAt{get,set} data{get,set} delete deleteProperty doesExist ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate lock memoryId{get,set} patch post publish put save search set setRecord subscribe subtractFrom toJSON unlock update updatedAt{get,set} validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "Asset",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "AttentionQuery": {
+      "category": "resource",
+      "value": "class AttentionQuery",
+      "route": "static",
+      "source": "dist/resources/AttentionQuery.js",
+      "suppliers": [
+        "dist/resources/AttentionQuery.js#AttentionQuery"
+      ],
+      "static": [
+        "AttentionQuery",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AttentionQuery allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "AutoPromoteCandidates": {
+      "category": "resource",
+      "value": "class AutoPromoteCandidates",
+      "route": "static",
+      "source": "dist/resources/AutoPromoteCandidates.js",
+      "suppliers": [
+        "dist/resources/AutoPromoteCandidates.js#AutoPromoteCandidates"
+      ],
+      "static": [
+        "AutoPromoteCandidates",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AutoPromoteCandidates allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "BootstrapMemories": {
+      "category": "resource",
+      "value": "class BootstrapMemories",
+      "route": "static",
+      "source": "dist/resources/MemoryBootstrap.js",
+      "suppliers": [
+        "dist/resources/MemoryBootstrap.js#BootstrapMemories"
+      ],
+      "static": [
+        "BootstrapMemories",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "BootstrapMemories allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "coverage": {
+        "post": {
+          "cases": [
+            "BootstrapMemories:post:own-and-teammate",
+            "BootstrapMemories:post:admin-target",
+            "BootstrapMemories:post:other-agent-refused",
+            "BootstrapMemories:post:other-private-omitted",
+            "BootstrapMemories:post:anonymous",
+            "BootstrapMemories:post:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        }
+      }
+    },
+    "ConsolidateMemories": {
+      "category": "resource",
+      "value": "class ConsolidateMemories",
+      "route": "static",
+      "source": "dist/resources/MemoryConsolidate.js",
+      "suppliers": [
+        "dist/resources/MemoryConsolidate.js#ConsolidateMemories"
+      ],
+      "static": [
+        "ConsolidateMemories",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "ConsolidateMemories allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "Credential": {
+      "category": "table",
+      "value": "class Credential",
+      "route": "static",
+      "source": "dist/resources/Credential.js",
+      "suppliers": [
+        "dist/resources/Credential.js#Credential"
+      ],
+      "static": [
+        "Credential getResource",
+        "Credential @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Credential allowCreate allowRead delete get patch post put search writeAgainstStoredRow",
+        "Credential _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} delete deleteProperty doesExist ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} idpEmail{get,set} idpProvider{get,set} idpSubject{get,set} invalidate kind{get,set} label{get,set} lastUsedAt{get,set} lock patch post principalId{get,set} publish put save search set setRecord status{get,set} subscribe subtractFrom toJSON tokenHash{get,set} tokenPrefix{get,set} unlock update updatedAt{get,set} validate webauthnAaguid{get,set} webauthnCounter{get,set} webauthnCredentialId{get,set} webauthnPublicKey{get,set} webauthnTransports{get,set}",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "Credential",
+      "database": "flair",
+      "coverage": {
+        "get": {
+          "cases": [
+            "Credential:get:own",
+            "Credential:get:admin-other",
+            "Credential:get:other-refused",
+            "Credential:get:anonymous",
+            "Credential:get:deactivated",
+            "Credential:get:collection-own",
+            "Credential:get:collection-admin",
+            "Credential:get:collection-token-hash-refused",
+            "Credential:get:collection-unlisted-query-refused",
+            "Credential:get:collection-listed-query",
+            "Credential:get:collection-anonymous",
+            "Credential:get:collection-deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "search": {
+          "cases": [],
+          "deferred": "the collection read cases are listed under get, which answers a collection request through search; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "post": {
+          "cases": [
+            "Credential:post:stamped-owner",
+            "Credential:post:idp-mapping-refused",
+            "Credential:post:anonymous",
+            "Credential:post:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "put": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "patch": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "delete": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "publish": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        }
+      }
+    },
+    "FederationInstance": {
+      "category": "resource",
+      "value": "class FederationInstance",
+      "route": "static",
+      "source": "dist/resources/Federation.js",
+      "suppliers": [
+        "dist/resources/Federation.js#FederationInstance"
+      ],
+      "static": [
+        "FederationInstance",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "FederationInstance allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a federation resource; its methods are deferred to the federation checks and the output-form coverage checks"
+    },
+    "FederationPair": {
+      "category": "resource",
+      "value": "class FederationPair",
+      "route": "static",
+      "source": "dist/resources/Federation.js",
+      "suppliers": [
+        "dist/resources/Federation.js#FederationPair"
+      ],
+      "static": [
+        "FederationPair",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "FederationPair allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a federation resource; its methods are deferred to the federation checks and the output-form coverage checks"
+    },
+    "FederationPeers": {
+      "category": "resource",
+      "value": "class FederationPeers",
+      "route": "static",
+      "source": "dist/resources/Federation.js",
+      "suppliers": [
+        "dist/resources/Federation.js#FederationPeers"
+      ],
+      "static": [
+        "FederationPeers",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "FederationPeers allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a federation resource; its methods are deferred to the federation checks and the output-form coverage checks"
+    },
+    "FederationRetries": {
+      "category": "resource",
+      "value": "class FederationRetries",
+      "route": "static",
+      "source": "dist/resources/Federation.js",
+      "suppliers": [
+        "dist/resources/Federation.js#FederationRetries"
+      ],
+      "static": [
+        "FederationRetries",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "FederationRetries allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a federation resource; its methods are deferred to the federation checks and the output-form coverage checks"
+    },
+    "FederationRetry": {
+      "category": "table",
+      "value": "class FederationRetry",
+      "route": "static",
+      "source": "dist/resources/FederationRetry.js",
+      "suppliers": [
+        "dist/resources/FederationRetry.js#FederationRetry"
+      ],
+      "static": [
+        "FederationRetry",
+        "FederationRetry @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "FederationRetry allowCreate allowDelete allowRead allowUpdate",
+        "FederationRetry _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate attempts{get,set} bound{get,set} completedAt{get,set} create createdAt{get,set} delete deleteProperty doesExist ensureLoaded episodeId{get,set} firstRefusedAt{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate lastAttemptAt{get,set} lastAttemptSyncId{get,set} lastReason{get,set} lock patch peerId{get,set} post publish put recordFingerprint{get,set} recordId{get,set} resolution{get,set} save search set setRecord state{get,set} subscribe subtractFrom table{get,set} toJSON unlock update updatedAt{get,set} validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "FederationRetry",
+      "database": "flair",
+      "deferred": "a federation resource; its methods are deferred to the federation checks and the output-form coverage checks"
+    },
+    "FederationSync": {
+      "category": "resource",
+      "value": "class FederationSync",
+      "route": "static",
+      "source": "dist/resources/Federation.js",
+      "suppliers": [
+        "dist/resources/Federation.js#FederationSync"
+      ],
+      "static": [
+        "FederationSync",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "FederationSync allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a federation resource; its methods are deferred to the federation checks and the output-form coverage checks"
+    },
+    "FeedMemories": {
+      "category": "resource",
+      "value": "class FeedMemories",
+      "route": "static",
+      "source": "dist/resources/MemoryFeed.js",
+      "suppliers": [
+        "dist/resources/MemoryFeed.js#FeedMemories"
+      ],
+      "static": [
+        "FeedMemories",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "FeedMemories allowCreate allowRead connect post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "coverage": {
+        "post": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "MQTT subscriptions to the feed are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [
+            "FeedMemories:connect:own-and-shared",
+            "FeedMemories:connect:other-private-withheld",
+            "FeedMemories:connect:anonymous",
+            "FeedMemories:connect:deactivated"
+          ],
+          "deferred": "WebSocket connections, single-record and replay options, admin and operator subscribers and other credential kinds are deferred to the stream checks"
+        }
+      }
+    },
+    "FeedSouls": {
+      "category": "resource",
+      "value": "class FeedSouls",
+      "route": "static",
+      "source": "dist/resources/SoulFeed.js",
+      "suppliers": [
+        "dist/resources/SoulFeed.js#FeedSouls"
+      ],
+      "static": [
+        "FeedSouls",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "FeedSouls allowRead connect",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a feed resource without current-policy cases; its subscriptions and connections are deferred to the stream checks, and any other methods to the output-form coverage checks"
+    },
+    "Health": {
+      "category": "resource",
+      "value": "class Health",
+      "route": "static",
+      "source": "dist/resources/health.js",
+      "suppliers": [
+        "dist/resources/health.js#Health"
+      ],
+      "static": [
+        "Health",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Health allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a health resource; its methods are deferred to the output-form coverage checks"
+    },
+    "HealthDetail": {
+      "category": "resource",
+      "value": "class HealthDetail",
+      "route": "static",
+      "source": "dist/resources/health.js",
+      "suppliers": [
+        "dist/resources/health.js#HealthDetail"
+      ],
+      "static": [
+        "HealthDetail",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "HealthDetail allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a health resource; its methods are deferred to the output-form coverage checks"
+    },
+    "IdpConfig": {
+      "category": "table",
+      "value": "class IdpConfig",
+      "route": "static",
+      "source": "dist/resources/XAA.js",
+      "suppliers": [
+        "dist/resources/XAA.js#IdpConfig"
+      ],
+      "static": [
+        "IdpConfig",
+        "IdpConfig @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "IdpConfig allowCreate allowDelete allowRead allowUpdate put",
+        "IdpConfig _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate allowedScopes{get,set} clientId{get,set} create createdAt{get,set} defaultTrustTier{get,set} delete deleteProperty doesExist enabled{get,set} ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate issuer{get,set} jitProvision{get,set} jwksCachedAt{get,set} jwksUri{get,set} lock name{get,set} patch post publish put requiredDomain{get,set} save search set setRecord subscribe subtractFrom toJSON unlock update updatedAt{get,set} validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "IdpConfig",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "Instance": {
+      "category": "table",
+      "value": "class Instance",
+      "route": "static",
+      "source": "dist/resources/Instance.js",
+      "suppliers": [
+        "dist/resources/Instance.js#Instance"
+      ],
+      "static": [
+        "Instance",
+        "Instance @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Instance allowCreate allowDelete allowRead allowUpdate",
+        "Instance _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} delete deleteProperty doesExist ensureLoaded fabricEndpoint{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate lastSeen{get,set} lock patch post publicKey{get,set} publish put role{get,set} save search set setRecord status{get,set} subscribe subtractFrom toJSON unlock update updatedAt{get,set} validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "Instance",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "InstructionVersion": {
+      "category": "table",
+      "value": "class InstructionVersion",
+      "route": "static",
+      "source": "dist/resources/InstructionVersion.js",
+      "suppliers": [
+        "dist/resources/InstructionVersion.js#InstructionVersion"
+      ],
+      "static": [
+        "InstructionVersion",
+        "InstructionVersion @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "InstructionVersion allowCreate allowDelete allowRead allowUpdate delete get patch post put search",
+        "InstructionVersion _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate actorId{get,set} actorKind{get,set} addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} delete deleteProperty doesExist ensureLoaded expectedVersion{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime guarded{get,set} id{get,set} invalidate key{get,set} kind{get,set} lock memoryId{get,set} patch post previousVersionHash{get,set} publish put recordHash{get,set} rowId{get,set} save search set setRecord soulSnapshot{get,set} sourceClass{get,set} subjectId{get,set} subjectType{get,set} subscribe subtractFrom toJSON unlock update validate valueHash{get,set} version{get,set} visibility{get,set}",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "InstructionVersion",
+      "database": "flair",
+      "coverage": {
+        "get": {
+          "cases": [
+            "InstructionVersion:get:operator"
+          ],
+          "deferred": "agent, anonymous and deactivated reads are not exercised; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "search": {
+          "cases": [],
+          "deferred": "the collection read is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "post": {
+          "cases": [
+            "InstructionVersion:post:refused"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "put": {
+          "cases": [
+            "InstructionVersion:put:refused"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "patch": {
+          "cases": [
+            "InstructionVersion:patch:refused"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "delete": {
+          "cases": [
+            "InstructionVersion:delete:refused"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "publish": {
+          "cases": [
+            "InstructionVersion:publish:operator",
+            "InstructionVersion:publish:operator-retained"
+          ],
+          "deferred": "other credential kinds, retained deletes and QoS 0 publishes are deferred to the stream checks"
+        }
+      }
+    },
+    "Integration": {
+      "category": "table",
+      "value": "class Integration",
+      "route": "static",
+      "source": "dist/resources/Integration.js",
+      "suppliers": [
+        "dist/resources/Integration.js#Integration"
+      ],
+      "static": [
+        "Integration",
+        "Integration @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Integration _auth allowRead delete get patch post put search",
+        "Integration _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} delete deleteProperty directoryPublishedAt{get,set} doesExist email{get,set} encryptedCredential{get,set} ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate lock metadata{get,set} patch platform{get,set} post publish put save search set setRecord subscribe subtractFrom toJSON unlock update updatedAt{get,set} userId{get,set} username{get,set} validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "Integration",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "LOCAL_RETRY_REASONS": {
+      "category": "non-class",
+      "value": "object Set",
+      "route": "static",
+      "source": "none",
+      "suppliers": [
+        "dist/resources/federation-retry-lib.js#LOCAL_RETRY_REASONS"
+      ],
+      "static": [],
+      "prototype": [
+        "(anonymous)",
+        "Set @Set.prototype"
+      ],
+      "deferred": "a registered constant value, not a resource class; its REST answers are deferred to the output-form coverage checks"
+    },
+    "MCPClientMetadata": {
+      "category": "resource",
+      "value": "class MCPClientMetadata",
+      "route": "static",
+      "source": "dist/resources/MCPClientMetadata.js",
+      "suppliers": [
+        "dist/resources/MCPClientMetadata.js#MCPClientMetadata"
+      ],
+      "static": [
+        "MCPClientMetadata",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MCPClientMetadata allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "Memory": {
+      "category": "table",
+      "value": "class Memory",
+      "route": "static",
+      "source": "dist/resources/Memory.js",
+      "suppliers": [
+        "dist/resources/Memory.js#Memory"
+      ],
+      "static": [
+        "Memory",
+        "Memory @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Memory afterPutBody allowRead delete deleteLocked deleteRefusalBeforeRead drainAfterRelease get patch patchLocked post postLocked put putLocked putSkillLocked search skillLockIds",
+        "Memory _loadRecord _safetyFlags{get,set} _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate archived{get,set} archivedAt{get,set} archivedBy{get,set} content{get,set} contentHash{get,set} create createdAt{get,set} delete deleteProperty derivedFrom{get,set} doesExist durability{get,set} embeddedContentHash{get,set} embedding{get,set} embeddingModel{get,set} ensureLoaded entities{get,set} expiresAt{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} instanceToken{get,set} invalidate lastReflected{get,set} lastRetrieved{get,set} lock metadata{get,set} originatorInstanceId{get,set} parentId{get,set} patch post promotedAt{get,set} promotedBy{get,set} promotionContentHash{get,set} promotionStatus{get,set} provenance{get,set} publish put retrievalCount{get,set} save search sessionId{get,set} set setRecord skillSubjectId{get,set} source{get,set} subject{get,set} subscribe subtractFrom summary{get,set} supersedes{get,set} tags{get,set} toJSON trigger{get,set} type{get,set} unlock update updatedAt{get,set} usageCount{get,set} validFrom{get,set} validTo{get,set} validate visibility{get,set} writeBackWriteId{get,set}",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "Memory",
+      "database": "flair",
+      "coverage": {
+        "get": {
+          "cases": [
+            "Memory:get:own-private",
+            "Memory:get:shared-other",
+            "Memory:get:admin",
+            "Memory:get:other-private-refused",
+            "Memory:get:anonymous",
+            "Memory:get:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "search": {
+          "cases": [
+            "Memory:search:own-and-shared",
+            "Memory:search:other-private-omitted"
+          ],
+          "deferred": "anonymous and deactivated collection reads are not exercised; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "post": {
+          "cases": [
+            "Memory:post:own",
+            "Memory:post:other-owner-refused",
+            "Memory:post:anonymous",
+            "Memory:post:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "put": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "patch": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "delete": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "the operator's Memory/# subscription runs only inside the publish cases (Memory:publish:operator and the four table-publish refusals); other subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "publish": {
+          "cases": [
+            "Memory:publish:operator"
+          ],
+          "deferred": "other credential kinds, retained publishes and QoS 0 publishes are deferred to the stream checks"
+        }
+      }
+    },
+    "MemoryArchive": {
+      "category": "resource",
+      "value": "class MemoryArchive",
+      "route": "static",
+      "source": "dist/resources/MemoryArchive.js",
+      "suppliers": [
+        "dist/resources/MemoryArchive.js#MemoryArchive"
+      ],
+      "static": [
+        "MemoryArchive",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MemoryArchive allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "MemoryCandidate": {
+      "category": "table",
+      "value": "class MemoryCandidate",
+      "route": "static",
+      "source": "dist/resources/MemoryCandidate.js",
+      "suppliers": [
+        "dist/resources/MemoryCandidate.js#MemoryCandidate"
+      ],
+      "static": [
+        "MemoryCandidate",
+        "MemoryCandidate @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MemoryCandidate allowRead delete get patch post put search",
+        "MemoryCandidate _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate claim{get,set} create decidedAt{get,set} delete deleteProperty doesExist ensureLoaded generatedAt{get,set} generatedBy{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate lock patch post promotedRowId{get,set} promotedRowInstanceToken{get,set} publish put rationalePrompt{get,set} reviewRationale{get,set} reviewerId{get,set} save scopeTag{get,set} search set setRecord sourceMemoryIds{get,set} status{get,set} subscribe subtractFrom supersedes{get,set} target{get,set} toJSON unlock update validate visibilityRationale{get,set} visibilityRuling{get,set}",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "MemoryCandidate",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "MemoryDedupStats": {
+      "category": "resource",
+      "value": "class MemoryDedupStats",
+      "route": "static",
+      "source": "dist/resources/MemoryDedupStats.js",
+      "suppliers": [
+        "dist/resources/MemoryDedupStats.js#MemoryDedupStats"
+      ],
+      "static": [
+        "MemoryDedupStats",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MemoryDedupStats allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "MemoryGrant": {
+      "category": "table",
+      "value": "class MemoryGrant",
+      "route": "static",
+      "source": "dist/resources/MemoryGrant.js",
+      "suppliers": [
+        "dist/resources/MemoryGrant.js#MemoryGrant"
+      ],
+      "static": [
+        "MemoryGrant",
+        "MemoryGrant @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MemoryGrant _auth _enforceOwnerWrite allowRead delete get patch post put search",
+        "MemoryGrant _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} delete deleteProperty doesExist ensureLoaded filter{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime granteeId{get,set} id{get,set} invalidate lock ownerId{get,set} patch post publish put save scope{get,set} search set setRecord subscribe subtractFrom toJSON unlock update validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "MemoryGrant",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "MemoryHostSource": {
+      "category": "table",
+      "value": "class MemoryHostSource",
+      "route": "static",
+      "source": "dist/resources/MemoryHostSource.js",
+      "suppliers": [
+        "dist/resources/MemoryHostSource.js#MemoryHostSource"
+      ],
+      "static": [
+        "MemoryHostSource",
+        "MemoryHostSource @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MemoryHostSource allowRead delete get patch post put search",
+        "MemoryHostSource _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate authorId{get,set} create delete deleteProperty doesExist ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime hostSource{get,set} invalidate lock memoryId{get,set} memoryInstanceToken{get,set} patch post publish put receivedAt{get,set} save scopeAtWrite{get,set} search set setRecord subscribe subtractFrom toJSON unlock update validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "MemoryHostSource",
+      "database": "flair",
+      "coverage": {
+        "get": {
+          "cases": [
+            "MemoryHostSource:get:admin",
+            "MemoryHostSource:get:agent-refused",
+            "MemoryHostSource:get:anonymous",
+            "MemoryHostSource:get:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "search": {
+          "cases": [
+            "MemoryHostSource:search:admin",
+            "MemoryHostSource:search:agent-refused",
+            "MemoryHostSource:search:anonymous",
+            "MemoryHostSource:search:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "post": {
+          "cases": [
+            "MemoryHostSource:post:refused"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "put": {
+          "cases": [
+            "MemoryHostSource:put:refused"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "patch": {
+          "cases": [
+            "MemoryHostSource:patch:refused"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "delete": {
+          "cases": [
+            "MemoryHostSource:delete:refused"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "publish": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        }
+      }
+    },
+    "MemoryMaintenance": {
+      "category": "resource",
+      "value": "class MemoryMaintenance",
+      "route": "static",
+      "source": "dist/resources/MemoryMaintenance.js",
+      "suppliers": [
+        "dist/resources/MemoryMaintenance.js#MemoryMaintenance"
+      ],
+      "static": [
+        "MemoryMaintenance",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MemoryMaintenance allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "coverage": {
+        "post": {
+          "cases": [
+            "MemoryMaintenance:post:own-scope",
+            "MemoryMaintenance:post:admin-target",
+            "MemoryMaintenance:post:other-agent-scoped",
+            "MemoryMaintenance:post:anonymous",
+            "MemoryMaintenance:post:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        }
+      }
+    },
+    "MemoryPurge": {
+      "category": "resource",
+      "value": "class MemoryPurge",
+      "route": "static",
+      "source": "dist/resources/MemoryPurge.js",
+      "suppliers": [
+        "dist/resources/MemoryPurge.js#MemoryPurge"
+      ],
+      "static": [
+        "MemoryPurge",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MemoryPurge allowCreate post runPurge",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "MemoryReindex": {
+      "category": "resource",
+      "value": "class MemoryReindex",
+      "route": "static",
+      "source": "dist/resources/MemoryReindex.js",
+      "suppliers": [
+        "dist/resources/MemoryReindex.js#MemoryReindex"
+      ],
+      "static": [
+        "MemoryReindex",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MemoryReindex allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "MemoryUsage": {
+      "category": "table",
+      "value": "class MemoryUsage",
+      "route": "static",
+      "source": "dist/resources/MemoryUsage.js",
+      "suppliers": [
+        "dist/resources/MemoryUsage.js#MemoryUsage"
+      ],
+      "static": [
+        "MemoryUsage",
+        "MemoryUsage @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MemoryUsage allowRead delete get patch post put search",
+        "MemoryUsage _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate attribution{get,set} create createdAt{get,set} delete deleteProperty doesExist ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate lock memoryId{get,set} patch post publish put save search set setRecord subscribe subtractFrom toJSON unlock update validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "MemoryUsage",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "Message": {
+      "category": "table",
+      "value": "class Message",
+      "route": "static",
+      "source": "dist/resources/Message.js",
+      "suppliers": [
+        "dist/resources/Message.js#Message"
+      ],
+      "static": [
+        "Message",
+        "Message @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Message allowCreate allowRead delete get patch post put search",
+        "Message _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate body{get,set} consumedAt{get,set} contentHash{get,set} create createdAt{get,set} deadline{get,set} delete deleteProperty deliveredAt{get,set} doesExist ensureLoaded failureReason{get,set} from{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} inReplyTo{get,set} invalidate kind{get,set} lock orgScope{get,set} parentContentHash{get,set} patch post publish put save search senderModel{get,set} senderProvider{get,set} senderRunId{get,set} seq{get,set} set setRecord signature{get,set} state{get,set} subscribe subtractFrom threadId{get,set} to{get,set} toJSON unlock update validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "Message",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "MessageAck": {
+      "category": "resource",
+      "value": "class MessageAck",
+      "route": "static",
+      "source": "dist/resources/Message.js",
+      "suppliers": [
+        "dist/resources/Message.js#MessageAck"
+      ],
+      "static": [
+        "MessageAck",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MessageAck allowCreate allowRead post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "MessageDeadLetter": {
+      "category": "resource",
+      "value": "class MessageDeadLetter",
+      "route": "static",
+      "source": "dist/resources/Message.js",
+      "suppliers": [
+        "dist/resources/Message.js#MessageDeadLetter"
+      ],
+      "static": [
+        "MessageDeadLetter",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MessageDeadLetter allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "MessageInbox": {
+      "category": "resource",
+      "value": "class MessageInbox",
+      "route": "static",
+      "source": "dist/resources/Message.js",
+      "suppliers": [
+        "dist/resources/Message.js#MessageInbox"
+      ],
+      "static": [
+        "MessageInbox",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MessageInbox allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "MessageSweep": {
+      "category": "resource",
+      "value": "class MessageSweep",
+      "route": "static",
+      "source": "dist/resources/Message.js",
+      "suppliers": [
+        "dist/resources/Message.js#MessageSweep"
+      ],
+      "static": [
+        "MessageSweep",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "MessageSweep allowRead post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "OAuthAuthorize": {
+      "category": "resource",
+      "value": "class OAuthAuthorize",
+      "route": "static",
+      "source": "dist/resources/OAuth.js",
+      "suppliers": [
+        "dist/resources/OAuth.js#OAuthAuthorize"
+      ],
+      "static": [
+        "OAuthAuthorize",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "OAuthAuthorize allowCreate allowRead get post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "OAuthClient": {
+      "category": "table",
+      "value": "class OAuthClient",
+      "route": "static",
+      "source": "dist/resources/OAuthClient.js",
+      "suppliers": [
+        "dist/resources/OAuthClient.js#OAuthClient"
+      ],
+      "static": [
+        "OAuthClient",
+        "OAuthClient @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "OAuthClient allowCreate allowDelete allowRead allowUpdate",
+        "OAuthClient _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate clientSecret{get,set} create createdAt{get,set} delete deleteProperty doesExist ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime grantTypes{get,set} id{get,set} invalidate lock name{get,set} patch post publish put redirectUris{get,set} registeredBy{get,set} save scope{get,set} search set setRecord subscribe subtractFrom toJSON unlock update updatedAt{get,set} validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "OAuthClient",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "OAuthMetadata": {
+      "category": "resource",
+      "value": "class OAuthMetadata",
+      "route": "static",
+      "source": "dist/resources/OAuth.js",
+      "suppliers": [
+        "dist/resources/OAuth.js#OAuthMetadata"
+      ],
+      "static": [
+        "OAuthMetadata",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "OAuthMetadata allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "OAuthRegister": {
+      "category": "resource",
+      "value": "class OAuthRegister",
+      "route": "static",
+      "source": "dist/resources/OAuth.js",
+      "suppliers": [
+        "dist/resources/OAuth.js#OAuthRegister"
+      ],
+      "static": [
+        "OAuthRegister",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "OAuthRegister allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "OAuthRevoke": {
+      "category": "resource",
+      "value": "class OAuthRevoke",
+      "route": "static",
+      "source": "dist/resources/OAuth.js",
+      "suppliers": [
+        "dist/resources/OAuth.js#OAuthRevoke"
+      ],
+      "static": [
+        "OAuthRevoke",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "OAuthRevoke allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "OAuthToken": {
+      "category": "resource",
+      "value": "class OAuthToken",
+      "route": "static",
+      "source": "dist/resources/OAuth.js",
+      "suppliers": [
+        "dist/resources/OAuth.js#OAuthToken"
+      ],
+      "static": [
+        "OAuthToken",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "OAuthToken allowCreate handleAuthorizationCode handleRefreshToken issueTokenPair post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "an OAuth resource without current-policy cases; its methods are deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "OrgEvent": {
+      "category": "table",
+      "value": "class OrgEvent",
+      "route": "static",
+      "source": "dist/resources/OrgEvent.js",
+      "suppliers": [
+        "dist/resources/OrgEvent.js#OrgEvent"
+      ],
+      "static": [
+        "OrgEvent getResource put",
+        "OrgEvent @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "OrgEvent _assignCreatedAt _auth _store allowCreate allowDelete allowRead allowUpdate delete patch post put",
+        "OrgEvent _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate authorId{get,set} create createdAt{get,set} delete deleteProperty detail{get,set} doesExist ensureLoaded entities{get,set} expiresAt{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate kind{get,set} lock patch post publish put refId{get,set} save scope{get,set} search set setRecord subscribe subtractFrom summary{get,set} targetIds{get,set} toJSON unlock update validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "OrgEvent",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "OrgEventCatchup": {
+      "category": "resource",
+      "value": "class OrgEventCatchup",
+      "route": "static",
+      "source": "dist/resources/OrgEventCatchup.js",
+      "suppliers": [
+        "dist/resources/OrgEventCatchup.js#OrgEventCatchup"
+      ],
+      "static": [
+        "OrgEventCatchup",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "OrgEventCatchup allowCreate allowRead get post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "OrgEventMaintenance": {
+      "category": "resource",
+      "value": "class OrgEventMaintenance",
+      "route": "static",
+      "source": "dist/resources/OrgEventMaintenance.js",
+      "suppliers": [
+        "dist/resources/OrgEventMaintenance.js#OrgEventMaintenance"
+      ],
+      "static": [
+        "OrgEventMaintenance",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "OrgEventMaintenance allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "OrgSkillAssignment": {
+      "category": "table",
+      "value": "class OrgSkillAssignment",
+      "route": "static",
+      "source": "dist/resources/OrgSkillAssignment.js",
+      "suppliers": [
+        "dist/resources/OrgSkillAssignment.js#OrgSkillAssignment"
+      ],
+      "static": [
+        "OrgSkillAssignment",
+        "OrgSkillAssignment @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "OrgSkillAssignment allowRead delete patch post put",
+        "OrgSkillAssignment _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} delete deleteProperty doesExist ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate lock patch post priority{get,set} publish put save search set setRecord skillName{get,set} skillRef{get,set} sourceClass{get,set} subscribe subtractFrom toJSON unlock update updatedAt{get,set} validate writer{get,set}",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "OrgSkillAssignment",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "PRESENCE_ACTIVITIES": {
+      "category": "non-class",
+      "value": "object Set",
+      "route": "static",
+      "source": "none",
+      "suppliers": [
+        "dist/resources/presence-receipt.js#PRESENCE_ACTIVITIES"
+      ],
+      "static": [],
+      "prototype": [
+        "(anonymous)",
+        "Set @Set.prototype"
+      ],
+      "deferred": "a registered constant value, not a resource class; its REST answers are deferred to the output-form coverage checks"
+    },
+    "PRINCIPAL_OWNING_TABLES": {
+      "category": "non-class",
+      "value": "object Set",
+      "route": "static",
+      "source": "none",
+      "suppliers": [
+        "dist/resources/Federation.js#PRINCIPAL_OWNING_TABLES",
+        "dist/resources/federation-classify.js#PRINCIPAL_OWNING_TABLES"
+      ],
+      "static": [],
+      "prototype": [
+        "(anonymous)",
+        "Set @Set.prototype"
+      ],
+      "deferred": "a registered constant value, not a resource class; its REST answers are deferred to the output-form coverage checks"
+    },
+    "PairingToken": {
+      "category": "table",
+      "value": "class PairingToken",
+      "route": "static",
+      "source": "dist/resources/PairingToken.js",
+      "suppliers": [
+        "dist/resources/PairingToken.js#PairingToken"
+      ],
+      "static": [
+        "PairingToken",
+        "PairingToken @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "PairingToken allowCreate allowDelete allowRead allowUpdate",
+        "PairingToken _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate consumedAt{get,set} consumedBy{get,set} create createdAt{get,set} createdBy{get,set} delete deleteProperty doesExist ensureLoaded expiresAt{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate lock patch post publish put save search set setRecord subscribe subtractFrom toJSON unlock update validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "PairingToken",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "Peer": {
+      "category": "table",
+      "value": "class Peer",
+      "route": "static",
+      "source": "dist/resources/Peer.js",
+      "suppliers": [
+        "dist/resources/Peer.js#Peer"
+      ],
+      "static": [
+        "Peer",
+        "Peer @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Peer allowCreate allowDelete allowRead allowUpdate",
+        "Peer _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} delete deleteProperty doesExist endpoint{get,set} ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate lastMergeAt{get,set} lastSyncAt{get,set} lastSyncCursor{get,set} lock pairedAt{get,set} patch post presenceLastSyncAt{get,set} publicKey{get,set} publish put relayOnly{get,set} role{get,set} save search set setRecord status{get,set} subscribe subtractFrom toJSON unlock update updatedAt{get,set} validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "Peer",
+      "database": "flair",
+      "deferred": "a federation resource; its methods are deferred to the federation checks and the output-form coverage checks"
+    },
+    "Presence": {
+      "category": "table",
+      "value": "class Presence",
+      "route": "static",
+      "source": "dist/resources/Presence.js",
+      "suppliers": [
+        "dist/resources/Presence.js#Presence"
+      ],
+      "static": [
+        "Presence",
+        "Presence @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Presence allowCreate allowRead delete get patch post put",
+        "Presence _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate activity{get,set} activityUpdatedAt{get,set} addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate create currentTask{get,set} delete deleteProperty doesExist ensureLoaded flairVersion{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime harperVersion{get,set} invalidate lastHeartbeatAt{get,set} lock originatorInstanceId{get,set} patch post publish put receivedAt{get,set} save search set setRecord subscribe subtractFrom toJSON unlock update validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "Presence",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "PromoteMemoryCandidate": {
+      "category": "resource",
+      "value": "class PromoteMemoryCandidate",
+      "route": "static",
+      "source": "dist/resources/PromoteMemoryCandidate.js",
+      "suppliers": [
+        "dist/resources/PromoteMemoryCandidate.js#PromoteMemoryCandidate"
+      ],
+      "static": [
+        "PromoteMemoryCandidate",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "PromoteMemoryCandidate allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "RETRYABLE_SKIP_REASONS": {
+      "category": "non-class",
+      "value": "object Set",
+      "route": "static",
+      "source": "none",
+      "suppliers": [
+        "dist/resources/Federation.js#RETRYABLE_SKIP_REASONS",
+        "dist/resources/federation-classify.js#RETRYABLE_SKIP_REASONS"
+      ],
+      "static": [],
+      "prototype": [
+        "(anonymous)",
+        "Set @Set.prototype"
+      ],
+      "deferred": "a registered constant value, not a resource class; its REST answers are deferred to the output-form coverage checks"
+    },
+    "RETRY_BOUNDS": {
+      "category": "non-class",
+      "value": "object Set",
+      "route": "static",
+      "source": "none",
+      "suppliers": [
+        "dist/resources/federation-retry-lib.js#RETRY_BOUNDS",
+        "dist/src/lib/federation-retry-row.js#RETRY_BOUNDS"
+      ],
+      "static": [],
+      "prototype": [
+        "(anonymous)",
+        "Set @Set.prototype"
+      ],
+      "deferred": "a registered constant value, not a resource class; its REST answers are deferred to the output-form coverage checks"
+    },
+    "RETRY_RESOLUTIONS": {
+      "category": "non-class",
+      "value": "object Set",
+      "route": "static",
+      "source": "none",
+      "suppliers": [
+        "dist/resources/federation-retry-lib.js#RETRY_RESOLUTIONS",
+        "dist/src/lib/federation-retry-row.js#RETRY_RESOLUTIONS"
+      ],
+      "static": [],
+      "prototype": [
+        "(anonymous)",
+        "Set @Set.prototype"
+      ],
+      "deferred": "a registered constant value, not a resource class; its REST answers are deferred to the output-form coverage checks"
+    },
+    "RecordUsage": {
+      "category": "resource",
+      "value": "class RecordUsage",
+      "route": "static",
+      "source": "dist/resources/RecordUsage.js",
+      "suppliers": [
+        "dist/resources/RecordUsage.js#RecordUsage"
+      ],
+      "static": [
+        "RecordUsage",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "RecordUsage allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "ReflectMemories": {
+      "category": "resource",
+      "value": "class ReflectMemories",
+      "route": "static",
+      "source": "dist/resources/MemoryReflect.js",
+      "suppliers": [
+        "dist/resources/MemoryReflect.js#ReflectMemories"
+      ],
+      "static": [
+        "ReflectMemories",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "ReflectMemories allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "Relationship": {
+      "category": "table",
+      "value": "class Relationship",
+      "route": "static",
+      "source": "dist/resources/Relationship.js",
+      "suppliers": [
+        "dist/resources/Relationship.js#Relationship"
+      ],
+      "static": [
+        "Relationship",
+        "Relationship @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Relationship allowRead delete get patch post put search",
+        "Relationship _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate confidence{get,set} create createdAt{get,set} delete deleteProperty doesExist ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate lock object{get,set} originatorInstanceId{get,set} patch post predicate{get,set} provenance{get,set} publish put save search set setRecord source{get,set} subject{get,set} subscribe subtractFrom toJSON unlock update updatedAt{get,set} validFrom{get,set} validTo{get,set} validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "Relationship",
+      "database": "flair",
+      "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
+    },
+    "SKIP_REASONS": {
+      "category": "non-class",
+      "value": "object Set",
+      "route": "static",
+      "source": "none",
+      "suppliers": [
+        "dist/resources/Federation.js#SKIP_REASONS",
+        "dist/resources/federation-classify.js#SKIP_REASONS"
+      ],
+      "static": [],
+      "prototype": [
+        "(anonymous)",
+        "Set @Set.prototype"
+      ],
+      "deferred": "a registered constant value, not a resource class; its REST answers are deferred to the output-form coverage checks"
+    },
+    "SemanticSearch": {
+      "category": "resource",
+      "value": "class SemanticSearch",
+      "route": "static",
+      "source": "dist/resources/SemanticSearch.js",
+      "suppliers": [
+        "dist/resources/SemanticSearch.js#SemanticSearch"
+      ],
+      "static": [
+        "SemanticSearch",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "SemanticSearch allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "coverage": {
+        "post": {
+          "cases": [
+            "SemanticSearch:post:own-and-shared",
+            "SemanticSearch:post:admin-target",
+            "SemanticSearch:post:other-agent-refused",
+            "SemanticSearch:post:other-private-omitted",
+            "SemanticSearch:post:anonymous",
+            "SemanticSearch:post:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        }
+      }
+    },
+    "SkillScan": {
+      "category": "resource",
+      "value": "class SkillScan",
+      "route": "static",
+      "source": "dist/resources/SkillScan.js",
+      "suppliers": [
+        "dist/resources/SkillScan.js#SkillScan"
+      ],
+      "static": [
+        "SkillScan",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "SkillScan allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "Soul": {
+      "category": "table",
+      "value": "class Soul",
+      "route": "static",
+      "source": "dist/resources/Soul.js",
+      "suppliers": [
+        "dist/resources/Soul.js#Soul"
+      ],
+      "static": [
+        "Soul",
+        "Soul @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "Soul allowRead delete patch post put",
+        "Soul _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} delete deleteProperty doesExist durability{get,set} ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate key{get,set} lock metadata{get,set} originatorInstanceId{get,set} patch post priority{get,set} provenance{get,set} publish put save search set setRecord subscribe subtractFrom toJSON unlock update updatedAt{get,set} validate value{get,set}",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "Soul",
+      "database": "flair",
+      "coverage": {
+        "get": {
+          "cases": [
+            "Soul:get:verified",
+            "Soul:get:anonymous",
+            "Soul:get:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "search": {
+          "cases": [],
+          "deferred": "the collection read is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "post": {
+          "cases": [
+            "Soul:post:operator",
+            "Soul:post:agent-key-refused",
+            "Soul:post:anonymous",
+            "Soul:post:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "put": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "patch": {
+          "cases": [
+            "Soul:patch:operator",
+            "Soul:patch:agent-key-refused"
+          ],
+          "deferred": "anonymous and deactivated changes are not exercised; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "delete": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "publish": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        }
+      }
+    },
+    "TeamDirectory": {
+      "category": "resource",
+      "value": "class TeamDirectory",
+      "route": "static",
+      "source": "dist/resources/TeamDirectory.js",
+      "suppliers": [
+        "dist/resources/TeamDirectory.js#TeamDirectory"
+      ],
+      "static": [
+        "TeamDirectory",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "TeamDirectory allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "WorkspaceLatest": {
+      "category": "resource",
+      "value": "class WorkspaceLatest",
+      "route": "static",
+      "source": "dist/resources/WorkspaceLatest.js",
+      "suppliers": [
+        "dist/resources/WorkspaceLatest.js#WorkspaceLatest"
+      ],
+      "static": [
+        "WorkspaceLatest",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "WorkspaceLatest allowRead get",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
+    "WorkspaceState": {
+      "category": "table",
+      "value": "class WorkspaceState",
+      "route": "static",
+      "source": "dist/resources/WorkspaceState.js",
+      "suppliers": [
+        "dist/resources/WorkspaceState.js#WorkspaceState"
+      ],
+      "static": [
+        "WorkspaceState",
+        "WorkspaceState @table.static",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "WorkspaceState _auth allowRead delete get patch post put search",
+        "WorkspaceState _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} delete deleteProperty doesExist ensureLoaded entities{get,set} filesChanged{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate label{get,set} lock metadata{get,set} patch phase{get,set} post provider{get,set} publish put ref{get,set} save search set setRecord subscribe subtractFrom summary{get,set} taskId{get,set} timestamp{get,set} toJSON unlock update validate",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "table": "WorkspaceState",
+      "database": "flair",
+      "coverage": {
+        "get": {
+          "cases": [
+            "WorkspaceState:get:own",
+            "WorkspaceState:get:admin-other",
+            "WorkspaceState:get:other-refused",
+            "WorkspaceState:get:anonymous",
+            "WorkspaceState:get:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "search": {
+          "cases": [
+            "WorkspaceState:search:own",
+            "WorkspaceState:search:other-omitted",
+            "WorkspaceState:search:anonymous",
+            "WorkspaceState:search:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "post": {
+          "cases": [
+            "WorkspaceState:post:stamped-owner",
+            "WorkspaceState:post:anonymous",
+            "WorkspaceState:post:deactivated"
+          ],
+          "deferred": "other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "put": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "patch": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "delete": {
+          "cases": [],
+          "deferred": "this verb is not exercised by the current-policy cases; other output forms and credential kinds are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        },
+        "publish": {
+          "cases": [],
+          "deferred": "subscriptions, connections and publishes are deferred to the stream checks"
+        }
+      }
+    },
+    "a2a": {
+      "category": "resource",
+      "value": "class a2a",
+      "route": "static",
+      "source": "dist/resources/A2AAdapter.js",
+      "suppliers": [
+        "dist/resources/A2AAdapter.js#a2a"
+      ],
+      "static": [
+        "a2a",
+        "A2AAdapter connect=assigned",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "a2a",
+        "A2AAdapter allowCreate allowRead get post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "coverage": {
+        "get": {
+          "cases": [],
+          "deferred": "the public agent card is not exercised by the current-policy cases; its output forms are deferred to the output-form coverage checks"
+        },
+        "post": {
+          "cases": [
+            "a2a:post:exchange",
+            "a2a:post:send-as-other-refused",
+            "a2a:post:stream-as-other-refused",
+            "a2a:post:stream-stops-on-disconnect",
+            "a2a:post:operator",
+            "a2a:post:anonymous",
+            "a2a:post:deactivated"
+          ],
+          "deferred": "tasks/get and tasks/list, an administrator-role agent's own key, and other parameter and output forms are deferred to the output-form coverage checks"
+        },
+        "subscribe": {
+          "cases": [],
+          "deferred": "MQTT subscriptions are deferred to the stream checks"
+        },
+        "connect": {
+          "cases": [],
+          "deferred": "requests with an event-stream Accept header are run by the post cases; other connections are deferred to the stream checks"
+        }
+      }
+    }
+  },
+  "unfamiliar": [
+    "AUTHORIZED_SUBJECT_TYPES",
+    "LOCAL_RETRY_REASONS",
+    "PRESENCE_ACTIVITIES",
+    "PRINCIPAL_OWNING_TABLES",
+    "RETRYABLE_SKIP_REASONS",
+    "RETRY_BOUNDS",
+    "RETRY_RESOLUTIONS",
+    "SKIP_REASONS"
+  ],
+  "inputs": {
+    "config": {
+      "@harperfast/oauth": {
+        "handlers": [
+          "@harperfast/oauth"
+        ],
+        "registrations": [
+          "oauth"
+        ]
+      },
+      "authentication": {
+        "handlers": [
+          "authentication"
+        ]
+      },
+      "graphqlSchema": {},
+      "jsResource": {
+        "handlers": [
+          "flair-auth-middleware",
+          "flair-multi-worker-guard",
+          "jsResource"
+        ]
+      },
+      "loadEnv": {},
+      "name": {},
+      "rest": {
+        "handlers": [
+          "rest"
+        ]
+      }
+    },
+    "schemas": {
+      "schemas/agent-key-registration.graphql": {
+        "AgentKeyRegistration": "AgentKeyRegistration"
+      },
+      "schemas/agent.graphql": {
+        "Agent": "Agent",
+        "Credential": "Credential",
+        "Integration": "Integration",
+        "AgentReadPosition": null
+      },
+      "schemas/event.graphql": {
+        "OrgEvent": "OrgEvent"
+      },
+      "schemas/federation.graphql": {
+        "Instance": "Instance",
+        "PairingToken": "PairingToken",
+        "Peer": "Peer",
+        "FederationRetry": "FederationRetry",
+        "SyncLog": null
+      },
+      "schemas/memory.graphql": {
+        "Memory": "Memory",
+        "Relationship": "Relationship",
+        "Soul": "Soul",
+        "MemoryGrant": "MemoryGrant",
+        "MemoryUsage": "MemoryUsage",
+        "MemoryHitStat": null,
+        "MemoryHostSource": "MemoryHostSource",
+        "MemoryCandidate": "MemoryCandidate",
+        "Asset": "Asset",
+        "OrgSkillAssignment": "OrgSkillAssignment",
+        "MemoryDeletionHistory": null,
+        "OrgSkillAssignmentHistory": null,
+        "InstructionVersion": "InstructionVersion"
+      },
+      "schemas/message.graphql": {
+        "Message": "Message"
+      },
+      "schemas/oauth.graphql": {
+        "OAuthClient": "OAuthClient",
+        "OAuthAuthCode": null,
+        "IdpConfig": "IdpConfig",
+        "IdJagReplay": null,
+        "OAuthSingleUse": null,
+        "OAuthToken": null
+      },
+      "schemas/replay.graphql": {
+        "ReplayNonce": null
+      },
+      "schemas/schema.graphql": {
+        "Presence": "Presence"
+      },
+      "schemas/workspace.graphql": {
+        "WorkspaceState": "WorkspaceState"
+      }
+    },
+    "modules": {
+      "dist/resources/A2AAdapter.js": [
+        "A2AAdapter",
+        "a2a"
+      ],
+      "dist/resources/Admin.js": [
+        "Admin"
+      ],
+      "dist/resources/AdminConnectors.js": [
+        "AdminConnectors"
+      ],
+      "dist/resources/AdminDashboard.js": [
+        "AdminDashboard"
+      ],
+      "dist/resources/AdminIdp.js": [
+        "AdminIdp"
+      ],
+      "dist/resources/AdminInstance.js": [
+        "AdminInstance"
+      ],
+      "dist/resources/AdminMemory.js": [
+        "AdminMemory"
+      ],
+      "dist/resources/AdminMemoryCandidates.js": [
+        "AdminMemoryCandidates"
+      ],
+      "dist/resources/AdminPrincipals.js": [
+        "AdminPrincipals"
+      ],
+      "dist/resources/Agent.js": [
+        "Agent"
+      ],
+      "dist/resources/AgentCard.js": [
+        "AgentCard"
+      ],
+      "dist/resources/AgentKeyRegister.js": [
+        "AgentKeyRegister"
+      ],
+      "dist/resources/AgentKeyRegistration.js": [
+        "AgentKeyRegistration"
+      ],
+      "dist/resources/AgentReadPosition.js": [
+        "AgentReadPosition"
+      ],
+      "dist/resources/AgentSeed.js": [
+        "AgentSeed"
+      ],
+      "dist/resources/Asset.js": [
+        "Asset"
+      ],
+      "dist/resources/AttentionQuery.js": [
+        "AttentionQuery"
+      ],
+      "dist/resources/AutoPromoteCandidates.js": [
+        "AutoPromoteCandidates"
+      ],
+      "dist/resources/Credential.js": [
+        "Credential"
+      ],
+      "dist/resources/Federation.js": [
+        "FederationInstance",
+        "FederationPair",
+        "FederationPeers",
+        "FederationRetries",
+        "FederationSync",
+        "PRINCIPAL_OWNING_TABLES",
+        "RETRYABLE_SKIP_REASONS",
+        "SKIP_REASONS"
+      ],
+      "dist/resources/FederationRetry.js": [
+        "FederationRetry"
+      ],
+      "dist/resources/Instance.js": [
+        "Instance"
+      ],
+      "dist/resources/InstructionVersion.js": [
+        "InstructionVersion"
+      ],
+      "dist/resources/Integration.js": [
+        "Integration"
+      ],
+      "dist/resources/MCPClientMetadata.js": [
+        "MCPClientMetadata"
+      ],
+      "dist/resources/Memory.js": [
+        "Memory"
+      ],
+      "dist/resources/MemoryArchive.js": [
+        "MemoryArchive"
+      ],
+      "dist/resources/MemoryBootstrap.js": [
+        "BootstrapMemories"
+      ],
+      "dist/resources/MemoryCandidate.js": [
+        "MemoryCandidate"
+      ],
+      "dist/resources/MemoryConsolidate.js": [
+        "ConsolidateMemories"
+      ],
+      "dist/resources/MemoryDedupStats.js": [
+        "MemoryDedupStats"
+      ],
+      "dist/resources/MemoryFeed.js": [
+        "FeedMemories"
+      ],
+      "dist/resources/MemoryGrant.js": [
+        "MemoryGrant"
+      ],
+      "dist/resources/MemoryHostSource.js": [
+        "MemoryHostSource"
+      ],
+      "dist/resources/MemoryMaintenance.js": [
+        "MemoryMaintenance"
+      ],
+      "dist/resources/MemoryPurge.js": [
+        "MemoryPurge"
+      ],
+      "dist/resources/MemoryReflect.js": [
+        "ReflectMemories"
+      ],
+      "dist/resources/MemoryReindex.js": [
+        "MemoryReindex"
+      ],
+      "dist/resources/MemoryUsage.js": [
+        "MemoryUsage"
+      ],
+      "dist/resources/Message.js": [
+        "Message",
+        "MessageAck",
+        "MessageDeadLetter",
+        "MessageInbox",
+        "MessageSweep"
+      ],
+      "dist/resources/OAuth.js": [
+        "OAuthAuthorize",
+        "OAuthMetadata",
+        "OAuthRegister",
+        "OAuthRevoke",
+        "OAuthToken"
+      ],
+      "dist/resources/OAuthClient.js": [
+        "OAuthClient"
+      ],
+      "dist/resources/OrgEvent.js": [
+        "OrgEvent"
+      ],
+      "dist/resources/OrgEventCatchup.js": [
+        "OrgEventCatchup"
+      ],
+      "dist/resources/OrgEventMaintenance.js": [
+        "OrgEventMaintenance"
+      ],
+      "dist/resources/OrgSkillAssignment.js": [
+        "OrgSkillAssignment"
+      ],
+      "dist/resources/PairingToken.js": [
+        "PairingToken"
+      ],
+      "dist/resources/Peer.js": [
+        "Peer"
+      ],
+      "dist/resources/Presence.js": [
+        "Presence"
+      ],
+      "dist/resources/PromoteMemoryCandidate.js": [
+        "PromoteMemoryCandidate"
+      ],
+      "dist/resources/RecordUsage.js": [
+        "RecordUsage"
+      ],
+      "dist/resources/Relationship.js": [
+        "Relationship"
+      ],
+      "dist/resources/SemanticSearch.js": [
+        "SemanticSearch"
+      ],
+      "dist/resources/SkillScan.js": [
+        "SkillScan"
+      ],
+      "dist/resources/Soul.js": [
+        "Soul"
+      ],
+      "dist/resources/SoulFeed.js": [
+        "FeedSouls"
+      ],
+      "dist/resources/TeamDirectory.js": [
+        "TeamDirectory"
+      ],
+      "dist/resources/WorkspaceLatest.js": [
+        "WorkspaceLatest"
+      ],
+      "dist/resources/WorkspaceState.js": [
+        "WorkspaceState"
+      ],
+      "dist/resources/XAA.js": [
+        "IdpConfig"
+      ],
+      "dist/resources/a2a-stream.js": [],
+      "dist/resources/a2a-url.js": [],
+      "dist/resources/abstention.js": [],
+      "dist/resources/admin-layout.js": [],
+      "dist/resources/agent-admin.js": [],
+      "dist/resources/agent-auth.js": [],
+      "dist/resources/agent-read-position-lib.js": [],
+      "dist/resources/agent-read-position.js": [],
+      "dist/resources/agent-status-guard.js": [],
+      "dist/resources/agentcard-fields.js": [],
+      "dist/resources/auth-middleware.js": [],
+      "dist/resources/authority-field-guard.js": [],
+      "dist/resources/auto-promote-lib.js": [],
+      "dist/resources/b64.js": [],
+      "dist/resources/basic-auth-header.js": [],
+      "dist/resources/bm25-filter.js": [],
+      "dist/resources/bm25-index-service.js": [],
+      "dist/resources/bm25-index.js": [],
+      "dist/resources/bm25-status.js": [],
+      "dist/resources/bm25.js": [],
+      "dist/resources/build-info.js": [],
+      "dist/resources/client-version-gate.js": [],
+      "dist/resources/collision-lib.js": [],
+      "dist/resources/content-safety.js": [],
+      "dist/resources/credential-collection-query.js": [],
+      "dist/resources/dcr-gate.js": [],
+      "dist/resources/dedup-cluster.js": [],
+      "dist/resources/dedup.js": [],
+      "dist/resources/ed25519-auth.js": [],
+      "dist/resources/embed-gpu.js": [],
+      "dist/resources/embedding-space-guard.js": [],
+      "dist/resources/embeddings-boot.js": [],
+      "dist/resources/embeddings-provider.js": [],
+      "dist/resources/engine-version-stamp-boot.js": [],
+      "dist/resources/entity-vocab.js": [],
+      "dist/resources/federation-classify.js": [
+        "PRINCIPAL_OWNING_TABLES",
+        "RETRYABLE_SKIP_REASONS",
+        "SKIP_REASONS"
+      ],
+      "dist/resources/federation-cleanup.js": [],
+      "dist/resources/federation-crypto.js": [],
+      "dist/resources/federation-peer-liveness.js": [],
+      "dist/resources/federation-retry-lib.js": [
+        "LOCAL_RETRY_REASONS",
+        "RETRY_BOUNDS",
+        "RETRY_RESOLUTIONS"
+      ],
+      "dist/resources/flair-agent-role-boot.js": [],
+      "dist/resources/grant-visibility.js": [],
+      "dist/resources/harper-routing.js": [],
+      "dist/resources/health.js": [
+        "Health",
+        "HealthDetail"
+      ],
+      "dist/resources/hit-tracking.js": [],
+      "dist/resources/host-pointer-adapter.js": [],
+      "dist/resources/host-source-citation.js": [],
+      "dist/resources/host-source-visibility.js": [],
+      "dist/resources/host-source.js": [],
+      "dist/resources/in-process-api.js": [],
+      "dist/resources/in-process.js": [],
+      "dist/resources/instance-create-lock.js": [],
+      "dist/resources/instance-identity-rows.js": [],
+      "dist/resources/instance-identity.js": [],
+      "dist/resources/instruction-version-record.js": [
+        "AUTHORIZED_SUBJECT_TYPES"
+      ],
+      "dist/resources/internal-authority.js": [],
+      "dist/resources/key-lock.js": [],
+      "dist/resources/mcp-client-metadata-fields.js": [],
+      "dist/resources/mcp-handler.js": [],
+      "dist/resources/mcp-oauth-env-guard.js": [],
+      "dist/resources/mcp-oauth-flag.js": [],
+      "dist/resources/mcp-oauth.js": [],
+      "dist/resources/mcp-tool-arguments.js": [],
+      "dist/resources/mcp-tool-scopes.js": [],
+      "dist/resources/mcp-tools.js": [],
+      "dist/resources/memory-bootstrap-lib.js": [],
+      "dist/resources/memory-consolidate-lib.js": [],
+      "dist/resources/memory-declared-attributes.js": [],
+      "dist/resources/memory-deletion-history.js": [],
+      "dist/resources/memory-durability.js": [],
+      "dist/resources/memory-embed-hash.js": [],
+      "dist/resources/memory-embedding-value.js": [],
+      "dist/resources/memory-feed-lib.js": [],
+      "dist/resources/memory-host-source.js": [],
+      "dist/resources/memory-id-guard.js": [],
+      "dist/resources/memory-read-scope.js": [],
+      "dist/resources/memory-redaction.js": [],
+      "dist/resources/memory-reflect-lib.js": [],
+      "dist/resources/memory-reflect-models.js": [],
+      "dist/resources/memory-supplied-vector.js": [],
+      "dist/resources/memory-visibility.js": [],
+      "dist/resources/memory-write-lock.js": [],
+      "dist/resources/memory-write-response.js": [],
+      "dist/resources/memory-write-transaction.js": [],
+      "dist/resources/migration-boot.js": [],
+      "dist/resources/models-dir.js": [],
+      "dist/resources/multi-worker-guard.js": [],
+      "dist/resources/oauth-discovery.js": [],
+      "dist/resources/oauth-wellknown.js": [],
+      "dist/resources/object-body-guard.js": [],
+      "dist/resources/org-event-catchup-lib.js": [],
+      "dist/resources/org-event-created-at.js": [],
+      "dist/resources/org-event-reserved.js": [],
+      "dist/resources/org-event-write-fault.js": [],
+      "dist/resources/originator-instance.js": [],
+      "dist/resources/owner-delete-recheck.js": [],
+      "dist/resources/owner-field-guard.js": [],
+      "dist/resources/owner-scoped-write-policy.js": [],
+      "dist/resources/owner-scoped-writes.js": [],
+      "dist/resources/path-id-rewrite.js": [],
+      "dist/resources/presence-internal.js": [],
+      "dist/resources/presence-receipt.js": [
+        "PRESENCE_ACTIVITIES"
+      ],
+      "dist/resources/promotion-binding.js": [],
+      "dist/resources/promotion-stamp.js": [],
+      "dist/resources/protocol-context.js": [],
+      "dist/resources/provenance.js": [],
+      "dist/resources/rate-limit.js": [],
+      "dist/resources/rate-limiter.js": [],
+      "dist/resources/record-owner-guard.js": [],
+      "dist/resources/record-type-kit.js": [],
+      "dist/resources/record-types.js": [],
+      "dist/resources/relay-lib.js": [],
+      "dist/resources/relay-ops.js": [],
+      "dist/resources/replay-store.js": [],
+      "dist/resources/request-target.js": [],
+      "dist/resources/request-transaction.js": [],
+      "dist/resources/scoring.js": [],
+      "dist/resources/search-readiness.js": [],
+      "dist/resources/seed-ids.js": [],
+      "dist/resources/seed-reservation.js": [],
+      "dist/resources/semantic-retrieval-core.js": [],
+      "dist/resources/server-row-validation.js": [],
+      "dist/resources/skill-manifest.js": [],
+      "dist/resources/skill-provenance.js": [],
+      "dist/resources/skill-subject.js": [],
+      "dist/resources/skill-version-write.js": [],
+      "dist/resources/skill-write-fault.js": [],
+      "dist/resources/skill-write-policy.js": [],
+      "dist/resources/skill-write.js": [],
+      "dist/resources/sort-comparators.js": [],
+      "dist/resources/soul-write-policy.js": [],
+      "dist/resources/table-helpers.js": [],
+      "dist/resources/table-patch-policy.js": [],
+      "dist/resources/table-patches.js": [],
+      "dist/resources/table-post-policy.js": [],
+      "dist/resources/table-posts.js": [],
+      "dist/resources/table-subscription-policy.js": [],
+      "dist/resources/table-subscriptions.js": [],
+      "dist/resources/team-directory.js": [],
+      "dist/resources/token-estimate.js": [],
+      "dist/resources/trust-block.js": [],
+      "dist/resources/txn-pause-point.js": [],
+      "dist/resources/usage-ids.js": [],
+      "dist/resources/usage-recording.js": [],
+      "dist/resources/version.js": [],
+      "dist/resources/write-back.js": [],
+      "dist/resources/write-journal-context.js": [],
+      "dist/resources/write-journal.js": []
+    },
+    "overrides": {
+      "PRINCIPAL_OWNING_TABLES": [
+        "dist/resources/Federation.js",
+        "dist/resources/federation-classify.js"
+      ],
+      "RETRYABLE_SKIP_REASONS": [
+        "dist/resources/Federation.js",
+        "dist/resources/federation-classify.js"
+      ],
+      "SKIP_REASONS": [
+        "dist/resources/Federation.js",
+        "dist/resources/federation-classify.js"
+      ]
+    }
+  },
+  "states": {
+    "disabled": {
+      "resources": {
+        "oauth": {
+          "category": "non-class",
+          "value": "object (anonymous)",
+          "route": "static",
+          "source": "component @harperfast/oauth",
+          "suppliers": [],
+          "static": [],
+          "prototype": [
+            "(anonymous) get=assigned"
+          ],
+          "exportTypes": { "mcp": false },
+          "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
+        }
+      },
+      "mounts": {
+        "http": [
+          {
+            "host": null,
+            "urlPath": null,
+            "order": [
+              "flair-multi-worker-guard",
+              "flair-auth-middleware",
+              "authentication",
+              "rest",
+              "@harperfast/oauth"
+            ]
+          },
+          {
+            "host": null,
+            "urlPath": "/.well-known/jwks.json",
+            "order": [
+              "flair-multi-worker-guard",
+              "@harperfast/oauth"
+            ]
+          },
+          {
+            "host": null,
+            "urlPath": "/.well-known/oauth-authorization-server",
+            "order": [
+              "flair-multi-worker-guard",
+              "jsResource",
+              "@harperfast/oauth"
+            ]
+          },
+          {
+            "host": null,
+            "urlPath": "/.well-known/oauth-protected-resource",
+            "order": [
+              "flair-multi-worker-guard",
+              "jsResource",
+              "@harperfast/oauth"
+            ]
+          }
+        ],
+        "upgrade": [
+          {
+            "host": null,
+            "urlPath": null,
+            "order": [
+              "rest"
+            ]
+          }
+        ],
+        "websocket": [
+          {
+            "host": null,
+            "urlPath": null,
+            "order": [
+              "rest"
+            ]
+          }
+        ]
+      }
+    },
+    "enabled": {
+      "resources": {
+        "oauth": {
+          "category": "resource",
+          "value": "class OAuthResource",
+          "route": "static",
+          "source": "component @harperfast/oauth",
+          "suppliers": [
+            "component @harperfast/oauth#OAuthResource"
+          ],
+          "static": [
+            "OAuthResource buildProviderInfoResponse buildProviderListResponse buildTokenStatusResponse checkDebugAccess configure forbiddenResponse getHookManager getProviders isDebugOnlyRoute notFoundResponse parseRoute reset",
+            "Resource @Resource.static"
+          ],
+          "prototype": [
+            "OAuthResource get handleGet handlePost post",
+            "Resource @Resource.prototype",
+            "(anonymous)"
+          ],
+          "exportTypes": { "mcp": false },
+          "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
+        }
+      },
+      "mounts": {
+        "http": [
+          {
+            "host": null,
+            "urlPath": null,
+            "order": [
+              "flair-multi-worker-guard",
+              "flair-auth-middleware",
+              "authentication",
+              "rest",
+              "@harperfast/oauth"
+            ]
+          },
+          {
+            "host": null,
+            "urlPath": "/.well-known/jwks.json",
+            "order": [
+              "flair-multi-worker-guard",
+              "@harperfast/oauth"
+            ]
+          },
+          {
+            "host": null,
+            "urlPath": "/.well-known/oauth-authorization-server",
+            "order": [
+              "flair-multi-worker-guard",
+              "jsResource",
+              "@harperfast/oauth"
+            ]
+          },
+          {
+            "host": null,
+            "urlPath": "/.well-known/oauth-protected-resource",
+            "order": [
+              "flair-multi-worker-guard",
+              "jsResource",
+              "@harperfast/oauth"
+            ]
+          },
+          {
+            "host": null,
+            "urlPath": "/mcp",
+            "order": [
+              "flair-multi-worker-guard",
+              "jsResource"
+            ]
+          }
+        ],
+        "upgrade": [
+          {
+            "host": null,
+            "urlPath": null,
+            "order": [
+              "rest"
+            ]
+          }
+        ],
+        "websocket": [
+          {
+            "host": null,
+            "urlPath": null,
+            "order": [
+              "rest"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

@@ -19,7 +19,7 @@ import { invalidEntitiesResponse } from "./entity-vocab.js";
 import { checkRateLimit, rateLimitResponse } from "./rate-limiter.js";
 import { resolveAllowedOwners } from "./memory-read-scope.js";
 import { isOpenLiveRow } from "../src/lib/open-live-row.js";
-import { assertValidVisibility, assertVisibilityAllowedForDurability, PRIVATE_VISIBILITY, SHARED_VISIBILITY } from "./memory-visibility.js";
+import { assertValidVisibility, assertVisibilityAllowedForDurability, defaultVisibilityForDurability, PRIVATE_VISIBILITY, SHARED_VISIBILITY, stampEphemeralPrivate } from "./memory-visibility.js";
 import { validateHostSource } from "./host-source.js";
 import {
   buildPointerRow,
@@ -1499,21 +1499,6 @@ function grantedCloseRefusal(err: unknown): Response | null {
   if (err instanceof GrantedCloseRevoked) return grantedCloseRevokedRefusal();
   if (err instanceof GrantedCloseTargetChanged) return storedRowChangedRefusal("Memory");
   return null;
-}
-
-/**
- * ─── Durability-keyed default visibility (Layer 1, part A) ─────────────────
- *
- * Writer intent: an explicit `visibility` on the write ALWAYS overrides this
- * (callers check `content.visibility == null` before calling this). When
- * unset, the default is keyed off durability — a durable write (the agent
- * chose to make this stick around) defaults to shared; anything else
- * defaults to private. "absent" durability (not yet defaulted by the caller)
- * falls into the private branch, matching the spec's
- * "standard|ephemeral|absent → private".
- */
-function defaultVisibilityForDurability(durability: unknown): "private" | "shared" {
-  return durability === "permanent" || durability === "persistent" ? "shared" : "private";
 }
 
 /**
@@ -3182,7 +3167,9 @@ export class Memory extends (databases as any).flair.Memory {
       if (denial) return denial;
       // Preserve stored visibility on updates before applying write policy: a
       // null is no change (PATCH merges), and a present value goes through the
-      // same validator and ephemeral-tier guard as put().
+      // same validator and ephemeral-tier guard as put(). A PATCH that creates
+      // a row stores the durability-keyed default when the body names none
+      // (below, before stampEphemeralPrivate).
       if (content && "visibility" in content && content.visibility == null) delete content.visibility;
       if (content && (content.visibility !== undefined || content.durability !== undefined)) {
         const durabilityError = assertValidDurability(content.durability);
@@ -3311,11 +3298,24 @@ export class Memory extends (databases as any).flair.Memory {
       // (resources/table-patch-policy.ts) refuses the rest. See
       // resources/originator-instance.ts.
       await applyOriginatorInstanceId(content, existingForSkill);
+      // flair#3293: Harper adds the primary key to a row a PATCH creates only
+      // when the body carries it, so a create sets `id` to the URL-bound target.
+      if (existingForSkill == null && content.id == null) {
+        const targetId = (this as any).getId?.();
+        if (typeof targetId === "string" || typeof targetId === "number") content.id = targetId;
+      }
       // The receiver-side federation bookkeeping keeps its stored value (a patch
       // merges); a client body value is dropped.
       dropClientFederationBookkeeping(content);
       const expiryError = stampEphemeralExpiry(content, existingForSkill);
       if (expiryError) return Response.json({ error: "invalid_expiry", message: expiryError }, { status: 400 });
+      // A PATCH that creates a row and names no visibility has no stored
+      // visibility to keep, so it stores the durability-keyed default, as
+      // post() and a row-creating put() do.
+      if (existingForSkill == null && content.visibility === undefined) {
+        content.visibility = defaultVisibilityForDurability(content.durability);
+      }
+      stampEphemeralPrivate(content, existingForSkill?.visibility);
       // flair#2466: this non-re-embed branch refreshes the embedding when the
       // body's `content` changes the compared row's text and `embedding` is absent
       // after redaction. Skill writes are refused above. A surviving
@@ -3870,6 +3870,7 @@ export class Memory extends (databases as any).flair.Memory {
 
         const expiryError = stampEphemeralExpiry(content, preExisting);
         if (expiryError) return Response.json({ error: "invalid_expiry", message: expiryError }, { status: 400 });
+        stampEphemeralPrivate(content);
 
         // supersedes: optional reference to the ID of the memory this one
         // replaces. Validates shape + cross-agent-write authorization (shared

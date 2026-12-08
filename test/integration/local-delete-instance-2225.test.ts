@@ -20,7 +20,7 @@ import { describe, test, expect, beforeAll, afterAll, setDefaultTimeout } from "
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import nacl from "tweetnacl";
@@ -379,6 +379,30 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
     expect((after.json?.attributedDeletes ?? []).map((d: any) => d.id)).toContain(memoryId);
   }, 300_000);
 
+  test("agent remove --keep-keys leaves a same-name key in the default keys directory byte-identical", async () => {
+    const home = scratchHome();
+    const agentId = "agent-keep-keys";
+    await insertAgent(agentId);
+    const keysDir = join(home, ".flair", "keys");
+    mkdirSync(keysDir, { recursive: true });
+    const keyPath = join(keysDir, `${agentId}.key`);
+    const unrelatedBytes = "unrelated default-directory key bytes\n";
+    writeFileSync(keyPath, unrelatedBytes);
+
+    const run = await runCli(
+      ["agent", "remove", agentId, "--force", "--keep-keys", "--ops-port", String(opsPort())],
+      home,
+    );
+    expect(run.code, run.out).toBe(0);
+    expect(run.out).toContain("Key files preserved (--keep-keys).");
+    const agentLeft = await ops({
+      operation: "search_by_value", database: "flair", table: "Agent",
+      search_attribute: "id", search_value: agentId, get_attributes: ["id"],
+    });
+    expect(agentLeft).toEqual([]);
+    expect(readFileSync(keyPath, "utf8")).toBe(unrelatedBytes);
+  }, 300_000);
+
   test.each(["memory hygiene", "agent remove"])("%s refuses a conflicting explicit HTTP port", async (command) => {
     const home = scratchHome();
     const agentId = `agent-conflict-${command === "memory hygiene" ? "hyg" : "remove"}`;
@@ -408,7 +432,9 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
     const id = "agent-hyg-compact-3";
     await insertMemory({ id, agentId: "agent-hyg", content: "junk row", durability: "permanent" });
 
-    // (i) nothing serving the ops port: get_configuration cannot be read.
+    // (i) nothing serving the ops port. Since flair#3232 (R3-1) the listener
+    // table is read before any request, so the refusal comes from it and names
+    // the port the command chose.
     const closed = await freeThenClosedPort();
     const closedRun = await runCli(
       ["memory", "hygiene", "--apply", "--pattern", "compact-id", "--ops-port", String(closed)],
@@ -416,8 +442,8 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
     );
     expect(closedRun.code, closedRun.out).not.toBe(0);
     expect(closedRun.out).toContain("refusing deletion");
-    // A refusal with no remedy from the pair check carries the delete path's own.
-    expect(closedRun.out).toContain("Pass --ops-port with the ops port of the instance to delete from");
+    expect(closedRun.out).toContain(`no process this CLI can see listening on ops port ${closed}`);
+    expect(closedRun.out).toContain(`Point this command at the ops port of the instance it should reach, or start the instance that serves ops port ${closed}`);
     expect(await memoryExists(id)).toBe(true);
 
     // (ii) the instance's own HTTP port is not a paired operations endpoint.
@@ -427,6 +453,8 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
     );
     expect(httpRun.code, httpRun.out).not.toBe(0);
     expect(httpRun.out).toContain("refusing deletion");
+    // A refusal with no remedy from the pair check carries the delete path's own.
+    expect(httpRun.out).toContain("Pass --ops-port with the ops port of the instance to delete from");
     expect(await memoryExists(id)).toBe(true);
 
     // (iii) a stub reporting an operations port it does not serve.
@@ -438,7 +466,9 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
       );
       expect(stubRun.code, stubRun.out).not.toBe(0);
       expect(stubRun.out).toContain(`--ops-port ${stub.port}: the local HTTP/ops pair could not be proven`);
-      expect(stub.configurations).toBe(1);
+      // flair#3232 (R3-1): the stub is not a Harper process, so it receives no
+      // request: the credential is sent only after the ops listener is proven.
+      expect(stub.configurations).toBe(0);
       expect(stub.deletes).toBe(0);
       expect(await memoryExists(id)).toBe(true);
     } finally {
@@ -456,7 +486,7 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
       expect(staleRun.code, staleRun.out).not.toBe(0);
       expect(staleRun.out).toContain("refusing deletion");
       expect(staleRun.out).toContain(`listening on ops port ${stale.port}, does not have a recognized Harper command line`);
-      expect(stale.configurations).toBe(1);
+      expect(stale.configurations).toBe(0); // flair#3232 (R3-1), as in (iii)
       expect(stale.deletes).toBe(0);
       expect(await memoryExists(id)).toBe(true);
     } finally {

@@ -69,6 +69,24 @@ async function usernames(): Promise<string[]> {
   return ((res.body as any[]) ?? []).map((u) => u.username);
 }
 
+/** Each role's name and grants, sorted by name. */
+async function rolesSnapshot(): Promise<Array<{ role: string; permission: unknown }>> {
+  const res = await ops({ operation: "list_roles" });
+  expect(res.status, res.text.slice(0, 200)).toBe(200);
+  return ((res.body as any[]) ?? [])
+    .map((r) => ({ role: String(r.role ?? r.name), permission: r.permission }))
+    .sort((a, b) => a.role.localeCompare(b.role));
+}
+
+/** Each user's name, active flag and role name, sorted by name. */
+async function usersSnapshot(): Promise<Array<{ username: string; active: unknown; role: unknown }>> {
+  const res = await ops({ operation: "list_users" });
+  expect(res.status, res.text.slice(0, 200)).toBe(200);
+  return ((res.body as any[]) ?? [])
+    .map((u) => ({ username: String(u.username), active: u.active, role: u.role?.role ?? u.role?.name ?? u.role }))
+    .sort((a, b) => a.username.localeCompare(b.username));
+}
+
 async function agentStatus(id: string): Promise<number> {
   const res = await REAL_FETCH(`${harper.httpURL}/Agent/${encodeURIComponent(id)}`, {
     headers: { Authorization: basic(harper.admin.username, harper.admin.password) },
@@ -118,13 +136,20 @@ async function deleteRowAsOperator(): Promise<{ status: number; body: string }> 
   return last;
 }
 
-/** Answer `deploy_component` locally; forward everything else to the instance. */
-async function withDeployStub<T>(fn: () => Promise<T>): Promise<T> {
+/** One request the CLI sent: its method, path, and (for the ops API) operation and table. */
+interface SentRequest { method: string; path: string; operation?: string; table?: string }
+
+/** Answer `deploy_component` locally; forward everything else to the instance, recording each request in `sent`. */
+async function withDeployStub<T>(fn: () => Promise<T>, sent: SentRequest[] = []): Promise<T> {
   const prev = globalThis.fetch;
   globalThis.fetch = (async (input: any, init?: any) => {
     const bodyText = typeof init?.body === "string" ? init.body : null;
-    let operation: string | undefined;
-    try { operation = bodyText === null ? undefined : JSON.parse(bodyText)?.operation; } catch { operation = undefined; }
+    let parsed: any;
+    try { parsed = bodyText === null ? undefined : JSON.parse(bodyText); } catch { parsed = undefined; }
+    const operation: string | undefined = typeof parsed?.operation === "string" ? parsed.operation : undefined;
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    const method = String(init?.method ?? (typeof input === "object" && "method" in input ? input.method : "GET")).toUpperCase();
+    sent.push({ method, path: url.pathname, operation, table: typeof parsed?.table === "string" ? parsed.table : undefined });
     if (operation === "deploy_component") return new Response(JSON.stringify({ ok: true }), { status: 200 });
     return REAL_FETCH(input, init);
   }) as typeof fetch;
@@ -136,7 +161,7 @@ async function withDeployStub<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** The CLI's `flair init --remote` action, with its exits captured. */
-async function runInit(): Promise<{ exitCode?: number; stdout: string; stderr: string }> {
+async function runInit(): Promise<{ exitCode?: number; stdout: string; stderr: string; sent: SentRequest[] }> {
   const saved = {
     HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, FLAIR_TARGET: process.env.FLAIR_TARGET,
     FLAIR_OPS_TARGET: process.env.FLAIR_OPS_TARGET, FLAIR_ADMIN_USER: process.env.FLAIR_ADMIN_USER,
@@ -147,6 +172,7 @@ async function runInit(): Promise<{ exitCode?: number; stdout: string; stderr: s
   let stdout = "";
   let stderr = "";
   let exitCode: number | undefined;
+  const sent: SentRequest[] = [];
   process.env.HOME = scratchHome;
   process.env.USERPROFILE = scratchHome;
   for (const key of ["FLAIR_TARGET", "FLAIR_OPS_TARGET", "FLAIR_ADMIN_USER", "FLAIR_ADMIN_PASS", "FLAIR_CLUSTER_ADMIN_USER", "FLAIR_CLUSTER_ADMIN_PASS", "ROOTPATH"]) delete process.env[key];
@@ -163,7 +189,7 @@ async function runInit(): Promise<{ exitCode?: number; stdout: string; stderr: s
       "--cluster-admin-user", ADMIN_B, "--cluster-admin-pass", PASS_B,
       "--flair-admin-pass", "flair-admin-pass-b", "--agent-id", AGENT_B,
       "--keys-dir", join(scratchHome, "keys"),
-    ]));
+    ]), sent);
   } catch (err) {
     if (!(err instanceof Error) || !err.message.includes("process.exit")) throw err;
   } finally {
@@ -176,7 +202,7 @@ async function runInit(): Promise<{ exitCode?: number; stdout: string; stderr: s
       else process.env[key] = value;
     }
   }
-  return { exitCode, stdout, stderr };
+  return { exitCode, stdout, stderr, sent };
 }
 
 describe("flair#3126 — remote init checks the skill seed before its role, user and Agent writes", () => {
@@ -218,15 +244,26 @@ describe("flair#3126 — remote init checks the skill seed before its role, user
   test("a foreign-owned row refuses the run before the role, shared-user and Agent writes", async () => {
     const inserted = await ops({ operation: "insert", database: "flair", table: "Memory", records: [foreignSeedRow()] });
     expect(inserted.status, inserted.text.slice(0, 300)).toBe(200);
+    const rolesAndUsersBefore = { roles: await rolesSnapshot(), users: await usersSnapshot() };
     const run = await runInit();
     expect(run.exitCode, run.stdout + run.stderr).toBe(1);
     expect(run.stderr).toContain("Error: the using-flair skill seed was refused — ");
     expect(run.stderr).toContain(`the "${SEED_SKILL_ID}" Memory row is owned by "${ADMIN_A}", not the operator "${ADMIN_B}"`);
     expect(run.stderr).toContain(`DELETE ${ROW_PATH}`);
 
+    // The run reached the seed preflight's read and was recorded…
+    expect(run.sent.some((r) => r.method === "GET" && r.path === ROW_PATH), "the recorder saw the preflight read").toBe(true);
+    // …and sent no role, user or Agent write before refusing. (Successful
+    // provisioning at server start creates the agent role and user itself, so their presence is not init's.)
+    const roleOrUserWrites = run.sent.filter((r) => ["add_role", "alter_role", "drop_role", "add_user", "alter_user", "drop_user"].includes(r.operation ?? ""));
+    expect(roleOrUserWrites, "a refused init sends no role or user write").toEqual([]);
+    const agentWrites = run.sent.filter((r) =>
+      (r.table === "Agent" && ["insert", "upsert", "update", "delete"].includes(r.operation ?? "")) ||
+      (/^\/Agent(\/|$)/.test(r.path) && r.method !== "GET"));
+    expect(agentWrites, "a refused init sends no Agent write").toEqual([]);
     expect(await roleNames()).not.toContain("flair_pair_initiator");
-    expect(await roleNames()).not.toContain("flair_agent");
-    expect(await usernames()).not.toContain("flair-agent");
+    expect(rolesAndUsersBefore.roles, "the refused run left the roles unchanged").toEqual(await rolesSnapshot());
+    expect(rolesAndUsersBefore.users, "the refused run left the users unchanged").toEqual(await usersSnapshot());
     expect(await agentStatus(AGENT_B)).toBe(404);
 
     expect((await memoryRow())?.agentId).toBe(ADMIN_A);

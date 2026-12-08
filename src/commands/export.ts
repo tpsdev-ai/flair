@@ -7,7 +7,8 @@
  * (no require(), #1653). Compiled strictly via tsconfig.check.src.json.
  */
 import { Command } from "commander";
-import { defaultKeysDir, resolveAdminUser, addAdminPassOptions } from "../lib/auth-resolve.js";
+import { adminPassSource, defaultKeysDir, resolveAdminUser, addAdminPassOptions } from "../lib/auth-resolve.js";
+import { endCommandOnRefusal, instanceTerminalRestFetcher, type InstanceCredential } from "../lib/instance-credential-send.js";
 import * as render from "../render.js";
 import { closeSync, constants as fsConstants, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -19,6 +20,7 @@ import { resolveHome } from "../lib/home.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 
 export type ExportCli = {
+  credentialOpsUrl: (baseUrl: string) => string | undefined;
   privKeyPath: (...args: any[]) => any;
   resolveHttpPort: (...args: any[]) => any;
 };
@@ -170,12 +172,18 @@ addAdminPassOptions(
     const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
     if (!adminPass) { console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required"); process.exit(1); }
 
-    const auth = `Basic ${Buffer.from(`${resolveAdminUser(opts.adminUser)}:${adminPass}`).toString("base64")}`;
+    // The admin password goes only through this command's credential guard
+    // (flair#3232). export reads another agent's records as admin, so a
+    // refusal is not replaced by an agent signature; it ends the command.
+    const credential: InstanceCredential = {
+      scheme: "basic", user: resolveAdminUser(opts.adminUser), secret: adminPass, source: adminPassSource(adminPass),
+    };
+    const send = endCommandOnRefusal(instanceTerminalRestFetcher({ httpUrl: baseUrl, opsUrl: cli.credentialOpsUrl(baseUrl) }, credential));
     class HttpError extends Error {
       constructor(message: string, readonly status: number) { super(message); }
     }
     async function adminGet(path: string): Promise<any> {
-      const res = await fetch(`${baseUrl}${path}`, { headers: { Authorization: auth }, signal: AbortSignal.timeout(10_000) });
+      const res = await send(`${baseUrl}${path}`, { signal: AbortSignal.timeout(10_000) });
       if (!res.ok) throw new HttpError(`GET ${path} failed (${res.status})`, res.status);
       return res.json();
     }

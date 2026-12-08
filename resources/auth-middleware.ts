@@ -2,6 +2,10 @@ import { WRITE_BACK_ATTEMPTS, WriteBackConflictError, writeBackCommittedRow } fr
 import { txnPausePoint } from "./txn-pause-point.js";
 import { withMemoryWriteLockOnce } from "./memory-write-lock.js";
 import { server, databases } from "harper";
+// Namespace import for `markCredentialRejection` only: a unit test that mocks
+// `harper` may not export it, and a named import of a missing export fails to
+// link. A missing member is undefined, and then no error counts as a rejection.
+import * as harper from "harper";
 import { getEmbedding, getModelId } from "./embeddings-provider.js";
 import { noteWriteStamp } from "./embedding-space-guard.js";
 import { hashEmbeddedText, holdsOwnStaleVector, type StagedVector } from "./memory-embed-hash.js";
@@ -16,6 +20,7 @@ import { checkHttpRateLimit } from "./rate-limit.js";
 import { FLAIR_AUTH_MIDDLEWARE_HTTP_NAME } from "./multi-worker-guard.js";
 import { DECLARED_MEMORY_ATTRIBUTES } from "./memory-declared-attributes.js";
 import { idSegmentHasEncodedSlash, decodeMemoryIdSegment, MEMORY_CONTENT_SELECTOR_SUFFIX } from "../src/lib/memory-id-policy.js";
+import { flairAgentAccountSettled } from "../src/lib/flair-agent-account-ready.js";
 import { contentSuffixIdDenial } from "./memory-id-guard.js";
 import {
   isCanonicalRequestTarget,
@@ -368,20 +373,79 @@ async function backfillEmbedding(memoryId: string): Promise<void> {
 // ─── HTTP middleware ──────────────────────────────────────────────────────────
 
 /**
- * Refuse a credentialed Basic-auth request whose Agent row could not be READ:
- * log the named error and return it. A read that FAILED is never an absent
- * principal (flair#2403); the same rule resources/AgentSeed.ts applies as
- * `agent_lookup_failed`.
+ * Refuse a credentialed request whose Agent row, or whose credential-verification
+ * user lookup (Basic Paths 2 and 3), could not be READ: log the named error and
+ * return it. A read that FAILED is never an absent principal (flair#2403); the
+ * same rule resources/AgentSeed.ts applies as `agent_lookup_failed`. On a
+ * WebSocket upgrade the refusal is THROWN: Harper does not read a Response the
+ * chain returns there, and it closes the connection when the chain rejects.
  */
-function credentialedLookupRefusal(username: string, error: unknown): Response {
+function credentialedLookupRefusal(request: any, username: string, error: unknown): Response {
   console.error(
     "auth-middleware: the credentialed principal lookup failed, so the request was refused",
     { username, error },
   );
+  if (request?.isWebSocket === true) {
+    throw Object.assign(
+      new Error(`${AGENT_LOOKUP_FAILED}: the principal record could not be read, so the request was refused`),
+      { statusCode: 500 },
+    );
+  }
   return new Response(JSON.stringify({
     error: AGENT_LOOKUP_FAILED,
     message: "the principal record could not be read, so the request was refused",
   }), { status: 500, headers: { "content-type": "application/json" } });
+}
+
+/**
+ * True when `error` carries Harper's own credential-rejection tag: the
+ * `CREDENTIAL_REJECTION` symbol of harper/security/credentialRejection.ts,
+ * which Harper's user lookup sets on the error it throws for a wrong password,
+ * an unknown user or an inactive user. Harper exports the function that sets
+ * the tag (`markCredentialRejection`), not the symbol, so the symbol is read
+ * off an object that function marked. The tag counts only as an own DATA
+ * property whose value is `true`; no accessor is invoked. False when the
+ * marker is not exported, throws, returns a non-object or sets other than
+ * exactly one such symbol, and when reading the error throws: the caller then
+ * treats the error as a failed lookup.
+ */
+function isHarperCredentialRejection(error: unknown): boolean {
+  try {
+    const mark = (harper as any).markCredentialRejection;
+    if (typeof mark !== "function") return false;
+    if (error === null || (typeof error !== "object" && typeof error !== "function")) return false;
+    const marked = mark({});
+    if (marked === null || typeof marked !== "object") return false;
+    const tags = Object.getOwnPropertySymbols(marked).filter((symbol) => ownDataPropertyIsTrue(marked, symbol));
+    return tags.length === 1 && ownDataPropertyIsTrue(error, tags[0]);
+  } catch {
+    return false;
+  }
+}
+
+/** True when `target` has an own data property `key` whose value is `true`. Reads the descriptor; never invokes an accessor. */
+function ownDataPropertyIsTrue(target: object, key: symbol): boolean {
+  const descriptor = Object.getOwnPropertyDescriptor(target, key);
+  return descriptor !== undefined && "value" in descriptor && descriptor.value === true;
+}
+
+/**
+ * The credential-verification user lookup of Basic Paths 2 and 3: Harper's
+ * getUser with the credential's password. `{ ok: true, user: null }` when
+ * Harper rejected the credential with its own tag; `{ ok: false }` for any
+ * other error: a lookup that FAILED, which the gate refuses.
+ */
+async function lookupBasicHarperUser(
+  user: string,
+  pass: string,
+  request: any,
+): Promise<{ ok: true; user: any } | { ok: false; error: unknown }> {
+  try {
+    return { ok: true, user: await (server as any).getUser(user, pass, request) };
+  } catch (error) {
+    if (isHarperCredentialRejection(error)) return { ok: true, user: null };
+    return { ok: false, error };
+  }
 }
 
 /**
@@ -629,7 +693,7 @@ server.http(async (request: any, nextLayer: any) => {
     // A deactivated principal must not receive a tpsAgent annotation, even
     // when Harper's ambient auth already verified the credential.
     const read = await readCredentialedPrincipal(username);
-    if (!read.ok) return credentialedLookupRefusal(username, read.error);
+    if (!read.ok) return credentialedLookupRefusal(request, username, read.error);
     if (!isPrincipalDeactivated(read.agent)) {
       request.tpsAgent = username;
       request.tpsAgentIsAdmin = true;
@@ -651,9 +715,17 @@ server.http(async (request: any, nextLayer: any) => {
   // 1. HDB_ADMIN_PASSWORD env-var fast-path (user must be "admin" with exact pass)
   // 2. Harper super_user check — any user with super_user:true permission accepted
   // Checked BEFORE Ed25519 so admin tools can use simple auth.
+  //
+  // An untagged credential-verification lookup fault in Path 2 or 3 (a getUser
+  // error without Harper's credential-rejection tag), or a failed Agent-row
+  // read, is refused here by credentialedLookupRefusal: returned over HTTP,
+  // thrown on a WebSocket upgrade. A getUser error that carries the tag is not
+  // refused here. Path 1's getUser("admin", null), after the env password matched,
+  // still ignores its own errors.
   if (isBasic) {
-    try {
-      const { user, pass } = parseBasicAuthHeader(header)!;
+    const parsed = parseBasicAuthHeader(header);
+    if (parsed) {
+      const { user, pass } = parsed;
 
       // Path 1: Env-var fast-path (back-compat). Only matches user==="admin"
       // with exact HDB_ADMIN_PASSWORD. Non-match falls through to Path 2.
@@ -661,7 +733,7 @@ server.http(async (request: any, nextLayer: any) => {
       if (adminPass !== null && user === "admin" && pass === adminPass) {
         // Deactivation guard — same predicate, called before tpsAgent is stamped.
         const read = await readCredentialedPrincipal("admin");
-        if (!read.ok) return credentialedLookupRefusal("admin", read.error);
+        if (!read.ok) return credentialedLookupRefusal(request, "admin", read.error);
         if (!isPrincipalDeactivated(read.agent)) {
           // Mark as verified and set Harper user directly
           (request as any)._tpsAuthVerified = true;
@@ -678,15 +750,14 @@ server.http(async (request: any, nextLayer: any) => {
       }
 
       // Path 2: Harper super_user check — any user with super_user:true
-      let harperUser: any = null;
-      try {
-        harperUser = await (server as any).getUser(user, pass, request);
-      } catch { /* fall through — invalid creds, non-existent user, etc. */ }
+      const looked = await lookupBasicHarperUser(user, pass, request);
+      if (!looked.ok) return credentialedLookupRefusal(request, user, looked.error);
+      const harperUser = looked.user;
 
       if (harperUser?.role?.permission?.super_user === true) {
         // Deactivation guard — same predicate, called before tpsAgent is stamped.
         const read = await readCredentialedPrincipal(user);
-        if (!read.ok) return credentialedLookupRefusal(user, read.error);
+        if (!read.ok) return credentialedLookupRefusal(request, user, read.error);
         if (!isPrincipalDeactivated(read.agent)) {
           (request as any)._tpsAuthVerified = true;
           request.user = harperUser;
@@ -703,10 +774,9 @@ server.http(async (request: any, nextLayer: any) => {
       // Bootstrap credentials (pair-bootstrap-<id>) may only be used on this
       // one endpoint. Any other path must fall through to 401.
       if (routedDecisionPath === "/FederationPair" && user.startsWith("pair-bootstrap-")) {
-        let pairUser: any = null;
-        try {
-          pairUser = await (server as any).getUser(user, pass, request);
-        } catch { /* fall through */ }
+        const pairLooked = await lookupBasicHarperUser(user, pass, request);
+        if (!pairLooked.ok) return credentialedLookupRefusal(request, user, pairLooked.error);
+        const pairUser = pairLooked.user;
 
         if (
           pairUser?.role?.role === "flair_pair_initiator" &&
@@ -714,7 +784,7 @@ server.http(async (request: any, nextLayer: any) => {
         ) {
           // Deactivation guard — same predicate, called before tpsAgent is stamped.
           const read = await readCredentialedPrincipal(user);
-          if (!read.ok) return credentialedLookupRefusal(user, read.error);
+          if (!read.ok) return credentialedLookupRefusal(request, user, read.error);
           if (!isPrincipalDeactivated(read.agent)) {
             (request as any)._tpsAuthVerified = true;
             request.user = pairUser;
@@ -727,7 +797,7 @@ server.http(async (request: any, nextLayer: any) => {
           // Deactivated — fall through to anonymous (end of Basic block).
         }
       }
-    } catch { /* fall through to anonymous */ }
+    }
     // NON-REJECTING (auth-rbac flip): a Basic header that matched no admin/super_user/
     // pair path → annotate anonymous + pass through (don't 401 — a sibling component's
     // Basic auth on a shared Harper must not be rejected by flair's gate). Resource
@@ -846,6 +916,8 @@ server.http(async (request: any, nextLayer: any) => {
     if (request.tpsAgentIsAdmin) {
       request.user = await (server as any).getUser("admin", null, request);
     } else {
+      // Waits (bounded) for this worker's start-time provisioning of the account.
+      await flairAgentAccountSettled();
       let deElevated: any = null;
       try { deElevated = await (server as any).getUser(FLAIR_AGENT_USERNAME, null, request); } catch { /* not provisioned */ }
       // getUser(name, null) returns a ROLE-LESS phantom `{ username }` (not null,

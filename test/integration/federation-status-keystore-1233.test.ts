@@ -29,11 +29,12 @@
  * blocker shape) + cli-local-admin-pass-fallback.test.ts (real-CLI
  * subprocess pattern).
  */
-import { describe, expect, test, beforeAll, afterAll } from "bun:test";
+import { describe, expect, test, beforeAll, afterAll, afterEach } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { startHarper, stopHarper, HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 function makeTmpDir(prefix: string): string {
   const dir = join(tmpdir(), `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -286,6 +287,12 @@ describe("flair#1233: CLI fetches instance and peers independently", () => {
     });
   }
 
+  // The CLI talks to a Harper-shaped front that relays every request and answer
+  // to the mock unchanged, so the credential guard (flair#3232) checks the
+  // endpoint the admin credential goes to.
+  const fronts = harperShapedFronts();
+  afterEach(() => fronts.stopAll());
+
   // Dummy admin pass so api() sends Basic auth; the mocks ignore auth.
   const mockCliEnv = (home: string, extra: Record<string, string | undefined> = {}) => ({
     HOME: home,
@@ -308,7 +315,7 @@ describe("flair#1233: CLI fetches instance and peers independently", () => {
     const tmpHome = makeTmpDir("flair-1233-mock-inst500");
     try {
       const { exitCode, stdout, stderr } = await runCli(
-        ["federation", "status", "--target", `http://127.0.0.1:${server.port}`],
+        ["federation", "status", "--target", await fronts.front(`http://127.0.0.1:${server.port}`)],
         mockCliEnv(tmpHome),
       );
       expect(exitCode, `stdout: ${stdout}\nstderr: ${stderr}`).toBe(0);
@@ -332,7 +339,7 @@ describe("flair#1233: CLI fetches instance and peers independently", () => {
     const tmpHome = makeTmpDir("flair-1233-mock-peers500");
     try {
       const { exitCode, stdout, stderr } = await runCli(
-        ["federation", "status", "--target", `http://127.0.0.1:${server.port}`],
+        ["federation", "status", "--target", await fronts.front(`http://127.0.0.1:${server.port}`)],
         mockCliEnv(tmpHome),
       );
       expect(exitCode, `stdout: ${stdout}\nstderr: ${stderr}`).toBe(0);
@@ -354,7 +361,7 @@ describe("flair#1233: CLI fetches instance and peers independently", () => {
     const tmpHome = makeTmpDir("flair-1233-mock-both500");
     try {
       const { exitCode, stderr, stdout } = await runCli(
-        ["federation", "status", "--target", `http://127.0.0.1:${server.port}`],
+        ["federation", "status", "--target", await fronts.front(`http://127.0.0.1:${server.port}`)],
         mockCliEnv(tmpHome),
       );
       expect(exitCode, `stdout: ${stdout}\nstderr: ${stderr}`).not.toBe(0);
@@ -375,7 +382,7 @@ describe("flair#1233: CLI fetches instance and peers independently", () => {
     const tmpHome = makeTmpDir("flair-1233-mock-json");
     try {
       const { exitCode, stdout, stderr } = await runCli(
-        ["federation", "status", "--target", `http://127.0.0.1:${server.port}`, "--json"],
+        ["federation", "status", "--target", await fronts.front(`http://127.0.0.1:${server.port}`), "--json"],
         mockCliEnv(tmpHome, { FLAIR_OUTPUT: undefined }),
       );
       expect(exitCode, `stdout: ${stdout}\nstderr: ${stderr}`).toBe(0);

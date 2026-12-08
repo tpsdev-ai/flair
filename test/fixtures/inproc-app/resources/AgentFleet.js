@@ -26,7 +26,7 @@ import { agentContext, adminContext, internalContext, collectionResource } from 
 // The public facade (package root). flair#3068: these ops drive it the way
 // an embedding application would, so the test can assert what each method
 // RETURNS against a real Harper resource rather than against a fake.
-import { Flair } from "@tpsdev-ai/flair";
+import { Flair, agentIsAdmin, isPrincipalDeactivated } from "@tpsdev-ai/flair";
 
 /**
  * Resolve a Flair RESOURCE by its REST path.
@@ -254,6 +254,89 @@ async function facadeSearch(agentId, opts) {
     return { kind: typeof rows, count: 0, ids: [] };
   }
   return { kind: Array.isArray(rows) ? "array" : "iterable", count: out.length, ids: out.map((r) => r?.id) };
+}
+
+/** flair#3236 — `admin.principal()` returns Flair's verdict, not the stored row. */
+async function facadePrincipal(agentId) {
+  return new Flair(server).admin.principal(agentId);
+}
+
+/**
+ * flair#3236 — compare the package-root copy (`agentIsAdmin` and
+ * `isPrincipalDeactivated`, exported above) against the built modules loaded
+ * through the package URL (`./agent-auth.js` and
+ * `../src/lib/principal-status.js`), row by row rather than by function object.
+ */
+async function packagePredicateIdentity() {
+  const pkgUrl = import.meta.resolve("@tpsdev-ai/flair");
+  const authPath = await import(new URL("./agent-auth.js", pkgUrl).href);
+  const statusPath = await import(new URL("../src/lib/principal-status.js", pkgUrl).href);
+
+  const configuredId = "package-parity-configured-admin";
+  const saved = process.env.FLAIR_ADMIN_AGENTS;
+  process.env.FLAIR_ADMIN_AGENTS = configuredId;
+  let admin;
+  try {
+    const rows = [
+      { label: "role admin", id: "package-parity-1", row: { role: "admin" }, expected: true },
+      { label: "admin mirror without role", id: "package-parity-2", row: { role: "researcher", admin: true }, expected: false },
+      { label: "configured id, plain row", id: configuredId, row: { role: "researcher" }, expected: true },
+      { label: "plain row not named", id: "package-parity-3", row: { role: "researcher" }, expected: false },
+    ];
+    admin = rows.map(({ label, id, row, expected }) => ({
+      label,
+      expected,
+      bare: agentIsAdmin(id, row),
+      loaded: authPath.agentIsAdmin(id, row),
+    }));
+  } finally {
+    if (saved === undefined) delete process.env.FLAIR_ADMIN_AGENTS;
+    else process.env.FLAIR_ADMIN_AGENTS = saved;
+  }
+
+  const deactivated = [
+    { label: "active", row: { status: "active" }, expected: false },
+    { label: "deactivated", row: { status: "deactivated" }, expected: true },
+    { label: "suspended", row: { status: "suspended" }, expected: true },
+    { label: "null status", row: { status: null }, expected: true },
+    { label: "absent status", row: {}, expected: false },
+  ].map(({ label, row, expected }) => ({
+    label,
+    expected,
+    bare: isPrincipalDeactivated(row),
+    loaded: statusPath.isPrincipalDeactivated(row),
+  }));
+
+  return { admin, deactivated };
+}
+
+/**
+ * flair#3236 — `principal()` rejects, with no verdict, when the `Agent` class
+ * it resolves through `server.resources` answers 503. The class is a
+ * substituted one answering 503; this does not fault the real Agent resource.
+ */
+async function facadePrincipalWithFailedAgentRead(agentId) {
+  const real = server.resources;
+  const failingAgent = {
+    Resource: class AgentReadFails {
+      static async get() {
+        return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+      }
+    },
+  };
+  const failingServer = {
+    resources: {
+      get: (name) => (name === "Agent" ? failingAgent : real.get(name)),
+      getMatch: (name) => (name === "Agent" ? failingAgent : real.getMatch?.(name)),
+      keys: () => real.keys(),
+    },
+  };
+  try {
+    const value = await new Flair(failingServer).admin.principal(agentId);
+    return { rejected: false, value };
+  } catch (e) {
+    return { rejected: true, message: String(e?.message ?? e) };
+  }
 }
 
 /** A single record by id, scoped to `agentId` — another agent's private record reads as absent. */
@@ -592,6 +675,12 @@ export class AgentFleet extends Resource {
         return run(() => facadeGet(body.agentId, body.id, body.asAdmin));
       case "facadeSearch":
         return run(() => facadeSearch(body.agentId, body.opts));
+      case "facadePrincipal":
+        return run(() => facadePrincipal(body.agentId));
+      case "packagePredicateIdentity":
+        return run(() => packagePredicateIdentity());
+      case "facadePrincipalFailedRead":
+        return run(() => facadePrincipalWithFailedAgentRead(body.agentId));
       default:
         return new Response(JSON.stringify({ error: `unknown op '${op}'` }), { status: 400 });
     }

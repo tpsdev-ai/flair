@@ -21,22 +21,22 @@ const getOutcomes: Array<[string, number | readonly number[], string]> = [
   ["AdminPrincipals", 403, "resources/AdminPrincipals.ts:12: allowRead allowAdmin refuses before get:16; no search"],
   ["Agent", 200, "resources/Agent.ts:28: allowRead allowVerified; inherited table get/search serve collection"],
   ["AgentCard", 400, "resources/AgentCard.ts:8: allowRead true; get:12 requires path agentId; no search"],
-  ["AgentKeyRegister", 404, "resources/AgentKeyRegister.ts:80: no get/search/allowRead override"],
+  ["AgentKeyRegister", 403, "resources/AgentKeyRegister.ts:80: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["AgentKeyRegistration", 403, "resources/AgentKeyRegistration.ts:16: allowRead allowAdmin refuses; inherited table get/search"],
   ["AgentReadPosition", 400, "resources/AgentReadPosition.ts:48: allowRead allowVerified; get:56 requires path agentId; no search"],
-  ["AgentSeed", 404, "resources/AgentSeed.ts:48: no get/search/allowRead override"],
+  ["AgentSeed", 403, "resources/AgentSeed.ts:48: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["Asset", 200, "resources/Asset.ts:59: verified read gate; get:61 delegates collection to scoped search:68"],
-  ["AttentionQuery", 404, "resources/AttentionQuery.ts:403: no get/search/allowRead override"],
-  ["AutoPromoteCandidates", 404, "resources/AutoPromoteCandidates.ts:59: no get/search/allowRead override"],
-  ["BootstrapMemories", 404, "resources/MemoryBootstrap.ts:316: no get/search/allowRead override"],
-  ["ConsolidateMemories", 404, "resources/MemoryConsolidate.ts:24: no get/search/allowRead override"],
-  ["Credential", 404, "resources/Credential.ts:31: allowRead allowVerified; get:103 drops target in super.get(); search:82 unused"],
+  ["AttentionQuery", 403, "resources/AttentionQuery.ts:403: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["AutoPromoteCandidates", 403, "resources/AutoPromoteCandidates.ts:59: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["BootstrapMemories", 403, "resources/MemoryBootstrap.ts:316: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["ConsolidateMemories", 403, "resources/MemoryConsolidate.ts:24: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["Credential", 200, "resources/Credential.ts:113: allowRead allowVerified; get:191 delegates collection to owner-scoped search:170"],
   ["FederationInstance", 403, "resources/Federation.ts:262: allowRead allowAdmin refuses before get:266; no search"],
-  ["FederationPair", 404, "resources/Federation.ts:459: no get/search/allowRead override"],
+  ["FederationPair", 403, "resources/Federation.ts:459: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["FederationPeers", 403, "resources/Federation.ts:1024: allowRead allowAdmin refuses before get:1028; no search"],
   ["FederationRetries", 403, "resources/Federation.ts:1535: allowRead allowAdmin refuses before get:1539; no search"],
   ["FederationRetry", 403, "resources/FederationRetry.ts:48: allowRead allowAdmin refuses; inherited table get/search"],
-  ["FederationSync", 404, "resources/Federation.ts:666: no get/search/allowRead override"],
+  ["FederationSync", 403, "resources/Federation.ts:666: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["FeedMemories", 404, "resources/MemoryFeed.ts:304: allowRead allowVerified; no get/search"],
   ["FeedSouls", 404, "resources/SoulFeed.ts:8: allowRead allowVerified; no get/search"],
   ["Health", [200, 503], "resources/health.ts:101: allowRead true; get:104 selects readiness status (multi-worker:129); no search"],
@@ -47,14 +47,14 @@ const getOutcomes: Array<[string, number | readonly number[], string]> = [
   ["Integration", 200, "resources/Integration.ts:40: allowRead allowVerified; get:49 by-id gate delegates collection to scoped search:53"],
   ["MCPClientMetadata", 400, "resources/MCPClientMetadata.ts:43: allowRead true; get:47 requires path agentId; no search"],
   ["Memory", 200, "resources/Memory.ts:935: verified read gate; get:946 delegates collection to scoped search:1030"],
-  ["MemoryArchive", 404, "resources/MemoryArchive.ts:50: no get/search/allowRead override"],
+  ["MemoryArchive", 403, "resources/MemoryArchive.ts:50: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["MemoryCandidate", 200, "resources/MemoryCandidate.ts:78: verified read gate; get:89 delegates collection to scoped search:106"],
-  ["MemoryDedupStats", 404, "resources/MemoryDedupStats.ts:183: no get/search/allowRead override"],
+  ["MemoryDedupStats", 403, "resources/MemoryDedupStats.ts:183: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["MemoryGrant", 200, "resources/MemoryGrant.ts:57: allowRead allowVerified; get:67 by-id gate delegates collection to scoped search:71"],
   ["MemoryHostSource", 403, "resources/MemoryHostSource.ts:42: admin read gate refuses before get:48/scoped search:60"],
-  ["MemoryMaintenance", 404, "resources/MemoryMaintenance.ts:41: no get/search/allowRead override"],
-  ["MemoryPurge", 404, "resources/MemoryPurge.ts:68: allowCreate operator POST path; no get/search/allowRead override"],
-  ["MemoryReindex", 404, "resources/MemoryReindex.ts:46: no get/search/allowRead override"],
+  ["MemoryMaintenance", 403, "resources/MemoryMaintenance.ts:41: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["MemoryPurge", 403, "resources/MemoryPurge.ts:68: allowCreate operator POST path; no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["MemoryReindex", 403, "resources/MemoryReindex.ts:46: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["MemoryUsage", 200, "resources/MemoryUsage.ts:91: allowRead allowVerified; get:93 delegates collection to filtered search:114"],
   ["Message", 200, "resources/Message.ts:74: verified read gate; get:105 delegates collection to scoped search:95"],
   ["MessageAck", 404, "resources/Message.ts:170: allowRead permits verified agents; no get/search"],
@@ -64,22 +64,22 @@ const getOutcomes: Array<[string, number | readonly number[], string]> = [
   ["OAuthAuthorize", 400, "resources/OAuth.ts:245: allowRead true; get:248 rejects missing response_type; no search"],
   ["OAuthClient", 403, "resources/OAuthClient.ts:12: allowRead allowAdmin refuses; inherited table get/search"],
   ["OAuthMetadata", 200, "resources/OAuth.ts:156: allowRead true; get:158 returns discovery metadata; no search"],
-  ["OAuthRegister", 404, "resources/OAuth.ts:165: no get/search/allowRead override"],
-  ["OAuthRevoke", 404, "resources/OAuth.ts:665: no get/search/allowRead override"],
-  ["OAuthToken", 404, "resources/OAuth.ts:459: no get/search/allowRead override"],
+  ["OAuthRegister", 403, "resources/OAuth.ts:165: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["OAuthRevoke", 403, "resources/OAuth.ts:665: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["OAuthToken", 403, "resources/OAuth.ts:459: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["OrgEvent", 200, "resources/OrgEvent.ts:33: verified read gate; inherited table get/search serve collection"],
   ["OrgEventCatchup", 400, "resources/OrgEventCatchup.ts:120: allowRead allowVerified; get:129 requires path participantId; no search"],
-  ["OrgEventMaintenance", 404, "resources/OrgEventMaintenance.ts:11: no get/search/allowRead override"],
+  ["OrgEventMaintenance", 403, "resources/OrgEventMaintenance.ts:11: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["OrgSkillAssignment", 200, "resources/OrgSkillAssignment.ts:139: verified read gate; inherited table get/search serve collection"],
   ["PairingToken", 403, "resources/PairingToken.ts:11: allowRead allowAdmin refuses; inherited table get/search"],
   ["Peer", 403, "resources/Peer.ts:12: allowRead allowAdmin refuses; inherited table get/search"],
   ["Presence", 200, "resources/Presence.ts:354: allowRead true; get:401 verifies reader and returns roster; inherited search unused"],
-  ["PromoteMemoryCandidate", 404, "resources/PromoteMemoryCandidate.ts:15: no get/search/allowRead override"],
-  ["RecordUsage", 404, "resources/RecordUsage.ts:151: no get/search/allowRead override"],
-  ["ReflectMemories", 404, "resources/MemoryReflect.ts:88: no get/search/allowRead override"],
+  ["PromoteMemoryCandidate", 403, "resources/PromoteMemoryCandidate.ts:15: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["RecordUsage", 403, "resources/RecordUsage.ts:151: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["ReflectMemories", 403, "resources/MemoryReflect.ts:88: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["Relationship", 200, "resources/Relationship.ts:58: verified read gate; get:68 delegates collection to scoped search:82"],
-  ["SemanticSearch", 404, "resources/SemanticSearch.ts:32: no get/search/allowRead override"],
-  ["SkillScan", 404, "resources/SkillScan.ts:37: no get/search/allowRead override"],
+  ["SemanticSearch", 403, "resources/SemanticSearch.ts:32: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["SkillScan", 403, "resources/SkillScan.ts:37: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["Soul", 200, "resources/Soul.ts:69: verified read gate; inherited table get/search serve collection"],
   ["TeamDirectory", 200, "resources/TeamDirectory.ts:17: verified read gate; get:21 calls resolver; resources/team-directory.ts:141: verified active reader; :99: absent kind/status retain agent/active; :276: returns page"],
   ["WorkspaceLatest", 400, "resources/WorkspaceLatest.ts:15: allowRead allowVerified; get:19 requires path agentId; no search"],
@@ -90,7 +90,7 @@ const getOutcomes: Array<[string, number | readonly number[], string]> = [
 
 const harperDispatch = {
   noGet: "harper/resources/Resource.ts:113: static get calls optional instance get; harper/server/REST.ts:352: undefined GET becomes empty 404",
-  defaultRead: "harper/resources/Resource.ts:528: default allowRead requires super_user; resources/auth-middleware.ts:499: absent flair-agent user falls back to admin; test/helpers/harper-lifecycle.ts:929: fixture uses Harper install",
+  defaultRead: "harper/resources/Resource.ts:528: default allowRead admits only an unrestricted role; a verified non-admin agent runs under the flair_agent role, which it does not admit; test/helpers/harper-lifecycle.ts:929: fixture uses Harper install",
   collection: "harper/resources/Table.ts:3181: collection target invokes static search; harper/resources/Resource.ts:943: allowRead refusal throws AccessViolation",
   no405: "harper/server/REST.ts:311: inherited static Resource.get exists, so missingMethod is not called",
 };
@@ -103,6 +103,7 @@ function getBody(name: string, status: number): string {
   if (status === 400) return JSON.stringify({ error: name === "OAuthAuthorize" ? "unsupported_response_type" : `${name === "OrgEventCatchup" ? "participantId" : "agentId"} required in path: GET /${name}/{${name === "OrgEventCatchup" ? "participantId" : "agentId"}}` });
   if (name === "OAuthMetadata") return JSON.stringify({ issuer: "https://example.test", response_types_supported: ["code"] });
   if (name === "A2AAdapter" || name === "a2a") return JSON.stringify({ capabilities: { streaming: true, pushNotifications: false } });
+  if (name === "Credential") return JSON.stringify([{ id: "c1", principalId: "test-agent" }]);
   return "[]";
 }
 
@@ -151,6 +152,13 @@ for (const [method, name, body] of [
     expect(() => assertTpsRouteOutcome(method, `/${name}`, 200, poisoned, "test-agent")).toThrow();
   });
 }
+
+test("GET /Credential: rejects an empty list, a row of another principal and a row with tokenHash", () => {
+  assertTpsRouteOutcome("GET", "/Credential", 200, JSON.stringify([{ id: "c1", principalId: "test-agent" }]), "test-agent");
+  expect(() => assertTpsRouteOutcome("GET", "/Credential", 200, "[]", "test-agent")).toThrow();
+  expect(() => assertTpsRouteOutcome("GET", "/Credential", 200, JSON.stringify([{ id: "c2", principalId: "other-agent" }]), "test-agent")).toThrow();
+  expect(() => assertTpsRouteOutcome("GET", "/Credential", 200, JSON.stringify([{ id: "c3", principalId: "test-agent", tokenHash: "h" }]), "test-agent")).toThrow();
+});
 
 test("A2A POST probes request tasks/list", () => {
   for (const path of ["/A2AAdapter", "/a2a"]) {

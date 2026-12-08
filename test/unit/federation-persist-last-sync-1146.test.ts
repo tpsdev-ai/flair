@@ -100,7 +100,11 @@ function completeRow(extra: Record<string, any> = {}) {
 const AUTH = "Basic dGVzdA==";
 
 function call(peerId = "hub-1") {
-  return persistLocalPeerLastSyncAt({ opsEndpoint: "http://127.0.0.1:19925", auth: AUTH, peerId, lastSyncAt: STAMP });
+  // The caller's guarded ops fetch carries the credential (flair#3232); this one
+  // adds the header itself and sends through the test's fetch mock.
+  const opsFetch = (input: string, init: RequestInit = {}) =>
+    globalThis.fetch(input, { ...init, headers: { ...(init.headers as Record<string, string>), Authorization: AUTH } });
+  return persistLocalPeerLastSyncAt({ opsEndpoint: "http://127.0.0.1:19925", opsFetch, peerId, lastSyncAt: STAMP });
 }
 
 // ── T7 — complete row: both timestamps stamped, every other field preserved ─
