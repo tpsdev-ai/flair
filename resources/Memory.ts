@@ -1,6 +1,7 @@
 import { isEmptyEmbedding, normalizeEmptyEmbedding } from "./memory-embedding-value.js";
 import { discardSuppliedVector, suppliedVectorFlags } from "./memory-supplied-vector.js";
 import { databases } from "harper";
+import * as harper from "harper";
 import { randomUUID } from "node:crypto";
 import { isOperatorSeedPut, redactMemoryWrite, redactSkillWrite, storedMemoryText, suppliedMemoryTextFields, suppliedStoredTextFields, type StoredMemoryText, type StoredTextField } from "./memory-redaction.js";
 import { REDACTION_RULES, buildFromAllowlist, storageResult, withheldWriteResult, writeResultResponse, type FieldRules } from "./memory-write-response.js";
@@ -527,6 +528,30 @@ function deleteCompensationFailure(message: string): Response {
     JSON.stringify({ error: "delete_compensation_failed", message }),
     { status: 500, headers: { "content-type": "application/json" } },
   );
+}
+
+/**
+ * The evidence a dropped removal carries for the next occurrence: the attempt
+ * transaction's timestamp, the stored entry's version and whether an uncached
+ * read of the id still finds the row. Diagnostics only — it decides nothing and
+ * a failed read must not change the delete's outcome.
+ */
+async function logDroppedRemoval(id: string, attempt: number, txnTime: number | null): Promise<void> {
+  let storedVersion: number | null = null;
+  let uncached = "unreadable";
+  try {
+    // PrimaryRocksDatabase.getEntry with uncachedRead reads the store directly;
+    // Memory.get(id, {}) is a fresh CONTEXT and can still answer from the cache.
+    const entry = await (databases as any).flair?.Memory?.primaryStore?.getEntry?.(id, { uncachedRead: true });
+    storedVersion = typeof entry?.version === "number" ? entry.version : null;
+    uncached = entry ? "present" : "absent";
+  } catch {
+    // leave the unknown values; the deletion proceeds as it would without this line.
+  }
+  const logger = (harper as { logger?: { warn?: (message: string) => void } }).logger;
+  const line = `Memory delete not applied: id=${id} attempt=${attempt}/${DELETE_APPLY_ATTEMPTS} ` +
+    `txnTime=${txnTime ?? "unknown"} storedVersion=${storedVersion ?? "unknown"} uncached=${uncached}`;
+  logger?.warn?.(line);
 }
 
 function sameDeleteTarget(
@@ -4333,6 +4358,7 @@ export class Memory extends (databases as any).flair.Memory {
     for (let attempt = 1; attempt <= DELETE_APPLY_ATTEMPTS; attempt++) {
       let historyId: string | null = null;
       let pointerBefore: any = null;
+      let attemptTxnTime: number | null = null;
       const outcome = await withOwnedTransaction<DeleteAttempt>(ctx, async (c): Promise<DeleteAttempt> => {
         const deletedId = typeof id === "string" ? id : record?.id;
         if (typeof deletedId !== "string" || !deletedId) return { kind: "absent" };
@@ -4364,6 +4390,10 @@ export class Memory extends (databases as any).flair.Memory {
         pointerBefore = await loadStoredPointer(deletedId, c);
         const d = await (databases as any).flair.Memory.delete(deletedId, c);
         if (d !== true) throw new Error("Memory row delete was not confirmed");
+        // This attempt's transaction timestamp, fixed when its native
+        // transaction was created; the staged delete already read it.
+        const stagedTime = (c as any)?.transaction?.timestamp;
+        attemptTxnTime = typeof stagedTime === "number" && Number.isFinite(stagedTime) && stagedTime > 0 ? stagedTime : null;
         const pointerDenial = await deletePointerRow(deletedId, c);
         if (pointerDenial) return { kind: "response", response: pointerDenial };
         historyId = await recordMemoryDeletion({
@@ -4386,7 +4416,8 @@ export class Memory extends (databases as any).flair.Memory {
         break;
       }
       // Still stored: the removal was dropped while this attempt's history and
-      // pointer writes landed. Undo them before the next attempt.
+      // pointer writes landed. Record why before undoing them, then undo.
+      await logDroppedRemoval(targetId, attempt, attemptTxnTime);
       const compensation = await compensateDroppedRemoval(targetId, historyId, pointerBefore, ctx);
       if (compensation) return compensation;
       if (attempt < DELETE_APPLY_ATTEMPTS) {
