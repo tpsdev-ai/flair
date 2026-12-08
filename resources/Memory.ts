@@ -3078,8 +3078,8 @@ export class Memory extends (databases as any).flair.Memory {
     // transaction; the ordinary verb passes no entry.
     const locked = takeCheckedEntry(checked);
     // flair#3299: a PATCH body that is not a single JSON object is refused here
-    // with a named 400, before any other check reads the body and before any
-    // row is read or written.
+    // with a named 400, before patchLocked's remaining checks read the body
+    // and before patchLocked reads or writes a row.
     const bodyDenial = guardObjectBody(content);
     if (bodyDenial) return bodyDenial;
     const entry = txnPausePoint("memory-patch-entry");

@@ -1,1 +1,1 @@
-- **A Memory `PATCH` with a body that is not a JSON object answers 400 `body_must_be_object`.**
+- **A Memory `PATCH` to an id with a body that is not a JSON object answers 400 `body_must_be_object`.** A PATCH that names no id answers `memory_id_required`, and one that cannot take the id's write lock answers 503.
