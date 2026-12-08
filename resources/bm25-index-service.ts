@@ -85,6 +85,7 @@ import { subscribeInProcess } from "./table-subscription-policy.js";
 import { Bm25Index, INDEX_SELECT, type IndexRecord, type RankParams } from "./bm25-index.js";
 import { BM25_BOOT_WARM_SKIPPED_PREFIX, formatBm25IndexSummary, readThreadsCount, type Bm25IndexState } from "./bm25-status.js";
 import { retrievalMode } from "./bm25.js";
+import { txnPausePoint } from "./txn-pause-point.js";
 
 /** Kill switch. Default ON; set FLAIR_BM25_INDEX=false/0/off to force every
  *  query back onto the legacy per-query corpus scan + buildBM25(). Read
@@ -291,6 +292,10 @@ async function startFeed(ctx: any): Promise<void> {
   (async () => {
     try {
       for await (const ev of subscription as any) {
+        // Test-only: inert unless the fault-injection opt-in is set and armed.
+        // Holds this consumer before it applies an event.
+        const holdApply = txnPausePoint("lexical-feed-apply");
+        if (holdApply) await holdApply;
         const type = ev?.type;
         if (type === "delete") {
           record({ kind: "delete", id: String(ev.id) });
