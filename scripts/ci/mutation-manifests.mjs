@@ -5,7 +5,8 @@
 // copy, build, run the declared test twice on the pristine copy, apply the
 // one-site mutation, rebuild and require the declared assertion to fail with
 // the declared message text, restore the saved bytes, rebuild, and require the
-// focused run to pass again. The copy must be clean afterwards.
+// focused run to pass again. The copy's tracked working tree and index must
+// match the initial commit afterwards (ignored paths are not checked).
 //
 // Usage:
 //   node scripts/ci/mutation-manifests.mjs [--repo <root>] [--manifest <path>]
@@ -171,6 +172,9 @@ function initCopyRepo(copy) {
   if (init.status !== 0) fail("E_COPY", `git init failed: ${init.stderr.trim()}`);
   const add = git(["add", "-A"], copy, 300_000);
   if (add.status !== 0) fail("E_COPY", `git add failed: ${add.stderr.trim()}`);
+  const tree = git(["write-tree"], copy, 120_000);
+  if (tree.status !== 0) fail("E_COPY", `git write-tree failed: ${tree.stderr.trim()}`);
+  return tree.stdout.trim();
 }
 
 function exactFields(object, fields, where) {
@@ -292,12 +296,28 @@ function checkSourcePath(copyRoot, relativePath) {
 }
 
 function checkSuite(copyRoot, suite) {
-  if (suite === "" || isAbsolute(suite) || suite.split("/").some((part) => part === ".." || part === "")) {
+  if (
+    suite === "" ||
+    isAbsolute(suite) ||
+    suite.includes("\\") ||
+    suite.split("/").some((part) => part === ".." || part === "")
+  ) {
     fail("E_SUITE", `suite is not a repo-relative regular file: ${JSON.stringify(suite)}`);
   }
-  const full = join(copyRoot, suite);
-  const stat = lstatSync(full, { throwIfNoEntry: false });
-  if (!stat || !stat.isFile()) fail("E_SUITE", `suite is not a regular file: ${suite}`);
+  let current = copyRoot;
+  for (const segment of suite.split("/")) {
+    current = join(current, segment);
+    const component = lstatSync(current, { throwIfNoEntry: false });
+    if (!component) fail("E_SUITE", `suite component does not exist: ${suite}`);
+    if (component.isSymbolicLink()) fail("E_SUITE", `suite component is a symlink: ${suite}`);
+  }
+  const realRoot = realpathSync(copyRoot);
+  const realSuite = realpathSync(current);
+  if (realSuite !== realRoot && !realSuite.startsWith(realRoot + sep)) {
+    fail("E_SUITE", `suite escapes the copy: ${suite}`);
+  }
+  const stat = lstatSync(current);
+  if (!stat.isFile()) fail("E_SUITE", `suite is not a regular file: ${suite}`);
 }
 
 function validateEntriesOnCopy(entries, copyRoot) {
@@ -337,10 +357,19 @@ function parseAttributes(raw) {
   return attrs;
 }
 
+function isCompleteJunit(xml) {
+  if (!/<testsuites\b[^>]*>/.test(xml)) return false;
+  if (!/<\/testsuites>\s*$/.test(xml)) return false;
+  const opens = (xml.match(/<testcase\b/g) ?? []).length;
+  const closed = (xml.match(/<\/testcase>/g) ?? []).length;
+  const selfClosing = (xml.match(/<testcase\b[^>]*\/>/g) ?? []).length;
+  return opens - selfClosing === closed;
+}
+
 function parseJunit(path) {
   if (!existsSync(path)) return null;
   const xml = readFileSync(path, "utf8");
-  if (!xml.includes("<testsuites")) return null;
+  if (!isCompleteJunit(xml)) return null;
   const cases = [];
   const re = /<testcase\b([^>]*?)\/>|<testcase\b([^>]*)>([\s\S]*?)<\/testcase>/g;
   for (const match of xml.matchAll(re)) {
@@ -460,12 +489,19 @@ function checkMutatedRun(entry, run, report) {
   }
 }
 
-function residuePaths(copy) {
+function residuePaths(copy, baselineTree) {
   const modified = git(["diff", "--name-only", "--"], copy, 120_000);
   if (modified.status !== 0) fail("E_COPY", `git diff failed: ${modified.stderr.trim()}`);
+  const staged = git(["diff", "--cached", "--name-only", baselineTree], copy, 120_000);
+  if (staged.status !== 0) fail("E_COPY", `git diff --cached failed: ${staged.stderr.trim()}`);
   const untracked = git(["ls-files", "--others", "--exclude-standard"], copy, 120_000);
   if (untracked.status !== 0) fail("E_COPY", `git ls-files failed: ${untracked.stderr.trim()}`);
-  return [...modified.stdout.split("\n"), ...untracked.stdout.split("\n")].filter(Boolean)
+  const paths = [
+    ...modified.stdout.split("\n"),
+    ...staged.stdout.split("\n"),
+    ...untracked.stdout.split("\n"),
+  ];
+  return [...new Set(paths.filter(Boolean))]
     .map((path) => `changed ${path}`)
     .join("\n");
 }
@@ -486,7 +522,7 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     mkdirSync(tempDir, { recursive: true });
     let started = process.hrtime.bigint();
     extractHead(repo, copy, entryDir);
-    initCopyRepo(copy);
+    const baselineTree = initCopyRepo(copy);
     time("copy", started);
 
     started = process.hrtime.bigint();
@@ -521,14 +557,17 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     started = process.hrtime.bigint();
     const run2 = runTestPhase(entry, copy, env, run2Path, phaseTimeoutMs);
     time("run2", started);
-    const report2 = parseJunit(run2Path);
     if (run2.timedOut) fail("E_TIMEOUT", `${entry.id}: second pristine run timed out`);
+    const report2 = parseJunit(run2Path);
+    const executed2 = report2 ? report2.cases.filter((item) => !item.skipped) : [];
+    const target2 =
+      executed2.length === 1 && executed2[0].fullName === entry.test ? executed2[0] : null;
+    if (target2?.failure && isTimeoutFailure(target2.failure)) {
+      fail("E_TIMEOUT", `${entry.id}: second pristine run timed out`);
+    }
     if (!report2 || run2.status !== 0) {
-      if (report2) {
-        const executed = report2.cases.filter((item) => !item.skipped);
-        if (executed.length === 1 && executed[0].fullName === entry.test && executed[0].failure) {
-          fail("E_RESIDUE", `${entry.id}: second pristine run failed; the first run left state behind`);
-        }
+      if (target2?.failure) {
+        fail("E_RESIDUE", `${entry.id}: second pristine run failed; the first run left state behind`);
       }
       checkPassingRun(entry, run2, report2, "second pristine run");
     }
@@ -567,11 +606,14 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     if (!readFileSync(filePath).equals(savedBytes)) {
       fail("E_DIRTY_RESTORE", `${entry.id}: the restored file changed during the restore run`);
     }
-    const report4 = parseJunit(run4Path);
     if (run4.timedOut) fail("E_TIMEOUT", `${entry.id}: restore run timed out`);
+    const report4 = parseJunit(run4Path);
     if (!report4) fail("E_UNPARSEABLE_REPORT", `${entry.id}: restore report is missing or not XML`);
-    if (run4.status !== 0) fail("E_RESTORE_FAIL", `${entry.id}: restore run exited ${run4.status}`);
     const restoredTarget = singleTarget(report4, entry);
+    if (restoredTarget.failure && isTimeoutFailure(restoredTarget.failure)) {
+      fail("E_TIMEOUT", `${entry.id}: restore run timed out`);
+    }
+    if (run4.status !== 0) fail("E_RESTORE_FAIL", `${entry.id}: restore run exited ${run4.status}`);
     if (restoredTarget.failure) {
       fail("E_RESTORE_FAIL", `${entry.id}: restore run failed: ${restoredTarget.failure.message ?? restoredTarget.failure.type}`);
     }
@@ -580,7 +622,7 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     }
 
     started = process.hrtime.bigint();
-    const residue = residuePaths(copy);
+    const residue = residuePaths(copy, baselineTree);
     time("residue", started);
     if (residue !== "") fail("E_RESIDUE", `${entry.id}: copy is not clean after the run:\n${residue}`);
 

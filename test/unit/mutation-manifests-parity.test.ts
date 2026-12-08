@@ -34,7 +34,7 @@ describe("pilot mutation manifest parity", () => {
     ]);
   });
 
-  test("AgentSeed entry keeps the old pilot replacement and assertion", () => {
+  test("AgentSeed entry keeps the pilot's replacement and test and checks the Received: failure text", () => {
     const entry = MANIFEST.entries[0];
     expect(entry).toMatchObject({
       file: "resources/AgentSeed.ts",
@@ -49,7 +49,7 @@ describe("pilot mutation manifest parity", () => {
     expect(countOccurrences(source, entry.old)).toBe(1);
   });
 
-  test("Federation entry keeps the old pilot replacement and assertion", () => {
+  test("Federation entry keeps the pilot's replacement and test and checks the Received: failure text", () => {
     const entry = MANIFEST.entries[1];
     expect(entry).toMatchObject({
       file: "resources/Federation.ts",

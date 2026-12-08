@@ -1,9 +1,9 @@
 // Black-box self-tests for scripts/ci/mutation-manifests.mjs.
 //
-// Every case builds a fixture repository under a temporary root, writes one
-// manifest, runs the real runner, and asserts the named error code (or the
-// successful report). Fixture suites end in `.fixture` so the repo's own test
-// discovery does not run them; materialize() strips that suffix.
+// Each case runs the runner against fixture repositories built once in beforeAll
+// and writes the manifest it needs (the no-manifests case writes none). Fixture
+// suites end in `.fixture` so the repo's own test discovery does not run them;
+// materialize() strips that suffix.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
@@ -46,7 +46,15 @@ interface RunResult {
 let root = "";
 let baseRepo = "";
 let dirtyRepo = "";
+let envRepo = "";
+let timeoutRepo = "";
+let restoreRepo = "";
+let stagedRepo = "";
+let suiteLinkRepo = "";
 let fakeBin = "";
+let truncatedBin = "";
+let offlineBin = "";
+let installFailBin = "";
 
 function materialize(source: string, destination: string): void {
   mkdirSync(destination, { recursive: true });
@@ -90,14 +98,8 @@ function writeRawManifest(name: string, body: unknown): string {
   return path;
 }
 
-function runRunner(
-  repo: string,
-  manifest: string | null,
-  env: Record<string, string | undefined> = {},
-): RunResult {
-  const args = [RUNNER, "--repo", repo];
-  if (manifest) args.push("--manifest", manifest);
-  const result = spawnSync("node", args, {
+function runRunnerArgs(args: string[], env: Record<string, string | undefined> = {}): RunResult {
+  const result = spawnSync("node", [RUNNER, ...args], {
     encoding: "utf8",
     timeout: 180_000,
     env: { ...process.env, ...env },
@@ -116,6 +118,16 @@ function runRunner(
   return { status: result.status, report, stderr: result.stderr ?? "" };
 }
 
+function runRunner(
+  repo: string,
+  manifest: string | null,
+  env: Record<string, string | undefined> = {},
+): RunResult {
+  const args = ["--repo", repo];
+  if (manifest) args.push("--manifest", manifest);
+  return runRunnerArgs(args, env);
+}
+
 function entry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: "valid",
@@ -131,6 +143,7 @@ function entry(overrides: Record<string, unknown> = {}): Record<string, unknown>
 }
 
 function expectCode(result: RunResult, code: string): void {
+  expect(result.status).not.toBe(0);
   expect(result.report.ok).toBe(false);
   const codes = result.report.errors.map((error) => error.code);
   expect(codes).toContain(code);
@@ -147,6 +160,40 @@ beforeAll(() => {
   dirtyRepo = join(root, "dirty-build");
   materialize(join(HERE, "fixtures", "dirty-build"), dirtyRepo);
   initRepo(dirtyRepo);
+
+  envRepo = join(root, "env");
+  materialize(join(HERE, "fixtures", "env"), envRepo);
+  initRepo(envRepo);
+
+  timeoutRepo = join(root, "timeout");
+  materialize(join(HERE, "fixtures", "timeout"), timeoutRepo);
+  initRepo(timeoutRepo);
+
+  restoreRepo = join(root, "restore-fail");
+  materialize(join(HERE, "fixtures", "restore-fail"), restoreRepo);
+  initRepo(restoreRepo);
+
+  stagedRepo = join(root, "staged");
+  materialize(join(HERE, "fixtures", "staged"), stagedRepo);
+  initRepo(stagedRepo);
+
+  suiteLinkRepo = join(root, "suite-link");
+  materialize(join(HERE, "fixtures", "base"), suiteLinkRepo);
+  const outsideSuiteDir = join(root, "outside-suite");
+  mkdirSync(outsideSuiteDir, { recursive: true });
+  writeFileSync(
+    join(outsideSuiteDir, "suite.test.ts"),
+    [
+      'import { expect, test } from "bun:test";',
+      "",
+      'test("math adds numbers", () => {',
+      "  expect(1).toBe(1);",
+      "});",
+      "",
+    ].join("\n"),
+  );
+  symlinkSync(outsideSuiteDir, join(suiteLinkRepo, "test", "outside-suite"));
+  initRepo(suiteLinkRepo);
 
   fakeBin = join(root, "fake-bin");
   mkdirSync(fakeBin, { recursive: true });
@@ -165,6 +212,58 @@ beforeAll(() => {
       "done",
       'if [ -n "$out" ]; then printf "%s\\n" "not xml" > "$out"; fi',
       'exit "$status"',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+
+  truncatedBin = join(root, "truncated-bin");
+  mkdirSync(truncatedBin, { recursive: true });
+  writeFileSync(
+    join(truncatedBin, "bun"),
+    [
+      "#!/bin/sh",
+      `${quotedBun} "$@"`,
+      "status=$?",
+      'out=""',
+      'for arg in "$@"; do',
+      '  case "$arg" in',
+      '    --reporter-outfile=*) out="${arg#--reporter-outfile=}" ;;',
+      "  esac",
+      "done",
+      `if [ -n "$out" ]; then printf '%s\\n' '<testsuites><testcase name="math adds numbers" classname="math" />' > "$out"; fi`,
+      'exit "$status"',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+
+  offlineBin = join(root, "offline-bin");
+  mkdirSync(offlineBin, { recursive: true });
+  writeFileSync(
+    join(offlineBin, "bun"),
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "install" ]; then',
+      '  case " $* " in',
+      '    *" --offline "*) ;;',
+      '    *) echo "install ran without --offline" >&2; exit 42 ;;',
+      "  esac",
+      "fi",
+      `${quotedBun} "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+
+  installFailBin = join(root, "install-fail-bin");
+  mkdirSync(installFailBin, { recursive: true });
+  writeFileSync(
+    join(installFailBin, "bun"),
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "install" ]; then echo "install requested failure" >&2; exit 42; fi',
+      `${quotedBun} "$@"`,
       "",
     ].join("\n"),
     { mode: 0o755 },
@@ -250,7 +349,7 @@ describe("mutation-manifests runner", () => {
     expectCode(result, "E_HOOK_FAILURE");
   });
 
-  test("a different test failing is E_OTHER_TEST_FAILED", () => {
+  test("a passing assertion whose > joined title names a different test is E_OTHER_TEST_FAILED", () => {
     const result = runRunner(
       baseRepo,
       writeManifest("other", [
@@ -367,5 +466,220 @@ describe("mutation-manifests runner", () => {
     writeFileSync(join(dirtyCaller, "untracked.txt"), "dirty");
     const result = runRunner(dirtyCaller, writeManifest("dirty-caller", [entry()]));
     expectCode(result, "E_CALLER_DIRTY");
+  });
+
+  test("a timeout in the second pristine run is E_TIMEOUT", () => {
+    const result = runRunner(
+      timeoutRepo,
+      writeManifest("timeout-pristine-2", [
+        entry({ suite: "test/integration/pristine-2.test.ts" }),
+      ]),
+    );
+    expectCode(result, "E_TIMEOUT");
+  });
+
+  test("a timeout in the mutated run is E_TIMEOUT", () => {
+    const result = runRunner(
+      timeoutRepo,
+      writeManifest("timeout-mutated", [entry({ suite: "test/integration/mutated.test.ts" })]),
+    );
+    expectCode(result, "E_TIMEOUT");
+  });
+
+  test("a timeout in the restored run is E_TIMEOUT", () => {
+    const result = runRunner(
+      timeoutRepo,
+      writeManifest("timeout-restored", [entry({ suite: "test/integration/restored.test.ts" })]),
+    );
+    expectCode(result, "E_TIMEOUT");
+  });
+
+  test("a suite reached through a symlinked parent is E_SUITE", () => {
+    const result = runRunner(
+      suiteLinkRepo,
+      writeManifest("suite-link", [entry({ suite: "test/outside-suite/suite.test.ts" })]),
+    );
+    expectCode(result, "E_SUITE");
+  });
+
+  test("a staged edit during the restored run is E_RESIDUE", () => {
+    const result = runRunner(
+      stagedRepo,
+      writeManifest("staged", [entry({ suite: "test/integration/staged.test.ts" })]),
+    );
+    expectCode(result, "E_RESIDUE");
+  });
+
+  test("build and test children receive only the clean environment", () => {
+    const result = runRunner(
+      envRepo,
+      writeManifest("env", [entry({ suite: "test/integration/env.test.ts" })]),
+      {
+        GITHUB_TOKEN: "sentinel-token-value",
+        NODE_OPTIONS: "--max-old-space-size=256",
+        BUN_CONFIG_NO_CLEAR_TERMINAL: "1",
+        FOO: "sentinel-foo",
+      },
+    );
+    expect(result.report.errors).toEqual([]);
+    expect(result.report.ok).toBe(true);
+    expect(result.status).toBe(0);
+  });
+
+  test("a failing restored run is E_RESTORE_FAIL", () => {
+    const result = runRunner(
+      restoreRepo,
+      writeManifest("restore-fail", [entry({ suite: "test/integration/restore-fail.test.ts" })]),
+    );
+    expectCode(result, "E_RESTORE_FAIL");
+  });
+
+  test("two manifest files are both loaded", () => {
+    const repo = join(root, "multi-manifest");
+    cpSync(baseRepo, repo, { recursive: true });
+    const dir = join(repo, "test", "mutations");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "a.json"), JSON.stringify({ version: 1, entries: [entry({ id: "multi-a" })] }));
+    writeFileSync(join(dir, "b.json"), JSON.stringify({ version: 1, entries: [entry({ id: "multi-b" })] }));
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-q", "-m", "manifests"]);
+    const result = runRunner(repo, null);
+    expect(result.report.errors).toEqual([]);
+    expect(result.report.ok).toBe(true);
+    expect(result.report.entries.map((item) => item.id).sort()).toEqual(["multi-a", "multi-b"]);
+  });
+
+  test("a test name with regex metacharacters selects only itself", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("metachar", [
+        entry({ suite: "test/integration/metachar.test.ts", test: "math (fast) adds numbers" }),
+      ]),
+    );
+    expect(result.report.errors).toEqual([]);
+    expect(result.report.ok).toBe(true);
+    expect(result.status).toBe(0);
+  });
+
+  test("the per-copy install runs with --offline", () => {
+    const result = runRunner(baseRepo, writeManifest("offline", [entry()]), {
+      PATH: `${offlineBin}:${process.env.PATH ?? ""}`,
+    });
+    expect(result.report.errors).toEqual([]);
+    expect(result.report.ok).toBe(true);
+    expect(result.status).toBe(0);
+  });
+
+  test("each entry gets a fresh copy", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("fresh-copy", [
+        entry({ id: "fresh-1", suite: "test/integration/copy-fresh-1.test.ts" }),
+        entry({ id: "fresh-2", suite: "test/integration/copy-fresh-2.test.ts" }),
+      ]),
+    );
+    expect(result.report.errors).toEqual([]);
+    expect(result.report.ok).toBe(true);
+    expect(result.report.entries.map((item) => item.id)).toEqual(["fresh-1", "fresh-2"]);
+  });
+
+  test("a nested describe name is accepted", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("nested", [
+        entry({ suite: "test/integration/nested.test.ts", test: "outer inner adds numbers" }),
+      ]),
+    );
+    expect(result.report.errors).toEqual([]);
+    expect(result.report.ok).toBe(true);
+    expect(result.status).toBe(0);
+  });
+
+  test("a passing report containing the expected text is E_EXPECT_PRESENT", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("expect-present", [
+        entry({
+          suite: "test/integration/expect-present.test.ts",
+          test: "sentinel string in report passes",
+          expect: "sentinel string in report",
+        }),
+      ]),
+    );
+    expectCode(result, "E_EXPECT_PRESENT");
+  });
+
+  test("a non-assertion failure in the mutated run is E_FAILURE_TYPE", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("failure-type", [entry({ new: 'throw new Error("boom");' })]),
+    );
+    expectCode(result, "E_FAILURE_TYPE");
+  });
+
+  test("a failing first pristine run is E_PRISTINE_FAIL", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("pristine-fail", [
+        entry({ suite: "test/integration/pristine-fail.test.ts" }),
+      ]),
+    );
+    expectCode(result, "E_PRISTINE_FAIL");
+  });
+
+  test("an unknown argument is E_USAGE", () => {
+    const result = runRunnerArgs(["--unknown"]);
+    expectCode(result, "E_USAGE");
+  });
+
+  test("malformed manifest JSON is E_MANIFEST_JSON", () => {
+    const dir = join(root, "manifests");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, "malformed.json");
+    writeFileSync(path, "{ not json");
+    const result = runRunner(baseRepo, path);
+    expectCode(result, "E_MANIFEST_JSON");
+  });
+
+  test("a non-string field is E_INVALID_FIELD", () => {
+    const result = runRunner(
+      baseRepo,
+      writeRawManifest("invalid-field", { version: 1, entries: [{ ...entry(), id: 5 }] }),
+    );
+    expectCode(result, "E_INVALID_FIELD");
+  });
+
+  test("an empty entries array is E_NO_ENTRIES", () => {
+    const result = runRunner(baseRepo, writeRawManifest("no-entries", { version: 1, entries: [] }));
+    expectCode(result, "E_NO_ENTRIES");
+  });
+
+  test("a missing source file is E_FILE_MISSING", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("file-missing", [entry({ file: "src/missing.ts" })]),
+    );
+    expectCode(result, "E_FILE_MISSING");
+  });
+
+  test("a non-repository is E_NOT_GIT", () => {
+    const notGit = join(root, "not-git");
+    mkdirSync(notGit, { recursive: true });
+    const result = runRunner(notGit, writeManifest("not-git", [entry()]));
+    expectCode(result, "E_NOT_GIT");
+  });
+
+  test("a failed install is E_INSTALL", () => {
+    const result = runRunner(baseRepo, writeManifest("install-fail", [entry()]), {
+      PATH: `${installFailBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_INSTALL");
+  });
+
+  test("a truncated report with a matching testcase is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("truncated", [entry()]), {
+      PATH: `${truncatedBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
   });
 });

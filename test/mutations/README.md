@@ -36,7 +36,7 @@ Unknown fields at either level are refused. Every field is required.
 | `old` | non-empty; occurs exactly once in `file` |
 | `new` | differs from `old` |
 | `profile` | `integration` or `unit-isolated`; no shell |
-| `suite` | repo-relative path to a regular file |
+| `suite` | repo-relative path to a regular file; every component from the copy root is checked with `lstat`, no component may be a symlink, and the resolved path must be inside the copy |
 | `test` | see the name-filter rule below |
 | `expect` | at least 12 characters; must appear in the target failure message |
 
@@ -84,7 +84,7 @@ Per entry, in a fresh copy under the runner's temporary directory:
 4. Focused run passes again.
 5. Apply `old` → `new`, rebuild, focused run fails with `expect`.
 6. Restore the saved bytes, rebuild, focused run passes.
-7. The copy's tracked and untracked paths are clean.
+7. Every tracked path in the working tree and the index matches the copy's initial commit, and no non-ignored untracked files exist. Ignored paths such as build outputs are outside this check.
 
 Build and test phases receive only `PATH`, `CI`, and a per-entry `HOME` and
 `TMPDIR` inside the scratch. The offline install reads Bun's package cache from
@@ -106,8 +106,31 @@ these codes:
 `E_MUTATION_SURVIVED`, `E_PRISTINE_FAIL`, `E_RESIDUE`, `E_DIRTY_RESTORE`,
 `E_RESTORE_FAIL`.
 
+## Codes without a self-test
+
+`E_COPY`: the self-tests cannot make `git archive`, `tar`, or `git init` fail without faking the OS.
+
 ## Self-tests
 
 `test/mutations-selftest/mutations-selftest.test.ts` runs the runner against
 fixture repositories under `test/mutations-selftest/fixtures/` and asserts the
-named code for every class above.
+named code for every other code above.
+
+The cases include:
+
+- a timeout in the second pristine run, the mutated run, and the restored run
+  is `E_TIMEOUT`
+- a suite reached through a symlinked parent is `E_SUITE`
+- a staged edit during the restored run is `E_RESIDUE`
+- build and test children receive only `PATH`, `CI`, and the per-entry `HOME`
+  and `TMPDIR`; ambient variables are absent in both
+- a failing restored run is `E_RESTORE_FAIL`
+- two manifest files are both loaded
+- a test name with regex metacharacters selects only itself
+- the per-copy install runs with `--offline`
+- each entry gets a fresh copy
+- a nested describe name is accepted
+- a truncated report with a matching testcase is `E_UNPARSEABLE_REPORT`
+- `E_EXPECT_PRESENT`, `E_FAILURE_TYPE`, `E_PRISTINE_FAIL`, `E_USAGE`,
+  `E_MANIFEST_JSON`, `E_INVALID_FIELD`, `E_NO_ENTRIES`, `E_FILE_MISSING`,
+  `E_NOT_GIT`, and `E_INSTALL` each have a case

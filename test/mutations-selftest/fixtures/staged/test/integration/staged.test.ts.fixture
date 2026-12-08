@@ -1,0 +1,17 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { expect, test } from "bun:test";
+import { add } from "../../src/math.ts";
+
+test("math adds numbers", () => {
+  mkdirSync("dist", { recursive: true });
+  const path = "dist/staged-count";
+  const n = existsSync(path) ? Number(readFileSync(path, "utf8")) : 0;
+  writeFileSync(path, String(n + 1));
+  expect(add(2, 3)).toBe(5);
+  if (n === 3) {
+    appendFileSync("src/other.ts", "\n// staged after restore\n");
+    const added = spawnSync("git", ["add", "src/other.ts"], { encoding: "utf8" });
+    if (added.status !== 0) throw new Error("git add failed: " + added.stderr);
+  }
+});
