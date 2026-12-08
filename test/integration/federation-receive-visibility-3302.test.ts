@@ -4,8 +4,10 @@
  * A paired peer pushes Memory records to POST /FederationSync. A record that
  * creates a row stores its explicit private/shared visibility, else the
  * durability default. An update of an existing row keeps the stored visibility
- * when the record carries none. A record with an invalid explicit visibility,
- * or a receive that would store ephemeral and shared, is skipped by name.
+ * when the record carries none. A record that passes the classification,
+ * signature, principal and expiry checks and carries an invalid explicit
+ * visibility, or whose stored values would be ephemeral and shared, is skipped
+ * by name.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";

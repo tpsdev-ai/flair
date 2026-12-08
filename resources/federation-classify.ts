@@ -82,7 +82,8 @@ export type SkipReason =
   | "id_mismatch"
   | "invalid_expiry"
   // #3302 slice 3: a received Memory record whose explicit visibility is not
-  // private or shared, or an ephemeral record carrying shared, is not merged.
+  // private or shared, or a receive that would store ephemeral and shared, is
+  // not merged.
   | "invalid_visibility"
   | "ephemeral_shared_not_federated"
   // Emitted by FederationSync.post when row confirmation fails for a planned
