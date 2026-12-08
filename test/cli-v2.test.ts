@@ -422,6 +422,7 @@ describe("local init admin password handling", () => {
   const DEFAULT_PORTS = [19926, 19925, 9926, 9925];
   const defaultServers: Server[] = [];
   const defaultPortRequests: { port: number; method: string; url: string }[] = [];
+  const defaultPortConnections: number[] = [];
 
   beforeAll(async () => {
     for (const port of DEFAULT_PORTS) {
@@ -431,6 +432,7 @@ describe("local init admin password handling", () => {
           res.writeHead(500, { "Content-Type": "text/plain" });
           res.end("unexpected request to default port");
         });
+        srv.on("connection", () => defaultPortConnections.push(port));
         await new Promise<void>((resolve, reject) => {
           srv.listen(port, "127.0.0.1", () => resolve());
           srv.on("error", reject);
@@ -476,13 +478,15 @@ describe("local init admin password handling", () => {
     opsPort = ports.opsPort;
     await assertPortsFree(httpPort, opsPort);
     defaultPortRequests.length = 0;
+    defaultPortConnections.length = 0;
   });
 
   afterEach(() => {
     try {
-      // Only requests to default-port mocks bound by this suite are observed;
+      // Only connections to default-port mocks bound by this suite are observed;
       // occupied default ports are not covered.
       expect(defaultPortRequests).toHaveLength(0);
+      expect(defaultPortConnections).toHaveLength(0);
     } finally {
       for (const key of Object.keys(process.env)) if (!(key in oldEnv)) delete process.env[key];
       for (const [key, value] of Object.entries(oldEnv)) process.env[key] = value;
