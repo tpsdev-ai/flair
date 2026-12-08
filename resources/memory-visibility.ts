@@ -50,6 +50,31 @@ export function defaultVisibilityForDurability(durability: unknown): "private" |
   return durability === "permanent" || durability === "persistent" ? "shared" : "private";
 }
 
+/**
+ * The visibility a write that CREATES a Memory row stores. An explicit private
+ * or shared value on the record is kept; otherwise a valid private or shared
+ * value on the prior row is carried; otherwise the durability-keyed default
+ * applies. `null` and any unrecognised value count as omitted on the record.
+ * Mutates `record.visibility` and returns the stamped value.
+ */
+export function stampCreateVisibility(
+  record: Record<string, any>,
+  prior?: Record<string, any> | null,
+): "private" | "shared" {
+  const written = record.visibility;
+  if (typeof written === "string" && (WRITABLE_VISIBILITIES as readonly string[]).includes(written)) {
+    return written as "private" | "shared";
+  }
+  const stored = prior?.visibility;
+  if (typeof stored === "string" && (WRITABLE_VISIBILITIES as readonly string[]).includes(stored)) {
+    record.visibility = stored;
+    return stored as "private" | "shared";
+  }
+  const fallback = defaultVisibilityForDurability(record.durability);
+  record.visibility = fallback;
+  return fallback;
+}
+
 /** True only when visibility is the literal string "private". Null, undefined,
  *  "shared", or any other value are all non-private (see migration invariant
  *  above) — never invert this to an allowlist of "shared". */

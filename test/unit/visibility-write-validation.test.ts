@@ -185,14 +185,15 @@ describe("the visibility guard stays wired into the write paths (post, put, patc
     expect(calls.length).toBe(3);
   });
 
-  test("every durability-default site is preceded by a guard", () => {
-    // The failure this catches: someone adds a third write path with a
-    // durability default and forgets the guard. Counting both and comparing is
+  test("every create-visibility stamp has a guard", () => {
+    // The failure this catches: someone adds an additional write path that stamps a
+    // create default and forgets the guard. Counting both and comparing is
     // what makes a NEW unguarded path fail rather than pass unnoticed.
-    const defaults = src.match(/defaultVisibilityForDurability\(content\.durability\)/g) ?? [];
+    const defaults = src.match(/defaultVisibilityForDurability\(content\.durability\)|stampCreateVisibility\(content/g) ?? [];
     const guards = src.match(/assertValidVisibility\(content\.visibility\)/g) ?? [];
     // Each of post(), put() and a creating patch() has both a guard and a
-    // default site.
+    // stamp site.
+    expect(defaults.length).toBe(3);
     expect(guards.length).toBe(defaults.length);
   });
 

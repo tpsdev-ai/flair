@@ -1,6 +1,7 @@
 import { isEmptyEmbedding, normalizeEmptyEmbedding } from "./memory-embedding-value.js";
 import { discardSuppliedVector, suppliedVectorFlags } from "./memory-supplied-vector.js";
 import { databases } from "harper";
+import * as harper from "harper";
 import { randomUUID } from "node:crypto";
 import { isOperatorSeedPut, redactMemoryWrite, redactSkillWrite, storedMemoryText, suppliedMemoryTextFields, suppliedStoredTextFields, type StoredMemoryText, type StoredTextField } from "./memory-redaction.js";
 import { REDACTION_RULES, buildFromAllowlist, storageResult, withheldWriteResult, writeResultResponse, type FieldRules } from "./memory-write-response.js";
@@ -19,7 +20,7 @@ import { invalidEntitiesResponse } from "./entity-vocab.js";
 import { checkRateLimit, rateLimitResponse } from "./rate-limiter.js";
 import { resolveAllowedOwners } from "./memory-read-scope.js";
 import { isOpenLiveRow } from "../src/lib/open-live-row.js";
-import { assertValidVisibility, assertVisibilityAllowedForDurability, defaultVisibilityForDurability, PRIVATE_VISIBILITY, SHARED_VISIBILITY, stampEphemeralPrivate } from "./memory-visibility.js";
+import { assertValidVisibility, assertVisibilityAllowedForDurability, stampCreateVisibility, PRIVATE_VISIBILITY, SHARED_VISIBILITY, stampEphemeralPrivate } from "./memory-visibility.js";
 import { validateHostSource } from "./host-source.js";
 import {
   buildPointerRow,
@@ -473,7 +474,7 @@ async function verifyWrittenRow(
   identity: { expectedToken: unknown },
   fields: readonly string[] = POSTCOMMIT_VERIFY_FIELDS,
   checked?: { readonly exactFields: readonly string[] },
-): Promise<{ mismatch?: boolean; unknown?: boolean }> {
+): Promise<{ mismatch?: boolean; unknown?: boolean; row?: any }> {
   const id = declared?.id ?? fallbackId;
   if (id === undefined || id === null) return { unknown: true };
   let row: any;
@@ -500,7 +501,7 @@ async function verifyWrittenRow(
       if (staged !== undefined && !sameDeclaredField(row[field], staged)) return { mismatch: true };
     }
   }
-  return {};
+  return { row };
 }
 
 /** Attempts of an ordinary, non-skill Memory DELETE whose removal did not land. */
@@ -527,6 +528,38 @@ function deleteCompensationFailure(message: string): Response {
     JSON.stringify({ error: "delete_compensation_failed", message }),
     { status: 500, headers: { "content-type": "application/json" } },
   );
+}
+
+/**
+ * Attempts to log the diagnostic evidence a dropped removal carries for the next occurrence:
+ * the attempt transaction's timestamp, the stored entry's version and whether
+ * an uncached read of the id still finds the row. Diagnostics only — it decides
+ * nothing and a failed read must not change the delete's outcome.
+ */
+async function logDroppedRemoval(id: string, attempt: number, txnTime: number | null): Promise<void> {
+  let storedVersion: number | null = null;
+  let uncached = "unreadable";
+  const store = (databases as any).flair?.Memory?.primaryStore;
+  if (typeof store?.getEntry === "function") {
+    try {
+      // PrimaryRocksDatabase.getEntry with uncachedRead reads the store directly;
+      // Memory.get(id, {}) is a fresh CONTEXT and can still answer from the cache.
+      const entry = await store.getEntry(id, { uncachedRead: true });
+      const version = entry?.version;
+      storedVersion = typeof version === "number" && Number.isFinite(version) ? version : null;
+      uncached = entry ? "present" : "absent";
+    } catch {
+      // keep the unknown values; the deletion proceeds as it would without this line.
+    }
+  }
+  const logger = (harper as { logger?: { warn?: (message: string) => void } }).logger;
+  const line = `Memory delete not applied: id=${id} attempt=${attempt}/${DELETE_APPLY_ATTEMPTS} ` +
+    `txnTime=${txnTime ?? "unknown"} storedVersion=${storedVersion ?? "unknown"} uncached=${uncached}`;
+  try {
+    logger?.warn?.(line);
+  } catch {
+    // a throwing logger must not stop the delete.
+  }
 }
 
 function sameDeleteTarget(
@@ -2745,9 +2778,7 @@ export class Memory extends (databases as any).flair.Memory {
         }
       }
 
-    if (content.visibility === undefined || content.visibility === null) {
-      content.visibility = defaultVisibilityForDurability(content.durability);
-    }
+    stampCreateVisibility(content);
 
     // supersedes: optional reference to the ID of the memory this one
     // replaces. Validates shape + cross-agent-write authorization (shared
@@ -3317,8 +3348,8 @@ export class Memory extends (databases as any).flair.Memory {
       // A PATCH that creates a row and names no visibility has no stored
       // visibility to keep, so it stores the durability-keyed default, as
       // post() and a row-creating put() do.
-      if (existingForSkill == null && content.visibility === undefined) {
-        content.visibility = defaultVisibilityForDurability(content.durability);
+      if (existingForSkill == null) {
+        stampCreateVisibility(content, existingForSkill);
       }
       stampEphemeralPrivate(content, existingForSkill?.visibility);
       // flair#2466: this non-re-embed branch refreshes the embedding when the
@@ -3449,6 +3480,9 @@ export class Memory extends (databases as any).flair.Memory {
     const verified = await verifyWrittenRow((databases as any).flair.Memory, staged, (this as any).getId?.(), patched.identity, reembedRequest ? [] : declaredFields, locked ? { exactFields: locked.confirmFields } : undefined);
     if (verified.unknown) return writeOutcomeUnknownFor(content?.id ?? (this as any).getId?.());
     if (verified.mismatch) return storedRowChangedRefusal("Memory");
+    // A verified PATCH passes the stored row to the lexical index hook before it
+    // returns; a ready index applies it at once (as in post() and put()).
+    noteMemoryUpsert(verified.row);
     // A verified re-embed answers with its own response (it declares no text
     // fields, so its check is the row's identity).
     if ((patched as any).reembed) return (patched as any).reembed;
@@ -3869,8 +3903,8 @@ export class Memory extends (databases as any).flair.Memory {
             }
           }
 
-        if (!preExisting && (content.visibility === undefined || content.visibility === null)) {
-          content.visibility = defaultVisibilityForDurability(content.durability);
+        if (!preExisting) {
+          stampCreateVisibility(content, preExisting);
         }
 
         const expiryError = stampEphemeralExpiry(content, preExisting);
@@ -4330,6 +4364,7 @@ export class Memory extends (databases as any).flair.Memory {
     for (let attempt = 1; attempt <= DELETE_APPLY_ATTEMPTS; attempt++) {
       let historyId: string | null = null;
       let pointerBefore: any = null;
+      let attemptTxnTime: number | null = null;
       const outcome = await withOwnedTransaction<DeleteAttempt>(ctx, async (c): Promise<DeleteAttempt> => {
         const deletedId = typeof id === "string" ? id : record?.id;
         if (typeof deletedId !== "string" || !deletedId) return { kind: "absent" };
@@ -4361,6 +4396,10 @@ export class Memory extends (databases as any).flair.Memory {
         pointerBefore = await loadStoredPointer(deletedId, c);
         const d = await (databases as any).flair.Memory.delete(deletedId, c);
         if (d !== true) throw new Error("Memory row delete was not confirmed");
+        // This attempt's transaction timestamp, fixed when its native
+        // transaction was created; the staged delete already read it.
+        const stagedTime = (c as any)?.transaction?.timestamp;
+        attemptTxnTime = typeof stagedTime === "number" && Number.isFinite(stagedTime) && stagedTime > 0 ? stagedTime : null;
         const pointerDenial = await deletePointerRow(deletedId, c);
         if (pointerDenial) return { kind: "response", response: pointerDenial };
         historyId = await recordMemoryDeletion({
@@ -4383,7 +4422,9 @@ export class Memory extends (databases as any).flair.Memory {
         break;
       }
       // Still stored: the removal was dropped while this attempt's history and
-      // pointer writes landed. Undo them before the next attempt.
+      // pointer writes landed. Record diagnostic evidence before undoing them,
+      // then undo.
+      await logDroppedRemoval(targetId, attempt, attemptTxnTime);
       const compensation = await compensateDroppedRemoval(targetId, historyId, pointerBefore, ctx);
       if (compensation) return compensation;
       if (attempt < DELETE_APPLY_ATTEMPTS) {
