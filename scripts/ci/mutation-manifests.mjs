@@ -169,14 +169,8 @@ function extractHead(repo, destination, scratch) {
 function initCopyRepo(copy) {
   const init = git(["init", "-q"], copy, 120_000);
   if (init.status !== 0) fail("E_COPY", `git init failed: ${init.stderr.trim()}`);
-  const email = git(["config", "user.email", "mutation-runner@example.test"], copy, 120_000);
-  if (email.status !== 0) fail("E_COPY", `git config failed: ${email.stderr.trim()}`);
-  const name = git(["config", "user.name", "mutation runner"], copy, 120_000);
-  if (name.status !== 0) fail("E_COPY", `git config failed: ${name.stderr.trim()}`);
   const add = git(["add", "-A"], copy, 300_000);
   if (add.status !== 0) fail("E_COPY", `git add failed: ${add.stderr.trim()}`);
-  const commit = git(["commit", "-q", "-m", "pristine", "--no-gpg-sign"], copy, 120_000);
-  if (commit.status !== 0) fail("E_COPY", `git commit failed: ${commit.stderr.trim()}`);
 }
 
 function exactFields(object, fields, where) {
@@ -467,9 +461,13 @@ function checkMutatedRun(entry, run, report) {
 }
 
 function residuePaths(copy) {
-  const status = git(["status", "--porcelain", "-uall"], copy, 120_000);
-  if (status.status !== 0) fail("E_COPY", `git status failed: ${status.stderr.trim()}`);
-  return status.stdout.trim();
+  const modified = git(["diff", "--name-only", "--"], copy, 120_000);
+  if (modified.status !== 0) fail("E_COPY", `git diff failed: ${modified.stderr.trim()}`);
+  const untracked = git(["ls-files", "--others", "--exclude-standard"], copy, 120_000);
+  if (untracked.status !== 0) fail("E_COPY", `git ls-files failed: ${untracked.stderr.trim()}`);
+  return [...modified.stdout.split("\n"), ...untracked.stdout.split("\n")].filter(Boolean)
+    .map((path) => `changed ${path}`)
+    .join("\n");
 }
 
 function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
@@ -576,6 +574,9 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     const restoredTarget = singleTarget(report4, entry);
     if (restoredTarget.failure) {
       fail("E_RESTORE_FAIL", `${entry.id}: restore run failed: ${restoredTarget.failure.message ?? restoredTarget.failure.type}`);
+    }
+    if (report4.decoded.includes(entry.expect)) {
+      fail("E_EXPECT_PRESENT", `${entry.id}: restore report contains the expected failure text`);
     }
 
     started = process.hrtime.bigint();
