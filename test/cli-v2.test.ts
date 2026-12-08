@@ -93,6 +93,28 @@ function stopServer(server: Server): Promise<void> {
   return new Promise((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
 }
 
+async function listenDefaultPortMock(
+  requestedPort: number,
+  requests: { port: number; method: string; url: string }[],
+  connections: number[],
+): Promise<Server> {
+  let port = requestedPort;
+  const server = createServer((req, res) => {
+    requests.push({ port, method: req.method ?? "GET", url: req.url ?? "/" });
+    res.writeHead(500, { "Content-Type": "text/plain" });
+    res.end("unexpected request to default port");
+  });
+  server.on("connection", () => connections.push(port));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(requestedPort, "127.0.0.1", () => {
+      port = (server.address() as any).port;
+      resolve();
+    });
+  });
+  return server;
+}
+
 function jsonRes(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(data));
@@ -422,19 +444,12 @@ describe("local init admin password handling", () => {
   const DEFAULT_PORTS = [19926, 19925, 9926, 9925];
   const defaultServers: Server[] = [];
   const defaultPortRequests: { port: number; method: string; url: string }[] = [];
+  const defaultPortConnections: number[] = [];
 
   beforeAll(async () => {
     for (const port of DEFAULT_PORTS) {
       try {
-        const srv = createServer((req, res) => {
-          defaultPortRequests.push({ port, method: req.method ?? "GET", url: req.url ?? "/" });
-          res.writeHead(500, { "Content-Type": "text/plain" });
-          res.end("unexpected request to default port");
-        });
-        await new Promise<void>((resolve, reject) => {
-          srv.listen(port, "127.0.0.1", () => resolve());
-          srv.on("error", reject);
-        });
+        const srv = await listenDefaultPortMock(port, defaultPortRequests, defaultPortConnections);
         defaultServers.push(srv);
       } catch {
         // Port may already be in use; skip binding mock
@@ -476,17 +491,35 @@ describe("local init admin password handling", () => {
     opsPort = ports.opsPort;
     await assertPortsFree(httpPort, opsPort);
     defaultPortRequests.length = 0;
+    defaultPortConnections.length = 0;
   });
 
   afterEach(() => {
     try {
-      // Only requests to default-port mocks bound by this suite are observed;
+      // Only connections to default-port mocks bound by this suite are observed;
       // occupied default ports are not covered.
       expect(defaultPortRequests).toHaveLength(0);
+      expect(defaultPortConnections).toHaveLength(0);
     } finally {
       for (const key of Object.keys(process.env)) if (!(key in oldEnv)) delete process.env[key];
       for (const [key, value] of Object.entries(oldEnv)) process.env[key] = value;
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("records a raw TCP connection to a default-port mock without an HTTP request", async () => {
+    const requests: { port: number; method: string; url: string }[] = [];
+    const connections: number[] = [];
+    const server = await listenDefaultPortMock(0, requests, connections);
+    const port = (server.address() as any).port;
+    const connectionObserved = new Promise<void>((resolve) => server.once("connection", resolve));
+    try {
+      expect(await localPortState(port, "127.0.0.1")).toBe("listening");
+      await connectionObserved;
+      expect(connections).toEqual([port]);
+      expect(requests).toEqual([]);
+    } finally {
+      await stopServer(server);
     }
   });
 

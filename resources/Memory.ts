@@ -20,7 +20,7 @@ import { invalidEntitiesResponse } from "./entity-vocab.js";
 import { checkRateLimit, rateLimitResponse } from "./rate-limiter.js";
 import { resolveAllowedOwners } from "./memory-read-scope.js";
 import { isOpenLiveRow } from "../src/lib/open-live-row.js";
-import { assertValidVisibility, assertVisibilityAllowedForDurability, defaultVisibilityForDurability, PRIVATE_VISIBILITY, SHARED_VISIBILITY, stampEphemeralPrivate } from "./memory-visibility.js";
+import { assertValidVisibility, assertVisibilityAllowedForDurability, stampCreateVisibility, PRIVATE_VISIBILITY, SHARED_VISIBILITY, stampEphemeralPrivate } from "./memory-visibility.js";
 import { validateHostSource } from "./host-source.js";
 import {
   buildPointerRow,
@@ -2778,9 +2778,7 @@ export class Memory extends (databases as any).flair.Memory {
         }
       }
 
-    if (content.visibility === undefined || content.visibility === null) {
-      content.visibility = defaultVisibilityForDurability(content.durability);
-    }
+    stampCreateVisibility(content);
 
     // supersedes: optional reference to the ID of the memory this one
     // replaces. Validates shape + cross-agent-write authorization (shared
@@ -3350,8 +3348,8 @@ export class Memory extends (databases as any).flair.Memory {
       // A PATCH that creates a row and names no visibility has no stored
       // visibility to keep, so it stores the durability-keyed default, as
       // post() and a row-creating put() do.
-      if (existingForSkill == null && content.visibility === undefined) {
-        content.visibility = defaultVisibilityForDurability(content.durability);
+      if (existingForSkill == null) {
+        stampCreateVisibility(content, existingForSkill);
       }
       stampEphemeralPrivate(content, existingForSkill?.visibility);
       // flair#2466: this non-re-embed branch refreshes the embedding when the
@@ -3905,8 +3903,8 @@ export class Memory extends (databases as any).flair.Memory {
             }
           }
 
-        if (!preExisting && (content.visibility === undefined || content.visibility === null)) {
-          content.visibility = defaultVisibilityForDurability(content.durability);
+        if (!preExisting) {
+          stampCreateVisibility(content, preExisting);
         }
 
         const expiryError = stampEphemeralExpiry(content, preExisting);
