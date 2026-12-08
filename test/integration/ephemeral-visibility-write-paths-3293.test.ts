@@ -1,6 +1,6 @@
 // flair#3293 — real Harper: the visibility a Memory row is stored with when
 // patch() or put() writes it as ephemeral without one, and the visibility
-// backfill on a row patch() creates.
+// backfill on a row written with no visibility.
 //
 // Rows "with no stored visibility" are inserted through the operations API.
 // The visibility backfill also stamps such rows, so each test that relies on
@@ -194,6 +194,39 @@ describe("flair#3293: the stored visibility of ephemeral rows written by patch()
     await expectNoCycleSinceBoot();
   }, 60_000);
 
+  test("a patch() that creates a standard row with visibility omitted stores private", async () => {
+    const id = `patch-create-standard-${randomUUID()}`;
+    const res = await call("PATCH", `/Memory/${id}`, { agentId: OWNER.id, content: "standard note created by patch", durability: "standard" }, ADMIN);
+    expect(res.status, res.text).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    expect((await call("GET", `/Memory/${id}`, undefined, OTHER)).status).toBe(404);
+    await expectNoCycleSinceBoot();
+  }, 60_000);
+
+  test("a patch() that creates a persistent row with visibility omitted stores shared", async () => {
+    const id = `patch-create-persistent-${randomUUID()}`;
+    const res = await call("PATCH", `/Memory/${id}`, { agentId: OWNER.id, content: "persistent note created by patch", durability: "persistent" }, ADMIN);
+    expect(res.status, res.text).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("shared");
+    await expectNoCycleSinceBoot();
+  }, 60_000);
+
+  test("a patch() that creates a row with durability and visibility omitted stores private", async () => {
+    const id = `patch-create-no-durability-${randomUUID()}`;
+    const res = await call("PATCH", `/Memory/${id}`, { agentId: OWNER.id, content: "note created by patch" }, ADMIN);
+    expect(res.status, res.text).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    await expectNoCycleSinceBoot();
+  }, 60_000);
+
+  test("control: a patch() that creates a persistent row with visibility private stores private", async () => {
+    const id = `patch-create-private-${randomUUID()}`;
+    const res = await call("PATCH", `/Memory/${id}`, { agentId: OWNER.id, content: "persistent private note created by patch", durability: "persistent", visibility: "private" }, ADMIN);
+    expect(res.status, res.text).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    await expectNoCycleSinceBoot();
+  }, 60_000);
+
   test("control: a POST of an ephemeral row with visibility omitted stores private", async () => {
     const id = `eph-post-${randomUUID()}`;
     const res = await call("POST", "/Memory", { id, agentId: OWNER.id, content: "ephemeral entry by post", durability: "ephemeral" }, OWNER);
@@ -212,14 +245,10 @@ describe("flair#3293: the stored visibility of ephemeral rows written by patch()
   }, 60_000);
 });
 
-describe("flair#3293: the visibility backfill on a row patch() creates", () => {
-  test("the row carries its id, the follow-up backfill stamps it, and the run completes", async () => {
-    const id = `std-patch-create-${randomUUID()}`;
-    const res = await call("PATCH", `/Memory/${id}`, { agentId: OWNER.id, content: "standard note created by patch", durability: "standard" }, ADMIN);
-    expect(res.status, res.text).toBeLessThan(300);
-    const created = await stored(id);
-    expect(created?.id).toBe(id);
-    expect(created?.visibility).toBeUndefined();
+describe("flair#3293: the visibility backfill", () => {
+  test("the follow-up backfill stamps a standard row written with no visibility and the run completes", async () => {
+    const id = `std-backfill-${randomUUID()}`;
+    await insertRowWithoutVisibility(id);
     await expectNoCycleSinceBoot();
 
     const state = await awaitMigrationStateFile({

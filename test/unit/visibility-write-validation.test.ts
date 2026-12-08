@@ -180,8 +180,8 @@ describe("the visibility guard stays wired into the write paths (post, put, patc
 
   test("it is called once per write path — post(), put() and patch()", () => {
     const calls = src.match(/assertValidVisibility\(content\.visibility\)/g) ?? [];
-    // post() and put() each have a default-visibility site and a guard; patch()
-    // merges (no default) but still validates a present value. REST reaches all three.
+    // post(), put() and patch() each have a default-visibility site for a row
+    // they create and a guard; an updating patch() merges.
     expect(calls.length).toBe(3);
   });
 
@@ -191,8 +191,9 @@ describe("the visibility guard stays wired into the write paths (post, put, patc
     // what makes a NEW unguarded path fail rather than pass unnoticed.
     const defaults = src.match(/defaultVisibilityForDurability\(content\.durability\)/g) ?? [];
     const guards = src.match(/assertValidVisibility\(content\.visibility\)/g) ?? [];
-    // patch() has a guard but no default site (it merges), so guards = defaults + 1.
-    expect(guards.length).toBe(defaults.length + 1);
+    // Each of post(), put() and a creating patch() has both a guard and a
+    // default site.
+    expect(guards.length).toBe(defaults.length);
   });
 
   test("the flair#1257 ephemeral-private guard is wired into all three write paths", () => {

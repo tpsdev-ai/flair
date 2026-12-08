@@ -3167,7 +3167,9 @@ export class Memory extends (databases as any).flair.Memory {
       if (denial) return denial;
       // Preserve stored visibility on updates before applying write policy: a
       // null is no change (PATCH merges), and a present value goes through the
-      // same validator and ephemeral-tier guard as put().
+      // same validator and ephemeral-tier guard as put(). A PATCH that creates
+      // a row stores the durability-keyed default when the body names none
+      // (below, before stampEphemeralPrivate).
       if (content && "visibility" in content && content.visibility == null) delete content.visibility;
       if (content && (content.visibility !== undefined || content.durability !== undefined)) {
         const durabilityError = assertValidDurability(content.durability);
@@ -3307,6 +3309,12 @@ export class Memory extends (databases as any).flair.Memory {
       dropClientFederationBookkeeping(content);
       const expiryError = stampEphemeralExpiry(content, existingForSkill);
       if (expiryError) return Response.json({ error: "invalid_expiry", message: expiryError }, { status: 400 });
+      // A PATCH that creates a row has no stored visibility to keep, so it
+      // stores the durability-keyed default, as post() and a row-creating
+      // put() do.
+      if (existingForSkill == null && content.visibility === undefined) {
+        content.visibility = defaultVisibilityForDurability(content.durability);
+      }
       stampEphemeralPrivate(content, existingForSkill?.visibility);
       // flair#2466: this non-re-embed branch refreshes the embedding when the
       // body's `content` changes the compared row's text and `embedding` is absent
