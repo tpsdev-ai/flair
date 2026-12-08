@@ -45,8 +45,8 @@
  * pattern (e.g. a minimum server version capability) and whose value happens to
  * match the target release, it can be listed in NON_RELEASE_VERSION_CONSTANTS
  * with a documented rationale so it is not treated as a release declaration site.
- * Listed constants are guarded against staleness: an entry whose identifier no
- * longer exists in its file fails the check.
+ * An entry is stale exactly when discovery, without the allowlist, would not
+ * find that identifier at the expected version in the file.
  *
  * Usage:
  *   node scripts/check-version-sync.mjs             verify against root package.json
@@ -147,8 +147,8 @@ const INVENTORY = new Set([...PACKAGE_JSONS, ...SOURCE_VERSION_FILES.map((f) => 
  *   - identifier: the exact constant/variable name
  *   - reason: documented rationale explaining why this is not a release site
  *
- * An entry whose identifier is not found in its file fails the check (staleness
- * guard), so this list cannot drift or accumulate dead entries.
+ * The same matcher used by discovery determines whether an entry is stale.
+ * Files excluded from discovery and unsupported file types fail closed.
  */
 export const NON_RELEASE_VERSION_CONSTANTS = [];
 
@@ -187,6 +187,14 @@ const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 export const VERSION_DECLARATION =
   /(?:^|\W)['"]?([\w$]*version[\w$]*)['"]?\s*[:=]\s*['"]?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)(?![\d.])/gi;
 
+function expectedVersionIdentifiers(text, expected) {
+  const identifiers = [];
+  for (const match of text.matchAll(VERSION_DECLARATION)) {
+    if (match[2] === expected) identifiers.push(match[1]);
+  }
+  return identifiers;
+}
+
 export function declaresVersion(path, text, expected, nonReleaseConstants = NON_RELEASE_VERSION_CONSTANTS) {
   const normPath = path.replace(/\\/g, "/");
   const allowed = nonReleaseConstants.filter(
@@ -199,11 +207,7 @@ export function declaresVersion(path, text, expected, nonReleaseConstants = NON_
     availableExemptions.set(entry.identifier, (availableExemptions.get(entry.identifier) ?? 0) + 1);
   }
 
-  for (const m of text.matchAll(VERSION_DECLARATION)) {
-    const identifier = m[1];
-    const declared = m[2];
-    if (declared !== expected) continue;
-
+  for (const identifier of expectedVersionIdentifiers(text, expected)) {
     // A documented non-release constant in this file is skipped once per entry.
     const remaining = availableExemptions.get(identifier) ?? 0;
     if (remaining > 0) {
@@ -357,8 +361,7 @@ function write(version) {
   }
 }
 
-const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
-const PARSEABLE_EXTENSIONS = new Set([
+const SUPPORTED_DISCOVERY_EXTENSIONS = new Set([
   ".ts",
   ".tsx",
   ".mts",
@@ -369,144 +372,6 @@ const PARSEABLE_EXTENSIONS = new Set([
   ".cjs",
   ".json",
 ]);
-
-function stripCommentsAndNonVersionStrings(text) {
-  const len = text.length;
-  let out = "";
-  let inLineComment = false;
-  let inBlockComment = false;
-  let inString = false;
-  let stringChar = "";
-
-  for (let idx = 0; idx < len; idx++) {
-    const ch = text[idx];
-    const next = text[idx + 1];
-
-    if (inLineComment) {
-      if (ch === "\n") {
-        inLineComment = false;
-        out += "\n";
-      } else {
-        out += " ";
-      }
-      continue;
-    }
-
-    if (inBlockComment) {
-      if (ch === "*" && next === "/") {
-        inBlockComment = false;
-        out += "  ";
-        idx++;
-      } else {
-        out += ch === "\n" ? "\n" : " ";
-      }
-      continue;
-    }
-
-    if (inString) {
-      if (ch === "\\") {
-        out += "  ";
-        idx++;
-        continue;
-      }
-      if (ch === stringChar) {
-        inString = false;
-        out += '"';
-        continue;
-      }
-      out += " ";
-      continue;
-    }
-
-    if (ch === "/" && next === "/") {
-      inLineComment = true;
-      out += "  ";
-      idx++;
-      continue;
-    }
-
-    if (ch === "/" && next === "*") {
-      inBlockComment = true;
-      out += "  ";
-      idx++;
-      continue;
-    }
-
-    if (ch === '"' || ch === "'") {
-      let j = idx + 1;
-      let s = "";
-      while (j < len && text[j] !== ch && text[j] !== "\n") {
-        if (text[j] === "\\") j++;
-        s += text[j];
-        j++;
-      }
-      if (j < len && text[j] === ch && SEMVER_PATTERN.test(s)) {
-        out += ch + s + ch;
-        idx = j;
-        continue;
-      }
-      inString = true;
-      stringChar = ch;
-      out += '"';
-      continue;
-    }
-
-    if (ch === "`") {
-      let j = idx + 1;
-      while (j < len && text[j] !== "`") {
-        if (text[j] === "\\") j++;
-        j++;
-      }
-      out += '""';
-      for (let k = idx + 1; k < j; k++) {
-        out += text[k] === "\n" ? "\n" : " ";
-      }
-      if (j < len) {
-        idx = j;
-      }
-      continue;
-    }
-
-    out += ch;
-  }
-
-  return out;
-}
-
-export function hasLiveDeclaration(filePath, text, targetIdentifier) {
-  const ext = extname(filePath).toLowerCase();
-  if (!PARSEABLE_EXTENSIONS.has(ext)) {
-    return { supported: false, reason: `unsupported file type "${ext}" for declaration parsing` };
-  }
-
-  if (ext === ".json") {
-    try {
-      const data = JSON.parse(text);
-      const walk = (val) => {
-        if (val === null || typeof val !== "object") return false;
-        if (Array.isArray(val)) return val.some(walk);
-        for (const [k, v] of Object.entries(val)) {
-          if (k === targetIdentifier) {
-            if (typeof v === "string" && SEMVER_PATTERN.test(v)) return true;
-          }
-          if (typeof v === "object" && v !== null && walk(v)) return true;
-        }
-        return false;
-      };
-      return { supported: true, found: walk(data) };
-    } catch (e) {
-      return { supported: false, reason: `failed to parse JSON: ${e.message}` };
-    }
-  }
-
-  const cleaned = stripCommentsAndNonVersionStrings(text);
-  for (const m of cleaned.matchAll(VERSION_DECLARATION)) {
-    if (m[1] === targetIdentifier) {
-      return { supported: true, found: true };
-    }
-  }
-  return { supported: true, found: false };
-}
 
 export function verify(expected, customNonReleaseConstants) {
   const nonReleaseConstants = customNonReleaseConstants ?? NON_RELEASE_VERSION_CONSTANTS;
@@ -528,9 +393,16 @@ export function verify(expected, customNonReleaseConstants) {
     }
   }
 
+  const files = trackedFiles();
+  if (files.length === 0) {
+    console.error("❌ git ls-files returned nothing — this check cannot run, and must not pass silently.");
+    process.exit(1);
+  }
+  const discoveryFiles = new Set(files);
+
   // 2. Non-release constants: staleness guard.
-  // Every entry in nonReleaseConstants must exist in its file; if a constant was
-  // removed, renamed, or its file deleted, fail closed so the list cannot drift.
+  // Use the discovery matcher without exemptions. An entry is stale unless
+  // discovery would find that identifier at the expected version in this file.
   for (const entry of nonReleaseConstants) {
     const normFile = entry.file.replace(/\\/g, "/");
     const absPath = join(REPO_ROOT, normFile);
@@ -541,27 +413,33 @@ export function verify(expected, customNonReleaseConstants) {
       );
       continue;
     }
-    const check = hasLiveDeclaration(normFile, text, entry.identifier);
-    if (!check.supported) {
+    const ext = extname(normFile).toLowerCase();
+    if (isExcluded(normFile)) {
       problems.push(
-        `non-release constant "${entry.identifier}" in ${normFile}: ${check.reason} (${entry.reason})`,
+        `non-release constant "${entry.identifier}" in ${normFile} is excluded from discovery (${entry.reason})`,
       );
       continue;
     }
-    if (!check.found) {
+    if (!discoveryFiles.has(normFile)) {
       problems.push(
-        `stale non-release constant: "${entry.identifier}" was not found in ${normFile} (${entry.reason})`,
+        `non-release constant "${entry.identifier}" in ${normFile} is not in discovery's file list (${entry.reason})`,
+      );
+      continue;
+    }
+    if (!SUPPORTED_DISCOVERY_EXTENSIONS.has(ext)) {
+      problems.push(
+        `non-release constant "${entry.identifier}" in ${normFile}: unsupported file type "${ext}" for version discovery (${entry.reason})`,
+      );
+      continue;
+    }
+    if (!expectedVersionIdentifiers(text, expected).includes(entry.identifier)) {
+      problems.push(
+        `stale non-release constant: discovery found no ${expected} declaration for "${entry.identifier}" in ${normFile} (${entry.reason})`,
       );
     }
   }
 
   // 3. Discovery: nothing off-inventory may declare `expected`.
-  const files = trackedFiles();
-  if (files.length === 0) {
-    console.error("❌ git ls-files returned nothing — this check cannot run, and must not pass silently.");
-    process.exit(1);
-  }
-
   const hits = [];
   const skipped = [];
   for (const path of files) {

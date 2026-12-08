@@ -15,18 +15,6 @@ export function declaresVersion(
   nonReleaseConstants?: NonReleaseVersionConstant[],
 ): boolean;
 
-export interface LiveDeclarationCheck {
-  supported: boolean;
-  found?: boolean;
-  reason?: string;
-}
-
-export function hasLiveDeclaration(
-  filePath: string,
-  text: string,
-  targetIdentifier: string,
-): LiveDeclarationCheck;
-
 export function verify(
   expected: string,
   customNonReleaseConstants?: NonReleaseVersionConstant[],

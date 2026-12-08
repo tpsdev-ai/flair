@@ -211,13 +211,13 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
   });
 
   describe("Staleness guard in verify()", () => {
-    test("staleness fails when entry's only match is in a comment", () => {
+    test("staleness agrees with discovery when the entry appears in a comment", () => {
       const { root, cleanup } = setupScratchTree();
       try {
         mkdirSync(join(root, "src", "rem"), { recursive: true });
         writeFileSync(
           join(root, "src", "rem", "restore.ts"),
-          `// export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";\n/* export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}"; */\n`,
+          `// export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";\n`,
         );
 
         const allowlist = [
@@ -230,16 +230,14 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
 
         const r = runVerify(root, REAL_VERSION, allowlist);
         const out = `${r.stdout}${r.stderr}`;
-        expect(r.status, `verify should fail on comment-only entry. Output: ${out}`).not.toBe(0);
-        expect(out).toContain(
-          'stale non-release constant: "CANDIDATE_LIST_MIN_SERVER_VERSION" was not found in src/rem/restore.ts',
-        );
+        expect(r.status, `verify should use discovery's comment match. Output: ${out}`).toBe(0);
+        expect(out).toContain("consistent across");
       } finally {
         cleanup();
       }
     });
 
-    test("staleness fails when entry's only match is in a fixture string", () => {
+    test("staleness agrees with discovery when the entry appears in a fixture string", () => {
       const { root, cleanup } = setupScratchTree();
       try {
         mkdirSync(join(root, "src", "rem"), { recursive: true });
@@ -258,16 +256,14 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
 
         const r = runVerify(root, REAL_VERSION, allowlist);
         const out = `${r.stdout}${r.stderr}`;
-        expect(r.status, `verify should fail on fixture string entry. Output: ${out}`).not.toBe(0);
-        expect(out).toContain(
-          'stale non-release constant: "CANDIDATE_LIST_MIN_SERVER_VERSION" was not found in src/rem/restore.ts',
-        );
+        expect(r.status, `verify should use discovery's fixture-string match. Output: ${out}`).toBe(0);
+        expect(out).toContain("consistent across");
       } finally {
         cleanup();
       }
     });
 
-    test("staleness fails when entry file type cannot be parsed", () => {
+    test("staleness fails when entry file type cannot be scanned", () => {
       const { root, cleanup } = setupScratchTree();
       try {
         mkdirSync(join(root, "src", "rem"), { recursive: true });
@@ -288,7 +284,7 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
         const out = `${r.stdout}${r.stderr}`;
         expect(r.status, `verify should fail on unparseable file type. Output: ${out}`).not.toBe(0);
         expect(out).toContain(
-          'non-release constant "CANDIDATE_LIST_MIN_SERVER_VERSION" in src/rem/restore.md: unsupported file type ".md" for declaration parsing',
+          'non-release constant "CANDIDATE_LIST_MIN_SERVER_VERSION" in src/rem/restore.md: unsupported file type ".md" for version discovery',
         );
       } finally {
         cleanup();
@@ -316,14 +312,14 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
         const out = `${r.stdout}${r.stderr}`;
         expect(r.status, `verify should fail on longer identifier. Output: ${out}`).not.toBe(0);
         expect(out).toContain(
-          'stale non-release constant: "CANDIDATE_LIST_MIN_SERVER_VERSION" was not found in src/rem/restore.ts',
+          `stale non-release constant: discovery found no ${REAL_VERSION} declaration for "CANDIDATE_LIST_MIN_SERVER_VERSION" in src/rem/restore.ts`,
         );
       } finally {
         cleanup();
       }
     });
 
-    test("staleness passes when a live declaration of the exact identifier exists", () => {
+    test("staleness passes when discovery finds the identifier at the expected version", () => {
       const { root, cleanup } = setupScratchTree();
       try {
         mkdirSync(join(root, "src", "rem"), { recursive: true });
@@ -342,8 +338,33 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
 
         const r = runVerify(root, REAL_VERSION, allowlist);
         const out = `${r.stdout}${r.stderr}`;
-        expect(r.status, `verify should exit 0 on live declaration. Output: ${out}`).toBe(0);
+        expect(r.status, `verify should exit 0 when discovery finds the declaration. Output: ${out}`).toBe(0);
         expect(out).toContain("consistent across");
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("staleness fails when the declaration was removed", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "src", "rem"), { recursive: true });
+        writeFileSync(join(root, "src", "rem", "restore.ts"), "export const supported = true;\n");
+
+        const allowlist = [
+          {
+            file: "src/rem/restore.ts",
+            identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
+            reason: "Removed capability minimum",
+          },
+        ];
+
+        const r = runVerify(root, REAL_VERSION, allowlist);
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `verify should fail after the declaration is removed. Output: ${out}`).not.toBe(0);
+        expect(out).toContain(
+          `stale non-release constant: discovery found no ${REAL_VERSION} declaration for "CANDIDATE_LIST_MIN_SERVER_VERSION" in src/rem/restore.ts`,
+        );
       } finally {
         cleanup();
       }
@@ -366,6 +387,167 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
         expect(out).toContain(
           'non-release constant "SOME_MIN_SERVER_VERSION" in src/rem/nonexistent.ts could not be read or does not exist',
         );
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("an entry in a file excluded from discovery is stale", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "test"), { recursive: true });
+        writeFileSync(
+          join(root, "test", "fixture.ts"),
+          `export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";\n`,
+        );
+
+        const allowlist = [
+          {
+            file: "test/fixture.ts",
+            identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
+            reason: "Test fixture",
+          },
+        ];
+
+        const r = runVerify(root, REAL_VERSION, allowlist);
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `verify should fail when discovery skips the file. Output: ${out}`).not.toBe(0);
+        expect(out).toContain(
+          'non-release constant "CANDIDATE_LIST_MIN_SERVER_VERSION" in test/fixture.ts is excluded from discovery',
+        );
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("staleness agrees with discovery for a regex literal", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "src", "rem"), { recursive: true });
+        writeFileSync(
+          join(root, "src", "rem", "restore.ts"),
+          `const matcher = /CANDIDATE_LIST_MIN_SERVER_VERSION = ${REAL_VERSION}/;\n`,
+        );
+
+        const allowlist = [
+          {
+            file: "src/rem/restore.ts",
+            identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
+            reason: "Scanner agreement fixture",
+          },
+        ];
+
+        const r = runVerify(root, REAL_VERSION, allowlist);
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `verify should use discovery's regex-literal match. Output: ${out}`).toBe(0);
+        expect(out).toContain("consistent across");
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("staleness agrees with discovery for a quoted object key", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "src", "rem"), { recursive: true });
+        writeFileSync(
+          join(root, "src", "rem", "restore.ts"),
+          `const capabilities = { "CANDIDATE_LIST_MIN_SERVER_VERSION": "${REAL_VERSION}" };\n`,
+        );
+
+        const allowlist = [
+          {
+            file: "src/rem/restore.ts",
+            identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
+            reason: "Scanner agreement fixture",
+          },
+        ];
+
+        const r = runVerify(root, REAL_VERSION, allowlist);
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `verify should use discovery's object-key match. Output: ${out}`).toBe(0);
+        expect(out).toContain("consistent across");
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("staleness agrees with discovery for a quote-bearing regex before a fixture string", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "src", "rem"), { recursive: true });
+        writeFileSync(
+          join(root, "src", "rem", "restore.ts"),
+          [
+            `const strip = (value) => value.replace(/'/g, "");`,
+            `const fixture = 'const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";';`,
+          ].join("\n"),
+        );
+
+        const allowlist = [
+          {
+            file: "src/rem/restore.ts",
+            identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
+            reason: "Scanner agreement fixture",
+          },
+        ];
+
+        const r = runVerify(root, REAL_VERSION, allowlist);
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `verify should use discovery's quote-bearing-regex match. Output: ${out}`).toBe(0);
+        expect(out).toContain("consistent across");
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("staleness agrees with discovery for nested template interpolation", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "src", "rem"), { recursive: true });
+        writeFileSync(
+          join(root, "src", "rem", "restore.ts"),
+          'const fixture = `value: ${condition ? `CANDIDATE_LIST_MIN_SERVER_VERSION = "' + REAL_VERSION + '"` : "none"}`;\n',
+        );
+
+        const allowlist = [
+          {
+            file: "src/rem/restore.ts",
+            identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
+            reason: "Scanner agreement fixture",
+          },
+        ];
+
+        const r = runVerify(root, REAL_VERSION, allowlist);
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `verify should use discovery's template-interpolation match. Output: ${out}`).toBe(0);
+        expect(out).toContain("consistent across");
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("staleness agrees with discovery for a ternary", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "src", "rem"), { recursive: true });
+        writeFileSync(
+          join(root, "src", "rem", "restore.ts"),
+          `const candidate = enabled ? CANDIDATE_LIST_MIN_SERVER_VERSION : "${REAL_VERSION}";\n`,
+        );
+
+        const allowlist = [
+          {
+            file: "src/rem/restore.ts",
+            identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
+            reason: "Scanner agreement fixture",
+          },
+        ];
+
+        const r = runVerify(root, REAL_VERSION, allowlist);
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `verify should use discovery's ternary match. Output: ${out}`).toBe(0);
+        expect(out).toContain("consistent across");
       } finally {
         cleanup();
       }
@@ -538,9 +720,13 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
         const symlinkPath = join(root, "symlink-check-version-sync.mjs");
         try {
           symlinkSync(CHECKER_PATH, symlinkPath, "file");
-        } catch {
-          // On environments where symlink creation is not permitted, skip safely
-          return;
+        } catch (error) {
+          // Some platforms prohibit symlink creation for unprivileged users.
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code && ["EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"].includes(code)) {
+            return;
+          }
+          throw error;
         }
 
         const r = spawnSync(
