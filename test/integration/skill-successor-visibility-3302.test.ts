@@ -78,7 +78,16 @@ function skillBody(id: string, content: string, extra: Record<string, unknown> =
   return { id, agentId: OWNER.id, content, trigger: `when ${content} applies`, tags: ["skill"], durability: "persistent", ...extra };
 }
 
-/** Seed a private or shared persistent skill row for OWNER. */
+/** The stored host-pointer row, read by primary key. */
+async function storedPointer(memoryId: string): Promise<Record<string, any> | null> {
+  const rows = await opsCall({ operation: "search_by_id", database: "flair", table: "MemoryHostSource", ids: [memoryId], get_attributes: ["*"] });
+  return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+}
+
+/** Insert a row directly, bypassing the Memory resource (a legacy shape). */
+async function insertMemoryRaw(record: Record<string, any>): Promise<void> {
+  await opsCall({ operation: "insert", database: "flair", table: "Memory", records: [record] });
+}
 async function seedSkill(visibility: "private" | "shared"): Promise<string> {
   const id = `skill-3302-${randomUUID()}`;
   const res = await call("PUT", memPath(id), skillBody(id, `seed ${id}`, { visibility }), OWNER);
@@ -123,9 +132,11 @@ describe("skill successor visibility (real Harper)", () => {
   test("K2: a PUT successor of a private skill with a null visibility stores private", async () => {
     const predecessor = await seedSkill("private");
     const id = `skill-3302-${randomUUID()}`;
-    const res = await call("PUT", memPath(id), skillBody(id, "k2", { supersedes: predecessor, visibility: null }), OWNER);
+    const hostSource = { v: 1, host: "openclaw", kind: "run", id: `run-${randomUUID()}` };
+    const res = await call("PUT", memPath(id), skillBody(id, "k2", { supersedes: predecessor, visibility: null, hostSource, hostSourceScope: "record" }), OWNER);
     expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
     expect((await stored(id))?.visibility).toBe("private");
+    expect((await storedPointer(id))?.scopeAtWrite).toBe("private");
     expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
   }, 120_000);
 
@@ -138,12 +149,60 @@ describe("skill successor visibility (real Harper)", () => {
     expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(200);
   }, 120_000);
 
-  test("K4: an in-place PUT of a private skill stores private", async () => {
+  test("K4: a PUT to P's id that supersedes P creates a successor storing private", async () => {
     const predecessor = await seedSkill("private");
     const res = await call("PUT", memPath(predecessor), skillBody(predecessor, "k4"), OWNER);
     expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
-    expect((await stored(predecessor))?.visibility).toBe("private");
-    expect((await call("GET", memPath(predecessor), undefined, OTHER)).status).toBe(404);
+    const successorId = String(JSON.parse(res.text).id);
+    expect(successorId).not.toBe(predecessor);
+    const successor = await stored(successorId);
+    expect(successor?.id).toBe(successorId);
+    expect(successor?.visibility).toBe("private");
+    expect((await call("GET", memPath(successorId), undefined, OTHER)).status).toBe(404);
+  }, 120_000);
+
+  test("K5: a POST /Memory successor of a private skill with omitted or null visibility stores private", async () => {
+    for (const visibility of [undefined, null]) {
+      const predecessor = await seedSkill("private");
+      const id = `skill-3302-${randomUUID()}`;
+      const extra: Record<string, unknown> = { supersedes: predecessor };
+      if (visibility === null) extra.visibility = null;
+      const res = await call("POST", "/Memory", skillBody(id, `k5 ${String(visibility)}`, extra), OWNER);
+      expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+      expect((await stored(id))?.visibility).toBe("private");
+      expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
+    }
+  }, 180_000);
+
+  test("K6: a same-id re-embed write of a legacy skill with no visibility keeps no visibility", async () => {
+    const id = `skill-3302-legacy-${randomUUID()}`;
+    const content = `legacy ${id}`;
+    const now = new Date().toISOString();
+    // A legacy skill row written directly, with no visibility field.
+    await insertMemoryRaw({ id, agentId: OWNER.id, content, trigger: "when legacy applies", tags: ["skill"], durability: "persistent", archived: false, createdAt: now, updatedAt: now });
+    const res = await call("PUT", memPath(id), { id, agentId: OWNER.id, content, trigger: "when legacy applies", tags: ["skill"], durability: "persistent", embedding: null, embeddingModel: null }, OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    const row = await stored(id);
+    expect(row?.id).toBe(id);
+    expect(Object.prototype.hasOwnProperty.call(row, "visibility")).toBe(false);
+  }, 120_000);
+
+  test("K7: a fresh feed skill with no visibility stores the durability default", async () => {
+    const id = `skill-3302-${randomUUID()}`;
+    const res = await call("POST", "/FeedMemories", skillBody(id, "k7"), OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    // enforceSkillDurability forces persistent, whose default visibility is shared.
+    expect((await stored(id))?.visibility).toBe("shared");
+    expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(200);
+  }, 120_000);
+
+  test("K8: a body-named private visibility wins over a shared predecessor", async () => {
+    const predecessor = await seedSkill("shared");
+    const id = `skill-3302-${randomUUID()}`;
+    const res = await call("PUT", memPath(id), skillBody(id, "k8", { supersedes: predecessor, visibility: "private" }), OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
   }, 120_000);
 
   test("F1: a feed successor of a private skill with no visibility stores private", async () => {

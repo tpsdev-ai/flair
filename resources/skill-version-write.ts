@@ -109,10 +109,24 @@ export function buildSkillSuccessorRow(args: {
   if (!predecessorRow) row.createdAt = typeof base.createdAt === "string" ? base.createdAt : now;
   row.instanceToken = randomUUID();
   enforceSkillDurability(row);
-  // The successor keeps the body's private/shared visibility, else its
-  // predecessor's stored one, else the default for its durability.
-  row.visibility = requestedVisibility as any;
-  stampCreateVisibility(row, predecessorRow);
+  // A same-id write keeps the row's stored visibility: the body's valid
+  // private/shared value if one was named, else the stored value (or absence).
+  // Any write that creates a physical row stamps the create-time value.
+  const samePhysicalId = predecessorRow != null && String(predecessorRow.id) === String(successorId);
+  if (samePhysicalId) {
+    if (requestedVisibility === PRIVATE_VISIBILITY || requestedVisibility === SHARED_VISIBILITY) {
+      row.visibility = requestedVisibility;
+    } else if (Object.prototype.hasOwnProperty.call(predecessorRow, "visibility")) {
+      row.visibility = predecessorRow.visibility;
+    } else {
+      delete row.visibility;
+    }
+  } else {
+    // The successor keeps the body's private/shared visibility, else its
+    // predecessor's stored one, else the default for its durability.
+    row.visibility = requestedVisibility as any;
+    stampCreateVisibility(row, predecessorRow);
+  }
   stripUndeclaredMemoryAttributes(row);
   return row;
 }
