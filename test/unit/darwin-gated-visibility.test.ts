@@ -259,24 +259,43 @@ describe("check-darwin-gated-tests.mjs reads JUnit, not bun stdout (flair#1418)"
   });
 
   test("clean env and CLAUDECODE=1 produce the identical verdict", () => {
-    // Against current main this fails: CLAUDECODE collapses bun's console
-    // reporter, so the second spawn reports every inventoried title absent
-    // while the first reports them skipped (linux) / passed (darwin).
-    const clean = runGate(["--json"], { env: { CLAUDECODE: undefined } });
-    const claude = runGate(["--json"], { env: { CLAUDECODE: "1" } });
-    const cleanVerdict = verdictOf(clean);
-    const claudeVerdict = verdictOf(claude);
-    expect(claudeVerdict).toEqual(cleanVerdict);
-    expect(cleanVerdict.exit).toBe(0);
-    expect(cleanVerdict.ok).toBe(true);
-    expect(cleanVerdict.tests.length).toBeGreaterThanOrEqual(9);
-    const expected = process.platform === "darwin" ? "pass" : "skip";
-    expect(cleanVerdict.tests.every((t) => t.status === expected)).toBe(true);
-    // Budget: this case runs the WHOLE darwin inventory twice, so it scales
-    // with that inventory. At 6be6b907 it took ~50-55 s of a 60 s budget on
-    // macOS; flair#2040's command-level launchd suite (31 darwin-gated cases,
-    // ~24 s per run) pushes it past 60 s. The assertions are unchanged.
-  }, 180_000);
+    // Run both environments against a fixture root, so the comparison costs
+    // the fixture's few tests rather than the repo's whole darwin inventory.
+    const gatedTitles = ["gated alpha", "gated beta", "gated gamma"];
+    const dir = fixture({
+      "test/unit/gated-a.test.ts": [
+        `import { test, expect } from "bun:test";`,
+        `const isDarwin = process.platform === "darwin";`,
+        `test.skipIf(!isDarwin)("gated alpha", () => { expect(true).toBe(true); });`,
+        `test.skipIf(!isDarwin)("gated beta", () => { expect(true).toBe(true); });`,
+        `test("ungated alpha", () => { expect(true).toBe(true); });`,
+        "",
+      ].join("\n"),
+      "test/unit/gated-b.test.ts": [
+        `import { test, expect } from "bun:test";`,
+        `const isDarwin = process.platform === "darwin";`,
+        `test.skipIf(!isDarwin)("gated gamma", () => { expect(true).toBe(true); });`,
+        `test("ungated beta", () => { expect(true).toBe(true); });`,
+        "",
+      ].join("\n"),
+    });
+    try {
+      const clean = runGate(["--json"], { root: dir, env: { CLAUDECODE: undefined } });
+      const claude = runGate(["--json"], { root: dir, env: { CLAUDECODE: "1" } });
+      const cleanVerdict = verdictOf(clean);
+      const claudeVerdict = verdictOf(claude);
+      expect(claudeVerdict).toEqual(cleanVerdict);
+      expect(cleanVerdict.exit).toBe(0);
+      expect(cleanVerdict.ok).toBe(true);
+      expect(cleanVerdict.tests.length).toBe(gatedTitles.length);
+      const expected = process.platform === "darwin" ? "pass" : "skip";
+      expect(cleanVerdict.tests.every((t) => t.status === expected)).toBe(true);
+      expect(cleanVerdict.tests.map((t) => t.title).sort()).toEqual([...gatedTitles].sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // Budget: two gate runs over the fixture; measured ~0.06 s on Linux.
+  }, 15_000);
 
   test("a title bun never registers is absent under both environments", () => {
     // Inventory finds statement-level skipIf; bun does not register a test
