@@ -1,6 +1,6 @@
 /**
- * memory-visibility-writer-coverage.test.ts — every raw Memory write site is
- * classified against the create-visibility rule.
+ * memory-visibility-writer-coverage.test.ts — each file's reported raw Memory
+ * write sites are classified against the create-visibility rule.
  *
  * A Memory row written through a RAW table handle bypasses Memory.post()/put()
  * and patch(), so it must apply the create-visibility stamp itself. This
@@ -173,7 +173,7 @@ test("the detector finds a same-file alias Memory put (self-proof)", () => {
   expect(sites.some((site) => site.kind === "writer" && site.expression === "table.put")).toBe(true);
 });
 
-test("every raw Memory write site under resources/ has a reviewed policy entry with the expected per-file count", () => {
+test("each file's reported raw Memory write sites have a reviewed policy entry with the expected per-file count", () => {
   const detected = enumerateAll();
   const undetectedInPolicy: string[] = [];
   const countMismatch: string[] = [];
