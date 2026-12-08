@@ -372,29 +372,8 @@ function parseAttributes(raw) {
 
 function isCompleteJunit(xml) {
   const source = xml.replace(/^\uFEFF/, "");
-  const skipTrivia = (text) => {
-    let rest = text;
-    for (;;) {
-      const before = rest;
-      rest = rest.replace(/^\s+/, "");
-      if (rest.startsWith("<!--")) {
-        const end = rest.indexOf("-->");
-        if (end === -1) return null;
-        rest = rest.slice(end + 3);
-        continue;
-      }
-      if (rest.startsWith("<?")) {
-        const end = rest.indexOf("?>");
-        if (end === -1) return null;
-        rest = rest.slice(end + 2);
-        continue;
-      }
-      if (rest === before) return rest;
-    }
-  };
-
-  const afterProlog = skipTrivia(source);
-  if (afterProlog === null) return false;
+  const declaration = /^\s*<\?xml\b[^>]*\?>/i.exec(source);
+  const afterProlog = (declaration ? source.slice(declaration[0].length) : source).replace(/^\s+/, "");
   const root = /^<([A-Za-z_][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/.exec(afterProlog);
   if (!root || root[1] !== "testsuites") return false;
 
@@ -431,8 +410,7 @@ function isCompleteJunit(xml) {
       if (stack.pop() !== close[1]) return false;
       index = lt + close[0].length;
       if (stack.length === 0) {
-        const tail = skipTrivia(afterProlog.slice(index));
-        return tail !== null && tail.trim() === "";
+        return afterProlog.slice(index).trim() === "";
       }
       continue;
     }
