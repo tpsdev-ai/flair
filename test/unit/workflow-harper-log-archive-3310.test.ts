@@ -1,6 +1,6 @@
 // flair#3310 — the integration lane exports the Harper log archive and uploads
 // it on failure when an archive exists. Both integration steps set the same directory the upload step
-// names, so a red run carries the logs it produced.
+// names, so a failing job can upload any logs that `stopHarper` archived there.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

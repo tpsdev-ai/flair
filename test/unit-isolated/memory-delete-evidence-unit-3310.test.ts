@@ -1,7 +1,7 @@
 // flair#3310 — the dropped-removal evidence line decides nothing.
 //
 // A Memory DELETE whose removal never lands answers 409 `delete_not_applied`
-// and compensates. The diagnostic line it logs must not change that outcome
+// and compensates. The attempted diagnostic log must not change that outcome
 // when the store read fails, when the store exposes no `getEntry`, or when the
 // logger itself throws. The harness models a dropped removal the way
 // memory-delete-bm25.test.ts does: the row delete returns true without
