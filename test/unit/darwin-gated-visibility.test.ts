@@ -261,13 +261,17 @@ describe("check-darwin-gated-tests.mjs reads JUnit, not bun stdout (flair#1418)"
   test("clean env and CLAUDECODE=1 produce the identical verdict", () => {
     // Run both environments against a fixture root, so the comparison costs
     // the fixture's few tests rather than the repo's whole darwin inventory.
-    const gatedTitles = ["gated alpha", "gated beta", "gated gamma"];
+    const nestedGated = "gated delta & <e> \"f\"";
+    const gatedTitles = ["gated alpha", "gated beta", "gated gamma", nestedGated];
     const dir = fixture({
       "test/unit/gated-a.test.ts": [
-        `import { test, expect } from "bun:test";`,
+        `import { describe, test, expect } from "bun:test";`,
         `const isDarwin = process.platform === "darwin";`,
         `test.skipIf(!isDarwin)("gated alpha", () => { expect(true).toBe(true); });`,
         `test.skipIf(!isDarwin)("gated beta", () => { expect(true).toBe(true); });`,
+        `describe("nested & <group>", () => {`,
+        `  test.skipIf(!isDarwin)(${JSON.stringify(nestedGated)}, () => { expect(true).toBe(true); });`,
+        `});`,
         `test("ungated alpha", () => { expect(true).toBe(true); });`,
         "",
       ].join("\n"),
