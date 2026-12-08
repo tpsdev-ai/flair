@@ -3309,9 +3309,9 @@ export class Memory extends (databases as any).flair.Memory {
       dropClientFederationBookkeeping(content);
       const expiryError = stampEphemeralExpiry(content, existingForSkill);
       if (expiryError) return Response.json({ error: "invalid_expiry", message: expiryError }, { status: 400 });
-      // A PATCH that creates a row has no stored visibility to keep, so it
-      // stores the durability-keyed default, as post() and a row-creating
-      // put() do.
+      // A PATCH that creates a row and names no visibility has no stored
+      // visibility to keep, so it stores the durability-keyed default, as
+      // post() and a row-creating put() do.
       if (existingForSkill == null && content.visibility === undefined) {
         content.visibility = defaultVisibilityForDurability(content.durability);
       }
