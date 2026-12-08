@@ -5,7 +5,7 @@
  * creates a row stores its explicit private/shared visibility, else the
  * durability default. An update of an existing row keeps the stored visibility
  * when the record carries none. A record with an invalid explicit visibility,
- * or an ephemeral record carrying shared, is skipped by name.
+ * or a receive that would store ephemeral and shared, is skipped by name.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -125,7 +125,7 @@ describe("flair#3302 slice 3 — a received Memory record's visibility", () => {
     expect(await signedGet(other, standard), "another agent's GET of the private row").toBe(404);
   }, 60_000);
 
-  it("an update keeps the stored visibility, including an absent one", async () => {
+  it("an update with no visibility keeps the stored visibility, including an absent one", async () => {
     const absent = `frv-upd-absent-${sfx}`;
     const kept = `frv-upd-private-${sfx}`;
     await ops({
@@ -189,18 +189,69 @@ describe("flair#3302 slice 3 — a received Memory record's visibility", () => {
     expect(await readRow(ephemeral), "the ephemeral+shared record created a row").toBeNull();
   }, 60_000);
 
-  it("a relayed record keeps its explicit visibility rather than re-deriving it", async () => {
-    // A hub relays the stamped row as data it already holds. A second Harper
-    // and the CLI push loop are not reachable in this harness, so this is the
-    // nearest observable: the relayed record carries an explicit visibility
-    // that differs from its durability default, and the receive create keeps
-    // the explicit value instead of deriving a new one.
-    const relayed = `frv-relay-${sfx}`;
-    const payload = record(relayed, { content: "relayed row", contentHash: "h-relay", durability: "standard", visibility: "shared" });
+  it("refuses an update whose stored values would be ephemeral and shared", async () => {
+    const omitted = `frv-eph-omitted-${sfx}`;
+    const nullVis = `frv-eph-null-${sfx}`;
+    await ops({
+      operation: "insert", database: "flair", table: "Memory",
+      records: [
+        { id: omitted, agentId: owner.id, content: "original omitted", contentHash: "h-eo", durability: "persistent", visibility: "shared", createdAt: now() },
+        { id: nullVis, agentId: owner.id, content: "original null", contentHash: "h-en", durability: "persistent", visibility: "shared", createdAt: now() },
+      ],
+    });
+
+    const later = new Date(Date.now() + 1000).toISOString();
+    const { status, body } = await push([
+      record(omitted, { content: "updated omitted", contentHash: "h-eo-2", durability: "ephemeral" }, later),
+      record(nullVis, { content: "updated null", contentHash: "h-en-2", durability: "ephemeral", visibility: null }, later),
+    ]);
+    expect(status, JSON.stringify(body)).toBe(200);
+    expect(body.merged, JSON.stringify(body)).toBe(0);
+    expect(body.skippedReasons, JSON.stringify(body)).toEqual({ ephemeral_shared_not_federated: 2 });
+
+    const omittedRow = await readRow(omitted);
+    expect(omittedRow?.durability, "the stored durability changed").toBe("persistent");
+    expect(omittedRow?.visibility, "the stored visibility changed").toBe("shared");
+    expect(omittedRow?.content, "the stored content changed").toBe("original omitted");
+
+    const nullRow = await readRow(nullVis);
+    expect(nullRow?.durability, "the stored durability changed").toBe("persistent");
+    expect(nullRow?.visibility, "the stored visibility changed").toBe("shared");
+    expect(nullRow?.content, "the stored content changed").toBe("original null");
+  }, 60_000);
+
+  it("refuses an update to shared that keeps an ephemeral stored durability", async () => {
+    const id = `frv-eph-priv-${sfx}`;
+    const expiresAt = new Date(Date.now() + 3600_000).toISOString();
+    await ops({
+      operation: "insert", database: "flair", table: "Memory",
+      records: [{ id, agentId: owner.id, content: "original ephemeral", contentHash: "h-ep", durability: "ephemeral", visibility: "private", expiresAt, createdAt: now() }],
+    });
+
+    const later = new Date(Date.now() + 1000).toISOString();
+    const { status, body } = await push([
+      record(id, { content: "updated shared", contentHash: "h-ep-2", visibility: "shared" }, later),
+    ]);
+    expect(status, JSON.stringify(body)).toBe(200);
+    expect(body.merged, JSON.stringify(body)).toBe(0);
+    expect(body.skippedReasons, JSON.stringify(body)).toEqual({ ephemeral_shared_not_federated: 1 });
+
+    const row = await readRow(id);
+    expect(row?.durability, "the stored durability changed").toBe("ephemeral");
+    expect(row?.visibility, "the stored visibility changed").toBe("private");
+    expect(row?.content, "the stored content changed").toBe("original ephemeral");
+  }, 60_000);
+
+  it("a create with an explicit visibility keeps it rather than re-deriving the default", async () => {
+    // A received create carries an explicit visibility that differs from its
+    // durability default; the create stamps the explicit value, not a derived
+    // one. This is a direct push, not a hub-to-spoke relay.
+    const explicit = `frv-explicit-${sfx}`;
+    const payload = record(explicit, { content: "explicit row", contentHash: "h-explicit", durability: "standard", visibility: "shared" });
     const { status, body } = await push([payload]);
     expect(status, JSON.stringify(body)).toBe(200);
     expect(body.merged, JSON.stringify(body)).toBe(1);
-    expect((await readRow(relayed))?.visibility, "the relayed explicit visibility was re-derived").toBe("shared");
-    expect(payload.data.visibility, "the relayed record was mutated").toBe("shared");
+    expect((await readRow(explicit))?.visibility, "the explicit visibility was not kept").toBe("shared");
+    expect(payload.data.visibility, "the received record was mutated").toBe("shared");
   }, 60_000);
 });

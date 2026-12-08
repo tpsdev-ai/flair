@@ -1463,17 +1463,22 @@ export class FederationSync extends Resource {
             return { reason: "invalid_expiry" };
           }
           // #3302 slice 3: a received Memory record's explicit visibility must
-          // be one the writers accept, and an ephemeral record may not carry
-          // shared. Refuse before the merge plan; stampEphemeralExpiry above
-          // carried the stored durability into an update that omits one.
+          // be one the writers accept.
           if (assertValidVisibility(incoming.visibility)) {
             return { reason: "invalid_visibility" };
           }
-          if (assertVisibilityAllowedForDurability(incoming.durability, incoming.visibility)) {
+        }
+        const mergedData = mergeRecord(local, { ...record, data: incoming });
+        if (record.table === "Memory") {
+          // Refuse ephemeral+shared on the values the receive would STORE, not
+          // the incoming fields alone. mergeRecord keeps the stored durability
+          // or visibility when the record carries none (and deletes a null
+          // incoming visibility), so a persistent/shared row updated to
+          // ephemeral is refused here with the stored row unchanged.
+          if (assertVisibilityAllowedForDurability(mergedData.durability, mergedData.visibility)) {
             return { reason: "ephemeral_shared_not_federated" };
           }
         }
-        const mergedData = mergeRecord(local, { ...record, data: incoming });
 
         // ── flair#2359: an inbound Agent row must satisfy the same agent-ID
         // rule as a locally-created one. This raw merge is the receiver's write
