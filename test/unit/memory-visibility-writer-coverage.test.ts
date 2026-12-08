@@ -2,8 +2,9 @@
  * memory-visibility-writer-coverage.test.ts — each file's reported raw Memory
  * write sites are classified against the create-visibility rule.
  *
- * A Memory row written through a RAW table handle bypasses Memory.post()/put()
- * and patch(), so it must apply the create-visibility stamp itself. This
+ * A raw-table write that CREATES a Memory row bypasses Memory.post()/put() and
+ * patch(), so it applies the create-visibility stamp itself or is classified
+ * KNOWN_GAP; raw updates and deletes of existing rows are NON_CREATE. This
  * inventory scans every resource source with `rawTableWriteSites(file, src,
  * "Memory")`: the helper reports a file's Memory handles (direct, aliased,
  * destructured or element access) and its conservative writer sinks —
@@ -30,27 +31,28 @@ import { Glob } from "bun";
 import { readFileSync } from "node:fs";
 import { rawTableWriteSites } from "../helpers/raw-table-writers";
 
-type Classification = "STAMPS" | "INHERITS" | "NON_CREATE" | "EXEMPT" | "KNOWN_GAP" | "DELEGATED" | "READ_HANDLE" | "OTHER_TABLE";
+type Classification = "STAMPS" | "INHERITS" | "NON_CREATE" | "EXEMPT" | "KNOWN_GAP" | "DELEGATED" | "TABLE_HANDLE" | "OTHER_TABLE";
 
 /**
  * STAMPS: the create path applies the create-visibility rule itself.
  * INHERITS: the row's visibility comes from a predecessor the caller resolves.
  * NON_CREATE: the row must already exist (update, delete, merge, counter).
- * EXEMPT: physical snapshot restore or a migration write-back; the backfill
- *   covers its rows.
+ * EXEMPT: the test-only synthetic migration's write-back and the visibility
+ *   backfill's own write-back, which stamps existing rows.
  * KNOWN_GAP: the skill successor builder (slice 2) and federation receive
  *   (slice 3) of #3302.
  * DELEGATED: the write runs through Memory.post()/put(), which applies the
  *   create-visibility rule.
- * READ_HANDLE: a Memory table handle used for reads, with no row write through
- *   it in this file.
+ * TABLE_HANDLE: a Memory table handle the scan reports where it is taken (a
+ *   read, lock or alias handle); the writes made through it in this file are
+ *   classified under their own entries.
  * OTHER_TABLE: a write on another table (or an in-memory map) in a file that
  *   also references Memory, included by the conservative sink enumeration.
  */
 type PolicyEntry = { count: number; classification: Classification; note: string };
 const POLICY: Record<string, PolicyEntry[]> = {
   "resources/AdminMemory.ts": [
-    { count: 1, classification: "READ_HANDLE", note: "read-only admin alias" },
+    { count: 1, classification: "TABLE_HANDLE", note: "read-only admin alias" },
   ],
   "resources/AgentSeed.ts": [
     { count: 1, classification: "STAMPS", note: "POST /AgentSeed raw starter-Memory create" },
@@ -61,93 +63,93 @@ const POLICY: Record<string, PolicyEntry[]> = {
     { count: 2, classification: "OTHER_TABLE", note: "MemoryCandidate identity and status writes" },
   ],
   "resources/Federation.ts": [
-    { count: 2, classification: "READ_HANDLE", note: "Memory handle reads for the sync merge and lock store" },
+    { count: 2, classification: "TABLE_HANDLE", note: "Memory handles for the sync merge and the lock store" },
     { count: 6, classification: "OTHER_TABLE", note: "Instance, PairingToken, Peer and SyncLog control-table writes" },
     { count: 2, classification: "KNOWN_GAP", note: "FederationSync Memory receive merge; #3302 slice 3" },
   ],
   "resources/Memory.ts": [
-    { count: 15, classification: "READ_HANDLE", note: "committed-row reads, per-id lock handles and confirmations" },
-    { count: 3, classification: "STAMPS", note: "cls.create, post() fallback and put() main persist" },
-    { count: 8, classification: "NON_CREATE", note: "supersede/granted/skill closes, patch, re-embed, reindex re-PUT and delete" },
+    { count: 15, classification: "TABLE_HANDLE", note: "committed-row, per-id lock and confirmation handles" },
+    { count: 4, classification: "STAMPS", note: "cls.create, post() fallback, put() main persist and the row-creating patch()" },
+    { count: 7, classification: "NON_CREATE", note: "supersede/granted/skill closes, re-embed, reindex re-PUT and delete" },
   ],
   "resources/MemoryArchive.ts": [
     { count: 1, classification: "DELEGATED", note: "existing row written through Memory.put()" },
   ],
   "resources/MemoryFeed.ts": [
-    { count: 4, classification: "READ_HANDLE", note: "table handles for the write-back, dedup repair and subscription" },
+    { count: 4, classification: "TABLE_HANDLE", note: "table handles for the write-back, dedup repair and subscription" },
     { count: 2, classification: "STAMPS", note: "POST /FeedMemories create/update through the shared write-back helper and its raw put" },
     { count: 1, classification: "NON_CREATE", note: "dedup ephemeral-expiry update" },
   ],
   "resources/MemoryMaintenance.ts": [
-    { count: 2, classification: "READ_HANDLE", note: "Memory and lock handles for archive/expiry" },
+    { count: 2, classification: "TABLE_HANDLE", note: "Memory and lock handles for archive/expiry" },
     { count: 2, classification: "NON_CREATE", note: "expire/archive updates and delete of existing rows" },
     { count: 1, classification: "OTHER_TABLE", note: "MemoryHostSource pointer cascade delete" },
   ],
   "resources/MemoryPurge.ts": [
-    { count: 1, classification: "READ_HANDLE", note: "read handle for the purge target and lineage" },
+    { count: 1, classification: "TABLE_HANDLE", note: "table handle for the purge target and its lineage" },
     { count: 1, classification: "NON_CREATE", note: "physical removal of named rows" },
   ],
   "resources/MemoryReflect.ts": [
-    { count: 3, classification: "READ_HANDLE", note: "source-row reads, the lock handle and the lastReflected patch handle" },
+    { count: 3, classification: "TABLE_HANDLE", note: "source-row reads, the lock handle and the lastReflected patch handle" },
     { count: 1, classification: "NON_CREATE", note: "lastReflected stamp through patchRecord" },
     { count: 1, classification: "OTHER_TABLE", note: "MemoryCandidate draft write" },
   ],
   "resources/MemoryReindex.ts": [
-    { count: 2, classification: "READ_HANDLE", note: "reindex row reads and the lock handle" },
+    { count: 2, classification: "TABLE_HANDLE", note: "reindex row handle and the lock handle" },
     { count: 1, classification: "NON_CREATE", note: "admin reindex re-PUT of an existing row" },
   ],
   "resources/auth-middleware.ts": [
-    { count: 1, classification: "READ_HANDLE", note: "read handle for the embedding backfill" },
+    { count: 1, classification: "TABLE_HANDLE", note: "table handle for the embedding backfill" },
     { count: 1, classification: "NON_CREATE", note: "embedding backfill update write-back" },
   ],
   "resources/bm25-index-service.ts": [
-    { count: 2, classification: "READ_HANDLE", note: "Memory handle handed to the in-process subscription reader" },
+    { count: 2, classification: "TABLE_HANDLE", note: "Memory handle handed to the in-process subscription reader" },
   ],
   "resources/embedding-space-guard.ts": [
-    { count: 1, classification: "READ_HANDLE", note: "vector-space scan alias" },
+    { count: 1, classification: "TABLE_HANDLE", note: "vector-space scan alias" },
   ],
   "resources/health.ts": [
-    { count: 1, classification: "READ_HANDLE", note: "health-check alias" },
+    { count: 1, classification: "TABLE_HANDLE", note: "health-check alias" },
   ],
   "resources/hit-tracking.ts": [
-    { count: 1, classification: "READ_HANDLE", note: "retrievalCount seed read" },
+    { count: 1, classification: "TABLE_HANDLE", note: "retrievalCount seed read" },
     { count: 7, classification: "OTHER_TABLE", note: "MemoryHitStat ledger and in-memory maps" },
   ],
   "resources/migration-boot.ts": [
-    { count: 1, classification: "READ_HANDLE", note: "migration-boot alias" },
+    { count: 1, classification: "TABLE_HANDLE", note: "migration-boot alias" },
   ],
   "resources/migrations/embedding-stamp.ts": [
-    { count: 1, classification: "READ_HANDLE", note: "migration adapter alias" },
+    { count: 1, classification: "TABLE_HANDLE", note: "migration adapter alias" },
     { count: 1, classification: "NON_CREATE", note: "incremental embedding update of an existing row" },
   ],
   "resources/migrations/graph-heal.ts": [
-    { count: 1, classification: "READ_HANDLE", note: "migration adapter alias" },
+    { count: 1, classification: "TABLE_HANDLE", note: "migration adapter alias" },
     { count: 1, classification: "OTHER_TABLE", note: "OrgEvent ledger write" },
   ],
   "resources/migrations/synthetic-test-migration.ts": [
-    { count: 1, classification: "READ_HANDLE", note: "test-only migration adapter alias" },
+    { count: 1, classification: "TABLE_HANDLE", note: "test-only migration adapter alias" },
     { count: 1, classification: "EXEMPT", note: "test-only migration write-back" },
   ],
   "resources/migrations/visibility-backfill.ts": [
-    { count: 2, classification: "READ_HANDLE", note: "visibility backfill aliases" },
+    { count: 2, classification: "TABLE_HANDLE", note: "visibility backfill aliases" },
     { count: 1, classification: "EXEMPT", note: "visibility backfill write-back" },
   ],
   "resources/promotion-stamp.ts": [
-    { count: 2, classification: "READ_HANDLE", note: "promotion row reads and the primary-store lock handle" },
+    { count: 2, classification: "TABLE_HANDLE", note: "promotion row handle and the primary-store lock handle" },
     { count: 2, classification: "NON_CREATE", note: "promotion verdict update and write-back on an existing row" },
   ],
   "resources/skill-version-write.ts": [
-    { count: 3, classification: "READ_HANDLE", note: "skill head reads and lock handles" },
+    { count: 3, classification: "TABLE_HANDLE", note: "skill head and lock handles" },
     { count: 2, classification: "KNOWN_GAP", note: "skill successor builder; #3302 slice 2" },
     { count: 1, classification: "NON_CREATE", note: "close re-apply from a fresh committed read" },
   ],
   "resources/usage-recording.ts": [
-    { count: 2, classification: "READ_HANDLE", note: "usage-counter row and lock handles" },
+    { count: 2, classification: "TABLE_HANDLE", note: "usage-counter row and lock handles" },
     { count: 1, classification: "NON_CREATE", note: "usage counter on an existing row" },
     { count: 1, classification: "OTHER_TABLE", note: "MemoryUsage ledger write" },
   ],
   "resources/write-journal.ts": [
-    { count: 2, classification: "READ_HANDLE", note: "primary-store and lock-store handles" },
+    { count: 2, classification: "TABLE_HANDLE", note: "primary-store and lock-store handles" },
     { count: 2, classification: "OTHER_TABLE", note: "in-memory journal bookkeeping" },
   ],
 };

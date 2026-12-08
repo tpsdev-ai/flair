@@ -186,7 +186,7 @@ describe("the visibility guard stays wired into the write paths (post, put, patc
   });
 
   test("every create-visibility stamp has a guard", () => {
-    // The failure this catches: someone adds a third write path that stamps a
+    // The failure this catches: someone adds an additional write path that stamps a
     // create default and forgets the guard. Counting both and comparing is
     // what makes a NEW unguarded path fail rather than pass unnoticed.
     const defaults = src.match(/defaultVisibilityForDurability\(content\.durability\)|stampCreateVisibility\(content/g) ?? [];
