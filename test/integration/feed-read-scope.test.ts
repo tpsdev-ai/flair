@@ -177,6 +177,25 @@ async function readStatus(agent: TestAgent, path: string, signal?: AbortSignal):
   return res.status;
 }
 
+async function signedJSON(agent: TestAgent, method: string, path: string, body?: Record<string, unknown>): Promise<{ status: number; body: any }> {
+  const headers: Record<string, string> = { Authorization: ed25519Header(agent, method, path) };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(`${harper.httpURL}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let parsed: any = null;
+  try { parsed = text ? JSON.parse(text) : null; } catch { /* non-JSON body */ }
+  return { status: res.status, body: parsed };
+}
+
+async function insertMemoryRaw(record: Record<string, any>): Promise<void> {
+  const res = await adminOp(harper, { operation: "insert", database: "flair", table: "Memory", records: [record] });
+  expect(res.status, `raw insert of ${record.id} returned ${res.status}`).toBe(200);
+}
+
 async function openAs(agent: TestAgent, path: string): Promise<Feed> {
   return openFeed(`${harper.httpURL}${path}`, ed25519Header(agent, "GET", path));
 }
@@ -186,7 +205,12 @@ function memoryFeedCases(phase: string) {
   const ids = {
     aPrivate: `${p}-a-private`,
     aShared: `${p}-a-shared`,
-    aUnset: `${p}-a-unset`, // no visibility field: reads as org-open
+    aUnset: `${p}-a-unset`, // direct row with no visibility field: reads as org-open
+    aFeedStandard: `${p}-a-feed-standard`, // feed create, durability standard, no visibility
+    aFeedOmitted: `${p}-a-feed-omitted`, // feed create, durability omitted, no visibility
+    aFeedPersistent: `${p}-a-feed-persistent`, // feed create, durability persistent, no visibility
+    aFeedUpdateUnset: `${p}-a-feed-update-unset`, // direct row with no visibility, then a feed update
+    aFeedUpdateEphemeral: `${p}-a-feed-update-ephemeral`, // direct row with no visibility, then an ephemeral feed update
     bOwn: `${p}-b-own`, // B's own PRIVATE record
   };
 
@@ -194,8 +218,97 @@ function memoryFeedCases(phase: string) {
     aPrivateIds.add(ids.aPrivate);
     await feedWrite(A, { id: ids.aPrivate, content: `${p} a private v1`, visibility: "private" });
     await feedWrite(A, { id: ids.aShared, content: `${p} a shared v1`, visibility: "shared" });
-    await feedWrite(A, { id: ids.aUnset, content: `${p} a unset v1` });
+    const now = new Date().toISOString();
+    await insertMemoryRaw({
+      id: ids.aUnset,
+      agentId: A.id,
+      content: `${p} a unset v1`,
+      durability: "standard",
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await feedWrite(A, { id: ids.aFeedStandard, content: `${p} a feed standard v1`, durability: "standard" });
+    await feedWrite(A, { id: ids.aFeedOmitted, content: `${p} a feed omitted v1` });
+    await feedWrite(A, { id: ids.aFeedPersistent, content: `${p} a feed persistent v1`, durability: "persistent" });
+    await insertMemoryRaw({
+      id: ids.aFeedUpdateUnset,
+      agentId: A.id,
+      content: `${p} a feed update v1`,
+      durability: "standard",
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await feedWrite(A, { id: ids.aFeedUpdateUnset, content: `${p} a feed update v2` });
+    await insertMemoryRaw({
+      id: ids.aFeedUpdateEphemeral,
+      agentId: A.id,
+      content: `${p} a feed ephemeral update v1`,
+      durability: "standard",
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await feedWrite(A, { id: ids.aFeedUpdateEphemeral, content: `${p} a feed ephemeral update v2`, durability: "ephemeral" });
     await feedWrite(B, { id: ids.bOwn, content: `${p} b own v1`, visibility: "private" });
+  }, 60_000);
+
+  test("an ordinary (non-skill) feed create with no visibility stores the durability default and the reads follow it", async () => {
+    for (const id of [ids.aFeedStandard, ids.aFeedOmitted]) {
+      const own = await signedJSON(A, "GET", `/Memory/${id}`);
+      expect(own.status, `owner GET ${id} → ${own.status}`).toBe(200);
+      expect(own.body?.visibility, `stored visibility of ${id}`).toBe("private");
+      expect(await readStatus(B, `/Memory/${id}`), `another agent's by-id GET ${id}`).toBe(404);
+    }
+
+    const persistent = await signedJSON(A, "GET", `/Memory/${ids.aFeedPersistent}`);
+    expect(persistent.status).toBe(200);
+    expect(persistent.body?.visibility, "stored visibility of a persistent feed create").toBe("shared");
+    const persistentByOther = await signedJSON(B, "GET", `/Memory/${ids.aFeedPersistent}`);
+    expect(persistentByOther.status).toBe(200);
+    expect(persistentByOther.body?.id).toBe(ids.aFeedPersistent);
+
+    const collectionPath = `/Memory/?agentId=${encodeURIComponent(A.id)}`;
+    const collection = await signedJSON(B, "GET", collectionPath);
+    expect(collection.status, `collection GET → ${collection.status}`).toBe(200);
+    const rows: any[] = Array.isArray(collection.body) ? collection.body : (collection.body?.results ?? collection.body ?? []);
+    const collectionIds = new Set(rows.map((row: any) => row.id));
+    expect(collectionIds.has(ids.aFeedStandard)).toBe(false);
+    expect(collectionIds.has(ids.aFeedOmitted)).toBe(false);
+    expect(collectionIds.has(ids.aFeedPersistent)).toBe(true);
+
+    const search = await signedJSON(B, "POST", "/SemanticSearch", { agentId: B.id, limit: 1000 });
+    expect(search.status, `SemanticSearch → ${search.status}`).toBe(200);
+    const searchIds = new Set((search.body?.results ?? []).map((row: any) => row.id));
+    expect(searchIds.has(ids.aFeedStandard)).toBe(false);
+    expect(searchIds.has(ids.aFeedOmitted)).toBe(false);
+    expect(searchIds.has(ids.aFeedPersistent)).toBe(true);
+
+    const updated = await signedJSON(A, "GET", `/Memory/${ids.aFeedUpdateUnset}`);
+    expect(updated.status).toBe(200);
+    expect("visibility" in updated.body, "a feed update keeps an absent stored visibility absent").toBe(false);
+  }, 60_000);
+
+  test("an ephemeral feed update of a row with no visibility stores private and follows the private read scope", async () => {
+    const own = await signedJSON(A, "GET", `/Memory/${ids.aFeedUpdateEphemeral}`);
+    expect(own.status).toBe(200);
+    expect(own.body?.visibility, "stored visibility after an ephemeral feed update").toBe("private");
+    expect(await readStatus(B, `/Memory/${ids.aFeedUpdateEphemeral}`), "another agent's by-id GET").toBe(404);
+
+    const collectionPath = `/Memory/?agentId=${encodeURIComponent(A.id)}`;
+    const collection = await signedJSON(B, "GET", collectionPath);
+    expect(collection.status).toBe(200);
+    const rows: any[] = Array.isArray(collection.body) ? collection.body : (collection.body?.results ?? collection.body ?? []);
+    const collectionIds = new Set(rows.map((row: any) => row.id));
+    expect(collectionIds.has(ids.aFeedUpdateEphemeral)).toBe(false);
+    expect(collectionIds.has(ids.aFeedPersistent), "shared control in the collection").toBe(true);
+
+    const search = await signedJSON(B, "POST", "/SemanticSearch", { agentId: B.id, limit: 1000 });
+    expect(search.status).toBe(200);
+    const searchIds = new Set((search.body?.results ?? []).map((row: any) => row.id));
+    expect(searchIds.has(ids.aFeedUpdateEphemeral)).toBe(false);
+    expect(searchIds.has(ids.aFeedPersistent), "shared control in SemanticSearch").toBe(true);
   }, 60_000);
 
   test("replay at subscribe: B receives its own record and A's org-visible records, never A's private record", async () => {

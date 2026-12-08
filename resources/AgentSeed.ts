@@ -38,7 +38,7 @@ import { noteMemoryUpsert } from "./bm25-index-service.js";
 import { stripUndeclaredMemoryAttributes, stripServerStampedFields } from "./memory-declared-attributes.js";
 import { rejectSkillWritePath } from "./skill-write.js";
 import { stampEphemeralExpiry } from "./memory-durability.js";
-import { defaultVisibilityForDurability } from "./memory-visibility.js";
+import { stampCreateVisibility } from "./memory-visibility.js";
 import { stampOriginatorOnCreate } from "./originator-instance.js";
 import { SKILL_ASSIGNMENT_KEY } from "./skill-provenance.js";
 import { withOwnedTransaction } from "./request-transaction.js";
@@ -262,7 +262,7 @@ export class AgentSeed extends Resource {
           stampEphemeralExpiry(record);
           // the seed is a Memory writer: stamp the durability-keyed visibility
           // default, as Memory.post() and a row-creating Memory.put() do.
-          record.visibility = defaultVisibilityForDurability(record.durability);
+          stampCreateVisibility(record);
           await (databases as any).flair.Memory.put(record, c);
           noteMemoryUpsert(record);
           stagedMemories.push(record);
