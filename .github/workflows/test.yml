@@ -803,6 +803,7 @@ jobs:
           INTEGRATION_REPEATS: ${{ github.event.inputs.integration_repeats || '1' }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
+          FLAIR_HARPER_LOG_ARCHIVE_DIR: ${{ runner.temp }}/harper-logs
         run: |
           repeats="${INTEGRATION_REPEATS}"
           case "$repeats" in ''|*[!0-9]*) repeats=1 ;; esac
@@ -842,12 +843,22 @@ jobs:
       # mcp-client-credentials-e2e, see flair#691). Structurally excluded
       # because `find test/integration` does not match `test/integration-isolated/`.
       - name: Run isolated integration tests
+        env:
+          FLAIR_HARPER_LOG_ARCHIVE_DIR: ${{ runner.temp }}/harper-logs
         run: |
           for f in test/integration-isolated/*.test.ts; do
             echo "::group::$f"
             bun test "$f" || exit 1
             echo "::endgroup::"
           done
+      - name: Upload Harper logs on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: harper-logs-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/harper-logs
+          if-no-files-found: ignore
+          retention-days: 7
       # Single source of truth (#625): derive the Harper Docker image tag from the
       # harper version declared in package.json, so the Docker-based
       # E2E/Playwright validation can never drift behind the Harper that ships to

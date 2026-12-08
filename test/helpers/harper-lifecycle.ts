@@ -1,10 +1,10 @@
 import { spawn, execFileSync, ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import type { AddressInfo, Server } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, cp, mkdir } from "node:fs/promises";
 import { existsSync, rmSync, readdirSync, readFileSync, appendFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   classifyOrphanHarperKill,
@@ -293,6 +293,13 @@ export const HARPER_START_BUDGET_MS = 2 * HARPER_STARTUP_BUDGET_MS;
  * are direct `stopHarper` calls in the hook (not stops a helper makes for it).
  */
 export const HARPER_STOP_BUDGET_MS = 30_000;
+
+/**
+ * Opt-in: `stopHarper` best-effort copies a helper-owned local install's log
+ * directory into this directory before its root is removed; the upload step
+ * ignores a missing archive. Unset, the stop is unchanged.
+ */
+export const HARPER_LOG_ARCHIVE_ENV = "FLAIR_HARPER_LOG_ARCHIVE_DIR";
 
 // `stopHarper`'s own deadline sits a margin below HARPER_STOP_BUDGET_MS. In a
 // hook that makes one stop, or runs its stops concurrently via `stopHarpers`,
@@ -1498,6 +1505,22 @@ export class HarperStopTimeoutError extends Error {
   }
 }
 
+/**
+ * Copy an instance's log directory into `destination` (HARPER_LOG_ARCHIVE_ENV)
+ * before its root is removed. Best effort: a copy failure must not fail a stop.
+ */
+async function archiveHarperLogs(installDir: string, destination: string | undefined): Promise<void> {
+  if (!destination) return;
+  const source = join(installDir, "log");
+  try {
+    if (!existsSync(source)) return;
+    await mkdir(destination, { recursive: true });
+    await cp(source, join(destination, basename(installDir)), { recursive: true, force: true });
+  } catch {
+    // Diagnostics only.
+  }
+}
+
 export async function stopHarper(inst: HarperInstance, opts: StopHarperOptions = {}): Promise<void> {
   if (inst.external) return;
 
@@ -1526,6 +1549,10 @@ export async function stopHarper(inst: HarperInstance, opts: StopHarperOptions =
     // Never remove a directory this instance didn't create (ownsInstallDir
     // false — the caller supplied it and owns its lifecycle), and never remove
     // one the caller explicitly asked to keep.
+    phase = "archive logs";
+    if (inst.installDir && inst.ownsInstallDir) {
+      await archiveHarperLogs(inst.installDir, process.env[HARPER_LOG_ARCHIVE_ENV]);
+    }
     phase = "remove install dir";
     if (inst.installDir && inst.ownsInstallDir && !opts.keepInstallDir) {
       await rm(inst.installDir, { recursive: true, force: true, maxRetries: 4 });
