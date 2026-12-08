@@ -1,0 +1,1 @@
+- **A Memory `PATCH` that reaches its write with a non-object body answers 400 `body_must_be_object`.** A PATCH that cannot take the id's write lock answers 503.
