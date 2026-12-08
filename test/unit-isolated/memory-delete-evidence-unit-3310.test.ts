@@ -92,10 +92,10 @@ beforeEach(() => {
 });
 
 describe("flair#3310 — dropped-removal evidence never changes the DELETE outcome", () => {
-  const cases = [
+  const cases: Array<{ name: string; expectLine: string | null; timestamp?: number; setup(): void }> = [
     {
       name: "the store read throws",
-      logsUnknown: true,
+      expectLine: "storedVersion=unknown uncached=unreadable",
       setup() {
         const lock = memoryLockDouble();
         (databasesMock.flair.Memory as any).primaryStore = {
@@ -106,16 +106,67 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
     },
     {
       name: "the store has no getEntry",
-      logsUnknown: true,
+      expectLine: "storedVersion=unknown uncached=unreadable",
       setup() {
         (databasesMock.flair.Memory as any).primaryStore = memoryLockDouble();
       },
     },
     {
       name: "the logger throws",
-      logsUnknown: false,
+      expectLine: null as string | null,
       setup() {
         (logger as any).warn = () => { throw new Error("logger failed"); };
+      },
+    },
+    {
+      name: "getEntry resolves undefined",
+      expectLine: "storedVersion=unknown uncached=absent",
+      setup() {
+        (databasesMock.flair.Memory as any).primaryStore = {
+          ...memoryLockDouble(),
+          getEntry: async () => undefined,
+        };
+      },
+    },
+    {
+      name: "the stored entry's version is NaN",
+      expectLine: "storedVersion=unknown uncached=present",
+      setup() {
+        (databasesMock.flair.Memory as any).primaryStore = {
+          ...memoryLockDouble(),
+          getEntry: async () => ({ version: Number.NaN }),
+        };
+      },
+    },
+    {
+      name: "the stored entry's version is Infinity",
+      expectLine: "storedVersion=unknown uncached=present",
+      setup() {
+        (databasesMock.flair.Memory as any).primaryStore = {
+          ...memoryLockDouble(),
+          getEntry: async () => ({ version: Number.POSITIVE_INFINITY }),
+        };
+      },
+    },
+    {
+      name: "the attempt transaction carries no timestamp",
+      expectLine: "txnTime=unknown ",
+      setup() {
+        (databasesMock.flair.Memory as any).primaryStore = {
+          ...memoryLockDouble(),
+          getEntry: async () => ({ version: 7 }),
+        };
+      },
+    },
+    {
+      name: "the attempt transaction carries a timestamp",
+      expectLine: "txnTime=12345 storedVersion=7 uncached=present",
+      timestamp: 12345,
+      setup() {
+        (databasesMock.flair.Memory as any).primaryStore = {
+          ...memoryLockDouble(),
+          getEntry: async () => ({ version: 7 }),
+        };
       },
     },
   ];
@@ -127,8 +178,9 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
       const pointer = seedPointer(row);
       const removals = installHistoryTable();
       let attempts = 0;
-      const dropped = spyOn(databasesMock.flair.Memory, "delete").mockImplementation(async () => {
+      const dropped = spyOn(databasesMock.flair.Memory, "delete").mockImplementation(async (_id: any, ctx: any) => {
         attempts++;
+        if (testCase.timestamp !== undefined && ctx?.transaction) ctx.transaction.timestamp = testCase.timestamp;
         return true;
       });
       try {
@@ -140,10 +192,10 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
         expect(harnessState.deletionStore.size).toBe(0);
         expect(memoryStore.get(row.id)).toEqual(row);
         expect(pointerStore.get(row.id)).toEqual(pointer);
-        if (testCase.logsUnknown) {
+        if (testCase.expectLine !== null) {
           expect(warnings.length).toBe(3);
           for (const line of warnings) {
-            expect(line).toContain("storedVersion=unknown uncached=unreadable");
+            expect(line).toContain(testCase.expectLine);
           }
         }
       } finally {

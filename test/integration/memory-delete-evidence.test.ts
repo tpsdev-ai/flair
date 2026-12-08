@@ -3,7 +3,7 @@
  *
  * An ordinary, non-skill Memory DELETE whose row removal does not land answers
  * 409 `delete_not_applied` after its attempts are spent. Each dropped attempt
- * now logs one line of diagnostic evidence: the attempt transaction's timestamp
+ * attempts to log one line of diagnostic evidence: the attempt transaction's timestamp
  * and the stored entry's version (both can read `unknown`), and whether an
  * uncached read still finds the row.
  *

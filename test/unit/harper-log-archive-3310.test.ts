@@ -39,6 +39,22 @@ describe("flair#3310 — stopHarper log archive", () => {
     expect(existsSync(installDir)).toBe(false);
   });
 
+  test("a destination that is a regular file does not fail the stop", async () => {
+    const root = mkdtempSync(join(tmpdir(), "flair-archive-3310-"));
+    roots.push(root);
+    const installDir = join(root, "install");
+    mkdirSync(join(installDir, "log"), { recursive: true });
+    writeFileSync(join(installDir, "log", "hdb.log"), LOG);
+    const destination = join(root, "archive-is-a-file");
+    writeFileSync(destination, "not a directory");
+    process.env[HARPER_LOG_ARCHIVE_ENV] = destination;
+
+    await stopHarper({ external: false, installDir, ownsInstallDir: true } as any);
+
+    expect(readFileSync(destination, "utf8")).toBe("not a directory");
+    expect(existsSync(installDir)).toBe(false);
+  });
+
   test("archiveHarperLogs creates the destination before it copies", () => {
     // fs.cp creates missing parents on this runtime, so the real-directory test
     // cannot tell whether mkdir ran. Pin the helper's own order: mkdir first.

@@ -1,5 +1,5 @@
 // flair#3310 — the integration lane exports the Harper log archive and uploads
-// it on failure. Both integration steps set the same directory the upload step
+// it on failure when an archive exists. Both integration steps set the same directory the upload step
 // names, so a red run carries the logs it produced.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -27,6 +27,8 @@ describe("flair#3310 — test.yml wires the Harper log archive", () => {
     expect(runStep.env?.[ARCHIVE_ENV], "integration step does not set the archive directory").toBeTruthy();
     expect(isolatedStep.env?.[ARCHIVE_ENV], "isolated step does not set the archive directory").toBeTruthy();
     expect(upload.if, "upload step is not failure-gated").toBe("failure()");
+    expect(upload.with?.["if-no-files-found"], "upload step does not ignore a missing archive").toBe("ignore");
+    expect(upload.with?.["retention-days"], "upload step retention differs").toBe(7);
     expect(upload.uses, "upload step does not use upload-artifact").toContain("actions/upload-artifact@");
     expect(upload.with?.path, "upload step uploads a different path").toBe(runStep.env[ARCHIVE_ENV]);
     expect(isolatedStep.env[ARCHIVE_ENV], "isolated step writes a different path").toBe(upload.with?.path);

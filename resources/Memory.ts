@@ -531,7 +531,7 @@ function deleteCompensationFailure(message: string): Response {
 }
 
 /**
- * The diagnostic evidence a dropped removal carries for the next occurrence:
+ * Attempts to log the diagnostic evidence a dropped removal carries for the next occurrence:
  * the attempt transaction's timestamp, the stored entry's version and whether
  * an uncached read of the id still finds the row. Diagnostics only — it decides
  * nothing and a failed read must not change the delete's outcome.
