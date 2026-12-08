@@ -211,6 +211,37 @@ describe("flair#3293: the stored visibility of ephemeral rows written by patch()
     await expectNoCycleSinceBoot();
   }, 60_000);
 
+  test("a patch() that creates a permanent row with visibility omitted stores shared", async () => {
+    const id = `patch-create-permanent-${randomUUID()}`;
+    const res = await call("PATCH", `/Memory/${id}`, { agentId: OWNER.id, content: "permanent note created by patch", durability: "permanent" }, ADMIN);
+    expect(res.status, res.text).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("shared");
+    await expectNoCycleSinceBoot();
+  }, 60_000);
+
+  test("a patch() of an existing persistent private row with only a content body keeps it private", async () => {
+    const id = `patch-update-persistent-private-${randomUUID()}`;
+    const post = await call("POST", "/Memory", { id, agentId: OWNER.id, content: "persistent private note", durability: "persistent", visibility: "private" }, OWNER);
+    expect(post.status, post.text).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    const res = await call("PATCH", `/Memory/${id}`, { content: "edited persistent private note" }, OWNER);
+    expect(res.status, res.text).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    expect((await call("GET", `/Memory/${id}`, undefined, OTHER)).status).toBe(404);
+    await expectNoCycleSinceBoot();
+  }, 60_000);
+
+  test("a patch() of an existing standard shared row with only a content body keeps it shared", async () => {
+    const id = `patch-update-standard-shared-${randomUUID()}`;
+    const post = await call("POST", "/Memory", { id, agentId: OWNER.id, content: "standard shared note", durability: "standard", visibility: "shared" }, OWNER);
+    expect(post.status, post.text).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("shared");
+    const res = await call("PATCH", `/Memory/${id}`, { content: "edited standard shared note" }, OWNER);
+    expect(res.status, res.text).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("shared");
+    await expectNoCycleSinceBoot();
+  }, 60_000);
+
   test("a patch() that creates a row with durability and visibility omitted stores private", async () => {
     const id = `patch-create-no-durability-${randomUUID()}`;
     const res = await call("PATCH", `/Memory/${id}`, { agentId: OWNER.id, content: "note created by patch" }, ADMIN);
