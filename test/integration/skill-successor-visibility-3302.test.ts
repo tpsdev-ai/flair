@@ -1,7 +1,8 @@
 // Skill successor visibility — real Harper.
 //
-// A skill successor stores the body's visibility, else its predecessor's
-// stored visibility, else the durability-keyed default. A null visibility
+// A skill successor stores the body's visibility, else the predecessor's
+// valid (private or shared) stored visibility, else the durability-keyed
+// default. A null visibility
 // counts as none named. The same builder serves PUT /Memory and
 // POST /FeedMemories, so both paths are exercised here.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -72,6 +73,14 @@ async function call(method: string, path: string, body: unknown, auth: TestAgent
   return { status: res.status, text: await res.text() };
 }
 
+/** A write under the instance's Basic administrator (the operator source). */
+async function callAdmin(method: string, path: string, body: unknown): Promise<{ status: number; text: string }> {
+  const headers: Record<string, string> = { Authorization: basic() };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(`${harper.httpURL}${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+  return { status: res.status, text: await res.text() };
+}
+
 const memPath = (id: string) => `/Memory/${encodeURIComponent(id)}`;
 
 function skillBody(id: string, content: string, extra: Record<string, unknown> = {}) {
@@ -93,6 +102,17 @@ async function seedSkill(visibility: "private" | "shared"): Promise<string> {
   const res = await call("PUT", memPath(id), skillBody(id, `seed ${id}`, { visibility }), OWNER);
   expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
   expect((await stored(id))?.visibility).toBe(visibility);
+  return id;
+}
+
+/** Insert a skill row with an invalid stored visibility (a legacy shape). */
+async function seedLegacyInvalidVisibility(): Promise<string> {
+  const id = `skill-3302-invalid-${randomUUID()}`;
+  const now = new Date().toISOString();
+  await insertMemoryRaw({
+    id, agentId: OWNER.id, content: `legacy ${id}`, trigger: "when legacy applies",
+    tags: ["skill"], durability: "persistent", visibility: "office", archived: false, createdAt: now, updatedAt: now,
+  });
   return id;
 }
 
@@ -185,6 +205,7 @@ describe("skill successor visibility (real Harper)", () => {
     const row = await stored(id);
     expect(row?.id).toBe(id);
     expect(Object.prototype.hasOwnProperty.call(row, "visibility")).toBe(false);
+    expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(200);
   }, 120_000);
 
   test("K7: a fresh feed skill with no visibility stores the durability default", async () => {
@@ -221,5 +242,62 @@ describe("skill successor visibility (real Harper)", () => {
     expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
     expect((await stored(id))?.visibility).toBe("private");
     expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
+  }, 120_000);
+
+  const successorPaths = [
+    (id: string, extra: Record<string, unknown>) => call("PUT", memPath(id), skillBody(id, `s1 put ${id}`, extra), OWNER),
+    (id: string, extra: Record<string, unknown>) => call("POST", "/Memory", skillBody(id, `s1 post ${id}`, extra), OWNER),
+    (id: string, extra: Record<string, unknown>) => call("POST", "/FeedMemories", skillBody(id, `s1 feed ${id}`, extra), OWNER),
+  ];
+
+  test("S1a: an omitted visibility on a successor of a legacy invalid predecessor stores the durability default", async () => {
+    for (const send of successorPaths) {
+      const predecessor = await seedLegacyInvalidVisibility();
+      const id = `skill-3302-${randomUUID()}`;
+      const res = await send(id, { supersedes: predecessor });
+      expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+      expect((await stored(id))?.visibility).toBe("shared");
+    }
+    const predecessor = await seedLegacyInvalidVisibility();
+    const id = `skill-3302-${randomUUID()}`;
+    const res = await call("PUT", memPath(id), skillBody(id, "s1 explicit", { supersedes: predecessor, visibility: "office" }), OWNER);
+    expect(res.status).toBe(400);
+    expect(JSON.parse(res.text).error).toBe("invalid_visibility");
+  }, 180_000);
+
+  test("S1b: a null visibility on a successor of a legacy invalid predecessor stores the durability default", async () => {
+    for (const send of successorPaths) {
+      const predecessor = await seedLegacyInvalidVisibility();
+      const id = `skill-3302-${randomUUID()}`;
+      const res = await send(id, { supersedes: predecessor, visibility: null });
+      expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+      expect((await stored(id))?.visibility).toBe("shared");
+    }
+  }, 180_000);
+
+  test("S2: a same-id write naming a different valid visibility stores it and keeps the id", async () => {
+    const id = "skill:using-flair";
+    const seed = await callAdmin("PUT", memPath(id), skillBody(id, "same-id", { visibility: "private" }));
+    expect(seed.status, seed.text.slice(0, 300)).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    const res = await callAdmin("PUT", memPath(id), skillBody(id, "same-id", { visibility: "shared" }));
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect(String(JSON.parse(res.text).id)).toBe(id);
+    const row = await stored(id);
+    expect(row?.id).toBe(id);
+    expect(row?.visibility).toBe("shared");
+  }, 120_000);
+
+  test("S3: a same-id write with visibility omitted on a private row keeps private and the id", async () => {
+    const id = "skill:using-flair";
+    const seed = await callAdmin("PUT", memPath(id), skillBody(id, "same-id seed", { visibility: "private" }));
+    expect(seed.status, seed.text.slice(0, 300)).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    const res = await callAdmin("PUT", memPath(id), skillBody(id, "same-id next"));
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect(String(JSON.parse(res.text).id)).toBe(id);
+    const row = await stored(id);
+    expect(row?.id).toBe(id);
+    expect(row?.visibility).toBe("private");
   }, 120_000);
 });
