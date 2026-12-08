@@ -77,8 +77,9 @@ function walkTestFiles(dir, out = []) {
   for (const ent of entries) {
     if (ent.name === "node_modules" || ent.name === "dist") continue;
     // flair#1581: real-Harper darwin integration (test/integration*) is a
-    // dedicated macOS step. The #1012 inventory re-executes every inventoried
-    // file, so a multi-minute launchd boot must not live here.
+    // dedicated macOS step. After a valid inventory, execution mode passes
+    // every inventoried file to Bun, so a multi-minute launchd boot must not
+    // live here.
     if (
       ent.isDirectory() &&
       /^(integration|integration-isolated|integration-heavy|e2e|bench|compat|helpers|fixtures)/.test(ent.name)

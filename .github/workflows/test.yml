@@ -407,9 +407,9 @@ jobs:
   #
   # flair#1581: a dedicated step runs the real-launchd `doctor --fix`
   # integration test (test/integration/doctor-fix-launchd-darwin.test.ts).
-  # It is not in the #1012 inventory — that inventory re-executes every
-  # inventoried file. (The visibility comparison runs on its own fixture
-  # root.) Needs Node (Harper NAPI
+  # It is not in the #1012 inventory: after a valid inventory, execution mode
+  # passes every inventoried file to Bun. The visibility comparison runs on its
+  # own fixture root, in its own step below. Needs Node (Harper NAPI
   # + the CLI's process.execPath in the regenerated plist) and dist/cli.js.
   # Timeout is headroom for two real Harper boots per repair shape.
   test-darwin-gated:
@@ -436,6 +436,8 @@ jobs:
         run: bun run build && bun run build:cli
       - name: Run darwin-gated unit tests (must execute, not skip)
         run: bun scripts/check-darwin-gated-tests.mjs
+      - name: Darwin-gated visibility comparison (fixture root)
+        run: bun test test/unit/darwin-gated-visibility.test.ts
       # The waiter's docker stub uses "#!/usr/bin/env bash" and the runner's
       # stock /bin/bash 3.2 has no mapfile builtin; /bin first pins it.
       - name: Waiter unit tests (macOS /bin/bash 3.2)
