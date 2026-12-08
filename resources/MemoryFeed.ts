@@ -7,7 +7,7 @@ import { subscribeInProcess } from "./table-subscription-policy.js";
 import { computeContentHash, findExistingMemoryByContentHash } from "./memory-feed-lib.js";
 import { FORBIDDEN, UNAUTH, stampAttribution } from "./record-type-kit.js";
 import { guardAuthorityFields, stripAuthorityFields } from "./authority-field-guard.js";
-import { assertValidVisibility, assertVisibilityAllowedForDurability, PRIVATE_VISIBILITY, SHARED_VISIBILITY } from "./memory-visibility.js";
+import { assertValidVisibility, assertVisibilityAllowedForDurability, stampCreateVisibility, PRIVATE_VISIBILITY, SHARED_VISIBILITY } from "./memory-visibility.js";
 import { assertValidDurability, stampEphemeralExpiry } from "./memory-durability.js";
 import { enforceSkillDurability, isSkillWrite, refuseSkillWriteSource, skillScanGate } from "./skill-write.js";
 import { buildSkillSuccessorRow, closedSkillPayloadReadable, defaultSkillHooks, grantedSkillClose, resolveSkillHead, runSkillVersionWrite, skillVersionVisibility, prepareSkillBody, validateSkillSnapshots, authorizeSkillOwners, skillWriteConflict } from "./skill-version-write.js";
@@ -380,16 +380,11 @@ export class FeedMemories extends Resource {
       archived: content.archived ?? false,
     };
 
-    // flair#1257, omission leak: this endpoint stamps NO durability-keyed
-    // visibility default (unlike Memory.post/put — Layer 1), so an ephemeral
-    // feed write with visibility omitted would land with no visibility field
-    // at all, which the read side resolves to NON-private (the migration
-    // invariant). The refusal guard above cannot see an omission, so the
-    // private-only tier invariant is closed here by stamping "private" on
-    // exactly the ephemeral case. Deliberately NOT the general durability-
-    // keyed default: stamping it for standard/persistent/permanent would flip
-    // the visibility of every existing feed caller's writes — a behavioural
-    // change this fix must not smuggle in.
+    // The ephemeral stamp gives an ephemeral record with no visibility its
+    // private value. A feed create that names no visibility stores the
+    // durability-keyed default, as Memory.post does; an update that names no
+    // visibility keeps a stored private or shared value, and leaves an absent
+    // stored value absent.
     if (record.durability === "ephemeral" && (record.visibility === undefined || record.visibility === null)) {
       record.visibility = PRIVATE_VISIBILITY;
     }
@@ -451,7 +446,7 @@ export class FeedMemories extends Resource {
               if (visibilityOmitted) {
                 const stored = priorById?.visibility;
                 if (stored === PRIVATE_VISIBILITY || stored === SHARED_VISIBILITY) written.visibility = stored;
-                else if (durability === "ephemeral") written.visibility = PRIVATE_VISIBILITY;
+                else if (priorById == null) stampCreateVisibility(written, priorById);
                 else delete written.visibility;
                 const tierError = assertVisibilityAllowedForDurability(durability, written.visibility);
                 if (tierError) {
