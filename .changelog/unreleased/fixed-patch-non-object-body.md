@@ -1,0 +1,1 @@
+- **A Memory `PATCH` with a body that is not a JSON object answers 400 `body_must_be_object`.**
