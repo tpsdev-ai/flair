@@ -1,0 +1,1 @@
+- **A verified Memory `PATCH` passes its stored row to the lexical index hook before it returns.**
