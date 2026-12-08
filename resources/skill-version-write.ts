@@ -180,10 +180,11 @@ export async function prepareSkillBody(content: any, stored: Record<string, any>
     return Response.json({ error: "skill_state_requires_delete" }, { status: 400 });
   }
   const source = stored ?? predecessor ?? {};
-  // A visibility the caller did not name is inherited from the stored row or
-  // predecessor. A value that is not private/shared is not carried into the
-  // write, so the create rule can fall back to the durability default; an
-  // explicit invalid body value still reaches the write guard and is refused.
+  // An omitted visibility carries the stored row's or predecessor's value into
+  // the write only when that value is private or shared; a null visibility, or a
+  // carried value that is neither, is removed here and the successor builder
+  // decides the stored value. An explicit invalid body value still reaches the
+  // write guard and is refused.
   const callerNamedVisibility = content.visibility !== undefined && content.visibility !== null;
   const effective = { ...source, ...content };
   if (!callerNamedVisibility && effective.visibility !== PRIVATE_VISIBILITY && effective.visibility !== SHARED_VISIBILITY) {

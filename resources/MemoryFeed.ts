@@ -388,7 +388,7 @@ export class FeedMemories extends Resource {
     // skill-tagged feed create takes the skill branch above, whose successor
     // stores the body's private/shared value, else its predecessor's valid
     // (private or shared) stored visibility, else the durability-keyed default.
-    // An update that names no
+    // A non-skill feed update that names no
     // visibility keeps a stored private or shared value, stores private when
     // durability is ephemeral and none is stored, and otherwise leaves an
     // absent stored value absent.

@@ -226,6 +226,24 @@ describe("skill successor visibility (real Harper)", () => {
     expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
   }, 120_000);
 
+  test("K9: a POST /Memory successor naming private over a shared predecessor stores private", async () => {
+    const predecessor = await seedSkill("shared");
+    const id = `skill-3302-${randomUUID()}`;
+    const res = await call("POST", "/Memory", skillBody(id, "k9", { supersedes: predecessor, visibility: "private" }), OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
+  }, 120_000);
+
+  test("K10: a record-scoped POST /Memory successor of a private skill with a null visibility stores a private pointer scope", async () => {
+    const predecessor = await seedSkill("private");
+    const id = `skill-3302-${randomUUID()}`;
+    const hostSource = { v: 1, host: "openclaw", kind: "run", id: `run-${randomUUID()}` };
+    const res = await call("POST", "/Memory", skillBody(id, "k10", { supersedes: predecessor, visibility: null, hostSource, hostSourceScope: "record" }), OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect((await storedPointer(id))?.scopeAtWrite).toBe("private");
+  }, 120_000);
+
   test("F1: a feed successor of a private skill with no visibility stores private", async () => {
     const predecessor = await seedSkill("private");
     const id = `skill-3302-${randomUUID()}`;
@@ -239,6 +257,15 @@ describe("skill successor visibility (real Harper)", () => {
     const predecessor = await seedSkill("private");
     const id = `skill-3302-${randomUUID()}`;
     const res = await call("POST", "/FeedMemories", skillBody(id, "f2", { supersedes: predecessor, visibility: null }), OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
+  }, 120_000);
+
+  test("F3: a feed successor naming private over a shared predecessor stores private", async () => {
+    const predecessor = await seedSkill("shared");
+    const id = `skill-3302-${randomUUID()}`;
+    const res = await call("POST", "/FeedMemories", skillBody(id, "f3", { supersedes: predecessor, visibility: "private" }), OWNER);
     expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
     expect((await stored(id))?.visibility).toBe("private");
     expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
