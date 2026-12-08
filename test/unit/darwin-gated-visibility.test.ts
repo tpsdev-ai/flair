@@ -294,7 +294,7 @@ describe("check-darwin-gated-tests.mjs reads JUnit, not bun stdout (flair#1418)"
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-    // Budget: two gate runs over three fixture tests; measured ~0.06 s on Linux.
+    // Budget: two gate runs over the fixture; measured ~0.06 s on Linux.
   }, 15_000);
 
   test("a title bun never registers is absent under both environments", () => {
