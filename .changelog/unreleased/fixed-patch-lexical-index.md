@@ -1,1 +1,1 @@
-- **A verified Memory `PATCH` passes its stored row to the lexical index hook before it returns, as POST and PUT do.**
+- **A verified Memory `PATCH` passes its stored row to the lexical index hook before it returns.**

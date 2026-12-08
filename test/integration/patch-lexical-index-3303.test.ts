@@ -6,12 +6,19 @@
  * The BM25 change feed consumer is held with the test-only pause point
  * `lexical-feed-apply` (resources/txn-pause-point.ts, enabled by
  * FLAIR_ENABLE_TEST_FAULT_INJECTION and FLAIR_TEST_PAUSE_DIR, set for this
- * file's Harper only), so a hit on the new text can only come from the hook.
+ * file's Harper only). The pause's limit (PAUSE_LIMIT_MS below, 300 s) exceeds
+ * this test's timeout (TEST_TIMEOUT_MS, 180 s), and after each search the test
+ * checks the pause's release marker is still empty (the consumer has not been
+ * released). Each search is also bracketed by index state `ready` on a
+ * single-worker instance, and the index's row count moves with the create
+ * PATCH. The response does not say whether the index or the corpus scan served a
+ * query; the row count and the held consumer are what show the row reached the
+ * index while the feed could not deliver it.
  * The row the hook receives is the Harper record the verification read, so this
  * also covers that such a record projects into the index.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -40,6 +47,10 @@ function assertOwnInstance(h: HarperInstance): void {
   if (!h.process?.pid || !h.installDir.startsWith(tmpdir())) throw new Error("refusing to run: not an instance this test started");
 }
 
+/** The pause point's limit; it must exceed TEST_TIMEOUT_MS. */
+const PAUSE_LIMIT_MS = 300_000;
+const TEST_TIMEOUT_MS = 180_000;
+
 let harper: HarperInstance;
 let pauseDir: string;
 const owner = mkAgent("agent-a");
@@ -60,7 +71,7 @@ async function search(q: string): Promise<string[]> {
   expect(res.status, `SemanticSearch returned ${res.status}: ${text.slice(0, 300)}`).toBe(200);
   return JSON.parse(text).legs?.bm25 ?? [];
 }
-async function indexState(): Promise<{ state?: string; size?: number }> {
+async function indexState(): Promise<{ state?: string; size?: number; threadsCount?: number }> {
   const res = await fetch(`${harper.httpURL}/HealthDetail`, { headers: { Authorization: adminAuth() } });
   expect(res.status).toBe(200);
   return (await res.json()).bm25 ?? {};
@@ -80,7 +91,10 @@ beforeAll(async () => {
     serverEnv: {
       FLAIR_ENABLE_TEST_FAULT_INJECTION: "1",
       FLAIR_TEST_PAUSE_DIR: pauseDir,
-      FLAIR_TEST_PAUSE_LIMIT_MS: "120000",
+      FLAIR_TEST_PAUSE_LIMIT_MS: String(PAUSE_LIMIT_MS),
+      // Pin the lexical retrieval settings so ambient values cannot decide the result.
+      FLAIR_BM25_INDEX: "true",
+      FLAIR_RETRIEVAL_MODE: "bm25-only",
     },
   });
   assertOwnInstance(harper);
@@ -121,7 +135,20 @@ describe("a verified PATCH passes the stored row to the lexical index hook befor
     const hold = {
       arm: join(pauseDir, "arm.lexical-feed-apply"),
       paused: join(pauseDir, "paused.lexical-feed-apply"),
+      released: join(pauseDir, "released.lexical-feed-apply"),
       go: join(pauseDir, "go.lexical-feed-apply"),
+    };
+    const before = await indexState();
+    expect(before.threadsCount, `index state ${JSON.stringify(before)}`).toBe(1);
+    /** One search with the index ready on both sides and the consumer still held. */
+    const heldSearch = async (q: string): Promise<{ ids: string[]; size: number }> => {
+      const pre = await indexState();
+      const ids = await search(q);
+      const post = await indexState();
+      expect(pre.state, `index state before "${q}"`).toBe("ready");
+      expect(post.state, `index state after "${q}"`).toBe("ready");
+      expect(readFileSync(hold.released, "utf8"), `the feed consumer was released before "${q}" was answered`).toBe("");
+      return { ids, size: post.size ?? -1 };
     };
     writeFileSync(hold.arm, "");
     try {
@@ -137,7 +164,9 @@ describe("a verified PATCH passes the stored row to the lexical index hook befor
       // The consumer is now held on an event: nothing after this point reaches
       // the index through the feed.
       expect(await waitFor(hold.paused, 15_000), "the change feed consumer was not held").toBe(true);
-      expect(await search("createdterm")).toContain(id);
+      const afterCreate = await heldSearch("createdterm");
+      expect(afterCreate.ids).toContain(id);
+      expect(afterCreate.size, "the index row count did not grow with the create PATCH").toBe((before.size ?? 0) + 1);
 
       const changePath = `/Memory/${id}`;
       const changed = await fetch(`${harper.httpURL}${changePath}`, {
@@ -146,10 +175,10 @@ describe("a verified PATCH passes the stored row to the lexical index hook befor
         body: JSON.stringify({ content: "replacedterm new body" }),
       });
       expect([200, 204], `change PATCH returned ${changed.status}: ${(await changed.text()).slice(0, 300)}`).toContain(changed.status);
-      expect(await search("replacedterm")).toContain(id);
-      expect(await search("createdterm")).not.toContain(id);
+      expect((await heldSearch("replacedterm")).ids).toContain(id);
+      expect((await heldSearch("createdterm")).ids).not.toContain(id);
     } finally {
       writeFileSync(hold.go, "");
     }
-  }, 180_000);
+  }, TEST_TIMEOUT_MS);
 });
