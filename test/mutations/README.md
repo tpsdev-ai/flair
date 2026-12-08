@@ -76,8 +76,8 @@ bun test test/integration/feed-ephemeral-expiry-e2e.test.ts \
 Each focused run writes a JUnit report. The runner reads:
 
 - The report must be one well-formed XML document: one `testsuites` root
-  element, every element closed in order, and nothing but whitespace or an XML
-  declaration outside the root.
+  element, every element closed in order, and outside the root only a
+  byte-order mark, whitespace, or an XML declaration.
 - A testcase is executed when its element has no `<skipped>` child. Filtered
   tests are reported as `<skipped>` and are not counted.
 - The full test name is `classname` split on `" > "`, reversed, then followed
