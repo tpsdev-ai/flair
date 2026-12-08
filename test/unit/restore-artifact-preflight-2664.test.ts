@@ -86,10 +86,14 @@ async function restore(bytes: Uint8Array, sidecar: Sidecar, flags: readonly stri
       if (method !== "GET") return new Response(null, { status: 204 });
       return rows.has(path) ? Response.json(rows.get(path)) : new Response(null, { status: 404 });
     };
-    bindCli({ resolveHttpPort: () => { throw new Error("unexpected port lookup"); } });
+    bindCli({
+        // flair#3232: an https instance with its ops endpoint on the same host, the remote shape the guard sends --admin-pass to.
+        credentialOpsUrl: () => "https://restore.invalid:9925",
+        resolveHttpPort: () => { throw new Error("unexpected port lookup"); },
+      });
     const program = new Command();
     register(program);
-    await program.parseAsync(["restore", ${JSON.stringify(archivePath)}, "--url", "http://restore.invalid", "--admin-pass", "fixture", ...${JSON.stringify(flags)}], { from: "user" });
+    await program.parseAsync(["restore", ${JSON.stringify(archivePath)}, "--url", "https://restore.invalid", "--admin-pass", "fixture", ...${JSON.stringify(flags)}], { from: "user" });
   `);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
   const child = Bun.spawn([process.execPath, driver], { env: { ...env, HOME: dir, USERPROFILE: dir }, stdout: "pipe", stderr: "pipe", timeout: 30_000 });
@@ -116,7 +120,7 @@ describe("restore verifies the archive's digest sidecar before any request (#266
   for (const { label, flags } of MODES) {
     test(`${label}: a matching sidecar over the exact bytes admits the archive`, async () => {
       const result = await restore(COMPACT, sidecarFor(COMPACT), flags);
-      expect(result.stderr).toBe("");
+      expect(result.stderr.replace(/^Notice: this command sends the admin credential given with --admin-pass to https:\/\/restore\.invalid[^\n]*\n/gm, "")).toBe("");
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain(`Archive SHA-256: ${sha256(COMPACT)} (matches ${result.archivePath}.sha256)`);
       if (label === "--dry-run") {

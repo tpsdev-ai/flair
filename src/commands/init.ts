@@ -2,15 +2,16 @@
  * init.ts — extracted from src/cli.ts (flair#1636, epic #1618).
  *
  * Shared cli-locals stay in cli.ts and are injected via bindCli() before
- * register(); this module never imports src/cli.ts. Top-level imports only
- * (no require(), #1653). Compiled strictly via tsconfig.check.src.json.
+ * register(); this module never imports src/cli.ts at runtime. Top-level
+ * imports only (no require(), #1653). Compiled strictly via
+ * tsconfig.check.src.json.
  */
 import { Command } from "commander";
 import { applyOrReportClaudeMdBootstrap } from "../doctor-client.js";
 import { applyOrRepinSessionStartHook } from "../lib/owned-pins.js";
 import { hookSettingsPath } from "../hook-install.js";
-import { ClientId, claudeCodeMcpEntry, detectClients, renderWiringSummary, wireAntigravity, wireClaudeCodeJson, wireCodex, wireCursor, wireGemini, wirePi } from "../install/clients.js";
-import { DEFAULT_ADMIN_USER, ApiRequestOutcomeUnknown, addAdminPassOptions, authFetch, defaultAdminPassPath, defaultKeysDir, readAdminPassFileSecure, resolveAdminUser } from "../lib/auth-resolve.js";
+import { ClientId, claudeCodeMcpEntry, detectClients, parseClientList, renderWiringSummary, wireAntigravity, wireClaudeCodeJson, wireCodex, wireCursor, wireGemini, wirePi } from "../install/clients.js";
+import { DEFAULT_ADMIN_USER, envAdminPass, ApiRequestOutcomeUnknown, addAdminPassOptions, authFetch, defaultAdminPassPath, defaultKeysDir, readAdminPassFileSecure, resolveAdminUser } from "../lib/auth-resolve.js";
 import {
   INIT_RESET_ADMIN_PASS_COMMAND,
   detectPersistedAdminUser,
@@ -20,11 +21,12 @@ import {
   resolveInitAdminPasswordSource,
 } from "../lib/init-admin-pass.js";
 import { canonicalLexicalPath } from "../lib/daemon-liveness.js";
+import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { mcpServerSpec, unpinnedSpecWarning } from "../lib/mcp-spec.js";
 import { planRedirectMigration, renderRedirectMigration } from "../lib/mcp-oauth-env.js";
-import { seedUsingFlairSkill } from "../lib/skill-seed.js";
+import { checkUsingFlairSkill, seedUsingFlairSkill } from "../lib/skill-seed.js";
 import { clearSkillSeedPending, markSkillSeedPending } from "../lib/skill-seed-pending.js";
 import { opsSocketPathRefusal } from "../lib/socket-path-limit.js";
 import * as render from "../render.js";
@@ -35,6 +37,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { stageRemoteAdminPassword, type RemoteAdminPassStage } from "../lib/remote-admin-pass.js";
+import type { FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
 
 import { join, resolve } from "node:path";
 import { localPortState } from "../lib/init-tcp-probe.js";
@@ -42,6 +45,7 @@ import { trackInitChild } from "../lib/init-spawn-attribution.js";
 import nacl from "tweetnacl";
 import { httpCorsAccessList } from "../lib/http-bind.js";
 import { resolveHome } from "../lib/home.js";
+import { buildInitDirectLaunch, initHarperSetConfig } from "../lib/init-launch-auth.js";
 import {
   foreignOccupiedListenerDetail,
   type OccupiedHarperListener,
@@ -66,14 +70,22 @@ export type InitCli = {
   opsNetworkPortValue: (...args: any[]) => any;
   persistDefaultInstallCoordinates: (...args: any[]) => any;
   privKeyPath: (...args: any[]) => any;
-  provisionFabric: (...args: any[]) => any;
+  provisionFabric: (
+    target: string,
+    opsTarget: string,
+    clusterAdminUser: string,
+    clusterAdminPass: string,
+    flairAdminPass: string,
+    hooks?: FabricProvisionHooks,
+  ) => Promise<ProvisionedFabricPrincipal>;
   pubKeyPath: (...args: any[]) => any;
   readyOpsSocketPosture: (...args: any[]) => any;
   reconcileFederationInstanceViaOpsApi: (...args: any[]) => any;
   repointMainServiceUnit: (...args: any[]) => any;
   resolveHttpPort: (...args: any[]) => any;
   writeAdminPassFile: (...args: any[]) => any;
-  proveAdminPassAgainstInstance: (port: number, adminPass: string) => Promise<string | null>;
+  proveAdminPassAgainstInstance: (port: number, adminPass: string, opsUrl?: string) => Promise<string | null>;
+  loopbackOpsUrl: (opsNetworkPort: string | undefined) => string | undefined;
   resolveOpsBindHost: (...args: any[]) => any;
   resolveHttpBindFor: (...args: any[]) => any;
   resolveOpsPort: (...args: any[]) => any;
@@ -196,8 +208,21 @@ function privKeyPath(...args: any[]): any {
   return cli.privKeyPath(...args);
 }
 
-function provisionFabric(...args: any[]): any {
-  return cli.provisionFabric(...args);
+/**
+ * Type of this module's wrapper. The type-only test
+ * `test/types/init-provision-fabric-3126.types.ts` asserts its return type is
+ * not `any` (flair#3126).
+ */
+export type InitProvisionFabricFn = typeof provisionFabric;
+function provisionFabric(
+  target: string,
+  opsTarget: string,
+  clusterAdminUser: string,
+  clusterAdminPass: string,
+  flairAdminPass: string,
+  hooks?: FabricProvisionHooks,
+): Promise<ProvisionedFabricPrincipal> {
+  return cli.provisionFabric(target, opsTarget, clusterAdminUser, clusterAdminPass, flairAdminPass, hooks);
 }
 
 function pubKeyPath(...args: any[]): any {
@@ -216,8 +241,12 @@ function writeAdminPassFile(...args: any[]): any {
   return cli.writeAdminPassFile(...args);
 }
 
-function proveAdminPassAgainstInstance(port: number, adminPass: string): Promise<string | null> {
-  return cli.proveAdminPassAgainstInstance(port, adminPass);
+function proveAdminPassAgainstInstance(port: number, adminPass: string, opsUrl?: string): Promise<string | null> {
+  return cli.proveAdminPassAgainstInstance(port, adminPass, opsUrl);
+}
+
+function loopbackOpsUrl(opsNetworkPort: string | undefined): string | undefined {
+  return cli.loopbackOpsUrl(opsNetworkPort);
 }
 
 function resolveOpsBindHost(...args: any[]): any {
@@ -282,6 +311,20 @@ async function seedUsingFlairSkillViaRest(baseUrl: string, adminUser: string, ad
     process.exit(1);
   }
   console.log(`using-flair skill: ${outcome.message}`);
+}
+
+/**
+ * flair#3126 — run the seed's reads and refusals with no write. A refusal
+ * detected by the preflight prevents the role, shared-user and Agent writes in
+ * `finishRemoteInit`. Fabric deployment and administrator provisioning may
+ * already have occurred; a later seed refusal can follow those writes.
+ */
+async function preflightUsingFlairSkillViaRest(baseUrl: string, adminUser: string, adminPass: string): Promise<void> {
+  const outcome = await checkUsingFlairSkill({ baseUrl, user: adminUser, pass: adminPass });
+  if (outcome.kind === "refused") {
+    console.error(`Error: the using-flair skill seed was refused — ${outcome.message}`);
+    process.exit(1);
+  }
 }
 
 /**
@@ -429,6 +472,10 @@ export async function finishRemoteInit(
   const adminPass = principal.password;
   const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
   const role = remote ? "hub" : undefined;
+
+  // flair#3126 — run the seed's checks before this function's role, user and
+  // Agent writes.
+  await preflightUsingFlairSkillViaRest(baseUrl, adminUser, adminPass);
 
   if (provisioningLeg) {
     // Hub instances (--remote) receive federation pair requests and need
@@ -597,7 +644,7 @@ addAdminPassOptions(
   .option("--data-dir <dir>", "Harper data directory")
   .option("--skip-start", "Do not start Harper; with --agent, defer registration (ignored with --target/--ops-target)")
   .option("--skip-soul", "Skip interactive personality setup")
-  .option("--client <client>", "Client(s) to wire: claude-code, codex, gemini, cursor, antigravity, pi (native extension), all, or none")
+  .option("--client <client>", "Client(s) to wire, comma-separated: claude-code, codex, gemini, cursor, antigravity, pi (native extension); or all, or none")
   .option("--no-mcp", "Skip MCP client wiring (instance + agent only)")
   .option("--skip-smoke", "Skip the MCP smoke test")
   .option("--skip-claude-md", "Skip appending the Flair bootstrap line to CLAUDE.md (claude-code only)")
@@ -668,9 +715,8 @@ addAdminPassOptions(
         let saveAttempted = false;
         let saveApplied = false;
         let requestSent = false;
-        let provisioned: RemoteInitPrincipal;
         try {
-          provisioned = await provisionFabric(baseUrl, opsUrl, clusterAdminUser, clusterAdminPass, flairAdminPass, {
+          provisionedPrincipal = await provisionFabric(baseUrl, opsUrl, clusterAdminUser, clusterAdminPass, flairAdminPass, {
             // Before the first cluster write, when this run attempts to set
             // `admin`'s password. A throw here leaves the cluster unchanged.
             beforeAdminPasswordApplied: () => {
@@ -736,12 +782,11 @@ addAdminPassOptions(
           }
           throw err;
         }
-        provisionedPrincipal = provisioned;
         didProvision = true;
-        if (!provisioned.created && existsSync(secretPath)) {
+        if (!provisionedPrincipal.created && existsSync(secretPath)) {
           console.warn(`⚠ ${secretPath} already exists, but this run reused an existing super_user cluster administrator and neither changed nor verified that file. Verify it by authenticating to the instance with the password it holds before relying on it.`);
         }
-        if (provisioned.created) {
+        if (provisionedPrincipal.created) {
           console.log(`Admin password written to ${secretPath}`);
         }
       } else {
@@ -762,15 +807,16 @@ addAdminPassOptions(
           process.exit(1);
         }
         flairAdminPass = opts.adminPass;
+        // flair#1345: only the already-running-instance leg honors --admin-user /
+        // FLAIR_ADMIN_USER; provisioning uses the returned principal.
+        provisionedPrincipal = {
+          username: resolveAdminUser(opts.adminUser),
+          password: opts.adminPass,
+          created: false,
+        };
       }
 
-      // flair#1345: only the already-running-instance leg honors --admin-user /
-      // FLAIR_ADMIN_USER; provisioning uses the returned principal.
-      const principal: RemoteInitPrincipal = provisionedPrincipal ?? {
-        username: resolveAdminUser(opts.adminUser),
-        password: flairAdminPass!,
-        created: false,
-      };
+      const principal: RemoteInitPrincipal = provisionedPrincipal;
       if (!didProvision) refuseOperatorAgentId(agentId, [principal.username]);
       const { instanceId, privPath } = await finishRemoteInit(principal, {
         baseUrl,
@@ -880,13 +926,13 @@ addAdminPassOptions(
     const clientOpt: string | undefined = opts.client;
     const noMcp = opts.mcp === false;
     const selectedClients: ClientId[] = [];
-    if (clientOpt && clientOpt !== "all" && clientOpt !== "none" && !noMcp) {
-      const valid: ClientId[] = ["claude-code", "codex", "gemini", "cursor", "antigravity", "pi"];
-      if (!valid.includes(clientOpt as ClientId)) {
-        console.error(`Unknown client: ${clientOpt}. Valid: claude-code, codex, gemini, cursor, antigravity, pi, all, none`);
+    if (clientOpt !== undefined && clientOpt !== "all" && clientOpt !== "none" && !noMcp) {
+      const parsed = parseClientList(clientOpt);
+      if ("error" in parsed) {
+        console.error(parsed.error);
         process.exit(1);
       }
-      selectedClients.push(clientOpt as ClientId);
+      selectedClients.push(...parsed.clients);
     }
 
     // Admin password: determine from opts, env, reuse, rotate, or generate.
@@ -1028,7 +1074,7 @@ addAdminPassOptions(
       }
     }
     const explicitCredential = !!(
-      opts.adminPassFile || process.env.FLAIR_ADMIN_PASS || process.env.HDB_ADMIN_PASSWORD || opts.adminPass
+      opts.adminPassFile || envAdminPass() || opts.adminPass
     );
     const passwordCtx = {
       persistedAdminUser,
@@ -1099,7 +1145,15 @@ addAdminPassOptions(
         process.exit(1);
       }
       if (alreadyRunning) {
-        const failure = await proveAdminPassAgainstInstance(httpPort, adminPass);
+        let failure: string | null;
+        try {
+          failure = await proveAdminPassAgainstInstance(httpPort, adminPass, loopbackOpsUrl(opsNetworkPortValue(opsBindHost, opsPort)));
+        } catch (err) {
+          // flair#3232: the credential guard refused; nothing was sent, so nothing is known about the credential.
+          if (!(err instanceof InstanceGuardRefusal)) throw err;
+          console.error(`Refusing to write ${adminPassPath}: ${err.message} No pass file was written; any existing file is unchanged.`);
+          process.exit(1);
+        }
         if (failure) {
           console.error(
             `Refusing to write ${adminPassPath}: ${failure} on port ${httpPort}. No pass file was written; any existing file is unchanged. ` +
@@ -1211,7 +1265,7 @@ addAdminPassOptions(
     // (the dir gate is the race-free primary control). This also validates
     // FLAIR_SOCKET_GROUP early — a bad group fails fast, before a full boot.
     // The socket doesn't exist yet, so only the parent-dir mode is applied here.
-    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     readyOpsSocketPosture(dataDir);
 
     let skippedOwnStart = false;
@@ -1246,7 +1300,7 @@ addAdminPassOptions(
           );
         }
 
-        mkdirSync(dataDir, { recursive: true });
+        mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
         const opsSocket = join(dataDir, "operations-server");
         // authorizeLocal: false (flair#654) — a credential-less loopback ops-API
@@ -1256,40 +1310,42 @@ addAdminPassOptions(
         // operationsApi (flair#670): loopback-only by default (buildOperationsApiConfig
         // — see its doc comment for the "host:port" bind mechanism and the
         // domainSocket schema path), escape hatch via --ops-bind/FLAIR_OPS_BIND.
-        const harperSetConfig = JSON.stringify({
-          rootPath: dataDir,
-          http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },
-          operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),
-          mqtt: MQTT_DISABLED_CONFIG,
-          localStudio: { enabled: false },
-          authentication: { authorizeLocal: false, enableSessions: true },
+        // The setConfig string and the launch environment are built together
+        // (init-launch-auth): the environment drops the variables
+        // isAuthenticationInput names and pins the block's values.
+        const launch = buildInitDirectLaunch({
+          config: {
+            rootPath: dataDir,
+            http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },
+            operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),
+            mqtt: MQTT_DISABLED_CONFIG,
+            localStudio: { enabled: false },
+          },
+          env: {
+            ...(process.env as Record<string, string>),
+            ROOTPATH: dataDir,
+            FLAIR_MODELS_DIR: modelsDir,
+            DEFAULTS_MODE: "dev",
+            HDB_ADMIN_USERNAME: adminUser,
+            HDB_ADMIN_PASSWORD: adminPass,
+            THREADS_COUNT: "1",
+            NODE_HOSTNAME: "localhost",
+            HTTP_PORT: httpBind.bindValue,
+            // flair#863: host-qualified, NOT a bare port. A bare value here is
+            // what Harper latches as `originalValues["operationsApi.network.port"]`
+            // when HARPER_SET_CONFIG force-sets the same key — and restores on the
+            // first later boot without HARPER_SET_CONFIG, re-widening the bind to
+            // all interfaces. See opsNetworkPortValue's doc comment.
+            OPERATIONSAPI_NETWORK_PORT: opsNetworkPortValue(opsBindHost, opsPort),
+            LOCAL_STUDIO: "false",
+            // flair#1586: same MQTT_* re-assert as buildDirectSpawnEnv / the
+            // launchd plist, so init cannot restore Harper's 1883/8883 defaults
+            // on a later boot that omits HARPER_SET_CONFIG.
+            MQTT_NETWORK_PORT: "null",
+            MQTT_NETWORK_SECUREPORT: "null",
+            MQTT_WEBSOCKET: "false",
+          },
         });
-
-        const env: Record<string, string> = {
-          ...(process.env as Record<string, string>),
-          ROOTPATH: dataDir,
-          FLAIR_MODELS_DIR: modelsDir,
-          HARPER_SET_CONFIG: harperSetConfig,
-          DEFAULTS_MODE: "dev",
-          HDB_ADMIN_USERNAME: adminUser,
-          HDB_ADMIN_PASSWORD: adminPass,
-          THREADS_COUNT: "1",
-          NODE_HOSTNAME: "localhost",
-          HTTP_PORT: httpBind.bindValue,
-          // flair#863: host-qualified, NOT a bare port. A bare value here is
-          // what Harper latches as `originalValues["operationsApi.network.port"]`
-          // when HARPER_SET_CONFIG force-sets the same key — and restores on the
-          // first later boot without HARPER_SET_CONFIG, re-widening the bind to
-          // all interfaces. See opsNetworkPortValue's doc comment.
-          OPERATIONSAPI_NETWORK_PORT: opsNetworkPortValue(opsBindHost, opsPort),
-          LOCAL_STUDIO: "false",
-          // flair#1586: same MQTT_* re-assert as buildDirectSpawnEnv / the
-          // launchd plist, so init cannot restore Harper's 1883/8883 defaults
-          // on a later boot that omits HARPER_SET_CONFIG.
-          MQTT_NETWORK_PORT: "null",
-          MQTT_NETWORK_SECUREPORT: "null",
-          MQTT_WEBSOCKET: "false",
-        };
         // models (flair#504 Phase 1): the embedding backend registers itself
         // in-process at boot (resources/embeddings-boot.ts, loaded by
         // config.yaml's `jsResource` glob) — NOT via a config env var. See
@@ -1307,7 +1363,7 @@ addAdminPassOptions(
           // ~/.harperdb/hdb_boot_properties.file from an unrelated install
           // causes checkForExistingInstall to crash in Harper v5 beta.6+.
           // Only applied to install — run needs real HOME for npm/node resolution.
-          const installEnv = { ...env, HOME: join(dataDir, "..") };
+          const installEnv = { ...launch.env, HOME: join(dataDir, "..") };
           console.log("Installing Harper...");
           console.log("Downloading embedding model (nomic-embed-text-v1.5, ~80MB) — this may take a minute...");
           await new Promise<void>((resolve, reject) => {
@@ -1351,7 +1407,7 @@ addAdminPassOptions(
             }
             freeBeforeSpawn.add(port);
           }
-          const proc = spawn(process.execPath, [bin, "run", "."], { cwd: flairPackageDir(), env, detached: true, stdio: "ignore" });
+          const proc = spawn(process.execPath, [bin, "run", "."], { cwd: flairPackageDir(), env: launch.env, detached: true, stdio: "ignore" });
           ownChild = trackInitChild(proc);
           proc.unref();
           // flair#1454: write the identity sidecar immediately after spawn so
@@ -1411,13 +1467,12 @@ addAdminPassOptions(
           // above; the launchd-managed process must not diverge from it.
           // operationsApi (flair#670): same buildOperationsApiConfig posture as the
           // initial spawn above — the launchd-managed process must not diverge.
-          const setConfig = JSON.stringify({
+          const setConfig = initHarperSetConfig({
             rootPath: dataDir,
             http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },
             operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),
             mqtt: MQTT_DISABLED_CONFIG,
             localStudio: { enabled: false },
-            authentication: { authorizeLocal: false, enableSessions: true },
           });
           // models (flair#504 Phase 1): no env var needed here — the
           // launchd-managed process loads the SAME dist/resources/*.js as any
@@ -1607,6 +1662,10 @@ addAdminPassOptions(
 
       const httpUrl = `http://127.0.0.1:${httpPort}`;
       if (!opts.skipStart) {
+        // flair#3126 — check the seed before the agent write, so a refusal
+        // leaves no Agent row behind.
+        await attributeBeforeCredential(httpPort, httpBind.host);
+        await preflightUsingFlairSkillViaRest(httpUrl, adminUser, adminPass);
         console.log(`Seeding agent '${agentId}' via operations API...`);
         const opsListener = skippedOwnStart ? operationsPortAttribution(opsPort) : undefined;
         await attributeBeforeCredential(opsPort, opsBindHost);

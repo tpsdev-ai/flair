@@ -18,6 +18,262 @@ node scripts/changelog-fragments.mjs check    # what CI checks
 version cut. **Do not add entries to this section by hand** — the release step replaces its body,
 so a hand-written entry here is lost.
 
+## [0.64.0] - 2026-12-07
+
+### Added
+
+- **A privileged `release-promote` workflow runs the canary and promotes the certified package set.** ([#2550](https://github.com/tpsdev-ai/flair/pull/2550))
+  The poll's automatic dispatch on the version's tag ref requires a valid marker,
+  public tarballs for every lockstep package matching the certified package-set
+  digest, the workflow at that tag, and no visible non-dry-run tag attempt for the version.
+  The poll checks both pinned tag rulesets are active, target tags, have no exclusions
+  and carry the expected rule types and patterns, and requires
+  `current_user_can_bypass=never` for its own token on the immutable ruleset.
+  Other actors' rule exceptions are not visible to the poll.
+  It also checks the `release-promote` environment has a `v*`-only tag policy.
+  On the normal staged-release path, npm approval is the human action when no
+  environment reviewers are configured; the poll does not check an approval record.
+  The poll matches the tag non-dry-run title and skips tags without the workflow.
+  It dispatches each version at most once per poll; a failed attempt logs that a
+  human must inspect it before retrying. If a settings check fails, the poll
+  dispatches nothing and fails when a ready version reaches the dispatch. GitHub runs the tag's copy of the
+  workflow files, so those settings are the boundary. The workflow's
+  own checks (executed files equal to the default branch's, repository scripts only
+  from a pinned default-branch commit) are defence in depth. A version older than a
+  package's `latest` at the block's pre-move read is refused before any tag moves.
+
+  > **Heads-up:** a repository admin creates the `release-promote` environment once: a
+  > deployment policy of exactly the tag pattern `v*` and an `NPM_TOKEN` with write
+  > access to the lockstep packages (required reviewers are optional). Before adding the token,
+  > audit the creation actors and other actors' rule exceptions. Until the environment exists,
+  > the poll dispatches nothing.
+
+- **The stdio MCP adapter's `memory_search` and `memory_get` render a memory's author and host-source citation.** ([#3221](https://github.com/tpsdev-ai/flair/pull/3221))
+  A teammate's memory is attributed `[via <author>]` (or `[via another agent]` when the id fails the agent-id rule),
+  a recognised pointer the reader may see renders `[via <host>/<kind> <id8> (unverified)]`, and one the reader may not see
+  renders `[via withheld]`. The client renders a pointer only when its version is 1 and its pair and id match copies of the server's
+  A2 vocabulary; it does not check the url or other fields, and never renders them.
+
+- **The package root exports Flair's admin and deactivation rules, plus an `admin.principal()` verdict for co-hosted components** ([#3237](https://github.com/tpsdev-ai/flair/pull/3237)).
+  `agentIsAdmin(agentId, row)` and `isPrincipalDeactivated(row)` are re-exports of the implementations Flair's auth path uses.
+  `new Flair(server).admin.principal(id)` reads the Agent through Flair and returns `{ exists, admin, active }`.
+  A read result now resolves only as an Agent row for the requested ID or as absent (a 404, `null`, `undefined`, or an error object whose status is 404); any other result rejects, including an error object with any other status.
+
+- **`flair init --client` accepts a comma-separated list.** ([#3203](https://github.com/tpsdev-ai/flair/pull/3203)) On a local `flair init --agent <name>` without `--no-mcp`, `--client claude-code,codex,pi` selects each named client for a wiring attempt (pi through its native extension, the others over MCP), and a repeated name is selected once. An unknown or empty entry, including an empty `--client ""`, is refused by name, and `all` or `none` must be passed on its own.
+
+### Changed
+
+- **Bun 1.4.5 and n8n-workflow 1.120.37 retire the GHSA-vpcf audit exception.** ([#3228](https://github.com/tpsdev-ai/flair/pull/3228))
+  The pinned Bun honours npm-style nested overrides, so the n8n package's build
+  and test dependency gets its own zod 3.25.67 while every other zod stays at
+  4.6.7. CI jobs, the three pinned Docker build stages and the `.cursor`
+  bootstrap use Bun 1.4.5, and the dated exception for GHSA-vpcf-gvg4-6qwr is
+  removed.
+
+- **The surface census harness bounds its waits for stdio replies, stdio exits and its own HTTP answer bodies, and refuses malformed stdio replies by name** ([#3252](https://github.com/tpsdev-ai/flair/pull/3252)).
+  Each observation now carries its own stdio request budget, stdio exit budget and read deadline for the answer bodies of the requests the census module sends; it maps an early stdio exit to `stdio-unavailable` with its exit status, validates the JSON-RPC reply envelope, ignores a duplicate or late reply to a request it has already settled, and, before it returns or throws, awaits the stdio session's close (SIGTERM, then SIGKILL after a deadline). A close that fails after the observation has failed is thrown together with that failure. This changes the test harness only.
+
+- **`flair init` pins Harper's authentication in the launch environment as well as
+  in `HARPER_SET_CONFIG`** ([#3257](https://github.com/tpsdev-ai/flair/pull/3257)): a newly written launchd plist and the Harper processes
+  init spawns carry one `AUTHENTICATION_<KEY>` variable per key of the block, and
+  those processes no longer receive an inherited `AUTHENTICATION_*`, `HARPER_CONFIG`,
+  `HARPER_DEFAULT_CONFIG` or `DEV_MODE` variable, in any letter case. The S0
+  production-auth check requires the two copies to agree, with no other such
+  variable, in both newly generated launch inputs.
+
+  > **Heads-up:** An already-adopted plist keeps its environment entries, and the
+  > environment the launchd service inherits outside the plist is not covered.
+
+- **@harperfast/oauth moves to 2.12.0** ([#3268](https://github.com/tpsdev-ai/flair/pull/3268))
+  `withMCPAuth` looks up the token's subject with Harper's `getUser` unless `request.user` is already set, the subject is quarantined, or `getUser` is unavailable. When that lookup runs, a subject Harper rejects, an inactive Harper user or a lookup error answers 401, and a lookup timeout answers 503. A missing Harper user alone does not deny the bearer token; a tool call still requires an active flair credential-to-agent mapping or successful JIT provisioning, and flair attributes the call through that mapping, not `request.user`.
+
+- **`scripts/release.sh` phase 1 no longer runs the test suites.** ([#3205](https://github.com/tpsdev-ai/flair/pull/3205)) It builds, smoke-checks that the built CLI exits 0 from `--version` with the release version, and opens the release PR. The test gate is CI on the release PR and on the merged `main` commit. Release auto-tag tags after that run succeeds; its nightly recovery pass can also tag after a completed run whose only failed check is an allowlisted advisory one.
+
+### Fixed
+
+- **The preset assigns CodeQL Action major updates (`github-actions` manager) the group name `github/codeql-action`.** ([#2458](https://github.com/tpsdev-ai/flair/pull/2458))
+
+- **`GET /Credential/` answers collection reads, and `soul_get` refuses invalid keys with an argument error.** ([#3249](https://github.com/tpsdev-ai/flair/pull/3249))
+  A collection read returns an agent's own credentials, and other principals'
+  credentials to an administrator, without token hashes. Collection reads
+  refuse, with 400, a filter, sort or selection on any attribute outside
+  the listed non-secret ones, and a query that does not parse. A plain
+  `?label=x` filter is not yet applied to a non-administrator's read.
+  `soul_get` takes a `key` of 1 to 256 Unicode code points on native `/mcp`
+  and stdio `flair-mcp`; an empty, longer or non-string key gets an argument
+  error (-32602).
+
+- **`flair restore --replace --dry-run` runs preflight checks before reporting dry-run completion.** ([#3048](https://github.com/tpsdev-ai/flair/pull/3048))
+  In `--replace --dry-run` mode, restore now runs the replace-only preflight and reports that preflight's refusals with the same diagnostics as a real replace, exiting non-zero without deleting or writing any records. The dry run exits zero when the preflight completes without a refusal or a read error.
+
+- **The audit gate validates the full GHSA id shape in allowlist entries.** ([#3033](https://github.com/tpsdev-ai/flair/pull/3033)) It requires an uppercase `GHSA-` prefix followed by three hyphen-separated groups of four lowercase letters or digits.
+
+- **Codex init compares agent and URL in recognized sections and refuses pre-header triple quotes.** ([#3054](https://github.com/tpsdev-ai/flair/pull/3054)) The Codex "already wired" check now requires the current flair-mcp pin and both env values to match, as the JSON clients already did, so a second init with a new agent rewires a recognized Codex section when the pin guard permits it; an ahead pin is held. An installer-written SessionStart hook is re-pointed when its embedded `FLAIR_AGENT_ID` differs and the existing id/URL and requested id pass the command builder's safety checks; a safe pre-#1007 bare legacy hook is migrated to the pinned form. Codex init refuses detected foreign Flair definitions and either triple-quote delimiter before the candidate header, and with no section it refuses to append after delimiter text anywhere in the file, all before backup or write. An empty agent id or URL, or a supplied agent id, URL or client value holding a quote, backslash or control character, is refused by name before the file is read; an empty client is omitted. Each config-content refusal names its reason and the config-content conditions a re-run of init needs; a file the scan cannot read, the pin guard and a failed write can still stop wiring. The scan reads a value spread over lines (a multiline array or string) as a value, except that a line inside a multiline string that reads as an mcp_servers header or key still refuses, conservatively.
+
+- **`flair keys prune --apply` archives keys owner-only, and `flair mcp grant` checks the Agent id before writing and keeps custody of its key files.** ([#3173](https://github.com/tpsdev-ai/flair/pull/3173)) `mcp grant` refuses before any key or Agent record write when the existing-Agent lookup fails: a non-2xx or transport failure, an unreadable body or a non-list response is reported with the status where there is one and the Agent id. Before the insert request is sent, cleanup runs without a server acknowledgement. A delete for the Agent is sent only when the insert's result body names the Agent id in `inserted_hashes`, does not name it in `skipped_hashes` and carries no `error`, and a later step then fails: a delete is confirmed only by a 2xx response whose body names the id in `deleted_hashes` with no error or skipped id; a confirmed delete removes the keys when that cleanup succeeds and names any key it keeps, and any other delete result says the Agent may exist, keeps the keys and prints this grant's expected id and publicKey with the row check: a local target adds the `agent remove` command, which the advice permits only after the operator checks the row's id and publicKey, and a URL target names the URL and keeps the key files until the Agent row is confirmed absent. An insert the result body does not confirm — an error response, timeout, transport failure, unreadable body, a skipped id or an absent id — sends no delete and keeps the keys; the error says the outcome is unknown and carries the same id, publicKey and target-specific advice. On POSIX the archive directory must be a directory the current user owns with no group or other bits (a missing one is created that way, an existing wider one is tightened); where `process.getuid` is unavailable the archive move is refused and nothing is moved. A successfully moved private key is left at `0600`, and a key whose `chmod` fails or that is still wider after it stops the command with the `chmod 600` remedy.
+  > **Heads-up:** After a failed `flair mcp grant` whose error says the Agent insert or its deletion was not acknowledged, check the row the error names against its printed id and publicKey. A local-target error also prints the `flair agent remove` command, which the advice permits only after the operator checks the row's id and publicKey; a URL-target error names the URL and keeps the key files until the Agent row is confirmed absent. After a failed `flair keys prune --apply` post-move check, inspect the named archive path and its mode before repairing it with `chmod 600`.
+
+- **The audit gate compares major, minor and patch versions above 2^53 without precision loss** ([#3259](https://github.com/tpsdev-ai/flair/pull/3259)).
+  Until now its comparator read them as floating-point numbers, so `9007199254740993.0.0` and
+  `9007199254740992.0.0` compared equal.
+
+- **The audit gate orders prerelease versions by SemVer precedence in its range checks** ([#3259](https://github.com/tpsdev-ai/flair/pull/3259)).
+  Until now its comparator compared the prerelease part as text, so `1.0.0-beta.10` sorted
+  below `1.0.0-beta.2`.
+
+- **The audit gate refuses a bound npm-install record whose `version` is not one exact version** ([#3231](https://github.com/tpsdev-ai/flair/pull/3231)).
+  An exact version is MAJOR.MINOR.PATCH with an optional prerelease or build suffix. Ranges, operators, `x`/`*`, a `v` prefix, partial versions and spaces are refused at validation. The diagnostic names the record, and for a nonblank string it also names the rejected value.
+
+- **The two init-plain test sites' detached keep-alive children exit when their wrapper is killed** ([#3251](https://github.com/tpsdev-ai/flair/pull/3251)). The child polls its parent and exits once it is gone, so a wrapper killed before its cleanup does not leave the child running.
+
+- **Data snapshots are published under their snapshot name after packing succeeds.** ([#3256](https://github.com/tpsdev-ai/flair/pull/3256)) On macOS and Linux, an existing snapshot directory that is a symbolic link, is owned by another user, or is writable by group or others is refused, with an error naming the fix.
+
+- **Every server start now attempts to provision the least-privilege agent account and its role.** ([#3276](https://github.com/tpsdev-ai/flair/pull/3276))
+  A failure prints a `[flair-agent-role]` line (never the generated password) and the
+  server keeps serving. `flair doctor` adds an Agent account check: it fails with a
+  remedy only when it authenticates and reads the role and user lists and finds the
+  role missing, duplicated or with other grants, or the user missing, inactive or
+  without the role; when it cannot read them, it reports UNVERIFIED or NOT RUN. The role now
+  lets an agent delete its own presence row.
+
+- **The published `@tpsdev-ai/flair-client` applies the agent-ID rule before it derives or reads a key file path** ([#3191](https://github.com/tpsdev-ai/flair/pull/3191)) (auto mode's file-key lookup and `hasSigningKey`). An in-memory private key still signs and Basic mode still authenticates as before (neither consults key files); for an id outside the rule, the 401/403 lookup diagnostic in either non-Basic mode now names the rule. Flair's server paths that create an Agent still refuse an id outside the rule.
+
+- **On POSIX, agent keys written through `agent-key-file.ts` check the keys path as written before anything is created, then use the resolved keys directory.** ([#3193](https://github.com/tpsdev-ai/flair/pull/3193)) Before any directory is created or mode changed, each existing prefix below `/` of the caller's path before the keys directory is checked with one `lstat` as written, stopping at the first missing one, and the whole written path is checked again after the missing directories are created: a symlink must be owned by you or root, and a directory must be owned by you or root and not group- or world-writable unless it carries the sticky bit. An owned group- or world-writable ancestor inside a real (non-symlink) `~/.flair` is allowed here and tightened by the resolved-path check; through a symlinked `~/.flair` a non-sticky such ancestor is refused. The keys directory component itself must not be a symlink. Missing components are then created at 0700 (the umask may narrow it) and the keys directory is resolved; every ancestor below `/` of the resolved path must pass the existing owner-and-mode rule, an ancestor that is no longer a directory when inspected is refused as changed, and the resolved keys directory must be yours (its mode is set to 0700 only when group or world permission bits are present). A new key published by `createAgentKeyFile` is created through the resolved path and checked after linking; `flair agent rotate-key` writes its backup and staged key in the resolved keys directory, then replaces the key by rename and syncs that directory by path. Federation instance keys, written by `FileKeyStore` in `src/keystore.ts`, keep their own path for now ([#3209](https://github.com/tpsdev-ai/flair/issues/3209)).
+
+- **A replicated MQTT-off `set_configuration` names every failed peer in one stop before anything is deployed.** ([#3217](https://github.com/tpsdev-ai/flair/pull/3217)) A peer that refused the forwarded `requestId` is told to make the same change on that node through its own operations API without `replicated`, and the stop offers `--keep-mqtt-config` only when every failed peer is that refusal; every other failed peer is named as one Harper reported a failure for, with the advice to check the target's replication result and that node's configuration.
+
+- **The updated credential reads treat an empty FLAIR_ADMIN_PASS environment variable as unset, falling back to HDB_ADMIN_PASSWORD.** ([#3105](https://github.com/tpsdev-ai/flair/pull/3105))
+  flair reembed failed with "Admin password required" when FLAIR_ADMIN_PASS was set to an empty string by a shell or other external setup, because nullish coalescing kept the empty string instead of falling back to a configured HDB_ADMIN_PASSWORD. The credential reads now share a single envAdminPass helper.
+
+- **Renovate uses its `auto` range strategy for `engines` and peer dependencies** ([#2643](https://github.com/tpsdev-ai/flair/pull/2643)), instead of the preset's global `replace`. Dockerfile and Compose digest-pin proposals join the Docker group.
+
+### Security
+
+- **CLI requests using the shared credential guard require destination checks before sending administrator credentials.** ([#3235](https://github.com/tpsdev-ai/flair/pull/3235), [#3238](https://github.com/tpsdev-ai/flair/pull/3238))
+
+  > **Heads-up:** For loopback destinations on macOS, guarded administrator requests require HTTP and ops listeners bound to the exact loopback addresses used by the guard; wildcard binds are refused.
+
+- **Flair uses tar 8.0.2 with capped archive decompression and strict archive creation.** ([#3246](https://github.com/tpsdev-ai/flair/pull/3246))
+
+- **Attention results enforce the retained skill-version read rule.** ([#3280](https://github.com/tpsdev-ai/flair/pull/3280))
+
+- **Bun audit exceptions require the declared package copies and versions to match the lockfile.** ([#3259](https://github.com/tpsdev-ai/flair/pull/3259))
+
+- **Root npm-install audit exceptions without vendor pins require the installed package to match their declared dependency chain and version.** ([#3225](https://github.com/tpsdev-ai/flair/pull/3225))
+
+- **Basic authentication requests and WebSocket upgrades are refused when the gate cannot read the required user or Agent record.** ([#3281](https://github.com/tpsdev-ai/flair/pull/3281))
+
+- **cross-spawn 7.1.2 is subject to the dependency gate's seven-day bake window without an exemption.** ([#3262](https://github.com/tpsdev-ai/flair/pull/3262))
+
+- **Native `/mcp` refuses requests from OAuth sign-ins that the authorization server has not verified.** ([#3278](https://github.com/tpsdev-ai/flair/pull/3278))
+
+- **`flair status` probes `/Health` without administrator credentials.** ([#3234](https://github.com/tpsdev-ai/flair/pull/3234))
+
+## [0.63.1] - 2026-11-29
+
+### Changed
+
+- **Remote init's fabric-provisioning binding is typed instead of `any`.** No runtime behaviour changes.
+
+### Fixed
+
+- **On Homebrew Node, `flair init` and `flair federation sync enable` record the stable `opt/<formula>/bin/node` alias when it resolves to the same binary.**
+  On a Homebrew Node install the launchd plist and the federation sync shim held the realpath `Cellar/<formula>/<version>/bin/node`, which the cleanup step of `brew upgrade node` can remove. A plist `flair init` writes and a shim `flair federation sync enable` writes now record the alias instead, and `flair init` makes the same replacement in an existing plist or shim that runs this CLI's install tree (when it accepts the file for re-pointing). The Homebrew alias does not apply to a path outside the Cellar layout. With federation peers configured and the sync job loaded, `flair doctor` names the node path and points at `flair init` when the federation-sync unit file names the flair-generated shim as its program and the absolute node path on the shim's exec line does not exist; it checks this only when both files can be read as regular files (not symlinks) of at most 64 KiB and the shim is in the shape `flair federation sync enable` writes. ([#3097](https://github.com/tpsdev-ai/flair/pull/3097))
+
+- **The in-process facade's read methods now resolve to the shapes they document.** `recall()` resolves to an array of hits, `memory.get()` resolves to the stored row or `null` when the record is absent or not readable by the calling agent (`flair.admin.memory.get()` resolves to the stored row or `null` for an absent id), and `memory.search()` resolves to an array of at most its `limit` rows; error responses reject instead of resolving to `{ error, status }`. ([#3080](https://github.com/tpsdev-ai/flair/pull/3080))
+
+- **Each native `/mcp` tool requires the OAuth scope its operation needs.** A tool call whose access token does not grant that scope gets HTTP 403
+  with a JSON-RPC `insufficient_scope` error naming the scope, and the tool does
+  not run. A token with no `scope` claim grants no scope. The 401 challenge and
+  Flair's client metadata documents name `memory:read memory:write
+  principal:read`, and `docs/auth.md` lists the scope each tool requires. ([#3081](https://github.com/tpsdev-ai/flair/pull/3081))
+
+  > **Heads-up:** a refreshed token keeps the scope of its sign-in. Each tool
+  > call is refused when its required scope is missing from that sign-in, before
+  > and after a refresh, until the client signs in again requesting it.
+
+- **On POSIX, agent private-key files are created owner-only.** `flair agent add`, local `flair init --agent/--agent-id`, remote `flair init --target ... --agent-id`, `flair principal add`, and `flair import` create private keys at mode `0600`. Before writing a key, they check the keys directory and remove any group or world permission bits from it, and reuse refuses private keys with group or world permissions. Windows mode bits do not establish owner-only access. ([#3127](https://github.com/tpsdev-ai/flair/pull/3127))
+
+- **On POSIX, `flair doctor` and local `flair status` warn about agent key files wider than owner-only.** The scan covers `$FLAIR_KEY_DIR` when set, `~/.flair/keys`, and legacy `~/.tps/secrets/flair` key filenames, including those without a public-key sibling. It reports the path, mode and `chmod 600` remedy; symlinks and other non-regular entries are reported as not checked. Explicit key paths are outside this scan. ([#3155](https://github.com/tpsdev-ai/flair/pull/3155))
+
+- **`flair mcp grant` creates its private key owner-only on POSIX and refuses to replace an existing private or public key file.** ([#3150](https://github.com/tpsdev-ai/flair/pull/3150))
+
+- **`flair agent rotate-key` protects the replacement private key with owner-only permissions on POSIX and verifies the stored public key before installation.** The old key is backed up under a new `<agentId>.key.bak.<UTC timestamp>` name; an existing backup is left untouched. ([#3142](https://github.com/tpsdev-ai/flair/pull/3142))
+
+  > **Heads-up:** After an accepted update and failed readback, the current private key may no longer authenticate; the command prints the retained replacement's path.
+
+- **`flair reembed` reads Memory rows page by page on both administrator paths before the first re-embed write.**
+  The all-agent read selects by `id` greater than `0` on its first page; the single-agent administrator read filters on `agentId`. Both then page with `id` greater than the last id seen, sorted by `id`, and report how many memories and pages they read. A page is used only when every row carries a non-empty string `id` and `agentId` and a string `content`; anything else exits 1 before any write. The read refuses when page 10,000 — the last page it may read — comes back full, because more rows may follow, and exits non-zero before writing rather than reporting a complete read. The single-agent listing without administrator credentials has no paging parameter: when `/SemanticSearch` returns exactly its 10,000-row limit, the command prints a notice naming the count and the `FLAIR_ADMIN_PASS` remedy, then exits 1. ([#3122](https://github.com/tpsdev-ai/flair/pull/3122))
+
+- **With a launchd plist and an unloaded job, `flair stop` re-checks the job and instance after the recorded pid exits.** An unconfirmed stop prints what the launchd job and the instance now read, adds the instance's detail when it reads `DISAGREEMENT` or `UNKNOWN`, and names the next step. ([#3092](https://github.com/tpsdev-ai/flair/pull/3092), [#3112](https://github.com/tpsdev-ai/flair/pull/3112))
+
+  > **Heads-up:** That path exits non-zero unless the re-check reads `not-loaded` and `NOT_RUNNING`.
+
+- **`flair memory add` gives each command its own collision-resistant memory id, and its provider-timeout retries reuse that id.**
+  The id was the agent id plus the current millisecond, so two adds by one agent in the same millisecond wrote one memory row: the server's `PUT /Memory/<id>` overwrites an existing row. The id now carries a random UUID suffix, computed once per command, so every attempt of one add reuses it and a successful retry writes one row. `flair memory write-task-summary` builds its id the same way. ([#3108](https://github.com/tpsdev-ai/flair/pull/3108))
+
+- **Generated ids for `flair quality --emit` snapshots and hermes-flair `flair_store` writes end in a UUID.**
+  Both used the agent id plus the current millisecond, so two writes in the same
+  millisecond reached the same `PUT /Memory/<id>` and the upsert kept one row.
+  The quality snapshot keeps its `-quality-snapshot-` prefix and ends in a UUID;
+  the hermes-flair client's `flair_store` id ends in a UUID too. ([#3117](https://github.com/tpsdev-ai/flair/pull/3117))
+
+- **`flair import`, `flair init` and `flair agent rotate-key` refuse an invalid agent id before their own key file writes or `fetch` calls.** ([#3125](https://github.com/tpsdev-ai/flair/pull/3125))
+
+- **On POSIX, key-bearing exports and keystore seeds are written owner-only, and the keystore's generated passphrase file must be owner-only.** Explicit `flair export --include-key --output <path>` output and keystore seeds replace existing files at mode `0600`. An existing generated passphrase file with group or world permissions is refused unchanged when `FLAIR_KEY_PASSPHRASE` is unset. Windows mode bits do not establish owner-only access. ([#3143](https://github.com/tpsdev-ai/flair/pull/3143))
+
+- **Remote init checks the using-flair skill seed before its role, user and Agent writes.** A preflight refusal prevents those writes; Fabric deployment and administrator provisioning may already have occurred. ([#3168](https://github.com/tpsdev-ai/flair/pull/3168))
+
+- **Remote `flair init` validates the cluster user records that decide administrator provisioning.** The authenticated cluster administrator must appear once, and `admin` at most once; those records require boolean `super_user` permissions. Other records require a readable, non-empty username. A super_user cluster administrator is reused; otherwise, init creates or updates `admin` according to whether it exists. The reserved `flair-agent` account, including case and whitespace variants, is refused as an administrator input. ([#3147](https://github.com/tpsdev-ai/flair/pull/3147), [#3160](https://github.com/tpsdev-ai/flair/pull/3160))
+
+- **`flair reembed`'s all-agent run re-embeds every owner's content rows, or only stale ones with `--stale-only`, and exits non-zero when a write or readback failed.**
+  All-agent write runs prove the local HTTP/ops pair before contacting HTTP. It sends each two-field re-embed PATCH with the administrator credential it lists rows with, so an owner with no local key is no longer skipped: rows owned by an agent without a key, by the administrator (including the `skill:using-flair` row `flair init` seeds), or by an owner with no Agent row are re-embedded. The final summary is printed for row failures after the listing (an initial ops read failure exits before it), drops the success marker, and reports each distinct row-failure reason once with the number of rows it covers; a readback that fails, including a 2xx answer whose shape is not the expected record or an empty result, is reported as a failed read, not as a missing stamp, and a clean run exits 0. ([#3135](https://github.com/tpsdev-ai/flair/pull/3135))
+
+- **`flair reembed --agent <id>` without administrator credentials excludes other agents' listed rows from its counts.**
+  Other owners are reported in `Skipped (other agents)`. This listing reads through `POST /SemanticSearch`, whose scope includes other agents' non-private rows. A listing at the row limit exits non-zero without a success marker. ([#3135](https://github.com/tpsdev-ai/flair/pull/3135))
+
+- **Remote `flair init` saves Flair's administrator password before attempting the cluster password change.** A run that reuses a super_user skips the save. An existing credential stays in place until the staged value passes verification and is renamed. After password acceptance, a failed rename gives a move step if the staged path passes re-verification; a failed check gives recovery advice based on whether init reset the authenticating account. ([#3139](https://github.com/tpsdev-ai/flair/pull/3139))
+
+- **With `--key`, `flair bootstrap`, `flair attention`, `flair search`, `flair bridge import` and `flair bridge export` refuse a non-empty agent id outside the agent-ID rule.** They refuse with the shared agent-ID message before a key read or request for that record. ([#3174](https://github.com/tpsdev-ai/flair/pull/3174))
+
+- **`flair bridge import` refuses a non-empty agent id outside the rule carried by an imported record.**
+
+- **`flair export` refuses an invalid agent id before reading export data or a key, and creates its default output exclusively, refusing an existing path.** ([#3163](https://github.com/tpsdev-ai/flair/pull/3163))
+
+- **`flair export` publishes its default output from a temp file and requires the real-home exports directory.**
+  After creating the exports directory, the command compares its real path with `<real home>/.flair/exports` once and refuses when they differ, writing no export file. In a directory whose entries are not changed concurrently by another writer, it writes a complete temp file at the requested mode, subject to the process umask, and links it to the default name, so an existing path is refused and no partial file is published at the default name. A failed write, fsync, close or link attempts to remove the temp; a failed removal is reported with its path.
+
+- **Remote `flair init` omits operations API response bodies from cluster-user lookup, component deployment, and administrator creation or update refusals.** These refusals report the HTTP status, operation and a fixed description. Connection-failure diagnostics for those requests omit URL credentials and report a fixed failure category. ([#3145](https://github.com/tpsdev-ai/flair/pull/3145))
+
+- **`flair agent rotate-key` takes a per-agent lock before reading the current key.** Rotations of one agent that use the same keys directory on a filesystem with reliable exclusive create are serialized. A second rotation of that agent in that keys directory retries within a bounded wait and refuses if the lock still exists after the retries, naming the lock file; a rotation that uses a different keys directory does not share the lock. The run attempts to release the lock when it ends, including a failed update that exits 1, and a leftover lock from a killed run keeps refusing until an operator removes it. ([#3161](https://github.com/tpsdev-ai/flair/pull/3161))
+
+- **On POSIX, agent key provisioning requires a successful directory sync before registration, including when a retry reuses the key.** Before writing a key, provisioning checks the keys directory path and refuses one that is not a directory or is owned by another user; a keys directory that is a symlink is refused before the key is registered. After `flair agent rotate-key` installs a replacement, a failed directory sync warns and leaves the new key in place. Windows skips directory syncing and these directory checks. ([#3167](https://github.com/tpsdev-ai/flair/pull/3167))
+
+- **Checkout CI installs the platform native version `harper-fabric-embeddings` declares in `bun.lock`.** Installed-package CI uses a native package found inside the selected install tree by its own version, or the platform version declared by that tree's `harper-fabric-embeddings`; otherwise it refuses. ([#3157](https://github.com/tpsdev-ai/flair/pull/3157), [#3137](https://github.com/tpsdev-ai/flair/pull/3137))
+
+- **Superseding skill POST retries tolerate embedding backfill changes to an existing target.** ([#3171](https://github.com/tpsdev-ai/flair/pull/3171))
+
+- **The Harper start waiter reports the budget's timeout, not an inspect failure, when the budget ends during a first `docker inspect`** (flair#3180).
+
+- **Remote `flair init` authenticates its later calls as the administrator provisioning selected.** The summary identifies the selected credential. ([#3109](https://github.com/tpsdev-ai/flair/pull/3109))
+
+- **`flair init --agent-id` refuses an administrator username reserved by this init path.** That is the default administrator name, the cluster administrator on the provisioning path, or the administrator name configured for an already-running instance; the refusal comes before it writes a key or registers the agent. ([#3101](https://github.com/tpsdev-ai/flair/pull/3101))
+
+- **In the macOS launchd lane, a failed `flair init` whose output passes the password scan now prints its diagnostics.** ([#3102](https://github.com/tpsdev-ai/flair/pull/3102))
+
+- **`flair status` escapes the stored fields it prints, and reports unknown per-agent counts after an incomplete scan.** ([#3101](https://github.com/tpsdev-ai/flair/pull/3101), [#3111](https://github.com/tpsdev-ai/flair/pull/3111))
+
+  `flair status`, `flair status deep`, `flair status federation` and
+  `flair status rem` render control characters in stored text visibly. Terminal escaping does not change JSON
+  output; a failed Memory scan makes the per-agent `memoryCount`,
+  `hashFallback`, `writes24h`, `usageCount` and `lastWriteAt` values null in
+  JSON. When a row's memory count is unknown, plain status prints "unknown" for
+  memory count and last write, deep status also prints hash-fallback count and
+  24h writes as "unknown", and neither table displays `usageCount`;
+  `flair quality` reports no citation rate or quiet verdict for those rows.
+
+- **The Harper start waiter CLI rejects a `NODE_` credentials name, an excessive request timeout, or a credentialed health URL with exit 2.** The `--per-request-ms` maximum is `2147483647`. Direct `main()` calls also reject the credentials name and credentialed URL with return value 2. ([#3083](https://github.com/tpsdev-ai/flair/pull/3083))
+
 ## [0.63.0] - 2026-11-24
 
 ### Added

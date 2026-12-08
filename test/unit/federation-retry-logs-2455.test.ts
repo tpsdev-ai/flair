@@ -6,6 +6,13 @@
 // are not counts, and a 200 whose body is not JSON.
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import nacl from "tweetnacl";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+
+// A Basic or Bearer header leaves only through the credential guard (flair#3232):
+// these in-process tests prove each loopback instance on a simulated listener table.
+let restoreGuards = (): void => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => restoreGuards());
 
 const origFetch = globalThis.fetch;
 const SECRET = "RECEIVER-BODY-SECRET-2455";

@@ -28,10 +28,11 @@
 // /Memory/<id> body, and assert visibility is populated. Mirrors
 // cli-memory-add-derived-from.test.ts.
 
-import { describe, it, expect } from "bun:test";
+import { afterEach, describe, it, expect } from "bun:test";
 import { spawn } from "node:child_process";
 import { createServer, Server } from "node:http";
 import { childOverranDeadline } from "../helpers/child-deadline.js";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 // flair#1807: the child's OWN deadline (a mock-server CLI run) and a per-test
 // budget ABOVE it (deadline + 5 s for the mock server setup and assertions).
@@ -40,8 +41,13 @@ const CASE_BUDGET_MS = 25_000;
 
 type Capture = { method?: string; path?: string; body?: any };
 
+// The CLI talks to a Harper-shaped front that relays to the mock, so the
+// credential guard (flair#3232) proves the endpoint the admin credential goes to.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
+
 function startMockServer(onRequest: (cap: Capture) => void): Promise<{ server: Server; url: string }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
       let body = "";
       req.on("data", (c) => (body += c));
@@ -53,9 +59,15 @@ function startMockServer(onRequest: (cap: Capture) => void): Promise<{ server: S
         res.end(JSON.stringify({ ok: true }));
       });
     });
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(0, "127.0.0.1", async () => {
       const port = (server.address() as any).port;
-      resolve({ server, url: `http://127.0.0.1:${port}` });
+      // A front that fails to start rejects the setup and closes the mock (nothing else owns it yet).
+      try {
+        resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`) });
+      } catch (err) {
+        server.close();
+        reject(err);
+      }
     });
   });
 }

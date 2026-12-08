@@ -7,7 +7,7 @@
  */
 
 import { z, type ZodTypeAny } from "zod";
-import type { JsonSchemaObject, JsonSchemaProperty } from "./tool-descriptors/index.js";
+import { stringLengthProblem, type JsonSchemaObject, type JsonSchemaProperty } from "./tool-descriptors/index.js";
 
 export function jsonSchemaToZodShape(schema: JsonSchemaObject): Record<string, ZodTypeAny> {
   const required = new Set(schema.required ?? []);
@@ -28,8 +28,19 @@ function propToZod(prop: JsonSchemaProperty): ZodTypeAny {
     return z.enum([first, ...rest] as [string, ...string[]]);
   }
   switch (prop.type) {
-    case "string":
-      return z.string();
+    case "string": {
+      // A declared minLength or maxLength is checked with the descriptors'
+      // stringLengthProblem(), as native /mcp checks it, not with Zod's own
+      // length checks; meta() keeps the bounds in the generated JSON Schema.
+      const bounds: { minLength?: number; maxLength?: number } = {};
+      if (typeof prop.minLength === "number") bounds.minLength = prop.minLength;
+      if (typeof prop.maxLength === "number") bounds.maxLength = prop.maxLength;
+      if (Object.keys(bounds).length === 0) return z.string();
+      return z.string().superRefine((value, ctx) => {
+        const problem = stringLengthProblem(value, prop);
+        if (problem) ctx.addIssue({ code: "custom", message: problem });
+      }).meta(bounds);
+    }
     case "number":
       return z.coerce.number();
     case "boolean":

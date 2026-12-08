@@ -18,8 +18,13 @@
  *      deploy's Basic credential to the operations API URL the caller
  *      resolved, replicated to the cluster's nodes when the deploy is. The
  *      origin refusing it, or a node the replicated answer names as failed,
- *      stops the deploy before anything is deployed. A standalone instance (no
- *      replication) is set on its own.
+ *      stops the deploy before anything is deployed: one stop message names
+ *      every failed node with its class. A node that refused the forwarded
+ *      requestId is told to make the same change on that node; every other
+ *      failed peer is named as one Harper reported a failure for, with the
+ *      advice to check the target's replication result and that node's
+ *      configuration. A standalone instance (no replication) is set on its
+ *      own.
  *
  *   2. After the deploy's restart — completeMqttOff. Harper applies a changed
  *      `mqtt` section when the HTTP worker threads that start the MQTT
@@ -71,10 +76,9 @@
  * answer's HTTP status code, a restart job's id (only when it is a plain token)
  * and state (only Harper's ERROR, PENDING or IN_PROGRESS), and cluster node
  * names as its answers give them (only when they are valid host names or IP
- * addresses); never its body, reason phrase, a job's message, a configuration
- * value or a transport error's text. This covers only these steps: the Harper
- * deploy between them (deploy() runs Harper's CLI) streams that child's output
- * as it comes.
+ * addresses); never any other part of its body. This covers only these steps:
+ * the Harper deploy between them (deploy() runs Harper's CLI) streams that
+ * child's output as it comes.
  */
 import { isIP } from "node:net";
 import { MQTT_DISABLED_SET_CONFIGURATION, mqttOffConfirmed, rootConfigurationProblem } from "./lib/mqtt-config.js";
@@ -272,6 +276,25 @@ export function peerOpsUrl(opsUrl: string, node: string): string {
   }
 }
 
+/** A replicated peer's reason, as the entry carries it: an error, or a failed entry's reason. */
+function peerFailureReason(p: Record<string, unknown>): unknown {
+  return p.error ?? (p.status === "failed" ? p.reason : undefined);
+}
+
+/**
+ * Harper's single-parameter refusal naming the forwarded `requestId`, anchored
+ * to the whole reason: the parameter name is last, followed only by an optional
+ * period and whitespace. A reason naming any other parameter, or more than one,
+ * does not match.
+ */
+const FORWARDED_REQUEST_ID_REFUSAL =
+  /^(?:Error: HdbError: Unable to update config, )?unrecognized config parameter: requestId\.?\s*$/;
+
+/** Whether the whole of `reason` is Harper's refusal of the forwarded `requestId`. */
+export function isForwardedRequestIdRefusal(reason: unknown): boolean {
+  return typeof reason === "string" && FORWARDED_REQUEST_ID_REFUSAL.test(reason);
+}
+
 /** A Harper job id as printed: a plain token, else a fixed placeholder. */
 function jobIdText(value: unknown): string {
   return typeof value === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(value) ? value : "(an id that is not a plain token)";
@@ -347,10 +370,11 @@ function opsHost(opsUrl: string): string {
 /**
  * Step 1: send the MQTT-off configuration to the operations API at `url`.
  * Throws, naming the endpoint and the HTTP status (never the answer's text),
- * when the origin does not accept it, and naming every node the replicated
- * answer reports as failed, with the request to send to each; nothing has been
- * deployed when it throws. Answers the cluster nodes the replicated answer
- * names.
+ * when the origin does not accept it, and naming the nodes the replicated
+ * answer reports as failed; nothing has been deployed when it throws. A node
+ * that refused the forwarded requestId is named with the change to make on
+ * that node through its own operations API. Answers the cluster nodes the
+ * replicated answer names.
  */
 export async function applyMqttOffConfiguration(o: OpsTarget & {
   replicated: boolean;
@@ -383,13 +407,37 @@ export async function applyMqttOffConfiguration(o: OpsTarget & {
     );
   }
   const parsed = parseJson(answer.text);
-  const failed = failedPeerNodes(parsed);
+  // A node the answer names as failed stops the deploy before anything is
+  // deployed. One message names every failed node with its class: a node that
+  // refused the forwarded requestId, or every other failure.
+  const failed = replicatedEntries(parsed)
+    .filter((p) => {
+      const reason = peerFailureReason(p);
+      return (reason != null && reason !== "") || p.status === "failed";
+    })
+    .map((p) => ({ name: entryName(p), reason: peerFailureReason(p) }));
   if (failed.length > 0) {
+    const requestId = failed.filter((f) => isForwardedRequestIdRefusal(f.reason)).map((f) => f.name);
+    const others = failed.filter((f) => !isForwardedRequestIdRefusal(f.reason)).map((f) => f.name);
+    const parts: string[] = [];
+    if (others.length > 0) {
+      parts.push(`Harper reported a failure for ${others.join(", ")}`);
+    }
+    if (requestId.length > 0) {
+      parts.push(
+        `${requestId.join(", ")} refused the replicated MQTT-off configuration: Harper forwarded an internal requestId that ${requestId.length === 1 ? "the node" : "the nodes"} rejected as a config parameter`,
+      );
+    }
+    const remedy =
+      requestId.length === 0
+        ? "Check the target's replication result and the configuration of each listed node before re-running the deploy."
+        : `Make the same change on ${requestId.length === 1 ? requestId[0] : `each of ${requestId.join(", ")}`} through its own operations API (set_configuration without replicated)` +
+          (requestId.length === failed.length
+            ? ", then re-run the deploy with --keep-mqtt-config."
+            : ". Check the target's replication result and the configuration of each listed node before re-running the deploy.");
     throw new Error(
-      `flair deploy: the MQTT-off configuration did not reach ${failed.join(", ")}, so nothing was deployed. ` +
-        `Re-run the deploy once ${failed.length === 1 ? "that node is" : "those nodes are"} reachable, or send ` +
-        `${JSON.stringify(buildMqttOffOperation(false))} (Basic admin credential) to ${failed.map((n) => peerOpsUrl(o.url, n)).join(", ")} and restart ${failed.length === 1 ? "its" : "their"} worker threads, ` +
-        `or pass --keep-mqtt-config to deploy without changing the target's MQTT configuration.`,
+      `flair deploy: ${parts.join("; ")}, so nothing was deployed. ` +
+        `The configuration was already applied on ${shown}. ${remedy}`,
     );
   }
   // Step 1 accepts an answer without a node list (the origin's own answer still

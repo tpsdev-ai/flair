@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { nodeBin } from "../helpers/node-runtime";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 import { enableScheduler } from "../../src/rem/scheduler";
 
 const CLI = join(process.cwd(), "dist", "cli.js");
@@ -86,6 +87,9 @@ async function run(
 function runCli(args: string[], opts: { env?: Record<string, string>; cwd?: string } = {}) {
   return run([nodeBin(), CLI, ...args], opts);
 }
+
+// Harper-shaped fronts the proxy cases start; each case stops its own.
+const fronts = harperShapedFronts();
 
 function statPath(): string {
   return join(harper.installDir, ".flair", "rem-dedup-stats.json");
@@ -264,10 +268,15 @@ describe("flair#809 — nightly REM admin credential file", () => {
         throw new Error(`refusing to run: proxy port ${proxy.port} is not an ephemeral test port`);
       }
       rmSync(statPath(), { force: true });
+      // The CLI talks to a Harper-shaped front whose HTTP port relays to the
+      // instance and whose ops port relays to this proxy, so the credential
+      // guard (flair#3232) checks one process for both endpoints.
+      const front = await fronts.pair(harper.httpURL, `http://127.0.0.1:${proxy.port}`);
+      const frontOpsPort = new URL(front.opsUrl).port;
       const { stdout, stderr, exitCode } = await runCli([
         "rem", "nightly", "run-once", "--agent", AGENT_ID,
-        "--ops-port", String(proxy.port), "--admin-pass-file", adminPassPath,
-      ]);
+        "--ops-port", frontOpsPort, "--admin-pass-file", adminPassPath,
+      ], { env: { ...baseEnv(), FLAIR_URL: front.url, FLAIR_OPS_PORT: frontOpsPort } });
       const text = stdout + stderr;
       expect(statuses, text).toHaveLength(1);
       expect(statuses[0], text).toBeGreaterThanOrEqual(400);
@@ -279,6 +288,7 @@ describe("flair#809 — nightly REM admin credential file", () => {
       expect(exitCode, text).toBe(1);
       expect(existsSync(statPath())).toBe(true);
     } finally {
+      await fronts.stopAll();
       proxy.stop(true);
     }
   }, 180_000);
@@ -382,16 +392,22 @@ describe("flair#809 — nightly REM admin credential file", () => {
     const proxy = startRecordingProxy(harper.httpURL);
     try {
       rmSync(statPath(), { force: true });
+      // A Harper-shaped front relays HTTP to the recording proxy and ops to the
+      // instance unchanged, so the credential guard (flair#3232) checks one
+      // process for both endpoints.
+      const front = await fronts.pair(proxy.url, harper.opsURL);
+      const frontOpsPort = new URL(front.opsUrl).port;
       const env = {
         ...baseEnv(),
-        FLAIR_URL: proxy.url,
+        FLAIR_URL: front.url,
+        FLAIR_OPS_PORT: frontOpsPort,
         FLAIR_ADMIN_PASS: ambientAdmin,
         FLAIR_TOKEN: ambientToken,
         FLAIR_AGENT_ID: "other-agent",
       };
       const { stdout, stderr, exitCode } = await runCli([
         "rem", "nightly", "run-once", "--agent", AGENT_ID,
-        "--ops-port", opsPort(harper), "--admin-pass-file", adminPassPath,
+        "--ops-port", frontOpsPort, "--admin-pass-file", adminPassPath,
       ], { env });
       const text = stdout + stderr;
       expect(exitCode, text).toBe(0);
@@ -409,6 +425,7 @@ describe("flair#809 — nightly REM admin credential file", () => {
       expect(dedupCalls.length).toBe(1);
       expect(dedupCalls[0].auth.startsWith("Basic ")).toBe(true);
     } finally {
+      await fronts.stopAll();
       proxy.server.stop(true);
     }
   }, 180_000);

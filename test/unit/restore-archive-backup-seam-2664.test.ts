@@ -79,10 +79,10 @@ const fixture = JSON.parse(readFileSync(env.RESTORE_SEAM_FIXTURE, "utf8"));
 const auth = "Basic " + Buffer.from("admin:test-pass").toString("base64");
 const owned = (table) => (table === "Memory" ? fixture.memories : fixture.souls);
 globalThis.fetch = async (url, init = {}) => {
-  if (init.headers?.Authorization !== auth) throw new Error("incorrect auth");
+  if (new Headers(init.headers).get("authorization") !== auth) throw new Error("incorrect auth");
   if (!init.signal) throw new Error("missing timeout signal");
   const u = new URL(String(url));
-  if (u.origin === "http://ops.invalid") {
+  if (u.origin === "https://backup.invalid:9925") {
     const body = JSON.parse(String(init.body));
     const rows = body.table === "Agent" ? fixture.agents : owned(body.table);
     if (body.operation === "describe_table" && body.exact_count === true) return Response.json({ record_count: rows.length });
@@ -91,7 +91,7 @@ globalThis.fetch = async (url, init = {}) => {
     }
     throw new Error("unexpected ops operation " + body.operation);
   }
-  if (u.origin !== "http://backup.invalid") throw new Error("unexpected target " + u.origin);
+  if (u.origin !== "https://backup.invalid") throw new Error("unexpected target " + u.origin);
   if (u.pathname === "/Agent/" && u.search === "") return Response.json(fixture.agents);
   const table = u.pathname === "/Memory/" ? "Memory" : u.pathname === "/Soul/" ? "Soul" : undefined;
   const agentId = u.searchParams.get("agentId");
@@ -101,12 +101,14 @@ globalThis.fetch = async (url, init = {}) => {
 const { Command } = await import(env.RESTORE_SEAM_COMMANDER);
 const { bindCli, register } = await import(env.RESTORE_SEAM_BACKUP);
 const { resolveOpsTarget } = await import(env.RESTORE_SEAM_CLI);
+// The real --admin-pass registration, so the guard names this command's flag as the credential's source (flair#3232).
+const { addAdminPassOptions } = await import(env.RESTORE_SEAM_AUTH);
 bindCli({
-  addSharedCredentialOptions(command) { return command.option("--admin-pass <pass>").option("--admin-user <user>"); },
+  addSharedCredentialOptions(command) { return addAdminPassOptions(command).option("--admin-user <user>"); },
   resolveHttpPort() { throw new Error("unexpected local port resolution"); },
   resolveOpsPort() { throw new Error("unexpected local ops port resolution"); },
   resolveOpsTarget,
-  resolveOpsUrlFromTarget() { return "http://ops.invalid"; },
+  resolveOpsUrlFromTarget() { return "https://backup.invalid:9925"; },
 });
 const program = new Command();
 register(program);
@@ -128,7 +130,7 @@ async function backupArtifact(memories: OwnedRow[]): Promise<{ output: string; b
   writeFileSync(fixturePath, JSON.stringify({ agents, memories, souls }));
   writeFileSync(script, CHILD);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
-  const child = Bun.spawn([process.execPath, script, "backup", "--url", "http://backup.invalid", "--admin-pass", "test-pass", "--output", output], {
+  const child = Bun.spawn([process.execPath, script, "backup", "--url", "https://backup.invalid", "--admin-pass", "test-pass", "--output", output], {
     env: {
       ...env,
       HOME: home,
@@ -137,6 +139,7 @@ async function backupArtifact(memories: OwnedRow[]): Promise<{ output: string; b
       RESTORE_SEAM_COMMANDER: import.meta.resolve("commander"),
       RESTORE_SEAM_BACKUP: join(ROOT, "src/commands/backup.ts"),
       RESTORE_SEAM_CLI: join(ROOT, "src/cli.ts"),
+      RESTORE_SEAM_AUTH: join(ROOT, "src/lib/auth-resolve.ts"),
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -188,7 +191,7 @@ describe("the real flair backup output passes through the restore validator", ()
     if (!result.ok) throw new Error(`expected the backup file to parse: ${result.code} ${result.reason} at ${result.location}`);
     expect(result.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
     expect(result.archive).toEqual(JSON.parse(bytes.toString("utf8")));
-    expect(result.archive).toMatchObject({ version: 1, source: "http://backup.invalid", agents, souls });
+    expect(result.archive).toMatchObject({ version: 1, source: "https://backup.invalid", agents, souls });
     expect(result.archive.memories).toEqual(served);
 
     const archived = Object.fromEntries(result.archive.memories.map((row) => [row.id, row]));

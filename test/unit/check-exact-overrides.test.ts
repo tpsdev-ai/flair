@@ -129,6 +129,88 @@ describe("check-exact-overrides — the narrowed scope", () => {
     expect(runCli(root).status).toBe(0);
   }, 15000);
 
+  test("(g) a nested override object for a workspace-declared package PASSES (not a direct key)", () => {
+    const root = buildFixture({
+      overrides: { "@x/dep": { "@x/inner": "1.2.3" } },
+      workspaces: [declares("dependencies", { "@x/dep": "^1.2.3" })],
+      packages: { "@x/dep": res("@x/dep", "1.2.3") },
+    });
+    expect(findExactOverrideViolations(root)).toEqual([]);
+    expect(runCli(root).status).toBe(0);
+  }, 15000);
+
+  const nestedFixture = (zodValue: unknown) => buildFixture({
+    overrides: { "n8n-workflow": { zod: zodValue } },
+    workspaces: [{ dir: "adapter", json: { devDependencies: { "n8n-workflow": "1.120.37" } } }],
+    packages: {
+      "n8n-workflow": res("n8n-workflow", "1.120.37"),
+      "n8n-workflow/zod": res("zod", "3.25.67"),
+      zod: res("zod", "4.6.7"),
+    },
+  });
+
+  test("a nested override with an exact value PASSES", () => {
+    const root = nestedFixture("3.25.67");
+    expect(findExactOverrideViolations(root)).toEqual([]);
+    expect(runCli(root).status).toBe(0);
+  }, 15000);
+
+  test("a nested override with a range FAILS, naming the parent > child and the nested pin", () => {
+    const root = nestedFixture("^3.25.0");
+    expect(findExactOverrideViolations(root)).toEqual([
+      { name: "n8n-workflow > zod", declared: "^3.25.0", exact: "3.25.67" },
+    ]);
+    const r = runCli(root);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("n8n-workflow > zod");
+    expect(r.stderr).toContain("^3.25.0");
+    expect(r.stderr).toContain('pin "3.25.67"');
+  }, 15000);
+
+  test("a nested override with an exact first child and a ranged second child FAILS, naming the second", () => {
+    const root = buildFixture({
+      overrides: { "n8n-workflow": { zod: "3.25.67", other: "^1.0.0" } },
+      workspaces: [{ dir: "adapter", json: { devDependencies: { "n8n-workflow": "1.120.37" } } }],
+      packages: {
+        "n8n-workflow": res("n8n-workflow", "1.120.37"),
+        "n8n-workflow/zod": res("zod", "3.25.67"),
+        "n8n-workflow/other": res("other", "1.0.0"),
+        zod: res("zod", "4.6.7"),
+      },
+    });
+    expect(findExactOverrideViolations(root)).toEqual([
+      { name: "n8n-workflow > other", declared: "^1.0.0", exact: "1.0.0" },
+    ]);
+    const r = runCli(root);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("n8n-workflow > other");
+    expect(r.stderr).toContain("^1.0.0");
+  }, 15000);
+
+  test("a nested override with no children is refused", () => {
+    const root = buildFixture({
+      overrides: { "n8n-workflow": {} },
+      workspaces: [{ dir: "adapter", json: { devDependencies: { "n8n-workflow": "1.120.37" } } }],
+    });
+    expect(() => findExactOverrideViolations(root)).toThrow("is not a version string");
+    const r = runCli(root);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("n8n-workflow");
+    expect(r.stderr).toContain("is not a version string");
+  }, 15000);
+
+  test("a nested override with an array leaf is refused", () => {
+    const root = buildFixture({
+      overrides: { "n8n-workflow": { zod: ["3.25.67"] } },
+      workspaces: [{ dir: "adapter", json: { devDependencies: { "n8n-workflow": "1.120.37" } } }],
+    });
+    expect(() => findExactOverrideViolations(root)).toThrow("is not a version string");
+    const r = runCli(root);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("n8n-workflow > zod");
+    expect(r.stderr).toContain("is not a version string");
+  }, 15000);
+
   test("a range override reaching a devDependency or optionalDependency also FAILS", () => {
     for (const kind of ["devDependencies", "optionalDependencies"]) {
       const root = buildFixture({

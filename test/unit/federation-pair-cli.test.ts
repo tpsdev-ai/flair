@@ -9,6 +9,9 @@
  *   - Basic auth header construction from triple (user:password)
  *   - Bare token deprecation warning on --token without --token-from
  *   - Both --token and --token-from → --token-from wins, deprecation warning
+ *   - The credential check refusing pair's own ops sends (flair#3232): before
+ *     the user_info preflight the token is still valid; before the hub-peer
+ *     upsert it has been consumed
  */
 
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
@@ -20,6 +23,15 @@ import { randomBytes } from "node:crypto";
 // Import the function under test
 import { parseTokenFromFile, program } from "../../src/cli.js";
 import { keystore } from "../../src/keystore.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.js";
+import { DOCKER_PROXY, FakeHost, HARPER, HTTP_PORT } from "../helpers/fake-listener-host.ts";
+
+// A Basic or Bearer header leaves only through the credential guard (flair#3232):
+// these in-process tests prove each loopback instance on a simulated listener table.
+let restoreGuards = (): void => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => restoreGuards());
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -710,7 +722,9 @@ describe("federation pair — spoke credential checked before the hub (flair#187
     ]);
     expect(exit).toBe("process.exit(1)");
     const text = stderr.join("\n");
-    expect(text).toContain("answered 500 to user_info");
+    // The credential guard (flair#3232) refuses an ops endpoint that carries
+    // user info before the admin credential is sent anywhere.
+    expect(text).toContain("carries a user name or password in its URL");
     expect(text).not.toContain("sekret-user");
     expect(text).not.toContain("sekret-pass");
   });
@@ -734,7 +748,9 @@ describe("federation pair — spoke credential checked before the hub (flair#187
     ]);
     expect(exit).toBe("process.exit(1)");
     const text = stderr.join("\n");
-    expect(text).toContain("answered 500 to user_info");
+    // The credential guard (flair#3232) refuses an ops endpoint with a query
+    // before the admin credential is sent anywhere.
+    expect(text).toContain("has a query or fragment");
     expect(text).not.toContain("token=abc");
   });
 
@@ -809,5 +825,55 @@ describe("federation pair — spoke credential checked before the hub (flair#187
     expect(fallback!.authorization).toBe(
       `Basic ${Buffer.from("admin:hdb-pass-1875").toString("base64")}`,
     );
+  });
+
+  // flair#3232: the listener table is a simulated host whose instance holds the
+  // HTTP port and OPS_URL's port; a process that is not Harper takes both ports
+  // at the named point, so the credential check refuses the next ops send.
+  const OPS_PORT_1875 = Number(new URL(OPS_URL).port);
+  function guardedHost(): FakeHost {
+    const host = new FakeHost().start(4242, HARPER).listen(4242, HTTP_PORT, "127.0.0.1", 4).listen(4242, OPS_PORT_1875, "127.0.0.1", 4);
+    resetCommandInstanceGuards({ io: host.darwin() });
+    return host;
+  }
+  function foreignTakesPorts(host: FakeHost): void {
+    host.sockets.splice(0, host.sockets.length);
+    host.start(700, DOCKER_PROXY).listen(700, HTTP_PORT, "127.0.0.1", 4).listen(700, OPS_PORT_1875, "127.0.0.1", 4);
+  }
+
+  test("(R1) the credential check refuses the user_info preflight → exit 1, no user_info and no hub request, and the token is still valid", async () => {
+    seedKey();
+    const host = guardedHost();
+    const identity = identityHandler;
+    identityHandler = () => {
+      foreignTakesPorts(host);
+      return identity();
+    };
+    const { exit, stderr } = await runPair(["--admin-pass", "right-pass", "--port", String(HTTP_PORT)]);
+    const text = stderr.join("\n");
+    expect(exit, text).toBe("process.exit(1)");
+    expect(text).toContain("refusing to send the admin credential");
+    expect(text).toContain("Nothing was sent to the hub; the pairing token is still valid");
+    expect(calls.filter((c) => c.body?.operation === "user_info"), text).toEqual([]);
+    expect(calls.filter((c) => c.url.includes("/FederationPair")), text).toEqual([]);
+  });
+
+  test("(R2) the credential check refuses the hub-peer upsert after the hub's 200 → exit 1, no upsert, and the token has been consumed", async () => {
+    seedKey();
+    const host = guardedHost();
+    responder = (call) => {
+      if (call.url.includes("/FederationPair")) {
+        foreignTakesPorts(host);
+        return jsonResponse(200, { instance: { id: "hub-peer", publicKey: "hub-public-key-1875" } });
+      }
+      if (call.body?.operation === "user_info") return jsonResponse(200, superUserInfo);
+      return jsonResponse(200, []);
+    };
+    const { exit, stderr } = await runPair(["--admin-pass", "right-pass", "--port", String(HTTP_PORT)]);
+    const text = stderr.join("\n");
+    expect(exit, text).toBe("process.exit(1)");
+    expect(text).toContain("refusing to send the admin credential");
+    expect(text).toContain("The pairing token has been consumed");
+    expect(calls.map((c) => c.body?.operation ?? c.url), text).toEqual(["user_info", `${HUB_URL}/FederationPair`]);
   });
 });

@@ -790,7 +790,8 @@ describe("Bun Harper spawn preload", () => {
       const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
       const env = { ...process.env };
       delete env[parentOnly];
-      const condition = context === "environment" ? `[ "$${parentOnly}" = 1 ]` : `[ "$PWD" != ${quote(root)} ]`;
+      // The shell's $PWD is the physical path; macOS's temp dir is reached through a symlink.
+      const condition = context === "environment" ? `[ "$${parentOnly}" = 1 ]` : `[ "$PWD" != ${quote(realpathSync(root))} ]`;
       writeFileSync(runtime, `#!/bin/sh\nif ${condition}; then exec ${quote(Bun.which("node")!)} "$@"; fi\nexec ${quote(process.execPath)} "$@"\n`, { mode: 0o755 });
       expect(spawnSync(runtime, ["-p", "process.versions.bun ? 'bun' : 'node'"], {
         encoding: "utf8", timeout: 5_000,

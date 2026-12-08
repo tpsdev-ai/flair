@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tempDir } from "../helpers/temp-dir.ts";
 import { offlineDoctor } from "../helpers/offline-doctor.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { detectPersistedAdminUser, resolveInitAdminPasswordSource } from "../../src/lib/init-admin-pass.ts";
 
 const CLI = pathToFileURL(join(import.meta.dir, "../../src/cli.ts")).href;
@@ -20,7 +21,7 @@ function markInstalled(dataDir: string): void {
   writeFileSync(join(dataDir, "harper-config.yaml"), `rootPath: ${dataDir}\n`);
 }
 
-function runInit(home: string, dataDir: string, source: typeof sources[number], platform: string, foreignOwner = false, options: { umask?: number; columns?: string; agent?: string; probeFailure?: number | "connection" | "timeout" } = {}) {
+function runInit(home: string, dataDir: string, source: typeof sources[number], platform: string, foreignOwner = false, options: { umask?: number; columns?: string; agent?: string; probeFailure?: number | "connection" | "timeout"; foreignListener?: boolean } = {}) {
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(FLAIR_|HARPER_|HDB_|FABRIC_|TPS_TEST_ROOT$|ROOTPATH$)/.test(key),
   ));
@@ -36,9 +37,12 @@ function runInit(home: string, dataDir: string, source: typeof sources[number], 
   } else env[source] = password;
   const script = `
     Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });
-    globalThis.fetch = async input => {
+    globalThis.fetch = async (input, init) => {
       const { appendFileSync } = await import("node:fs");
       appendFileSync(${JSON.stringify(join(home, "requests.jsonl"))}, "request\\n");
+      if (new Headers(init?.headers).get("authorization")) {
+        appendFileSync(${JSON.stringify(join(home, "credentialed.jsonl"))}, new URL(String(input)).pathname + "\\n");
+      }
       ${options.probeFailure === undefined ? '' : `
       if (new URL(String(input)).pathname === "/health") return Response.json({}, { status: 200 });
       if (new URL(String(input)).pathname === "/FederationPeers") {
@@ -74,6 +78,13 @@ function runInit(home: string, dataDir: string, source: typeof sources[number], 
     const init = await import(initPath);
     const bindCli = init.bindCli;
     mockSocketLimit.module(initPath, () => ({ ...init, bindCli: fns => bindCli({ ...fns, resolveInstanceServingPid: () => process.pid }) }));
+    `}
+    ${options.probeFailure === undefined ? '' : `
+    // The credential guard (flair#3232) reads a simulated listener table: the fixture instance, or with
+    // foreignListener a process whose command line is not Harper's.
+    const guard = await import(${JSON.stringify(new URL("../../src/lib/guarded-instance-fetch.ts", import.meta.url).href)});
+    const simulated = await import(${JSON.stringify(new URL("../helpers/simulated-instance-guard.ts", import.meta.url).href)});
+    guard.resetCommandInstanceGuards({ io: simulated.${options.foreignListener ? "foreignLoopbackIo" : "provableLoopbackIo"}(), env: {} });
     `}
     const { program, setOccupiedListenerLookupForTests } = await import(${JSON.stringify(CLI)});
     ${options.probeFailure === undefined ? '' : `
@@ -380,6 +391,8 @@ test("the supplied-password probe pins admin despite FLAIR_ADMIN_USER", async ()
       || user === "admin" && pass === "fixture-admin-password";
     return Response.json({}, { status: accepted ? 200 : 401 });
   }) as typeof fetch;
+  // The credential guard (flair#3232) proves the instance on a simulated listener table.
+  const restoreGuards = simulateProvableInstances();
   try {
     expect(await proveAdminPassAgainstInstance(20991, "fixture-alternate-password")).not.toBeNull();
     expect(await proveAdminPassAgainstInstance(20991, "fixture-admin-password")).toBeNull();
@@ -388,6 +401,7 @@ test("the supplied-password probe pins admin despite FLAIR_ADMIN_USER", async ()
       { path: "/FederationPeers", user: "admin" },
     ]);
   } finally {
+    restoreGuards();
     globalThis.fetch = savedFetch;
     if (savedUser === undefined) delete process.env.FLAIR_ADMIN_USER;
     else process.env.FLAIR_ADMIN_USER = savedUser;
@@ -437,4 +451,25 @@ test("a running install without a pass file refuses to write a rejected credenti
       `To rotate the instance's admin password instead, run:\n  flair init --reset-admin-pass\n`,
   );
   expect(existsSync(passPath)).toBe(false);
+}, 60_000);
+
+test("a running install whose listener is not Harper's: the supplied credential is not sent and no pass file is written", () => {
+  const home = tempDir("i-");
+  const dataDir = tempDir("d-");
+  const passPath = join(home, ".flair", "admin-pass");
+  mkdirSync(join(home, ".flair"));
+  markInstalled(dataDir);
+  mkdirSync(join(dataDir, "system"));
+  writeFileSync(join(dataDir, "system", "hdb_user.mdb"), "fixture-user");
+  const result = runInit(home, dataDir, "file", "linux", false, { probeFailure: 401, foreignListener: true });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stderr).toStartWith(
+    `Refusing to write ${passPath}: unproven_local_instance: refusing to send the admin credential to http://127.0.0.1:9:`,
+  );
+  expect(result.stderr).toContain("does not have a recognized Harper command line");
+  expect(result.stderr).toContain("No pass file was written; any existing file is unchanged.");
+  expect(result.stderr).not.toContain(password);
+  expect(existsSync(passPath)).toBe(false);
+  expect(existsSync(join(home, "credentialed.jsonl"))).toBe(false);
 }, 60_000);

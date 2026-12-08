@@ -35,6 +35,7 @@ const deploySrc = stripComments(readFileSync(join(import.meta.dir, "..", "..", "
 // flair#1636 (epic #1618): `flair init`'s two HARPER_SET_CONFIG builders moved
 // to src/commands/init.ts, so "every production spawn path" now spans two files.
 const initSrc = stripComments(readFileSync(join(import.meta.dir, "..", "..", "src", "commands", "init.ts"), "utf8"));
+const launchdEnvSrc = stripComments(readFileSync(join(import.meta.dir, "..", "..", "src", "lib", "init-launch-auth.ts"), "utf8"));
 const spawnSrc = `${cliSrc}\n${initSrc}`;
 const lifecycleSrc = stripComments(
   readFileSync(join(import.meta.dir, "..", "helpers", "harper-lifecycle.ts"), "utf8"),
@@ -84,12 +85,13 @@ describe("MQTT is fully disabled on every production spawn path (flair#1586)", (
 
   test("launchd plist and flair init re-assert the same MQTT_* env vars", () => {
     // One plist writer, one shape (flair#1693): the inline branch is gone, so
-    // there is exactly ONE MQTT_* block in cli.ts, and it serves both init and
-    // the doctor repair.
-    const plistKeys = [...cliSrc.matchAll(/<key>MQTT_NETWORK_PORT<\/key>/g)];
+    // there is exactly ONE MQTT_* block in the plist's environment builder
+    // (buildInitLaunchdEnvironment), and it serves both init and the doctor repair.
+    const plistKeys = [...launchdEnvSrc.matchAll(/MQTT_NETWORK_PORT:/g)];
     expect(plistKeys.length).toBe(1);
-    expect(cliSrc).toMatch(/<key>MQTT_NETWORK_SECUREPORT<\/key><string>null<\/string>/);
-    expect(cliSrc).toMatch(/<key>MQTT_WEBSOCKET<\/key><string>false<\/string>/);
+    expect(launchdEnvSrc).toMatch(/MQTT_NETWORK_PORT:\s*"null"/);
+    expect(launchdEnvSrc).toMatch(/MQTT_NETWORK_SECUREPORT:\s*"null"/);
+    expect(launchdEnvSrc).toMatch(/MQTT_WEBSOCKET:\s*"false"/);
     expect(cliSrc).toMatch(/MQTT_NETWORK_PORT:\s*"null"/);
     expect(cliSrc).toMatch(/MQTT_NETWORK_SECUREPORT:\s*"null"/);
     expect(cliSrc).toMatch(/MQTT_WEBSOCKET:\s*"false"/);

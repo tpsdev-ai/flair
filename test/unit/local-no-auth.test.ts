@@ -49,6 +49,9 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer, IncomingMessage, ServerResponse, Server } from "node:http";
 import { api } from "../../src/cli.js";
+import { InstanceGuardRefusal } from "../../src/lib/guarded-instance-fetch.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 function makeTmpDir(prefix: string): string {
   const dir = join(tmpdir(), `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -63,9 +66,13 @@ describe("api() local auth behavior — env-var precedence (in-process)", () => 
   let origFetch: typeof globalThis.fetch;
   let capturedHeaders: Record<string, string> | undefined;
   let capturedUrl: string | undefined;
+  let restoreGuards: () => void;
 
   beforeEach(() => {
     origFetch = globalThis.fetch;
+    // A Basic or Bearer header leaves only through the credential guard
+    // (flair#3232); here it proves the local instance on a simulated listener table.
+    restoreGuards = simulateProvableInstances();
     capturedHeaders = undefined;
     capturedUrl = undefined;
     globalThis.fetch = async (url: any, opts: any) => {
@@ -80,6 +87,7 @@ describe("api() local auth behavior — env-var precedence (in-process)", () => 
 
   afterEach(() => {
     globalThis.fetch = origFetch;
+    restoreGuards();
     delete process.env.FLAIR_ADMIN_PASS;
     delete process.env.HDB_ADMIN_PASSWORD;
     delete process.env.FLAIR_URL;
@@ -87,13 +95,25 @@ describe("api() local auth behavior — env-var precedence (in-process)", () => 
     delete process.env.FLAIR_AGENT_ID;
   });
 
-  test("remote call with admin pass sends Basic auth header", async () => {
+  test("remote call with an admin pass from the environment is refused before any request (flair#3232)", async () => {
     process.env.FLAIR_ADMIN_PASS = "secret123";
+    // A HOME with no agent keys, so nothing can sign the request instead.
+    const savedHome = process.env.HOME;
+    const home = makeTmpDir("flair-3232-no-keys-home");
+    process.env.HOME = home;
+    let caught: unknown;
+    try {
+      await api("GET", "/Agent", undefined, { baseUrl: "https://remote.example.com:19926" });
+    } catch (err) {
+      caught = err;
+    } finally {
+      process.env.HOME = savedHome;
+      rmSync(home, { recursive: true, force: true });
+    }
 
-    await api("GET", "/Agent", undefined, { baseUrl: "https://remote.example.com:19926" });
-
-    expect(capturedUrl).toBe("https://remote.example.com:19926/Agent");
-    expect(capturedHeaders?.authorization).toStartWith("Basic ");
+    expect(capturedUrl).toBeUndefined();
+    expect(caught).toBeInstanceOf(InstanceGuardRefusal);
+    expect((caught as InstanceGuardRefusal).remedy).toContain("--admin-pass-file");
   });
 
   test("flair#634: local call with FLAIR_ADMIN_PASS env set now sends Basic auth (explicit env wins on local too)", async () => {
@@ -137,11 +157,16 @@ describe("api() local auth behavior — env-var precedence (in-process)", () => 
 
 interface CapturedRequest { method: string; path: string; authorization: string | undefined }
 
+// The CLI talks to a Harper-shaped front that relays to the mock, so the
+// credential guard (flair#3232) proves the endpoint the admin credential goes to.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
+
 function startMockFederationServer(
   opts: { instanceStatus?: number; peersStatus?: number } = {},
 ): Promise<{ server: Server; url: string; requests: CapturedRequest[] }> {
   const requests: CapturedRequest[] = [];
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       requests.push({ method: req.method ?? "", path: req.url ?? "", authorization: req.headers.authorization });
       const status = req.url?.startsWith("/FederationPeers") ? (opts.peersStatus ?? 200) : (opts.instanceStatus ?? 200);
@@ -154,10 +179,16 @@ function startMockFederationServer(
         res.end(JSON.stringify({ id: "flair_test", publicKey: "test-pubkey", role: "spoke", status: "active" }));
       }
     });
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(0, "127.0.0.1", async () => {
       const addr = server.address();
       const port = typeof addr === "object" && addr ? addr.port : 0;
-      resolve({ server, url: `http://127.0.0.1:${port}`, requests });
+      // A front that fails to start rejects the setup and closes the mock (nothing else owns it yet).
+      try {
+        resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`), requests });
+      } catch (err) {
+        server.close();
+        reject(err);
+      }
     });
   });
 }

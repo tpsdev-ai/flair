@@ -16,6 +16,7 @@
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { persistLocalPeerLastSyncAt } from "../../src/commands/federation.ts";
+import { instanceOpsFetcher } from "../../src/lib/instance-credential-send.ts";
 
 let harper: HarperInstance;
 
@@ -26,6 +27,14 @@ const SEED_CREATED_AT = "2026-01-01T00:00:00.000Z";
 
 function auth(): string {
   return "Basic " + Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64");
+}
+
+/** The admin credential through this process's credential guard (flair#3232), as `--admin-pass` gives it. */
+function opsFetch() {
+  return instanceOpsFetcher(
+    { httpUrl: harper.httpURL, opsUrl: harper.opsURL },
+    { scheme: "basic", user: harper.admin.username, secret: harper.admin.password, source: "--admin-pass" },
+  );
 }
 
 async function ops(op: Record<string, any>): Promise<Response> {
@@ -82,7 +91,7 @@ describe("flair#1835 PR-B — Harper field-only update is safe (merge blocker)",
     const stamp = new Date().toISOString();
     const result = await persistLocalPeerLastSyncAt({
       opsEndpoint: harper.opsURL,
-      auth: auth(),
+      opsFetch: opsFetch(),
       peerId: LEGACY,
       lastSyncAt: stamp,
     });
@@ -116,7 +125,7 @@ describe("flair#1835 PR-B — Harper field-only update is safe (merge blocker)",
     const stamp = new Date().toISOString();
     const result = await persistLocalPeerLastSyncAt({
       opsEndpoint: harper.opsURL,
-      auth: auth(),
+      opsFetch: opsFetch(),
       peerId: LEGACY,
       lastSyncAt: stamp,
     });
@@ -127,7 +136,7 @@ describe("flair#1835 PR-B — Harper field-only update is safe (merge blocker)",
   test("(b) an update on a missing id does NOT insert; the function refuses", async () => {
     const result = await persistLocalPeerLastSyncAt({
       opsEndpoint: harper.opsURL,
-      auth: auth(),
+      opsFetch: opsFetch(),
       peerId: ABSENT,
       lastSyncAt: new Date().toISOString(),
     });

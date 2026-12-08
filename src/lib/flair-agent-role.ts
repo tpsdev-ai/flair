@@ -1,7 +1,8 @@
 /**
- * flair-agent-role.ts — the `flair_agent` Harper role's grant spec, shared by
- * the CLI (`ensureFlairAgentRole`, src/cli.ts) and the server's startup check
- * (resources/flair-agent-role-boot.ts). No Harper imports.
+ * flair-agent-role.ts — the `flair_agent` Harper role's grant spec and the
+ * provisioning of the `flair-agent` user that carries it, shared by the CLI
+ * (`ensureFlairAgentRole` / `ensureFlairAgentUser`, src/cli.ts), the server's
+ * start (resources/flair-agent-role-boot.ts) and `flair doctor`. No Harper imports.
  */
 
 // ─── flair_agent role ────────────────────────────────────────────────────────
@@ -60,7 +61,11 @@ export const FLAIR_AGENT_PERMISSION = {
       Message:         grant(true,  true,  false, false),
       Integration:     grant(true,  true,  true,  true),
       Credential:      grant(true,  true,  true,  true),
-      Presence:        grant(true,  true,  true,  false),
+      // Presence: an agent removes its own presence row with an addressed
+      // DELETE. Addressing and ownership stay with resources/Presence.ts
+      // delete() and the owner-scoped write guard, which refuse a keyless
+      // DELETE and a DELETE of another agent's row.
+      Presence:        grant(true,  true,  true,  true),
       // MemoryUsage (flair#683): the usage-feedback dedup ledger. Read (own
       // contributions, scoped in resources/MemoryUsage.ts) + insert (a fresh
       // contribution row) only — NO update/delete. This is load-bearing, not
@@ -102,24 +107,290 @@ export const FLAIR_AGENT_PERMISSION = {
 
 export const FLAIR_AGENT_ROLE_NAME = "flair_agent";
 
+/** The Harper user that carries the `flair_agent` role. */
+export const FLAIR_AGENT_USERNAME = "flair-agent";
+
 /** One Harper operation: the ops API from the CLI, `server.operation` in-process. */
 export type RoleOperation = (body: Record<string, unknown>) => Promise<unknown>;
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * The status an operation error carries, as a finite number only. A status is
+ * never the message or the request that produced it, so an operation that
+ * carries a password cannot copy the password into a log line through an error
+ * that echoes its request.
+ */
+function statusOf(err: unknown): number | null {
+  const value = (err as { status?: unknown })?.status ?? (err as { statusCode?: unknown })?.statusCode;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** The operation codes kept in a provisioning error's message. */
+const KNOWN_OPERATION_CODES: ReadonlySet<string> = Object.freeze(
+  new Set([
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "ECONNABORTED",
+    "ETIMEDOUT",
+    "EPIPE",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "EACCES",
+    "EPERM",
+    "ENOENT",
+  ]),
+);
+
+/**
+ * A code an operation error carries, kept only when it is one of the known
+ * operation codes in KNOWN_OPERATION_CODES. Any other code text is omitted:
+ * an error that echoes its request can put a password in `code`.
+ */
+function codeOf(err: unknown): string | null {
+  const value = (err as { code?: unknown })?.code;
+  return typeof value === "string" && KNOWN_OPERATION_CODES.has(value) ? value : null;
+}
+
+/**
+ * An operation error reduced to the operation's name and its status or code.
+ * `alreadyExists` is classified from the underlying error (Harper's 409 /
+ * "already exists" answer) but is never copied into the message.
+ */
+export class RoleOperationError extends Error {
+  readonly operation: string;
+  readonly status: number | null;
+  readonly code: string | null;
+  readonly alreadyExists: boolean;
+
+  constructor(operation: string, status: number | null, code: string | null, alreadyExists: boolean) {
+    const detail = status !== null ? `HTTP ${status}` : code !== null ? code : "";
+    super(detail ? `${operation} failed: ${detail}` : `${operation} failed`);
+    this.name = "RoleOperationError";
+    this.operation = operation;
+    this.status = status;
+    this.code = code;
+    this.alreadyExists = alreadyExists;
+  }
+}
+
+/** Runs one operation on a copy of `body`; a failure names the operation and its status or code only. */
+async function call(op: RoleOperation, body: Record<string, unknown>): Promise<unknown> {
+  const operation = String(body.operation);
+  try {
+    return await op({ ...body });
+  } catch (err) {
+    const alreadyExists =
+      (err as { category?: unknown })?.category === "already-exists" || /already exists/i.test(messageOf(err));
+    throw new RoleOperationError(operation, statusOf(err), codeOf(err), alreadyExists);
+  }
+}
+
+/** Harper's answer to an add_role / add_user whose name another writer holds. */
+export function isAlreadyExists(err: unknown): boolean {
+  return err instanceof RoleOperationError ? err.alreadyExists : /already exists/i.test(messageOf(err));
+}
+
+/** The rows of a `list_roles` answer named `flair_agent`. Throws when the answer is not a list. */
+function flairAgentRoleRows(roles: unknown): any[] {
+  if (!Array.isArray(roles)) throw new Error("list_roles did not return a list of roles");
+  return roles.filter((r: any) => r?.role === FLAIR_AGENT_ROLE_NAME || r?.name === FLAIR_AGENT_ROLE_NAME);
+}
+
+/** JSON with every object's keys in sorted order, so key order does not matter. */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
+  const obj = value as Record<string, unknown>;
+  return "{" + Object.keys(obj).filter((k) => obj[k] !== undefined).sort().map((k) => JSON.stringify(k) + ":" + canonicalJson(obj[k])).join(",") + "}";
+}
+
+function grantsMatch(roleRow: any): boolean {
+  const permission = roleRow?.permission ?? roleRow?.role?.permission;
+  return canonicalJson(permission) === canonicalJson(FLAIR_AGENT_PERMISSION);
+}
+
+/** The `flair_agent` role row, or null. Throws when the list cannot be read or names more than one. */
+async function readFlairAgentRole(op: RoleOperation): Promise<any | null> {
+  const rows = flairAgentRoleRows(await call(op, { operation: "list_roles" }));
+  if (rows.length > 1) throw new Error(`${rows.length} roles are named ${FLAIR_AGENT_ROLE_NAME}`);
+  return rows[0] ?? null;
+}
+
+/** The `flair-agent` row of a `list_users` answer, or null. Throws when the answer is not a list. */
+function flairAgentUserRow(users: unknown): any | null {
+  if (!Array.isArray(users)) throw new Error("list_users did not return a list of users");
+  return users.find((u: any) => u?.username === FLAIR_AGENT_USERNAME) ?? null;
+}
+
+function carriesFlairAgentRole(userRow: any): boolean {
+  const role = userRow?.role;
+  return role !== null && typeof role === "object" && (role.role === FLAIR_AGENT_ROLE_NAME || role.name === FLAIR_AGENT_ROLE_NAME);
+}
 
 /**
  * Brings an existing `flair_agent` role to FLAIR_AGENT_PERMISSION (flair#2141
  * S1): "updated" after an `alter_role`, "unchanged" when it already matches,
  * "absent" when the instance has no such role (this never creates it). Throws
- * when the role list cannot be read; nothing is written then.
+ * when the role list cannot be read or names more than one such role; nothing
+ * is written then.
  */
 export async function alignFlairAgentRole(op: RoleOperation): Promise<"updated" | "unchanged" | "absent"> {
-  const roles = await op({ operation: "list_roles" });
-  if (!Array.isArray(roles)) throw new Error("list_roles did not return a list of roles");
-  const existing = roles.find((r: any) => r?.role === FLAIR_AGENT_ROLE_NAME || r?.name === FLAIR_AGENT_ROLE_NAME);
+  const existing = await readFlairAgentRole(op);
   if (!existing) return "absent";
-  const permission = existing.permission ?? existing.role?.permission;
-  if (JSON.stringify(permission) === JSON.stringify(FLAIR_AGENT_PERMISSION)) return "unchanged";
+  if (grantsMatch(existing)) return "unchanged";
   // Harper's alter_role addresses the role by its `id`.
   if (typeof existing.id !== "string" || existing.id.length === 0) throw new Error("the flair_agent role has no id");
-  await op({ operation: "alter_role", id: existing.id, role: FLAIR_AGENT_ROLE_NAME, permission: FLAIR_AGENT_PERMISSION });
+  await call(op, { operation: "alter_role", id: existing.id, role: FLAIR_AGENT_ROLE_NAME, permission: FLAIR_AGENT_PERMISSION });
   return "updated";
+}
+
+/**
+ * Ensures the `flair_agent` role exists with FLAIR_AGENT_PERMISSION: "created"
+ * after an `add_role`, else as alignFlairAgentRole. An `add_role` that the
+ * operation reports as "already exists" (another worker or node added it after
+ * the read) re-reads and aligns. The server start's operation reports it; the
+ * CLI's ops API adapter reports only a duplicate user, so there a duplicate
+ * role still fails.
+ */
+export async function ensureFlairAgentRoleWith(op: RoleOperation): Promise<"created" | "updated" | "unchanged"> {
+  const aligned = await alignFlairAgentRole(op);
+  if (aligned !== "absent") return aligned;
+  try {
+    await call(op, { operation: "add_role", role: FLAIR_AGENT_ROLE_NAME, permission: FLAIR_AGENT_PERMISSION });
+    return "created";
+  } catch (err) {
+    if (!isAlreadyExists(err)) throw err;
+  }
+  const again = await alignFlairAgentRole(op);
+  if (again === "absent") throw new Error(`add_role answered that the ${FLAIR_AGENT_ROLE_NAME} role exists, but list_roles does not list it`);
+  return again;
+}
+
+/** A random password for a new `flair-agent` user. */
+function newFlairAgentPassword(): string {
+  return Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+}
+
+async function repairFlairAgentUser(op: RoleOperation, userRow: any): Promise<"repaired" | "unchanged"> {
+  if (carriesFlairAgentRole(userRow) && userRow.active === true) return "unchanged";
+  // No password: an existing user's password is left as it is.
+  await call(op, { operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: true });
+  return "repaired";
+}
+
+/**
+ * Ensures the `flair-agent` user exists, is active and carries the
+ * `flair_agent` role: "created" after an `add_user` with a random password,
+ * "repaired" after an `alter_user` (role and active only), "unchanged" when it
+ * already holds. An `add_user` answered "already exists" re-reads and repairs.
+ * The role must exist first.
+ */
+export async function ensureFlairAgentUserWith(
+  op: RoleOperation,
+  newPassword: () => string = newFlairAgentPassword,
+): Promise<"created" | "repaired" | "unchanged"> {
+  const existing = flairAgentUserRow(await call(op, { operation: "list_users" }));
+  if (existing) return repairFlairAgentUser(op, existing);
+  try {
+    await call(op, { operation: "add_user", username: FLAIR_AGENT_USERNAME, password: newPassword(), role: FLAIR_AGENT_ROLE_NAME, active: true });
+    return "created";
+  } catch (err) {
+    if (!isAlreadyExists(err)) throw err;
+  }
+  const again = flairAgentUserRow(await call(op, { operation: "list_users" }));
+  if (!again) throw new Error(`add_user answered that the ${FLAIR_AGENT_USERNAME} user exists, but list_users does not list it`);
+  return repairFlairAgentUser(op, again);
+}
+
+/** A state of the agent account that `flair doctor` reports as failing. */
+export type FlairAgentAccountProblem =
+  | "role-missing"
+  | "role-duplicated"
+  | "role-grants-differ"
+  | "user-missing"
+  | "user-role-less"
+  | "user-inactive";
+
+const PROBLEM_TEXT: Record<FlairAgentAccountProblem, string> = {
+  "role-missing": `the ${FLAIR_AGENT_ROLE_NAME} role does not exist`,
+  "role-duplicated": `more than one role is named ${FLAIR_AGENT_ROLE_NAME}`,
+  "role-grants-differ": `the ${FLAIR_AGENT_ROLE_NAME} role's grants differ from this release's`,
+  "user-missing": `the ${FLAIR_AGENT_USERNAME} user does not exist`,
+  "user-role-less": `the ${FLAIR_AGENT_USERNAME} user does not carry the ${FLAIR_AGENT_ROLE_NAME} role`,
+  "user-inactive": `the ${FLAIR_AGENT_USERNAME} user is inactive`,
+};
+
+export function describeFlairAgentAccountProblems(problems: readonly FlairAgentAccountProblem[]): string {
+  return problems.map((p) => PROBLEM_TEXT[p]).join("; ");
+}
+
+/** The operator's remedy for `problems`. */
+export function flairAgentAccountRemedy(problems: readonly FlairAgentAccountProblem[]): string {
+  if (problems.includes("role-duplicated")) {
+    return `keep one ${FLAIR_AGENT_ROLE_NAME} role (drop_role the others), then restart Flair (flair restart)`;
+  }
+  return "restart Flair (flair restart) for another provisioning attempt; if the state remains, read the server log line marked [flair-agent-role]";
+}
+
+/**
+ * The account's problems, from a `list_roles` and a `list_users` answer; empty
+ * when the role and the user are as this release provisions them. Throws when
+ * either answer is not a list.
+ */
+export function flairAgentAccountProblems(roles: unknown, users: unknown): FlairAgentAccountProblem[] {
+  const roleRows = flairAgentRoleRows(roles);
+  const userRow = flairAgentUserRow(users);
+  const problems: FlairAgentAccountProblem[] = [];
+  if (roleRows.length === 0) problems.push("role-missing");
+  else if (roleRows.length > 1) problems.push("role-duplicated");
+  else if (!grantsMatch(roleRows[0])) problems.push("role-grants-differ");
+  if (!userRow) {
+    problems.push("user-missing");
+  } else {
+    if (!carriesFlairAgentRole(userRow)) problems.push("user-role-less");
+    if (userRow.active !== true) problems.push("user-inactive");
+  }
+  return problems;
+}
+
+/** Reads the account's problems through `op`. Throws when either list cannot be read. */
+export async function readFlairAgentAccountProblems(op: RoleOperation): Promise<FlairAgentAccountProblem[]> {
+  const roles = await call(op, { operation: "list_roles" });
+  const users = await call(op, { operation: "list_users" });
+  return flairAgentAccountProblems(roles, users);
+}
+
+const WRITE_OPERATIONS = new Set(["add_role", "alter_role", "add_user", "alter_user"]);
+
+/**
+ * Ensures the role, then the user, then reads both back; a read-back that still
+ * finds a problem runs the two steps once more. Returns the write operations
+ * that succeeded, in order (empty when nothing was written). Throws, naming the
+ * failed operation or the remaining problems, when the account cannot be
+ * brought to the provisioned state.
+ */
+export async function ensureFlairAgentAccount(
+  op: RoleOperation,
+  newPassword: () => string = newFlairAgentPassword,
+): Promise<{ writes: string[] }> {
+  const writes: string[] = [];
+  const tracked: RoleOperation = async (body) => {
+    const operation = String(body.operation);
+    const result = await op(body);
+    if (WRITE_OPERATIONS.has(operation)) writes.push(operation);
+    return result;
+  };
+  let problems: FlairAgentAccountProblem[] = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await ensureFlairAgentRoleWith(tracked);
+    await ensureFlairAgentUserWith(tracked, newPassword);
+    problems = await readFlairAgentAccountProblems(tracked);
+    if (problems.length === 0) return { writes };
+  }
+  throw new Error(`after provisioning, ${describeFlairAgentAccountProblems(problems)}`);
 }

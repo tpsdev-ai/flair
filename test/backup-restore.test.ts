@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { createServer, IncomingMessage, ServerResponse, Server } from "node:http";
 import { spawnSync, spawn } from "node:child_process";
 import { readAdminPassFileSecure } from "../src/cli.js";
+import { harperShapedFronts } from "./helpers/harper-shaped-instance.ts";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -450,6 +451,11 @@ describe("readAdminPassFileSecure", () => {
 
 describe("flair backup — non-TTY stdout routes progress to stderr", () => {
   const CLI_SOURCE = join(import.meta.dirname, "..", "src", "cli.ts");
+  // flair#3232: backup's admin-password requests go through the credential
+  // guard, so the CLI reaches the mock server through a Harper-shaped front
+  // (HTTP and ops ports held by one Harper-shaped process) that relays both
+  // ports to it unchanged.
+  const fronts = harperShapedFronts();
 
   let tmpHome: string;
 
@@ -457,7 +463,8 @@ describe("flair backup — non-TTY stdout routes progress to stderr", () => {
     tmpHome = makeTmpDir();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await fronts.stopAll();
     rmSync(tmpHome, { recursive: true, force: true });
   });
 
@@ -499,8 +506,9 @@ describe("flair backup — non-TTY stdout routes progress to stderr", () => {
       jsonRes(res, 404, { error: "not found" });
     });
 
-    const r = await spawnAsync("bun", [CLI_SOURCE, "backup", "--url", srv.url], {
-      env: { FLAIR_ADMIN_PASS: "test-dummy", FLAIR_OPS_TARGET: srv.url, HOME: tmpHome },
+    const front = await fronts.pair(srv.url, srv.url);
+    const r = await spawnAsync("bun", [CLI_SOURCE, "backup", "--url", front.url], {
+      env: { FLAIR_ADMIN_PASS: "test-dummy", FLAIR_OPS_TARGET: front.opsUrl, HOME: tmpHome },
       timeoutMs: 10_000,
     });
 
@@ -538,8 +546,9 @@ describe("flair backup — non-TTY stdout routes progress to stderr", () => {
     });
 
     const outputPath = join(tmpHome, "my-backup.json");
-    const r = await spawnAsync("bun", [CLI_SOURCE, "backup", "--url", srv.url, "--output", outputPath], {
-      env: { FLAIR_ADMIN_PASS: "test-dummy", FLAIR_OPS_TARGET: srv.url, HOME: tmpHome },
+    const front = await fronts.pair(srv.url, srv.url);
+    const r = await spawnAsync("bun", [CLI_SOURCE, "backup", "--url", front.url, "--output", outputPath], {
+      env: { FLAIR_ADMIN_PASS: "test-dummy", FLAIR_OPS_TARGET: front.opsUrl, HOME: tmpHome },
       timeoutMs: 10_000,
     });
 

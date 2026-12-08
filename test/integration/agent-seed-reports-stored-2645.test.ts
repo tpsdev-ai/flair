@@ -311,6 +311,76 @@ describe("flair#2645 — an AgentSeed response reports the stored rows", () => {
     expect(body.memories).toEqual(stored);
   }, 120_000);
 
+  it("starter memory: the raw seed write stamps the durability-keyed visibility default", async () => {
+    const agentId = nextId("visibility");
+    const marker = nextId("content");
+    const res = await seed({
+      agentId,
+      starterMemories: [
+        { content: `${marker} standard`, durability: "standard" },
+        { content: `${marker} persistent`, durability: "persistent" },
+        { content: `${marker} ephemeral`, durability: "ephemeral" },
+        { content: `${marker} permanent`, durability: "permanent" },
+        { content: `${marker} omitted` },
+      ],
+    });
+    const text = await res.text();
+    expect(res.status, text.slice(0, 300)).toBe(200);
+    const body = JSON.parse(text);
+    const storedFor = async (label: string) => {
+      const reported = body.memories.find((memory: any) => memory.content === `${marker} ${label}`);
+      expect(reported, JSON.stringify(body.memories)).toBeDefined();
+      return rowIn("Memory", reported.id);
+    };
+    const standard = await storedFor("standard");
+    const persistent = await storedFor("persistent");
+    const ephemeral = await storedFor("ephemeral");
+    const permanent = await storedFor("permanent");
+    const omitted = await storedFor("omitted");
+    expect(standard?.visibility, JSON.stringify(standard)).toBe("private");
+    expect(persistent?.visibility, JSON.stringify(persistent)).toBe("shared");
+    expect(ephemeral?.visibility, JSON.stringify(ephemeral)).toBe("private");
+    expect(permanent?.visibility, JSON.stringify(permanent)).toBe("shared");
+    expect(omitted?.durability, JSON.stringify(omitted)).toBe("persistent");
+    expect(omitted?.visibility, JSON.stringify(omitted)).toBe("shared");
+  }, 120_000);
+
+  it("starter memory: another agent cannot read a private starter memory and can read a shared one", async () => {
+    const agentId = nextId("visibility-reader");
+    const marker = nextId("content");
+    const res = await seed({
+      agentId,
+      starterMemories: [
+        { content: `${marker} standard`, durability: "standard" },
+        { content: `${marker} persistent`, durability: "persistent" },
+      ],
+    });
+    const text = await res.text();
+    expect(res.status, text.slice(0, 300)).toBe(200);
+    const body = JSON.parse(text);
+    const forDurability = (durability: string) => body.memories.find((memory: any) => memory.durability === durability);
+
+    const readerId = nextId("reader");
+    const keys = nacl.sign.keyPair();
+    await ops({ operation: "insert", table: "Agent", records: [{
+      id: readerId, name: readerId, role: "agent", admin: false,
+      publicKey: Buffer.from(keys.publicKey).toString("base64"),
+      createdAt: new Date().toISOString(),
+    }] });
+    const read = (id: string) => {
+      const path = `/Memory/${id}`;
+      const ts = Date.now().toString();
+      const nonce = randomUUID();
+      const signature = nacl.sign.detached(new TextEncoder().encode(`${readerId}:${ts}:${nonce}:GET:${path}`), keys.secretKey);
+      return fetch(`${harper.httpURL}${path}`, {
+        headers: { Authorization: `TPS-Ed25519 ${readerId}:${ts}:${nonce}:${Buffer.from(signature).toString("base64")}` },
+        signal: AbortSignal.timeout(30_000),
+      });
+    };
+    expect((await read(forDurability("standard").id)).status).toBe(404);
+    expect((await read(forDurability("persistent").id)).status).toBe(200);
+  }, 120_000);
+
   it("starter memory: a competing same-id write with a different incarnation keeps its row and the seed answers agent_seed_unconfirmed", async () => {
     const agentId = nextId("memory");
     let competing: any;

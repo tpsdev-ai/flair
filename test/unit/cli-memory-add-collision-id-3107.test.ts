@@ -14,7 +14,7 @@
 // Case (2) runs `memory write-task-summary` in-process through Commander with a
 // fake `api` and records the paths it is called with.
 
-import { describe, it, expect, beforeAll } from "bun:test";
+import { afterEach, describe, it, expect, beforeAll } from "bun:test";
 import { Command } from "commander";
 import { bindCli, register } from "../../src/commands/memory.ts";
 import { spawn } from "node:child_process";
@@ -23,15 +23,21 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { childOverranDeadline } from "../helpers/child-deadline.js";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 const CHILD_DEADLINE_MS = 20_000;
 
 type Reply = { status: number; body: string };
 type Capture = { method?: string; path?: string; body?: any };
 
+// The CLI talks to a Harper-shaped front that relays to the mock, so the
+// credential guard (flair#3232) proves the endpoint the admin credential goes to.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
+
 function startMockServer(replies: Reply[]): Promise<{ server: Server; url: string; captures: Capture[] }> {
   const captures: Capture[] = [];
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
       let body = "";
       req.on("data", (c) => (body += c));
@@ -44,9 +50,15 @@ function startMockServer(replies: Reply[]): Promise<{ server: Server; url: strin
         res.end(reply.body);
       });
     });
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(0, "127.0.0.1", async () => {
       const port = (server.address() as any).port;
-      resolve({ server, url: `http://127.0.0.1:${port}`, captures });
+      // A front that fails to start rejects the setup and closes the mock (nothing else owns it yet).
+      try {
+        resolve({ server, url: await fronts.front(`http://127.0.0.1:${port}`), captures });
+      } catch (err) {
+        server.close();
+        reject(err);
+      }
     });
   });
 }

@@ -266,6 +266,35 @@ export function findExactOverrideViolations(repoRoot, { staged = false } = {}) {
   const violations = [];
   for (const [name, declared] of Object.entries(overrides)) {
     if (!reachable.has(name)) continue;
+    // A plain-object value without a "." key is a nested override
+    // (`"a": { "b": "1.2.3" }`), a different construct from a direct
+    // override: it scopes a version for a dependency of `a`, not for a
+    // workspace dependency name. When `a` is a workspace dependency (the
+    // reachability rule a direct override has), it must still pin exactly:
+    // every child value is checked by the same exactness rule as a direct
+    // override, and an object with no children is refused. The `"."`
+    // self-override form stays a direct value and must be a string.
+    if (isPlainObject(declared) && !Object.hasOwn(declared, ".")) {
+      const children = Object.entries(declared);
+      if (children.length === 0) {
+        throw new Error(
+          `${join(repoRoot, "package.json")} override "${name}" is not a version string (${JSON.stringify(declared)}). ` +
+            "Maintainer: use an exact semver, an npm: alias with an exact target version, or a workspace: specifier.",
+        );
+      }
+      for (const [child, value] of children) {
+        if (typeof value !== "string") {
+          throw new Error(
+            `${join(repoRoot, "package.json")} override "${name} > ${child}" is not a version string (${JSON.stringify(value)}). ` +
+              "Maintainer: use an exact semver, an npm: alias with an exact target version, or a workspace: specifier.",
+          );
+        }
+        if (isNonExact(value)) {
+          violations.push({ name: `${name} > ${child}`, declared: value, exact: resolve(`${name}/${child}`) });
+        }
+      }
+      continue;
+    }
     if (typeof declared !== "string") {
       throw new Error(
         `${join(repoRoot, "package.json")} override "${name}" is not a version string (${JSON.stringify(declared)}). ` +

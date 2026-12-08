@@ -15,9 +15,10 @@ import { FleetPresenceRow, markStale, sortOldestVersionFirst } from "../fleet-pr
 import { hookSettingsPath, resolveHookAgentId } from "../hook-install.js";
 import { ALL_CLIENTS, decideCodexPinOnly, decideJsonPinOnly, detectClients, type ClientId, wireAntigravity, wireClaudeCode, wireCodex, wireCursor, wireGemini } from "../install/clients.js";
 import { checkGlobalBinOnPath, resolveNpmGlobalPrefix } from "../install/global-bin-path.js";
-import { buildEd25519Auth, defaultAdminPassPath, defaultKeysDir, requestTarget, requestUrl, resolveAdminUser, resolveKeyPath, resolveLocalAdminPass } from "../lib/auth-resolve.js";
+import { adminPassSource, buildEd25519Auth, defaultAdminPassPath, defaultKeysDir, requestTarget, requestUrl, resolveAdminUser, resolveKeyPath, resolveLocalAdminPass } from "../lib/auth-resolve.js";
+import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { proveLocalHarperListener, type LocalInstancePairProof } from "../lib/local-instance-pair.js";
-import { AGENT_ID_RULE } from "../lib/agent-id-rule.js";
+import { AGENT_ID_RULE, isValidAgentId } from "../lib/agent-id-rule.js";
 import { agentHomeEndpoint, readAgentHomeRows, resolveTargetInstanceIdentity } from "../lib/agent-home.js";
 import { describeInstructionEventImpostors, readInstructionEventTables } from "../lib/instruction-event-doctor.js";
 import { describeLiveSkillTombstones, readSkillTombstoneTables } from "../lib/skill-tombstone-doctor.js";
@@ -31,11 +32,18 @@ import { describeEmbedGpuDoctorFinding } from "../lib/embed-gpu-doctor.js";
 import { describeEmbeddingSpaceDoctorFinding } from "../lib/embedding-space-doctor.js";
 import { adminPassDesyncFinding, detectPersistedAdminUser } from "../lib/init-admin-pass.js";
 import { opsApiBindFinding } from "../lib/ops-api-bind.js";
-import { formatKeyModeFinding, keyModesUnsupported, KEY_MODES_UNSUPPORTED_MESSAGE, scanAgentKeyModes, scanKeyDir, sameKeyDir } from "../lib/key-dir.js";
+import { agentKeyPath, formatKeyModeFinding, keyModesUnsupported, KEY_MODES_UNSUPPORTED_MESSAGE, scanAgentKeyModes, scanKeyDir, sameKeyDir } from "../lib/key-dir.js";
 import {
   instanceIdentityLines,
   probeInstanceIdentity,
 } from "../lib/instance-identity-row.js";
+import {
+  describeFlairAgentAccountProblems,
+  flairAgentAccountRemedy,
+  readFlairAgentAccountProblems,
+  type FlairAgentAccountProblem,
+  type RoleOperation,
+} from "../lib/flair-agent-role.js";
 import { FLAIR_MCP_PACKAGE, flairCliVersion, mcpServerSpec, unpinnedSpecWarning } from "../lib/mcp-spec.js";
 import { discriminateMcpOAuthDiscovery, reportMcpOAuthDiscovery, type McpOAuthDiscoverySeverity } from "../lib/mcp-enable.js";
 import { mcpClientPinFindings, refreshOwnedPins, repinSessionStartHookGuarded, sessionStartHookPinFindings } from "../lib/owned-pins.js";
@@ -342,6 +350,29 @@ function verifySemanticSearch(...args: any[]): any {
   return cli.verifySemanticSearch(...args);
 }
 
+/**
+ * One operation on the probed instance's ops API, sent with the admin
+ * credential through this command's credential guard
+ * (src/lib/instance-credential-send.ts). A credential-guard refusal is thrown
+ * before anything is sent; an error answer from the ops API is thrown after the
+ * request was sent.
+ */
+function doctorOpsOperation(httpPort: number, opsPort: number, user: string, pass: string): RoleOperation {
+  const endpoints = { httpUrl: `http://127.0.0.1:${httpPort}`, opsUrl: `http://127.0.0.1:${opsPort}` };
+  const send = instanceOpsFetcher(endpoints, { scheme: "basic", user, secret: pass, source: adminPassSource(pass) });
+  return async (body) => {
+    const res = await send(`${endpoints.opsUrl}/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 200) || "no body"}`);
+    return JSON.parse(text);
+  };
+}
+
 export function summarizeDoctorRun(
   found: number,
   fixed: number,
@@ -582,6 +613,15 @@ program
   .option("--dry-run", "Show what --fix would do without making changes")
   .action(async (opts) => {
     signedOnlyTransport = false; // flair#2526: decided per run, below
+    const namedAgentId = opts.agent ?? (process.env.FLAIR_AGENT_ID || undefined);
+    if (namedAgentId !== undefined) {
+      try {
+        agentKeyPath(defaultKeysDir(), namedAgentId);
+      } catch (err) {
+        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        process.exit(1);
+      }
+    }
     const port = resolveHttpPort(opts);
     const autoFix = opts.fix ?? false;
     const dryRun = opts.dryRun ?? false;
@@ -988,7 +1028,7 @@ program
           keyFiles.map((f: string) => f.replace(/\.key$/, "")),
           keysDir,
         );
-        keyAgentIds = partitioned.agentKeyIds;
+        keyAgentIds = partitioned.agentKeyIds.filter((id) => isValidAgentId(id));
         nodeKeyIds = partitioned.nodeKeyIds;
         if (keyAgentIds.length > 0) {
           console.log(`  ${render.icons.ok} Keys found: ${render.wrap(render.c.bold, String(keyAgentIds.length))} agent(s) in ${render.wrap(render.c.dim, keysDir)}`);
@@ -1400,6 +1440,40 @@ program
             if (line.fix) console.log(`     ${render.wrap(render.c.dim, line.fix)}`);
             if (line.level === "fail") issues++;
           }
+        }
+      }
+    }
+
+    // 4d. Agent account: the flair_agent role and the flair-agent user that
+    // successful provisioning creates (src/lib/flair-agent-role.ts), read through
+    // the ops API with the admin credential the Instance identity check uses.
+    // When the instance refuses that credential on the initial probe, this check
+    // reports NOT RUN with the refusal's reason.
+    if (harperResponding) {
+      if (probedCredIssue) {
+        console.log(`  ${render.icons.warn} Agent account: UNVERIFIED (could not probe — ${probedCredIssue})`);
+      } else if (probedRead?.kind === "not-run") {
+        console.log(`  ${render.icons.warn} Agent account: NOT RUN — ${probedRead.reason}`);
+      } else if (probedRead === null) {
+        console.log(`  ${render.icons.warn} Agent account: UNVERIFIED (could not read roles and users via the ops API)`);
+      } else {
+        let problems: FlairAgentAccountProblem[] | null = null;
+        let readError = "";
+        try {
+          problems = await readFlairAgentAccountProblems(
+            doctorOpsOperation(effectivePort, probedRead.opsPort, resolveAdminUser(undefined), probedAdminPass ?? ""),
+          );
+        } catch (err: unknown) {
+          readError = err instanceof Error ? err.message : String(err);
+        }
+        if (problems === null) {
+          console.log(`  ${render.icons.warn} Agent account: UNVERIFIED (${readError})`);
+        } else if (problems.length === 0) {
+          console.log(`  ${render.icons.ok} Agent account: ${render.wrap(render.c.dim, "flair_agent role and active flair-agent user present")}`);
+        } else {
+          issues++;
+          console.log(`  ${render.icons.error} Agent account: ${describeFlairAgentAccountProblems(problems)}`);
+          console.log(`     ${render.wrap(render.c.dim, "Fix:")} ${flairAgentAccountRemedy(problems)}`);
         }
       }
     }
@@ -2360,7 +2434,7 @@ program
         for (const gate of agentGates) {
           const registered = renderAgentGateHeader(gate);
           if (!registered) continue;
-          const keyPath = resolveKeyPath(gate.id) ?? join(defaultKeysDir(), `${gate.id}.key`);
+          const keyPath = resolveKeyPath(gate.id) ?? agentKeyPath(defaultKeysDir(), gate.id);
           const headers: Record<string, string> = { Authorization: buildEd25519Auth(gate.id, "GET", requestTarget(presenceUrl), keyPath) };
           await fetchAndRenderFleetPresence(headers, true, "      ");
         }
@@ -2596,7 +2670,7 @@ program
         const passedGates = agentGates.filter((g) => describeAgentGateFinding(g.id, g.state, g.detail, { instanceReachable: harperResponding }) === null);
         for (const gate of passedGates) {
           renderAgentGateHeader(gate);
-          const keyPath = resolveKeyPath(gate.id) ?? join(defaultKeysDir(), `${gate.id}.key`);
+          const keyPath = resolveKeyPath(gate.id) ?? agentKeyPath(defaultKeysDir(), gate.id);
           const headers: Record<string, string> = { Authorization: buildEd25519Auth(gate.id, "GET", requestTarget(healthDetailUrl), keyPath) };
           issues += await fetchAndRenderMigrations(healthDetailUrl, headers, "      ");
         }

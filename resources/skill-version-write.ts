@@ -14,7 +14,7 @@ import { skillWriteSource } from "./skill-write-policy.js";
 import type { AgentAuthVerdict } from "./agent-auth.js";
 import { keepsSuppliedVector } from "./memory-supplied-vector.js";
 import { FORBIDDEN } from "./record-type-kit.js";
-import { PRIVATE_VISIBILITY, SHARED_VISIBILITY } from "./memory-visibility.js";
+import { PRIVATE_VISIBILITY, SHARED_VISIBILITY, defaultVisibilityForDurability } from "./memory-visibility.js";
 import { maybeThrowSkillWriteFault } from "./skill-write-fault.js";
 import { supersedesTargetUnreadable } from "./memory-id-guard.js";
 import { grantedCloseRevokedRefusal, sameStoredRow, storedRowChangedRefusal, writeGrantHeld } from "./write-back.js";
@@ -22,11 +22,6 @@ import { isJoinableTransaction, withOwnedTransaction } from "./request-transacti
 import { txnPausePoint } from "./txn-pause-point.js";
 import { committedVisibilityDiffers, grantedSuccessorVisibilityDenial, predecessorVisibilityChangedRefusal } from "./grant-visibility.js";
 import { isOpenLiveRow } from "../src/lib/open-live-row.js";
-
-/** Durability-keyed default visibility (mirrors Memory's write default). */
-function defaultVisibilityForDurability(durability: unknown): "private" | "shared" {
-  return durability === "permanent" || durability === "persistent" ? "shared" : "private";
-}
 
 /**
  * The effective visibility stamped on a skill version row (flair#2139 S2
@@ -252,6 +247,22 @@ export function grantedSkillClose(closed: Record<string, any> | null | undefined
   if (skillWriteSource(ctx, auth) !== "agent" || auth.kind !== "agent") return null;
   if (closed.agentId === auth.agentId) return null;
   return { granteeId: auth.agentId, ownerId: closed.agentId };
+}
+
+/** The fields the embedding backfill's incremental update stages
+ *  (resources/auth-middleware.ts); a committed target read may differ from the
+ *  request snapshot by these without refusing the POST (flair#3170). */
+const BACKFILL_WRITTEN_FIELDS = new Set<string>(["embedding", "embeddingModel", "embeddedContentHash"]);
+
+/** Does a committed target row differ from the request snapshot outside the
+ *  embedding backfill's fields? Such a change refuses the POST with 409
+ *  skill_target_changed (flair#3170). */
+export function skillTargetSnapshotChanged(snapshot: Record<string, any>, committed: Record<string, any>): boolean {
+  for (const field of new Set([...Object.keys(snapshot), ...Object.keys(committed)])) {
+    if (BACKFILL_WRITTEN_FIELDS.has(field)) continue;
+    if (!isDeepStrictEqual(snapshot[field], committed[field])) return true;
+  }
+  return false;
 }
 
 export async function validateSkillSnapshots(stored: any, predecessor: any, targetId: string | null, shared: any): Promise<Response | null> {

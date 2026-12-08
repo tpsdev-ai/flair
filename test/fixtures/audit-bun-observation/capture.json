@@ -1,0 +1,249 @@
+{
+  "revision": "4cfc85c1cf2e11642b98f3cb6f278cc8b58f9f36",
+  "startedAt": "2026-12-07T18:14:51Z",
+  "finishedAt": "2026-12-07T18:14:56Z",
+  "bun": "1.4.5",
+  "platform": "darwin-arm64",
+  "environment": "a git archive of the revision; HOME, TMPDIR and BUN_INSTALL_CACHE_DIR inside the capture directory; PATH=/usr/bin:/bin",
+  "commands": [
+    "bun install --frozen-lockfile --ignore-scripts",
+    "bun audit --json"
+  ],
+  "install": {
+    "status": 0
+  },
+  "audit": {
+    "status": 1,
+    "stderr": ""
+  },
+  "sha256": {
+    "bun.lock": "fc28269bbd0813a62c7abe8b019340296c8a379268cc357a31ca88e3ef5088fb",
+    "bun-audit-stdout.json": "70ae9d47ca408dbcd00d0edcde5af5c54c2c3bce7aa05b810d3ee724be185f8a",
+    "manifests": {
+      "package.json": "b4e0753b80b55f611d81d8153795b6dbb343f755b8661cf0f852634ec8ee566f",
+      "packages/adk-flair-js/package.json": "0d961314de864b34a0da40c5ec32482793060f5349df1ee21ed6e441aa8abdd3",
+      "packages/cursor-flair/package.json": "c4b281375958864e61fce64483abf1ec1bd168ab69c3cbd18a067793102a85cc",
+      "packages/cursor-wake-runner/package.json": "afd4d257455c5cf6cf6b847c5141b8d7c712d1e81de6da99e906c8e6fab035ad",
+      "packages/flair-bench/package.json": "c6b0f497cb47f885a86a9190797b681b8c4b64d9f6a41e0ed6ab2965124ce7ce",
+      "packages/flair-client/package.json": "de90a5f40df29287ed6455446589af8891f8fc74cd0577578c969067421f760f",
+      "packages/flair-mcp/package.json": "cd415a2a4d2e83fec4c747e1b1b22033bd6a5c3599df6bfa0c23a0c3b06d3980",
+      "packages/flair-tool-descriptors/package.json": "b8fc38ea9ee3ccb55521afd8fa22911980f14bb1151552c6d015521ccae545c1",
+      "packages/langgraph-flair/package.json": "06e208aaaddc980e73e5baa19b3bc1019cd0876629f01c3f599c9bcf63fbafaa",
+      "packages/n8n-nodes-flair/package.json": "1a20d8fdc0daca75b7ec9e0cc5e029a08a2bffe791d810bbb3b169cc40e08568",
+      "packages/openclaw-flair/package.json": "22fdc61d6d8753f4c43d8d743f9146da5055d4b1ca3165bda242e1fc10b1f620",
+      "packages/pi-flair/package.json": "fd4a42db559521f81d154234038a675afa3f646685fb3e6bc399e9710d5d3077"
+    }
+  },
+  "advisories": [
+    {
+      "ghsa": "GHSA-8pvw-jcv7-9cmj",
+      "package": "@fastify/static",
+      "severity": "moderate",
+      "range": "<=10.1.1"
+    },
+    {
+      "ghsa": "GHSA-83w8-p2f5-377r",
+      "package": "@fastify/static",
+      "severity": "high",
+      "range": "<=10.1.0"
+    },
+    {
+      "ghsa": "GHSA-3g3m-2fjr-6pw4",
+      "package": "glob",
+      "severity": "moderate",
+      "range": ">=9.0.0 <13.0.7"
+    },
+    {
+      "ghsa": "GHSA-qxr8-q827-836c",
+      "package": "glob",
+      "severity": "moderate",
+      "range": ">=13.0.5 <=14.0.5"
+    },
+    {
+      "ghsa": "GHSA-c6wh-w8c3-cv3g",
+      "package": "glob",
+      "severity": "moderate",
+      "range": "<=14.0.5"
+    },
+    {
+      "ghsa": "GHSA-g3hv-75wg-m249",
+      "package": "minimatch",
+      "severity": "moderate",
+      "range": ">=7.0.0 <11.0.1"
+    },
+    {
+      "ghsa": "GHSA-c859-jr93-m5j4",
+      "package": "minimatch",
+      "severity": "moderate",
+      "range": ">=7.4.0 <=11.0.7"
+    },
+    {
+      "ghsa": "GHSA-hqr4-qq8f-hg3x",
+      "package": "stream-json",
+      "severity": "moderate",
+      "range": "<=3.5.0"
+    },
+    {
+      "ghsa": "GHSA-mjw6-4jj6-33hc",
+      "package": "stream-json",
+      "severity": "moderate",
+      "range": "<3.6.0"
+    },
+    {
+      "ghsa": "GHSA-528h-pc64-c93x",
+      "package": "stream-json",
+      "severity": "moderate",
+      "range": "<=3.4.0"
+    },
+    {
+      "ghsa": "GHSA-25mm-r35j-6hgm",
+      "package": "tar",
+      "severity": "high",
+      "range": ">=7.5.22 <8.0.0"
+    },
+    {
+      "ghsa": "GHSA-wpwg-r92p-fjjh",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-rgjp-p5j7-w36x",
+      "package": "tar",
+      "severity": "high",
+      "range": ">=7.5.0 <8.0.0"
+    },
+    {
+      "ghsa": "GHSA-qv2w-fc3h-pm27",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-p96f-8xj2-g85p",
+      "package": "tar",
+      "severity": "moderate",
+      "range": ">=7.0.0 <8.0.0"
+    },
+    {
+      "ghsa": "GHSA-mpg7-vg3p-wc3m",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-mhqm-9wj8-w7r4",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-jmj2-9c5q-vw73",
+      "package": "tar",
+      "severity": "high",
+      "range": ">=7.5.5 <8.0.0"
+    },
+    {
+      "ghsa": "GHSA-hqgx-p3r3-2cfg",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-gvrf-jx37-rjv5",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-6wwr-g865-f46r",
+      "package": "tar",
+      "severity": "high",
+      "range": ">=7.5.22 <8.0.0"
+    },
+    {
+      "ghsa": "GHSA-4pf9-5fpx-xmr6",
+      "package": "tar",
+      "severity": "high",
+      "range": ">=7.5.5 <8.0.0"
+    },
+    {
+      "ghsa": "GHSA-3wwj-8j6r-q339",
+      "package": "tar",
+      "severity": "high",
+      "range": ">=7.5.5 <8.0.0"
+    },
+    {
+      "ghsa": "GHSA-98v3-7xjr-fg83",
+      "package": "tar",
+      "severity": "high",
+      "range": ">=7.5.22 <8.0.0"
+    },
+    {
+      "ghsa": "GHSA-ffhw-4r4q-5cwv",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-7c32-79xj-j3jp",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.2"
+    },
+    {
+      "ghsa": "GHSA-72fp-85cc-g945",
+      "package": "tar",
+      "severity": "high",
+      "range": ">=7.5.22 <8.0.0"
+    },
+    {
+      "ghsa": "GHSA-ph3c-p786-j4rp",
+      "package": "tar",
+      "severity": "high",
+      "range": ">=7.0.0 <7.5.24"
+    },
+    {
+      "ghsa": "GHSA-xm6h-2993-3ch9",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-9hmx-4f52-v64x",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-9239-v992-p74f",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-5qxq-cgm8-6j7r",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-343g-5v7x-x325",
+      "package": "tar",
+      "severity": "high",
+      "range": "<8.0.0"
+    },
+    {
+      "ghsa": "GHSA-rv73-9c8w-jp4c",
+      "package": "validate.js",
+      "severity": "moderate",
+      "range": "<=0.13.1"
+    },
+    {
+      "ghsa": "GHSA-mrhx-c7xc-m3w5",
+      "package": "zod",
+      "severity": "high",
+      "range": "<4.6.6"
+    }
+  ]
+}

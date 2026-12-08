@@ -6,14 +6,16 @@
  * These cases drive the built CLI against a
  * counting stub: an explicitly supplied bad file is refused before the action
  * runs, and a valid file's password is sent on `status`'s /FederationPeers
- * request instead of the ambient environment password.
+ * request instead of the ambient environment password. A case that sends
+ * reaches the stub through a Harper-shaped front.
  */
 
-import { describe, expect, test, afterAll } from "bun:test";
+import { describe, expect, test, afterAll, afterEach } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnCli } from "../helpers/build-cli-once.js";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 const FILE_PASS = "file-secret-2889-sync-leaf";
 const ENV_PASS = "env-secret-2889-sync-leaf";
@@ -21,6 +23,12 @@ const ADMIN_USER = "admin";
 
 const homes: string[] = [];
 const servers: ReturnType<typeof Bun.serve>[] = [];
+
+// A case that expects a request reaches the stub through a Harper-shaped
+// front, so the CLI's credential guard (flair#3232) proves the endpoint and the
+// stub sees every request.
+const fronts = harperShapedFronts();
+afterEach(() => fronts.stopAll());
 
 afterAll(() => {
   for (const server of servers) server.stop(true);
@@ -120,7 +128,7 @@ describe("flair#2889 — federation sync status/disable apply the inherited admi
   test("status sends the valid file's password instead of FLAIR_ADMIN_PASS", async () => {
     const stub = startStub();
     const result = await run(
-      ["federation", "sync", "status", "--target", `http://127.0.0.1:${stub.port}`, "--admin-pass-file", passFile(0o600)],
+      ["federation", "sync", "status", "--target", await fronts.front(`http://127.0.0.1:${stub.port}`), "--admin-pass-file", passFile(0o600)],
       tempHome("flair-2889-sync-home-"),
       { FLAIR_ADMIN_PASS: ENV_PASS },
     );
@@ -138,7 +146,7 @@ describe("flair#2889 — federation sync status/disable apply the inherited admi
   ])("$command sends the file password with --admin-user", async ({ command, method, path }) => {
     const stub = startStub();
     const result = await run(
-      [...command, "--target", `http://127.0.0.1:${stub.port}`, "--admin-pass-file", passFile(0o600), "--admin-user", "someone"],
+      [...command, "--target", await fronts.front(`http://127.0.0.1:${stub.port}`), "--admin-pass-file", passFile(0o600), "--admin-user", "someone"],
       tempHome("flair-2889-sync-home-"),
       { FLAIR_ADMIN_PASS: ENV_PASS, FLAIR_ADMIN_USER: "ambient-user" },
     );

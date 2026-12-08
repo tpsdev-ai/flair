@@ -37,6 +37,8 @@ import { tmpdir } from "node:os";
 import { createServer, IncomingMessage, ServerResponse, Server } from "node:http";
 import nacl from "tweetnacl";
 import { authedRequest, ApiHttpError } from "../../src/lib/auth-resolve.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+import { startHarperShapedFront } from "../helpers/harper-shaped-instance.ts";
 
 // ─── Shared key-writing helper ──────────────────────────────────────────────
 
@@ -56,15 +58,21 @@ function makeTmpDir(prefix: string): string {
 // ─── authedRequest — tier ordering (in-process, mocked fetch) ──────────────
 
 const REMOTE_BASE = "https://auth-floor-test.invalid:19926";
+// A Basic or Bearer header leaves only through the credential guard (flair#3232),
+// which sends an ambient credential to loopback only: the tiers that resolve one
+// are exercised on a loopback instance the guard proves (a simulated listener table).
+const LOCAL = { baseUrl: "http://127.0.0.1:19926", opsUrl: "http://127.0.0.1:19925" };
 
 describe("authedRequest — tier ordering (flair#747)", () => {
   let origFetch: typeof globalThis.fetch;
   let keysDir: string;
   const envKeys = ["FLAIR_TOKEN", "FLAIR_ADMIN_PASS", "HDB_ADMIN_PASSWORD"] as const;
   let origEnv: Record<string, string | undefined>;
+  let restoreGuards: () => void;
 
   beforeEach(() => {
     origFetch = globalThis.fetch;
+    restoreGuards = simulateProvableInstances();
     keysDir = mkdtempSync(join(tmpdir(), "flair-747-authedrequest-keys-"));
     origEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
     for (const k of envKeys) delete process.env[k];
@@ -72,6 +80,7 @@ describe("authedRequest — tier ordering (flair#747)", () => {
 
   afterEach(() => {
     globalThis.fetch = origFetch;
+    restoreGuards();
     for (const k of envKeys) {
       const v = origEnv[k];
       if (v === undefined) delete process.env[k];
@@ -94,7 +103,7 @@ describe("authedRequest — tier ordering (flair#747)", () => {
     }) as unknown as typeof fetch;
 
     await authedRequest("GET", "/HealthDetail", undefined, {
-      baseUrl: REMOTE_BASE, explicitAdminPass: "explicit-pass", agentId: "agent-a", keysDir,
+      ...LOCAL, explicitAdminPass: "explicit-pass", agentId: "agent-a", keysDir,
     });
   });
 
@@ -125,7 +134,7 @@ describe("authedRequest — tier ordering (flair#747)", () => {
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }) as unknown as typeof fetch;
 
-    await authedRequest("GET", "/HealthDetail", undefined, { baseUrl: REMOTE_BASE, keysDir });
+    await authedRequest("GET", "/HealthDetail", undefined, { ...LOCAL, keysDir });
   });
 
   test("tier 2: FLAIR_ADMIN_PASS / HDB_ADMIN_PASSWORD env wins over a pinned agent key", async () => {
@@ -136,7 +145,7 @@ describe("authedRequest — tier ordering (flair#747)", () => {
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }) as unknown as typeof fetch;
 
-    await authedRequest("GET", "/HealthDetail", undefined, { baseUrl: REMOTE_BASE, agentId: "agent-b", keysDir });
+    await authedRequest("GET", "/HealthDetail", undefined, { ...LOCAL, agentId: "agent-b", keysDir });
   });
 
   test("tier 1.5: a flag-pinned agent (agentIdSource 'flag') signs as itself BEFORE env admin — Ed25519, not Basic (flair#1500)", async () => {
@@ -185,7 +194,7 @@ describe("authedRequest — tier ordering (flair#747)", () => {
     }) as unknown as typeof fetch;
 
     await authedRequest("GET", "/HealthDetail", undefined, {
-      baseUrl: REMOTE_BASE, agentId: "env-agent", agentIdSource: "env", keysDir,
+      ...LOCAL, agentId: "env-agent", agentIdSource: "env", keysDir,
     });
   });
 
@@ -253,7 +262,7 @@ describe("authedRequest — tier ordering (flair#747)", () => {
       return new Response("Forbidden: bad admin credentials", { status: 403 });
     }) as unknown as typeof fetch;
 
-    await expect(authedRequest("GET", "/HealthDetail", undefined, { baseUrl: REMOTE_BASE, keysDir }))
+    await expect(authedRequest("GET", "/HealthDetail", undefined, { ...LOCAL, keysDir }))
       .rejects.toThrow(/Forbidden: bad admin credentials/);
     expect(keyAttempted).toBe(false);
   });
@@ -323,18 +332,26 @@ describe("flair status / flair bootstrap — floor adoption (flair#747, subproce
   let server: Server;
   let serverUrl: string;
   let requests: CapturedRequest[];
+  let front: Awaited<ReturnType<typeof startHarperShapedFront>>;
+  let frontDir: string;
 
   beforeEach(async () => {
     tmpHome = makeTmpDir("flair-747-home");
     const started = await startMockFlairServer();
     server = started.server;
-    serverUrl = started.url;
     requests = started.requests;
+    // The CLI talks to a Harper-shaped front that relays to the mock, so the
+    // credential guard (flair#3232) proves the endpoint an admin credential goes to.
+    frontDir = makeTmpDir("flair-747-front");
+    front = await startHarperShapedFront(frontDir, started.url);
+    serverUrl = front.url;
   });
 
   afterEach(async () => {
+    await front.stop();
     await stopServer(server);
     try { rmSync(tmpHome, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+    try { rmSync(frontDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
   });
 
   function homeKeysDir(): string {

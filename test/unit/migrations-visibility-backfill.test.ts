@@ -64,6 +64,25 @@ function matchesAll(row: Row, conditions: any[]): boolean {
   return conditions.every((c) => matchesCondition(row, c));
 }
 
+/**
+ * Mirrors real Harper's search `select` for the shapes this migration uses
+ * (resources/Table.ts in the installed harper: transformEntryForSelect copies
+ * the stored attributes for `*`, and the `$id` property resolver returns the
+ * entry's key). `key` is the row's key in the fake store, so `$id` is present
+ * whether or not the row carries an `id` attribute. Without a select, the
+ * stored row is returned as is.
+ */
+function selectRow(key: string, row: Row, select: unknown): Record<string, unknown> {
+  if (!Array.isArray(select)) return { ...row };
+  const selected: Record<string, unknown> = {};
+  for (const attribute of select) {
+    if (attribute === "*") Object.assign(selected, row);
+    else if (attribute === "$id") selected.$id = key;
+    else selected[attribute] = row[attribute];
+  }
+  return selected;
+}
+
 function makeFakeMemoryTable(seed: Row[]) {
   const store = new Map<string, Row>(seed.map((r) => [r.id, { ...r }]));
   return {
@@ -82,13 +101,13 @@ function makeFakeMemoryTable(seed: Row[]) {
         store.set(id, { ...current, ...patch });
         return store.get(id);
       },
-      search(query: any): AsyncIterable<Row> {
+      search(query: any): AsyncIterable<Record<string, unknown>> {
         const conditions = Array.isArray(query?.conditions) ? query.conditions : [];
         const limit = typeof query?.limit === "number" ? query.limit : Infinity;
-        let rows = Array.from(store.values()).filter((r) => matchesAll(r, conditions));
+        let rows = Array.from(store.entries()).filter(([, r]) => matchesAll(r, conditions));
         rows = rows.slice(0, limit);
         async function* gen() {
-          for (const r of rows) yield { ...r };
+          for (const [key, r] of rows) yield selectRow(key, r, query?.select);
         }
         return gen();
       },
@@ -110,6 +129,10 @@ describe("visibility-backfill migration — identity", () => {
 });
 
 describe("deriveVisibilityFromDurability — the flair#509 rule, exhaustively", () => {
+  it("is resources/memory-visibility.ts's defaultVisibilityForDurability", async () => {
+    const { defaultVisibilityForDurability } = await import("../../resources/memory-visibility.ts");
+    expect(deriveVisibilityFromDurability).toBe(defaultVisibilityForDurability);
+  });
   it("permanent -> shared", () => {
     expect(deriveVisibilityFromDurability("permanent")).toBe("shared");
   });
@@ -258,6 +281,17 @@ describe("visibility-backfill migration — run() derives and writes visibility"
       embeddingModel: "some-model",
       visibility: "shared",
     });
+  });
+
+  it("stamps a row stored with no id attribute, addressing it by its primary key (flair#3293)", async () => {
+    const { table, store } = makeFakeMemoryTable([]);
+    store.set("m-no-id", { content: "a", durability: "standard" } as unknown as Row);
+    const m = makeMigration(() => table);
+    const result = await m.run(50);
+
+    expect(result.touchedIds).toEqual(["m-no-id"]);
+    expect(store.get("m-no-id") as Record<string, unknown> | undefined).toEqual({ content: "a", durability: "standard", visibility: "private" });
+    expect(await m.countPending()).toBe(0);
   });
 
   it("processes up to batchSize rows and reports the rest as still pending via countPending()", async () => {
@@ -564,16 +598,16 @@ function makeStagedTable(seed: Row[], firstSearchSnapshot?: Row[]) {
       else apply(id, patch);
       return store.get(id);
     },
-    search(query: any): AsyncIterable<Row> {
+    search(query: any): AsyncIterable<Record<string, unknown>> {
       const conditions = Array.isArray(query?.conditions) ? query.conditions : [];
       // A supplied snapshot models a scan that ran before a competing write;
       // it is consumed by the first search, so later counts read the store.
-      let rows = searchSnapshot ? [...searchSnapshot] : Array.from(store.values());
+      let rows: [string, Row][] = searchSnapshot ? searchSnapshot.map((r) => [r.id, r]) : Array.from(store.entries());
       searchSnapshot = null;
-      rows = rows.filter((r) => matchesAll(r, conditions));
+      rows = rows.filter(([, r]) => matchesAll(r, conditions));
       rows = rows.slice(0, typeof query?.limit === "number" ? query.limit : Infinity);
       return (async function* () {
-        for (const r of rows) yield { ...r };
+        for (const [key, r] of rows) yield selectRow(key, r, query?.select);
       })();
     },
   };

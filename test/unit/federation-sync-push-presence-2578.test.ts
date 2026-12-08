@@ -6,7 +6,7 @@
  * The real end-to-end case (a real sender against a real Harper receiver) is in
  * test/integration/federation-presence-send-2578.test.ts.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, mock, beforeEach } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +18,13 @@ import { validatePresenceReceipt } from "../../resources/presence-receipt";
 import { keystore } from "../../src/keystore";
 import { resolveHome } from "../../src/lib/home";
 import { PRESENCE_SEND_FLAG_ENV } from "../../src/federation/presence-send";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+
+// A Basic or Bearer header leaves only through the credential guard (flair#3232):
+// these in-process tests prove each loopback instance on a simulated listener table.
+let restoreGuards = (): void => {};
+beforeEach(() => { restoreGuards = simulateProvableInstances(); });
+afterEach(() => restoreGuards());
 
 const origFetch = globalThis.fetch;
 const testKp = nacl.sign.keyPair();

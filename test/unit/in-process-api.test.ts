@@ -11,7 +11,7 @@
 // which imports from "@tpsdev-ai/flair" (the package name) and therefore
 // proves that `main` and `exports` in package.json resolve correctly.
 
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { Flair, AgentHandle, AdminHandle, InternalHandle, InProcessContextError } from "../../resources/in-process-api.ts";
 
 // A minimal fake server that looks enough like Harper's Server to satisfy
@@ -171,6 +171,16 @@ describe("Flair (public in-process API)", () => {
 function memoryReadStub(getImpl: (id: string, ctx: any) => any) {
   return fakeResourceEntry(
     class MemoryStub {
+      static async get(id: string, ctx: any) {
+        return getImpl(id, ctx);
+      }
+    },
+  );
+}
+
+function agentReadStub(getImpl: (id: string, ctx: any) => any) {
+  return fakeResourceEntry(
+    class AgentStub {
       static async get(id: string, ctx: any) {
         return getImpl(id, ctx);
       }
@@ -361,6 +371,114 @@ describe("flair#3068 — memory.get() rejects on an error response", () => {
     const flair = new Flair(server);
     await expect(flair.as("planner").memory.get("m-1")).rejects.toThrow(/storage unavailable/);
     await expect(flair.admin.memory.get("m-1")).rejects.toThrow(/storage unavailable/);
+  });
+
+  it("applies the same row whitelist: a matching row resolves, a non-row result rejects", async () => {
+    const row: any = { id: "m-1", content: "x", agentId: "planner" };
+    await expect(new Flair(fakeServer({ Memory: memoryReadStub(() => row) })).as("planner").memory.get("m-1")).resolves.toEqual(row);
+
+    for (const bad of [[], {}, { id: "other", content: "x" }, "x", 0, true, new Error("boom")]) {
+      const server = fakeServer({ Memory: memoryReadStub(() => bad) });
+      await expect(new Flair(server).as("planner").memory.get("m-1")).rejects.toThrow();
+    }
+  });
+});
+
+describe("flair#3236 — admin.principal() classifies the Agent read result", () => {
+  const ENV = "FLAIR_ADMIN_AGENTS";
+  let savedAdminAgents: string | undefined;
+
+  beforeEach(() => {
+    savedAdminAgents = process.env[ENV];
+    delete process.env[ENV];
+  });
+
+  afterEach(() => {
+    if (savedAdminAgents === undefined) delete process.env[ENV];
+    else process.env[ENV] = savedAdminAgents;
+  });
+
+  // A read result is a ROW, ABSENT, or a rejection. Each case runs against a
+  // configured id (FLAIR_ADMIN_AGENTS names it) and a plain id.
+  type Outcome = "row" | "absent" | "reject";
+  interface Case {
+    label: string;
+    read: (id: string) => any;
+    outcome: Outcome;
+    configured?: { exists: boolean; admin: boolean; active: boolean };
+    plain?: { exists: boolean; admin: boolean; active: boolean };
+  }
+
+  const otherId = "someone-else";
+  const absentPlain = { exists: false, admin: false, active: false };
+  const absentConfigured = { exists: false, admin: true, active: false };
+  const plainRowPlain = { exists: true, admin: false, active: true };
+  const plainRowConfigured = { exists: true, admin: true, active: true };
+
+  const cases: Case[] = [
+    { label: "a plain row", read: (id) => ({ id, role: "researcher", status: "active" }), outcome: "row", plain: plainRowPlain, configured: plainRowConfigured },
+    {
+      label: "a null-prototype row",
+      read: (id) => Object.assign(Object.create(null), { id, role: "researcher", status: "active" }),
+      outcome: "row",
+      plain: plainRowPlain,
+      configured: plainRowConfigured,
+    },
+    { label: "null", read: () => null, outcome: "absent", plain: absentPlain, configured: absentConfigured },
+    { label: "undefined", read: () => undefined, outcome: "absent", plain: absentPlain, configured: absentConfigured },
+    { label: "a 404 Response", read: () => new Response(JSON.stringify({ error: "not found" }), { status: 404 }), outcome: "absent", plain: absentPlain, configured: absentConfigured },
+    { label: "{ error, status: 404 }", read: () => ({ error: "not found", status: 404 }), outcome: "absent", plain: absentPlain, configured: absentConfigured },
+    { label: "{ error } with no status", read: () => ({ error: "unavailable" }), outcome: "reject" },
+    { label: "{ error, status: 500 }", read: () => ({ error: "x", status: 500 }), outcome: "reject" },
+    { label: "a 503 Response", read: () => new Response(JSON.stringify({ error: "unavailable" }), { status: 503 }), outcome: "reject" },
+    {
+      label: "a throw",
+      read: () => {
+        throw new Error("storage unavailable");
+      },
+      outcome: "reject",
+    },
+    { label: "[]", read: () => [], outcome: "reject" },
+    { label: '"x"', read: () => "x", outcome: "reject" },
+    { label: "0", read: () => 0, outcome: "reject" },
+    { label: "true", read: () => true, outcome: "reject" },
+    { label: "{}", read: () => ({}), outcome: "reject" },
+    { label: "{ id: <other> }", read: () => ({ id: otherId, role: "researcher" }), outcome: "reject" },
+    { label: '{ id: <requested>, error: "x" }', read: (id) => ({ id, error: "x" }), outcome: "reject" },
+    { label: "a returned Error", read: () => new Error("boom"), outcome: "reject" },
+    { label: "a row that only mirrors admin: true", read: (id) => ({ id, role: "researcher", admin: true, status: "active" }), outcome: "row", plain: plainRowPlain, configured: plainRowConfigured },
+    { label: 'a row with status "suspended"', read: (id) => ({ id, role: "researcher", status: "suspended" }), outcome: "row", plain: { exists: true, admin: false, active: false }, configured: { exists: true, admin: true, active: false } },
+    { label: "a row with an explicit null status", read: (id) => ({ id, role: "researcher", status: null }), outcome: "row", plain: { exists: true, admin: false, active: false }, configured: { exists: true, admin: true, active: false } },
+    { label: "a row with an absent status", read: (id) => ({ id, role: "researcher" }), outcome: "row", plain: { exists: true, admin: false, active: true }, configured: { exists: true, admin: true, active: true } },
+  ];
+
+  const identities = [
+    { label: "configured id", agentId: "planner", configured: true },
+    { label: "plain id", agentId: "plain", configured: false },
+  ] as const;
+
+  it("maps each read-result shape to a row, an absent verdict, or a rejection", async () => {
+    for (const identity of identities) {
+      if (identity.configured) process.env[ENV] = identity.agentId;
+      else delete process.env[ENV];
+
+      for (const testCase of cases) {
+        const server = fakeServer({ Agent: agentReadStub((id) => testCase.read(id)) });
+        const where = `${testCase.label} for a ${identity.label}`;
+        const call = new Flair(server).admin.principal(identity.agentId);
+        try {
+          if (testCase.outcome === "reject") {
+            await expect(call).rejects.toThrow();
+          } else {
+            const expected = identity.configured ? testCase.configured : testCase.plain;
+            if (!expected) throw new Error(`${where}: table row has no expected verdict`);
+            await expect(call).resolves.toEqual(expected);
+          }
+        } catch (error) {
+          throw new Error(`${where}: ${(error as Error).message}`);
+        }
+      }
+    }
   });
 });
 

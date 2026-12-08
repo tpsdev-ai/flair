@@ -50,6 +50,13 @@ export const CATCHUP_READ_PROBE: ProbeFiles = {
   out: "catchup-read-probe-2688",
 };
 
+/** The Memory read identity recorder (test/integration/agent-account-on-start.test.ts). */
+export const AGENT_IDENTITY_PROBE: ProbeFiles = {
+  source: join("test", "fixtures", "agent-identity-probe", "probe.js"),
+  target: join("dist", "resources", "zz-agent-identity-probe.js"),
+  out: "agent-identity-probe",
+};
+
 export interface ProbeComponent {
   /** Pass as `startHarper({ cwd })`. */
   dir: string;
