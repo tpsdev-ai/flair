@@ -371,21 +371,33 @@ describe("flair status", () => {
  * The ports are returned unbound.
  */
 async function reserveUnboundPortPair(): Promise<{ httpPort: number; opsPort: number }> {
-  const s1 = createServer();
-  const s2 = createServer();
-  await new Promise<void>((resolve, reject) => {
-    s1.listen(0, "127.0.0.1", () => resolve());
-    s1.on("error", reject);
-  });
-  await new Promise<void>((resolve, reject) => {
-    s2.listen(0, "127.0.0.1", () => resolve());
-    s2.on("error", reject);
-  });
-  const httpPort = (s1.address() as any).port;
-  const opsPort = (s2.address() as any).port;
-  await stopServer(s1);
-  await stopServer(s2);
-  return { httpPort, opsPort };
+  let httpServer: Server | undefined;
+  let opsServer: Server | undefined;
+  try {
+    httpServer = createServer();
+    await new Promise<void>((resolve, reject) => {
+      httpServer!.once("error", reject);
+      httpServer!.listen(0, "127.0.0.1", resolve);
+    });
+    const httpPort = (httpServer.address() as any).port;
+
+    let opsPort: number;
+    do {
+      opsServer = createServer();
+      await new Promise<void>((resolve, reject) => {
+        opsServer!.once("error", reject);
+        opsServer!.listen(0, "127.0.0.1", resolve);
+      });
+      opsPort = (opsServer.address() as any).port;
+      await stopServer(opsServer);
+      opsServer = undefined;
+    } while (opsPort === httpPort - 1);
+
+    return { httpPort, opsPort };
+  } finally {
+    if (opsServer?.listening) await stopServer(opsServer);
+    if (httpServer?.listening) await stopServer(httpServer);
+  }
 }
 
 async function assertPortsFree(httpPort: number, opsPort: number): Promise<void> {
@@ -393,6 +405,12 @@ async function assertPortsFree(httpPort: number, opsPort: number): Promise<void>
   const opsState = await localPortState(opsPort, "127.0.0.1");
   expect(httpState).toBe("free");
   expect(opsState).toBe("free");
+}
+
+function assertInitConfigPorts(homeDir: string, expectedHttpPort: number, expectedOpsPort: number): void {
+  const config = readFileSync(join(homeDir, ".flair", "config.yaml"), "utf8");
+  expect(config).toMatch(new RegExp(`^port:\\s*${expectedHttpPort}$`, "m"));
+  expect(config).toMatch(new RegExp(`^opsPort:\\s*${expectedOpsPort}$`, "m"));
 }
 
 describe("local init admin password handling", () => {
@@ -461,10 +479,15 @@ describe("local init admin password handling", () => {
   });
 
   afterEach(() => {
-    expect(defaultPortRequests).toHaveLength(0);
-    for (const key of Object.keys(process.env)) if (!(key in oldEnv)) delete process.env[key];
-    for (const [key, value] of Object.entries(oldEnv)) process.env[key] = value;
-    rmSync(tmpDir, { recursive: true, force: true });
+    try {
+      // Only requests to default-port mocks bound by this suite are observed;
+      // occupied default ports are not covered.
+      expect(defaultPortRequests).toHaveLength(0);
+    } finally {
+      for (const key of Object.keys(process.env)) if (!(key in oldEnv)) delete process.env[key];
+      for (const [key, value] of Object.entries(oldEnv)) process.env[key] = value;
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("does not print generated admin password to stdout", async () => {
@@ -475,6 +498,7 @@ describe("local init admin password handling", () => {
     );
 
     expect(defaultPortRequests).toHaveLength(0);
+    assertInitConfigPorts(tmpDir, httpPort, opsPort);
 
     // Read the generated admin password file
     const adminPassPath = join(tmpDir, ".flair", "admin-pass");
@@ -503,6 +527,7 @@ describe("local init admin password handling", () => {
     );
 
     expect(defaultPortRequests).toHaveLength(0);
+    assertInitConfigPorts(tmpDir, httpPort, opsPort);
 
     const adminPassPath = join(tmpDir, ".flair", "admin-pass");
     // flair#2210: init persists the explicit credential on every platform (0600, exactly as given).
@@ -526,6 +551,7 @@ describe("local init admin password handling", () => {
     );
 
     expect(defaultPortRequests).toHaveLength(0);
+    assertInitConfigPorts(tmpDir, httpPort, opsPort);
 
     const adminPassPath = join(tmpDir, ".flair", "admin-pass");
     // flair#2210: init persists the explicit credential on every platform (0600, exactly as given).
