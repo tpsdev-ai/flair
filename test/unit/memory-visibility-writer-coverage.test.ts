@@ -67,7 +67,7 @@ const POLICY: Record<string, PolicyEntry[]> = {
     { count: 2, classification: "KNOWN_GAP", note: "FederationSync Memory receive merge; #3302 slice 3" },
   ],
   "resources/Memory.ts": [
-    { count: 15, classification: "TABLE_HANDLE", note: "committed-row, per-id lock and confirmation handles" },
+    { count: 16, classification: "TABLE_HANDLE", note: "committed-row, per-id lock and confirmation handles, and the dropped-removal evidence read" },
     { count: 4, classification: "STAMPS", note: "cls.create, post() fallback, put() main persist and the row-creating patch()" },
     { count: 7, classification: "NON_CREATE", note: "supersede/granted/skill closes, re-embed, reindex re-PUT and delete" },
   ],
