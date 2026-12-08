@@ -336,13 +336,13 @@ function isHarperInactiveRejection(error: unknown): boolean {
 export function agentAccountRemedy(state: AgentAccountState): string {
   switch (state) {
     case "absent":
-      return "flair doctor lists the account's problems when it can read the operations API (for example, more than one role named flair_agent); fix them, then flair restart creates the account at start";
+      return "flair doctor checks the role and user and reports any problems it finds when it can read the operations API (for example, more than one role named flair_agent); fix them, then flair restart creates the account at start";
     case "lookup failed":
-      return "the lookup result at the end of this line is what the lookup threw or returned; a fresh signed request that reaches this check looks the account up again, and flair doctor lists the account's problems when it can read the operations API";
+      return "the end of this line shows a shortened first line of the thrown message, or the returned username value; a fresh signed request that reaches this check looks the account up again, and flair doctor checks the role and user and reports any problems it finds when it can read the operations API";
     case "inactive":
     case "other role":
     case "other grants":
-      return "flair restart (sets the account up again at start); if this state remains after the restart, flair doctor lists the account's problems when it can read the operations API (for example, more than one role named flair_agent)";
+      return "flair restart (sets the account up again at start); if this state remains after the restart, flair doctor checks the role and user and reports any problems it finds when it can read the operations API (for example, more than one role named flair_agent)";
   }
 }
 

@@ -185,9 +185,9 @@ afterAll(async () => {
 
 describe("the agent account gate", () => {
   const RESTART_REMEDY =
-    "flair restart (sets the account up again at start); if this state remains after the restart, flair doctor lists the account's problems when it can read the operations API (for example, more than one role named flair_agent)";
+    "flair restart (sets the account up again at start); if this state remains after the restart, flair doctor checks the role and user and reports any problems it finds when it can read the operations API (for example, more than one role named flair_agent)";
   const ABSENT_REMEDY =
-    "flair doctor lists the account's problems when it can read the operations API (for example, more than one role named flair_agent); fix them, then flair restart creates the account at start";
+    "flair doctor checks the role and user and reports any problems it finds when it can read the operations API (for example, more than one role named flair_agent); fix them, then flair restart creates the account at start";
 
   test("a non-admin agent's signed Memory read runs as the flair-agent account", async () => {
     const before = agentReads().length;
