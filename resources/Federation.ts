@@ -24,6 +24,7 @@ import { findOrCreateInstance, storeInstanceSeed } from "./instance-create-lock.
 import { withDetachedTxnAsync } from "./table-helpers.js";
 import { isSkillWrite } from "./skill-write.js";
 import { stampEphemeralExpiry } from "./memory-durability.js";
+import { assertValidVisibility, assertVisibilityAllowedForDurability, stampCreateVisibility } from "./memory-visibility.js";
 import { isReservedSeedId } from "./seed-reservation.js";
 import { AGENT_ID_ERROR, isValidAgentId } from "../src/lib/agent-id-rule.js";
 import { endsWithContentSelectorSuffix } from "../src/lib/memory-id-policy.js";
@@ -1461,6 +1462,16 @@ export class FederationSync extends Resource {
           if (expiryError) {
             return { reason: "invalid_expiry" };
           }
+          // #3302 slice 3: a received Memory record's explicit visibility must
+          // be one the writers accept, and an ephemeral record may not carry
+          // shared. Refuse before the merge plan; stampEphemeralExpiry above
+          // carried the stored durability into an update that omits one.
+          if (assertValidVisibility(incoming.visibility)) {
+            return { reason: "invalid_visibility" };
+          }
+          if (assertVisibilityAllowedForDurability(incoming.durability, incoming.visibility)) {
+            return { reason: "ephemeral_shared_not_federated" };
+          }
         }
         const mergedData = mergeRecord(local, { ...record, data: incoming });
 
@@ -1615,7 +1626,13 @@ export class FederationSync extends Resource {
                 // gets an incremental update of the fields where mergedData
                 // differs from it, unless the strip fallback below rewrites
                 // the whole row.
-                if (row == null) return { idempotent: true, write: mergedData };
+                if (row == null) {
+                  // #3302 slice 3: this plan runs after the merge/LWW decision
+                  // and only when no stored row exists. A create stores the
+                  // record's valid visibility, else the durability default.
+                  stampCreateVisibility(mergedData);
+                  return { idempotent: true, write: mergedData };
+                }
                 // A field the merge stripped (a pointer attribute on a dirty
                 // row) is absent from mergedData; an incremental update cannot
                 // remove it, so rewrite the whole row as before.

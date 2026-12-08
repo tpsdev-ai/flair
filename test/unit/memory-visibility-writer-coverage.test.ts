@@ -39,8 +39,8 @@ type Classification = "STAMPS" | "INHERITS" | "NON_CREATE" | "EXEMPT" | "KNOWN_G
  * NON_CREATE: the row must already exist (update, delete, merge, counter).
  * EXEMPT: the test-only synthetic migration's write-back and the visibility
  *   backfill's own write-back, which stamps existing rows.
- * KNOWN_GAP: the skill successor builder (slice 2) and federation receive
- *   (slice 3) of #3302.
+ * KNOWN_GAP: the skill successor builder (slice 2) of #3302.
+ * The federation receive create path (slice 3) stamps the row it creates.
  * DELEGATED: the write runs through Memory.post()/put(), which applies the
  *   create-visibility rule.
  * TABLE_HANDLE: a Memory table handle the scan reports where it is taken (a
@@ -64,8 +64,8 @@ const POLICY: Record<string, PolicyEntry[]> = {
   ],
   "resources/Federation.ts": [
     { count: 2, classification: "TABLE_HANDLE", note: "Memory handles for the sync merge and the lock store" },
-    { count: 6, classification: "OTHER_TABLE", note: "Instance, PairingToken, Peer and SyncLog control-table writes" },
-    { count: 2, classification: "KNOWN_GAP", note: "FederationSync Memory receive merge; #3302 slice 3" },
+    { count: 7, classification: "OTHER_TABLE", note: "Instance, PairingToken, Peer and SyncLog control-table writes, and the Presence receipt merge write-back" },
+    { count: 1, classification: "STAMPS", note: "FederationSync Memory receive create" },
   ],
   "resources/Memory.ts": [
     { count: 15, classification: "TABLE_HANDLE", note: "committed-row, per-id lock and confirmation handles" },
