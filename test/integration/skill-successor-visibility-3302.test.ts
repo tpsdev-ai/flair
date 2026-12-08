@@ -1,0 +1,166 @@
+// Skill successor visibility — real Harper.
+//
+// A skill successor stores the body's visibility, else its predecessor's
+// stored visibility, else the durability-keyed default. A null visibility
+// counts as none named. The same builder serves PUT /Memory and
+// POST /FeedMemories, so both paths are exercised here.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import nacl from "tweetnacl";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import {
+  startHarper,
+  stopHarper,
+  type HarperInstance,
+  HARPER_START_BUDGET_MS,
+  HARPER_STOP_BUDGET_MS,
+} from "../helpers/harper-lifecycle";
+
+interface TestAgent { id: string; publicKey: string; secretKey: Uint8Array; }
+
+function mkAgent(id: string): TestAgent {
+  const kp = nacl.sign.keyPair();
+  return { id, publicKey: Buffer.from(kp.publicKey).toString("base64"), secretKey: kp.secretKey };
+}
+
+function ed25519Header(agent: TestAgent, method: string, path: string): string {
+  const ts = Date.now().toString();
+  const nonce = randomUUID();
+  const payload = `${agent.id}:${ts}:${nonce}:${method}:${path}`;
+  const sig = nacl.sign.detached(new TextEncoder().encode(payload), agent.secretKey);
+  return `TPS-Ed25519 ${agent.id}:${ts}:${nonce}:${Buffer.from(sig).toString("base64")}`;
+}
+
+const OWNER = mkAgent("agent-a-3302");
+const OTHER = mkAgent("agent-b-3302");
+const PROTECTED_PORTS = new Set([9925, 9926, 19925, 19926]);
+
+let harper: HarperInstance;
+
+const basic = () => "Basic " + Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64");
+
+/** Refuse to run against anything but this file's own scratch instance. */
+function assertOwnInstance(h: HarperInstance): void {
+  for (const url of [new URL(h.httpURL), new URL(h.opsURL)]) {
+    const port = Number(url.port);
+    if (url.hostname !== "127.0.0.1" || !(port > 0) || PROTECTED_PORTS.has(port)) throw new Error(`refusing ${url.href}`);
+  }
+  if (h.external || !h.process?.pid || !h.installDir.startsWith(tmpdir())) throw new Error("refusing: not this file's own Harper");
+}
+
+async function opsCall(op: Record<string, unknown>): Promise<any> {
+  const res = await fetch(harper.opsURL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: basic() },
+    body: JSON.stringify(op),
+  });
+  const text = await res.text();
+  expect(res.status, `${String(op.operation)}: ${text.slice(0, 300)}`).toBe(200);
+  return JSON.parse(text);
+}
+
+/** The stored row, read by primary key through the operations API. */
+async function stored(id: string): Promise<Record<string, any> | null> {
+  const rows = await opsCall({ operation: "search_by_id", database: "flair", table: "Memory", ids: [id], get_attributes: ["*"] });
+  return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+}
+
+async function call(method: string, path: string, body: unknown, auth: TestAgent): Promise<{ status: number; text: string }> {
+  const headers: Record<string, string> = { Authorization: ed25519Header(auth, method, path) };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(`${harper.httpURL}${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+  return { status: res.status, text: await res.text() };
+}
+
+const memPath = (id: string) => `/Memory/${encodeURIComponent(id)}`;
+
+function skillBody(id: string, content: string, extra: Record<string, unknown> = {}) {
+  return { id, agentId: OWNER.id, content, trigger: `when ${content} applies`, tags: ["skill"], durability: "persistent", ...extra };
+}
+
+/** Seed a private or shared persistent skill row for OWNER. */
+async function seedSkill(visibility: "private" | "shared"): Promise<string> {
+  const id = `skill-3302-${randomUUID()}`;
+  const res = await call("PUT", memPath(id), skillBody(id, `seed ${id}`, { visibility }), OWNER);
+  expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+  expect((await stored(id))?.visibility).toBe(visibility);
+  return id;
+}
+
+beforeAll(async () => {
+  harper = await startHarper();
+  assertOwnInstance(harper);
+  const createdAt = new Date().toISOString();
+  for (const agent of [OWNER, OTHER]) {
+    await opsCall({ operation: "insert", database: "flair", table: "Agent", records: [{ id: agent.id, name: agent.id, role: "agent", publicKey: agent.publicKey, createdAt }] });
+  }
+  const deadline = Date.now() + 90_000;
+  let cycle: { cyclePhase?: string } = {};
+  while (cycle.cyclePhase !== "done" && Date.now() < deadline) {
+    const res = await fetch(`${harper.httpURL}/HealthDetail`, { headers: { Authorization: basic() } });
+    const text = await res.text();
+    expect(res.status, text.slice(0, 300)).toBe(200);
+    cycle = JSON.parse(text)?.migrations ?? {};
+    if (cycle.cyclePhase !== "done") await new Promise((r) => setTimeout(r, 250));
+  }
+  expect(cycle.cyclePhase, "the boot migration cycle did not finish").toBe("done");
+}, HARPER_START_BUDGET_MS + 100_000);
+
+afterAll(async () => {
+  if (harper) await stopHarper(harper);
+}, HARPER_STOP_BUDGET_MS);
+
+describe("skill successor visibility (real Harper)", () => {
+  test("K1: a PUT successor of a private skill with no visibility stores private", async () => {
+    const predecessor = await seedSkill("private");
+    const id = `skill-3302-${randomUUID()}`;
+    const res = await call("PUT", memPath(id), skillBody(id, "k1", { supersedes: predecessor }), OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
+  }, 120_000);
+
+  test("K2: a PUT successor of a private skill with a null visibility stores private", async () => {
+    const predecessor = await seedSkill("private");
+    const id = `skill-3302-${randomUUID()}`;
+    const res = await call("PUT", memPath(id), skillBody(id, "k2", { supersedes: predecessor, visibility: null }), OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
+  }, 120_000);
+
+  test("K3: a PUT successor of a shared skill with no visibility stores shared", async () => {
+    const predecessor = await seedSkill("shared");
+    const id = `skill-3302-${randomUUID()}`;
+    const res = await call("PUT", memPath(id), skillBody(id, "k3", { supersedes: predecessor }), OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("shared");
+    expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(200);
+  }, 120_000);
+
+  test("K4: an in-place PUT of a private skill stores private", async () => {
+    const predecessor = await seedSkill("private");
+    const res = await call("PUT", memPath(predecessor), skillBody(predecessor, "k4"), OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect((await stored(predecessor))?.visibility).toBe("private");
+    expect((await call("GET", memPath(predecessor), undefined, OTHER)).status).toBe(404);
+  }, 120_000);
+
+  test("F1: a feed successor of a private skill with no visibility stores private", async () => {
+    const predecessor = await seedSkill("private");
+    const id = `skill-3302-${randomUUID()}`;
+    const res = await call("POST", "/FeedMemories", skillBody(id, "f1", { supersedes: predecessor }), OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
+  }, 120_000);
+
+  test("F2: a feed successor of a private skill with a null visibility stores private", async () => {
+    const predecessor = await seedSkill("private");
+    const id = `skill-3302-${randomUUID()}`;
+    const res = await call("POST", "/FeedMemories", skillBody(id, "f2", { supersedes: predecessor, visibility: null }), OWNER);
+    expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
+    expect((await stored(id))?.visibility).toBe("private");
+    expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(404);
+  }, 120_000);
+});

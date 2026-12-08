@@ -14,7 +14,7 @@ import { skillWriteSource } from "./skill-write-policy.js";
 import type { AgentAuthVerdict } from "./agent-auth.js";
 import { keepsSuppliedVector } from "./memory-supplied-vector.js";
 import { FORBIDDEN } from "./record-type-kit.js";
-import { PRIVATE_VISIBILITY, SHARED_VISIBILITY, defaultVisibilityForDurability } from "./memory-visibility.js";
+import { PRIVATE_VISIBILITY, SHARED_VISIBILITY, defaultVisibilityForDurability, stampCreateVisibility } from "./memory-visibility.js";
 import { maybeThrowSkillWriteFault } from "./skill-write-fault.js";
 import { supersedesTargetUnreadable } from "./memory-id-guard.js";
 import { grantedCloseRevokedRefusal, sameStoredRow, storedRowChangedRefusal, writeGrantHeld } from "./write-back.js";
@@ -87,8 +87,10 @@ export function buildSkillSuccessorRow(args: {
   subjectId: string;
   supersedes: string | null;
   now: string;
+  /** The visibility the request body named, before any default fills it. */
+  requestedVisibility?: unknown;
 }): Record<string, any> {
-  const { auth, base, predecessorRow, successorId, subjectId, supersedes, now } = args;
+  const { auth, base, predecessorRow, successorId, subjectId, supersedes, now, requestedVisibility } = args;
   const row: Record<string, any> = predecessorRow ? { ...predecessorRow, ...base } : { ...base };
   if (!keepsSuppliedVector(auth)) {
     for (const field of ["embedding", "embeddingModel"]) {
@@ -107,6 +109,10 @@ export function buildSkillSuccessorRow(args: {
   if (!predecessorRow) row.createdAt = typeof base.createdAt === "string" ? base.createdAt : now;
   row.instanceToken = randomUUID();
   enforceSkillDurability(row);
+  // The successor keeps the body's private/shared visibility, else its
+  // predecessor's stored one, else the default for its durability.
+  row.visibility = requestedVisibility as any;
+  stampCreateVisibility(row, predecessorRow);
   stripUndeclaredMemoryAttributes(row);
   return row;
 }

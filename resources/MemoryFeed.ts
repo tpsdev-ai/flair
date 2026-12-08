@@ -136,6 +136,7 @@ export class FeedMemories extends Resource {
       }
     }
 
+    const requestedVisibility = content?.visibility;
     const preparedSkill = await prepareSkillBody(content, existingRecord, auth);
     if (preparedSkill instanceof Response) return preparedSkill;
     content = preparedSkill.content;
@@ -297,7 +298,7 @@ export class FeedMemories extends Resource {
               const successor = buildSkillSuccessorRow({
                 auth,
                 base: { ...content, agentId: head?.agentId ?? agentId }, predecessorRow: head, successorId, subjectId,
-                supersedes: head ? String(head.id) : null, now,
+                supersedes: head ? String(head.id) : null, now, requestedVisibility,
               });
               successor.provenance = buildProvenance(auth, successor.createdAt, content);
               stripAuthorityFields(successor, "Memory");
