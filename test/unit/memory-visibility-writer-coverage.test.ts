@@ -2,212 +2,188 @@
  * memory-visibility-writer-coverage.test.ts — every raw Memory write site is
  * classified against the create-visibility rule.
  *
- * A Memory row created through a RAW table handle bypasses Memory.post()/put()
+ * A Memory row written through a RAW table handle bypasses Memory.post()/put()
  * and patch(), so it must apply the create-visibility stamp itself. This
- * inventory enumerates the raw Memory write idiom —
- * `(databases as any).flair.Memory.<verb>(` and `writeBackCommittedRow` calls
- * whose table argument resolves to Memory or to "?" — groups the sites by file
- * and requires a reviewed policy entry with an expected count. A new file, a
- * new site in a classified file, or a removed site fails the lane.
+ * inventory scans every resource source with `rawTableWriteSites(file, src,
+ * "Memory")`: the helper reports a file's Memory handles (direct, aliased,
+ * destructured or element access) and its conservative writer sinks —
+ * put/update/patch/delete, patchRecord/patchRecordSilent and
+ * writeBackCommittedRow — including a writer-helper call it can follow to the
+ * call site. A writeBackCommittedRow call is counted at its call site; the scan
+ * does not resolve the table argument, so a call in a file that also references
+ * Memory is counted whatever table it is handed.
+ *
+ * The guarantee is a PER-FILE classified count: each file's reported sites
+ * must have reviewed entries whose counts sum to that file's total. An added
+ * and a removed site in one file can cancel, so the count is a tripwire, not a
+ * proof of each call.
  *
  * What this cannot see: writes through Harper's operations API (`:9925`), MQTT
- * writes, and a table handle that escapes the file (a caller-supplied table, a
- * table map, a returned handle) beyond the one shared write-back call the
- * helper resolves by argument.
+ * writes, a handle that escapes the file (a caller-supplied table, a table map,
+ * a returned handle), and a write performed inside another helper — for
+ * example, `resources/MemoryReflect.ts` asks `patchRecord` to update an
+ * existing row through `resources/table-helpers.ts`, and the scan records only
+ * the call.
  */
 import { expect, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import ts from "typescript";
-import { writerHelperCalls } from "../helpers/raw-table-writers";
+import { Glob } from "bun";
+import { readFileSync } from "node:fs";
+import { rawTableWriteSites } from "../helpers/raw-table-writers";
 
-const WRITE_VERBS = ["put", "post", "patch", "delete", "update"] as const;
-const RAW_WRITE_RE = new RegExp(`\\.flair\\.Memory\\.(${WRITE_VERBS.join("|")})\\s*\\(`, "g");
-
-/** The synced table a write-back call's first argument names, resolved only
- *  when unambiguous: a direct `<expr>.flair.Memory` member, or an identifier
- *  the checker resolves to a single const initialised with such a member.
- *  Anything else resolves to "?" and needs its own reviewed entry. */
-function writeBackTable(call: ts.CallExpression): string {
-  const unwrap = (node: ts.Expression): ts.Expression => {
-    let current = node;
-    while (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isNonNullExpression(current) ||
-      ts.isTypeAssertionExpression(current) || ts.isSatisfiesExpression(current)) current = current.expression;
-    return current;
-  };
-  const directTable = (node: ts.Expression): string | undefined => {
-    const expr = unwrap(node);
-    if (!ts.isPropertyAccessExpression(expr) || expr.name.text !== "Memory") return undefined;
-    const owner = unwrap(expr.expression);
-    return ts.isPropertyAccessExpression(owner) && owner.name.text === "flair" ? "Memory" : undefined;
-  };
-  const arg = call.arguments[0];
-  if (!arg) return "?";
-  const direct = directTable(arg);
-  if (direct) return direct;
-  const expr = unwrap(arg);
-  if (!ts.isIdentifier(expr)) return "?";
-  const source = call.getSourceFile();
-  const options: ts.CompilerOptions = { noLib: true, noResolve: true, allowJs: true };
-  const host = ts.createCompilerHost(options);
-  host.getSourceFile = (name) => name === source.fileName ? source : undefined;
-  const checker = ts.createProgram([source.fileName], options, host).getTypeChecker();
-  const declarations = checker.getSymbolAtLocation(expr)?.declarations;
-  if (declarations?.length !== 1) return "?";
-  const [binding] = declarations;
-  if (!ts.isVariableDeclaration(binding) || !binding.initializer) return "?";
-  const list = binding.parent;
-  if (!ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const)) return "?";
-  return directTable(binding.initializer) ?? "?";
-}
-
-type Classification = "STAMPS" | "INHERITS" | "NON_CREATE" | "EXEMPT" | "KNOWN_GAP";
+type Classification = "STAMPS" | "INHERITS" | "NON_CREATE" | "EXEMPT" | "KNOWN_GAP" | "DELEGATED" | "READ_HANDLE" | "OTHER_TABLE";
 
 /**
- * STAMPS: the create path calls stampCreateVisibility.
+ * STAMPS: the create path applies the create-visibility rule itself.
  * INHERITS: the row's visibility comes from a predecessor the caller resolves.
  * NON_CREATE: the row must already exist (update, delete, merge, counter).
  * EXEMPT: physical snapshot restore or a migration write-back; the backfill
  *   covers its rows.
  * KNOWN_GAP: the skill successor builder (slice 2) and federation receive
  *   (slice 3) of #3302.
+ * DELEGATED: the write runs through Memory.post()/put(), which applies the
+ *   create-visibility rule.
+ * READ_HANDLE: a Memory table handle used for reads, with no row write through
+ *   it in this file.
+ * OTHER_TABLE: a write on another table (or an in-memory map) in a file that
+ *   also references Memory, included by the conservative sink enumeration.
  */
 type PolicyEntry = { count: number; classification: Classification; note: string };
 const POLICY: Record<string, PolicyEntry[]> = {
+  "resources/AdminMemory.ts": [
+    { count: 1, classification: "READ_HANDLE", note: "read-only admin alias" },
+  ],
   "resources/AgentSeed.ts": [
     { count: 1, classification: "STAMPS", note: "POST /AgentSeed raw starter-Memory create" },
+    { count: 2, classification: "OTHER_TABLE", note: "Agent and Soul starter-row writes in the same module" },
+  ],
+  "resources/AutoPromoteCandidates.ts": [
+    { count: 1, classification: "DELEGATED", note: "promoted Memory row written through Memory.put()" },
+    { count: 2, classification: "OTHER_TABLE", note: "MemoryCandidate identity and status writes" },
   ],
   "resources/Federation.ts": [
-    { count: 2, classification: "KNOWN_GAP", note: "FederationSync receive merge write-backs; #3302 slice 3" },
+    { count: 2, classification: "READ_HANDLE", note: "Memory handle reads for the sync merge and lock store" },
+    { count: 6, classification: "OTHER_TABLE", note: "Instance, PairingToken, Peer and SyncLog control-table writes" },
+    { count: 2, classification: "KNOWN_GAP", note: "FederationSync Memory receive merge; #3302 slice 3" },
   ],
   "resources/Memory.ts": [
-    { count: 1, classification: "STAMPS", note: "post() raw memory-row create" },
-    { count: 1, classification: "STAMPS", note: "put() raw memory-row persist" },
-    { count: 5, classification: "NON_CREATE", note: "supersede close, granted close, reindex, re-embed update, delete" },
+    { count: 15, classification: "READ_HANDLE", note: "committed-row reads, per-id lock handles and confirmations" },
+    { count: 3, classification: "STAMPS", note: "cls.create, post() fallback and put() main persist" },
+    { count: 8, classification: "NON_CREATE", note: "supersede/granted/skill closes, patch, re-embed, reindex re-PUT and delete" },
+  ],
+  "resources/MemoryArchive.ts": [
+    { count: 1, classification: "DELEGATED", note: "existing row written through Memory.put()" },
   ],
   "resources/MemoryFeed.ts": [
-    { count: 1, classification: "STAMPS", note: "POST /FeedMemories create/update through the shared write-back helper" },
-    { count: 1, classification: "NON_CREATE", note: "deduplicated ephemeral expiry update" },
+    { count: 4, classification: "READ_HANDLE", note: "table handles for the write-back, dedup repair and subscription" },
+    { count: 2, classification: "STAMPS", note: "POST /FeedMemories create/update through the shared write-back helper and its raw put" },
+    { count: 1, classification: "NON_CREATE", note: "dedup ephemeral-expiry update" },
   ],
   "resources/MemoryMaintenance.ts": [
+    { count: 2, classification: "READ_HANDLE", note: "Memory and lock handles for archive/expiry" },
     { count: 2, classification: "NON_CREATE", note: "expire/archive updates and delete of existing rows" },
+    { count: 1, classification: "OTHER_TABLE", note: "MemoryHostSource pointer cascade delete" },
+  ],
+  "resources/MemoryPurge.ts": [
+    { count: 1, classification: "READ_HANDLE", note: "read handle for the purge target and lineage" },
+    { count: 1, classification: "NON_CREATE", note: "physical removal of named rows" },
+  ],
+  "resources/MemoryReflect.ts": [
+    { count: 3, classification: "READ_HANDLE", note: "source-row reads, the lock handle and the lastReflected patch handle" },
+    { count: 1, classification: "NON_CREATE", note: "lastReflected stamp through patchRecord" },
+    { count: 1, classification: "OTHER_TABLE", note: "MemoryCandidate draft write" },
   ],
   "resources/MemoryReindex.ts": [
+    { count: 2, classification: "READ_HANDLE", note: "reindex row reads and the lock handle" },
     { count: 1, classification: "NON_CREATE", note: "admin reindex re-PUT of an existing row" },
   ],
   "resources/auth-middleware.ts": [
+    { count: 1, classification: "READ_HANDLE", note: "read handle for the embedding backfill" },
     { count: 1, classification: "NON_CREATE", note: "embedding backfill update write-back" },
   ],
+  "resources/bm25-index-service.ts": [
+    { count: 2, classification: "READ_HANDLE", note: "Memory handle handed to the in-process subscription reader" },
+  ],
+  "resources/embedding-space-guard.ts": [
+    { count: 1, classification: "READ_HANDLE", note: "vector-space scan alias" },
+  ],
+  "resources/health.ts": [
+    { count: 1, classification: "READ_HANDLE", note: "health-check alias" },
+  ],
+  "resources/hit-tracking.ts": [
+    { count: 1, classification: "READ_HANDLE", note: "retrievalCount seed read" },
+    { count: 7, classification: "OTHER_TABLE", note: "MemoryHitStat ledger and in-memory maps" },
+  ],
+  "resources/migration-boot.ts": [
+    { count: 1, classification: "READ_HANDLE", note: "migration-boot alias" },
+  ],
+  "resources/migrations/embedding-stamp.ts": [
+    { count: 1, classification: "READ_HANDLE", note: "migration adapter alias" },
+    { count: 1, classification: "NON_CREATE", note: "incremental embedding update of an existing row" },
+  ],
+  "resources/migrations/graph-heal.ts": [
+    { count: 1, classification: "READ_HANDLE", note: "migration adapter alias" },
+    { count: 1, classification: "OTHER_TABLE", note: "OrgEvent ledger write" },
+  ],
   "resources/migrations/synthetic-test-migration.ts": [
+    { count: 1, classification: "READ_HANDLE", note: "test-only migration adapter alias" },
     { count: 1, classification: "EXEMPT", note: "test-only migration write-back" },
   ],
   "resources/migrations/visibility-backfill.ts": [
+    { count: 2, classification: "READ_HANDLE", note: "visibility backfill aliases" },
     { count: 1, classification: "EXEMPT", note: "visibility backfill write-back" },
   ],
   "resources/promotion-stamp.ts": [
-    { count: 1, classification: "NON_CREATE", note: "promotion stamp on an existing row" },
+    { count: 2, classification: "READ_HANDLE", note: "promotion row reads and the primary-store lock handle" },
+    { count: 2, classification: "NON_CREATE", note: "promotion verdict update and write-back on an existing row" },
   ],
   "resources/skill-version-write.ts": [
+    { count: 3, classification: "READ_HANDLE", note: "skill head reads and lock handles" },
     { count: 2, classification: "KNOWN_GAP", note: "skill successor builder; #3302 slice 2" },
-  ],
-  "resources/table-helpers.ts": [
-    { count: 1, classification: "NON_CREATE", note: "patchRecord merges into an existing row" },
+    { count: 1, classification: "NON_CREATE", note: "close re-apply from a fresh committed read" },
   ],
   "resources/usage-recording.ts": [
+    { count: 2, classification: "READ_HANDLE", note: "usage-counter row and lock handles" },
     { count: 1, classification: "NON_CREATE", note: "usage counter on an existing row" },
+    { count: 1, classification: "OTHER_TABLE", note: "MemoryUsage ledger write" },
+  ],
+  "resources/write-journal.ts": [
+    { count: 2, classification: "READ_HANDLE", note: "primary-store and lock-store handles" },
+    { count: 2, classification: "OTHER_TABLE", note: "in-memory journal bookkeeping" },
   ],
 };
 
-function resourceSources(root = "resources"): string[] {
-  return readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(root, entry.name);
-    if (entry.isDirectory()) return resourceSources(path);
-    return /\.ts$/.test(entry.name) && !/\.test\.ts$/.test(entry.name) ? [path] : [];
-  });
-}
-
-function stripComments(src: string): string {
-  return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
-}
-
-function enumerateRawWriteSites(src: string, file: string): Map<string, number> {
-  const counts = new Map<string, number>();
-  const code = stripComments(src);
-  const re = new RegExp(RAW_WRITE_RE.source, "g");
-  for (const match of code.matchAll(re)) {
-    const key = `${file}|${match[1]}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  for (const call of writerHelperCalls(file, src)) {
-    if (call.helper !== "writeBackCommittedRow") continue;
-    const table = writeBackTable(call.call);
-    if (table !== "Memory" && table !== "?") continue;
-    const key = `${file}|write-back-${table}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return counts;
-}
-
+/** Every resource source's rawTableWriteSites count for the Memory table. */
 function enumerateAll(): Map<string, number> {
   const all = new Map<string, number>();
-  for (const file of resourceSources()) {
-    for (const [key, n] of enumerateRawWriteSites(readFileSync(file, "utf8"), file)) {
-      all.set(key, (all.get(key) ?? 0) + n);
-    }
+  for (const file of [...new Glob("resources/**/*.ts").scanSync(".")]) {
+    const count = rawTableWriteSites(file, readFileSync(file, "utf8"), "Memory").length;
+    if (count > 0) all.set(file, count);
   }
   return all;
 }
 
-test("the detector finds a raw Memory write site (self-proof)", () => {
-  const synthetic = `async function leak(id) {\n  await (databases as any).flair.Memory.put({ id });\n}\n`;
-  expect([...enumerateRawWriteSites(synthetic, "resources/__synthetic__.ts").keys()])
-    .toEqual(["resources/__synthetic__.ts|put"]);
+test("the detector finds a same-file alias Memory put (self-proof)", () => {
+  const source = [
+    "async function leak(id) {",
+    "  const table = (databases as any).flair.Memory;",
+    "  await table.put({ id });",
+    "}",
+  ].join("\n");
+  const sites = rawTableWriteSites("resources/__synthetic__.ts", source, "Memory");
+  expect(sites.some((site) => site.kind === "writer" && site.expression === "table.put")).toBe(true);
 });
 
-test("a write-back call through a Memory handle and one through a variable are both enumerated", () => {
-  const direct = [
-    'import { writeBackCommittedRow } from "./write-back.js";',
-    "async function write(id) {",
-    '  await writeBackCommittedRow((databases as any).flair.Memory, id, (row) => ({ write: row }), { label: "fixture" });',
-    "}",
-  ].join("\n");
-  expect([...enumerateRawWriteSites(direct, "resources/__direct__.ts").keys()])
-    .toEqual(["resources/__direct__.ts|write-back-Memory"]);
-  const variable = [
-    'import { writeBackCommittedRow } from "./write-back.js";',
-    "const target = (databases as any).flair.Memory;",
-    "async function write(id) {",
-    '  await writeBackCommittedRow(target, id, (row) => ({ write: row }), { label: "fixture" });',
-    "}",
-  ].join("\n");
-  expect([...enumerateRawWriteSites(variable, "resources/__variable__.ts").keys()])
-    .toEqual(["resources/__variable__.ts|write-back-Memory"]);
-  const unresolved = [
-    'import { writeBackCommittedRow } from "./write-back.js";',
-    "async function write(table, id) {",
-    '  await writeBackCommittedRow(table, id, (row) => ({ write: row }), { label: "fixture" });',
-    "}",
-  ].join("\n");
-  expect([...enumerateRawWriteSites(unresolved, "resources/__unresolved__.ts").keys()])
-    .toEqual(["resources/__unresolved__.ts|write-back-?"]);
-});
-
-test("every raw Memory write site under resources/ has a reviewed policy entry with the expected count", () => {
+test("every raw Memory write site under resources/ has a reviewed policy entry with the expected per-file count", () => {
   const detected = enumerateAll();
-  const byFile = new Map<string, number>();
-  for (const [key, count] of detected) {
-    const file = key.split("|")[0];
-    byFile.set(file, (byFile.get(file) ?? 0) + count);
-  }
   const undetectedInPolicy: string[] = [];
   const countMismatch: string[] = [];
-  for (const [file, count] of byFile) {
+  for (const [file, count] of detected) {
     const entries = POLICY[file];
     const expected = entries ? entries.reduce((n, entry) => n + entry.count, 0) : 0;
     if (!entries) undetectedInPolicy.push(`${file} (x${count})`);
     else if (expected !== count) countMismatch.push(`${file}: policy ${expected}, detected ${count}`);
   }
-  const stale = Object.keys(POLICY).filter((file) => !byFile.has(file));
+  const stale = Object.keys(POLICY).filter((file) => !detected.has(file));
   expect({ undetectedInPolicy, countMismatch, stale }).toEqual({ undetectedInPolicy: [], countMismatch: [], stale: [] });
 });
 

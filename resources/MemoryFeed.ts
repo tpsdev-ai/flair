@@ -381,10 +381,12 @@ export class FeedMemories extends Resource {
     };
 
     // The ephemeral stamp gives an ephemeral record with no visibility its
-    // private value. A feed create that names no visibility stores the
-    // durability-keyed default, as Memory.post does; an update that names no
-    // visibility keeps a stored private or shared value, and leaves an absent
-    // stored value absent.
+    // private value. An ordinary (non-skill) feed create that names no
+    // visibility stores the durability-keyed default, as Memory.post does; a
+    // skill-tagged feed create takes the skill branch above and its successor
+    // is slice 2 of #3302. An update that names no visibility keeps a stored
+    // private or shared value, stores private when durability is ephemeral and
+    // none is stored, and otherwise leaves an absent stored value absent.
     if (record.durability === "ephemeral" && (record.visibility === undefined || record.visibility === null)) {
       record.visibility = PRIVATE_VISIBILITY;
     }
@@ -447,6 +449,7 @@ export class FeedMemories extends Resource {
                 const stored = priorById?.visibility;
                 if (stored === PRIVATE_VISIBILITY || stored === SHARED_VISIBILITY) written.visibility = stored;
                 else if (priorById == null) stampCreateVisibility(written, priorById);
+                else if (durability === "ephemeral") written.visibility = PRIVATE_VISIBILITY;
                 else delete written.visibility;
                 const tierError = assertVisibilityAllowedForDurability(durability, written.visibility);
                 if (tierError) {
