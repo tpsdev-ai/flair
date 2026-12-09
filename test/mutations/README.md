@@ -3,7 +3,8 @@
 `scripts/ci/mutation-manifests.mjs` runs executable mutation manifests. A
 manifest declares one file edit, the test that must catch it, and the assertion
 text the test must report. Each entry runs in its own copy of the committed
-tree; the caller's work tree is not modified.
+tree, and the runner applies and restores the edit at the entry's path in that
+copy.
 
 ## What the runner does not check
 
@@ -14,7 +15,9 @@ run, and residue a test leaves in tracked files or in non-ignored untracked
 files (ignored paths such as build outputs are not checked; see step 7). It
 refuses some changes those scripts make to the runner's inputs or git metadata,
 such as an index flag or a staged edit, but a deliberate rewrite of either is
-not guaranteed to be detected.
+not guaranteed to be detected. Code run from the copy is not confined to it: a
+script can write outside the copy, or replace a path in the copy with a symlink
+that the runner's restore then writes through.
 
 ## Schema
 
@@ -158,8 +161,9 @@ The cases include:
   is `E_TIMEOUT` with that phase's message
 - a missing report for a passing mutated run and for a failing mutated run is
   `E_UNPARSEABLE_REPORT`
-- a global `status.showUntrackedFiles` value that would break `git status`, and
-  a caller `GIT_INDEX_FILE`, do not affect the runner's git commands
+- a malformed global git configuration in the caller's `HOME` (one that makes
+  `git status` fail), and a caller `GIT_INDEX_FILE`, do not affect the runner's
+  git commands
 - a nested describe name is accepted
 - a truncated report with a matching testcase is `E_UNPARSEABLE_REPORT`
 - a report with an unclosed element, or text before the root, is
