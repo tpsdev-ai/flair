@@ -178,8 +178,9 @@ async function getFreePortOn(host: string): Promise<number> {
  * Boot two ephemeral Harper Pro nodes with distinct node identities and a
  * replication listener on the same port on different loopback addresses.
  *
- * Both nodes carry this worktree's flair (via makeNodeWorkDir) and inherit the
- * caller's FLAIR_MCP_* environment, so both can run MCP on with no pinned key.
+ * Both nodes carry this worktree's flair (via makeNodeWorkDir); MCP settings
+ * reach both nodes through the caller's `serverEnv`, so they can run MCP on
+ * with no pinned key.
  * `connect()` performs the cluster handshake. Callers MUST call `stop()`.
  */
 /** Why a replicated pair cannot run on this host, or null when it can: the

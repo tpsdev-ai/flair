@@ -32,6 +32,7 @@ import { mkAgent, registerAgent, type BenchClient } from "../../../packages/flai
 import { runRecallEval, LABELLED_QUERIES } from "./eval";
 import { AGENT_ID, FLOORS } from "./labels";
 import { CORPUS } from "../recall-harness/corpus";
+import { recallEvalLaunchOptions } from "./env";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -55,14 +56,14 @@ type MetricKey = "recallAt1" | "recallAt5" | "recallAt10" | "ndcgAt10" | "mrr";
 const METRICS: MetricKey[] = ["recallAt1", "recallAt5", "recallAt10", "ndcgAt10", "mrr"];
 const fmt = (x: number, d = 3) => x.toFixed(d);
 
-async function oneRun(runIdx: number): Promise<Record<MetricKey, number>> {
+export async function oneRun(runIdx: number): Promise<Record<MetricKey, number>> {
   const label = `[run ${runIdx}/${RUNS}]`;
   const prevHybrid = process.env.FLAIR_HYBRID_RETRIEVAL;
   process.env.FLAIR_HYBRID_RETRIEVAL = "true"; // documented default: hybrid BM25+RRF on
   let harper: HarperInstance | undefined;
   try {
     console.log(`${label} spawning ephemeral Harper...`);
-    harper = await startHarper({ cwd: REPO_ROOT, harperBinDir: REPO_ROOT });
+    harper = await startHarper(recallEvalLaunchOptions(REPO_ROOT));
     const agent = mkAgent(AGENT_ID);
     await registerAgent(harper, agent);
     const client: BenchClient = { harper, agent };
@@ -118,7 +119,9 @@ async function main() {
   console.log(`\nAll ${METRICS.length} metrics clear their floors.`);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

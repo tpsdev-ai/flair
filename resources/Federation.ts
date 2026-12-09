@@ -1823,6 +1823,10 @@ export class FederationPeers extends Resource {
   async get() {
     const peers: any[] = [];
     try {
+      // Test-only: inert unless the fault-injection env opt-in is set and armed.
+      // Injects a failure BEFORE the peer search runs so the route's read-failure
+      // answer is exercised against real Harper (test/integration/federation-peers-read-failure-2921.test.ts).
+      if (txnFault("federation-peers-read")) throw new Error("test: forced peer search failure");
       for await (const p of (databases as any).flair.Peer.search()) {
         peers.push({
           id: p.id,
@@ -1836,7 +1840,23 @@ export class FederationPeers extends Resource {
           pairedAt: p.pairedAt,
         });
       }
-    } catch {}
+    } catch (err: any) {
+      // A read that did not happen is an ERROR, never an empty list: reporting
+      // `{ peers: [] }` for a failed search tells an operator and every caller
+      // that there are no peers when the peer table could not be read at all.
+      // A SUCCESSFUL read with zero rows still answers `{ peers: [] }` below.
+      console.error(
+        "[federation] GET /FederationPeers could not read the Peer table — answering 503. " +
+          `${err?.constructor?.name ?? "Error"}: ${err?.message ?? err}`,
+      );
+      return new Response(
+        JSON.stringify({
+          error: "peers_unreadable",
+          detail: "The Peer table could not be read, so the peer set is unknown.",
+        }),
+        { status: 503, headers: { "content-type": "application/json" } },
+      );
+    }
     return { peers };
   }
 }

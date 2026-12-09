@@ -628,6 +628,12 @@ export interface DriverAssessmentInput {
    * federation would read as "nothing is driving sync".
    */
   lastSyncAt: string | null;
+  /**
+   * True when the peer list could not be read, so `lastSyncAt: null` means
+   * "unknown", not "no contact". The contact half of the verdict is then
+   * unknown; the driver half still comes from the service manager.
+   */
+  contactUnknown?: boolean;
   now: number;
 }
 
@@ -679,6 +685,26 @@ export function assessDriver(input: DriverAssessmentInput): DriverAssessment {
   const everyText = input.intervalSeconds ? `every ${input.intervalSeconds}s` : "on its installed schedule";
 
   const base = { driverActive, contactFresh, freshnessWindowMs: windowMs };
+
+  // The peer list could not be read: absence of contact is not a measurement,
+  // so report it as unknown instead of concluding the driver is stalled or
+  // that no peer was ever contacted.
+  if (input.contactUnknown) {
+    const driverText = driverActive
+      ? `active (${everyText})`
+      : input.installed && input.active === null
+        ? "installed, state unknown"
+        : input.installed
+          ? "INSTALLED BUT NOT LOADED"
+          : "NONE";
+    return {
+      ...base,
+      verdict: "unknown",
+      headline: `Sync driver: ${driverText} — last peer contact unknown`,
+      detail: "The peer list could not be read, so the time of the last peer contact is unknown.",
+      remedy: "flair federation sync status",
+    };
+  }
 
   // Inconclusive service-manager query — say so rather than guessing. Note
   // this is checked BEFORE driverActive: `active === null` can never satisfy

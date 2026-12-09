@@ -1,0 +1,1 @@
+- **`flair mcp grant` and `flair mcp revoke` replace `mcp-clients.json` atomically:** a write that fails part-way leaves the previous manifest file intact instead of truncating it, so a failed grant keeps every earlier client and a failed revoke keeps the remaining clients (#3211).
