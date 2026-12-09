@@ -1,0 +1,102 @@
+import { expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { childRunning } from "../helpers/child-running.ts";
+import { processGroupTarget, signalProcessGroup } from "../helpers/stop-child-on-exit.ts";
+
+test("processGroupTarget throws unless the pid is an integer greater than 1", () => {
+  for (const pid of [0, 1, -5, 1.5, Number.NaN]) {
+    expect(() => processGroupTarget(pid)).toThrow(RangeError);
+  }
+  expect(processGroupTarget(4321)).toBe(-4321);
+});
+
+test("signalProcessGroup kills the negated pid and ignores ESRCH", () => {
+  const calls: Array<[number, NodeJS.Signals]> = [];
+  signalProcessGroup(4321, (pid, signal) => {
+    calls.push([pid, signal]);
+  });
+  expect(calls).toEqual([[-4321, "SIGKILL"]]);
+
+  const esrch = Object.assign(new Error("gone"), { code: "ESRCH" });
+  expect(() => signalProcessGroup(4321, () => {
+    throw esrch;
+  })).not.toThrow();
+});
+
+test("signalProcessGroup throws any error other than ESRCH", () => {
+  const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
+  expect(() => signalProcessGroup(4321, () => {
+    throw eperm;
+  })).toThrow(eperm);
+});
+
+test("an early exit kills the child's process group, including its descendant", async () => {
+  const home = mkdtempSync(join(tmpdir(), "stop-group-"));
+  const childPidFile = join(home, "child.pid");
+  const grandchildPidFile = join(home, "grandchild.pid");
+  const stopHelper = pathToFileURL(join(import.meta.dir, "../helpers/stop-child-on-exit.ts")).href;
+  const grandchildBody = "setInterval(() => {}, 1000);";
+  const childBody = `
+    import { spawn } from "node:child_process";
+    import { writeFileSync } from "node:fs";
+    const grandchild = spawn(process.execPath, ["--eval", ${JSON.stringify(grandchildBody)}], { stdio: "ignore" });
+    writeFileSync(${JSON.stringify(grandchildPidFile)}, String(grandchild.pid));
+    setInterval(() => {}, 1000);
+  `;
+  const wrapperBody = `
+    import { existsSync, writeFileSync } from "node:fs";
+    import { spawn } from "node:child_process";
+    const { stopChildOnExit } = await import(${JSON.stringify(stopHelper)});
+    const child = spawn(process.execPath, ["--eval", ${JSON.stringify(childBody)}], { detached: true, stdio: "ignore" });
+    writeFileSync(${JSON.stringify(childPidFile)}, String(child.pid));
+    child.unref();
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(${JSON.stringify(grandchildPidFile)}) && Date.now() < deadline) await Bun.sleep(20);
+    stopChildOnExit(child.pid);
+    process.exit(0);
+  `;
+  const wrapper = spawn(process.execPath, ["--eval", wrapperBody], { stdio: "ignore", timeout: 20_000 });
+  const wrapperPid = wrapper.pid as number;
+  let childPid = 0;
+  let grandchildPid = 0;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("wrapper did not exit")), 15_000);
+      wrapper.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      wrapper.once("error", reject);
+    });
+    childPid = Number(readFileSync(childPidFile, "utf8").trim());
+    grandchildPid = Number(readFileSync(grandchildPidFile, "utf8").trim());
+    expect(childPid).toBeGreaterThan(1);
+    expect(grandchildPid).toBeGreaterThan(1);
+    const deadline = Date.now() + 5_000;
+    while ((childRunning(childPid) || childRunning(grandchildPid)) && Date.now() < deadline) await Bun.sleep(50);
+    expect(childRunning(childPid), "child is gone").toBe(false);
+    expect(childRunning(grandchildPid), "grandchild is gone").toBe(false);
+  } finally {
+    for (const pid of [childPid, grandchildPid]) {
+      if (pid > 1 && childRunning(pid)) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+    if (wrapper.exitCode === null) {
+      try {
+        process.kill(wrapperPid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);

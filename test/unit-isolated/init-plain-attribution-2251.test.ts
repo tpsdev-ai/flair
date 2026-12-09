@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
+import { childRunning } from "../helpers/child-running.ts";
 import { HTTP_PORT, OPS_PORT, runPlain, runPlainEarlyExit, runPlainWatch } from "../helpers/init-plain-attribution-fixture.ts";
 
 beforeAll(() => ensureCliBuild(), 120_000);
@@ -249,28 +250,6 @@ test("the attribution fixture's keep-alive child survives poll ticks and exits w
     }
   }
 }, 60_000);
-
-/**
- * Whether the child is still running on Linux. Signal 0 also succeeds for an
- * exited child whose parent has not reaped it (state `Z`, `<defunct>`), so read
- * the kernel state there; on other platforms fall back to signal 0.
- */
-function childRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw error;
-  }
-  if (process.platform !== "linux") return true;
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const state = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
-    return state !== "Z" && state !== "X";
-  } catch {
-    return false;
-  }
-}
 
 async function waitForChildStopped(pid: number, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
