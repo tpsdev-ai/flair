@@ -1,0 +1,98 @@
+import { execFileSync } from "node:child_process";
+
+// Bind failures share startHarper's retry with a fresh port pair.
+export class PortInUseError extends Error {}
+
+const MAX_DETAIL_LINES = 4;
+const MAX_DETAIL_LINE_LENGTH = 200;
+
+export interface SocketOwners {
+  pids: number[];
+  detail: string;
+  available: boolean;
+  /** Raw listener lines, at most MAX_DETAIL_LINES of MAX_DETAIL_LINE_LENGTH chars. */
+  lines: string[];
+  /** Listener lines whose pid could not be parsed. */
+  unidentified: number;
+}
+
+export interface HttpPortOwnerCheck {
+  owned: boolean;
+  /** Set when this sample could not identify every listener; the loop retries. */
+  unavailableDetail?: string;
+}
+
+type Run = (file: string, args: string[]) => string;
+
+function detailLines(output: string): string[] {
+  return output.split(/\r?\n/).filter(line => line.trim())
+    .slice(0, MAX_DETAIL_LINES).map(line => line.slice(0, MAX_DETAIL_LINE_LENGTH));
+}
+
+export function httpSocketOwners(
+  port: number,
+  platform = process.platform,
+  run: Run = (file, args) => execFileSync(file, args, {
+    encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "pipe"],
+  }),
+): SocketOwners {
+  const tool = platform === "darwin" ? "lsof" : platform === "linux" ? "ss" : undefined;
+  if (!tool) {
+    return { pids: [], available: false, detail: `socket owner tool unavailable on ${platform}`, lines: [], unidentified: 0 };
+  }
+  try {
+    const output = run(tool, tool === "lsof"
+      ? ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"]
+      : ["-H", "-ltnp", `sport = :${port}`]);
+    const lines = detailLines(output);
+    let pids: number[];
+    let unidentified: number;
+    if (tool === "lsof") {
+      const tokens = output.trim().split(/\s+/).filter(Boolean);
+      unidentified = tokens.filter(token => !/^\d+$/.test(token)).length;
+      pids = tokens.map(Number);
+    } else {
+      unidentified = output.split(/\r?\n/).filter(line => line.trim() && !/\bpid=\d+/.test(line)).length;
+      pids = [...output.matchAll(/\bpid=(\d+)/g)].map(match => Number(match[1]));
+    }
+    const validPids = pids.filter(pid => Number.isSafeInteger(pid) && pid > 0);
+    if (unidentified || validPids.length !== pids.length || (output.trim() && !pids.length)) {
+      return {
+        pids: [...new Set(validPids)], available: false, lines, unidentified,
+        detail: `${tool} could not identify the listening pid: ${lines.join(" | ") || "(no output)"}`,
+      };
+    }
+    return {
+      pids: [...new Set(validPids)], available: true, lines, unidentified,
+      detail: `${tool}: ${validPids.length ? `listening pid ${[...new Set(validPids)].join(", ")}` : "no listener"}`,
+    };
+  } catch (err) {
+    const error = err as { status?: number; stdout?: string | Buffer; stderr?: string | Buffer; code?: string };
+    // lsof exits 1 with no output when there is no matching listener.
+    if (tool === "lsof" && error.status === 1 && !String(error.stdout ?? "").trim() && !String(error.stderr ?? "").trim()) {
+      return { pids: [], available: true, detail: "lsof: no listener", lines: [], unidentified: 0 };
+    }
+    return { pids: [], available: false, detail: `${tool} unavailable or failed (${error.code ?? error.status ?? "unknown error"})`, lines: [], unidentified: 0 };
+  }
+}
+
+export function checkHttpPortOwner(
+  port: number,
+  harperPid: number,
+  lookup: (port: number) => SocketOwners = httpSocketOwners,
+): HttpPortOwnerCheck {
+  const owner = lookup(port);
+  const foreign = owner.pids.filter(pid => pid !== harperPid);
+  if (foreign.length) {
+    throw new PortInUseError(`Harper lost HTTP bind on port ${port}: another process holds the port (pid ${foreign.join(", ")}); expected Harper pid ${harperPid}`);
+  }
+  // Harper's pid plus any other listener line (a foreign pid above, or one
+  // whose pid could not be read) is treated as a second listener on the port.
+  if (owner.pids.includes(harperPid) && owner.unidentified > 0) {
+    throw new PortInUseError(`Harper lost HTTP bind on port ${port}: another listener has no identified pid (${owner.detail}); expected Harper pid ${harperPid}`);
+  }
+  if (!owner.available) {
+    return { owned: false, unavailableDetail: owner.detail };
+  }
+  return { owned: owner.pids.includes(harperPid) };
+}
