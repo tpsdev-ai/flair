@@ -1170,16 +1170,37 @@ export function applyMultiWorkerUnsafeSpawnOption(
 }
 
 /**
+ * FLAIR_* variables the spawned Harper child may inherit from the caller's
+ * shell. Every other FLAIR_* is dropped: a caller's FLAIR_RETRIEVAL_MODE,
+ * FLAIR_RATE_LIMIT_*, FLAIR_PUBLIC, … must not change what a suite tests.
+ * A suite that needs one declares it through `env` or `serverEnv`.
+ */
+const INHERITED_FLAIR_ALLOWLIST: ReadonlySet<string> = new Set([
+  // The Harper child resolves its embedding model from this directory at boot;
+  // the test lanes pre-download the model there and point CI's job env at it.
+  "FLAIR_MODELS_DIR",
+]);
+
+/**
  * The inherited environment with the suite's declared overrides applied:
  * `env` first, then `serverEnv`; a `serverEnv` entry whose value is `undefined`
  * removes the variable. Secret stripping and the helper's own variables are
  * applied after this merge and take precedence over it.
+ *
+ * From `inherited`, FLAIR_* variables are dropped unless they are on
+ * INHERITED_FLAIR_ALLOWLIST. Inherited non-allowlisted `FLAIR_*` variables are
+ * removed before applying `env` and `serverEnv`; inherited `FLAIR_MODELS_DIR`
+ * and non-`FLAIR_*` variables remain.
  */
 export function buildHarperServerEnv(
   inherited: Record<string, string | undefined>,
   opts: Pick<StartHarperOptions, "env" | "serverEnv">,
 ): Record<string, string> {
-  const merged: Record<string, string | undefined> = { ...inherited, ...opts.env, ...opts.serverEnv };
+  const filtered: Record<string, string | undefined> = {};
+  for (const [name, value] of Object.entries(inherited)) {
+    if (!name.startsWith("FLAIR_") || INHERITED_FLAIR_ALLOWLIST.has(name)) filtered[name] = value;
+  }
+  const merged: Record<string, string | undefined> = { ...filtered, ...opts.env, ...opts.serverEnv };
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(merged)) {
     if (value !== undefined) env[name] = value;
