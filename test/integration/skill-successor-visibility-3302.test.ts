@@ -202,7 +202,9 @@ describe("skill successor visibility (real Harper)", () => {
     await insertMemoryRaw({ id, agentId: OWNER.id, content, trigger: "when legacy applies", tags: ["skill"], durability: "persistent", archived: false, createdAt: now, updatedAt: now });
     const res = await call("PUT", memPath(id), { id, agentId: OWNER.id, content, trigger: "when legacy applies", tags: ["skill"], durability: "persistent", embedding: null, embeddingModel: null }, OWNER);
     expect(res.status, res.text.slice(0, 300)).toBeLessThan(300);
-    const row = await stored(id);
+    const responseId = String(JSON.parse(res.text).id);
+    expect(responseId).toBe(id);
+    const row = await stored(responseId);
     expect(row?.id).toBe(id);
     expect(Object.prototype.hasOwnProperty.call(row, "visibility")).toBe(false);
     expect((await call("GET", memPath(id), undefined, OTHER)).status).toBe(200);
