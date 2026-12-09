@@ -1,0 +1,1 @@
+- **The launchd launcher starts Harper with `THREADS_DEBUG=false` and no `DEV_MODE`; `flair doctor` reports a saved `threads.debug: true`, and `--fix` sets it false.** A restart applies it.

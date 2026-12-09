@@ -288,6 +288,13 @@ fi
 
 export HDB_ADMIN_PASSWORD="$ADMIN_PASS"
 
+# Existing installs: keep Harper's thread debugger off. THREADS_DEBUG=false
+# overrides an inherited value, and DEV_MODE is dropped because it also opens
+# the Node inspector, even when threads.debug is false.
+THREADS_DEBUG=false
+export THREADS_DEBUG
+unset DEV_MODE
+
 # flair#2697: move hdb.pid aside (marked above) so Harper's own check does not
 # refuse on a live process that is not this instance. The copy is named
 # hdb.pid.stale-<epoch seconds>, or .<n> after it when that name is taken when

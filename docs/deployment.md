@@ -63,6 +63,14 @@ operator turns MQTT on deliberately; table subscriptions, publishes and
 retained publishes over MQTT then follow the same policy as SSE and WebSocket
 subscriptions.
 
+### Thread debugger
+
+The launchd launcher starts Harper with `THREADS_DEBUG=false` and without
+`DEV_MODE`. `flair doctor` reports a saved `threads.debug: true` in
+`<data-dir>/harper-config.yaml` and names `flair doctor --fix`, which sets that
+key to `false`; a restart applies it. A configuration that cannot be read
+reports the setting as unverified.
+
 ---
 
 ## Linux
