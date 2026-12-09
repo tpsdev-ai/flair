@@ -237,8 +237,13 @@ describe("Memory updates preserve stored visibility", () => {
     expect([...memoryStore.keys()].filter((id) => !before.has(id))).toEqual([]);
   });
 
-  test("a PATCH that creates a row with visibility \"prvate\" is refused and stores nothing", async () => {
-    const result = await makeMemory("patch-create-visibility").patch({ agentId: "alice", content: "persistent note", durability: "persistent", visibility: "prvate" });
+  test("an administrator's PATCH that creates a row with visibility \"prvate\" is refused and stores nothing", async () => {
+    // Only an administrator or an internal call can create a row through PATCH
+    // (resources/table-patch-policy.ts); any other caller is refused with 404
+    // before this guard runs, so the case is driven as an administrator.
+    const r = makeMemory("patch-create-visibility");
+    r.getContext = () => ({ request: { tpsAgent: "alice", tpsAgentIsAdmin: true } });
+    const result = await r.patch({ agentId: "alice", content: "persistent note", durability: "persistent", visibility: "prvate" });
     expect(result).toBeInstanceOf(Response);
     expect((result as Response).status).toBe(400);
     expect((await (result as Response).json()).error).toBe("invalid_visibility");

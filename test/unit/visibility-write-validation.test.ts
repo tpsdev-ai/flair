@@ -162,10 +162,12 @@ describe("assertVisibilityAllowedForDurability — ephemeral is private-only (fl
 // enough, and I proved it: neutering the guard inside `Memory.post()` broke
 // nothing — 3869 tests still passed. A validator nobody calls is not a control.
 //
-// This scan fails the build if post(), put() or patch() stops calling it, or
-// calls it AFTER that method's create stamp. The behavioural refusals live in
-// test/unit-isolated/memory-put-keeps-visibility.test.ts; the REST surface is
-// the integration lane's counterpart.
+// This scan fails the build if the text `assertValidVisibility(content.visibility)`
+// is missing from post(), put() or patch(), or first appears AFTER that method's
+// create stamp. It matches text, so a guard left only in a comment or a string
+// still satisfies it. The behavioural refusals in
+// test/unit-isolated/memory-put-keeps-visibility.test.ts are what fail when a
+// guard stops running.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -196,13 +198,13 @@ describe("the visibility guard stays wired into the write paths (post, put, patc
     };
   }
 
-  test("post(), patch() and put() call the visibility guard before their create stamp", () => {
+  test("post(), patch() and put() name the visibility guard before their create stamp (text order)", () => {
     for (const [verb, body] of Object.entries(writeRegions())) {
       const guard = body.indexOf("assertValidVisibility(content.visibility)");
       const stamp = body.indexOf("stampCreateVisibility(");
-      expect(guard, `${verb}() calls the visibility guard`).toBeGreaterThanOrEqual(0);
+      expect(guard, `${verb}() names the visibility guard`).toBeGreaterThanOrEqual(0);
       expect(stamp, `${verb}() has a create stamp`).toBeGreaterThanOrEqual(0);
-      expect(guard, `${verb}(): the guard runs before the create stamp`).toBeLessThan(stamp);
+      expect(guard, `${verb}(): the guard text precedes the create stamp`).toBeLessThan(stamp);
     }
   });
 
