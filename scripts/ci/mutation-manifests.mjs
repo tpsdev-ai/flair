@@ -142,7 +142,7 @@ function spawn(argv, options) {
 }
 
 function gitEnv() {
-  return {
+  const env = {
     ...process.env,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
@@ -151,6 +151,10 @@ function gitEnv() {
     GIT_COMMITTER_NAME: "fixture",
     GIT_COMMITTER_EMAIL: "fixture@example.test",
   };
+  // A caller's repository-location overrides would redirect `git -C <copy>`
+  // away from the copy, so drop them before every git invocation.
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete env[name];
+  return env;
 }
 
 function git(args, cwd, timeoutMs) {
@@ -356,7 +360,9 @@ function validateEntriesOnCopy(entries, copyRoot) {
       const hit = text.indexOf(entry.old, from);
       if (hit === -1) break;
       count++;
-      from = hit + entry.old.length;
+      // Count overlapping occurrences: the next search starts one code unit
+      // on, so `aa` occurs twice in `aaa`.
+      from = hit + 1;
     }
     if (count === 0) fail("E_OLD_NOT_FOUND", `${entry.id}: old text not found in ${entry.file}`);
     if (count > 1) fail("E_OLD_DUPLICATE", `${entry.id}: old text occurs ${count} times in ${entry.file}`);
@@ -374,8 +380,27 @@ function decodeXml(text) {
     .replace(/&amp;/g, "&");
 }
 
+function isXmlChar(code) {
+  // XML 1.0 Char production.
+  return (
+    code === 0x9 ||
+    code === 0xa ||
+    code === 0xd ||
+    (code >= 0x20 && code <= 0xd7ff) ||
+    (code >= 0xe000 && code <= 0xfffd) ||
+    (code >= 0x10000 && code <= 0x10ffff)
+  );
+}
+
+function hasOnlyXmlChars(text) {
+  for (const character of text) {
+    if (!isXmlChar(character.codePointAt(0))) return false;
+  }
+  return true;
+}
+
 const XML_ENTITIES = Object.freeze({ lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" });
-const XML_ENTITY = /^&(?:(lt|gt|amp|quot|apos);|#(\d+);)/;
+const XML_ENTITY = /^&(?:(lt|gt|amp|quot|apos);|#(?:x([0-9a-fA-F]+)|(\d+));)/;
 const MARKUP_CLOSE = Object.freeze({ comment: "-->", cdata: "]]>", doctype: ">", pi: "?>" });
 const REFUSED_MARKUP = Object.freeze({ comment: true, cdata: true, doctype: true, pi: true });
 
@@ -388,11 +413,11 @@ function decodeEntityText(raw) {
     out += raw.slice(from, amp);
     const match = XML_ENTITY.exec(raw.slice(amp));
     if (!match) return null;
-    if (match[2] === undefined) {
+    if (match[1] !== undefined) {
       out += XML_ENTITIES[match[1]];
     } else {
-      const code = Number(match[2]);
-      if (code > 0x10ffff) return null;
+      const code = match[2] !== undefined ? parseInt(match[2], 16) : Number(match[3]);
+      if (!isXmlChar(code)) return null;
       out += String.fromCodePoint(code);
     }
     from = amp + match[0].length;
@@ -401,6 +426,7 @@ function decodeEntityText(raw) {
 
 function parseXmlTree(xml) {
   const source = xml.replace(/^\uFEFF/, "");
+  if (!hasOnlyXmlChars(source)) return null;
   let index = 0;
 
   function skipWhitespace() {
@@ -442,7 +468,7 @@ function parseXmlTree(xml) {
     index++;
     const name = readName();
     if (!name) return null;
-    const attrs = {};
+    const attrs = Object.create(null);
     while (true) {
       const before = index;
       skipWhitespace();
@@ -590,7 +616,14 @@ function installEnv() {
 }
 
 function mutateOnce(text, oldText, newText, entryId) {
-  const count = text.split(oldText).length - 1;
+  let count = 0;
+  let from = 0;
+  while (true) {
+    const hit = text.indexOf(oldText, from);
+    if (hit === -1) break;
+    count++;
+    from = hit + 1;
+  }
   if (count !== 1) {
     if (count === 0) fail("E_OLD_NOT_FOUND", `${entryId}: old text not found`);
     fail("E_OLD_DUPLICATE", `${entryId}: old text occurs ${count} times`);
@@ -623,8 +656,8 @@ function checkPassingRun(entry, run, report, phase) {
 
 function checkMutatedRun(entry, run, report) {
   if (run.timedOut) fail("E_TIMEOUT", `${entry.id}: mutated run timed out`);
-  if (run.status === 0) fail("E_MUTATION_SURVIVED", `${entry.id}: focused run still passed`);
   if (!report) fail("E_UNPARSEABLE_REPORT", `${entry.id}: mutated report is missing or not XML`);
+  if (run.status === 0) fail("E_MUTATION_SURVIVED", `${entry.id}: focused run still passed`);
   const target = singleTarget(report, entry);
   if (!target.failure) fail("E_MUTATION_SURVIVED", `${entry.id}: focused run still passed`);
   if (isTimeoutFailure(target.failure)) fail("E_TIMEOUT", `${entry.id}: mutated run timed out`);

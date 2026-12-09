@@ -77,6 +77,11 @@ let cdataBin = "";
 let piBin = "";
 let doctypeBin = "";
 let otherRootBin = "";
+let zeroRefBin = "";
+let surrogateRefBin = "";
+let rawNulBin = "";
+let rawNonCharBin = "";
+let protoAttrBin = "";
 
 function materialize(source: string, destination: string): void {
   mkdirSync(destination, { recursive: true });
@@ -114,6 +119,60 @@ function initRepo(repo: string): void {
   git(repo, ["config", "user.name", "fixture"]);
   git(repo, ["add", "-A"]);
   git(repo, ["commit", "-q", "-m", "fixture"]);
+}
+
+function makePhaseBuildTimeoutBin(name: string, counterPath: string, targetBuild: number): string {
+  const bin = join(root, name);
+  mkdirSync(bin, { recursive: true });
+  const quotedBun = `'${process.execPath.replace(/'/g, "'\\''")}'`;
+  writeFileSync(
+    join(bin, "bun"),
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "run" ] && [ "$2" = "build" ]; then',
+      "  n=0",
+      `  if [ -f '${counterPath}' ]; then n=$(cat '${counterPath}'); fi`,
+      "  n=$((n + 1))",
+      `  printf '%s' "$n" > '${counterPath}'`,
+      `  if [ "$n" = "${targetBuild}" ]; then exec sleep 8; fi`,
+      "fi",
+      `${quotedBun} "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  return bin;
+}
+
+function makeSkipReportAtTestRunBin(name: string, counterPath: string, skipRun: number): string {
+  const bin = join(root, name);
+  mkdirSync(bin, { recursive: true });
+  const quotedBun = `'${process.execPath.replace(/'/g, "'\\''")}'`;
+  writeFileSync(
+    join(bin, "bun"),
+    [
+      "#!/bin/sh",
+      "n=0",
+      'if [ "$1" = "test" ]; then',
+      `  if [ -f '${counterPath}' ]; then n=$(cat '${counterPath}'); fi`,
+      "  n=$((n + 1))",
+      `  printf '%s' "$n" > '${counterPath}'`,
+      "fi",
+      `${quotedBun} "$@"`,
+      "status=$?",
+      `if [ "$1" = "test" ] && [ "$n" = "${skipRun}" ]; then`,
+      '  for arg in "$@"; do',
+      '    case "$arg" in',
+      '      --reporter-outfile=*) rm -f "${arg#--reporter-outfile=}" ;;',
+      "    esac",
+      "  done",
+      "fi",
+      'exit "$status"',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  return bin;
 }
 
 function writeManifest(name: string, entries: unknown[]): string {
@@ -413,6 +472,18 @@ beforeAll(() => {
     "other-root-bin",
     '<testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math" /></testsuite>',
   );
+  zeroRefBin = makeReportBin(
+    "zero-ref-bin",
+    '<testsuites><testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math"><system-out>&#0;</system-out></testcase></testsuite></testsuites>',
+  );
+  surrogateRefBin = makeReportBin(
+    "surrogate-ref-bin",
+    '<testsuites><testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math"><system-out>&#xD800;</system-out></testcase></testsuite></testsuites>',
+  );
+  protoAttrBin = makeReportBin(
+    "proto-attr-bin",
+    '<testsuites><testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math" __proto__="a" __proto__="b" /></testsuite></testsuites>',
+  );
 
   const makeCopyReportBin = (name: string, reportPath: string): string => {
     const bin = join(root, name);
@@ -455,6 +526,20 @@ beforeAll(() => {
     throw new Error(`unedited report generation failed: ${generated.stderr || generated.stdout}`);
   }
   uneditedBin = makeCopyReportBin("unedited-bin", uneditedReport);
+
+  const reportWith = (name: string, body: string): string => {
+    const path = join(root, name);
+    writeFileSync(
+      path,
+      `<testsuites><testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math"><system-out>${body}</system-out></testcase></testsuite></testsuites>`,
+    );
+    return path;
+  };
+  rawNulBin = makeCopyReportBin("raw-nul-bin", reportWith("raw-nul-report.xml", "\u0000"));
+  rawNonCharBin = makeCopyReportBin(
+    "raw-nonchar-bin",
+    reportWith("raw-nonchar-report.xml", "\uFFFE"),
+  );
 });
 
 afterAll(() => {
@@ -486,6 +571,16 @@ describe("mutation-manifests runner", () => {
 
   test("duplicate old text is E_OLD_DUPLICATE", () => {
     const result = runRunner(baseRepo, writeManifest("duplicate", [entry({ old: "a: number" })]));
+    expectCode(result, "E_OLD_DUPLICATE");
+  });
+
+  test("overlapping old text is E_OLD_DUPLICATE", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("overlap", [
+        entry({ id: "overlap", file: "src/overlap.ts", old: "aa", new: "bb" }),
+      ]),
+    );
     expectCode(result, "E_OLD_DUPLICATE");
   });
 
@@ -733,8 +828,8 @@ describe("mutation-manifests runner", () => {
     expect(result.status).toBe(0);
   });
 
-  test("fixture and runner git commands ignore a signing global configuration", () => {
-    const configPath = join(root, "signing-global.gitconfig");
+  test("fixture and runner git commands ignore an ambient global configuration", () => {
+    const configPath = join(root, "ambient-global.gitconfig");
     writeFileSync(
       configPath,
       [
@@ -742,19 +837,21 @@ describe("mutation-manifests runner", () => {
         "  gpgsign = true",
         "[gpg]",
         "  program = /nonexistent-signer",
+        "[status]",
+        "\tshowUntrackedFiles = bogus",
         "[user]",
         "  name = ambient",
         "  email = ambient@example.test",
         "",
       ].join("\n"),
     );
-    const repo = join(root, "signing-fixture");
+    const repo = join(root, "ambient-fixture");
     materialize(join(HERE, "fixtures", "base"), repo);
     const saved = process.env.GIT_CONFIG_GLOBAL;
     process.env.GIT_CONFIG_GLOBAL = configPath;
     try {
       initRepo(repo);
-      const result = runRunner(repo, writeManifest("signing", [entry()]));
+      const result = runRunner(repo, writeManifest("ambient-global", [entry()]));
       expect(result.report.errors).toEqual([]);
       expect(result.report.ok).toBe(true);
       expect(result.status).toBe(0);
@@ -762,6 +859,17 @@ describe("mutation-manifests runner", () => {
       if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
       else process.env.GIT_CONFIG_GLOBAL = saved;
     }
+  });
+
+  test("a caller GIT_INDEX_FILE does not redirect the runner's git commands", () => {
+    const indexPath = join(root, "ambient-index-file");
+    rmSync(indexPath, { force: true });
+    const result = runRunner(baseRepo, writeManifest("ambient-index", [entry()]), {
+      GIT_INDEX_FILE: indexPath,
+    });
+    expect(result.report.errors).toEqual([]);
+    expect(result.report.ok).toBe(true);
+    expect(result.status).toBe(0);
   });
 
   test("a failing restored run is E_RESTORE_FAIL", () => {
@@ -1007,6 +1115,41 @@ describe("mutation-manifests runner", () => {
     expectCode(result, "E_UNPARSEABLE_REPORT");
   });
 
+  test("a duplicate __proto__ attribute is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("proto-attr", [entry()]), {
+      PATH: `${protoAttrBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a &#0; character reference is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("char-zero", [entry()]), {
+      PATH: `${zeroRefBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a surrogate character reference is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("char-surrogate", [entry()]), {
+      PATH: `${surrogateRefBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a raw NUL character is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("char-nul", [entry()]), {
+      PATH: `${rawNulBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a raw U+FFFE character is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("char-nonchar", [entry()]), {
+      PATH: `${rawNonCharBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
   test("a CDATA section is E_UNPARSEABLE_REPORT", () => {
     const result = runRunner(baseRepo, writeManifest("cdata", [entry()]), {
       PATH: `${cdataBin}:${process.env.PATH ?? ""}`,
@@ -1087,6 +1230,60 @@ describe("mutation-manifests runner", () => {
     },
     20_000,
   );
+
+  test(
+    "a mutated build that outlasts the phase timeout is E_TIMEOUT",
+    () => {
+      const counter = join(root, "mutated-build-count");
+      rmSync(counter, { force: true });
+      const bin = makePhaseBuildTimeoutBin("mutated-build-timeout-bin", counter, 2);
+      const manifest = writeManifest("mutated-build-timeout", [entry()]);
+      const result = runRunnerArgs(
+        ["--repo", baseRepo, "--manifest", manifest, "--phase-timeout-ms", "5000"],
+        { PATH: `${bin}:${process.env.PATH ?? ""}` },
+      );
+      expectCodeAndMessage(result, "E_TIMEOUT", "mutated build timed out");
+    },
+    30_000,
+  );
+
+  test(
+    "a restore build that outlasts the phase timeout is E_TIMEOUT",
+    () => {
+      const counter = join(root, "restore-build-count");
+      rmSync(counter, { force: true });
+      const bin = makePhaseBuildTimeoutBin("restore-build-timeout-bin", counter, 3);
+      const manifest = writeManifest("restore-build-timeout", [entry()]);
+      const result = runRunnerArgs(
+        ["--repo", baseRepo, "--manifest", manifest, "--phase-timeout-ms", "5000"],
+        { PATH: `${bin}:${process.env.PATH ?? ""}` },
+      );
+      expectCodeAndMessage(result, "E_TIMEOUT", "restore build timed out");
+    },
+    30_000,
+  );
+
+  test("a passing mutated run with no report is E_UNPARSEABLE_REPORT", () => {
+    const counter = join(root, "passing-no-report-count");
+    rmSync(counter, { force: true });
+    const bin = makeSkipReportAtTestRunBin("passing-no-report-bin", counter, 3);
+    const manifest = writeManifest("passing-no-report", [entry({ new: "return b + a;" })]);
+    const result = runRunnerArgs(["--repo", baseRepo, "--manifest", manifest], {
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+    });
+    expectCodeAndMessage(result, "E_UNPARSEABLE_REPORT", "mutated report is missing or not XML");
+  });
+
+  test("a failing mutated run with no report is E_UNPARSEABLE_REPORT", () => {
+    const counter = join(root, "failing-no-report-count");
+    rmSync(counter, { force: true });
+    const bin = makeSkipReportAtTestRunBin("failing-no-report-bin", counter, 3);
+    const manifest = writeManifest("failing-no-report", [entry()]);
+    const result = runRunnerArgs(["--repo", baseRepo, "--manifest", manifest], {
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+    });
+    expectCodeAndMessage(result, "E_UNPARSEABLE_REPORT", "mutated report is missing or not XML");
+  });
 
   test("a positive phase timeout is accepted", () => {
     const manifest = writeManifest("phase-timeout-ok", [entry()]);

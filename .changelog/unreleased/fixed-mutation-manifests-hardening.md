@@ -1,0 +1,1 @@
+- **Mutation manifests refuse characters outside XML 1.0 `Char`, count overlapping `old` matches, and read a missing report as `E_UNPARSEABLE_REPORT`.** Attribute tables keyed by input names stay off `Object.prototype`, and self-tests cover timeouts in each build phase and ambient git isolation.

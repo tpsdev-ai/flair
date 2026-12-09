@@ -44,7 +44,7 @@ Unknown fields at either level are refused. Every field is required.
 | --- | --- |
 | `id` | unique across every manifest the runner loads |
 | `file` | repo-relative path under `resources/`, `src/`, or `packages/<name>/src/`; every path component is a real directory or file, not a symlink |
-| `old` | non-empty; occurs exactly once in `file` |
+| `old` | non-empty; occurs exactly once in `file`; overlapping occurrences count as separate occurrences |
 | `new` | differs from `old` |
 | `profile` | `integration` or `unit-isolated`; no shell |
 | `suite` | repo-relative path to a regular file; every component from the copy root is checked with `lstat`, no component may be a symlink, and the resolved path must be inside the copy |
@@ -75,13 +75,13 @@ bun test test/integration/feed-ephemeral-expiry-e2e.test.ts \
 
 ## JUnit reading rules
 
-Each focused run is asked to write a JUnit report; a missing report is refused with `E_UNPARSEABLE_REPORT`. The runner reads:
+Each focused run is asked to write a JUnit report; a missing report is refused with `E_UNPARSEABLE_REPORT`, and a phase timeout takes precedence over a missing report (`E_TIMEOUT`). The runner reads:
 
 - The report is accepted only in the shape Bun's JUnit reporter writes: an
   optional byte-order mark, an optional `<?xml ...?>` declaration, exactly one
   `testsuites` root element, opening tags as a name followed by
   whitespace-separated double-quoted `name="value"` attributes, and every
-  element closed in order. Only whitespace may follow the root. Attribute values and element text may contain only the escapes `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and decimal character references such as `&#10;`, and an attribute name may appear only once in a tag. Comments, CDATA,
+  element closed in order. Only whitespace may follow the root. Attribute values and element text may contain only the escapes `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and decimal or hexadecimal character references such as `&#10;` and `&#xA;`, and an attribute name may appear only once in a tag. Every character must be an XML 1.0 `Char` (`#x9`, `#xA`, `#xD`, `#x20`-`#xD7FF`, `#xE000`-`#xFFFD`, `#x10000`-`#x10FFFF`), both in the raw report and after decoding a character reference; other characters and references are refused. Comments, CDATA,
   processing instructions and DOCTYPE are refused.
 - A testcase is executed when its element has no `<skipped>` child. Filtered
   tests are reported as `<skipped>` and are not counted.
@@ -149,6 +149,17 @@ The cases include:
 - a test name with regex metacharacters selects only itself
 - the per-copy install runs with `--offline`
 - each entry gets a fresh copy
+- a duplicate attribute name, including a duplicate `__proto__` attribute, is
+  `E_UNPARSEABLE_REPORT`
+- a character reference to `&#0;` or a surrogate, and a raw NUL or U+FFFE, are
+  `E_UNPARSEABLE_REPORT`, while an unedited Bun report is accepted
+- over-lapping old text (`aa` in `aaa`) is `E_OLD_DUPLICATE`
+- a build that times out only in the mutated phase or only in the restore phase
+  is `E_TIMEOUT` with that phase's message
+- a missing report for a passing mutated run and for a failing mutated run is
+  `E_UNPARSEABLE_REPORT`
+- a global `status.showUntrackedFiles` value that would break `git status`, and
+  a caller `GIT_INDEX_FILE`, do not affect the runner's git commands
 - a nested describe name is accepted
 - a truncated report with a matching testcase is `E_UNPARSEABLE_REPORT`
 - a report with an unclosed element, or text before the root, is
