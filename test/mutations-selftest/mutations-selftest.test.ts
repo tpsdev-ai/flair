@@ -52,13 +52,24 @@ let restoreRepo = "";
 let stagedRepo = "";
 let suiteLinkRepo = "";
 let suiteSwapRepo = "";
+let suiteSwapRunRepo = "";
+let sourceSwapRepo = "";
 let indexFlagRepo = "";
+let skipWorktreeRepo = "";
 let fakeBin = "";
 let truncatedBin = "";
 let malformedBin = "";
 let prefixBin = "";
 let offlineBin = "";
 let installFailBin = "";
+let installTimeoutBin = "";
+let buildTimeoutBin = "";
+let twoRootsBin = "";
+let invalidTagBin = "";
+let commentCaseBin = "";
+let commentSkippedBin = "";
+let nestedFailureBin = "";
+let uneditedBin = "";
 
 function materialize(source: string, destination: string): void {
   mkdirSync(destination, { recursive: true });
@@ -203,9 +214,21 @@ beforeAll(() => {
   materialize(join(HERE, "fixtures", "suite-swap"), suiteSwapRepo);
   initRepo(suiteSwapRepo);
 
+  suiteSwapRunRepo = join(root, "suite-swap-run");
+  materialize(join(HERE, "fixtures", "suite-swap-run"), suiteSwapRunRepo);
+  initRepo(suiteSwapRunRepo);
+
+  sourceSwapRepo = join(root, "source-swap");
+  materialize(join(HERE, "fixtures", "source-swap"), sourceSwapRepo);
+  initRepo(sourceSwapRepo);
+
   indexFlagRepo = join(root, "index-flag");
   materialize(join(HERE, "fixtures", "index-flag"), indexFlagRepo);
   initRepo(indexFlagRepo);
+
+  skipWorktreeRepo = join(root, "skip-worktree");
+  materialize(join(HERE, "fixtures", "skip-worktree"), skipWorktreeRepo);
+  initRepo(skipWorktreeRepo);
 
   fakeBin = join(root, "fake-bin");
   mkdirSync(fakeBin, { recursive: true });
@@ -296,6 +319,89 @@ beforeAll(() => {
     ].join("\n"),
     { mode: 0o755 },
   );
+
+  const makeDelayBin = (name: string, condition: string): string => {
+    const bin = join(root, name);
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "bun"),
+      ["#!/bin/sh", condition, `${quotedBun} "$@"`, ""].join("\n"),
+      { mode: 0o755 },
+    );
+    return bin;
+  };
+
+  installTimeoutBin = makeDelayBin(
+    "install-timeout-bin",
+    'if [ "$1" = "install" ]; then exec sleep 0.7; fi',
+  );
+  buildTimeoutBin = makeDelayBin(
+    "build-timeout-bin",
+    'if [ "$1" = "run" ] && [ "$2" = "build" ]; then exec sleep 0.7; fi',
+  );
+
+  twoRootsBin = makeReportBin(
+    "two-roots-bin",
+    '<?xml version="1.0" encoding="UTF-8"?><testsuites name="bun test" /><testsuites name="bun test"><testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math" /></testsuite></testsuites>',
+  );
+  invalidTagBin = makeReportBin(
+    "invalid-tag-bin",
+    '<testsuites><testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math" broken></testcase></testsuite></testsuites>',
+  );
+  commentCaseBin = makeReportBin(
+    "comment-case-bin",
+    '<?xml version="1.0" encoding="UTF-8"?><testsuites><!-- <testcase name="adds numbers" classname="math" /> --></testsuites>',
+  );
+  commentSkippedBin = makeReportBin(
+    "comment-skipped-bin",
+    '<testsuites><testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math"><!-- <skipped /> --></testcase></testsuite></testsuites>',
+  );
+  nestedFailureBin = makeReportBin(
+    "nested-failure-bin",
+    '<testsuites><testsuite name="test/integration/valid.test.ts"><testsuite name="math"><testcase name="adds numbers" classname="math"><system-out><failure type="AssertionError" message="nested failure" /></system-out></testcase></testsuite></testsuite></testsuites>',
+  );
+
+  const makeCopyReportBin = (name: string, reportPath: string): string => {
+    const bin = join(root, name);
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "bun"),
+      [
+        "#!/bin/sh",
+        `${quotedBun} "$@"`,
+        "status=$?",
+        'out=""',
+        'for arg in "$@"; do',
+        '  case "$arg" in',
+        '    --reporter-outfile=*) out="${arg#--reporter-outfile=}" ;;',
+        "  esac",
+        "done",
+        `if [ -n "$out" ]; then cat '${reportPath}' > "$out"; fi`,
+        'exit "$status"',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    return bin;
+  };
+
+  const uneditedReport = join(root, "unedited-bun-report.xml");
+  const generated = spawnSync(
+    process.execPath,
+    [
+      "test",
+      "test/integration/valid.test.ts",
+      "-t",
+      "^math adds numbers$",
+      "--reporter=junit",
+      `--reporter-outfile=${uneditedReport}`,
+    ],
+    { cwd: baseRepo, encoding: "utf8", timeout: 60_000 },
+  );
+  if (generated.status !== 0) {
+    throw new Error(`unedited report generation failed: ${generated.stderr || generated.stdout}`);
+  }
+  uneditedBin = makeCopyReportBin("unedited-bin", uneditedReport);
 });
 
 afterAll(() => {
@@ -766,5 +872,96 @@ describe("mutation-manifests runner", () => {
       PATH: `${prefixBin}:${process.env.PATH ?? ""}`,
     });
     expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a second root element is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("two-roots", [entry()]), {
+      PATH: `${twoRootsBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("invalid opening-tag text is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("invalid-tag", [entry()]), {
+      PATH: `${invalidTagBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a target testcase only inside a comment is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("comment-case", [entry()]), {
+      PATH: `${commentCaseBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a skipped element only inside a comment is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("comment-skipped", [entry()]), {
+      PATH: `${commentSkippedBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a failure nested under another testcase child is not read as the testcase failure", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("nested-failure", [entry({ new: "return b + a;" })]),
+      { PATH: `${nestedFailureBin}:${process.env.PATH ?? ""}` },
+    );
+    expectCode(result, "E_MUTATION_SURVIVED");
+  });
+
+  test("an unedited Bun report is accepted", () => {
+    const result = runRunner(baseRepo, writeManifest("unedited", [entry({ new: "return b + a;" })]), {
+      PATH: `${uneditedBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_MUTATION_SURVIVED");
+  });
+
+  test("a build that replaces the source with a symlink is E_SYMLINK", () => {
+    const result = runRunner(sourceSwapRepo, writeManifest("source-swap", [entry()]));
+    expectCode(result, "E_SYMLINK");
+  });
+
+  test("a first pristine run that replaces the suite with a symlink is E_SUITE", () => {
+    const result = runRunner(suiteSwapRunRepo, writeManifest("suite-swap-run", [entry()]));
+    expectCode(result, "E_SUITE");
+  });
+
+  test("a tracked file with a skip-worktree flag is E_INDEX_FLAGS", () => {
+    const result = runRunner(skipWorktreeRepo, writeManifest("skip-worktree", [entry()]));
+    expectCode(result, "E_INDEX_FLAGS");
+  });
+
+  test("an install that outlasts the phase timeout is E_TIMEOUT", () => {
+    const manifest = writeManifest("install-timeout", [entry()]);
+    const result = runRunnerArgs(
+      ["--repo", baseRepo, "--manifest", manifest, "--phase-timeout-ms", "250"],
+      { PATH: `${installTimeoutBin}:${process.env.PATH ?? ""}` },
+    );
+    expectCode(result, "E_TIMEOUT");
+  });
+
+  test("a first build that outlasts the phase timeout is E_TIMEOUT", () => {
+    const manifest = writeManifest("build-timeout", [entry()]);
+    const result = runRunnerArgs(
+      ["--repo", baseRepo, "--manifest", manifest, "--phase-timeout-ms", "250"],
+      { PATH: `${buildTimeoutBin}:${process.env.PATH ?? ""}` },
+    );
+    expectCode(result, "E_TIMEOUT");
+  });
+
+  test("a positive phase timeout is accepted", () => {
+    const manifest = writeManifest("phase-timeout-ok", [entry()]);
+    const result = runRunnerArgs([
+      "--repo",
+      baseRepo,
+      "--manifest",
+      manifest,
+      "--phase-timeout-ms",
+      "60000",
+    ]);
+    expect(result.report.errors).toEqual([]);
+    expect(result.status).toBe(0);
   });
 });

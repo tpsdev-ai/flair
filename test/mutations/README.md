@@ -10,9 +10,11 @@ tree; the caller's work tree is not modified.
 The runner runs repository code — install, build and test scripts from the PR's
 own tree — with the same trust as the runner itself. It catches honest
 mistakes: a mutation that does not fail the declared test, a test that does not
-run, and residue a test leaves behind. A change that rewrites the runner's
-inputs or git metadata from inside those scripts is outside what these checks
-detect.
+run, and residue a test leaves in tracked files or in non-ignored untracked
+files (ignored paths such as build outputs are not checked; see step 7). It
+refuses some changes those scripts make to the runner's inputs or git metadata,
+such as an index flag or a staged edit, but a deliberate rewrite of either is
+not guaranteed to be detected.
 
 ## Schema
 
@@ -49,8 +51,8 @@ Unknown fields at either level are refused. Every field is required.
 | `test` | see the name-filter rule below |
 | `expect` | at least 12 characters; must appear in the target failure message |
 
-The `file` and `suite` checks run on the entry copy immediately before each
-suite run and before the mutation write.
+The `suite` check runs on the entry copy immediately before each suite run; the
+mutation write checks the `file` and `suite` paths.
 
 ## Name-filter rule
 
@@ -75,16 +77,19 @@ bun test test/integration/feed-ephemeral-expiry-e2e.test.ts \
 
 Each focused run writes a JUnit report. The runner reads:
 
-- The report must be one well-formed XML document: one `testsuites` root
-  element, every element closed in order, and outside the root only a
-  byte-order mark, whitespace, or an XML declaration.
+- The report is accepted only in the shape Bun's JUnit reporter writes: an
+  optional byte-order mark, an optional `<?xml ...?>` declaration, exactly one
+  `testsuites` root element, opening tags as a name followed by
+  whitespace-separated double-quoted `name="value"` attributes, and every
+  element closed in order. Nothing may follow the root. Comments, CDATA,
+  processing instructions and DOCTYPE are refused.
 - A testcase is executed when its element has no `<skipped>` child. Filtered
   tests are reported as `<skipped>` and are not counted.
 - The full test name is `classname` split on `" > "`, reversed, then followed
   by `name`, joined with single spaces.
-- `expect` is read only from the `message` attribute of the target's
-  `<failure>` element, and only when that element's `type` is
-  `AssertionError`.
+- When matching a mutated failure, `expect` is read only from the `message`
+  attribute of the target's `<failure>` element, and only when that element's
+  `type` is `AssertionError`.
 - `expect` must be absent from every passing report.
 - A failure with `type="TimeoutError"` (or a message containing "timed out")
   is reported as `E_TIMEOUT`, not as the declared assertion.

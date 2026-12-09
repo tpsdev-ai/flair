@@ -328,8 +328,8 @@ function checkSuite(copyRoot, suite) {
   if (!stat.isFile()) fail("E_SUITE", `suite is not a regular file: ${suite}`);
 }
 
-function checkEntryPaths(entry, copyRoot) {
-  checkSourcePath(copyRoot, entry.file);
+function checkEntryPaths(entry, copyRoot, { source = true } = {}) {
+  if (source) checkSourcePath(copyRoot, entry.file);
   checkSuite(copyRoot, entry.suite);
 }
 
@@ -362,93 +362,123 @@ function decodeXml(text) {
     .replace(/&amp;/g, "&");
 }
 
-function parseAttributes(raw) {
-  const attrs = {};
-  for (const match of raw.matchAll(/([A-Za-z_:][\w:.-]*)="([^"]*)"/g)) {
-    attrs[match[1]] = decodeXml(match[2]);
-  }
-  return attrs;
-}
-
-function isCompleteJunit(xml) {
+function parseXmlTree(xml) {
   const source = xml.replace(/^\uFEFF/, "");
-  const declaration = /^\s*<\?xml\b[^>]*\?>/i.exec(source);
-  const afterProlog = (declaration ? source.slice(declaration[0].length) : source).replace(/^\s+/, "");
-  const root = /^<([A-Za-z_][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/.exec(afterProlog);
-  if (!root || root[1] !== "testsuites") return false;
-
-  const stack = [];
   let index = 0;
-  while (index < afterProlog.length) {
-    const lt = afterProlog.indexOf("<", index);
-    if (lt === -1) {
-      if (stack.length > 0) return false;
-      return afterProlog.slice(index).trim() === "";
-    }
-    if (stack.length === 0 && afterProlog.slice(index, lt).trim() !== "") return false;
-    if (afterProlog.startsWith("<!--", lt)) {
-      const end = afterProlog.indexOf("-->", lt + 4);
-      if (end === -1) return false;
-      index = end + 3;
-      continue;
-    }
-    if (afterProlog.startsWith("<![CDATA[", lt)) {
-      if (stack.length === 0) return false;
-      const end = afterProlog.indexOf("]]>", lt + 9);
-      if (end === -1) return false;
-      index = end + 3;
-      continue;
-    }
-    if (afterProlog.startsWith("<?", lt)) {
-      const end = afterProlog.indexOf("?>", lt + 2);
-      if (end === -1) return false;
-      index = end + 2;
-      continue;
-    }
-    const close = /^<\/([A-Za-z_][\w:.-]*)\s*>/.exec(afterProlog.slice(lt));
-    if (close) {
-      if (stack.pop() !== close[1]) return false;
-      index = lt + close[0].length;
-      if (stack.length === 0) {
-        return afterProlog.slice(index).trim() === "";
-      }
-      continue;
-    }
-    const open = /^<([A-Za-z_][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/.exec(afterProlog.slice(lt));
-    if (!open) return false;
-    index = lt + open[0].length;
-    if (open[3] !== "/") stack.push(open[1]);
+
+  function skipWhitespace() {
+    while (index < source.length && /\s/.test(source[index])) index++;
   }
-  return stack.length === 0;
+
+  function readName() {
+    const match = /^[A-Za-z_:][\w:.-]*/.exec(source.slice(index));
+    if (!match) return null;
+    index += match[0].length;
+    return match[0];
+  }
+
+  function refuseMarkup() {
+    return (
+      source.startsWith("<!--", index) ||
+      source.startsWith("<![CDATA[", index) ||
+      source.startsWith("<!", index) ||
+      source.startsWith("<?", index)
+    );
+  }
+
+  function parseElement() {
+    if (source[index] !== "<" || refuseMarkup()) return null;
+    index++;
+    const name = readName();
+    if (!name) return null;
+    const attrs = {};
+    while (true) {
+      const before = index;
+      skipWhitespace();
+      if (source.startsWith("/>", index)) {
+        index += 2;
+        return { name, attrs, children: [] };
+      }
+      if (source[index] === ">") {
+        index++;
+        break;
+      }
+      if (index === before) return null;
+      const attrName = readName();
+      if (!attrName || source[index] !== "=") return null;
+      index++;
+      if (source[index] !== '"') return null;
+      const close = source.indexOf('"', index + 1);
+      if (close === -1) return null;
+      const raw = source.slice(index + 1, close);
+      if (raw.includes("<")) return null;
+      attrs[attrName] = decodeXml(raw);
+      index = close + 1;
+    }
+    const children = [];
+    while (index < source.length) {
+      if (source.startsWith("</", index)) {
+        index += 2;
+        const closeName = readName();
+        if (!closeName || closeName !== name) return null;
+        skipWhitespace();
+        if (source[index] !== ">") return null;
+        index++;
+        return { name, attrs, children };
+      }
+      if (refuseMarkup()) return null;
+      if (source[index] === "<") {
+        const child = parseElement();
+        if (!child) return null;
+        children.push(child);
+        continue;
+      }
+      const next = source.indexOf("<", index);
+      if (next === -1) return null;
+      index = next;
+    }
+    return null;
+  }
+
+  skipWhitespace();
+  const declaration = /^<\?xml(?:\s[^?]*)?\?>/i.exec(source.slice(index));
+  if (declaration) {
+    index += declaration[0].length;
+    skipWhitespace();
+  }
+  const root = parseElement();
+  if (!root) return null;
+  skipWhitespace();
+  if (index !== source.length) return null;
+  return root;
 }
 
 function parseJunit(path) {
   if (!existsSync(path)) return null;
   const xml = readFileSync(path, "utf8");
-  if (!isCompleteJunit(xml)) return null;
+  const tree = parseXmlTree(xml);
+  if (!tree || tree.name !== "testsuites") return null;
   const cases = [];
-  const re = /<testcase\b([^>]*?)\/>|<testcase\b([^>]*)>([\s\S]*?)<\/testcase>/g;
-  for (const match of xml.matchAll(re)) {
-    const selfClosing = match[1] !== undefined;
-    const attrs = parseAttributes(selfClosing ? match[1] : match[2]);
-    const inner = selfClosing ? "" : match[3];
-    let failure = null;
-    const failureMatch = /<failure\b([^>]*?)\/>|<failure\b([^>]*)>/.exec(inner);
-    if (failureMatch) {
-      failure = parseAttributes(failureMatch[1] !== undefined ? failureMatch[1] : failureMatch[2]);
+  const visit = (node) => {
+    for (const child of node.children) {
+      if (child.name === "testcase" && node.name === "testsuite") {
+        const className = child.attrs.classname ?? "";
+        const parts = className === "" ? [] : className.split(" > ");
+        parts.reverse();
+        const failureNode = child.children.find((item) => item.name === "failure");
+        cases.push({
+          name: child.attrs.name ?? "",
+          className,
+          fullName: [...parts, child.attrs.name ?? ""].join(" "),
+          skipped: child.children.some((item) => item.name === "skipped"),
+          failure:
+            failureNode && Object.keys(failureNode.attrs).length > 0 ? failureNode.attrs : null,
+        });
+      }
+      visit(child);
     }
-    const className = attrs.classname ?? "";
-    const parts = className === "" ? [] : className.split(" > ");
-    parts.reverse();
-    const fullName = [...parts, attrs.name ?? ""].join(" ");
-    cases.push({
-      name: attrs.name ?? "",
-      className,
-      fullName,
-      skipped: /<skipped\b/.test(inner),
-      failure: failure && Object.keys(failure).length > 0 ? failure : null,
-    });
-  }
+  };
+  visit(tree);
   return { xml, decoded: decodeXml(xml), cases };
 }
 
@@ -506,6 +536,7 @@ function mutateOnce(text, oldText, newText, entryId) {
 }
 
 function runTestPhase(entry, copy, env, junitPath, timeoutMs) {
+  checkEntryPaths(entry, copy, { source: false });
   const filter = `^${escapeRegExp(entry.test)}$`;
   return spawn(
     ["bun", "test", entry.suite, "-t", filter, "--reporter=junit", `--reporter-outfile=${junitPath}`],
@@ -611,7 +642,6 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     time("build", started);
     if (build1.timedOut) fail("E_TIMEOUT", `${entry.id}: build timed out`);
     if (build1.status !== 0) fail("E_BUILD", `${entry.id}: build failed (${build1.status}): ${(build1.stderr || build1.stdout).trim()}`);
-    checkEntryPaths(entry, copy);
 
     const run1Path = join(entryDir, "junit-pristine-1.xml");
     started = process.hrtime.bigint();
@@ -620,7 +650,6 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     checkPassingRun(entry, run1, parseJunit(run1Path), "first pristine run");
 
     const run2Path = join(entryDir, "junit-pristine-2.xml");
-    checkEntryPaths(entry, copy);
     started = process.hrtime.bigint();
     const run2 = runTestPhase(entry, copy, env, run2Path, phaseTimeoutMs);
     time("run2", started);
@@ -652,7 +681,6 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     if (build2.status !== 0) fail("E_BUILD", `${entry.id}: mutated build failed (${build2.status}): ${(build2.stderr || build2.stdout).trim()}`);
 
     const run3Path = join(entryDir, "junit-mutated.xml");
-    checkEntryPaths(entry, copy);
     started = process.hrtime.bigint();
     const run3 = runTestPhase(entry, copy, env, run3Path, phaseTimeoutMs);
     time("mutatedRun", started);
@@ -669,7 +697,6 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     if (build3.status !== 0) fail("E_BUILD", `${entry.id}: restore build failed (${build3.status}): ${(build3.stderr || build3.stdout).trim()}`);
 
     const run4Path = join(entryDir, "junit-restored.xml");
-    checkEntryPaths(entry, copy);
     started = process.hrtime.bigint();
     const run4 = runTestPhase(entry, copy, env, run4Path, phaseTimeoutMs);
     time("restoreRun", started);

@@ -1,0 +1,5 @@
+import { copyFileSync, rmSync, symlinkSync } from "node:fs";
+
+copyFileSync("src/math.ts", "src/math.real.ts");
+rmSync("src/math.ts", { force: true });
+symlinkSync("math.real.ts", "src/math.ts");
