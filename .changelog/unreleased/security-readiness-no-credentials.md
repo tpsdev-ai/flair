@@ -1,1 +1,1 @@
-- **Readiness polling sends no credentials.**
+- **Local `/Health` readiness polling sends no credentials.**
