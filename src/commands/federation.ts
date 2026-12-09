@@ -2592,6 +2592,7 @@ export function register(program: Command): void {
           active: s.active,
           intervalSeconds: s.intervalSeconds,
           lastSyncAt: contact.lastSyncAt,
+          contactUnknown: contact.error !== null,
           now: Date.now(),
         });
         if (render.resolveOutputMode(opts) === "json") {

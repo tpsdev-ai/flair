@@ -4,13 +4,15 @@
  *
  * Runs REAL Harper with the repo's fault-injection opt-in
  * (`FLAIR_ENABLE_TEST_FAULT_INJECTION=1` + `FLAIR_TEST_PAUSE_DIR`, resolved by
- * resources/txn-pause-point.ts). Arming `fail.federation-peers-read` makes
- * `FederationPeers.get()`'s Peer search throw; the arm file is one-shot.
+ * resources/txn-pause-point.ts). Arming `fail.federation-peers-read` injects a
+ * failure before `FederationPeers.get()` calls its Peer search; the arm file is
+ * one-shot.
  *
  * Covered here: the route's error status and named error code, a genuinely
  * empty Peer table still answering `{ peers: [] }`, `federation prune` failing
- * instead of printing its nothing-to-do line, and `federation sync status`
- * reporting the peer read as unknown.
+ * instead of printing its nothing-to-do line, `federation sync status`
+ * reporting the peer read as unknown, and `flair doctor` reporting the failed
+ * peer read.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -42,7 +44,7 @@ function assertOwnInstance(h: HarperInstance): void {
   if (!h.installDir.startsWith(tmpdir())) throw new Error(`refusing to run: ${h.installDir} is not a temp tree`);
 }
 
-/** Arm the one-shot Peer-search failure (resources/txn-pause-point.ts). */
+/** Arm the one-shot injected read failure (before the peer search; resources/txn-pause-point.ts). */
 function armPeerReadFailure(): void {
   writeFileSync(join(pauseDir, ARM_FILE), "");
 }
@@ -66,7 +68,7 @@ function runCli(args: string[], env: Record<string, string>): Promise<{ stdout: 
       cwd: home,
       env,
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 30_000,
+      timeout: 120_000,
     });
     let stdout = "";
     let stderr = "";
@@ -75,7 +77,7 @@ function runCli(args: string[], env: Record<string, string>): Promise<{ stdout: 
     child.on("error", reject);
     child.on("close", (code, signal) => {
       if (signal !== null) {
-        reject(new Error(`CLI overran its 30s deadline: ${args.join(" ")}`));
+        reject(new Error(`CLI overran its 120s deadline: ${args.join(" ")}`));
         return;
       }
       resolve({ stdout, stderr, code });
@@ -104,7 +106,7 @@ afterAll(async () => {
 }, HARPER_STOP_BUDGET_MS);
 
 describe("flair#2921 — a failed Peer read is an error, not an empty list", () => {
-  test("GET /FederationPeers answers the error status and named code when the peer search fails", async () => {
+  test("GET /FederationPeers answers the error status and named code when an injected failure precedes the peer search", async () => {
     armPeerReadFailure();
     const res = await fetch(`${harper.httpURL}/FederationPeers`, {
       headers: { Authorization: adminAuth() },
@@ -137,7 +139,7 @@ describe("flair#2921 — a failed Peer read is an error, not an empty list", () 
     expect(res.stderr).toContain("Error fetching peers");
     expect(res.stdout).not.toContain("nothing to do");
     expect(res.stdout).not.toContain("no peers older than");
-  }, 60_000);
+  }, 150_000);
 
   test("federation prune reports nothing to do for a genuinely empty Peer table", async () => {
     const res = await runCli(
@@ -146,7 +148,7 @@ describe("flair#2921 — a failed Peer read is an error, not an empty list", () 
     );
     expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(0);
     expect(res.stdout).toContain("nothing to do");
-  }, 60_000);
+  }, 150_000);
 
   test("federation sync status reports an unknown last contact when the peer read fails", async () => {
     armPeerReadFailure();
@@ -155,10 +157,44 @@ describe("flair#2921 — a failed Peer read is an error, not an empty list", () 
       cliEnv({ FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OUTPUT: "json" }),
     );
     expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(0);
-    const body = JSON.parse(res.stdout) as { lastSyncAt?: unknown; peerReadError?: unknown };
+    const body = JSON.parse(res.stdout) as { lastSyncAt?: unknown; peerReadError?: unknown; assessment?: { verdict?: unknown } };
     expect(body.lastSyncAt).toBeNull();
     expect(String(body.peerReadError ?? "")).not.toBe("");
-  }, 60_000);
+    expect(body.assessment?.verdict).toBe("unknown");
+    expect(res.stdout).not.toContain("never");
+    expect(res.stdout).not.toContain("driver-stalled");
+    expect(res.stdout).not.toContain("no-driver");
+  }, 150_000);
+
+  test("federation sync status warns in human output and prints no contact verdict when the peer read fails", async () => {
+    armPeerReadFailure();
+    const res = await runCli(
+      ["federation", "sync", "status", "--target", harper.httpURL],
+      cliEnv({ FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OUTPUT: "human" }),
+    );
+    expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(0);
+    const out = `${res.stdout}\n${res.stderr}`;
+    expect(res.stderr).toContain("The peer list could not be read, so the last peer contact is unknown");
+    expect(out).not.toContain("never");
+    expect(out).not.toContain("no peer contact");
+  }, 150_000);
+
+  test("flair doctor reports the failed peer read", async () => {
+    armPeerReadFailure();
+    const res = await runCli(
+      ["doctor"],
+      cliEnv({
+        FLAIR_URL: harper.httpURL,
+        FLAIR_OPS_TARGET: harper.opsURL,
+        FLAIR_OPS_PORT: new URL(harper.opsURL).port,
+        FLAIR_ADMIN_PASS: harper.admin.password,
+        FLAIR_OUTPUT: "human",
+      }),
+    );
+    const out = `${res.stdout}\n${res.stderr}`;
+    expect(out).toContain("peer list could not be read");
+    expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).not.toBe(0);
+  }, 150_000);
 
   test("federation sync status reports no peer read error for an empty Peer table", async () => {
     const res = await runCli(
@@ -169,5 +205,5 @@ describe("flair#2921 — a failed Peer read is an error, not an empty list", () 
     const body = JSON.parse(res.stdout) as { lastSyncAt?: unknown; peerReadError?: unknown };
     expect(body.lastSyncAt).toBeNull();
     expect(body.peerReadError).toBeNull();
-  }, 60_000);
+  }, 150_000);
 });

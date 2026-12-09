@@ -1802,8 +1802,8 @@ export class FederationPeers extends Resource {
     const peers: any[] = [];
     try {
       // Test-only: inert unless the fault-injection env opt-in is set and armed.
-      // Makes the peer search fail so the route's read-failure answer is
-      // exercised against real Harper (test/integration/federation-peers-read-failure-2921.test.ts).
+      // Injects a failure BEFORE the peer search runs so the route's read-failure
+      // answer is exercised against real Harper (test/integration/federation-peers-read-failure-2921.test.ts).
       if (txnFault("federation-peers-read")) throw new Error("test: forced peer search failure");
       for await (const p of (databases as any).flair.Peer.search()) {
         peers.push({

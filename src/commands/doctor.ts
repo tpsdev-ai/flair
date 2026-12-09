@@ -2709,6 +2709,7 @@ program
       const guiDomain = `gui/${process.getuid?.() ?? ""}`;
 
       let livePeerCount: number | null = null;
+      let peerReadError: Error | null = null;
       // flair#2526: a credentialed read, held while the gate is `not-run`; in
       // `http-only` it runs signed-only (no Basic or Bearer header). An unread
       // count falls back to the configured peers below.
@@ -2717,8 +2718,9 @@ program
           const r = await api("GET", "/FederationPeers", undefined, { baseUrl }) as { peers?: Array<{ status?: string }> };
           const peers = Array.isArray(r?.peers) ? r.peers : [];
           livePeerCount = peers.filter((p) => p?.status !== "revoked").length;
-        } catch {
+        } catch (err) {
           livePeerCount = null;
+          peerReadError = err instanceof Error ? err : new Error(String(err));
         }
       }
       const configDoc = cfgPath ? loadYamlDoc(cfgPath) : null;
@@ -2736,6 +2738,12 @@ program
         env: fedEnv,
         nodeKeyIds,
       });
+      if (peerReadError) {
+        // The fallback to configured peers keeps the driver check useful, but
+        // the operator must know the live peer list was not read.
+        console.log(`  ${render.icons.warn} Federation peers: the peer list could not be read (${peerReadError.message}); peer count is unverified`);
+        issues++;
+      }
 
       const drivers = [
         {
