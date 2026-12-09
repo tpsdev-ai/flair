@@ -2066,8 +2066,9 @@ export const HARPER_CONFIG_ENV_VARS = ["HARPER_DEFAULT_CONFIG", "HARPER_CONFIG",
  * removed, then `overrides` applied. It removes HARPER_DEFAULT_CONFIG,
  * HARPER_CONFIG and HARPER_SET_CONFIG, and DEV_MODE in any case (Harper reads
  * process.env.DEV_MODE, which opens its inspector; env names are
- * case-insensitive on Windows). The direct-spawn paths (`flair start`'s
- * fallback, `restart`, `upgrade`) do not set `HARPER_SET_CONFIG` themselves and
+ * case-insensitive on Windows). The direct-spawn paths (for example
+ * `flair start`'s fallback, `restart`, `upgrade`, and recovery after a failed
+ * doctor repair or migration) do not set `HARPER_SET_CONFIG` themselves and
  * their whole contract is the INDIVIDUAL vars — so an inherited SET_CONFIG from
  * the operator's shell must not survive into the spawn and outrank them. (The
  * `init` install path DOES set SET_CONFIG deliberately and does not use this.)

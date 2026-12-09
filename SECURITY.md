@@ -49,10 +49,10 @@ requests to it require admin Basic auth: Flair ships with
 `authorizeLocal: false`, so an unauthenticated loopback request is
 rejected (`401`) instead of being auto-elevated to super_user. For local
 installs, Flair sets `threads.debug: false` in the Harper configuration it
-writes and in its launch environments, and its direct starts drop `DEV_MODE`;
-both keep Harper's thread debugger off. An install whose launchd plist
-predates this keeps its old configuration until `flair doctor --fix` rewrites
-it. The same
+writes and `THREADS_DEBUG=false` in the environments it launches Harper with,
+and its direct starts drop `DEV_MODE`; these keep Harper's thread debugger off.
+An existing launchd plist is left unchanged; existing installs are covered by
+#3343. The same
 API is also reachable over a Unix **domain socket**
 (`~/.flair/data/operations-server`), which Harper
 treats as an inherent local-admin channel — a request over the socket is

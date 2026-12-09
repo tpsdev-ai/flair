@@ -83,10 +83,11 @@ export interface PidListeners {
 }
 
 /**
- * The TCP ports `pid` LISTENS on, read with the same tools as
- * httpSocketOwners but without the per-port filter (Linux `ss -H -ltnp`,
- * macOS `lsof -nP -iTCP -sTCP:LISTEN -Fptn`). `available: false` means the
- * sample cannot name every listener, so the ports must not be read as complete.
+ * The TCP ports of the listener lines the socket tool attributes to `pid`,
+ * read with the same tools as httpSocketOwners but without the per-port filter
+ * (Linux `ss -H -ltnp`, macOS `lsof -nP -iTCP -sTCP:LISTEN -Fptn`). It does not
+ * show that a port is free: check a port with httpSocketOwners.
+ * `available: false` means the tool is absent or failed.
  */
 export function tcpListenPortsForPid(
   pid: number,

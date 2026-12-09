@@ -1,6 +1,6 @@
-// flair#3331 — each of the six production sites that pins Harper's thread
-// debugger off is exercised through the function that emits it. Removing a pin
-// here reds the site's named test.
+// flair#3331 — each of the six functions that emits a thread-debugger pin is
+// called and its emitted value asserted. Removing a pin from one of them reds
+// its named test.
 import { describe, expect, test } from "bun:test";
 import { buildDirectSpawnEnv, buildRepairPlist, closedDirectSpawnEnv } from "../../src/cli.ts";
 import {

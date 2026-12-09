@@ -49,6 +49,10 @@ test(
     const listeners = tcpListenPortsForPid(pid!);
     expect(listeners.available, listeners.detail).toBe(true);
     expect(listeners.ports).toEqual(expected);
+
+    const inspectorAfter = httpSocketOwners(9229);
+    expect(inspectorAfter.available, inspectorAfter.detail).toBe(true);
+    expect(inspectorAfter.pids).toEqual([]);
   },
   300_000,
 );
