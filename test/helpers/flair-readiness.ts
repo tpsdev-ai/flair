@@ -1,5 +1,10 @@
 export type FlairReadinessPhase = "Flair schema" | "Flair route";
 
+export interface HttpPortOwnerCheck {
+  owned: boolean;
+  unavailableDetail?: string;
+}
+
 // `acceptedRouteRefusal` names the one 503 error a caller configured Flair to answer every route with
 // (two workers without FLAIR_MULTI_WORKER_UNSAFE: "multi_worker_unsupported"). That refusal is then a
 // booted Flair too; any other 503 is still not ready.
@@ -32,7 +37,7 @@ export async function waitForFlairReady(opts: {
   httpURL: string;
   opsURL: string;
   timeoutMs: number;
-  checkHttpInstance?: () => boolean;
+  checkHttpInstance?: () => boolean | HttpPortOwnerCheck;
   checkProcess?: (phase: FlairReadinessPhase, elapsedMs: number) => void;
   getLog?: () => string;
   getStartupPhase?: () => string | null;
@@ -48,6 +53,24 @@ export async function waitForFlairReady(opts: {
   const headers = { Authorization: `Basic ${btoa("admin:test123")}`, "Content-Type": "application/json" };
   let attempts = 0;
   let ownsHttp = false;
+  let lastUnavailable = "";
+  let everySampleUnavailable = true;
+  // An unavailable sample is retried at the poll interval: only a run of them
+  // until the deadline fails the start, and then the last raw lines name it.
+  const probeOwner = (): boolean => {
+    if (!opts.checkHttpInstance) return true;
+    const probe = opts.checkHttpInstance();
+    if (typeof probe === "boolean") {
+      everySampleUnavailable = false;
+      return probe;
+    }
+    if (probe.unavailableDetail) {
+      lastUnavailable = probe.unavailableDetail;
+      return false;
+    }
+    everySampleUnavailable = false;
+    return probe.owned;
+  };
   for (const phase of ["Flair schema", "Flair route"] as const) {
     let ready = false;
     let lastResponse = "(no response)";
@@ -55,7 +78,7 @@ export async function waitForFlairReady(opts: {
     while (now() < deadline) {
       opts.checkProcess?.(phase, now() - startedAt);
       // A foreign listener may answer HTTP successfully while Harper lost its bind.
-      ownsHttp = opts.checkHttpInstance?.() ?? true;
+      ownsHttp = probeOwner();
       attempts++;
       try {
         const schema = phase === "Flair schema";
@@ -79,12 +102,13 @@ export async function waitForFlairReady(opts: {
     }
     if (!ready) {
       opts.checkProcess?.(phase, now() - startedAt);
-      ownsHttp = opts.checkHttpInstance?.() ?? ownsHttp;
+      ownsHttp = opts.checkHttpInstance ? probeOwner() : ownsHttp;
       throw new Error(
         `Harper at ${opts.httpURL} did not become ready within ${opts.timeoutMs}ms ` +
         `(${attempts} attempts, ${now() - startedAt}ms elapsed, stopped in phase: ${opts.getStartupPhase?.() ?? phase}). ` +
         `Last response: ${lastResponse}.${lastError} ` +
         (opts.checkHttpInstance && !ownsHttp ? `HTTP port ${new URL(opts.httpURL).port} has no verified Harper listener. ` : "") +
+        (opts.checkHttpInstance && !ownsHttp && everySampleUnavailable && lastUnavailable ? `Last socket owner sample: ${lastUnavailable}. ` : "") +
         `${opts.getTimeoutDetail?.() ?? ""}Harper log:\n${opts.getLog?.() || "(not captured)"}`,
       );
     }

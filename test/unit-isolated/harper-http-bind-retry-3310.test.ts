@@ -27,7 +27,7 @@ mock.module("../helpers/harper-http-owner", () => ({ ...owners, checkHttpPortOwn
   if (!seen.some(item => item.pid === pid)) seen.push({ port, pid });
   return checkOwner(port, pid, () => ({
     pids: [seen.findIndex(item => item.pid === pid) < foreignAttempts ? 987654 : pid],
-    available: true, detail: "stub listener",
+    available: true, detail: "stub listener", lines: [], unidentified: 0,
   }));
 } }));
 
