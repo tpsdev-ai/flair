@@ -62,7 +62,12 @@ async function oneRun(runIdx: number): Promise<Record<MetricKey, number>> {
   let harper: HarperInstance | undefined;
   try {
     console.log(`${label} spawning ephemeral Harper...`);
-    harper = await startHarper({ cwd: REPO_ROOT, harperBinDir: REPO_ROOT });
+    harper = await startHarper({
+      cwd: REPO_ROOT,
+      harperBinDir: REPO_ROOT,
+      // startHarper drops inherited FLAIR_* variables, so the hybrid setting is explicit.
+      serverEnv: { FLAIR_HYBRID_RETRIEVAL: "true" },
+    });
     const agent = mkAgent(AGENT_ID);
     await registerAgent(harper, agent);
     const client: BenchClient = { harper, agent };

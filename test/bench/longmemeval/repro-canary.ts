@@ -85,7 +85,12 @@ let questionAgent: TestAgent | null = null;
 
 async function testMode(hybrid: boolean, installDir?: string): Promise<string> {
   process.env.FLAIR_HYBRID_RETRIEVAL = hybrid ? "true" : "false";
-  const harper = await startHarper({ ...startOpts, installDir });
+  const harper = await startHarper({
+    ...startOpts,
+    installDir,
+    // startHarper drops inherited FLAIR_* variables, so the mode is explicit.
+    serverEnv: { FLAIR_HYBRID_RETRIEVAL: hybrid ? "true" : "false" },
+  });
   const dir = harper.installDir;
   try {
     if (!installDir) {

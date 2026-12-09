@@ -268,6 +268,9 @@ async function main(): Promise<void> {
   const startOpts = () => ({
     cwd: process.env.LME_FLAIR_PKG_DIR ?? REPO_ROOT,
     harperBinDir: process.env.LME_HARPER_BIN_DIR ?? REPO_ROOT,
+    // startHarper drops inherited FLAIR_* variables, so the arm's retrieval
+    // setting is passed explicitly.
+    serverEnv: { FLAIR_HYBRID_RETRIEVAL: "true" },
   });
   const prevHybrid = process.env.FLAIR_HYBRID_RETRIEVAL;
   process.env.FLAIR_HYBRID_RETRIEVAL = "true"; // the `flair` arm's retrieval

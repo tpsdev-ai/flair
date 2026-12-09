@@ -1188,7 +1188,9 @@ const INHERITED_FLAIR_ALLOWLIST: ReadonlySet<string> = new Set([
  * applied after this merge and take precedence over it.
  *
  * From `inherited`, FLAIR_* variables are dropped unless they are on
- * INHERITED_FLAIR_ALLOWLIST, so only what a suite declares reaches the child.
+ * INHERITED_FLAIR_ALLOWLIST. Inherited non-allowlisted `FLAIR_*` variables are
+ * removed before applying `env` and `serverEnv`; inherited `FLAIR_MODELS_DIR`
+ * and non-`FLAIR_*` variables remain.
  */
 export function buildHarperServerEnv(
   inherited: Record<string, string | undefined>,

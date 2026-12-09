@@ -28,7 +28,7 @@ import { generate, type OllamaModelSpec } from "./ollama";
 import { buildJudgePrompt, parseVerdict, JudgeParseError, type LmeTask } from "./judge";
 import {
   buildReaderPrompt, formatRetrieved, formatFullContext, HARPER_ARMS, ALL_ARMS,
-  ARM_RETRIEVAL_MODE,
+  ARM_RETRIEVAL_MODE, retrievalModeHarperOptions,
   assertRetrievedReaderContextEqualsTopK, type Arm, type HarperArm, type RetrievalMode,
 } from "./arms";
 import { writeFileSync, rmSync, appendFileSync, readFileSync, existsSync } from "node:fs";
@@ -420,6 +420,7 @@ async function runHarperArm(
       // harper there). Unset => original worktree behavior.
       cwd: process.env.LME_FLAIR_PKG_DIR ?? opts.repoRoot,
       harperBinDir: process.env.LME_HARPER_BIN_DIR ?? opts.repoRoot,
+      ...retrievalModeHarperOptions(mode),
     });
     for (let qi = 0; qi < entries.length; qi++) {
       const entry = entries[qi]!;
@@ -515,6 +516,7 @@ async function runHarperArmsShared(
   const startOpts = () => ({
     cwd: process.env.LME_FLAIR_PKG_DIR ?? opts.repoRoot,
     harperBinDir: process.env.LME_HARPER_BIN_DIR ?? opts.repoRoot,
+    ...retrievalModeHarperOptions(ARM_RETRIEVAL_MODE[currentArm()]),
   });
   const countProbe = process.env.LME_SHARED_COUNT_PROBE === "1";
   const out: QuestionArmResult[] = [];

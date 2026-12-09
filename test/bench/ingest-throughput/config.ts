@@ -20,6 +20,22 @@ import {
   POSITIVE_CONTROL_TOK_PER_SEC_PER_CORE,
 } from "../../unit/ingest-throughput-control";
 
+/**
+ * The server environment one ingest-throughput cell needs the spawned Harper
+ * to run with. `startHarper` no longer forwards inherited FLAIR_* variables,
+ * so the cell's settings are passed explicitly through `serverEnv`.
+ */
+export function cellHarperOptions(cell: { threads: number | "default"; gpuLayers: number }): {
+  serverEnv: Record<string, string | undefined>;
+} {
+  return {
+    serverEnv: {
+      FLAIR_EMBED_THREADS: cell.threads === "default" ? undefined : String(cell.threads),
+      FLAIR_EMBED_GPU_LAYERS: String(cell.gpuLayers),
+    },
+  };
+}
+
 /** The embedding model under test. Pinned by GGUF file digest, never by name. */
 export const MODEL = {
   name: "nomic-embed-text",

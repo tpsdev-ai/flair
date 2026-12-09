@@ -152,6 +152,19 @@ if (MODEL_FILE_ARG) {
   }
   process.env.FLAIR_RECALL_HARNESS_MODEL_PATH = resolvedModelFile;
 }
+
+/**
+ * The server environment a spawned Harper needs for one harness run.
+ * `startHarper` no longer forwards inherited FLAIR_* variables, so the
+ * per-run strategy flags are passed explicitly; the model-file override,
+ * when set, rides along to every spawn.
+ */
+function harnessServerEnv(extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...extra };
+  const modelPath = process.env.FLAIR_RECALL_HARNESS_MODEL_PATH;
+  if (modelPath !== undefined) env.FLAIR_RECALL_HARNESS_MODEL_PATH = modelPath;
+  return env;
+}
 // Every topic cluster present in whichever corpus got selected — drives the
 // per-cluster reporting breakdown below. Computed once at module load since
 // CORPUS is fixed for the whole process (selected by --corpus above).
@@ -335,7 +348,14 @@ async function runOnce(hybrid: boolean, prefixesOn: boolean, runIdx: number, tot
   let harper: HarperInstance | undefined;
   try {
     console.log(`${label} spawning ephemeral Harper...`);
-    harper = await startHarper({ cwd: REPO_ROOT, harperBinDir: REPO_ROOT });
+    harper = await startHarper({
+      cwd: REPO_ROOT,
+      harperBinDir: REPO_ROOT,
+      serverEnv: harnessServerEnv({
+        FLAIR_HYBRID_RETRIEVAL: hybrid ? "true" : "false",
+        FLAIR_RECALL_HARNESS_FORCE_PREFIX: prefixesOn ? undefined : "false",
+      }),
+    });
     console.log(`${label} up at ${harper.httpURL} (installDir=${harper.installDir})`);
 
     const agent = mkAgent(AGENT_ID);
@@ -767,7 +787,11 @@ async function runUsageRematch(): Promise<void> {
   let harper: HarperInstance | undefined;
   try {
     console.log("spawning ephemeral Harper...");
-    harper = await startHarper({ cwd: REPO_ROOT, harperBinDir: REPO_ROOT });
+    harper = await startHarper({
+      cwd: REPO_ROOT,
+      harperBinDir: REPO_ROOT,
+      serverEnv: harnessServerEnv({ FLAIR_HYBRID_RETRIEVAL: "true" }),
+    });
     console.log(`up at ${harper.httpURL} (installDir=${harper.installDir})`);
 
     const agent = mkAgent(AGENT_ID);
@@ -902,7 +926,14 @@ async function runMixedSpaceCanary(): Promise<void> {
     // not-yet-re-embedded stamp.
     process.env.FLAIR_RECALL_HARNESS_FORCE_PREFIX = "false";
     console.log(`[canary] spawning ephemeral Harper (phase A: prefix OFF via force-off hatch, simulating not-yet-re-embedded rows)...`);
-    inst1 = await startHarper({ cwd: REPO_ROOT, harperBinDir: REPO_ROOT });
+    inst1 = await startHarper({
+      cwd: REPO_ROOT,
+      harperBinDir: REPO_ROOT,
+      serverEnv: harnessServerEnv({
+        FLAIR_HYBRID_RETRIEVAL: "true",
+        FLAIR_RECALL_HARNESS_FORCE_PREFIX: "false",
+      }),
+    });
     installDir = inst1.installDir;
     console.log(`[canary] up at ${inst1.httpURL} (installDir=${installDir})`);
     const agent = mkAgent(AGENT_ID);
@@ -928,7 +959,12 @@ async function runMixedSpaceCanary(): Promise<void> {
     // no hatch needed. Simulates the re-embed pass having caught this half up.
     delete process.env.FLAIR_RECALL_HARNESS_FORCE_PREFIX;
     console.log(`[canary] restarting SAME installDir (phase B: prefix ON, real gate-on default, simulating the re-embed pass catching up)...`);
-    inst2 = await startHarper({ cwd: REPO_ROOT, harperBinDir: REPO_ROOT, installDir });
+    inst2 = await startHarper({
+      cwd: REPO_ROOT,
+      harperBinDir: REPO_ROOT,
+      installDir,
+      serverEnv: harnessServerEnv({ FLAIR_HYBRID_RETRIEVAL: "true" }),
+    });
     console.log(`[canary] up at ${inst2.httpURL}`);
     console.log(`[canary] seeding ${prefixedHalf.length} prefixed records...`);
     await seedCorpus(inst2, agent, prefixedHalf);
