@@ -60,22 +60,28 @@ test("signalProcessGroup kills the negated pid and ignores ESRCH", () => {
   expect(calls).toEqual([[-4321, "SIGKILL"]]);
 
   const esrch = Object.assign(new Error("gone"), { code: "ESRCH" });
-  expect(() => signalProcessGroup(4321, () => {
+  const esrchCalls: Array<[number, NodeJS.Signals]> = [];
+  expect(() => signalProcessGroup(4321, (pid, signal) => {
+    esrchCalls.push([pid, signal]);
     throw esrch;
   })).not.toThrow();
+  expect(esrchCalls).toEqual([[-4321, "SIGKILL"]]);
 });
 
 test("signalProcessGroup treats EPERM as gone when the group holds only zombies", () => {
   const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
+  const calls: Array<[number, NodeJS.Signals]> = [];
   expect(() =>
     signalProcessGroup(
       4321,
-      () => {
+      (pid, signal) => {
+        calls.push([pid, signal]);
         throw eperm;
       },
       () => "  101  4321 Z\n  102  4321 Z+\n",
     ),
   ).not.toThrow();
+  expect(calls).toEqual([[-4321, "SIGKILL"]]);
 });
 
 test("signalProcessGroup rethrows EPERM when a live member remains in the group", () => {
@@ -97,15 +103,18 @@ test("signalProcessGroup rethrows EPERM when a live member remains in the group"
 
 test("signalProcessGroup ignores a live process in a different group", () => {
   const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
+  const calls: Array<[number, NodeJS.Signals]> = [];
   expect(() =>
     signalProcessGroup(
       4321,
-      () => {
+      (pid, signal) => {
+        calls.push([pid, signal]);
         throw eperm;
       },
       () => "  200   999 S\n",
     ),
   ).not.toThrow();
+  expect(calls).toEqual([[-4321, "SIGKILL"]]);
 });
 
 test("signalProcessGroup rethrows EPERM when the process table cannot be read", () => {
