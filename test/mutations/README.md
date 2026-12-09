@@ -81,7 +81,7 @@ Each focused run is asked to write a JUnit report; a missing report is refused w
   optional byte-order mark, an optional `<?xml ...?>` declaration, exactly one
   `testsuites` root element, opening tags as a name followed by
   whitespace-separated double-quoted `name="value"` attributes, and every
-  element closed in order. Only whitespace may follow the root. Attribute values and element text may contain only the escapes `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and decimal or hexadecimal character references such as `&#10;` and `&#xA;`, and an attribute name may appear only once in a tag. Every character must be an XML 1.0 `Char` (`#x9`, `#xA`, `#xD`, `#x20`-`#xD7FF`, `#xE000`-`#xFFFD`, `#x10000`-`#x10FFFF`), both in the raw report and after decoding a character reference; other characters and references are refused. Comments, CDATA,
+  element closed in order. Only whitespace may follow the root. Attribute values and element text may contain only the escapes `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and decimal or hexadecimal character references such as `&#10;` and `&#xA;`, and an attribute name may appear only once in a tag. The raw report must contain only XML 1.0 `Char` characters (`#x9`, `#xA`, `#xD`, `#x20`-`#xD7FF`, `#xE000`-`#xFFFD`, `#x10000`-`#x10FFFF`), and every decoded reference in an attribute value or element text must resolve to one of them; other raw characters are refused, and such a reference outside that range is refused. Comments, CDATA,
   processing instructions and DOCTYPE are refused.
 - A testcase is executed when its element has no `<skipped>` child. Filtered
   tests are reported as `<skipped>` and are not counted.
@@ -153,7 +153,7 @@ The cases include:
   `E_UNPARSEABLE_REPORT`
 - a character reference to `&#0;` or a surrogate, and a raw NUL or U+FFFE, are
   `E_UNPARSEABLE_REPORT`, while an unedited Bun report is accepted
-- over-lapping old text (`aa` in `aaa`) is `E_OLD_DUPLICATE`
+- overlapping old text (`aa` in `aaa`) is `E_OLD_DUPLICATE`
 - a build that times out only in the mutated phase or only in the restore phase
   is `E_TIMEOUT` with that phase's message
 - a missing report for a passing mutated run and for a failing mutated run is
