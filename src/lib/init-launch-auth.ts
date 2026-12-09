@@ -89,6 +89,7 @@ export function buildInitLaunchdEnvironment(input: {
       DEFAULTS_MODE: "dev",
       HDB_ADMIN_USERNAME: input.adminUser,
       THREADS_COUNT: "1",
+      THREADS_DEBUG: "false",
       NODE_HOSTNAME: "localhost",
       HTTP_PORT: String(input.httpPort),
       OPERATIONSAPI_NETWORK_PORT: input.opsNetworkPort,

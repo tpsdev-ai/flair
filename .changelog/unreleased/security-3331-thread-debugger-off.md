@@ -1,0 +1,1 @@
+- Flair sets `threads.debug: false` in the Harper configuration it writes, turning Harper's thread debugger off.

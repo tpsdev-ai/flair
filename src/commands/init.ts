@@ -46,6 +46,7 @@ import nacl from "tweetnacl";
 import { httpCorsAccessList } from "../lib/http-bind.js";
 import { resolveHome } from "../lib/home.js";
 import { buildInitDirectLaunch, initHarperSetConfig } from "../lib/init-launch-auth.js";
+import { MANAGED_THREADS_CONFIG } from "../lib/harper-managed-config.js";
 import {
   foreignOccupiedListenerDetail,
   type OccupiedHarperListener,
@@ -1320,6 +1321,7 @@ addAdminPassOptions(
             operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),
             mqtt: MQTT_DISABLED_CONFIG,
             localStudio: { enabled: false },
+            ...MANAGED_THREADS_CONFIG,
           },
           env: {
             ...(process.env as Record<string, string>),
@@ -1329,6 +1331,7 @@ addAdminPassOptions(
             HDB_ADMIN_USERNAME: adminUser,
             HDB_ADMIN_PASSWORD: adminPass,
             THREADS_COUNT: "1",
+            THREADS_DEBUG: "false",
             NODE_HOSTNAME: "localhost",
             HTTP_PORT: httpBind.bindValue,
             // flair#863: host-qualified, NOT a bare port. A bare value here is
@@ -1473,6 +1476,7 @@ addAdminPassOptions(
             operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),
             mqtt: MQTT_DISABLED_CONFIG,
             localStudio: { enabled: false },
+            ...MANAGED_THREADS_CONFIG,
           });
           // models (flair#504 Phase 1): no env var needed here — the
           // launchd-managed process loads the SAME dist/resources/*.js as any

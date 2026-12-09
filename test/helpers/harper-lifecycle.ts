@@ -1065,6 +1065,12 @@ export interface StartHarperOptions {
   threads?: number;
   multiWorkerUnsafe?: boolean;
   /**
+   * Leave THREADS_DEBUG unset on the spawned Harper. By default the helper sets
+   * it to "false" so the shared inspector port stays closed; a test that proves
+   * another launch channel turns the debugger off opts out.
+   */
+  omitThreadsDebugGuard?: boolean;
+  /**
    * Raw YAML appended to the instance's `harperdb-config.yaml` AFTER `harper
    * install` writes it and BEFORE `harper run` boots (flair#1257 slice 3).
    * Lets a test declare TOP-LEVEL config blocks the installer doesn't write —
@@ -1370,7 +1376,7 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
     MQTT_NETWORK_PORT: "null",
     MQTT_NETWORK_SECUREPORT: "null",
     MQTT_WEBSOCKET: "false",
-    THREADS_DEBUG: "false",
+    ...(opts.omitThreadsDebugGuard ? {} : { THREADS_DEBUG: "false" }),
   };
   // StartHarperOptions.mqttWebSocket: keep Harper's installed MQTT-over-
   // WebSocket default instead of forcing it off. The TCP/TLS ports stay null.

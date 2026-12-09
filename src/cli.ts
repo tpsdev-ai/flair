@@ -229,6 +229,7 @@ import { snapshotRegularFile, type AtomicWriteHooks, type FileSnapshot as Atomic
 import { homebrewOptAlias, preferVersionManagerAlias } from "./lib/node-alias-path.js";
 import { stabilizeMqttNetworkKeyOrder } from "./lib/stabilize-mqtt-network.js";
 import { MQTT_DISABLED_CONFIG } from "./lib/mqtt-config.js";
+import { MANAGED_THREADS_CONFIG } from "./lib/harper-managed-config.js";
 import { FABRIC_OPS_PORT, resolveOpsUrlFromTarget } from "./lib/ops-url.js";
 import { detectOpsApiAllInterfacesBind } from "./lib/ops-api-bind.js";
 import {
@@ -2036,6 +2037,7 @@ export function buildDirectSpawnEnv(opts: {
     MQTT_NETWORK_SECUREPORT: "null",
     MQTT_WEBSOCKET: "false",
     LOCAL_STUDIO: "false",
+    THREADS_DEBUG: "false",
     // flair#905 / lrf5: Harper's forceDowngradePrompt reads CONFIRM_DOWNGRADE
     // from the environment (via the `prompt` npm package's assignCmdEnvVariables
     // override). Under launchd/systemd stdin is not a TTY, so the prompt gets
@@ -7014,6 +7016,7 @@ export function buildRepairPlist(dataDir: string, config: Record<string, any>): 
     },
     mqtt: MQTT_DISABLED_CONFIG,
     localStudio: { enabled: false },
+    ...MANAGED_THREADS_CONFIG,
     authentication: { authorizeLocal: false, enableSessions: true },
   });
   const harperBinPath = harperBin();
