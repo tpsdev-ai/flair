@@ -86,8 +86,8 @@ export function checkHttpPortOwner(
   if (foreign.length) {
     throw new PortInUseError(`Harper lost HTTP bind on port ${port}: another process holds the port (pid ${foreign.join(", ")}); expected Harper pid ${harperPid}`);
   }
-  // Harper's pid plus any listener line it does not own (a foreign pid above,
-  // or one whose pid could not be read) is a second listener on the port.
+  // Harper's pid plus any other listener line (a foreign pid above, or one
+  // whose pid could not be read) is treated as a second listener on the port.
   if (owner.pids.includes(harperPid) && owner.unidentified > 0) {
     throw new PortInUseError(`Harper lost HTTP bind on port ${port}: another listener has no identified pid (${owner.detail}); expected Harper pid ${harperPid}`);
   }
