@@ -39,8 +39,7 @@ type Classification = "STAMPS" | "INHERITS" | "NON_CREATE" | "EXEMPT" | "KNOWN_G
  * NON_CREATE: the row must already exist (update, delete, merge, counter).
  * EXEMPT: the test-only synthetic migration's write-back and the visibility
  *   backfill's own write-back, which stamps existing rows.
- * KNOWN_GAP: the skill successor builder (slice 2) and federation receive
- *   (slice 3) of #3302.
+ * KNOWN_GAP: the federation receive (slice 3) of #3302.
  * DELEGATED: the write runs through Memory.post()/put(), which applies the
  *   create-visibility rule.
  * TABLE_HANDLE: a Memory table handle the scan reports where it is taken (a
@@ -140,7 +139,8 @@ const POLICY: Record<string, PolicyEntry[]> = {
   ],
   "resources/skill-version-write.ts": [
     { count: 3, classification: "TABLE_HANDLE", note: "skill head and lock handles" },
-    { count: 2, classification: "KNOWN_GAP", note: "skill successor builder; #3302 slice 2" },
+    { count: 1, classification: "STAMPS", note: "successor row through buildSkillSuccessorRow" },
+    { count: 1, classification: "NON_CREATE", note: "predecessor close writes an existing row" },
     { count: 1, classification: "NON_CREATE", note: "close re-apply from a fresh committed read" },
   ],
   "resources/usage-recording.ts": [

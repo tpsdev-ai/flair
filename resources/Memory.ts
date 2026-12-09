@@ -1587,6 +1587,12 @@ async function writeSkillCreateOrUpdate(
      *  fields equal the live head writes no row. Absent when the PUT's
      *  redaction replaced a value: that PUT always writes its redacted row. */
     requestedPayload?: Record<string, any>;
+    /** The visibility the request body named, before any default fills it. */
+    requestedVisibility?: unknown;
+    /** True when the request opted the host pointer into record scope
+     *  (`hostSourceScope: "record"`): its scopeAtWrite is the successor's
+     *  stored visibility. */
+    pointerScopeRecord?: boolean;
     /** flair#2467: receives the post-redaction text fields of the successor
      *  row this write staged (none when it wrote no row).
      *  flair#2561: only the `supplied` fields, the string-valued text fields
@@ -1601,7 +1607,7 @@ async function writeSkillCreateOrUpdate(
     held?: { ids: readonly string[] };
   },
 ): Promise<any> {
-  const { ctx, auth, content, storedRow, explicitPredecessor, method, pointer, inPlaceId, reembedding, requestedPayload } = args;
+  const { ctx, auth, content, storedRow, explicitPredecessor, method, pointer, inPlaceId, reembedding, requestedPayload, requestedVisibility, pointerScopeRecord } = args;
   const now = new Date().toISOString();
   const explicitSuccessor = !!explicitPredecessor && (!storedRow || content.supersedes !== storedRow.supersedes);
   let successorId = inPlaceId
@@ -1679,7 +1685,11 @@ async function writeSkillCreateOrUpdate(
         // An in-place (reserved seed) write keeps the same physical id, so it
         // sets no `supersedes` and closes no row.
         supersedes: reembedInPlace ? head.supersedes ?? null : inPlaceId || !liveHead ? null : String(liveHead.id), now,
+        requestedVisibility,
       });
+      if (pointerScopeRecord && pointer?.row) {
+        pointer.row.scopeAtWrite = typeof successor.visibility === "string" ? successor.visibility : null;
+      }
       if (reembedInPlace) {
         successor.instanceToken = typeof head.instanceToken === "string" && head.instanceToken.length > 0
           ? head.instanceToken : content.instanceToken;
@@ -2956,7 +2966,8 @@ export class Memory extends (databases as any).flair.Memory {
       const skillStaged: { supplied: readonly StoredTextField[]; text: StoredMemoryText | null; row?: Record<string, any>; joined?: boolean } = { supplied: suppliedText, text: null };
       const skillResult = await writeSkillCreateOrUpdate({
         ctx, auth, content, storedRow: postStored, explicitPredecessor: preparedSkill.predecessor, method: "post", pointer,
-        inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held,
+        inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held, requestedVisibility,
+        pointerScopeRecord: pointerInputs.hostSourceScope === "record",
       });
       if (skillResult instanceof SkillLockExtension) return skillResult;
       if (skillResult instanceof Response) return skillWriteResponse(skillResult, redactedValues, skillStaged.text);
@@ -4109,7 +4120,8 @@ export class Memory extends (databases as any).flair.Memory {
           const skillResult = await writeSkillCreateOrUpdate({
             ctx, auth, content, storedRow: preExisting, explicitPredecessor: preparedSkill.predecessor, method: "put", pointer,
             reembedding, requestedPayload: redactedValues > 0 ? undefined : requestedPayload,
-            inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held,
+            inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held, requestedVisibility,
+            pointerScopeRecord: pointerInputs.hostSourceScope === "record",
           });
           if (skillResult instanceof SkillLockExtension) return skillResult;
           if (skillResult?.confirm) {
