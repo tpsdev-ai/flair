@@ -10,7 +10,7 @@
  */
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, copyFileSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, copyFileSync, cpSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
@@ -54,6 +54,8 @@ function makeWorkDir(prefix: string, mutate?: (shipped: string) => string): stri
   tempDirs.push(dir);
   symlinkSync(join(REPO_ROOT, "node_modules"), join(dir, "node_modules"));
   symlinkSync(join(REPO_ROOT, "dist"), join(dir, "dist"));
+  // config.yaml loads schemas/*.graphql; Harper does not load them through a symlinked directory.
+  cpSync(join(REPO_ROOT, "schemas"), join(dir, "schemas"), { recursive: true });
   if (mutate) writeFileSync(join(dir, "config.yaml"), mutate(readFileSync(SHIPPED_CONFIG, "utf-8")), "utf-8");
   else copyFileSync(SHIPPED_CONFIG, join(dir, "config.yaml"));
   return dir;

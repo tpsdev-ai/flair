@@ -75,10 +75,9 @@ export function classifyDowngradeOutcome(
 }
 
 /** startHarper timeout text — a hang, not a refusal (flair#1050).
- *  `waitForHealth` says "did not respond within"; the startup timer says
- *  "timed out" and appends the Harper log, so LZ4 can appear on a hang. */
+ *  Startup and readiness timeouts append the Harper log, so LZ4 can appear on a hang. */
 export function isHungBootMessage(msg: string): boolean {
-  return msg.includes("timed out") || msg.includes("did not respond within");
+  return msg.includes("timed out") || msg.includes("did not respond within") || msg.includes("did not become ready within");
 }
 
 /** Harper 5.2.7→5.2.0 LZ4 crash is loud refusal only if the process did not hang. */
@@ -559,6 +558,9 @@ describe("classifyDowngradeOutcome", () => {
     expect(isHungBootMessage(noHealth)).toBe(true);
     expect(isLz4LoudRefusal(timedOut)).toBe(false);
     expect(isLz4LoudRefusal(noHealth)).toBe(false);
+    const notReady = "Harper at http://127.0.0.1:1 did not become ready within 60000ms. Harper log:\nLZ4 not supported in this build";
+    expect(isHungBootMessage(notReady)).toBe(true);
+    expect(isLz4LoudRefusal(notReady)).toBe(false);
     expect(isLz4LoudRefusal("Error: LZ4 not supported in this build")).toBe(true);
     expect(isHungBootMessage("Error: LZ4 not supported in this build")).toBe(false);
   });

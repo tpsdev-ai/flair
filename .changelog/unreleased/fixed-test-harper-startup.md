@@ -1,0 +1,1 @@
+- **Test Harper startup checks socket ownership and waits for Flair schema and routes.** On macOS, both ports of the adjacent pair come from simultaneous OS allocations (flair#3310). A foreign HTTP listener triggers a logged retry with fresh ports. Failed run attempts retain captured output when the test log archive is enabled.
