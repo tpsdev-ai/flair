@@ -3,9 +3,12 @@
  * (src/lib/threads-debug-doctor.ts).
  *
  * The check reads `threads.debug` from the instance's saved
- * `<dataDir>/harper-config.yaml`: `true` fails and names the file plus the
- * remedy, `false` or an absent key passes, and an unreadable file is reported
- * as unverified rather than failed. `--fix` rewrites only that value.
+ * `<dataDir>/harper-config.yaml`: OK only when the key is absent, null, or
+ * boolean false; anything else present — `true`, a mapping, a string, a
+ * number — fails and names the file. An unreadable or unparsable file is
+ * unverified, never a fail. `--fix` rewrites only a direct-child `debug: true`
+ * key in place; anything it cannot place is refused with the file's bytes
+ * unchanged.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -14,6 +17,7 @@ import { join } from "node:path";
 import {
   fixThreadsDebug,
   readThreadsDebug,
+  runThreadsDebugFix,
   threadsDebugCheck,
   threadsDebugConfigPath,
 } from "../../src/lib/threads-debug-doctor.ts";
@@ -33,19 +37,19 @@ afterEach(() => {
 });
 
 describe("readThreadsDebug and threadsDebugCheck", () => {
-  test("threads.debug: true reads as true and fails, naming the file and the remedy", () => {
+  test("threads.debug: true reads as boolean true and fails, naming the file and the remedy", () => {
     const { dir, file } = fixture("rootPath: /fixture\nthreads:\n  count: null\n  debug: true\n");
-    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: true });
+    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: { kind: "boolean", value: true } });
     const check = threadsDebugCheck(dir);
     expect(check.status).toBe("fail");
     expect(check.detail).toContain(file);
-    expect(check.remedy).toContain("flair doctor --fix");
-    expect(check.remedy).toContain("a restart applies it");
+    expect(check.detail).toContain("flair doctor --fix");
+    expect(check.detail).toContain("restart Flair to apply it");
   });
 
-  test("threads.debug: false reads as false and passes", () => {
+  test("threads.debug: false reads as boolean false and passes", () => {
     const { dir, file } = fixture("rootPath: /fixture\nthreads:\n  debug: false\n");
-    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: false });
+    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: { kind: "boolean", value: false } });
     const check = threadsDebugCheck(dir);
     expect(check.status).toBe("ok");
     expect(check.detail).toContain(file);
@@ -53,8 +57,44 @@ describe("readThreadsDebug and threadsDebugCheck", () => {
 
   test("an absent threads.debug passes", () => {
     const { dir } = fixture("rootPath: /fixture\nhttp:\n  port: 9926\nthreads:\n  count: null\n");
-    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: undefined });
+    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: { kind: "absent" } });
     expect(threadsDebugCheck(dir).status).toBe("ok");
+  });
+
+  test("a null threads.debug passes", () => {
+    const { dir } = fixture("threads:\n  debug: null\n");
+    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: { kind: "null" } });
+    expect(threadsDebugCheck(dir).status).toBe("ok");
+  });
+
+  test("a mapping under debug: fails, never reads as absent", () => {
+    const { dir } = fixture("threads:\n  debug:\n    port: 9229\n");
+    const read = readThreadsDebug(dir);
+    expect(read.kind).toBe("ok");
+    if (read.kind === "ok") expect(read.value.kind).toBe("other");
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain("a mapping");
+  });
+
+  test("a string under debug: fails, never reads as absent", () => {
+    const { dir } = fixture("threads:\n  debug: \"true\"\n");
+    const read = readThreadsDebug(dir);
+    expect(read.kind).toBe("ok");
+    if (read.kind === "ok") expect(read.value.kind).toBe("other");
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain("a string");
+  });
+
+  test("a number under debug: fails, never reads as absent", () => {
+    const { dir } = fixture("threads:\n  debug: 9229\n");
+    const read = readThreadsDebug(dir);
+    expect(read.kind).toBe("ok");
+    if (read.kind === "ok") expect(read.value.kind).toBe("other");
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain("a number");
   });
 
   test("a missing file and an unreadable file are unverified warnings, never failures", () => {
@@ -95,7 +135,7 @@ describe("fixThreadsDebug", () => {
     expect(fix.changed).toBe(true);
     expect(fix.message).toContain("a restart applies it");
     expect(readFileSync(file, "utf-8")).toBe(before.replace("  debug: true", "  debug: false"));
-    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: false });
+    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: { kind: "boolean", value: false } });
     expect(threadsDebugCheck(dir).status).toBe("ok");
   });
 
@@ -110,5 +150,88 @@ describe("fixThreadsDebug", () => {
     const missingFix = fixThreadsDebug(missing.dir);
     expect(missingFix.changed).toBe(false);
     expect(missingFix.error).toBe("unreadable");
+  });
+
+  test("an invalid YAML file is a warn, never an OK", () => {
+    const { dir } = fixture("threads:\n  debug: [true\n");
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("warn");
+    expect(check.status).not.toBe("ok");
+  });
+
+  test("a scalar or a list document is unreadable, never a pass", () => {
+    const scalar = fixture("just a string");
+    expect(threadsDebugCheck(scalar.dir).status).toBe("warn");
+
+    const list = fixture("- a\n- b\n");
+    expect(threadsDebugCheck(list.dir).status).toBe("warn");
+  });
+
+  test("an inline threads: { debug: true } is refused with the file's bytes unchanged", () => {
+    const before = "threads: { debug: true }\n";
+    const { dir, file } = fixture(before);
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(false);
+    expect(fix.error).toBe("not-located");
+    expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+
+  test("a column-0 comment inside threads: above debug: true is rewritten, no duplicate key", () => {
+    const before = "threads:\n# a comment at column 0\n  debug: true\n";
+    const { dir, file } = fixture(before);
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(true);
+    const after = readFileSync(file, "utf-8");
+    expect(after).toBe("threads:\n# a comment at column 0\n  debug: false\n");
+    expect(after.match(/debug:/g)).toHaveLength(1);
+  });
+
+  test("a debug: nested under a child mapping of threads: is not touched", () => {
+    const before = "threads:\n  count:\n    debug: true\n  debug: true\n";
+    const { dir, file } = fixture(before);
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(true);
+    expect(readFileSync(file, "utf-8")).toBe("threads:\n  count:\n    debug: true\n  debug: false\n");
+  });
+
+  test("a missing debug: key is refused with the file's bytes unchanged, never appended", () => {
+    const before = "threads:\n  count: null\n";
+    const { dir, file } = fixture(before);
+    // The gate refuses before the editor: the value is absent, not true.
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(false);
+    expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+});
+
+describe("runThreadsDebugFix", () => {
+  test("prints ok when the file was rewritten", () => {
+    const { dir } = fixture("threads:\n  debug: true\n");
+    const step = runThreadsDebugFix(dir);
+    expect(step.changed).toBe(true);
+    expect(step.print).toBe("ok");
+  });
+
+  test("prints warn when the fix refused with a fixable error", () => {
+    const { dir } = fixture("threads: { debug: true }\n");
+    const step = runThreadsDebugFix(dir);
+    expect(step.changed).toBe(false);
+    expect(step.error).toBe("not-located");
+    expect(step.print).toBe("warn");
+  });
+
+  test("prints none when the file is missing or unreadable", () => {
+    const missing = fixture();
+    const step = runThreadsDebugFix(missing.dir);
+    expect(step.changed).toBe(false);
+    expect(step.error).toBe("unreadable");
+    expect(step.print).toBe("none");
+  });
+
+  test("prints none when threads.debug is already false", () => {
+    const { dir } = fixture("threads:\n  debug: false\n");
+    const step = runThreadsDebugFix(dir);
+    expect(step.changed).toBe(false);
+    expect(step.print).toBe("none");
   });
 });

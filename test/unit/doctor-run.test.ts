@@ -548,3 +548,70 @@ describe("flair#1693 — launchd plist must not carry HDB_ADMIN_PASSWORD inline"
     expect(run.healthy).toBe(true);
   });
 });
+
+describe("threads-debug — registration and wiring", () => {
+  test("DOCTOR_CHECK_IDS contains threads-debug", () => {
+    expect(DOCTOR_CHECK_IDS).toContain("threads-debug");
+  });
+
+  test("runDoctorChecks fails threads-debug when threads.debug is true, with ctx.dataDir set", () => {
+    const dataDir = join(isoHome, "data");
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, "harper-config.yaml"), "threads:\n  debug: true\n");
+    const run = runDoctorChecks(
+      { homeDir: isoHome, cwd: isoCwd, detectedClientIds: [], launchd: linuxLaunchd, dataDir },
+      { catalogIds: ["threads-debug"] },
+    );
+    const check = run.results.find((r) => r.id === "threads-debug");
+    expect(check?.status).toBe("fail");
+    expect(check?.detail).toContain("flair doctor --fix");
+  });
+
+  test("runDoctorChecks passes threads-debug when threads.debug is false, with ctx.dataDir set", () => {
+    const dataDir = join(isoHome, "data");
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, "harper-config.yaml"), "threads:\n  debug: false\n");
+    const run = runDoctorChecks(
+      { homeDir: isoHome, cwd: isoCwd, detectedClientIds: [], launchd: linuxLaunchd, dataDir },
+      { catalogIds: ["threads-debug"] },
+    );
+    const check = run.results.find((r) => r.id === "threads-debug");
+    expect(check?.status).toBe("pass");
+  });
+
+  test("runDoctorChecks fails threads-debug when threads.debug is true, with only ctx.homeDir", () => {
+    const dataDir = join(isoHome, ".flair", "data");
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, "harper-config.yaml"), "threads:\n  debug: true\n");
+    const run = runDoctorChecks(
+      { homeDir: isoHome, cwd: isoCwd, detectedClientIds: [], launchd: linuxLaunchd },
+      { catalogIds: ["threads-debug"] },
+    );
+    const check = run.results.find((r) => r.id === "threads-debug");
+    expect(check?.status).toBe("fail");
+  });
+
+  test("runDoctorChecks passes threads-debug when threads.debug is false, with only ctx.homeDir", () => {
+    const dataDir = join(isoHome, ".flair", "data");
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, "harper-config.yaml"), "threads:\n  debug: false\n");
+    const run = runDoctorChecks(
+      { homeDir: isoHome, cwd: isoCwd, detectedClientIds: [], launchd: linuxLaunchd },
+      { catalogIds: ["threads-debug"] },
+    );
+    const check = run.results.find((r) => r.id === "threads-debug");
+    expect(check?.status).toBe("pass");
+  });
+
+  test("renderCatalogDoctorLines renders this check's detail with the remedy", () => {
+    const dataDir = join(isoHome, "data");
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, "harper-config.yaml"), "threads:\n  debug: true\n");
+    const run = runDoctorChecks(
+      { homeDir: isoHome, cwd: isoCwd, detectedClientIds: [], launchd: linuxLaunchd, dataDir },
+      { catalogIds: ["threads-debug"] },
+    );
+    const line = renderCatalogDoctorLines(run).find((l) => l.line.includes("thread debugger"));
+    expect(line?.line).toContain("flair doctor --fix");
+  });
+});

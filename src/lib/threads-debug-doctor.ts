@@ -25,20 +25,39 @@ export function threadsDebugConfigPath(dataDir: string): string {
 }
 
 /**
- * The saved `threads.debug` value: `true`, `false`, or `undefined` when the
- * key (or the `threads` section) is absent. An unreadable or unparsable file
- * is its own result — never "absent" and never a pass.
+ * The saved `threads.debug` value: absent (the key or the `threads` section
+ * is missing), null (an explicit null), a boolean, or any other present
+ * value — a mapping, a string, a number, a list. An unreadable or unparsable
+ * file is its own result — never "absent" and never a pass.
  */
+export type ThreadsDebugValue =
+  | { kind: "absent" }
+  | { kind: "null" }
+  | { kind: "boolean"; value: boolean }
+  | { kind: "other"; value: unknown };
+
 export type ThreadsDebugRead =
-  | { kind: "ok"; value: boolean | undefined }
+  | { kind: "ok"; value: ThreadsDebugValue }
   | { kind: "unreadable"; reason: string };
 
-function threadsDebugValue(config: unknown): boolean | undefined {
-  if (config === null || typeof config !== "object" || Array.isArray(config)) return undefined;
+function threadsDebugValue(config: unknown): ThreadsDebugValue {
+  if (config === null || typeof config !== "object" || Array.isArray(config)) return { kind: "absent" };
   const threads = (config as Record<string, unknown>).threads;
-  if (threads === null || typeof threads !== "object" || Array.isArray(threads)) return undefined;
+  if (threads === null || typeof threads !== "object" || Array.isArray(threads)) return { kind: "absent" };
+  if (!("debug" in threads)) return { kind: "absent" };
   const debug = (threads as Record<string, unknown>).debug;
-  return typeof debug === "boolean" ? debug : undefined;
+  if (debug === null || debug === undefined) return { kind: "null" };
+  if (typeof debug === "boolean") return { kind: "boolean", value: debug };
+  return { kind: "other", value: debug };
+}
+
+/** A short description of a non-boolean `threads.debug` value, for the fail detail. */
+function describeValue(value: unknown): string {
+  if (Array.isArray(value)) return "a list";
+  if (value !== null && typeof value === "object") return "a mapping";
+  if (typeof value === "string") return `a string (${JSON.stringify(value)})`;
+  if (typeof value === "number") return `a number (${String(value)})`;
+  return `a ${typeof value}`;
 }
 
 /** Read the saved `threads.debug` from `dataDir`'s Harper configuration. */
@@ -70,9 +89,12 @@ export interface ThreadsDebugCheck {
 }
 
 /**
- * The doctor verdict: `fail` names the file and the remedy when
- * `threads.debug` is `true`; `ok` for `false` or an absent key; `warn`
- * (unverified) when the file cannot be read, never `fail` on a read failure.
+ * The doctor verdict for the saved thread-debugger setting.
+ *
+ * OK only when `threads.debug` is absent, null, or boolean `false`. Any
+ * other present value — `true`, a mapping such as `debug:` with `port: 9229`
+ * under it, a string such as "true", a number — is FAIL. An unreadable or
+ * unparsable file is a warn (unverified), never a fail.
  */
 export function threadsDebugCheck(dataDir: string): ThreadsDebugCheck {
   const path = threadsDebugConfigPath(dataDir);
@@ -80,19 +102,27 @@ export function threadsDebugCheck(dataDir: string): ThreadsDebugCheck {
   if (read.kind === "unreadable") {
     return { status: "warn", detail: `thread debugger state unverified: ${read.reason}` };
   }
-  if (read.value === true) {
+  const value = read.value;
+  if (value.kind === "boolean" && value.value === true) {
     return {
       status: "fail",
-      detail: `${path} sets threads.debug to true`,
-      remedy: "flair doctor --fix, then a restart applies it",
+      detail: `${path} sets threads.debug to true; run flair doctor --fix, then restart Flair to apply it`,
+    };
+  }
+  if (value.kind === "other") {
+    return {
+      status: "fail",
+      detail: `${path} sets threads.debug to ${describeValue(value.value)}; edit the file so threads.debug is false or absent, then restart Flair to apply it`,
     };
   }
   return {
     status: "ok",
     detail:
-      read.value === false
+      value.kind === "boolean" && value.value === false
         ? `${path} sets threads.debug to false`
-        : `${path} does not set threads.debug`,
+        : value.kind === "null"
+          ? `${path} sets threads.debug to null`
+          : `${path} does not set threads.debug`,
   };
 }
 
@@ -106,8 +136,11 @@ export interface ThreadsDebugFixResult {
 
 /**
  * Set `threads.debug` to `false` in `dataDir`'s Harper configuration. The
- * edit replaces only that value (or inserts the `debug` key into an existing
- * `threads` section); every other byte of the file is unchanged.
+ * edit rewrites only a `debug:` key at the `threads` section's direct child
+ * indent; every other byte of the file is unchanged. When no such key can be
+ * rewritten in place — the section is inline, empty, or the key is absent or
+ * nested — the fix refuses and the file is left byte-for-byte as it was: it
+ * never appends a second `debug:` key.
  */
 export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   const path = threadsDebugConfigPath(dataDir);
@@ -115,7 +148,7 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   if (read.kind === "unreadable") {
     return { changed: false, path, message: read.reason, error: "unreadable" };
   }
-  if (read.value !== true) {
+  if (read.value.kind !== "boolean" || read.value.value !== true) {
     return { changed: false, path, message: `${path} does not set threads.debug to true` };
   }
   let text: string;
@@ -134,7 +167,8 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   } catch {
     return { changed: false, path, message: `the edit to ${path} did not parse`, error: "unparsable" };
   }
-  if (threadsDebugValue(reparsed) !== false) {
+  const reparsedValue = threadsDebugValue(reparsed);
+  if (reparsedValue.kind !== "boolean" || reparsedValue.value !== false) {
     return { changed: false, path, message: `the edit to ${path} did not turn threads.debug off`, error: "not-located" };
   }
   try {
@@ -147,18 +181,16 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
 
 /**
  * The file text with `threads.debug` set to `false`, or null when the key is
- * not in a form this edit can change. Only the value (or one inserted line)
- * differs from `text`; comments, quoting style elsewhere and line endings are
- * preserved.
+ * not in a form this edit can change. Only the value differs from `text`;
+ * comments, quoting style elsewhere and line endings are preserved. A `debug:`
+ * key at a deeper indent (nested under a child mapping) is never rewritten,
+ * and no `debug:` key is ever appended — a key that cannot be rewritten in
+ * place means the whole edit is refused.
  */
 function setThreadsDebugFalse(text: string): string | null {
   const lines = text.split("\n");
   const threadsIndex = lines.findIndex((line) => /^threads\s*:/.test(line));
-  if (threadsIndex === -1) {
-    // No `threads` section: add one, keeping the file's final newline.
-    const prefix = text.length === 0 || text.endsWith("\n") ? "" : "\n";
-    return `${text}${prefix}threads:\n  debug: false\n`;
-  }
+  if (threadsIndex === -1) return null;
 
   const header = lines[threadsIndex];
   const afterColon = header.slice(header.indexOf(":") + 1).trim();
@@ -168,35 +200,55 @@ function setThreadsDebugFalse(text: string): string | null {
     return null;
   }
 
-  // The block runs until the next line that is non-blank and not indented.
+  // The block runs until the next line that is non-blank, non-comment, and not
+  // indented. Comment lines inside the block are skipped, never a boundary.
   let blockEnd = lines.length;
   for (let i = threadsIndex + 1; i < lines.length; i += 1) {
     const line = lines[i];
     if (line.trim() === "") continue;
+    if (/^\s*#/.test(line)) continue;
     if (!/^\s/.test(line)) {
       blockEnd = i;
       break;
     }
   }
 
-  // A direct `debug:` key at the section's own child indent.
+  // The block's direct child indent: the indent of its first non-blank,
+  // non-comment line. An empty block has no direct child to rewrite.
+  let indent = "";
   for (let i = threadsIndex + 1; i < blockEnd; i += 1) {
-    const match = /^(\s*debug\s*:\s*)([^\s#]+)(.*)$/.exec(lines[i]);
-    if (match) {
-      const nextValue = /^true$/i.test(match[2]) ? "false" : match[2];
-      lines[i] = `${match[1]}${nextValue}${match[3]}`;
+    const line = lines[i];
+    if (line.trim() === "") continue;
+    if (/^\s*#/.test(line)) continue;
+    indent = /^(\s+)/.exec(line)?.[1] ?? "";
+    break;
+  }
+  if (indent === "") return null;
+
+  // Rewrite only a `debug:` key at the block's direct child indent.
+  for (let i = threadsIndex + 1; i < blockEnd; i += 1) {
+    if (!lines[i].startsWith(indent)) continue;
+    const match = /^debug\s*:\s*([^\s#]+)(.*)$/.exec(lines[i].slice(indent.length));
+    if (match && /^true$/i.test(match[1])) {
+      lines[i] = `${indent}debug: false${match[2]}`;
       return lines.join("\n");
     }
   }
 
-  // No `debug` key: insert one at the end of the section, using the indent of
-  // its first child (two spaces when the section is empty).
-  let indent = "  ";
-  for (let i = threadsIndex + 1; i < blockEnd; i += 1) {
-    if (lines[i].trim() === "") continue;
-    indent = /^(\s+)/.exec(lines[i])?.[1] ?? indent;
-    break;
-  }
-  lines.splice(blockEnd, 0, `${indent}debug: false`);
-  return lines.join("\n");
+  // No direct-child `debug:` key this edit can place: refuse, never append.
+  return null;
+}
+
+/**
+ * The `--fix` step for the thread-debugger check, as the doctor command should
+ * print it: `print` is "ok" when the file was rewritten, "warn" when the fix
+ * refused with a fixable error, and "none" when there is nothing to say — a
+ * missing or unreadable file is the check's own unverified warning, not a fix
+ * failure, and a file that is already off has nothing to fix.
+ */
+export function runThreadsDebugFix(dataDir: string): ThreadsDebugFixResult & { print: "ok" | "warn" | "none" } {
+  const fix = fixThreadsDebug(dataDir);
+  if (fix.changed) return { ...fix, print: "ok" };
+  if (fix.error && fix.error !== "unreadable") return { ...fix, print: "warn" };
+  return { ...fix, print: "none" };
 }

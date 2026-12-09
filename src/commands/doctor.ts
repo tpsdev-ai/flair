@@ -23,7 +23,7 @@ import { agentHomeEndpoint, readAgentHomeRows, resolveTargetInstanceIdentity } f
 import { describeInstructionEventImpostors, readInstructionEventTables } from "../lib/instruction-event-doctor.js";
 import { describeLiveSkillTombstones, readSkillTombstoneTables } from "../lib/skill-tombstone-doctor.js";
 import { MQTT_CONFIGURATION_NOTE, mqttListenerSection, readInstanceConfiguration } from "../lib/mqtt-listener-doctor.js";
-import { fixThreadsDebug } from "../lib/threads-debug-doctor.js";
+import { runThreadsDebugFix } from "../lib/threads-debug-doctor.js";
 import { readAgentRoster } from "../lib/agent-roster.js";
 import { flairConfigYamlCandidates, readPortFromYamlFile, resolveFlairConfigYaml } from "../lib/doctor-config-path.js";
 import { collectFederationEnv, describeFederationDriverFinding, federationPeersConfigured, loadYamlDoc } from "../lib/doctor-federation-driver.js";
@@ -2131,9 +2131,9 @@ program
     // The thread-debugger check's fix edits the saved harper-config.yaml; run
     // it before the post-fix catalog run so that run reads the new value.
     if (autoFix && !dryRun) {
-      const threadsDebugFix = fixThreadsDebug(defaultDataDir());
-      if (threadsDebugFix.changed) console.log(`  ${render.icons.ok} ${threadsDebugFix.message}`);
-      else if (threadsDebugFix.error && threadsDebugFix.error !== "unreadable") console.log(`  ${render.icons.warn} ${threadsDebugFix.message}`);
+      const threadsDebugFix = runThreadsDebugFix(defaultDataDir());
+      if (threadsDebugFix.print === "ok") console.log(`  ${render.icons.ok} ${threadsDebugFix.message}`);
+      else if (threadsDebugFix.print === "warn") console.log(`  ${render.icons.warn} ${threadsDebugFix.message}`);
     }
     const catalogAfter = autoFix ? runDoctorChecks(doctorCtx, { catalogIds: doctorCatalogIds }) : catalogBefore;
     const catalogDelta = catalogIssueDelta(catalogBefore, catalogAfter);
