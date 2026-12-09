@@ -328,8 +328,8 @@ function checkSuite(copyRoot, suite) {
   if (!stat.isFile()) fail("E_SUITE", `suite is not a regular file: ${suite}`);
 }
 
-function checkEntryPaths(entry, copyRoot, { source = true } = {}) {
-  if (source) checkSourcePath(copyRoot, entry.file);
+function checkEntryPaths(entry, copyRoot) {
+  checkSourcePath(copyRoot, entry.file);
   checkSuite(copyRoot, entry.suite);
 }
 
@@ -536,7 +536,7 @@ function mutateOnce(text, oldText, newText, entryId) {
 }
 
 function runTestPhase(entry, copy, env, junitPath, timeoutMs) {
-  checkEntryPaths(entry, copy, { source: false });
+  checkEntryPaths(entry, copy);
   const filter = `^${escapeRegExp(entry.test)}$`;
   return spawn(
     ["bun", "test", entry.suite, "-t", filter, "--reporter=junit", `--reporter-outfile=${junitPath}`],

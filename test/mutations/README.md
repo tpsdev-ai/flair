@@ -51,8 +51,8 @@ Unknown fields at either level are refused. Every field is required.
 | `test` | see the name-filter rule below |
 | `expect` | at least 12 characters; must appear in the target failure message |
 
-The `suite` check runs on the entry copy immediately before each suite run; the
-mutation write checks the `file` and `suite` paths.
+The `file` and `suite` checks run on the entry copy immediately before each
+suite run and before the mutation write.
 
 ## Name-filter rule
 
