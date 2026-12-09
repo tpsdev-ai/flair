@@ -53,6 +53,7 @@ import { resolve } from "node:path";
 import { homedir } from "node:os";
 import { setImmediate as yieldToRequests } from "node:timers/promises";
 import { annotatedCallerIsAdmin, allowVerified } from "./agent-auth.js";
+import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { patchRecord } from "./table-helpers.js";
 import { withMemoryWriteLockOnce } from "./memory-write-lock.js";
 import { verifyCommittedFields } from "./write-back.js";
@@ -120,8 +121,9 @@ export class ReflectMemories extends Resource {
     const ctx = (this as any).getContext?.();
     const request = ctx?.request ?? ctx;
     const actorId: string | undefined = request?.tpsAgent;
-    const callerIsAdmin: boolean = request?.tpsAgentIsAdmin === true
-      || (await annotatedCallerIsAdmin(request));
+    const callerIsAdmin = request?.tpsAgentIsAdmin === true
+      || (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)));
+    if (callerIsAdmin instanceof Response) return callerIsAdmin;
 
     // Same actor rules for both modes (spec §3A item 9) — resolved once via
     // the shared, tested helper before either branch runs.

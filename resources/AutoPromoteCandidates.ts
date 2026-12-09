@@ -66,6 +66,7 @@ import { txnPausePoint } from "./txn-pause-point.js";
 import { randomUUID } from "node:crypto";
 import { Resource, databases, logger } from "harper";
 import { annotatedCallerIsAdmin, allowVerified } from "./agent-auth.js";
+import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { resolveReflectActor } from "./memory-reflect-lib.js";
 import { agentContext } from "./in-process.js";
 import {
@@ -276,8 +277,9 @@ export class AutoPromoteCandidates extends Resource {
     const ctx = (this as any).getContext?.();
     const request = ctx?.request ?? ctx;
     const actorId: string | undefined = request?.tpsAgent;
-    const callerIsAdmin: boolean =
-      request?.tpsAgentIsAdmin === true || (await annotatedCallerIsAdmin(request));
+    const callerIsAdmin =
+      request?.tpsAgentIsAdmin === true || (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)));
+    if (callerIsAdmin instanceof Response) return callerIsAdmin;
 
     const actorResolution = resolveReflectActor({ bodyAgentId, actorId, callerIsAdmin });
     if (actorResolution.error) {

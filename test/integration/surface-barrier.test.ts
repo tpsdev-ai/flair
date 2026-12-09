@@ -12,6 +12,7 @@
 // Presence's own fallback, native MCP's mapped-principal check) are decided
 // directly in test/unit/principal-policy.test.ts.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { HARPER_STARTUP_BUDGET_MS, HARPER_STOP_BUDGET_MS, stopHarper } from "../helpers/harper-lifecycle";
 import { assertOwnInstance } from "../helpers/own-harper-instance";
 import { MqttClient, MQTT_REASON } from "../helpers/mqtt-client";
@@ -30,6 +31,7 @@ const FAULTS = [
   { name: "presence", layer: "presence-annotated" },
   { name: "public", layer: "public-operation" },
   { name: "subscribe", layer: "resource-subscribe" },
+  { name: "admin", layer: "admin-classification" },
 ] as const;
 
 let f: BarrierFixture | undefined;
@@ -354,15 +356,46 @@ describe("availability: a failed policy read is a retryable refusal at each bran
     await expectUnavailable(a, p.id, before, "presence-annotated");
   });
 
-  test("fault:rest:public-operation fails closed to the anonymous answer", async () => {
+  test("fault:rest:public-operation answers the retryable refusal and dispatches no handler", async () => {
+    // Token revocation is a public operation whose handler leaves a trace: it marks the token revoked.
     const x = fx();
     const p = x.faults.public;
-    const anonymous = await x.send("GET", "/Health", {});
+    const token = `barrier-revoke-${x.sfx}`;
+    const id = `tok-barrier-${x.sfx}`;
+    const at = new Date().toISOString();
+    await x.ops({ operation: "insert", database: "flair", table: "OAuthToken", records: [{ id, tokenHash: createHash("sha256").update(token).digest("hex"), tokenType: "access", clientId: "barrier-client", principalId: x.legacy.id, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), createdAt: at }] });
+    const revokedAt = async () => (await x.ops({ operation: "search_by_id", database: "flair", table: "OAuthToken", ids: [id], get_attributes: ["id", "revokedAt"] }))?.[0]?.revokedAt ?? null;
     const before = x.layers(p.id).length;
-    const a = await rest(p, "harper-token", "GET", "/Health");
-    expect(a.status).toBe(anonymous.status);
-    expect(await x.settledLayers(p.id, before)).toEqual(["public-operation"]);
-    expect(x.lines(p.id).slice(before)[0]).toContain("reason=lookup-failed retryable=503");
+    const a = await rest(p, "harper-token", "POST", "/OAuthRevoke", { token });
+    expect(a.text).toBe(UNAVAILABLE_BODY);
+    await expectUnavailable(a, p.id, before, "public-operation");
+    expect(await revokedAt()).toBe(null);
+    // Control: the same request with no credential reaches the handler, which marks the token revoked.
+    const anonymous = await x.send("POST", "/OAuthRevoke", {}, { token });
+    expect(anonymous.status).toBe(200);
+    expect(await revokedAt()).not.toBe(null);
+  });
+
+  test("fault:rest:admin-classification answers the retryable refusal, not the ordinary 403", async () => {
+    // POST /MemoryReindex decides admin status from the caller's Agent row when the gate did not
+    // decide it on a verified row: here, a super_user Basic credential the gate annotated.
+    const x = fx();
+    const role = `barrier_su_admin_${x.sfx}`;
+    await x.ops({ operation: "add_role", role, permission: { super_user: true } });
+    const p = x.faults.admin;
+    await x.ops({ operation: "alter_user", username: p.id, role });
+    // Control: a super_user whose Agent row is read and names no administrator gets the ordinary 403.
+    const l = await x.addParty("adm-l", "agent", role);
+    const lBefore = x.layers(l.id).length;
+    const control = await rest(l, "basic", "POST", "/MemoryReindex", { dryRun: true });
+    expect({ status: control.status, body: control.text }).toEqual({ status: 403, body: JSON.stringify({ error: "forbidden: admin required" }) });
+    await wait(300);
+    expect(x.layers(l.id).slice(lBefore)).toEqual([]);
+    // The same request whose admin-classification read fails: the retryable refusal.
+    const before = x.layers(p.id).length;
+    const a = await rest(p, "basic", "POST", "/MemoryReindex", { dryRun: true });
+    expect(a.text).toBe(UNAVAILABLE_BODY);
+    await expectUnavailable(a, p.id, before, "admin-classification");
   });
 
   test("fault:ws:post-auth-harper-token closes with the retryable refusal, not the dormant close", async () => {

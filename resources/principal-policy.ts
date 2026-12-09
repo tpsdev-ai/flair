@@ -186,9 +186,9 @@ export async function requirePrincipalPolicy(
   return refuse(principalId, opts.layer, cls.reason);
 }
 
-/** Log and return a refusal the caller decided itself (the same log line as a policy refusal). */
-export function refusePrincipal(principalId: string, layer: string, reason: PrincipalPolicyRefusal["principalPolicy"]): PrincipalPolicyRefusal {
-  return (refuse(principalId, layer, reason) as { ok: false; refusal: PrincipalPolicyRefusal }).refusal;
+/** Log and return a refusal the caller decided itself (the same log line as a policy refusal; `error` is a failed read's error). */
+export function refusePrincipal(principalId: string, layer: string, reason: PrincipalPolicyRefusal["principalPolicy"], error?: unknown): PrincipalPolicyRefusal {
+  return (refuse(principalId, layer, reason, error) as { ok: false; refusal: PrincipalPolicyRefusal }).refusal;
 }
 
 function refuse(principalId: string, layer: string, reason: PrincipalPolicyRefusal["principalPolicy"], error?: unknown): PrincipalPolicyDecision {
@@ -255,6 +255,22 @@ export function answerPolicyUnavailable<T>(request: unknown, response: T): T | R
   const status = (response as { status?: unknown } | null | undefined)?.status;
   if (!refusal || (status !== 401 && status !== 403)) return response;
   return principalPolicyResponse(refusal);
+}
+
+/**
+ * A resource handler's decision that reads the principal record itself
+ * (resources/agent-auth.ts annotatedCallerIsAdmin): the decision, or, when it
+ * throws a policy refusal, that refusal's REST answer (principalPolicyResponse)
+ * for the handler to return before doing anything else. Any other error is
+ * rethrown.
+ */
+export async function policyDecisionOrAnswer<T>(decision: Promise<T>): Promise<T | Response> {
+  try {
+    return await decision;
+  } catch (err) {
+    if (isPrincipalPolicyRefusal(err)) return principalPolicyResponse(err);
+    throw err;
+  }
 }
 
 /** The REST answer for a refusal: its HTTP status and the JSON `{error, message}` body; Retry-After on a failed read. */

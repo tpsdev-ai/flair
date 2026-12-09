@@ -34,6 +34,7 @@ async function deletePointerRowOrThrow(memoryId: string, ctx: any): Promise<void
   await table.delete(memoryId, ctx);
 }
 import { annotatedCallerIsAdmin } from "./agent-auth.js";
+import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { noteMemoryUpsert, noteMemoryDelete } from "./bm25-index-service.js";
 import { stripUndeclaredMemoryAttributes } from "./memory-declared-attributes.js";
 import { withOwnedTransaction } from "./request-transaction.js";
@@ -124,8 +125,9 @@ export class MemoryMaintenance extends Resource {
     const ctx = (this as any).getContext?.();
     const request = ctx?.request ?? ctx;
     const actorId: string | undefined = request?.tpsAgent;
-    const callerIsAdmin: boolean = request?.tpsAgentIsAdmin === true
-      || (await annotatedCallerIsAdmin(request));
+    const callerIsAdmin = request?.tpsAgentIsAdmin === true
+      || (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)));
+    if (callerIsAdmin instanceof Response) return callerIsAdmin;
 
     // Scope rules:
     //   - Admin can pass agentId to maintain a specific agent (or omit the

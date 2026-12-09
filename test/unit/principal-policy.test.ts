@@ -41,7 +41,7 @@ mock.module("harper", () => ({
 
 const policy = await import("../../resources/principal-policy.ts");
 const { agentIsAdmin, agentRecordIsAdmin } = await import("../../resources/agent-admin.ts");
-const { resolveAgentAuth, isAdmin } = await import("../../resources/agent-auth.ts");
+const { resolveAgentAuth, isAdmin, annotatedCallerIsAdmin } = await import("../../resources/agent-auth.ts");
 import { agentContext, adminContext } from "../../resources/in-process.ts";
 
 const {
@@ -244,7 +244,7 @@ describe("the principal policy's decision", () => {
     expect(rawPolicyLines.slice(-1)[0]).toBe('[flair] principal policy refused: layer=unit principal="x" reason=lookup-failed retryable=503 error="read failed"');
     // A failed read is not absence for the admin decision either: configured ids do not admit it.
     process.env.FLAIR_ADMIN_AGENTS = "configured-admin";
-    expect(await withFailingAgentReads(() => isAdmin("configured-admin"))).toBe(false);
+    await expect(withFailingAgentReads(() => isAdmin("configured-admin"))).rejects.toMatchObject({ code: PRINCIPAL_POLICY_UNAVAILABLE, statusCode: 503 });
     expect(await isAdmin("configured-admin")).toBe(true);
   });
 
@@ -806,18 +806,22 @@ describe("availability: fault witness per enforcing branch", () => {
     expectLayers(["harper-token"]);
   });
 
-  test("fault:public-operation fails closed to the anonymous request and logs one line", async () => {
+  test("fault:public-operation answers the retryable refusal and dispatches no handler", async () => {
     seed(LEGACY, "agent");
     let seen: any = null;
-    const req = request({ url: "/Health", method: "GET", authorization: "Bearer harper.jwt.token" });
-    const res = await withFailingAgentReads(async () => {
+    const viaChain = async (user: any) => {
       const mw = await gate();
       const post = await postAuth();
-      return mw(req, (r: any) => { r.user = plainUser(LEGACY); return post(r, (x: any) => { seen = x; return next(x); }); });
-    });
-    expect(res.status).toBe(200);
-    expect({ anonymous: seen?.tpsAnonymous, user: seen?.user, authorization: seen?.headers.get("authorization") }).toEqual({ anonymous: true, user: undefined, authorization: null });
-    expectLayers(["public-operation"]);
+      return mw(request({ url: "/Health", method: "GET", authorization: "Bearer harper.jwt.token" }), (r: any) => { r.user = user; return post(r, (x: any) => { seen = x; return next(x); }); });
+    };
+    const n = nextCalls;
+    const res = await withFailingAgentReads(() => viaChain(plainUser(LEGACY)));
+    expect({ status: res.status, dispatched: seen !== null }).toEqual({ status: 503, dispatched: false });
+    await expectUnavailableRest(res, n, "public-operation");
+    // Control: a principal with no stored record keeps its identity on the public operation.
+    expect((await viaChain(plainUser("no-record"))).status).toBe(200);
+    expect({ anonymous: seen?.tpsAnonymous, user: seen?.user?.username, authorization: seen?.headers.get("authorization") }).toEqual({ anonymous: undefined, user: "no-record", authorization: "Bearer harper.jwt.token" });
+    expectLayers([]);
   });
 
   test("fault:resolver-annotated, resolver-harper-user (in-process and stream actions)", async () => {
@@ -845,10 +849,31 @@ describe("availability: fault witness per enforcing branch", () => {
     expectLayers(["resource-subscribe"]);
   });
 
-  test("fault:admin-classification — a failed read is not an administrator, configured ids included", async () => {
+  test("fault:admin-classification — a failed read is the retryable refusal, configured ids included", async () => {
     process.env.FLAIR_ADMIN_AGENTS = "configured-admin";
-    expect(await withFailingAgentReads(() => isAdmin("configured-admin"))).toBe(false);
+    const refusal = { code: "principal_policy_unavailable", statusCode: 503, principalPolicy: "lookup-failed", message: PRINCIPAL_POLICY_UNAVAILABLE_MESSAGE };
+    await expect(withFailingAgentReads(() => isAdmin("configured-admin"))).rejects.toMatchObject(refusal);
+    expectLayers(["admin-classification"]);
+    expect(rawPolicyLines.slice(-1)[0]).toBe('[flair] principal policy refused: layer=admin-classification principal="configured-admin" reason=lookup-failed retryable=503 error="test: the Agent read failed"');
+    // A caller's annotatedCallerIsAdmin propagates it; the handler answers it as the REST refusal, never false.
+    const req = { tpsAgent: "configured-admin", tpsAgentIsAdmin: true };
+    await expect(withFailingAgentReads(() => annotatedCallerIsAdmin(req))).rejects.toMatchObject(refusal);
+    expectLayers(["admin-classification"]);
+    const answered = await withFailingAgentReads(() => policy.policyDecisionOrAnswer(annotatedCallerIsAdmin(req)));
+    expect(answered instanceof Response).toBe(true);
+    const res = answered as Response;
+    expect({ status: res.status, retry: res.headers.get("retry-after"), body: JSON.parse(await res.text()) })
+      .toEqual({ status: 503, retry: RA, body: { error: "principal_policy_unavailable", message: PRINCIPAL_POLICY_UNAVAILABLE_MESSAGE } });
+    expectLayers(["admin-classification"]);
+    // An absent row keeps the configured ids' decision; a decision that is read passes through unchanged.
     expect(await isAdmin("configured-admin")).toBe(true);
+    expect(await isAdmin("not-configured")).toBe(false);
+    expect(await policy.policyDecisionOrAnswer(annotatedCallerIsAdmin(req))).toBe(true);
+    expect(await policy.policyDecisionOrAnswer(annotatedCallerIsAdmin({ tpsAgent: "not-configured" }))).toBe(false);
+    expectLayers([]);
+    // An error that is not a policy refusal is rethrown.
+    const other = new Error("not a policy refusal");
+    await expect(policy.policyDecisionOrAnswer(Promise.reject(other))).rejects.toBe(other);
   });
 });
 

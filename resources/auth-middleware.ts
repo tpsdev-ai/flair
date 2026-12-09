@@ -14,7 +14,7 @@ import { agentIsAdmin, isPrincipalDeactivated, FLAIR_AGENT_USERNAME, readCredent
 import { WINDOW_MS, importEd25519Key, b64ToArrayBuffer, parseTpsEd25519Header } from "./ed25519-auth.js";
 import { BASIC_AUTH_HEADER_RE, parseBasicAuthHeader } from "./basic-auth-header.js";
 import { isKnownAgentReplay, claimAgentNonce } from "./replay-store.js";
-import { answerPolicyUnavailable, classifyPrincipalRecord, requirePrincipalPolicy, principalPolicyLogLine, principalPolicyResponse, testPolicyReadFault } from "./principal-policy.js";
+import { answerPolicyUnavailable, classifyPrincipalRecord, refusePrincipal, requirePrincipalPolicy, principalPolicyResponse, testPolicyReadFault } from "./principal-policy.js";
 import { isForbiddenOwnerMutation, ownerMutationRefusal, resolveGuardedRecord, resolveGuardedRecordById } from "./record-owner-guard.js";
 import { routeWithHarper, type HarperRoute } from "./harper-routing.js";
 import { checkHttpRateLimit } from "./rate-limit.js";
@@ -612,20 +612,21 @@ function anonymizeRequest(request: any): void {
 }
 
 /**
- * True iff the principal policy would refuse `principal` (a surface or
- * unrecognised kind), or its record could not be read. A principal with no
- * record (an operator or bootstrap Harper user) keeps its identity, as on any
- * other path. A public operation is answered, not refused, so only a failed
- * read is logged (its one policy line).
+ * The principal policy on a public operation. True iff the policy would refuse
+ * `principal` (a surface or unrecognised kind) on the record it read: the
+ * public operation answers it as the anonymous request, with no refusal and no
+ * log line. A principal with no record (an operator or bootstrap Harper user)
+ * keeps its identity, as on any other path. A read that fails returns the
+ * retryable refusal (503 with Retry-After, logged on one line), which the
+ * request is answered with before any handler.
  */
-async function refusedOnPublicOperation(principal: string): Promise<boolean> {
+async function refusedOnPublicOperation(principal: string): Promise<boolean | Response> {
   let record: unknown;
   try {
     if (testPolicyReadFault("public-operation", principal)) throw new Error("test-only fault: the principal policy read failed");
     record = await readAgentRow(principal);
   } catch (error) {
-    console.error(principalPolicyLogLine(principal, "public-operation", "lookup-failed", error));
-    return true;
+    return principalPolicyResponse(refusePrincipal(principal, "public-operation", "lookup-failed", error));
   }
   const cls = classifyPrincipalRecord(record);
   return !cls.allowed && cls.reason !== "missing";
@@ -674,8 +675,11 @@ server.http(async (request: any, nextLayer: any) => {
     const principal = harperAuthenticatedUser(request);
     if (principal !== null && request._flairPublicOperation === true) {
       // A public operation answers a principal the policy would refuse as the
-      // anonymous request it then is (K&S D2'): no refusal, no log line.
-      if (await refusedOnPublicOperation(principal)) anonymizeRequest(request);
+      // anonymous request it then is (K&S D2'): no refusal, no log line. A
+      // failed read is the retryable refusal.
+      const refused = await refusedOnPublicOperation(principal);
+      if (refused instanceof Response) return refused;
+      if (refused) anonymizeRequest(request);
     } else if (principal !== null) {
       const header: string = request.headers?.get?.("authorization") || request.headers?.asObject?.authorization || "";
       const layer = BASIC_AUTH_HEADER_RE.test(header) ? "harper-user" : header ? "harper-token" : "harper-session";

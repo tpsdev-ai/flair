@@ -83,12 +83,15 @@ export const BRANCHES: Record<string, Branch> = {
     claim: "E2/E3",
     layers: ["public-operation"],
     anchors: [
-      { file: AM, text: "if (await refusedOnPublicOperation(principal)) anonymizeRequest(request);" },
+      { file: AM, text: "const refused = await refusedOnPublicOperation(principal);" },
+      { file: AM, text: "if (refused instanceof Response) return refused;" },
+      { file: AM, text: "if (refused) anonymizeRequest(request);" },
+      { file: AM, text: 'return principalPolicyResponse(refusePrincipal(principal, "public-operation", "lookup-failed", error));' },
       { file: AM, text: "function anonymizeRequest(request: any): void {" },
     ],
     tests: [
-      u("boundary:post-auth-public-operation"), u("boundary:public-operation-answers-as-anyone"), u("fault:public-operation fails closed to the anonymous request and logs one line"),
-      r("barrier:public:ed25519-anonymized"), r("barrier:public:harper-token-anonymized"), r("fault:rest:public-operation fails closed to the anonymous answer"),
+      u("boundary:post-auth-public-operation"), u("boundary:public-operation-answers-as-anyone"), u("fault:public-operation answers the retryable refusal and dispatches no handler"),
+      r("barrier:public:ed25519-anonymized"), r("barrier:public:harper-token-anonymized"), r("fault:rest:public-operation answers the retryable refusal and dispatches no handler"),
     ],
   },
   "post-auth": {
@@ -210,13 +213,22 @@ export const BRANCHES: Record<string, Branch> = {
   },
   "admin-classification": {
     claim: "E8",
-    layers: [],
+    layers: ["admin-classification"],
     anchors: [
       { file: "resources/agent-admin.ts", text: "if (isSurfaceRecord(row)) return false;" },
       { file: "resources/agent-admin.ts", text: "if (isSurfaceRecord(record)) return false;" },
       { file: AA, text: "export async function isAdmin(agentId: string): Promise<boolean> {" },
+      { file: AA, text: 'throw refusePrincipal(agentId, ADMIN_CLASSIFICATION_LAYER, "lookup-failed", error);' },
+      { file: PP, text: "export async function policyDecisionOrAnswer<T>(" },
+      // Every handler that consults annotatedCallerIsAdmin answers its refusal through policyDecisionOrAnswer.
+      ...["Memory", "MemoryReindex", "MemoryReflect", "MemoryConsolidate", "AutoPromoteCandidates", "MemoryMaintenance"].map((name) => ({
+        file: `resources/${name}.ts`, text: "policyDecisionOrAnswer(annotatedCallerIsAdmin(request))",
+      })),
     ],
-    tests: [u("policy:surface-never-admin"), u("fault:admin-classification — a failed read is not an administrator, configured ids included")],
+    tests: [
+      u("policy:surface-never-admin"), u("fault:admin-classification — a failed read is the retryable refusal, configured ids included"),
+      r("fault:rest:admin-classification answers the retryable refusal, not the ordinary 403"),
+    ],
   },
   "write-boundaries": {
     claim: "E5 (boundaries)",

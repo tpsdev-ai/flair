@@ -18,6 +18,7 @@
 
 import { Resource, databases } from "harper";
 import { annotatedCallerIsAdmin, allowVerified } from "./agent-auth.js";
+import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { evaluate, parseDuration, type Suggestion, type Candidate } from "./memory-consolidate-lib.js";
 import { applyHitStats } from "./hit-tracking.js";
 
@@ -38,8 +39,9 @@ export class ConsolidateMemories extends Resource {
     const ctx = (this as any).getContext?.();
     const request = ctx?.request ?? ctx;
     const actorId: string | undefined = request?.tpsAgent;
-    const callerIsAdmin: boolean = request?.tpsAgentIsAdmin === true
-      || (await annotatedCallerIsAdmin(request));
+    const callerIsAdmin = request?.tpsAgentIsAdmin === true
+      || (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)));
+    if (callerIsAdmin instanceof Response) return callerIsAdmin;
 
     if (!bodyAgentId && !actorId) {
       return new Response(JSON.stringify({ error: "agentId required" }), { status: 400 });

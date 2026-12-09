@@ -23,7 +23,7 @@ import { agentIsAdmin } from "./agent-admin.js";
 import { isPrincipalDeactivated } from "../src/lib/principal-status.js";
 import { isProtocolLayerContext } from "./protocol-context.js";
 import { isDeliberateInternalVerdict } from "./internal-authority.js";
-import { isRetryablePolicyRefusal, noteRetryAfter, requirePrincipalPolicy, type PrincipalPolicyRefusal } from "./principal-policy.js";
+import { isRetryablePolicyRefusal, noteRetryAfter, refusePrincipal, requirePrincipalPolicy, testPolicyReadFault, type PrincipalPolicyRefusal } from "./principal-policy.js";
 
 /**
  * Shared Harper user that verified Ed25519 agents resolve to (least-privilege
@@ -109,18 +109,24 @@ export async function readCredentialedPrincipal(
  */
 export { agentIsAdmin };
 
+/** The layer a failed admin-classification read is logged under. */
+const ADMIN_CLASSIFICATION_LAYER = "admin-classification";
+
 /**
  * The admin decision for an agent id when no row is in hand: reads the agent's
  * Agent row now and applies {@link agentIsAdmin}. Nothing is kept between
- * calls. A read that fails is not an admin: a failed read never falls back to
- * the configured ids.
+ * calls. An absent row leaves the configured ids to decide. A read that fails
+ * throws the retryable policy refusal (503 `principal_policy_unavailable`),
+ * logged once at layer `admin-classification`; it never falls back to the
+ * configured ids.
  */
 export async function isAdmin(agentId: string): Promise<boolean> {
   let row: unknown;
   try {
+    if (testPolicyReadFault(ADMIN_CLASSIFICATION_LAYER, agentId)) throw new Error("test-only fault: the principal policy read failed");
     row = await (databases as any).flair.Agent.get(agentId);
-  } catch {
-    return false;
+  } catch (error) {
+    throw refusePrincipal(agentId, ADMIN_CLASSIFICATION_LAYER, "lookup-failed", error);
   }
   return agentIsAdmin(agentId, row ?? null);
 }
@@ -151,7 +157,9 @@ function refusalFor(context: any, refusal: PrincipalPolicyRefusal): PrincipalPol
  *   - Any other annotated caller (a Basic credential the gate annotated, an
  *     in-process agentContext()/adminContext(), an MCP tool context built from
  *     them) is decided by {@link isAdmin}: its Agent row read now, plus the
- *     configured ids. Its `tpsAgentIsAdmin` is not consulted here.
+ *     configured ids. Its `tpsAgentIsAdmin` is not consulted here. A failed
+ *     read throws isAdmin's retryable policy refusal; a handler answers it
+ *     through policyDecisionOrAnswer (resources/principal-policy.ts).
  *   - A request with no `tpsAgent` is not an admin here.
  *
  * All three are properties of the request object, never headers. On an HTTP
