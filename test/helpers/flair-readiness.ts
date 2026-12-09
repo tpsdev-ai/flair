@@ -5,9 +5,9 @@ export interface HttpPortOwnerCheck {
   unavailableDetail?: string;
 }
 
-// `acceptedRouteRefusal` names the one 503 error a caller configured Flair to answer every route with
-// (two workers without FLAIR_MULTI_WORKER_UNSAFE: "multi_worker_unsupported"). That refusal is then a
-// booted Flair too; any other 503 is still not ready.
+// `acceptedRouteRefusal` names the one 503 error a caller configured Flair to answer non-exempt routes with,
+// including /HealthDetail (threads > 1 with multiWorkerUnsafe false: "multi_worker_unsupported"; /Health and
+// /health are exempt from the guard). That refusal is then a booted Flair too; any other 503 is still not ready.
 export async function flairResponseReady(
   phase: FlairReadinessPhase,
   response: Response,
@@ -54,21 +54,24 @@ export async function waitForFlairReady(opts: {
   let attempts = 0;
   let ownsHttp = false;
   let lastUnavailable = "";
-  let everySampleUnavailable = true;
-  // An unavailable sample is retried at the poll interval: only a run of them
-  // until the deadline fails the start, and then the last raw lines name it.
+  // An unavailable sample leaves HTTP ownership unverified; the loop retries it
+  // at the poll interval. Route readiness needs a sample that found the Harper
+  // pid (checkHttpPortOwner returns owned: true); a good schema answer moves on
+  // to the route phase immediately. If the start times out with the final
+  // ownership sample unavailable, the error carries its raw lines (at most four,
+  // 200 characters each).
   const probeOwner = (): boolean => {
     if (!opts.checkHttpInstance) return true;
     const probe = opts.checkHttpInstance();
     if (typeof probe === "boolean") {
-      everySampleUnavailable = false;
+      lastUnavailable = "";
       return probe;
     }
     if (probe.unavailableDetail) {
       lastUnavailable = probe.unavailableDetail;
       return false;
     }
-    everySampleUnavailable = false;
+    lastUnavailable = "";
     return probe.owned;
   };
   for (const phase of ["Flair schema", "Flair route"] as const) {
@@ -108,7 +111,7 @@ export async function waitForFlairReady(opts: {
         `(${attempts} attempts, ${now() - startedAt}ms elapsed, stopped in phase: ${opts.getStartupPhase?.() ?? phase}). ` +
         `Last response: ${lastResponse}.${lastError} ` +
         (opts.checkHttpInstance && !ownsHttp ? `HTTP port ${new URL(opts.httpURL).port} has no verified Harper listener. ` : "") +
-        (opts.checkHttpInstance && !ownsHttp && everySampleUnavailable && lastUnavailable ? `Last socket owner sample: ${lastUnavailable}. ` : "") +
+        (opts.checkHttpInstance && !ownsHttp && lastUnavailable ? `Last socket owner sample: ${lastUnavailable}. ` : "") +
         `${opts.getTimeoutDetail?.() ?? ""}Harper log:\n${opts.getLog?.() || "(not captured)"}`,
       );
     }

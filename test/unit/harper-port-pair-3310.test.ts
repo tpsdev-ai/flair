@@ -34,7 +34,7 @@ test("adjacent allocation stops after its bounded attempts", async () => {
 
 test("on Linux the HTTP port comes from one allocation and the port below it from a bind check", async () => {
   // Linux hands bind(0) odd ports first, so two allocations are rarely adjacent;
-  // requiring them would exhaust every attempt there.
+  // requiring them can exhaust the bounded attempts there (the odd-only allocation case).
   const counts: number[] = [];
   const result = await getFreeAdjacentPorts(async count => {
     counts.push(count);

@@ -1455,7 +1455,7 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
       // schema and route checks before callers seed rows.
       await waitForFlairReady({
         httpURL, opsURL, timeoutMs: readinessTimeoutMs,
-        // Two workers without the unsafe flag: Flair refuses every route by design (flair#2059).
+        // threads > 1 with multiWorkerUnsafe false: Flair refuses non-exempt routes, including /HealthDetail, by design (flair#2059).
         acceptedRouteRefusal: opts.multiWorkerUnsafe === false && (opts.threads ?? 1) > 1 ? "multi_worker_unsupported" : undefined,
         checkHttpInstance: () => checkHttpPortOwner(httpPort, proc.pid!),
         getLog: () => log,
