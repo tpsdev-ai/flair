@@ -1,0 +1,16 @@
+import { describe, expect, test } from "bun:test";
+import { add } from "../../src/math.ts";
+
+describe("math", () => {
+  describe("adds numbers", () => {
+    test("twice", () => {
+      expect(add(1, 1)).toBe(2);
+    });
+  });
+});
+
+describe("math adds numbers", () => {
+  test("twice", () => {
+    expect(add(1, 1)).toBe(2);
+  });
+});

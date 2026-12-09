@@ -99,7 +99,7 @@ function memoryContent(i: number): string {
 
 describe("Concurrent writes → immediate read consistency", () => {
   beforeAll(async () => {
-    harper = await startHarper();
+    harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
     await seedAgent(harper, carol);
   }, 180_000);
 
