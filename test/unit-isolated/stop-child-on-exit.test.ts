@@ -80,15 +80,19 @@ test("signalProcessGroup treats EPERM as gone when the group holds only zombies"
 
 test("signalProcessGroup rethrows EPERM when a live member remains in the group", () => {
   const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
-  expect(() =>
+  let caught: unknown;
+  try {
     signalProcessGroup(
       4321,
       () => {
         throw eperm;
       },
-      () => "  101  4321 S\n  102  4321 Z\n",
-    ),
-  ).toThrow(eperm);
+      () => "  \r\n  200 999 S\n  102 4321 Z+\n  101 4321 S+\n",
+    );
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBe(eperm);
 });
 
 test("signalProcessGroup ignores a live process in a different group", () => {
@@ -106,7 +110,8 @@ test("signalProcessGroup ignores a live process in a different group", () => {
 
 test("signalProcessGroup rethrows EPERM when the process table cannot be read", () => {
   const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
-  expect(() =>
+  let caught: unknown;
+  try {
     signalProcessGroup(
       4321,
       () => {
@@ -115,8 +120,11 @@ test("signalProcessGroup rethrows EPERM when the process table cannot be read", 
       () => {
         throw new Error("ps failed");
       },
-    ),
-  ).toThrow(eperm);
+    );
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBe(eperm);
 });
 
 test("signalProcessGroup throws a non-ESRCH, non-EPERM error without reading the table", () => {
@@ -136,6 +144,86 @@ test("signalProcessGroup throws a non-ESRCH, non-EPERM error without reading the
   ).toThrow(eacces);
   expect(read).toBe(false);
 });
+
+test.each(["101 4321", "101 4321 Z extra", "not-a-pid 4321 Z", "101 not-a-pgid Z", "101.5 4321 Z", "101 4321.5 Z"])(
+  "signalProcessGroup preserves EPERM for malformed row %s",
+  row => {
+    const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
+    let caught: unknown;
+    try {
+      signalProcessGroup(4321, () => { throw eperm; }, () => row);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBe(eperm);
+  },
+);
+
+test("signalProcessGroup accepts an empty table and whitespace around a zombie row", () => {
+  const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
+  for (const table of ["", "  \r\n\t101\t4321\tZ+  \r\n"]) {
+    expect(() => signalProcessGroup(4321, () => { throw eperm; }, () => table)).not.toThrow();
+  }
+});
+
+test("a successful group signal does not read the table", () => {
+  let reads = 0;
+  signalProcessGroup(4321, () => {}, () => { reads++; return ""; });
+  expect(reads).toBe(0);
+});
+
+test("the default group kill stops a detached child with SIGKILL", async () => {
+  const child = spawn(process.execPath, ["--eval", "setInterval(() => {}, 1000)"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  const exited = new Promise<NodeJS.Signals | null>((resolve, reject) => {
+    child.once("exit", (_code, signal) => resolve(signal));
+    child.once("error", reject);
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    expect(child.pid).toBeGreaterThan(1);
+    signalProcessGroup(child.pid as number);
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("group signal did not stop the child")), 2_000);
+    });
+    expect(await Promise.race([exited, deadline])).toBe("SIGKILL");
+  } finally {
+    clearTimeout(timer);
+    child.kill("SIGKILL");
+    await exited;
+  }
+}, 10_000);
+
+test("the default process table distinguishes a live detached child from its reaped group", async () => {
+  const child = spawn(process.execPath, ["--eval", "setInterval(() => {}, 1000)"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  const exited = new Promise<void>((resolve, reject) => {
+    child.once("exit", () => resolve());
+    child.once("error", reject);
+  });
+  const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
+  try {
+    const pid = child.pid as number;
+    expect(pid).toBeGreaterThan(1);
+    let caught: unknown;
+    try {
+      signalProcessGroup(pid, () => { throw eperm; });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBe(eperm);
+    child.kill("SIGKILL");
+    await exited;
+    expect(() => signalProcessGroup(pid, () => { throw eperm; })).not.toThrow();
+  } finally {
+    child.kill("SIGKILL");
+    await exited;
+  }
+}, 10_000);
 
 test("an early exit kills the child's process group, including its descendant", async () => {
   const home = mkdtempSync(join(tmpdir(), "stop-group-"));

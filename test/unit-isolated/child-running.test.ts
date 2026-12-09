@@ -27,7 +27,12 @@ test("a signal-0 EPERM after a failed stat read is thrown", () => {
 });
 
 test.each(["Z", "X", "S"])("Linux stat state %s determines liveness", state => {
-  expect(childRunning(4321, () => `4321 (child (fixture)) ${state} 1 2 3`, "linux", () => {})).toBe(state === "S");
+  let readPath: string | undefined;
+  expect(childRunning(4321, path => {
+    readPath = path;
+    return `4321 (child (fixture)) ${state} 1 2 3`;
+  }, "linux", () => {})).toBe(state === "S");
+  expect(readPath).toBe("/proc/4321/stat");
 });
 
 test("a live pid whose stat read fails is reported running", () => {
@@ -48,3 +53,29 @@ test("a pid that is gone is reported not running", async () => {
   await new Promise<void>(resolve => child.once("exit", () => resolve()));
   expect(childRunning(pid)).toBe(false);
 }, 20_000);
+
+test("ESRCH after a failed stat read reports the pid stopped", () => {
+  const esrch = Object.assign(new Error("gone"), { code: "ESRCH" });
+  const calls: Array<[number, number]> = [];
+  expect(childRunning(4321, () => { throw new Error("stat failed"); }, "linux", (pid, signal) => {
+    calls.push([pid, signal]);
+    if (calls.length === 2) throw esrch;
+  })).toBe(false);
+  expect(calls).toEqual([[4321, 0], [4321, 0]]);
+});
+
+test("a successful signal on Darwin reports running without reading Linux stat", () => {
+  let reads = 0;
+  const calls: Array<[number, number]> = [];
+  expect(childRunning(4321, () => { reads++; return "4321 (child) Z"; }, "darwin", (pid, signal) => {
+    calls.push([pid, signal]);
+  })).toBe(true);
+  expect(reads).toBe(0);
+  expect(calls).toEqual([[4321, 0]]);
+});
+
+test("the default platform selects whether to read Linux stat", () => {
+  let reads = 0;
+  expect(childRunning(4321, () => { reads++; return "4321 (child) Z"; }, undefined, () => {})).toBe(process.platform !== "linux");
+  expect(reads).toBe(process.platform === "linux" ? 1 : 0);
+});
