@@ -1,6 +1,7 @@
-// flair#3331 — every key Harper's development install mode sets must be set by
-// the configuration flair writes or named in an explicit keep-list, so a new
-// development default in a Harper upgrade fails here instead of shipping.
+// flair#3331 — the keys Harper's development install mode returns through
+// applyInstallModeDefaults({}, "dev") are set by the configuration flair writes
+// or named in an explicit keep-list, so a new development default in a Harper
+// upgrade fails here instead of shipping.
 //
 // The defaults are read from the installed Harper package and passed through
 // uncoveredDevDefaults() as a value, so a mutation can inject a key without
@@ -17,8 +18,8 @@ const { applyInstallModeDefaults } = require(join(harperDist, "utility", "instal
 };
 
 /**
- * The keys every HARPER_SET_CONFIG site pins, in nested form. The bind values
- * are placeholders: each site computes them for its own instance.
+ * The configuration keys the managed payload pins, in nested form. The bind
+ * values are placeholders: each site computes them for its own instance.
  */
 const FLAIR_PAYLOAD: Record<string, unknown> = {
   http: { port: 0, cors: true, corsAccessList: [] },
@@ -48,7 +49,7 @@ function uncoveredDevDefaults(devDefaults: Record<string, unknown>): string[] {
 }
 
 describe("Harper development install defaults (flair#3331)", () => {
-  test("every development default is pinned by flair or named in the keep-list", () => {
+  test("each development default is pinned by flair or named in the keep-list", () => {
     const devDefaults = applyInstallModeDefaults({}, "dev");
     // Read from the installed package: a new development default shows up here.
     expect(devDefaults.threads_debug).toBe(true);

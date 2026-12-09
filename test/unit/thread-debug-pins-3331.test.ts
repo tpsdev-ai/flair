@@ -1,7 +1,6 @@
-// flair#3331 — every production site that pins Harper's thread debugger off is
-// exercised through the function that emits it. A unit test here fails when the
-// pin is removed at its site, so the six sites (three HARPER_SET_CONFIG
-// payloads, three spawn environments) cannot silently drift back on.
+// flair#3331 — each of the six production sites that pins Harper's thread
+// debugger off is exercised through the function that emits it. Removing a pin
+// here reds the site's named test.
 import { describe, expect, test } from "bun:test";
 import { buildDirectSpawnEnv, buildRepairPlist, closedDirectSpawnEnv } from "../../src/cli.ts";
 import {
