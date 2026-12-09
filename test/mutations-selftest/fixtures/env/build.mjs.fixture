@@ -1,0 +1,21 @@
+import { basename, dirname } from "node:path";
+
+const sentinels = ["GITHUB_TOKEN", "NODE_OPTIONS", "BUN_CONFIG_NO_CLEAR_TERMINAL", "FOO"];
+const problems = [];
+for (const name of sentinels) {
+  if (name in process.env) problems.push(name + " is present");
+}
+if (process.env.CI !== "1") problems.push("CI is not 1");
+const home = process.env.HOME ?? "";
+const tmp = process.env.TMPDIR ?? "";
+if (home === "" || tmp === "") {
+  problems.push("HOME or TMPDIR is missing");
+} else {
+  if (dirname(home) !== dirname(tmp)) problems.push("HOME and TMPDIR have different parents");
+  if (basename(home) !== "home") problems.push("HOME is not the entry home directory");
+  if (basename(tmp) !== "tmp") problems.push("TMPDIR is not the entry tmp directory");
+}
+if (problems.length > 0) {
+  console.error("build env: " + problems.join(", "));
+  process.exit(1);
+}
