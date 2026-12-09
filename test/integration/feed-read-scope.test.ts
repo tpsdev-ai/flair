@@ -513,7 +513,9 @@ function memoryFeedCases(phase: string) {
 
 describe("feed subscriptions apply the subscriber's read scope", () => {
   beforeAll(async () => {
-    harper = await startHarper();
+    // memoryFeedCases runs q-less POST /SemanticSearch listings; pin hybrid
+    // so a shell bm25-only mode cannot empty them.
+    harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
     for (const ag of [A, B]) {
       const res = await adminOp(harper, {
         operation: "insert", database: "flair", table: "Agent",
