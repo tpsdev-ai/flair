@@ -14,6 +14,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { buildHarperServerEnv } from "../helpers/harper-lifecycle.js";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const url = (...parts: string[]) => pathToFileURL(join(REPO_ROOT, ...parts)).href;
@@ -400,6 +401,47 @@ emit();
     expect(calls[0]?.installDir).toBeNull();
     expect(calls[1]?.serverEnv).toEqual({ FLAIR_HYBRID_RETRIEVAL: "true", FLAIR_RECALL_HARNESS_MODEL_PATH: model });
     expect(calls[1]?.installDir).toBe(fake);
+  }, 120_000);
+
+  test("an inherited model-path decoy without --model-file never reaches the harness launches", () => {
+    const decoy = join(scratch, "inherited-decoy.gguf");
+    const baseEnv = { FAKE_DIR: fakeDir(), FLAIR_RECALL_HARNESS_MODEL_PATH: decoy };
+    const onceCalls = resultOf(
+      "recall-harness-inherited-model",
+      `${recorder("always")}
+process.argv = [process.execPath, "run.ts"];
+const { runOnce, runUsageRematch } = await import(${JSON.stringify(RECALL_HARNESS_RUN)});
+try { await runOnce(true, true, 1, 1); } catch (err) { if (!(err instanceof Stop)) throw err; }
+try { await runUsageRematch(); } catch (err) { if (!(err instanceof Stop)) throw err; }
+emit();
+`,
+      baseEnv,
+    );
+    const canaryCalls = resultOf(
+      "recall-harness-canary-inherited-model",
+      `${recorder(2)}
+process.argv = [process.execPath, "run.ts"];
+globalThis.fetch = (async () => ({ ok: true, status: 200, text: async () => "", json: async () => [] })) as any;
+const { runMixedSpaceCanary } = await import(${JSON.stringify(RECALL_HARNESS_RUN)});
+try { await runMixedSpaceCanary(); } catch (err) { if (!(err instanceof Stop)) throw err; }
+emit();
+`,
+      baseEnv,
+    );
+    expect(onceCalls).toHaveLength(2);
+    expect(canaryCalls).toHaveLength(2);
+    expect(onceCalls[0]?.serverEnv).toEqual({ FLAIR_HYBRID_RETRIEVAL: "true" });
+    expect(onceCalls[1]?.serverEnv).toEqual({ FLAIR_HYBRID_RETRIEVAL: "true" });
+    expect(canaryCalls[0]?.serverEnv).toEqual({ FLAIR_HYBRID_RETRIEVAL: "true", FLAIR_RECALL_HARNESS_FORCE_PREFIX: "false" });
+    expect(canaryCalls[1]?.serverEnv).toEqual({ FLAIR_HYBRID_RETRIEVAL: "true" });
+    for (const call of [...onceCalls, ...canaryCalls]) {
+      expect(call.serverEnv).not.toHaveProperty("FLAIR_RECALL_HARNESS_MODEL_PATH");
+      const merged = buildHarperServerEnv(
+        { FLAIR_RECALL_HARNESS_MODEL_PATH: decoy, FLAIR_MODELS_DIR: "/models" },
+        { serverEnv: call.serverEnv ?? {} },
+      );
+      expect(merged).not.toHaveProperty("FLAIR_RECALL_HARNESS_MODEL_PATH");
+    }
   }, 120_000);
 
   test("a missing --model-file exits at module load and never launches Harper", () => {
