@@ -39,8 +39,9 @@ type Classification = "STAMPS" | "INHERITS" | "NON_CREATE" | "EXEMPT" | "KNOWN_G
  * NON_CREATE: the row must already exist (update, delete, merge, counter).
  * EXEMPT: the test-only synthetic migration's write-back and the visibility
  *   backfill's own write-back, which stamps existing rows.
- * KNOWN_GAP: the skill successor builder (slice 2) and federation receive
- *   (slice 3) of #3302.
+ * KNOWN_GAP: a raw create path that does not apply the rule. No entry has
+ *   this classification: the skill successor builder and the federation
+ *   receive create path both stamp the rows they create.
  * DELEGATED: the write runs through Memory.post()/put(), which applies the
  *   create-visibility rule.
  * TABLE_HANDLE: a Memory table handle the scan reports where it is taken (a
@@ -64,8 +65,8 @@ const POLICY: Record<string, PolicyEntry[]> = {
   ],
   "resources/Federation.ts": [
     { count: 2, classification: "TABLE_HANDLE", note: "Memory handles for the sync merge and the lock store" },
-    { count: 6, classification: "OTHER_TABLE", note: "Instance, PairingToken, Peer and SyncLog control-table writes" },
-    { count: 2, classification: "KNOWN_GAP", note: "FederationSync Memory receive merge; #3302 slice 3" },
+    { count: 7, classification: "OTHER_TABLE", note: "Instance, PairingToken, Peer and SyncLog control-table writes, and the Presence receipt merge write-back" },
+    { count: 1, classification: "STAMPS", note: "FederationSync Memory receive create" },
   ],
   "resources/Memory.ts": [
     { count: 16, classification: "TABLE_HANDLE", note: "committed-row, per-id lock and confirmation handles, and the dropped-removal evidence read" },
@@ -140,7 +141,8 @@ const POLICY: Record<string, PolicyEntry[]> = {
   ],
   "resources/skill-version-write.ts": [
     { count: 3, classification: "TABLE_HANDLE", note: "skill head and lock handles" },
-    { count: 2, classification: "KNOWN_GAP", note: "skill successor builder; #3302 slice 2" },
+    { count: 1, classification: "STAMPS", note: "successor row through buildSkillSuccessorRow" },
+    { count: 1, classification: "NON_CREATE", note: "predecessor close writes an existing row" },
     { count: 1, classification: "NON_CREATE", note: "close re-apply from a fresh committed read" },
   ],
   "resources/usage-recording.ts": [
