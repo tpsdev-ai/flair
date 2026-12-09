@@ -15,7 +15,7 @@ import { FleetPresenceRow, markStale, sortOldestVersionFirst } from "../fleet-pr
 import { hookSettingsPath, resolveHookAgentId } from "../hook-install.js";
 import { ALL_CLIENTS, decideCodexPinOnly, decideJsonPinOnly, detectClients, type ClientId, wireAntigravity, wireClaudeCode, wireCodex, wireCursor, wireGemini } from "../install/clients.js";
 import { checkGlobalBinOnPath, resolveNpmGlobalPrefix } from "../install/global-bin-path.js";
-import { adminPassSource, buildEd25519Auth, defaultAdminPassPath, defaultKeysDir, requestTarget, requestUrl, resolveAdminUser, resolveKeyPath, resolveLocalAdminPass } from "../lib/auth-resolve.js";
+import { adminPassSource, ApiHttpError, buildEd25519Auth, defaultAdminPassPath, defaultKeysDir, requestTarget, requestUrl, resolveAdminUser, resolveKeyPath, resolveLocalAdminPass } from "../lib/auth-resolve.js";
 import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { proveLocalHarperListener, type LocalInstancePairProof } from "../lib/local-instance-pair.js";
 import { AGENT_ID_RULE, isValidAgentId } from "../lib/agent-id-rule.js";
@@ -2741,7 +2741,12 @@ program
       if (peerReadError) {
         // The fallback to configured peers keeps the driver check useful, but
         // the operator must know the live peer list was not read.
-        console.log(`  ${render.icons.warn} Federation peers: the peer list could not be read (${peerReadError.message}); peer count is unverified`);
+        // Print the status or our own error class name only: the message can
+        // carry a server body or a local path.
+        const peerReadReason = peerReadError instanceof ApiHttpError
+          ? `HTTP ${peerReadError.status}`
+          : (peerReadError.name || "request failed");
+        console.log(`  ${render.icons.warn} Federation peers: the peer list could not be read (${peerReadReason}); peer count is unverified`);
         issues++;
       }
 

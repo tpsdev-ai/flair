@@ -193,6 +193,9 @@ describe("flair#2921 — a failed Peer read is an error, not an empty list", () 
     );
     const out = `${res.stdout}\n${res.stderr}`;
     expect(out).toContain("peer list could not be read");
+    const peerLine = res.stdout.split("\n").find((line) => line.includes("Federation peers: the peer list could not be read")) ?? "";
+    expect(peerLine).toContain("(HTTP 503)");
+    expect(peerLine).not.toContain("peers_unreadable");
     expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).not.toBe(0);
   }, 150_000);
 
