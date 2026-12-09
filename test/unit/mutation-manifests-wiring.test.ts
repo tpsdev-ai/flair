@@ -1,0 +1,33 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const REPO_ROOT = join(import.meta.dir, "..", "..");
+const WORKFLOW = readFileSync(join(REPO_ROOT, ".github", "workflows", "test.yml"), "utf8");
+
+function jobBody(name: string): string {
+  const marker = `\n  ${name}:\n`;
+  const start = WORKFLOW.indexOf(marker);
+  if (start === -1) throw new Error(`workflow job not found: ${name}`);
+  const rest = WORKFLOW.slice(start + marker.length);
+  const end = rest.search(/\n  [A-Za-z0-9_-]+:\n/);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+describe("mutation manifest CI wiring", () => {
+  test("the job runs every manifest and the self-tests", () => {
+    const body = jobBody("test-mutations");
+    expect(body).toContain("run: node scripts/ci/mutation-manifests.mjs");
+    expect(body).toContain("run: bun test test/mutations-selftest/");
+  });
+
+  test("the required aggregate names the job and its explicit result", () => {
+    const gate = jobBody("test-integration-gate");
+    expect(gate).toContain("needs: [test-integration, test-mutations]");
+    expect(gate).toContain('if [ "${{ needs.test-mutations.result }}" != "success" ]; then');
+  });
+
+  test("the old pilot step is gone", () => {
+    expect(WORKFLOW).not.toContain("ephemeral-expiry-mutations.sh");
+  });
+});

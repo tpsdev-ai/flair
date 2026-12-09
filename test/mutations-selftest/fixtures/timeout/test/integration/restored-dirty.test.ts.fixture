@@ -1,0 +1,15 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { expect, test } from "bun:test";
+import { add } from "../../src/math.ts";
+
+test("math adds numbers", async () => {
+  mkdirSync("dist", { recursive: true });
+  const path = "dist/restored-dirty-count";
+  const n = existsSync(path) ? Number(readFileSync(path, "utf8")) : 0;
+  writeFileSync(path, String(n + 1));
+  if (n >= 3) {
+    appendFileSync("src/math.ts", "\n// changed during restore\n");
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  expect(add(2, 3)).toBe(5);
+}, 20);

@@ -1,0 +1,6 @@
+import { expect, test } from "bun:test";
+
+test("slow", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  expect(1).toBe(1);
+}, 20);
