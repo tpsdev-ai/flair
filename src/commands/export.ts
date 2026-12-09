@@ -237,7 +237,7 @@ addAdminPassOptions(
     if (opts.includeKey) {
       const keyPath = privKeyPath(agentId, opts.keysDir);
       if (existsSync(keyPath)) {
-        privateKey = readFileSync(keyPath, "utf-8").trim();
+        privateKey = readFileSync(keyPath).toString("base64");
         console.log("  Including private key (base64-encoded in export)");
       } else {
         console.warn(`  Warning: key file not found at ${keyPath} — skipping key export`);

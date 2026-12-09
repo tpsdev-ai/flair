@@ -1,0 +1,1 @@
+- **Agent exports preserve private keys as base64-encoded Ed25519 seeds, and imports reject malformed keys before writing or contacting the instance.**
