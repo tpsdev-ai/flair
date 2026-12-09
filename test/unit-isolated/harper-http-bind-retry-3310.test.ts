@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { afterAll, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +31,22 @@ mock.module("../helpers/harper-http-owner", () => ({ ...owners, checkHttpPortOwn
   }));
 } }));
 
+// The lifecycle helper reads HARPER_HTTP_URL at module load; clearing it (and
+// HARPER_OPS_URL) first keeps this file on the local-spawn path even when the
+// caller's shell exports them.
+const savedHttpURL = process.env.HARPER_HTTP_URL;
+const savedOpsURL = process.env.HARPER_OPS_URL;
+delete process.env.HARPER_HTTP_URL;
+delete process.env.HARPER_OPS_URL;
+
 const { startHarper, stopHarper, HARPER_LOG_ARCHIVE_ENV } = await import("../helpers/harper-lifecycle");
+
+afterAll(() => {
+  if (savedHttpURL === undefined) delete process.env.HARPER_HTTP_URL;
+  else process.env.HARPER_HTTP_URL = savedHttpURL;
+  if (savedOpsURL === undefined) delete process.env.HARPER_OPS_URL;
+  else process.env.HARPER_OPS_URL = savedOpsURL;
+});
 
 async function retryCase(collisions: number) {
   foreignAttempts = collisions;
@@ -43,9 +58,11 @@ async function retryCase(collisions: number) {
     if (process.argv[2] === "install") process.exit(0);
     const marker = process.env.HTTP_PORT;
     process.on("SIGTERM", () => {
+      const env = { ...process.env };
+      delete env.NODE_OPTIONS;
       const child = require("node:child_process").spawn(process.execPath, ["-e",
         'setTimeout(() => { console.log("shutdown evidence " + process.env.HTTP_PORT); console.error("stderr evidence " + process.env.HTTP_PORT); }, 150);'
-      ], { stdio: ["ignore", 1, 2], env: process.env });
+      ], { stdio: ["ignore", 1, 2], env });
       child.once("spawn", () => process.exit(0));
     });
     console.log("start " + marker);
