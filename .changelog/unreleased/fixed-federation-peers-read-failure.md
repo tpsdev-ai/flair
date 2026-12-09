@@ -3,4 +3,4 @@
   exits non-zero rather than reporting nothing to do, `federation sync
   status` reports the last peer contact as unknown, and `flair doctor`
   reports that the peer list could not be read. Both `federation sync status`
-  and `flair doctor` print only the HTTP status or the error's class name.
+  and `flair doctor` print the HTTP status or a fixed error-type label.
