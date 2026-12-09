@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
-import { HTTP_PORT, OPS_PORT, runPlain, runPlainWatch } from "../helpers/init-plain-attribution-fixture.ts";
+import { HTTP_PORT, OPS_PORT, runPlain, runPlainEarlyExit, runPlainWatch } from "../helpers/init-plain-attribution-fixture.ts";
 
 beforeAll(() => ensureCliBuild(), 120_000);
 
@@ -249,3 +249,50 @@ test("the attribution fixture's keep-alive child survives poll ticks and exits w
     }
   }
 }, 60_000);
+
+/**
+ * Whether the child is still running on Linux. Signal 0 also succeeds for an
+ * exited child whose parent has not reaped it (state `Z`, `<defunct>`), so read
+ * the kernel state there; on other platforms fall back to signal 0.
+ */
+function childRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+  if (process.platform !== "linux") return true;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const state = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
+    return state !== "Z" && state !== "X";
+  } catch {
+    return false;
+  }
+}
+
+async function waitForChildStopped(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (childRunning(pid) && Date.now() < deadline) await Bun.sleep(25);
+  return !childRunning(pid);
+}
+
+test("an early process.exit inside init stops the attribution fixture's keep-alive child", async () => {
+  // "post-unknown" spawns the child, then `refuseUnknownListener` exits at
+  // src/commands/init.ts:1014, before the fixture's finally would stop it.
+  const run = runPlainEarlyExit("post-unknown");
+  expect(run.result.error).toBeUndefined();
+  expect(run.result.status, run.result.stdout + run.result.stderr).toBe(1);
+  expect(run.events.some(e => e.kind === "probe")).toBe(true);
+  expect(run.childPid).toBeGreaterThan(0);
+  try {
+    expect(await waitForChildStopped(run.childPid, 5_000), "keep-alive child is stopped after init exits").toBe(true);
+  } finally {
+    try {
+      process.kill(run.childPid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+}, 30_000);
