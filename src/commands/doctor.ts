@@ -26,6 +26,7 @@ import { MQTT_CONFIGURATION_NOTE, mqttListenerSection, readInstanceConfiguration
 import { readAgentRoster } from "../lib/agent-roster.js";
 import { flairConfigYamlCandidates, readPortFromYamlFile, resolveFlairConfigYaml } from "../lib/doctor-config-path.js";
 import { collectFederationEnv, describeFederationDriverFinding, federationPeersConfigured, loadYamlDoc } from "../lib/doctor-federation-driver.js";
+import { formatPeerReadError } from "../lib/peer-read-error.js";
 import { plistCarriesInlineAdminPassword } from "../lib/launchd-management.js";
 import { DOCTOR_CHECK_IDS, catalogIssueDelta, mcpRepinIcon, probeFlairHealth, renderCatalogDoctorLines, runDoctorChecks, type WorkerThreadsObservation } from "../lib/doctor-run.js";
 import { describeEmbedGpuDoctorFinding } from "../lib/embed-gpu-doctor.js";
@@ -2709,6 +2710,7 @@ program
       const guiDomain = `gui/${process.getuid?.() ?? ""}`;
 
       let livePeerCount: number | null = null;
+      let peerReadError: Error | null = null;
       // flair#2526: a credentialed read, held while the gate is `not-run`; in
       // `http-only` it runs signed-only (no Basic or Bearer header). An unread
       // count falls back to the configured peers below.
@@ -2717,8 +2719,9 @@ program
           const r = await api("GET", "/FederationPeers", undefined, { baseUrl }) as { peers?: Array<{ status?: string }> };
           const peers = Array.isArray(r?.peers) ? r.peers : [];
           livePeerCount = peers.filter((p) => p?.status !== "revoked").length;
-        } catch {
+        } catch (err) {
           livePeerCount = null;
+          peerReadError = err instanceof Error ? err : new Error(String(err));
         }
       }
       const configDoc = cfgPath ? loadYamlDoc(cfgPath) : null;
@@ -2736,6 +2739,13 @@ program
         env: fedEnv,
         nodeKeyIds,
       });
+      if (peerReadError) {
+        // The fallback to configured peers keeps the driver check useful, but
+        // the operator must know the live peer list was not read.
+        const peerReadReason = formatPeerReadError(peerReadError);
+        console.log(`  ${render.icons.warn} Federation peers: the peer list could not be read (${peerReadReason}); peer count is unverified`);
+        issues++;
+      }
 
       const drivers = [
         {

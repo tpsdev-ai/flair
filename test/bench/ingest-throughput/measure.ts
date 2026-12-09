@@ -11,7 +11,7 @@ import {
   type SessionHistory,
 } from "../../../packages/flair-bench/lib/index";
 import { entryToSessions, toSessionHistories, type LmeEntry } from "../longmemeval/dataset";
-import { FLUSH_WAIT_MS } from "./config";
+import { cellHarperOptions, FLUSH_WAIT_MS } from "./config";
 import { observedThreadDelta, readProcessStatus } from "./observe";
 import { decideMetalGate, decideObservedThreads, parseMetalEngaged } from "../../unit/ingest-throughput-control";
 
@@ -99,7 +99,7 @@ export async function measureSetting(
   const { repoRoot, concurrency, log } = opts;
   const restoreEnv = applyCellEnv(cell);
 
-  const harper = await startHarper({ cwd: repoRoot, harperBinDir: repoRoot });
+  const harper = await startHarper({ cwd: repoRoot, harperBinDir: repoRoot, ...cellHarperOptions(cell) });
   const pid = harper.process?.pid;
   const extraLog: string[] = [];
   const onChunk = (d: Buffer) => { extraLog.push(d.toString()); };

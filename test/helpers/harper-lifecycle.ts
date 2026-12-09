@@ -1,7 +1,7 @@
 import { spawn, execFileSync, ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import type { AddressInfo, Server } from "node:net";
-import { mkdtemp, rm, cp, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, cp, mkdir, writeFile } from "node:fs/promises";
 import { existsSync, rmSync, readdirSync, readFileSync, appendFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -15,6 +15,8 @@ import {
 import { isStartTimeMatch } from "../../src/lib/daemon-liveness.js";
 import { readProcessStartTimeMs } from "../../src/lib/process-start-time.js";
 import { assertFlairDistFresh } from "./dist-freshness.js";
+import { waitForFlairReady } from "./flair-readiness.js";
+import { checkHttpPortOwner, PortInUseError } from "./harper-http-owner.js";
 
 // flair#1450: test-harness Harper only. NODE_OPTIONS --require of this file
 // makes the child exit on EPIPE / reparent rather than loop into a multi-GB
@@ -248,7 +250,7 @@ const MAX_SPAWN_ATTEMPTS = 3;
 //
 // HARPER_STARTUP_BUDGET_MS is the readiness budget: how long a spawned
 // Harper's HTTP/ops ports may take to answer before the boot is declared
-// failed. `waitForHealth` defaults to it, and a LOCAL `startHarper` passes it
+// failed. Local `startHarper` shares it across schema and route readiness
 // unless the caller lowers it (`StartHarperOptions.readinessTimeoutMs`). In
 // external mode (`HARPER_HTTP_URL` set) `startHarper` instead waits up to
 // `HARPER_START_BUDGET_MS` for the external service, which may still be
@@ -381,11 +383,8 @@ export function metalLibraryLoadNote(log: string): string | null {
   return null;
 }
 
-// Harper logs exactly this ("Unable to bind to port NNNNN: Address already in
-// use") when its HTTP/ops listener can't bind, but it STILL prints "successfully
-// started" — so without detecting it, the health poll hammers a dead port for the
-// full 60s timeout and the test fails at ~64s (a random port
-// occasionally collided with an in-use one).
+// Harper can log "Unable to bind to port" and still report startup success.
+// A macOS worker can lose its HTTP bind without logging it; also check ownership.
 //
 // Match ONLY Harper's specific bind-failure message — NOT a bare "address already
 // in use", which also appears in benign noise like Node's inspector failing to
@@ -455,10 +454,6 @@ export interface HarperInstance {
 
 interface HarperExit { code: number | null; signal: NodeJS.Signals | null }
 
-// Raised when Harper fails to bind a port. startHarper retries on this with a
-// fresh pair of OS-assigned ports rather than failing the whole test.
-class PortInUseError extends Error {}
-
 /** Whether `port` binds on `host` right now. */
 function bindsOn(port: number, host: string): Promise<boolean> {
   return new Promise((resolve) => {
@@ -468,30 +463,44 @@ function bindsOn(port: number, host: string): Promise<boolean> {
   });
 }
 
-// Every port an adjacent pair in this process has used. The OS hands out
-// ephemeral ports in sequence on macOS, so two concurrent starts would
-// otherwise pick (P, P-1) and (P+1, P) and collide on P.
+// Keep pairs distinct within this process after their reservation sockets close.
 const adjacentPortsHandedOut = new Set<number>();
 
 /**
- * A free HTTP port whose port minus one is free too: `[http, ops]`, the layout
- * `flair init` uses. Both ports are probed on every address (on macOS a
- * 127.0.0.1 bind succeeds beside a wildcard listener on the same port), and no
- * port an earlier pair in this process used is handed out again.
+ * `[http, http - 1]`, the layout `flair init` uses. On macOS both ports come
+ * from simultaneous OS allocations: macOS hands out ephemeral ports in
+ * sequence, so a lower port taken only from a bind check can be the next
+ * process's HTTP port (flair#3310). Linux hands `bind(0)` odd ports first, so
+ * two allocations there are rarely adjacent; elsewhere the HTTP port comes
+ * from the allocator and the port below it from a bind check. Probe loopback
+ * and wildcard binds: on macOS a loopback bind can succeed beside a wildcard
+ * listener.
  */
-async function getFreeAdjacentPorts(): Promise<[number, number]> {
+export async function getFreeAdjacentPorts(
+  allocate = getFreePorts,
+  canBind = bindsOn,
+  handedOut = adjacentPortsHandedOut,
+  platform: NodeJS.Platform = process.platform,
+): Promise<[number, number]> {
   for (let attempt = 0; attempt < 20; attempt++) {
-    const [http] = await getFreePorts(1);
-    if (http <= 1024 || adjacentPortsHandedOut.has(http) || adjacentPortsHandedOut.has(http - 1)) continue;
+    let http: number;
+    if (platform === "darwin") {
+      const pair = (await allocate(2)).sort((a, b) => a - b);
+      if (pair[1] !== pair[0] + 1) continue;
+      http = pair[1];
+    } else {
+      [http] = await allocate(1);
+    }
+    if (http <= 1024 || handedOut.has(http) || handedOut.has(http - 1)) continue;
     let free = true;
     for (const port of [http, http - 1]) {
       for (const host of ["127.0.0.1", "0.0.0.0", "::"]) {
-        if (free && !(await bindsOn(port, host))) free = false;
+        if (free && !(await canBind(port, host))) free = false;
       }
     }
-    if (!free || adjacentPortsHandedOut.has(http) || adjacentPortsHandedOut.has(http - 1)) continue;
-    adjacentPortsHandedOut.add(http);
-    adjacentPortsHandedOut.add(http - 1);
+    if (!free || handedOut.has(http) || handedOut.has(http - 1)) continue;
+    handedOut.add(http);
+    handedOut.add(http - 1);
     return [http, http - 1];
   }
   throw new Error("[harper-lifecycle] no free adjacent port pair (http, http - 1) in 20 attempts");
@@ -524,6 +533,24 @@ async function killProcess(proc: ChildProcess): Promise<void> {
     setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} r(); }, 3000);
   });
   proc.removeAllListeners();
+}
+
+// Process exit can precede pipe closure; a grandchild may keep a pipe open.
+export async function drainProcessOutput(proc: ChildProcess, timeoutMs = 2000): Promise<void> {
+  const streams = [proc.stdout, proc.stderr].filter(stream =>
+    stream && !stream.readableEnded && !stream.closed);
+  if (!streams.length) return;
+  await new Promise<void>(resolve => {
+    let remaining = streams.length;
+    const finish = () => {
+      clearTimeout(timer);
+      for (const stream of streams) stream?.off("close", onClose);
+      resolve();
+    };
+    const onClose = () => { if (--remaining === 0) finish(); };
+    const timer = setTimeout(finish, timeoutMs);
+    for (const stream of streams) stream?.once("close", onClose);
+  });
 }
 
 // ─── flair#2879: wait for exit unless the final shutdown bound expires ──────
@@ -961,7 +988,7 @@ async function waitForHealth(
 // thread's "Domain socket listening on <rootPath>/operations-server" line,
 // logged BEFORE the HTTP worker loads components. So a component that crashes
 // or stalls its worker passes this wait and fails in the readiness poll
-// (`waitForHealth`), whose diagnostics carry the phase and elapsed time; this
+// (`waitForFlairReady`), whose diagnostics carry the phase and elapsed time; this
 // wait's own timeout fires only when Harper logs neither line.
 function awaitStartup(proc: ChildProcess, getLog: () => string, getExited: () => HarperExit | null): Promise<void> {
   return new Promise<void>((resolve, reject) => {
@@ -1170,16 +1197,37 @@ export function applyMultiWorkerUnsafeSpawnOption(
 }
 
 /**
+ * FLAIR_* variables the spawned Harper child may inherit from the caller's
+ * shell. Every other FLAIR_* is dropped: a caller's FLAIR_RETRIEVAL_MODE,
+ * FLAIR_RATE_LIMIT_*, FLAIR_PUBLIC, … must not change what a suite tests.
+ * A suite that needs one declares it through `env` or `serverEnv`.
+ */
+const INHERITED_FLAIR_ALLOWLIST: ReadonlySet<string> = new Set([
+  // The Harper child resolves its embedding model from this directory at boot;
+  // the test lanes pre-download the model there and point CI's job env at it.
+  "FLAIR_MODELS_DIR",
+]);
+
+/**
  * The inherited environment with the suite's declared overrides applied:
  * `env` first, then `serverEnv`; a `serverEnv` entry whose value is `undefined`
  * removes the variable. Secret stripping and the helper's own variables are
  * applied after this merge and take precedence over it.
+ *
+ * From `inherited`, FLAIR_* variables are dropped unless they are on
+ * INHERITED_FLAIR_ALLOWLIST. Inherited non-allowlisted `FLAIR_*` variables are
+ * removed before applying `env` and `serverEnv`; inherited `FLAIR_MODELS_DIR`
+ * and non-`FLAIR_*` variables remain.
  */
 export function buildHarperServerEnv(
   inherited: Record<string, string | undefined>,
   opts: Pick<StartHarperOptions, "env" | "serverEnv">,
 ): Record<string, string> {
-  const merged: Record<string, string | undefined> = { ...inherited, ...opts.env, ...opts.serverEnv };
+  const filtered: Record<string, string | undefined> = {};
+  for (const [name, value] of Object.entries(inherited)) {
+    if (!name.startsWith("FLAIR_") || INHERITED_FLAIR_ALLOWLIST.has(name)) filtered[name] = value;
+  }
+  const merged: Record<string, string | undefined> = { ...filtered, ...opts.env, ...opts.serverEnv };
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(merged)) {
     if (value !== undefined) env[name] = value;
@@ -1424,13 +1472,29 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
 
     try {
       await awaitStartup(proc, () => log, () => exited);
-      // Poll both ports. Harper binds httpURL and opsURL at different moments
-      // during startup; callers hit opsURL immediately (admin seed), so
-      // returning as soon as httpURL answered was racy.
-      await Promise.all([
-        waitForHealth(httpURL, "http readiness", readinessTimeoutMs, () => exited, () => log),
-        waitForHealth(opsURL, "ops readiness", readinessTimeoutMs, () => exited, () => log),
-      ]);
+      // The listener can answer before Flair loads. Share one deadline across
+      // schema and route checks before callers seed rows.
+      await waitForFlairReady({
+        httpURL, opsURL, timeoutMs: readinessTimeoutMs,
+        // threads > 1 with multiWorkerUnsafe false: Flair refuses non-exempt routes, including /HealthDetail, by design (flair#2059).
+        acceptedRouteRefusal: opts.multiWorkerUnsafe === false && (opts.threads ?? 1) > 1 ? "multi_worker_unsupported" : undefined,
+        checkHttpInstance: () => checkHttpPortOwner(httpPort, proc.pid!),
+        getLog: () => log,
+        getStartupPhase: () => harperStartupPhase(log),
+        getTimeoutDetail: () => {
+          const note = metalLibraryLoadNote(log);
+          return `Process still alive. ${note ? `Captured log: ${note}. ` : ""}`;
+        },
+        checkProcess: (phase, elapsedMs) => {
+          if (BIND_ERROR_RE.test(log)) throw new PortInUseError(`Harper failed to bind a port. Harper log:\n${log}`);
+          if (exited) {
+            throw new Error(
+              `Harper exited (code=${exited.code} signal=${exited.signal}) while waiting for Flair ` +
+              `(${elapsedMs}ms elapsed, stopped in phase: ${harperStartupPhase(log) ?? phase}). Harper log:\n${log}`,
+            );
+          }
+        },
+      });
       // pid is filled in now that spawn succeeded. The registry entry itself
       // was added before install so a thrown start still reaps the tree.
       tracked.pid = proc.pid;
@@ -1452,9 +1516,13 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
       } as HarperInstance;
     } catch (err) {
       await killProcess(proc);
+      if (process.env[HARPER_LOG_ARCHIVE_ENV]) {
+        await drainProcessOutput(proc);
+        await archiveHarperLogs(installDir, process.env[HARPER_LOG_ARCHIVE_ENV], log, `process-output-attempt-${attempt}.log`);
+      }
       lastErr = err as Error;
       if (err instanceof PortInUseError && attempt < MAX_SPAWN_ATTEMPTS) {
-        console.log(`[harper-lifecycle] port collision (attempt ${attempt}/${MAX_SPAWN_ATTEMPTS}), retrying with fresh ports`);
+        console.log(`[harper-lifecycle] port collision (attempt ${attempt}/${MAX_SPAWN_ATTEMPTS}), retrying with fresh ports: ${err.message}`);
         continue;
       }
       throw err;
@@ -1509,13 +1577,17 @@ export class HarperStopTimeoutError extends Error {
  * Copy an instance's log directory into `destination` (HARPER_LOG_ARCHIVE_ENV)
  * before its root is removed. Best effort: a copy failure must not fail a stop.
  */
-async function archiveHarperLogs(installDir: string, destination: string | undefined): Promise<void> {
+async function archiveHarperLogs(installDir: string, destination: string | undefined, output?: string, outputFile = "process-output.log"): Promise<void> {
   if (!destination) return;
   const source = join(installDir, "log");
   try {
-    if (!existsSync(source)) return;
     await mkdir(destination, { recursive: true });
-    await cp(source, join(destination, basename(installDir)), { recursive: true, force: true });
+    const target = join(destination, basename(installDir));
+    if (existsSync(source)) await cp(source, target, { recursive: true, force: true });
+    if (output) {
+      await mkdir(target, { recursive: true });
+      await writeFile(join(target, outputFile), output);
+    }
   } catch {
     // Diagnostics only.
   }
@@ -1537,6 +1609,10 @@ export async function stopHarper(inst: HarperInstance, opts: StopHarperOptions =
     if (inst.__tracked) LIVE_INSTANCES.delete(inst.__tracked);
 
     if (inst.process) await killProcess(inst.process);
+    if (process.env[HARPER_LOG_ARCHIVE_ENV]) {
+      phase = "drain process output";
+      if (inst.process) await drainProcessOutput(inst.process);
+    }
     // flair#1440: when the install dir is kept for reuse, wait for the RocksDB
     // LOCK to be released — not just for the process to exit. The next install
     // contends for the LOCK, and Harper's detached children release it a beat
@@ -1551,7 +1627,7 @@ export async function stopHarper(inst: HarperInstance, opts: StopHarperOptions =
     // one the caller explicitly asked to keep.
     phase = "archive logs";
     if (inst.installDir && inst.ownsInstallDir) {
-      await archiveHarperLogs(inst.installDir, process.env[HARPER_LOG_ARCHIVE_ENV]);
+      await archiveHarperLogs(inst.installDir, process.env[HARPER_LOG_ARCHIVE_ENV], inst.getLog?.());
     }
     phase = "remove install dir";
     if (inst.installDir && inst.ownsInstallDir && !opts.keepInstallDir) {

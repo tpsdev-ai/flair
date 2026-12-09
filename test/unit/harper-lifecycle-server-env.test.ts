@@ -19,6 +19,8 @@ const REPLICATED_NODES = pathToFileURL(
   join(import.meta.dir, "..", "helpers", "replicated-nodes.ts"),
 ).href;
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+const INGEST_CONFIG = pathToFileURL(join(REPO_ROOT, "test", "bench", "ingest-throughput", "config.ts")).href;
+const LME_ARMS = pathToFileURL(join(REPO_ROOT, "test", "bench", "longmemeval", "arms.ts")).href;
 const scratch = mkdtempSync(join(tmpdir(), "flair-2710-helper-"));
 
 afterAll(() => {
@@ -49,7 +51,7 @@ function runScript(
 }
 
 describe("buildHarperServerEnv", () => {
-  test("declared serverEnv values override inherited values in the merge result", () => {
+  test("declared serverEnv values reach the merge result", () => {
     const env = buildHarperServerEnv(
       { INHERITED: "kept", FLAIR_OAUTH_RATE_LIMIT: "30" },
       { env: { FROM_ENV: "yes" }, serverEnv: { FLAIR_OAUTH_RATE_LIMIT: "1000", FLAIR_TRUSTED_PROXY: "1" } },
@@ -60,13 +62,13 @@ describe("buildHarperServerEnv", () => {
     expect(env.FLAIR_TRUSTED_PROXY).toBe("1");
   });
 
-  test("an undefined serverEnv entry removes an inherited variable", () => {
+  test("an undefined serverEnv entry removes an allowlisted inherited variable", () => {
     const env = buildHarperServerEnv(
-      { KEEP: "kept", FLAIR_MCP_SIGNING_KEY_PEM: "ambient" },
-      { serverEnv: { FLAIR_MCP_SIGNING_KEY_PEM: undefined } },
+      { KEEP: "kept", FLAIR_MODELS_DIR: "/models" },
+      { serverEnv: { FLAIR_MODELS_DIR: undefined } },
     );
     expect(env.KEEP).toBe("kept");
-    expect(env).not.toHaveProperty("FLAIR_MCP_SIGNING_KEY_PEM");
+    expect(env).not.toHaveProperty("FLAIR_MODELS_DIR");
   });
 
   test("an undefined serverEnv entry removes a value supplied through env", () => {
@@ -76,6 +78,79 @@ describe("buildHarperServerEnv", () => {
     );
     expect(env).not.toHaveProperty("FLAIR_MCP_SIGNING_KEY_PEM");
   });
+
+  test("an inherited FLAIR_* behaviour switch is absent from the child environment", () => {
+    const env = buildHarperServerEnv(
+      {
+        KEPT: "kept",
+        FLAIR_MODELS_DIR: "/models",
+        FLAIR_RETRIEVAL_MODE: "bm25-only",
+        FLAIR_RATE_LIMIT_ENABLED: "true",
+        FLAIR_PUBLIC: "true",
+        FLAIR_SOMETHING_NEW: "1",
+      },
+      {},
+    );
+    expect(env.KEPT).toBe("kept");
+    expect(env.FLAIR_MODELS_DIR).toBe("/models");
+    expect(env).not.toHaveProperty("FLAIR_RETRIEVAL_MODE");
+    expect(env).not.toHaveProperty("FLAIR_RATE_LIMIT_ENABLED");
+    expect(env).not.toHaveProperty("FLAIR_PUBLIC");
+    expect(env).not.toHaveProperty("FLAIR_SOMETHING_NEW");
+  });
+
+  test("env and serverEnv still pass a FLAIR_* explicitly, and serverEnv wins", () => {
+    const env = buildHarperServerEnv(
+      { FLAIR_PUBLIC: "inherited" },
+      {
+        env: { FLAIR_PUBLIC: "from-env", FLAIR_SOMETHING_NEW: "1" },
+        serverEnv: { FLAIR_PUBLIC: "from-serverEnv" },
+      },
+    );
+    expect(env.FLAIR_PUBLIC).toBe("from-serverEnv");
+    expect(env.FLAIR_SOMETHING_NEW).toBe("1");
+  });
+});
+
+// The benchmarks set FLAIR_* in their own process env; the filter drops those,
+// so each spawn passes them through serverEnv. This probe spawns a child with
+// decoy inherited FLAIR_* values, runs the bench env builders through the real
+// merge, and checks the merged environment map carries the cell/mode settings.
+describe("bench settings passed through serverEnv", () => {
+  test("an ingest cell and a LongMemEval mode survive the merged environment map", async () => {
+    const { status, stdout, stderr } = await runScript(
+      "bench-env",
+      `import { buildHarperServerEnv } from ${JSON.stringify(HELPER)};
+import { cellHarperOptions } from ${JSON.stringify(INGEST_CONFIG)};
+import { retrievalModeHarperOptions } from ${JSON.stringify(LME_ARMS)};
+const inherited = {
+  KEPT: "kept",
+  FLAIR_EMBED_THREADS: "99",
+  FLAIR_EMBED_GPU_LAYERS: "99",
+  FLAIR_RETRIEVAL_MODE: "vector-only",
+  FLAIR_OTHER: "leak",
+};
+const ingest = buildHarperServerEnv(inherited, cellHarperOptions({ threads: 3, gpuLayers: 0 }));
+const lme = buildHarperServerEnv(inherited, retrievalModeHarperOptions("bm25-only"));
+console.log("RESULT " + JSON.stringify({
+  threads: ingest.FLAIR_EMBED_THREADS,
+  gpu: ingest.FLAIR_EMBED_GPU_LAYERS,
+  mode: lme.FLAIR_RETRIEVAL_MODE,
+  other: ingest.FLAIR_OTHER ?? null,
+}));
+`,
+      {},
+    );
+    expect(status, stderr).toBe(0);
+    const line = stdout.split("\n").find((l) => l.startsWith("RESULT "));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("RESULT ".length))).toEqual({
+      threads: "3",
+      gpu: "0",
+      mode: "bm25-only",
+      other: null,
+    });
+  }, 30_000);
 });
 
 describe("startReplicatedPair", () => {
@@ -130,16 +205,13 @@ await pair.stop();
   }, 30_000);
 });
 
-// A real Harper proves the removal reaches the child, not just the merge
-// result. Both boots inherit an ambient FLAIR_MCP_OAUTH="true" and declare the
-// same fixture: an issuer, the github client id, secret and redirect (so the
-// degraded-start guard keeps the provider configured), and no
-// FLAIR_MCP_NO_AUTOSTART (so route registration runs), so an inherited value
-// of any of those cannot keep /mcp from mounting while the flag is present.
-// The positive control keeps the flag and /mcp mounts (401 without a token);
-// the removal boot differs only by the undefined entry, and /mcp is absent
-// (404).
+// A real Harper proves the declared fixture reaches the child, not just the
+// merge result. FLAIR_MCP_OAUTH has its source in `env`; both boots declare the
+// same serverEnv fixture. The positive control keeps the env-supplied flag and
+// /mcp mounts (401 without a token); the removal boot differs only by the
+// undefined serverEnv entry, and /mcp is absent (404).
 describe("serverEnv removal in a spawned Harper", () => {
+  const MOUNT_ENV: Record<string, string> = { FLAIR_MCP_OAUTH: "true" };
   const MOUNT_FIXTURE: Record<string, string | undefined> = {
     FLAIR_MCP_ISSUER: "https://removal.flair.test",
     OAUTH_GITHUB_CLIENT_ID: "removal-client-id",
@@ -148,10 +220,11 @@ describe("serverEnv removal in a spawned Harper", () => {
     FLAIR_MCP_NO_AUTOSTART: undefined,
   };
 
-  /** Boot the shipped config with an ambient FLAIR_MCP_OAUTH="true" and return the /mcp status. */
-  async function mcpStatusWithAmbientFlag(prefix: string, serverEnv: Record<string, string | undefined>): Promise<number> {
-    const prior = process.env.FLAIR_MCP_OAUTH;
-    process.env.FLAIR_MCP_OAUTH = "true";
+  /** Boot the shipped config with `env` and `serverEnv` declared and return the /mcp status. */
+  async function mcpStatusWithServerEnv(
+    prefix: string,
+    opts: { env?: Record<string, string>; serverEnv: Record<string, string | undefined> },
+  ): Promise<number> {
     const workDir = mkdtempSync(join(tmpdir(), prefix));
     symlinkSync(join(REPO_ROOT, "node_modules"), join(workDir, "node_modules"));
     symlinkSync(join(REPO_ROOT, "dist"), join(workDir, "dist"));
@@ -159,26 +232,67 @@ describe("serverEnv removal in a spawned Harper", () => {
     copyFileSync(join(REPO_ROOT, "config.yaml"), join(workDir, "config.yaml"));
     let harper: Awaited<ReturnType<typeof startHarper>> | undefined;
     try {
-      harper = await startHarper({ cwd: workDir, harperBinDir: REPO_ROOT, serverEnv });
+      harper = await startHarper({
+        cwd: workDir,
+        harperBinDir: REPO_ROOT,
+        env: opts.env,
+        serverEnv: opts.serverEnv,
+      });
       const res = await fetch(`${harper.httpURL}/mcp`, { signal: AbortSignal.timeout(10_000) });
       return res.status;
     } finally {
-      if (prior === undefined) delete process.env.FLAIR_MCP_OAUTH;
-      else process.env.FLAIR_MCP_OAUTH = prior;
       if (harper) await stopHarper(harper);
       rmSync(workDir, { recursive: true, force: true });
     }
   }
 
-  test("positive control: with the inherited flag kept, /mcp mounts", async () => {
-    expect(await mcpStatusWithAmbientFlag("flair-2710-kept-", MOUNT_FIXTURE)).toBe(401);
+  test("positive control: with the flag supplied through env, /mcp mounts", async () => {
+    expect(await mcpStatusWithServerEnv("flair-2710-kept-", { env: MOUNT_ENV, serverEnv: MOUNT_FIXTURE })).toBe(401);
   }, 180_000);
 
-  test("a variable removed through an undefined entry is absent in the child", async () => {
+  test("an undefined serverEnv entry removes the env-supplied variable in the child", async () => {
     expect(
-      await mcpStatusWithAmbientFlag("flair-2710-removed-", { ...MOUNT_FIXTURE, FLAIR_MCP_OAUTH: undefined }),
+      await mcpStatusWithServerEnv("flair-2710-removed-", {
+        env: MOUNT_ENV,
+        serverEnv: { ...MOUNT_FIXTURE, FLAIR_MCP_OAUTH: undefined },
+      }),
     ).toBe(404);
   }, 180_000);
+});
+
+// An inherited behaviour setting must not reach a locally spawned Harper. The
+// test process exports FLAIR_RETRIEVAL_MODE=bm25-only and declares nothing for
+// the child; the child's /HealthDetail still reports the default mode. External
+// mode (HARPER_HTTP_URL set) cannot prove a local spawn, so skip it there.
+describe("an inherited FLAIR_* setting in a spawned Harper", () => {
+  const externalMode = Boolean(process.env.HARPER_HTTP_URL);
+  test.skipIf(externalMode)(
+    `an inherited retrieval mode does not reach the child${externalMode ? " [skipped: external HARPER_HTTP_URL]" : ""}`,
+    async () => {
+    const savedMode = process.env.FLAIR_RETRIEVAL_MODE;
+    const savedHybrid = process.env.FLAIR_HYBRID_RETRIEVAL;
+    process.env.FLAIR_RETRIEVAL_MODE = "bm25-only";
+    delete process.env.FLAIR_HYBRID_RETRIEVAL;
+    let harper: Awaited<ReturnType<typeof startHarper>> | undefined;
+    try {
+      harper = await startHarper({ cwd: REPO_ROOT });
+      const res = await fetch(`${harper.httpURL}/HealthDetail`, {
+        headers: { Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
+        signal: AbortSignal.timeout(10_000),
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json() as { retrievalMode?: string };
+      expect(body.retrievalMode).toBe("hybrid");
+    } finally {
+      if (savedMode === undefined) delete process.env.FLAIR_RETRIEVAL_MODE;
+      else process.env.FLAIR_RETRIEVAL_MODE = savedMode;
+      if (savedHybrid === undefined) delete process.env.FLAIR_HYBRID_RETRIEVAL;
+      else process.env.FLAIR_HYBRID_RETRIEVAL = savedHybrid;
+      if (harper) await stopHarper(harper);
+    }
+    },
+    180_000,
+  );
 });
 
 describe("external mode", () => {

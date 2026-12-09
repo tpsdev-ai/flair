@@ -119,8 +119,10 @@ export class FeedMemories extends Resource {
     }
     // An omitted visibility keeps the stored row's private/shared value: copied
     // here for the checks below, and taken again for the write itself from the
-    // row the write-back reads inside its transaction.
+    // row the write-back reads inside its transaction. `requestedVisibility` is
+    // read before this copy so it stays what the body named.
     const visibilityOmitted = content?.visibility === undefined || content?.visibility === null;
+    const requestedVisibility = content?.visibility;
     if (content?.id) {
       if (existingRecord && existingRecord.agentId !== content.agentId) {
         return FORBIDDEN("forbidden: cannot write a feed memory owned by another agent");
@@ -297,7 +299,7 @@ export class FeedMemories extends Resource {
               const successor = buildSkillSuccessorRow({
                 auth,
                 base: { ...content, agentId: head?.agentId ?? agentId }, predecessorRow: head, successorId, subjectId,
-                supersedes: head ? String(head.id) : null, now,
+                supersedes: head ? String(head.id) : null, now, requestedVisibility,
               });
               successor.provenance = buildProvenance(auth, successor.createdAt, content);
               stripAuthorityFields(successor, "Memory");
@@ -383,10 +385,13 @@ export class FeedMemories extends Resource {
     // The ephemeral stamp gives an ephemeral record with no visibility its
     // private value. An ordinary (non-skill) feed create that names no
     // visibility stores the durability-keyed default, as Memory.post does; a
-    // skill-tagged feed create takes the skill branch above and its successor
-    // is slice 2 of #3302. An update that names no visibility keeps a stored
-    // private or shared value, stores private when durability is ephemeral and
-    // none is stored, and otherwise leaves an absent stored value absent.
+    // skill-tagged feed create takes the skill branch above, whose successor
+    // stores the body's private/shared value, else its predecessor's valid
+    // (private or shared) stored visibility, else the durability-keyed default.
+    // A non-skill feed update that names no
+    // visibility keeps a stored private or shared value, stores private when
+    // durability is ephemeral and none is stored, and otherwise leaves an
+    // absent stored value absent.
     if (record.durability === "ephemeral" && (record.visibility === undefined || record.visibility === null)) {
       record.visibility = PRIVATE_VISIBILITY;
     }
