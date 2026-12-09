@@ -91,3 +91,14 @@ for (const finalOwns of [true, false]) {
     expect(error!.message.includes("has no verified Harper listener")).toBe(!finalOwns);
   });
 }
+
+test("route accepts the configured refusal and no other 503", async () => {
+  const refusal = { error: "multi_worker_unsupported", workerCount: 2 };
+  expect(await flairResponseReady("Flair route", Response.json(refusal, { status: 503 }), "multi_worker_unsupported")).toBe(true);
+  expect(await flairResponseReady("Flair route", Response.json({ ok: true }), "multi_worker_unsupported")).toBe(true);
+  expect(await flairResponseReady("Flair route", Response.json(refusal, { status: 503 }))).toBe(false);
+  expect(await flairResponseReady("Flair route", Response.json({ error: "migrations_pending" }, { status: 503 }), "multi_worker_unsupported")).toBe(false);
+  expect(await flairResponseReady("Flair route", new Response("not json", { status: 503 }), "multi_worker_unsupported")).toBe(false);
+  expect(await flairResponseReady("Flair route", Response.json(refusal, { status: 500 }), "multi_worker_unsupported")).toBe(false);
+  expect(await flairResponseReady("Flair schema", Response.json(refusal, { status: 503 }), "multi_worker_unsupported")).toBe(false);
+});

@@ -1,6 +1,20 @@
 export type FlairReadinessPhase = "Flair schema" | "Flair route";
 
-export async function flairResponseReady(phase: FlairReadinessPhase, response: Response): Promise<boolean> {
+// `acceptedRouteRefusal` names the one 503 error a caller configured Flair to answer every route with
+// (two workers without FLAIR_MULTI_WORKER_UNSAFE: "multi_worker_unsupported"). That refusal is then a
+// booted Flair too; any other 503 is still not ready.
+export async function flairResponseReady(
+  phase: FlairReadinessPhase,
+  response: Response,
+  acceptedRouteRefusal?: string,
+): Promise<boolean> {
+  if (phase === "Flair route" && acceptedRouteRefusal && response.status === 503) {
+    try {
+      return ((await response.json()) as { error?: unknown })?.error === acceptedRouteRefusal;
+    } catch {
+      return false;
+    }
+  }
   if (response.status !== 200) return false;
   try {
     const body = await response.json();
@@ -26,6 +40,7 @@ export async function waitForFlairReady(opts: {
   pollMs?: number;
   request?: (url: string, init: RequestInit) => Promise<Response>;
   now?: () => number;
+  acceptedRouteRefusal?: string;
 }): Promise<void> {
   const now = opts.now ?? Date.now;
   const startedAt = now();
@@ -53,7 +68,7 @@ export async function waitForFlairReady(opts: {
         lastResponse = `HTTP ${response.status}: ${text.slice(0, 4000)}`;
         lastError = "";
         if (now() < deadline && (schema || ownsHttp) &&
-            await flairResponseReady(phase, new Response(text, { status: response.status }))) {
+            await flairResponseReady(phase, new Response(text, { status: response.status }), opts.acceptedRouteRefusal)) {
           ready = true;
           break;
         }
