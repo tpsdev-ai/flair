@@ -65,11 +65,76 @@ test("signalProcessGroup kills the negated pid and ignores ESRCH", () => {
   })).not.toThrow();
 });
 
-test("signalProcessGroup throws any error other than ESRCH", () => {
+test("signalProcessGroup treats EPERM as gone when the group holds only zombies", () => {
   const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
-  expect(() => signalProcessGroup(4321, () => {
-    throw eperm;
-  })).toThrow(eperm);
+  expect(() =>
+    signalProcessGroup(
+      4321,
+      () => {
+        throw eperm;
+      },
+      () => "  101  4321 Z\n  102  4321 Z+\n",
+    ),
+  ).not.toThrow();
+});
+
+test("signalProcessGroup rethrows EPERM when a live member remains in the group", () => {
+  const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
+  expect(() =>
+    signalProcessGroup(
+      4321,
+      () => {
+        throw eperm;
+      },
+      () => "  101  4321 S\n  102  4321 Z\n",
+    ),
+  ).toThrow(eperm);
+});
+
+test("signalProcessGroup ignores a live process in a different group", () => {
+  const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
+  expect(() =>
+    signalProcessGroup(
+      4321,
+      () => {
+        throw eperm;
+      },
+      () => "  200   999 S\n",
+    ),
+  ).not.toThrow();
+});
+
+test("signalProcessGroup rethrows EPERM when the process table cannot be read", () => {
+  const eperm = Object.assign(new Error("denied"), { code: "EPERM" });
+  expect(() =>
+    signalProcessGroup(
+      4321,
+      () => {
+        throw eperm;
+      },
+      () => {
+        throw new Error("ps failed");
+      },
+    ),
+  ).toThrow(eperm);
+});
+
+test("signalProcessGroup throws a non-ESRCH, non-EPERM error without reading the table", () => {
+  const eacces = Object.assign(new Error("not permitted"), { code: "EACCES" });
+  let read = false;
+  expect(() =>
+    signalProcessGroup(
+      4321,
+      () => {
+        throw eacces;
+      },
+      () => {
+        read = true;
+        return "";
+      },
+    ),
+  ).toThrow(eacces);
+  expect(read).toBe(false);
 });
 
 test("an early exit kills the child's process group, including its descendant", async () => {

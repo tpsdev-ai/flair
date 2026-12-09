@@ -1,0 +1,1 @@
+- **Stopping a detached test child treats an EPERM from the process-group signal as gone when the process table shows no non-zombie member of that group.**
