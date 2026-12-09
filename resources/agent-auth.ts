@@ -23,6 +23,7 @@ import { agentIsAdmin } from "./agent-admin.js";
 import { isPrincipalDeactivated } from "../src/lib/principal-status.js";
 import { isProtocolLayerContext } from "./protocol-context.js";
 import { isDeliberateInternalVerdict } from "./internal-authority.js";
+import { requirePrincipalPolicy } from "./principal-policy.js";
 
 /**
  * Shared Harper user that verified Ed25519 agents resolve to (least-privilege
@@ -111,17 +112,27 @@ export { agentIsAdmin };
 /**
  * The admin decision for an agent id when no row is in hand: reads the agent's
  * Agent row now and applies {@link agentIsAdmin}. Nothing is kept between
- * calls. A read that fails counts as no row, so only the configured ids can
- * then admit.
+ * calls. A read that fails is not an admin: a failed read never falls back to
+ * the configured ids.
  */
 export async function isAdmin(agentId: string): Promise<boolean> {
-  let row: unknown = null;
+  let row: unknown;
   try {
     row = await (databases as any).flair.Agent.get(agentId);
   } catch {
-    row = null;
+    return false;
   }
-  return agentIsAdmin(agentId, row);
+  return agentIsAdmin(agentId, row ?? null);
+}
+
+/** Read one Agent row (the principal policy's read). */
+/**
+ * The stored Agent row for the principal policy, read as the server: the empty
+ * context carries no caller, so the read is never refused by the caller's own
+ * table permissions (a Harper user's role need not grant Agent reads).
+ */
+function readAgentRow(agentId: string): Promise<unknown> {
+  return (databases as any).flair.Agent.get(agentId, {});
 }
 
 /**
@@ -199,6 +210,11 @@ async function doVerify(request: any): Promise<AgentAuth | null> {
     return null;
   }
 
+  // The principal policy, on the row the signature was just verified against.
+  // A refused principal is thrown, so its named refusal reaches the caller.
+  const policy = await requirePrincipalPolicy(agentId, readAgentRow, { missing: "deny", record: agent, layer: "ed25519-fallback" });
+  if (!policy.ok) throw policy.refusal;
+
   // Record the nonce instance-wide now that the signature has verified, and
   // before the request has any effect. A replay or an unusable store refuses.
   if (!(await claimAgentNonce(agentId, nonce)).ok) return null;
@@ -216,8 +232,16 @@ async function doVerify(request: any): Promise<AgentAuth | null> {
  */
 export async function verifyAgentRequest(request: any): Promise<AgentAuth | null> {
   if (!request) return null;
+  if (request._flairAgentAuthRefusal !== undefined) throw request._flairAgentAuthRefusal;
   if (request._flairAgentAuth !== undefined) return request._flairAgentAuth;
-  const result = await doVerify(request);
+  let result: AgentAuth | null;
+  try {
+    result = await doVerify(request);
+  } catch (refusal) {
+    // A principal-policy refusal is remembered and rethrown, as a result is.
+    try { request._flairAgentAuthRefusal = refusal; } catch { /* frozen request */ }
+    throw refusal;
+  }
   try { request._flairAgentAuth = result; } catch { /* frozen request — fine, just no cache */ }
   return result;
 }
@@ -406,10 +430,35 @@ export async function resolveAgentAuth(context: any): Promise<AgentAuthVerdict> 
     return { kind: "internal" };
   }
 
-  if (c.tpsAnonymous === true) return { kind: "anonymous" };
+  if (c.tpsAnonymous === true) {
+    // The gate runs before Harper's authentication, so a principal Harper
+    // authenticated (Basic, an operation token, a session) is annotated
+    // anonymous there. Its later actions (an established stream session's
+    // included) still carry that Harper user, and the principal policy is
+    // read for it on every call. This can only refuse, never admit, so it
+    // needs no credential evidence (flair#610 guards a grant).
+    const harperUser = context?.user ?? c.user;
+    const username = typeof harperUser?.username === "string" ? harperUser.username : "";
+    // A public operation (the gate's decision, K&S D2) answers every caller
+    // alike, so the policy is not read for it there.
+    if (username !== "" && username !== FLAIR_AGENT_USERNAME && c._flairPublicOperation !== true) {
+      const policy = await requirePrincipalPolicy(username, readAgentRow, { missing: "allow", layer: "harper-user" });
+      if (!policy.ok) throw policy.refusal;
+    }
+    return { kind: "anonymous" };
+  }
 
   if (c.tpsAgent) {
-    return { kind: "agent", agentId: String(c.tpsAgent), isAdmin: c.tpsAgentIsAdmin === true };
+    // The principal policy, read now on every call (an established stream
+    // session's later actions included). A refusal is thrown with its named
+    // code. An id with no stored record keeps the asserted verdict: the gate
+    // annotates operator credentials Harper authenticated, and an in-process
+    // agentContext()/adminContext() may assert an unregistered id; neither
+    // carries a stored kind, so neither can carry surface authority.
+    const agentId = String(c.tpsAgent);
+    const policy = await requirePrincipalPolicy(agentId, readAgentRow, { missing: "allow", layer: "annotated" });
+    if (!policy.ok) throw policy.refusal;
+    return { kind: "agent", agentId, isAdmin: c.tpsAgentIsAdmin === true };
   }
 
   // flair#610 — CREDENTIAL-EVIDENCE GATE. Harper's `authorizeLocal: true` forges
@@ -429,6 +478,8 @@ export async function resolveAgentAuth(context: any): Promise<AgentAuthVerdict> 
     const agentId = String(user.username ?? "admin");
     const read = await readCredentialedPrincipal(agentId);
     if (!read.ok) return refuseUnreadablePrincipal(agentId, read.error);
+    const policy = await requirePrincipalPolicy(agentId, readAgentRow, { missing: "allow", record: read.agent, layer: "harper-user" });
+    if (!policy.ok) throw policy.refusal;
     if (isPrincipalDeactivated(read.agent)) return { kind: "anonymous" };
     return { kind: "agent", agentId, isAdmin: true };
   }
@@ -436,6 +487,8 @@ export async function resolveAgentAuth(context: any): Promise<AgentAuthVerdict> 
     const agentId = String(user.username);
     const read = await readCredentialedPrincipal(agentId);
     if (!read.ok) return refuseUnreadablePrincipal(agentId, read.error);
+    const policy = await requirePrincipalPolicy(agentId, readAgentRow, { missing: "allow", record: read.agent, layer: "harper-user" });
+    if (!policy.ok) throw policy.refusal;
     if (isPrincipalDeactivated(read.agent)) return { kind: "anonymous" };
     return { kind: "agent", agentId, isAdmin: false };
   }
