@@ -238,9 +238,10 @@ describe("Memory updates preserve stored visibility", () => {
   });
 
   test("an administrator's PATCH that creates a row with visibility \"prvate\" is refused and stores nothing", async () => {
-    // Only an administrator or an internal call can create a row through PATCH
-    // (resources/table-patch-policy.ts); any other caller is refused with 404
-    // before this guard runs, so the case is driven as an administrator.
+    // Only an administrator or an internal call can create a row through PATCH:
+    // resources/table-patch-policy.ts refuses other callers with 404 when
+    // Memory.patch() reaches super.patch(), which runs after this guard. The
+    // case runs as an administrator, the caller whose PATCH creates the row.
     const r = makeMemory("patch-create-visibility");
     r.getContext = () => ({ request: { tpsAgent: "alice", tpsAgentIsAdmin: true } });
     const result = await r.patch({ agentId: "alice", content: "persistent note", durability: "persistent", visibility: "prvate" });
