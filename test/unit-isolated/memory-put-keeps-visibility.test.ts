@@ -41,6 +41,14 @@ class BaseMemory {
     memoryStore.set(content.id, { ...content });
     return undefined;
   }
+  static async post(content: any) {
+    const id = content.id ?? `mock-${Math.random().toString(36).slice(2)}`;
+    content.id = id;
+    // A POST inside an open transaction stages its create, as in real Harper.
+    if (staged) { staged.set(id, { ...content }); return id; }
+    memoryStore.set(id, { ...content });
+    return id;
+  }
   static async delete(id: any) { memoryStore.delete(typeof id === "string" ? id : id?.id); return { ok: true }; }
   // Harper PUT semantics: the stored row IS the content (full replacement).
   async put(content: any) {
@@ -216,5 +224,32 @@ describe("Memory updates preserve stored visibility", () => {
     expect(threw).toBe(true); // assertion: a failed lookup fails the write
     expect(memoryStore.get("boom").content).toBe("orig"); // assertion: the stored row is unchanged
     expect(memoryStore.get("boom").instanceToken).toBe("tok-keep"); // assertion: the token is not rotated (a bound pointer stays bound)
+  });
+
+  test("a persistent POST with visibility \"prvate\" is refused and stores nothing", async () => {
+    const before = new Set(memoryStore.keys());
+    const r: any = new (Memory as any)();
+    r.getContext = () => ({ request: { tpsAgent: "alice", tpsAgentIsAdmin: false } });
+    const result = await r.post({ agentId: "alice", content: "persistent note", durability: "persistent", visibility: "prvate" });
+    expect(result).toBeInstanceOf(Response);
+    expect((result as Response).status).toBe(400);
+    expect((await (result as Response).json()).error).toBe("invalid_visibility");
+    expect([...memoryStore.keys()].filter((id) => !before.has(id))).toEqual([]);
+  });
+
+  test("a PATCH that creates a row with visibility \"prvate\" is refused and stores nothing", async () => {
+    const result = await makeMemory("patch-create-visibility").patch({ agentId: "alice", content: "persistent note", durability: "persistent", visibility: "prvate" });
+    expect(result).toBeInstanceOf(Response);
+    expect((result as Response).status).toBe(400);
+    expect((await (result as Response).json()).error).toBe("invalid_visibility");
+    expect(memoryStore.has("patch-create-visibility")).toBe(false);
+  });
+
+  test("a PUT that creates a row with visibility \"prvate\" is refused and stores nothing", async () => {
+    const result = await makeMemory("put-create-visibility").put({ agentId: "alice", content: "persistent note", durability: "persistent", visibility: "prvate" });
+    expect(result).toBeInstanceOf(Response);
+    expect((result as Response).status).toBe(400);
+    expect((await (result as Response).json()).error).toBe("invalid_visibility");
+    expect(memoryStore.has("put-create-visibility")).toBe(false);
   });
 });
