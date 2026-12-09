@@ -535,6 +535,24 @@ async function killProcess(proc: ChildProcess): Promise<void> {
   proc.removeAllListeners();
 }
 
+// Process exit can precede pipe closure; a grandchild may keep a pipe open.
+export async function drainProcessOutput(proc: ChildProcess, timeoutMs = 2000): Promise<void> {
+  const streams = [proc.stdout, proc.stderr].filter(stream =>
+    stream && !stream.readableEnded && !stream.closed);
+  if (!streams.length) return;
+  await new Promise<void>(resolve => {
+    let remaining = streams.length;
+    const finish = () => {
+      clearTimeout(timer);
+      for (const stream of streams) stream?.off("close", onClose);
+      resolve();
+    };
+    const onClose = () => { if (--remaining === 0) finish(); };
+    const timer = setTimeout(finish, timeoutMs);
+    for (const stream of streams) stream?.once("close", onClose);
+  });
+}
+
 // ─── flair#2879: wait for exit unless the final shutdown bound expires ──────
 //
 // The installer may still be writing into the install tree when its timeout fires.
@@ -1475,7 +1493,10 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
       } as HarperInstance;
     } catch (err) {
       await killProcess(proc);
-      await archiveHarperLogs(installDir, process.env[HARPER_LOG_ARCHIVE_ENV], log);
+      if (process.env[HARPER_LOG_ARCHIVE_ENV]) {
+        await drainProcessOutput(proc);
+        await archiveHarperLogs(installDir, process.env[HARPER_LOG_ARCHIVE_ENV], log, `process-output-attempt-${attempt}.log`);
+      }
       lastErr = err as Error;
       if (err instanceof PortInUseError && attempt < MAX_SPAWN_ATTEMPTS) {
         console.log(`[harper-lifecycle] port collision (attempt ${attempt}/${MAX_SPAWN_ATTEMPTS}), retrying with fresh ports: ${err.message}`);
@@ -1533,7 +1554,7 @@ export class HarperStopTimeoutError extends Error {
  * Copy an instance's log directory into `destination` (HARPER_LOG_ARCHIVE_ENV)
  * before its root is removed. Best effort: a copy failure must not fail a stop.
  */
-async function archiveHarperLogs(installDir: string, destination: string | undefined, output?: string): Promise<void> {
+async function archiveHarperLogs(installDir: string, destination: string | undefined, output?: string, outputFile = "process-output.log"): Promise<void> {
   if (!destination) return;
   const source = join(installDir, "log");
   try {
@@ -1542,7 +1563,7 @@ async function archiveHarperLogs(installDir: string, destination: string | undef
     if (existsSync(source)) await cp(source, target, { recursive: true, force: true });
     if (output) {
       await mkdir(target, { recursive: true });
-      await writeFile(join(target, "process-output.log"), output);
+      await writeFile(join(target, outputFile), output);
     }
   } catch {
     // Diagnostics only.
@@ -1566,12 +1587,8 @@ export async function stopHarper(inst: HarperInstance, opts: StopHarperOptions =
 
     if (inst.process) await killProcess(inst.process);
     if (process.env[HARPER_LOG_ARCHIVE_ENV]) {
-      // Process exit can precede the final stdout/stderr data events.
       phase = "drain process output";
-      await Promise.all([inst.process?.stdout, inst.process?.stderr].map((stream) => {
-        if (!stream || stream.readableEnded || stream.closed) return;
-        return new Promise<void>((resolve) => stream.once("close", resolve));
-      }));
+      if (inst.process) await drainProcessOutput(inst.process);
     }
     // flair#1440: when the install dir is kept for reuse, wait for the RocksDB
     // LOCK to be released — not just for the process to exit. The next install

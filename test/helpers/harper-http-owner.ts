@@ -27,7 +27,8 @@ export function httpSocketOwners(
     const pids = tool === "lsof"
       ? output.trim().split(/\s+/).filter(Boolean).map(Number)
       : [...output.matchAll(/\bpid=(\d+)/g)].map(match => Number(match[1]));
-    if (pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0) || (output.trim() && !pids.length)) {
+    if ((tool === "ss" && output.split(/\r?\n/).some(line => line.trim() && !/\bpid=\d+/.test(line))) ||
+        pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0) || (output.trim() && !pids.length)) {
       return { pids: [], available: false, detail: `${tool} could not identify the listening pid` };
     }
     return { pids: [...new Set(pids)], available: true, detail: `${tool}: ${pids.length ? `listening pid ${pids.join(", ")}` : "no listener"}` };

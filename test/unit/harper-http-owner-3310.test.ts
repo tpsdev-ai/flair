@@ -51,3 +51,11 @@ test("readiness refuses another process even if its response would pass the rout
   })).rejects.toThrow(PortInUseError);
   expect(requests).toBe(0);
 });
+
+test("linux lookup refuses a mixture of identified and hidden listeners", () => {
+  const owner = httpSocketOwners(41001, "linux", () =>
+    'LISTEN 0 511 127.0.0.1:41001 0.0.0.0:* users:(("node",pid=123,fd=20))\n' +
+    'LISTEN 0 511 [::1]:41001 [::]:*\n');
+  expect(owner).toEqual({ pids: [], available: false, detail: "ss could not identify the listening pid" });
+  expect(() => checkHttpPortOwner(41001, 123, () => owner)).toThrow(/could not identify the listening pid/);
+});

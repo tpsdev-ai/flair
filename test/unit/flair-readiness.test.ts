@@ -77,3 +77,17 @@ test("a route response needs a verified Harper listener", async () => {
     request: async url => { elapsed += 10; return Response.json(url === urls.opsURL ? schema : { ok: true }); },
   })).rejects.toThrow(/Flair route.*HTTP port 41001 has no verified Harper listener/s);
 });
+
+for (const finalOwns of [true, false]) {
+  test(`timeout reports the final ownership probe returning ${finalOwns}`, async () => {
+    let elapsed = 0;
+    let probes = 0;
+    const error = await waitForFlairReady({ ...urls, timeoutMs: 10, pollMs: 0, now: () => elapsed,
+      checkHttpInstance: () => ++probes === 1 ? !finalOwns : finalOwns,
+      request: async () => { elapsed = 10; return new Response("not ready", { status: 404 }); },
+    }).then(() => undefined, err => err as Error);
+    expect(probes).toBe(2);
+    expect(error).toBeInstanceOf(Error);
+    expect(error!.message.includes("has no verified Harper listener")).toBe(!finalOwns);
+  });
+}

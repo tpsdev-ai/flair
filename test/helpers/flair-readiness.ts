@@ -64,7 +64,7 @@ export async function waitForFlairReady(opts: {
     }
     if (!ready) {
       opts.checkProcess?.(phase, now() - startedAt);
-      opts.checkHttpInstance?.();
+      ownsHttp = opts.checkHttpInstance?.() ?? ownsHttp;
       throw new Error(
         `Harper at ${opts.httpURL} did not become ready within ${opts.timeoutMs}ms ` +
         `(${attempts} attempts, ${now() - startedAt}ms elapsed, stopped in phase: ${opts.getStartupPhase?.() ?? phase}). ` +
