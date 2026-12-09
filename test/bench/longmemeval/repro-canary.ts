@@ -38,40 +38,46 @@ import {
   mkAgent, registerAgent, ingestSessionHistory, retrieveContext, signedFetch,
   type BenchClient, type TestAgent,
 } from "../../../packages/flair-bench/lib/index";
-import { loadDataset, entryToSessions, toSessionHistories } from "./dataset";
+import { loadDataset, entryToSessions, toSessionHistories, type LmeEntry } from "./dataset";
 import { reproCanaryLaunchOptions } from "./launch-options";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 
 const QID = process.env.LME_CANARY_QID ?? "51a45a95";
 
-// No baked-in dataset path: the VM copy defaulted to an absolute /home path
-// that only existed there. A shipped default that resolves to whatever is on
-// disk is a trust anchor — require it explicitly.
-const argi = process.argv.indexOf("--dataset");
-const datasetPath = (argi >= 0 ? process.argv[argi + 1] : undefined) ?? process.env.LME_DATASET;
-if (!datasetPath) {
-  console.error("repro-canary requires --dataset <path to longmemeval_s.json> (or LME_DATASET)");
-  process.exit(2);
-}
-
-const entries = loadDataset(datasetPath);
-const entry = entries.find((e) => e.question_id === QID);
-if (!entry) {
-  console.error(`repro-canary: question ${QID} not present in ${datasetPath}`);
-  process.exit(2);
-}
-const sessions = entryToSessions(entry);
-const events = sessions.flatMap((s) => s.events);
-const canary = events[events.length - 1]!;
-console.log(`events: ${events.length}; canary id: ${canary.id}`);
-console.log(`canary content (${canary.content.length} ch): ${JSON.stringify(canary.content.slice(0, 300))}`);
-
 const startOpts = {
   cwd: process.env.LME_FLAIR_PKG_DIR,
   harperBinDir: process.env.LME_HARPER_BIN_DIR,
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// No baked-in dataset path: the VM copy defaulted to an absolute /home path
+// that only existed there. A shipped default that resolves to whatever is on
+// disk is a trust anchor — require it explicitly.
+async function main(): Promise<void> {
+  const argi = process.argv.indexOf("--dataset");
+  const datasetPath = (argi >= 0 ? process.argv[argi + 1] : undefined) ?? process.env.LME_DATASET;
+  if (!datasetPath) {
+    console.error("repro-canary requires --dataset <path to longmemeval_s.json> (or LME_DATASET)");
+    process.exit(2);
+  }
+
+  const entries = loadDataset(datasetPath);
+  const entry = entries.find((e) => e.question_id === QID);
+  if (!entry) {
+    console.error(`repro-canary: question ${QID} not present in ${datasetPath}`);
+    process.exit(2);
+  }
+  const events = entryToSessions(entry).flatMap((s) => s.events);
+  const canary = events[events.length - 1]!;
+  console.log(`events: ${events.length}; canary id: ${canary.id}`);
+  console.log(`canary content (${canary.content.length} ch): ${JSON.stringify(canary.content.slice(0, 300))}`);
+
+  const dir = await testMode(entry, false); // the mode that died
+  await testMode(entry, true, dir);         // the mode that passed
+  rmSync(dir, { recursive: true, force: true });
+  console.log("repro done");
+}
 
 /** Rank of `id` for `query`, or -1 when absent from the top `limit`. */
 async function rankIn(client: BenchClient, query: string, limit: number, id: string): Promise<number> {
@@ -84,13 +90,17 @@ async function rankIn(client: BenchClient, query: string, limit: number, id: str
 // (empty) scope and "prove" a starvation that is really an identity change.
 let questionAgent: TestAgent | null = null;
 
-async function testMode(hybrid: boolean, installDir?: string): Promise<string> {
+export async function testMode(entry: LmeEntry, hybrid: boolean, installDir?: string): Promise<string> {
+  const sessions = entryToSessions(entry);
+  const events = sessions.flatMap((s) => s.events);
+  const canary = events[events.length - 1]!;
+  const qid = entry.question_id;
   process.env.FLAIR_HYBRID_RETRIEVAL = hybrid ? "true" : "false";
   const harper = await startHarper(reproCanaryLaunchOptions(startOpts, hybrid, installDir));
   const dir = harper.installDir;
   try {
     if (!installDir) {
-      questionAgent = mkAgent(`lme-shared-${QID}`);
+      questionAgent = mkAgent(`lme-shared-${qid}`);
       await registerAgent(harper, questionAgent);
       const c: BenchClient = { harper, agent: questionAgent };
       const t0 = performance.now();
@@ -139,7 +149,9 @@ async function testMode(hybrid: boolean, installDir?: string): Promise<string> {
   }
 }
 
-const dir = await testMode(false); // the mode that died
-await testMode(true, dir);         // the mode that passed
-rmSync(dir, { recursive: true, force: true });
-console.log("repro done");
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

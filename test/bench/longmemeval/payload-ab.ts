@@ -149,7 +149,7 @@ async function readAndJudge(
   return { answer, verdict, judgeError, tokensFed: g.promptTokens, latencyMs: g.latencyMs };
 }
 
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
   assertCrossFamily();
   assertSidesDiffer();
   // Fail CLOSED before spending the run: a run whose code cannot be named is not
@@ -528,8 +528,10 @@ function report(
   console.log(`\nNOTICE: ${artifact.notice}\n`);
 }
 
-main().catch((err) => {
-  if (err instanceof OllamaError) console.error(`\nOLLAMA/JUDGE SEAM: ${err.message}\n`);
-  else console.error(err);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err) => {
+    if (err instanceof OllamaError) console.error(`\nOLLAMA/JUDGE SEAM: ${err.message}\n`);
+    else console.error(err);
+    process.exit(1);
+  });
+}

@@ -1,8 +1,6 @@
 /**
- * Launch options for the LongMemEval bench runners that execute at module
- * load, so a unit test cannot import the runner to reach its spawn. Each
- * returns the complete options object; the runner passes it verbatim as the
- * only argument.
+ * Launch options for the LongMemEval bench runners. Each returns the complete
+ * options object; the runner passes it verbatim as the only argument.
  */
 import type { StartHarperOptions } from "../../helpers/harper-lifecycle";
 

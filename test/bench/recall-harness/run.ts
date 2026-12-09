@@ -327,7 +327,7 @@ async function runQueries(harper: HarperInstance, agent: TestAgent, scoring: "ra
 // SAME gate-on-by-default dist build the on-arm uses — isolating the prefix
 // effect from every other variable (corpus, HNSW build, embedding-engine
 // warmup). prefixesOn=true needs no hatch — it IS the shipped default.
-async function runOnce(hybrid: boolean, prefixesOn: boolean, runIdx: number, totalRuns: number): Promise<{ raw: ScoringResult; composite: ScoringResult }> {
+export async function runOnce(hybrid: boolean, prefixesOn: boolean, runIdx: number, totalRuns: number): Promise<{ raw: ScoringResult; composite: ScoringResult }> {
   const label = `[hybrid=${hybrid} prefixes=${prefixesOn ? "on" : "off"} run ${runIdx}/${totalRuns}]`;
   const prevHybrid = process.env.FLAIR_HYBRID_RETRIEVAL;
   const prevPrefix = process.env.FLAIR_RECALL_HARNESS_FORCE_PREFIX;
@@ -764,7 +764,7 @@ async function measureScenario(harper: HarperInstance, agent: TestAgent, label: 
   return { raw, composite };
 }
 
-async function runUsageRematch(): Promise<void> {
+export async function runUsageRematch(): Promise<void> {
   assertBuilt();
   console.log(`recall-harness — USAGE-FEEDBACK REMATCH (flair#683)`);
   console.log(`corpus=${CORPUS.length} records, queries=${QUERIES.length}, ${GT_MARKERS.length} distinct ground-truth markers, hybrid=true (production default)`);
@@ -893,7 +893,7 @@ async function runUsageRematch(): Promise<void> {
 // numbers — the delta IS the quantified transient-degradation risk a re-embed
 // pass carries while mid-flight.
 // ═══════════════════════════════════════════════════════════════════════════
-async function runMixedSpaceCanary(): Promise<void> {
+export async function runMixedSpaceCanary(): Promise<void> {
   assertBuilt();
   const unprefixedHalf = CORPUS.filter((_, i) => i % 2 === 0);
   const prefixedHalf = CORPUS.filter((_, i) => i % 2 === 1);
@@ -981,22 +981,24 @@ async function runMixedSpaceCanary(): Promise<void> {
   }
 }
 
-if (USAGE_REMATCH) {
-  runUsageRematch().catch(e => {
-    console.error("FATAL:", e?.stack || e?.message || e);
-    if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
-    process.exit(1);
-  });
-} else if (RUN_CANARY) {
-  runMixedSpaceCanary().catch(e => {
-    console.error("FATAL:", e?.stack || e?.message || e);
-    if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
-    process.exit(1);
-  });
-} else {
-  main().catch(e => {
-    console.error("FATAL:", e?.stack || e?.message || e);
-    if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
-    process.exit(1);
-  });
+if (import.meta.main) {
+  if (USAGE_REMATCH) {
+    runUsageRematch().catch(e => {
+      console.error("FATAL:", e?.stack || e?.message || e);
+      if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
+      process.exit(1);
+    });
+  } else if (RUN_CANARY) {
+    runMixedSpaceCanary().catch(e => {
+      console.error("FATAL:", e?.stack || e?.message || e);
+      if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
+      process.exit(1);
+    });
+  } else {
+    main().catch(e => {
+      console.error("FATAL:", e?.stack || e?.message || e);
+      if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
+      process.exit(1);
+    });
+  }
 }

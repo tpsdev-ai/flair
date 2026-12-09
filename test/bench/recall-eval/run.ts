@@ -56,7 +56,7 @@ type MetricKey = "recallAt1" | "recallAt5" | "recallAt10" | "ndcgAt10" | "mrr";
 const METRICS: MetricKey[] = ["recallAt1", "recallAt5", "recallAt10", "ndcgAt10", "mrr"];
 const fmt = (x: number, d = 3) => x.toFixed(d);
 
-async function oneRun(runIdx: number): Promise<Record<MetricKey, number>> {
+export async function oneRun(runIdx: number): Promise<Record<MetricKey, number>> {
   const label = `[run ${runIdx}/${RUNS}]`;
   const prevHybrid = process.env.FLAIR_HYBRID_RETRIEVAL;
   process.env.FLAIR_HYBRID_RETRIEVAL = "true"; // documented default: hybrid BM25+RRF on
@@ -119,7 +119,9 @@ async function main() {
   console.log(`\nAll ${METRICS.length} metrics clear their floors.`);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
