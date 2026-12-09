@@ -57,7 +57,8 @@ export async function waitForFlairReady(opts: {
   // An unavailable sample leaves HTTP ownership unverified; the loop retries it
   // at the poll interval. With an ownership probe configured, route readiness
   // needs a sample that found the Harper pid (checkHttpPortOwner returns
-  // owned: true); a good schema answer moves on to the route phase immediately.
+  // owned: true) both before the request and again after the response; a good
+  // schema answer moves on to the route phase immediately.
   // If the start times out with the final ownership sample unavailable, the
   // error carries its raw lines (at most four, 200 characters each).
   const probeOwner = (): boolean => {
@@ -81,7 +82,8 @@ export async function waitForFlairReady(opts: {
     while (now() < deadline) {
       opts.checkProcess?.(phase, now() - startedAt);
       // A foreign listener may answer HTTP successfully while Harper lost its bind.
-      ownsHttp = probeOwner();
+      const ownsHttpBefore = probeOwner();
+      ownsHttp = ownsHttpBefore;
       attempts++;
       try {
         const schema = phase === "Flair schema";
@@ -93,10 +95,14 @@ export async function waitForFlairReady(opts: {
         const text = await response.text();
         lastResponse = `HTTP ${response.status}: ${text.slice(0, 4000)}`;
         lastError = "";
-        if (now() < deadline && (schema || ownsHttp) &&
+        if (now() < deadline && (schema || ownsHttpBefore) &&
             await flairResponseReady(phase, new Response(text, { status: response.status }), opts.acceptedRouteRefusal)) {
-          ready = true;
-          break;
+          // The route answer may come from a listener that took the port after
+          // the pre-request sample; sample again and require Harper's pid here too.
+          if (schema || probeOwner()) {
+            ready = true;
+            break;
+          }
         }
       } catch (err) {
         lastError = ` Request error: ${(err as Error).message}.`;

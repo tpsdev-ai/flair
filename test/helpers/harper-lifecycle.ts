@@ -16,7 +16,7 @@ import { isStartTimeMatch } from "../../src/lib/daemon-liveness.js";
 import { readProcessStartTimeMs } from "../../src/lib/process-start-time.js";
 import { assertFlairDistFresh } from "./dist-freshness.js";
 import { waitForFlairReady } from "./flair-readiness.js";
-import { checkHttpPortOwner, PortInUseError } from "./harper-http-owner.js";
+import { assertSocketOwnerTool, checkHttpPortOwner, PortInUseError } from "./harper-http-owner.js";
 
 // flair#1450: test-harness Harper only. NODE_OPTIONS --require of this file
 // makes the child exit on EPIPE / reparent rather than loop into a multi-GB
@@ -297,9 +297,13 @@ export const HARPER_START_BUDGET_MS = 2 * HARPER_STARTUP_BUDGET_MS;
 export const HARPER_STOP_BUDGET_MS = 30_000;
 
 /**
- * Opt-in: `stopHarper` best-effort copies a helper-owned local install's log
- * directory into this directory before its root is removed; the upload step
- * ignores a missing archive. Unset, the stop is unchanged.
+ * Opt-in: selects a directory where the helper archives a local install's logs.
+ * `stopHarper` (and a failed `startHarper` attempt) best-effort copies the
+ * install's `log` directory into `<destination>/<installDir basename>`, and
+ * writes the captured process output there (`process-output.log`, or
+ * `process-output-attempt-<n>.log` for a failed start attempt); `stopHarper`
+ * does this before it removes the install root. A missing archive is ignored;
+ * unset, no copy is made.
  */
 export const HARPER_LOG_ARCHIVE_ENV = "FLAIR_HARPER_LOG_ARCHIVE_DIR";
 
@@ -1078,6 +1082,11 @@ export interface StartHarperOptions {
    */
   appendRootConfigYaml?: string;
   /**
+   * Test seam: how to decide whether the platform's listener-owner tool (`ss`
+   * on Linux, `lsof` on macOS) is on PATH. Defaults to scanning PATH.
+   */
+  socketOwnerToolOnPath?: (file: string) => boolean;
+  /**
    * Reuse this existing directory as ROOTPATH/HOME instead of `mkdtemp`-ing a
    * fresh one. Used by the downgrade-compat test (flair#637) to boot a
    * DIFFERENT Harper build against data a PRIOR `startHarper()` call already
@@ -1302,6 +1311,9 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
   }
 
   // ── Local mode: spawn Harper from node_modules ────────────────────────────
+  // The HTTP-owner probe needs the platform's listener tool; fail before any
+  // tree or process work rather than spending the readiness budget per start.
+  assertSocketOwnerTool(process.platform, opts.socketOwnerToolOnPath);
   assertFlairDistFresh(cwd);
   // The supplied harperBinDir is held to the same check. The probe-app fixtures
   // set it to the Flair root they link, whose dist/ the app runs.

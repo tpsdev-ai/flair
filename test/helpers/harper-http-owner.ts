@@ -1,4 +1,43 @@
 import { execFileSync } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { delimiter, join } from "node:path";
+
+/** The listener-owner tool for a platform, and the package that provides it. */
+export interface SocketOwnerToolRequirement {
+  tool: "ss" | "lsof";
+  package: "iproute2" | "lsof";
+}
+
+export function socketOwnerTool(platform = process.platform): SocketOwnerToolRequirement | undefined {
+  if (platform === "linux") return { tool: "ss", package: "iproute2" };
+  if (platform === "darwin") return { tool: "lsof", package: "lsof" };
+  return undefined;
+}
+
+function toolOnPath(file: string): boolean {
+  const path = process.env.PATH;
+  if (!path) return false;
+  return path.split(delimiter).some(dir => {
+    if (!dir) return false;
+    try { accessSync(join(dir, file), constants.X_OK); return true; } catch { return false; }
+  });
+}
+
+/**
+ * Fail fast when the platform's listener tool is absent, before a real-Harper
+ * test spends its readiness budget probing. `onPath` is injectable for tests.
+ */
+export function assertSocketOwnerTool(
+  platform = process.platform,
+  onPath: (file: string) => boolean = toolOnPath,
+): void {
+  const required = socketOwnerTool(platform);
+  if (!required || onPath(required.tool)) return;
+  throw new Error(
+    `Cannot identify the HTTP listener's owner: '${required.tool}' is not on PATH. ` +
+    `Install ${required.package} on ${platform} before running real-Harper tests.`,
+  );
+}
 
 // Bind failures share startHarper's retry with a fresh port pair.
 export class PortInUseError extends Error {}

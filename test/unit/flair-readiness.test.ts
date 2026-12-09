@@ -102,3 +102,37 @@ test("route accepts the configured refusal and no other 503", async () => {
   expect(await flairResponseReady("Flair route", Response.json(refusal, { status: 500 }), "multi_worker_unsupported")).toBe(false);
   expect(await flairResponseReady("Flair schema", Response.json(refusal, { status: 503 }), "multi_worker_unsupported")).toBe(false);
 });
+
+test("a route response needs Harper's pid before the request and after the response", async () => {
+  // The route request is answered, then a different listener holds the port;
+  // the post-response sample is not Harper, so the route must not be accepted.
+  let elapsed = 0;
+  let routeResponses = 0;
+  let sampledAfterResponse = false;
+  await expect(waitForFlairReady({ ...urls, timeoutMs: 40, pollMs: 1, now: () => elapsed,
+    checkHttpInstance: () => {
+      if (routeResponses > 0 && !sampledAfterResponse) {
+        sampledAfterResponse = true;
+        return { owned: false };
+      }
+      return { owned: true };
+    },
+    request: async url => {
+      elapsed += 10;
+      if (url !== urls.opsURL) { routeResponses++; sampledAfterResponse = false; }
+      return url === urls.opsURL ? Response.json(schema) : Response.json({ ok: true });
+    },
+  })).rejects.toThrow(/stopped in phase: Flair route/s);
+
+  // Harper answers both samples: the route is ready.
+  let probes = 0;
+  elapsed = 0;
+  await waitForFlairReady({ ...urls, timeoutMs: 40, pollMs: 1, now: () => elapsed,
+    checkHttpInstance: () => { probes++; return { owned: true }; },
+    request: async url => {
+      elapsed += 10;
+      return url === urls.opsURL ? Response.json(schema) : Response.json({ ok: true });
+    },
+  });
+  expect(probes).toBe(3);
+});
