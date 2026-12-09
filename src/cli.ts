@@ -7375,12 +7375,14 @@ export async function writeInitLaunchdPlist(
         };
       }
       if (proof) {
+        const detail = proof.startsWith("could not be completed")
+          ? `refusing to write the launchd plist: could not verify the admin credential against the running instance (${proof}).`
+          : "refusing to write the launchd plist: the admin credential does not authenticate against the running " +
+            `instance (${proof}), so writing it to ${adminPassPath} would create a pass file the instance rejects. ` +
+            "Run 'flair init' with the instance's current credential.";
         return {
           kind: "refused",
-          detail:
-            "refusing to write the launchd plist: the admin credential does not authenticate against the running " +
-            `instance (${proof}), so writing it to ${adminPassPath} would create a pass file the instance rejects. ` +
-            "Run 'flair init' with the instance's current credential.",
+          detail,
         };
       }
     }
@@ -8206,14 +8208,17 @@ export async function materializeRepairAdminPass(
     };
   }
   if (proof) {
+    const detail = proof.startsWith("could not be completed")
+      ? "refusing to repair the launchd plist: could not verify the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
+        `against the running instance (${proof}).`
+      : "refusing to repair the launchd plist: the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
+        `does not authenticate against the running instance (${proof}), so writing it to ` +
+        `${adminPassPath} would create a pass file the instance rejects. Run 'flair init' to provision ` +
+        "the correct credential.";
     return {
       kind: "refused",
       reason: "missing-credential",
-      detail:
-        "refusing to repair the launchd plist: the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
-        `does not authenticate against the running instance (${proof}), so writing it to ` +
-        `${adminPassPath} would create a pass file the instance rejects. Run 'flair init' to provision ` +
-        "the correct credential.",
+      detail,
       plistPath: resolvedPlistPath,
     };
   }
