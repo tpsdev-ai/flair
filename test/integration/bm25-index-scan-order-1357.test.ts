@@ -152,7 +152,7 @@ async function indexSeekIds(attribute: string, value: string): Promise<string[]>
 // File-scope lifecycle: both describes below share ONE instance. A
 // describe-scoped afterAll would stop Harper before the second block ran.
 beforeAll(async () => {
-  harper = await startHarper();
+  harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
   const res = await adminOp(harper, {
     operation: "insert", database: "flair", table: "Agent",
     records: [agent, peer].map((a) => ({ id: a.id, name: a.id, role: "agent", publicKey: a.publicKey, createdAt: new Date().toISOString() })),
