@@ -256,4 +256,63 @@ describe("flair#3302 slice 3 — a received Memory record's visibility", () => {
     expect((await readRow(explicit))?.visibility, "the explicit visibility was not kept").toBe("shared");
     expect(payload.data.visibility, "the received record was mutated").toBe("shared");
   }, 60_000);
+
+  it("refuses an update carrying an invalid explicit visibility and leaves the stored row unchanged", async () => {
+    const id = `frv-invalid-upd-${sfx}`;
+    const seededAt = new Date(Date.now() - 5000).toISOString();
+    await ops({
+      operation: "insert", database: "flair", table: "Memory",
+      records: [{ id, agentId: owner.id, content: "original invalid update", contentHash: "h-iu", durability: "persistent", visibility: "private", createdAt: seededAt, updatedAt: seededAt }],
+    });
+    const before = await readRow(id);
+    expect(before?.visibility, "the seed row did not store private").toBe("private");
+
+    const later = new Date(Date.now() + 1000).toISOString();
+    const { status, body } = await push([
+      record(id, { content: "updated invalid visibility", contentHash: "h-iu-2", durability: "persistent", visibility: "prvate" }, later),
+    ]);
+    expect(status, JSON.stringify(body)).toBe(200);
+    expect(body.merged, JSON.stringify(body)).toBe(0);
+    expect(body.skippedReasons, JSON.stringify(body)).toEqual({ invalid_visibility: 1 });
+
+    const after = await readRow(id);
+    expect(after?.visibility, "the stored visibility changed").toBe("private");
+    expect(after?.content, "the stored content changed").toBe("original invalid update");
+    expect(after?.contentHash, "the stored content version changed").toBe("h-iu");
+    expect(after?.updatedAt, "the stored row version changed").toBe(seededAt);
+  }, 60_000);
+
+  it("a record failing an earlier check keeps that check's reason, not invalid_visibility", async () => {
+    const future = new Date(Date.now() + 10 * 60_000).toISOString();
+    const b2 = (label: string) => `frv-b2-${label}-${sfx}`;
+    const invalid = "prvate";
+    const cases: Array<{ reason: string; id: string; payload: Record<string, unknown> }> = [
+      {
+        reason: "future_timestamp", id: b2("classify"),
+        payload: record(b2("classify"), { content: "classify", contentHash: "h-b2c", durability: "standard", visibility: invalid }, future),
+      },
+      {
+        reason: "invalid_signature", id: b2("signature"),
+        payload: { ...record(b2("signature"), { content: "signature", contentHash: "h-b2s", durability: "standard", visibility: invalid }), signature: "not-a-signature" },
+      },
+      {
+        reason: "principal_mismatch", id: b2("principal"),
+        payload: { ...record(b2("principal"), { content: "principal", contentHash: "h-b2p", durability: "standard", visibility: invalid }), v: 2, principalId: other.id },
+      },
+      {
+        reason: "invalid_expiry", id: b2("expiry"),
+        payload: record(b2("expiry"), { content: "expiry", contentHash: "h-b2e", durability: "ephemeral", expiresAt: "not-a-date", visibility: invalid }),
+      },
+    ];
+
+    for (const c of cases) {
+      const { status, body } = await push([c.payload]);
+      expect(status, `${c.reason}: ${JSON.stringify(body)}`).toBe(200);
+      expect(body.merged, `${c.reason}: ${JSON.stringify(body)}`).toBe(0);
+      expect(body.skippedReasons, `${c.reason}: ${JSON.stringify(body)}`).toEqual({ [c.reason]: 1 });
+    }
+    for (const c of cases) {
+      expect(await readRow(c.id), `${c.reason} wrote a row`).toBeNull();
+    }
+  }, 120_000);
 });
