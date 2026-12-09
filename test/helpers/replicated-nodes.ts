@@ -32,7 +32,7 @@
  * Fixtures use neutral names (node-a/node-b, host-a/host-b) — never a real
  * fleet host or agent.
  */
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, readFileSync, writeFileSync, copyFileSync, cpSync } from "node:fs";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -72,6 +72,10 @@ export function makeNodeWorkDir(
     symlinkSync(join(REPO_ROOT, "node_modules"), join(dir, "node_modules"));
   }
   symlinkSync(join(REPO_ROOT, "dist"), join(dir, "dist"));
+  // config.yaml loads schemas/*.graphql; without them the node never creates the
+  // flair database and startHarper's Flair readiness wait times out. Copied, not
+  // linked: Harper does not load the schema files through a symlinked directory.
+  cpSync(join(REPO_ROOT, "schemas"), join(dir, "schemas"), { recursive: true });
   if (mutate) writeFileSync(join(dir, "config.yaml"), mutate(readFileSync(SHIPPED_CONFIG, "utf-8")), "utf-8");
   else copyFileSync(SHIPPED_CONFIG, join(dir, "config.yaml"));
   return dir;

@@ -7,6 +7,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { HARPER_LOG_ARCHIVE_ENV, stopHarper } from "../helpers/harper-lifecycle.js";
 
 const LOG = "harper startup line\n";
@@ -53,6 +56,71 @@ describe("flair#3310 — stopHarper log archive", () => {
 
     expect(readFileSync(destination, "utf8")).toBe("not a directory");
     expect(existsSync(installDir)).toBe(false);
+  });
+
+  test("archives worker stdout emitted during shutdown", async () => {
+    const root = mkdtempSync(join(tmpdir(), "flair-archive-worker-"));
+    roots.push(root);
+    const installDir = join(root, "install");
+    mkdirSync(installDir);
+    const destination = join(root, "archive");
+    process.env[HARPER_LOG_ARCHIVE_ENV] = destination;
+    const child = spawn("node", ["-e", `
+      const { Worker } = require("node:worker_threads");
+      const worker = new Worker(\`
+        const { parentPort } = require("node:worker_threads");
+        parentPort.on("message", () => {
+          process.stdout.write("worker shutdown evidence\\\\n", () => parentPort.postMessage("flushed"));
+        });
+        parentPort.postMessage("ready");
+      \`, { eval: true });
+      worker.on("message", message => {
+        if (message === "ready") process.stdout.write("ready\\n");
+        else worker.terminate().then(() => process.exit(0));
+      });
+      process.on("SIGTERM", () => worker.postMessage("flush"));
+    `], { stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", chunk => { output += chunk.toString(); });
+    child.stderr.on("data", chunk => { output += chunk.toString(); });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("worker did not become ready")), 3000);
+        child.stdout.on("data", () => {
+          if (output.includes("ready\n")) { clearTimeout(timer); resolve(); }
+        });
+        child.once("error", reject);
+      });
+      await stopHarper({ external: false, installDir, ownsInstallDir: true, process: child, getLog: () => output } as any);
+      expect(readFileSync(join(destination, "install", "process-output.log"), "utf8"))
+        .toContain("worker shutdown evidence\n");
+      expect(existsSync(installDir)).toBe(false);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+  });
+
+  test("drains pipe data delivered after process exit before taking the output snapshot", async () => {
+    const root = mkdtempSync(join(tmpdir(), "flair-archive-drain-"));
+    roots.push(root);
+    const installDir = join(root, "install");
+    mkdirSync(installDir);
+    process.env[HARPER_LOG_ARCHIVE_ENV] = join(root, "archive");
+    const stdout = new PassThrough(), stderr = new PassThrough();
+    let output = "";
+    stdout.on("data", chunk => { output += chunk.toString(); });
+    stderr.resume();
+    const processStub = Object.assign(new EventEmitter(), {
+      exitCode: null as number | null, signalCode: null, stdout, stderr,
+      kill() {
+        if (this.exitCode !== null) return;
+        queueMicrotask(() => { this.exitCode = 0; processStub.emit("exit", 0); });
+        setImmediate(() => { stdout.end("late worker evidence\n"); stderr.end(); });
+      },
+    });
+    await stopHarper({ external: false, installDir, ownsInstallDir: true, process: processStub, getLog: () => output } as any);
+    expect(readFileSync(join(root, "archive", "install", "process-output.log"), "utf8"))
+      .toBe("late worker evidence\n");
   });
 
   test("archiveHarperLogs creates the destination before it copies", () => {
