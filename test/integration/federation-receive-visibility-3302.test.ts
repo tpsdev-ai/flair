@@ -257,7 +257,7 @@ describe("flair#3302 slice 3 — a received Memory record's visibility", () => {
     expect(payload.data.visibility, "the received record was mutated").toBe("shared");
   }, 60_000);
 
-  it("a persistent create carrying an explicit private visibility is stored private and readable only by its owner", async () => {
+  it("a persistent create carrying an explicit private visibility is stored private and withheld from another agent", async () => {
     // A create whose record carries an explicit private visibility stores it,
     // even though persistent durability defaults to shared. The stored value
     // is what the read scope applies: the owner reads its own row and another
