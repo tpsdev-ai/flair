@@ -812,6 +812,25 @@ describe("mutation-manifests runner", () => {
     expectCode(result, "E_EXPECT_SHORT");
   });
 
+  test("an expect of six astral characters is twelve UTF-16 code units", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("astral-min-expect", [entry({ expect: "\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}" })]),
+    );
+    const codes = result.report.errors.map((error) => error.code);
+    expect(codes).not.toContain("E_EXPECT_SHORT");
+    expect(result.report.entries[0]?.code).toBe("E_FAILURE_TEXT");
+    expect(Object.keys(result.report.entries[0]?.phases ?? {})).toContain("mutatedRun");
+  });
+
+  test("an expect of five astral characters is ten UTF-16 code units", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("astral-short-expect", [entry({ expect: "\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}" })]),
+    );
+    expectCode(result, "E_EXPECT_SHORT");
+  });
+
   test("an unknown profile is E_PROFILE", () => {
     const result = runRunner(baseRepo, writeManifest("profile", [entry({ profile: "shell" })]));
     expectCode(result, "E_PROFILE");
