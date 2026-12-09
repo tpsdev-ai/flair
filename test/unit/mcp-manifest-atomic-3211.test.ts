@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, fstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, fstatSync, lstatSync, mkdtempSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { grantMcpClient, readMcpClientManifest, revokeMcpClient } from "../../src/cli.ts";
 import { nodeBin } from "../helpers/node-runtime.ts";
 import type { McpClientManifestEntry } from "../../src/commands/mcp.ts";
@@ -78,6 +78,52 @@ async function revokeEarlier(fetchImpl: typeof fetch) {
   expect(readMcpClientManifest(manifestPath)).toEqual([]);
 }
 
+function observeManifest(before: Buffer) {
+  let descriptor: number | undefined;
+  let tempName: string | undefined;
+  const calls: string[] = [];
+  return {
+    calls,
+    get descriptor() { return descriptor!; },
+    get tempName() { return tempName!; },
+    writeManifestData(fd: number, data: string) {
+      descriptor = fd;
+      const temps = readdirSync(root).filter(name => name.startsWith("mcp-clients.json.tmp-"));
+      expect(temps).toHaveLength(1);
+      tempName = temps[0];
+      expect(tempName).toMatch(/^mcp-clients\.json\.tmp-[0-9a-f]{32}$/);
+      expect(statSync(join(root, tempName)).ino).toBe(fstatSync(fd).ino);
+      expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+      expect(readFileSync(manifestPath)).toEqual(Buffer.from(before));
+      calls.push("write");
+      writeFileSync(fd, data);
+    },
+    manifestFileOps: {
+      fsyncSync(fd: number) {
+        if (!fstatSync(fd).isDirectory()) {
+          expect(fd).toBe(descriptor!);
+          calls.push("fsync");
+        }
+        fsyncSync(fd);
+      },
+      closeSync(fd: number) {
+        if (!fstatSync(fd).isDirectory()) {
+          expect(fd).toBe(descriptor!);
+          calls.push("close");
+        }
+        closeSync(fd);
+      },
+      renameSync(from: Parameters<typeof renameSync>[0], to: Parameters<typeof renameSync>[1]) {
+        calls.push("rename");
+        expect(basename(String(from))).toBe(tempName!);
+        expect(to).toBe(manifestPath);
+        expect(() => fstatSync(descriptor!)).toThrow();
+        renameSync(from, to);
+      },
+    },
+  };
+}
+
 describe("MCP manifest atomic replacement", () => {
   test("a partial grant write preserves earlier clients and rolls back the new client", async () => {
     const ops = await seed();
@@ -118,33 +164,129 @@ describe("MCP manifest atomic replacement", () => {
     expect(bytesWritten).toBe(128);
     expect(readFileSync(manifestPath)).toEqual(ops.bytes);
     expectNoTemp();
+    expect(ops.deleted).toEqual([earlier[0]]);
+    expect([...ops.committed]).toEqual(earlier.slice(1));
+    expect(readdirSync(keysDir).sort()).toEqual(earlier.slice(1).flatMap(name => [`${name}.key`, `${name}.pub`]).sort());
   });
 
   test("successful grant and revoke publish the expected JSON with mode 0600", async () => {
     const ops = await seed();
     const before = statSync(manifestPath);
-    let tempSeen = false;
-    const { entry } = await grantMcpClient(params("next-client"), {
-      fetchImpl: ops.fetchImpl,
-      writeManifestData(fd, data) {
-        const temps = readdirSync(root).filter(name => name.startsWith("mcp-clients.json.tmp-"));
-        expect(temps).toHaveLength(1);
-        expect(statSync(join(root, temps[0])).ino).toBe(fstatSync(fd).ino);
-        expect(fstatSync(fd).mode & 0o777).toBe(0o600);
-        expect(readFileSync(manifestPath)).toEqual(ops.bytes);
-        tempSeen = true;
-        writeFileSync(fd, data);
-      },
-    });
-    expect(tempSeen).toBe(true);
+    const grant = observeManifest(ops.bytes);
+    const { entry } = await grantMcpClient(params("next-client"), { fetchImpl: ops.fetchImpl, ...grant });
+    expect(grant.calls).toEqual(["write", "fsync", "close", "rename"]);
+    expect(() => fstatSync(grant.descriptor)).toThrow();
     expect(readFileSync(manifestPath, "utf8")).toBe(JSON.stringify([...JSON.parse(ops.bytes.toString()), entry], null, 2) + "\n");
     expect(statSync(manifestPath).ino).not.toBe(before.ino);
     expect(statSync(manifestPath).mode & 0o777).toBe(0o600);
     expectNoTemp();
-    await revokeMcpClient(params("next-client"), ops);
+    const revoke = observeManifest(readFileSync(manifestPath));
+    await revokeMcpClient(params("next-client"), { fetchImpl: ops.fetchImpl, ...revoke });
+    expect(revoke.calls).toEqual(["write", "fsync", "close", "rename"]);
+    expect(() => fstatSync(revoke.descriptor)).toThrow();
+    expect(revoke.tempName).not.toBe(grant.tempName);
     expect(readFileSync(manifestPath)).toEqual(ops.bytes);
     expect(statSync(manifestPath).mode & 0o777).toBe(0o600);
     expectNoTemp();
+  });
+
+  test("a directory sync failure after rename leaves the grant committed", async () => {
+    const ops = await seed();
+    const before = statSync(manifestPath);
+    let atDirectorySync: McpClientManifestEntry[] | undefined;
+    let inodeAtDirectorySync: number | undefined;
+    const { entry } = await grantMcpClient(params("next-client"), {
+      fetchImpl: ops.fetchImpl,
+      manifestFileOps: {
+        fsyncSync(fd) {
+          if (fstatSync(fd).isDirectory()) {
+            atDirectorySync = readMcpClientManifest(manifestPath);
+            inodeAtDirectorySync = statSync(manifestPath).ino;
+            throw new Error("injected directory sync failure");
+          }
+          fsyncSync(fd);
+        },
+      },
+    });
+    const expected = [...JSON.parse(ops.bytes.toString()), entry];
+    expect(atDirectorySync).toEqual(expected);
+    expect(inodeAtDirectorySync).not.toBe(before.ino);
+    expect(readMcpClientManifest(manifestPath)).toEqual(expected);
+    expect(ops.deleted).toEqual([]);
+    expect([...ops.committed]).toEqual([...earlier, "next-client"]);
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(existsSync(entry.pubKeyFile)).toBe(true);
+    expectNoTemp();
+  });
+
+  test.each(["file", "symlink"] as const)("an occupied temp %s rejects without changing it", async kind => {
+    const ops = await seed();
+    const suffix = "0123456789abcdef0123456789abcdef";
+    const temp = `${manifestPath}.tmp-${suffix}`;
+    const target = join(root, "temp-target");
+    if (kind === "symlink") {
+      writeFileSync(target, "target sentinel");
+      symlinkSync(target, temp);
+    } else {
+      writeFileSync(temp, "temp sentinel", { mode: 0o640 });
+    }
+    const before = lstatSync(temp);
+    const content = readFileSync(temp);
+    let failure: Error & { cause?: NodeJS.ErrnoException } | undefined;
+    try {
+      await grantMcpClient(params("next-client"), { fetchImpl: ops.fetchImpl, manifestTempSuffix: () => suffix });
+    } catch (error) {
+      failure = error as typeof failure;
+    }
+    expect(failure?.cause?.code).toBe("EEXIST");
+    expect(readFileSync(manifestPath)).toEqual(ops.bytes);
+    expect(lstatSync(temp).ino).toBe(before.ino);
+    expect(lstatSync(temp).mode).toBe(before.mode);
+    expect(readFileSync(temp)).toEqual(content);
+    if (kind === "symlink") {
+      expect(lstatSync(temp).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(temp)).toBe(target);
+      expect(readFileSync(target, "utf8")).toBe("target sentinel");
+    }
+    expect(readdirSync(root).sort()).toEqual(["keys", "mcp-clients.json", basename(temp), ...(kind === "symlink" ? ["temp-target"] : [])].sort());
+    expect([...ops.committed]).toEqual(earlier);
+    expect(ops.deleted).toEqual(["next-client"]);
+    expect(readdirSync(keysDir).sort()).toEqual(earlier.flatMap(name => [`${name}.key`, `${name}.pub`]).sort());
+  });
+
+  test("a close error does not retry a reused descriptor", async () => {
+    const ops = await seed();
+    let descriptor: number | undefined;
+    let reused: number | undefined;
+    let closes = 0;
+    try {
+      await expect(grantMcpClient(params("next-client"), {
+        fetchImpl: ops.fetchImpl,
+        writeManifestData(fd, data) {
+          descriptor = fd;
+          writeFileSync(fd, data);
+        },
+        manifestFileOps: {
+          closeSync(fd) {
+            closes++;
+            closeSync(fd);
+            reused = openSync(join(root, "unrelated"), "wx", 0o600);
+            throw new Error("injected close failure");
+          },
+        },
+      })).rejects.toThrow("injected close failure");
+      expect(closes).toBe(1);
+      expect(reused).toBe(descriptor);
+      expect(fstatSync(reused!).isFile()).toBe(true);
+      expect(readFileSync(manifestPath)).toEqual(ops.bytes);
+      expect(ops.deleted).toEqual(["next-client"]);
+      expect([...ops.committed]).toEqual(earlier);
+      expect(readdirSync(keysDir).sort()).toEqual(earlier.flatMap(name => [`${name}.key`, `${name}.pub`]).sort());
+    } finally {
+      if (reused !== undefined) {
+        try { closeSync(reused); } catch { /* mutation may have closed it */ }
+      }
+    }
   });
 
   test("rename failure cleans the temp file and rolls back the grant", async () => {

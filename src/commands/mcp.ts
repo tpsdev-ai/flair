@@ -173,11 +173,15 @@ export function readMcpClientManifest(manifestPath: string): McpClientManifestEn
 function writeMcpClientManifest(
   manifestPath: string,
   entries: McpClientManifestEntry[],
-  writeData: (fd: number, data: string) => void = writeFileSync,
+  deps: McpManifestFileDeps & Pick<McpGrantDeps, "writeManifestData"> = {},
 ): void {
+  const writeData = deps.writeManifestData ?? writeFileSync;
+  const sync = deps.manifestFileOps?.fsyncSync ?? fsyncSync;
+  const close = deps.manifestFileOps?.closeSync ?? closeSync;
+  const rename = deps.manifestFileOps?.renameSync ?? renameSync;
   const directory = dirname(manifestPath);
   mkdirSync(directory, { recursive: true });
-  const temp = `${manifestPath}.tmp-${randomBytes(16).toString("hex")}`;
+  const temp = `${manifestPath}.tmp-${deps.manifestTempSuffix?.() ?? randomBytes(16).toString("hex")}`;
   let fd: number | undefined;
   let created = false;
   try {
@@ -185,13 +189,14 @@ function writeMcpClientManifest(
     created = true;
     fchmodSync(fd, 0o600);
     writeData(fd, JSON.stringify(entries, null, 2) + "\n");
-    fsyncSync(fd);
-    closeSync(fd);
+    sync(fd);
+    const openFd = fd;
     fd = undefined;
-    renameSync(temp, manifestPath);
+    close(openFd);
+    rename(temp, manifestPath);
   } catch (error) {
     if (fd !== undefined) {
-      try { closeSync(fd); } catch { /* preserve the write error */ }
+      try { close(fd); } catch { /* preserve the write error */ }
     }
     if (created) {
       try { unlinkSync(temp); } catch { /* best effort */ }
@@ -203,11 +208,11 @@ function writeMcpClientManifest(
   let directoryFd: number | undefined;
   try {
     directoryFd = openSync(directory, "r");
-    fsyncSync(directoryFd);
+    sync(directoryFd);
   } catch { /* directory sync is best effort */ }
   finally {
     if (directoryFd !== undefined) {
-      try { closeSync(directoryFd); } catch { /* best effort */ }
+      try { close(directoryFd); } catch { /* best effort */ }
     }
   }
 }
@@ -299,8 +304,16 @@ export interface McpGrantParams {
   target?: McpGrantTarget;
 }
 
-export interface McpGrantDeps {
+interface McpManifestFileDeps {
+  /** Manifest filesystem wrappers (tests only). */
+  manifestFileOps?: Partial<Pick<typeof import("node:fs"), "fsyncSync" | "closeSync" | "renameSync">>;
+  /** Temp suffix generator (tests only). */
+  manifestTempSuffix?: () => string;
+}
+
+export interface McpGrantDeps extends McpManifestFileDeps {
   fetchImpl?: typeof fetch;
+  /** Manifest data writer (tests only). */
   writeManifestData?: (fd: number, data: string) => void;
   now?: () => string;
   /** Injectable Ed25519 keypair generator (tests only; defaults to tweetnacl). */
@@ -556,7 +569,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       createdAt: nowIso,
       status: "active",
     };
-    writeMcpClientManifest(manifestPath, [...manifest, entry], deps.writeManifestData);
+    writeMcpClientManifest(manifestPath, [...manifest, entry], deps);
 
     const resource = `${issuer.replace(/\/+$/, "")}/mcp`;
     const config = buildMcpGrantConfig({ name, resource, keyFile: privPath });
@@ -659,8 +672,9 @@ export interface McpRevokeParams {
   keepKeys?: boolean;
 }
 
-export interface McpRevokeDeps {
+export interface McpRevokeDeps extends McpManifestFileDeps {
   fetchImpl?: typeof fetch;
+  /** Manifest data writer (tests only). */
   writeManifestData?: (fd: number, data: string) => void;
 }
 
@@ -717,7 +731,7 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
       }
     }
   }
-  writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps.writeManifestData);
+  writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps);
 
   return entry;
 }
