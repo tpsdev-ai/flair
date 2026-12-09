@@ -1,0 +1,1 @@
+- **Readiness polling sends no credentials.**
