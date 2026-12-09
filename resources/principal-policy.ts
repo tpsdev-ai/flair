@@ -231,9 +231,30 @@ export function noteRetryAfter(context: unknown, refusal: PrincipalPolicyRefusal
     const c = context as { responseHeaders?: { set?: (k: string, v: string) => void }; request?: { responseHeaders?: { set?: (k: string, v: string) => void } } } | null | undefined;
     const headers = c?.responseHeaders ?? c?.request?.responseHeaders;
     headers?.set?.("Retry-After", String(PRINCIPAL_POLICY_RETRY_AFTER_SECONDS));
+    // Recorded on the request too, for answerPolicyUnavailable below.
+    const request = (c?.request ?? c) as Record<string, unknown> | null | undefined;
+    if (request && typeof request === "object") request[POLICY_UNAVAILABLE_MARK] = refusal;
   } catch {
     // A context whose headers cannot be set keeps the refusal's status and body.
   }
+}
+
+const POLICY_UNAVAILABLE_MARK = "_flairPolicyUnavailable";
+
+/**
+ * The HTTP answer to a request after the resource layer has answered it. A
+ * failed policy read thrown inside a resource's allow* hook reaches the client
+ * as Harper's generic denial (Harper answers any allow* throw with 401 or
+ * 403). When a policy read for this request failed (noteRetryAfter recorded
+ * it) and the answer is such a denial, the retryable refusal is answered
+ * instead. Every other answer is returned unchanged, so this can only turn a
+ * denial into another refusal.
+ */
+export function answerPolicyUnavailable<T>(request: unknown, response: T): T | Response {
+  const refusal = (request as Record<string, unknown> | null | undefined)?.[POLICY_UNAVAILABLE_MARK] as PrincipalPolicyRefusal | undefined;
+  const status = (response as { status?: unknown } | null | undefined)?.status;
+  if (!refusal || (status !== 401 && status !== 403)) return response;
+  return principalPolicyResponse(refusal);
 }
 
 /** The REST answer for a refusal: its HTTP status and the JSON `{error, message}` body; Retry-After on a failed read. */

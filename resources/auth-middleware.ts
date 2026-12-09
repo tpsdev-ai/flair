@@ -14,7 +14,7 @@ import { agentIsAdmin, isPrincipalDeactivated, FLAIR_AGENT_USERNAME, readCredent
 import { WINDOW_MS, importEd25519Key, b64ToArrayBuffer, parseTpsEd25519Header } from "./ed25519-auth.js";
 import { BASIC_AUTH_HEADER_RE, parseBasicAuthHeader } from "./basic-auth-header.js";
 import { isKnownAgentReplay, claimAgentNonce } from "./replay-store.js";
-import { classifyPrincipalRecord, requirePrincipalPolicy, principalPolicyLogLine, principalPolicyResponse, testPolicyReadFault } from "./principal-policy.js";
+import { answerPolicyUnavailable, classifyPrincipalRecord, requirePrincipalPolicy, principalPolicyLogLine, principalPolicyResponse, testPolicyReadFault } from "./principal-policy.js";
 import { isForbiddenOwnerMutation, ownerMutationRefusal, resolveGuardedRecord, resolveGuardedRecordById } from "./record-owner-guard.js";
 import { routeWithHarper, type HarperRoute } from "./harper-routing.js";
 import { checkHttpRateLimit } from "./rate-limit.js";
@@ -670,21 +670,24 @@ export const FLAIR_PRINCIPAL_POLICY_HTTP_NAME = "flair-principal-policy";
  * gate did not record that decision the request is not treated as public.
  */
 server.http(async (request: any, nextLayer: any) => {
-  if (request.tpsAgent) return nextLayer(request);
-  const principal = harperAuthenticatedUser(request);
-  if (principal !== null && request._flairPublicOperation === true) {
-    // A public operation answers a principal the policy would refuse as the
-    // anonymous request it then is (K&S D2'): no refusal, no log line.
-    if (await refusedOnPublicOperation(principal)) anonymizeRequest(request);
-  } else if (principal !== null) {
-    const header: string = request.headers?.get?.("authorization") || request.headers?.asObject?.authorization || "";
-    const layer = BASIC_AUTH_HEADER_RE.test(header) ? "harper-user" : header ? "harper-token" : "harper-session";
-    const refused = await principalPolicyRefusalFor(request, principal, layer, "allow");
-    if (refused) return refused;
+  if (!request.tpsAgent) {
+    const principal = harperAuthenticatedUser(request);
+    if (principal !== null && request._flairPublicOperation === true) {
+      // A public operation answers a principal the policy would refuse as the
+      // anonymous request it then is (K&S D2'): no refusal, no log line.
+      if (await refusedOnPublicOperation(principal)) anonymizeRequest(request);
+    } else if (principal !== null) {
+      const header: string = request.headers?.get?.("authorization") || request.headers?.asObject?.authorization || "";
+      const layer = BASIC_AUTH_HEADER_RE.test(header) ? "harper-user" : header ? "harper-token" : "harper-session";
+      const refused = await principalPolicyRefusalFor(request, principal, layer, "allow");
+      if (refused) return refused;
+    }
+    // The admin-page challenge the gate deferred until Harper had authenticated the request.
+    if (request._flairAdminChallenge === true) return adminPageChallenge();
   }
-  // The admin-page challenge the gate deferred until Harper had authenticated the request.
-  if (request._flairAdminChallenge === true) return adminPageChallenge();
-  return nextLayer(request);
+  // A policy read that failed inside a resource's allow* hook is answered as
+  // the retryable refusal, not as Harper's generic denial.
+  return answerPolicyUnavailable(request, await nextLayer(request));
 }, { after: "authentication", runFirst: true, name: FLAIR_PRINCIPAL_POLICY_HTTP_NAME });
 
 server.http(async (request: any, nextLayer: any) => {
@@ -1016,7 +1019,11 @@ server.http(async (request: any, nextLayer: any) => {
       request.headers.set("x-tps-anonymous", "1");
       if (request.headers.asObject) (request.headers.asObject as any)["x-tps-anonymous"] = "1";
     } catch { /* frozen headers — annotation on the request object still applies */ }
-    return nextLayer(request);
+    if (request._flairAdminChallenge !== true) return nextLayer(request);
+    // Harper's authentication replaces the challenge of any 401 answered after
+    // it with its own, so the deferred admin-page challenge is restored here.
+    const answered = await nextLayer(request);
+    return answered?.status === 401 ? adminPageChallenge() : answered;
   }
 
   const { agentId, tsRaw, nonce, signatureB64 } = parsed;
