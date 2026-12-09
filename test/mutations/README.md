@@ -46,7 +46,7 @@ Unknown fields at either level are refused. Every field is required.
 | `file` | repo-relative path under `resources/`, `src/`, or `packages/<name>/src/`; every path component is a real directory or file, not a symlink |
 | `old` | non-empty; occurs exactly once in `file`; overlapping occurrences count as separate occurrences |
 | `new` | differs from `old` |
-| `profile` | `integration` or `unit-isolated`; no shell |
+| `profile` | `integration`; no shell |
 | `suite` | repo-relative path to a regular file; every component from the copy root is checked with `lstat`, no component may be a symlink, and the resolved path must be inside the copy |
 | `test` | see the name-filter rule below |
 | `expect` | at least 12 UTF-16 code units (JavaScript string length); must appear in the target failure message |
@@ -78,7 +78,7 @@ bun test test/integration/feed-ephemeral-expiry-e2e.test.ts \
 Each focused run is asked to write a JUnit report; a missing report is refused with `E_UNPARSEABLE_REPORT`, and a phase timeout takes precedence over a missing report (`E_TIMEOUT`). The runner reads:
 
 - One tokenizer both checks the report and builds the tree the runner reads, so a report is read exactly as it was checked. It is not a full XML 1.0 validator and accepts some inputs an XML parser refuses. The accepted report shape is: an
-  optional byte-order mark, an optional declaration (`<?xml`, then optionally whitespace and text containing no `?`, then `?>`), exactly one
+  optional byte-order mark, an optional XML declaration, exactly one
   `testsuites` root element, opening tags as a name followed by
   whitespace-separated double-quoted `name="value"` attributes, and every
   element closed in order, with no raw `]]>` in element text. Only whitespace may follow the root. Attribute values and element text may contain only the escapes `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and decimal or hexadecimal character references such as `&#10;` and `&#xA;`, and an attribute name may appear only once in a tag. The raw report must contain only XML 1.0 `Char` characters (`#x9`, `#xA`, `#xD`, `#x20`-`#xD7FF`, `#xE000`-`#xFFFD`, `#x10000`-`#x10FFFF`), and every decoded reference in an attribute value or element text must resolve to one of them; other raw characters are refused, and such a reference outside that range is refused. Comments, CDATA,
@@ -91,8 +91,8 @@ Each focused run is asked to write a JUnit report; a missing report is refused w
   attribute of the target's `<failure>` element, and only when that element's
   `type` is `AssertionError`.
 - `expect` must be absent from every passing report.
-- A failure with `type="TimeoutError"` (or a message containing "timed out")
-  is reported as `E_TIMEOUT`, not as the declared assertion.
+- A selected testcase that fails with `type="TimeoutError"` (or a message containing "timed out")
+  is reported as `E_TIMEOUT`, not as the declared assertion; a hook failure stays `E_HOOK_FAILURE`.
 
 ## Phases
 

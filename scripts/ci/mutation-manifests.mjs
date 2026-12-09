@@ -79,7 +79,7 @@ export const ERROR_CODES = Object.freeze([
 
 const ENTRY_FIELDS = ["id", "file", "old", "new", "profile", "suite", "test", "expect"];
 const TOP_FIELDS = ["version", "entries"];
-const PROFILES = new Set(["integration", "unit-isolated"]);
+const PROFILES = new Set(["integration"]);
 
 class ManifestError extends Error {
   constructor(code, message) {
@@ -257,7 +257,7 @@ function loadManifests(repo, manifestOption) {
       if (id === "") fail("E_INVALID_FIELD", `${where}.id must not be empty`);
       if (oldText === "") fail("E_OLD_EMPTY", `${where}.old must not be empty`);
       if (newText === oldText) fail("E_NEW_EQUALS_OLD", `${where}.new must differ from old`);
-      if (!PROFILES.has(profile)) fail("E_PROFILE", `${where}.profile must be integration or unit-isolated`);
+      if (!PROFILES.has(profile)) fail("E_PROFILE", `${where}.profile must be integration`);
       if (testName === "") fail("E_INVALID_FIELD", `${where}.test must not be empty`);
       if (expectText.length < 12) fail("E_EXPECT_SHORT", `${where}.expect must be at least 12 UTF-16 code units`);
       return {

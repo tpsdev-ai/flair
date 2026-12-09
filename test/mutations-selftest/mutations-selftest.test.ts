@@ -836,6 +836,14 @@ describe("mutation-manifests runner", () => {
     expectCode(result, "E_PROFILE");
   });
 
+  test("the removed unit-isolated profile is E_PROFILE", () => {
+    const result = runRunner(
+      baseRepo,
+      writeManifest("profile-unit-isolated", [entry({ profile: "unit-isolated" })]),
+    );
+    expectCodeAndMessage(result, "E_PROFILE", "must be integration");
+  });
+
   test("duplicate ids are E_DUPLICATE_ID", () => {
     const result = runRunner(baseRepo, writeManifest("duplicate-id", [entry(), entry()]));
     expectCode(result, "E_DUPLICATE_ID");
@@ -946,35 +954,37 @@ describe("mutation-manifests runner", () => {
   });
 
   test("fixture and runner git commands ignore an ambient global configuration", () => {
-    const configPath = join(root, "ambient-global.gitconfig");
-    writeFileSync(
-      configPath,
-      [
-        "[commit]",
-        "  gpgsign = true",
-        "[gpg]",
-        "  program = /nonexistent-signer",
-        "[status]",
-        "\tshowUntrackedFiles = bogus",
-        "[user]",
-        "  name = ambient",
-        "  email = ambient@example.test",
-        "",
-      ].join("\n"),
-    );
+    const home = join(root, "ambient-home");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, ".gitconfig"), "[user\n  name = poison\n");
     const repo = join(root, "ambient-fixture");
     materialize(join(HERE, "fixtures", "base"), repo);
-    const saved = process.env.GIT_CONFIG_GLOBAL;
-    process.env.GIT_CONFIG_GLOBAL = configPath;
+    const savedHome = process.env.HOME;
+    const savedGlobal = process.env.GIT_CONFIG_GLOBAL;
+    process.env.HOME = home;
+    delete process.env.GIT_CONFIG_GLOBAL;
     try {
+      const probeEnv = Object.fromEntries(
+        Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+      );
+      probeEnv.HOME = home;
+      const probe = spawnSync("git", ["status"], {
+        cwd: REPO,
+        encoding: "utf8",
+        env: probeEnv,
+        timeout: 120_000,
+      });
+      expect(probe.status).not.toBe(0);
       initRepo(repo);
       const result = runRunner(repo, writeManifest("ambient-global", [entry()]));
       expect(result.report.errors).toEqual([]);
       expect(result.report.ok).toBe(true);
       expect(result.status).toBe(0);
     } finally {
-      if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-      else process.env.GIT_CONFIG_GLOBAL = saved;
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+      if (savedGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = savedGlobal;
     }
   });
 
