@@ -398,12 +398,12 @@ export function tableSubscriptionRefusal(
 }
 
 /**
- * A principal-policy refusal that names its principal (a surface principal, or
- * a kind the policy does not recognise) keeps its own error through the guard;
- * a failed read is answered as an unverified caller, as before.
+ * A principal-policy refusal keeps its own error through the guard: a surface
+ * principal, a kind the policy does not recognise, and a failed policy read
+ * (its retryable 503).
  */
 function isNamedPolicyRefusal(err: unknown): boolean {
-  return isPrincipalPolicyRefusal(err) && err.principalPolicy !== "lookup-failed";
+  return isPrincipalPolicyRefusal(err);
 }
 
 /** The error for a subscription or publish whose caller could not be resolved. */

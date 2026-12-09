@@ -14,7 +14,7 @@ import { agentIsAdmin, isPrincipalDeactivated, FLAIR_AGENT_USERNAME, readCredent
 import { WINDOW_MS, importEd25519Key, b64ToArrayBuffer, parseTpsEd25519Header } from "./ed25519-auth.js";
 import { BASIC_AUTH_HEADER_RE, parseBasicAuthHeader } from "./basic-auth-header.js";
 import { isKnownAgentReplay, claimAgentNonce } from "./replay-store.js";
-import { classifyPrincipalRecord, requirePrincipalPolicy, principalPolicyResponse } from "./principal-policy.js";
+import { classifyPrincipalRecord, requirePrincipalPolicy, principalPolicyLogLine, principalPolicyResponse, testPolicyReadFault } from "./principal-policy.js";
 import { isForbiddenOwnerMutation, ownerMutationRefusal, resolveGuardedRecord, resolveGuardedRecordById } from "./record-owner-guard.js";
 import { routeWithHarper, type HarperRoute } from "./harper-routing.js";
 import { checkHttpRateLimit } from "./rate-limit.js";
@@ -533,7 +533,6 @@ const NAME_ROUTED_RESOURCES: ReadonlySet<string> = new Set([
 ]);
 const RAW_QUERY_RESOURCES: ReadonlySet<string> = new Set(["sql", "graphql"]);
 
-/** Read one Agent row (the principal policy's read). */
 /** The stored Agent row for the principal policy, read as the server (an empty context carries no caller). */
 function readAgentRow(agentId: string): Promise<unknown> {
   return (databases as any).flair.Agent.get(agentId, {});
@@ -616,13 +615,16 @@ function anonymizeRequest(request: any): void {
  * True iff the principal policy would refuse `principal` (a surface or
  * unrecognised kind), or its record could not be read. A principal with no
  * record (an operator or bootstrap Harper user) keeps its identity, as on any
- * other path. Logs nothing: a public operation is answered, not refused.
+ * other path. A public operation is answered, not refused, so only a failed
+ * read is logged (its one policy line).
  */
 async function refusedOnPublicOperation(principal: string): Promise<boolean> {
   let record: unknown;
   try {
+    if (testPolicyReadFault("public-operation", principal)) throw new Error("test-only fault: the principal policy read failed");
     record = await readAgentRow(principal);
-  } catch {
+  } catch (error) {
+    console.error(principalPolicyLogLine(principal, "public-operation", "lookup-failed", error));
     return true;
   }
   const cls = classifyPrincipalRecord(record);

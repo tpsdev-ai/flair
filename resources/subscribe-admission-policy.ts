@@ -14,8 +14,8 @@
  * The principal comes from what Harper and the HTTP gate verified, never from
  * a protocol fallback: the gate's annotation on the session's HTTP request
  * (`tpsAgent`), otherwise the Harper user the session authenticated. A request
- * that presented a credential and resolved to neither is refused
- * (`principal_unresolved`), never treated as anonymous.
+ * that presented a credential flair verifies (presentsCredential) and resolved
+ * to neither is refused (`principal_unresolved`), never treated as anonymous.
  *
  * Scope: it decides SUBSCRIBE packets that arrive after a kind change was
  * committed. It does not decide a publish to a non-table resource, and it does
@@ -57,10 +57,19 @@ function headerOf(request: any, name: string): string {
   return typeof value === "string" ? value : String(value);
 }
 
-/** True iff the HTTP request presented a credential: an Authorization header, or a Harper session cookie. */
+/**
+ * True iff the HTTP request presented a credential flair itself verifies: a
+ * TPS-Ed25519 Authorization header (flair's own scheme, which the gate
+ * verifies or refuses), or a credential the gate verified on this request
+ * (`_tpsAuthVerified`). A Basic or Bearer header, or a session cookie, that
+ * Harper resolved to no user (a stale browser cookie, a co-hosted
+ * component's own credential) is not one: Harper's permission checks decide
+ * that request, as they did before the policy.
+ */
 export function presentsCredential(request: unknown): boolean {
   if (!request || typeof request !== "object") return false;
-  return headerOf(request, "authorization") !== "" || /(?:^|[;\s])[^=;\s]*hdb-session=/.test(headerOf(request, "cookie"));
+  if ((request as { _tpsAuthVerified?: unknown })._tpsAuthVerified === true) return true;
+  return /^TPS-Ed25519(?:\s|$)/i.test(headerOf(request, "authorization"));
 }
 
 /**

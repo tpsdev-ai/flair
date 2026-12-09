@@ -11,7 +11,10 @@
  * an unknown string) is a policy error and is refused.
  *
  * A read of the principal's record that FAILS is never an absent record: it is
- * refused. An absent record is refused unless the caller names a deliberate
+ * refused with a retryable answer (503 `principal_policy_unavailable` with
+ * Retry-After), distinct from the 403 a surface principal gets, and logged on
+ * one line. No failure is remembered between requests: the next request reads
+ * the record again. An absent record is refused unless the caller names a deliberate
  * exception (`missing: "allow"`): operator/bootstrap credentials Harper
  * itself authenticated, and an in-process assertion of an unregistered id
  * (resources/in-process.ts). An unregistered id carries no stored kind, so it
@@ -47,11 +50,30 @@ export const PRINCIPAL_POLICY_INVALID = "principal_policy_invalid";
 export const PRINCIPAL_POLICY_INVALID_MESSAGE =
   "the principal's stored kind is not a recognised principal kind, so the request was refused; an operator must correct the principal record.";
 
-/** The error code of a principal record that could not be read (the code resources/agent-auth.ts already names). */
-export const PRINCIPAL_LOOKUP_FAILED = "agent_lookup_failed";
+/** The error code of a principal record the policy could not read. */
+export const PRINCIPAL_POLICY_UNAVAILABLE = "principal_policy_unavailable";
 
-/** The message of a principal record that could not be read. */
-export const PRINCIPAL_LOOKUP_FAILED_MESSAGE = "the principal record could not be read, so the request was refused";
+/** The message of a principal record the policy could not read: what happened and the operator's remedy. */
+export const PRINCIPAL_POLICY_UNAVAILABLE_MESSAGE =
+  "the principal record could not be read, so the request was refused; retry. If this persists, an operator should check that the flair Agent table is readable and look for 'principal policy refused' lines with reason=lookup-failed in the flair server log.";
+
+/** The Retry-After value, in seconds, of a refusal whose principal record could not be read. */
+export const PRINCIPAL_POLICY_RETRY_AFTER_SECONDS = 5;
+
+/**
+ * Test-only fault injection (off unless FLAIR_ENABLE_TEST_FAULT_INJECTION is
+ * "1"): FLAIR_TEST_PRINCIPAL_POLICY_READ_FAIL lists `<layer>:<principal id>`
+ * entries, comma-separated; the policy's own read for a listed pair throws.
+ * It can only make a read fail, so it can only refuse.
+ */
+export const TEST_PRINCIPAL_POLICY_READ_FAIL_ENV = "FLAIR_TEST_PRINCIPAL_POLICY_READ_FAIL";
+
+export function testPolicyReadFault(layer: string, principalId: string): boolean {
+  if (process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION !== "1") return false;
+  const listed = process.env[TEST_PRINCIPAL_POLICY_READ_FAIL_ENV];
+  if (!listed) return false;
+  return listed.split(",").includes(`${layer}:${principalId}`);
+}
 
 /** The error code of an authentication path that requires a stored principal and found none. */
 export const PRINCIPAL_MISSING = "principal_missing";
@@ -113,7 +135,7 @@ export function principalPolicyRefusal(reason: PrincipalPolicyRefusal["principal
     : reason === "malformed" ? [PRINCIPAL_POLICY_INVALID, 403, PRINCIPAL_POLICY_INVALID_MESSAGE]
     : reason === "missing" ? [PRINCIPAL_MISSING, 403, PRINCIPAL_MISSING_MESSAGE]
     : reason === "unresolved" ? [PRINCIPAL_UNRESOLVED, 403, PRINCIPAL_UNRESOLVED_MESSAGE]
-    : [PRINCIPAL_LOOKUP_FAILED, 500, PRINCIPAL_LOOKUP_FAILED_MESSAGE];
+    : [PRINCIPAL_POLICY_UNAVAILABLE, 503, PRINCIPAL_POLICY_UNAVAILABLE_MESSAGE];
   return Object.assign(new Error(message), { code, statusCode, principalPolicy: reason });
 }
 
@@ -152,6 +174,7 @@ export async function requirePrincipalPolicy(
     record = opts.record;
   } else {
     try {
+      if (testPolicyReadFault(opts.layer, principalId)) throw new Error("test-only fault: the principal policy read failed");
       record = await read(principalId);
     } catch (error) {
       return refuse(principalId, opts.layer, "lookup-failed", error);
@@ -170,14 +193,55 @@ export function refusePrincipal(principalId: string, layer: string, reason: Prin
 
 function refuse(principalId: string, layer: string, reason: PrincipalPolicyRefusal["principalPolicy"], error?: unknown): PrincipalPolicyDecision {
   const refusal = principalPolicyRefusal(reason);
-  console.error(`[flair] principal policy refused: layer=${layer} principal=${JSON.stringify(principalId)} reason=${reason}`, ...(error === undefined ? [] : [{ error }]));
+  console.error(principalPolicyLogLine(principalId, layer, reason, error));
   return { ok: false, refusal };
 }
 
-/** The REST answer for a refusal: its HTTP status and the JSON `{error, message}` body. */
+/**
+ * The one server log line of a refusal: the entry path, the principal and the
+ * reason; for a failed read also `retryable=503` and the first line of the
+ * read's error (at most 200 characters).
+ */
+export function principalPolicyLogLine(principalId: string, layer: string, reason: PrincipalPolicyRefusal["principalPolicy"], error?: unknown): string {
+  const line = `[flair] principal policy refused: layer=${layer} principal=${JSON.stringify(principalId)} reason=${reason}`;
+  if (reason !== "lookup-failed") return line;
+  let detail = "";
+  try {
+    detail = String((error as { message?: unknown } | null | undefined)?.message ?? error ?? "").split("\n")[0].slice(0, 200);
+  } catch {
+    detail = "(unreadable error)";
+  }
+  return `${line} retryable=503 error=${JSON.stringify(detail)}`;
+}
+
+/** True iff `refusal` is the retryable answer to a policy read that failed. */
+export function isRetryablePolicyRefusal(refusal: PrincipalPolicyRefusal): boolean {
+  return refusal.principalPolicy === "lookup-failed";
+}
+
+/**
+ * Put Retry-After on the response a thrown retryable refusal becomes: Harper
+ * answers a thrown error with the request's own response headers
+ * (`responseHeaders`). A context with no such headers (an in-process call, a
+ * stream action) is left as it is.
+ */
+export function noteRetryAfter(context: unknown, refusal: PrincipalPolicyRefusal): void {
+  if (!isRetryablePolicyRefusal(refusal)) return;
+  try {
+    const c = context as { responseHeaders?: { set?: (k: string, v: string) => void }; request?: { responseHeaders?: { set?: (k: string, v: string) => void } } } | null | undefined;
+    const headers = c?.responseHeaders ?? c?.request?.responseHeaders;
+    headers?.set?.("Retry-After", String(PRINCIPAL_POLICY_RETRY_AFTER_SECONDS));
+  } catch {
+    // A context whose headers cannot be set keeps the refusal's status and body.
+  }
+}
+
+/** The REST answer for a refusal: its HTTP status and the JSON `{error, message}` body; Retry-After on a failed read. */
 export function principalPolicyResponse(refusal: PrincipalPolicyRefusal): Response {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (isRetryablePolicyRefusal(refusal)) headers["retry-after"] = String(PRINCIPAL_POLICY_RETRY_AFTER_SECONDS);
   return new Response(JSON.stringify({ error: refusal.code, message: refusal.message }), {
     status: refusal.statusCode,
-    headers: { "content-type": "application/json" },
+    headers,
   });
 }

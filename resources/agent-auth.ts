@@ -23,7 +23,7 @@ import { agentIsAdmin } from "./agent-admin.js";
 import { isPrincipalDeactivated } from "../src/lib/principal-status.js";
 import { isProtocolLayerContext } from "./protocol-context.js";
 import { isDeliberateInternalVerdict } from "./internal-authority.js";
-import { requirePrincipalPolicy } from "./principal-policy.js";
+import { isRetryablePolicyRefusal, noteRetryAfter, requirePrincipalPolicy, type PrincipalPolicyRefusal } from "./principal-policy.js";
 
 /**
  * Shared Harper user that verified Ed25519 agents resolve to (least-privilege
@@ -125,7 +125,6 @@ export async function isAdmin(agentId: string): Promise<boolean> {
   return agentIsAdmin(agentId, row ?? null);
 }
 
-/** Read one Agent row (the principal policy's read). */
 /**
  * The stored Agent row for the principal policy, read as the server: the empty
  * context carries no caller, so the read is never refused by the caller's own
@@ -133,6 +132,12 @@ export async function isAdmin(agentId: string): Promise<boolean> {
  */
 function readAgentRow(agentId: string): Promise<unknown> {
   return (databases as any).flair.Agent.get(agentId, {});
+}
+
+/** The refusal resolveAgentAuth throws: a failed read also puts Retry-After on the request's response. */
+function refusalFor(context: any, refusal: PrincipalPolicyRefusal): PrincipalPolicyRefusal {
+  noteRetryAfter(context, refusal);
+  return refusal;
 }
 
 /**
@@ -238,8 +243,12 @@ export async function verifyAgentRequest(request: any): Promise<AgentAuth | null
   try {
     result = await doVerify(request);
   } catch (refusal) {
-    // A principal-policy refusal is remembered and rethrown, as a result is.
-    try { request._flairAgentAuthRefusal = refusal; } catch { /* frozen request */ }
+    // A principal-policy refusal is remembered for this request and rethrown,
+    // as a result is; a failed read is not remembered, so the next call reads
+    // the record again.
+    if (!isRetryablePolicyRefusal(refusal as PrincipalPolicyRefusal)) {
+      try { request._flairAgentAuthRefusal = refusal; } catch { /* frozen request */ }
+    }
     throw refusal;
   }
   try { request._flairAgentAuth = result; } catch { /* frozen request — fine, just no cache */ }
@@ -443,7 +452,7 @@ export async function resolveAgentAuth(context: any): Promise<AgentAuthVerdict> 
     // alike, so the policy is not read for it there.
     if (username !== "" && username !== FLAIR_AGENT_USERNAME && c._flairPublicOperation !== true) {
       const policy = await requirePrincipalPolicy(username, readAgentRow, { missing: "allow", layer: "harper-user" });
-      if (!policy.ok) throw policy.refusal;
+      if (!policy.ok) throw refusalFor(context, policy.refusal);
     }
     return { kind: "anonymous" };
   }
@@ -457,7 +466,7 @@ export async function resolveAgentAuth(context: any): Promise<AgentAuthVerdict> 
     // carries a stored kind, so neither can carry surface authority.
     const agentId = String(c.tpsAgent);
     const policy = await requirePrincipalPolicy(agentId, readAgentRow, { missing: "allow", layer: "annotated" });
-    if (!policy.ok) throw policy.refusal;
+    if (!policy.ok) throw refusalFor(context, policy.refusal);
     return { kind: "agent", agentId, isAdmin: c.tpsAgentIsAdmin === true };
   }
 

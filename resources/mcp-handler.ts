@@ -39,7 +39,7 @@ import { resolveVersion } from "./version.js";
 import { PRM_PATH } from "./oauth-discovery.js";
 import { mcpIssuer } from "./mcp-oauth-flag.js";
 import { TEST_FAULT_INJECTION_ENV } from "./txn-pause-point.js";
-import { requirePrincipalPolicy, type PrincipalPolicyRefusal } from "./principal-policy.js";
+import { PRINCIPAL_POLICY_RETRY_AFTER_SECONDS, principalPolicyLogLine, requirePrincipalPolicy, type PrincipalPolicyRefusal } from "./principal-policy.js";
 
 // The MCP protocol revision we implement (initialize handshake).
 const PROTOCOL_VERSION = "2025-06-18";
@@ -524,6 +524,22 @@ function principalPolicyRpcError(refusal: PrincipalPolicyRefusal): PrincipalRefu
     : new PrincipalRefusedError(-32000, `unavailable: ${refusal.message}`);
 }
 
+/**
+ * The pre-dispatch answer when a read the policy needs fails (the subject's
+ * Credential rows or the mapped principal's record): HTTP 503 with
+ * Retry-After and the JSON-RPC -32000 refusal, logged on one line. Distinct
+ * from a refused principal, which is HTTP 200 with -32001.
+ */
+function preDispatchUnavailable(id: any, sub: string, err: unknown) {
+  const message = err instanceof PrincipalRefusedError
+    ? err.message
+    : "unavailable: the token subject could not be resolved to a principal, so the call was refused. " +
+      "Retry; if this persists, an operator should check the flair server log.";
+  console.error(principalPolicyLogLine(sub, "native-pre-dispatch", "lookup-failed", err));
+  const answer = rpcError(id, -32000, message, 503);
+  return { ...answer, headers: { ...answer.headers, "retry-after": String(PRINCIPAL_POLICY_RETRY_AFTER_SECONDS) } };
+}
+
 async function requireActivePrincipal(principalId: string, sub = ""): Promise<any> {
   const principal = await readMappedPrincipal(principalId, sub);
   if (principal == null) {
@@ -593,8 +609,9 @@ export async function mcpHandler(request: any): Promise<any> {
 
   // The principal policy, before any method is dispatched. tools/call takes
   // it after its scope check (handleToolCall), so a scope refusal still reads
-  // no credential (flair#3076).
-  if (rpcMethod !== "tools/call") {
+  // no credential (flair#3076). A notification (no id) is not read for: it is
+  // never answered with an error it did not ask for.
+  if (rpcMethod !== "tools/call" && id !== undefined) {
     const refusal = await preDispatchRefusal(request, id);
     if (refusal) return refusal;
   }
@@ -637,18 +654,20 @@ export async function mcpHandler(request: any): Promise<any> {
 async function preDispatchRefusal(request: any, id: any): Promise<any | null> {
   const sub = String(request?.mcp?.sub ?? "");
   if (!sub) return null;
+  let principalId: string;
+  let principal: any;
   try {
     const { mapped } = await scanSubjectCredentials(sub);
     if (!mapped) return null;
-    const principalId = credentialPrincipalId(mapped)!;
-    const principal = await readMappedPrincipal(principalId, sub);
-    if (principal == null) return null;
-    const policy = await requirePrincipalPolicy(principalId, (pid) => (databases as any).flair.Agent.get(pid, {}), { missing: "deny", record: principal, layer: "native-pre-dispatch" });
-    if (!policy.ok) throw principalPolicyRpcError(policy.refusal);
-    return null;
+    principalId = credentialPrincipalId(mapped)!;
+    principal = await readMappedPrincipal(principalId, sub);
   } catch (err) {
-    return resolutionFailure(id, err);
+    return preDispatchUnavailable(id, sub, err);
   }
+  if (principal == null) return null;
+  const policy = await requirePrincipalPolicy(principalId, (pid) => (databases as any).flair.Agent.get(pid, {}), { missing: "deny", record: principal, layer: "native-pre-dispatch" });
+  if (!policy.ok) return resolutionFailure(id, principalPolicyRpcError(policy.refusal));
+  return null;
 }
 
 /**
