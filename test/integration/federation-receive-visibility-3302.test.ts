@@ -257,6 +257,21 @@ describe("flair#3302 slice 3 — a received Memory record's visibility", () => {
     expect(payload.data.visibility, "the received record was mutated").toBe("shared");
   }, 60_000);
 
+  it("a persistent create carrying an explicit private visibility is stored private and readable only by its owner", async () => {
+    // A create whose record carries an explicit private visibility stores it,
+    // even though persistent durability defaults to shared. The stored value
+    // is what the read scope applies: the owner reads its own row and another
+    // agent's by-id read withholds it.
+    const id = `frv-explicit-private-${sfx}`;
+    const payload = record(id, { content: "explicit private row", contentHash: "h-explicit-private", durability: "persistent", visibility: "private" });
+    const { status, body } = await push([payload]);
+    expect(status, JSON.stringify(body)).toBe(200);
+    expect(body.merged, JSON.stringify(body)).toBe(1);
+    expect((await readRow(id))?.visibility, "the explicit private visibility was not stored").toBe("private");
+    expect(await signedGet(owner, id), "the owner's by-id read").toBe(200);
+    expect(await signedGet(other, id), "another agent's by-id read").toBe(404);
+  }, 60_000);
+
   it("refuses an update carrying an invalid explicit visibility and leaves the stored row unchanged", async () => {
     const id = `frv-invalid-upd-${sfx}`;
     const seededAt = new Date(Date.now() - 5000).toISOString();
