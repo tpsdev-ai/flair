@@ -40,11 +40,11 @@ export const KEPT_HARPER_DEV_DEFAULTS: readonly KeptHarperDevDefault[] = Object.
   },
   {
     key: "threads_count",
-    reason: "init and the launchd environments pin THREADS_COUNT=1; the direct-spawn restarts leave the worker count to the saved instance configuration.",
+    reason: "init and the launchd environments pin THREADS_COUNT=1; the direct-spawn restarts do not pin it, so the saved instance configuration applies unless the inherited environment sets THREADS_COUNT.",
   },
   {
     key: "node_hostname",
-    reason: "init and the launchd environments pin NODE_HOSTNAME=localhost; the direct-spawn restarts leave the node hostname to the saved instance configuration.",
+    reason: "init and the launchd environments pin NODE_HOSTNAME=localhost; the direct-spawn restarts do not pin it, so the saved instance configuration applies unless the inherited environment sets NODE_HOSTNAME.",
   },
   {
     key: "logging_stdStreams",
