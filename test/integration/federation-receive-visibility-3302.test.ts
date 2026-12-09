@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import nacl from "tweetnacl";
 import { signBodyFresh } from "../../resources/federation-crypto.js";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
+import { assertOwnInstance } from "../helpers/own-harper-instance";
 
 interface TestAgent { id: string; publicKey: string; secretKey: Uint8Array; }
 function mkAgent(id: string): TestAgent {
@@ -36,14 +37,6 @@ const peerKeys = nacl.sign.keyPair();
 const now = () => new Date().toISOString();
 
 let harper: HarperInstance;
-
-function assertOwnInstance(h: HarperInstance): void {
-  for (const url of [h.httpURL, h.opsURL]) {
-    const u = new URL(url);
-    expect(["127.0.0.1", "localhost"], url).toContain(u.hostname);
-    expect(["9925", "9926"], `${url} must be this test's own Harper`).not.toContain(u.port);
-  }
-}
 
 const basicAuth = () => "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`);
 
@@ -88,7 +81,14 @@ async function signedGet(agent: TestAgent, id: string): Promise<number> {
 }
 
 beforeAll(async () => {
-  harper = await startHarper();
+  // The two enforcement flags are set here so a caller's shell cannot change
+  // which check refuses an unsigned v1 record.
+  harper = await startHarper({
+    serverEnv: {
+      FLAIR_FEDERATION_REQUIRE_RECORD_SIGNATURES: "false",
+      FLAIR_FEDERATION_REQUIRE_RECORD_PRINCIPAL: "false",
+    },
+  });
   assertOwnInstance(harper);
   const at = now();
   for (const ag of [owner, other]) {
