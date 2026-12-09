@@ -259,7 +259,7 @@ function loadManifests(repo, manifestOption) {
       if (newText === oldText) fail("E_NEW_EQUALS_OLD", `${where}.new must differ from old`);
       if (!PROFILES.has(profile)) fail("E_PROFILE", `${where}.profile must be integration or unit-isolated`);
       if (testName === "") fail("E_INVALID_FIELD", `${where}.test must not be empty`);
-      if (expectText.length < 12) fail("E_EXPECT_SHORT", `${where}.expect must be at least 12 characters`);
+      if (expectText.length < 12) fail("E_EXPECT_SHORT", `${where}.expect must be at least 12 UTF-16 code units`);
       return {
         id,
         file: filePath,
