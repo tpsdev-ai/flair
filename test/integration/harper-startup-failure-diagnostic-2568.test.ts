@@ -101,11 +101,11 @@ describe("flair#2568: a real Harper's startup failure names its phase and elapse
     // Harper's actual diagnostic is in the captured output.
     expect(message).toMatch(/HTTP worker slot 0 exited before ready \(thread \d+, attempt \d+, phase loading components\)/);
     const m = message.match(
-      /^Harper exited \(code=(\d+) signal=(\w+)\) while waiting for http:\/\/127\.0\.0\.1:\d+\/health to become healthy \((\d+)ms elapsed, stopped in phase: ([^)]+)\)\./,
+      /^Harper exited \(code=(\d+) signal=(\w+)\) while waiting for Flair \((\d+)ms elapsed, stopped in phase: ([^)]+)\)\./,
     );
     expect(m, message.slice(0, 600)).not.toBeNull();
     expect(m![1]).toBe("1");
-    // The reported phase is Harper's, not the poll's own "http readiness".
+    // The reported phase is Harper's, not the poll's own "Flair schema".
     expect(m![4]).toBe("loading components");
     const elapsed = Number(m![3]);
     expect(elapsed).toBeGreaterThan(0);
@@ -126,11 +126,11 @@ describe("flair#2568: a real Harper's startup failure names its phase and elapse
     expect(message).toContain(cwd.split("/").pop()!);
     expect(message).not.toMatch(/before ready \(thread/);
     const m = message.match(
-      new RegExp(`^Harper at http://127\\.0\\.0\\.1:\\d+ did not respond within ${READINESS_MS}ms \\((\\d+) attempts, (\\d+)ms elapsed, stopped in phase: ([^)]+)\\)\\. Process still alive\\.`),
+      new RegExp(`^Harper at http://127\\.0\\.0\\.1:\\d+ did not become ready within ${READINESS_MS}ms \\((\\d+) attempts, (\\d+)ms elapsed, stopped in phase: ([^)]+)\\)\\. Last response:`),
     );
     expect(m, message.slice(0, 600)).not.toBeNull();
     // The fallback: the poll's own label.
-    expect(m![3]).toBe("http readiness");
+    expect(m![3]).toBe("Flair schema");
     const elapsed = Number(m![2]);
     expect(elapsed).toBeGreaterThanOrEqual(READINESS_MS);
     expect(elapsed).toBeLessThan(READINESS_MS + 5_000);

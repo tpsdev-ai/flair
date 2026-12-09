@@ -1,0 +1,1 @@
+- Adds executable mutation manifests: each entry applies one declared source edit in a fresh copy, requires the declared focused test to fail with the declared assertion text, and requires it to pass again after restore; manifests are opt-in in this slice.

@@ -1,0 +1,16 @@
+import { existsSync, rmSync, symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+if (existsSync("swap-source")) {
+  rmSync("src/math.ts", { force: true });
+  symlinkSync("..", "src/math.ts");
+} else {
+  const build = spawnSync("bun", ["build", "src/math.ts", "--outdir=dist"], {
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  if (build.status !== 0) {
+    console.error(build.stderr || build.stdout);
+    process.exit(build.status ?? 1);
+  }
+}
