@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   declaresVersion,
@@ -116,6 +116,9 @@ function runVerify(root: string, expected: string, allowlist?: unknown[]) {
 
 describe("check-version-sync: non-release version constants (#3096)", () => {
   describe("VERSION_DECLARATION and declaresVersion", () => {
+    test("built-in non-release version constants list ships empty", () => {
+      expect(NON_RELEASE_VERSION_CONSTANTS).toEqual([]);
+    });
     test("captures identifier and version in regex groups", () => {
       const text = `export const CANDIDATE_LIST_MIN_SERVER_VERSION = "${REAL_VERSION}";`;
       const matches = [...text.matchAll(VERSION_DECLARATION)];
@@ -263,7 +266,7 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
       }
     });
 
-    test("staleness fails when entry file type cannot be scanned", () => {
+    test("staleness fails when the entry's file type is not supported for non-release constants", () => {
       const { root, cleanup } = setupScratchTree();
       try {
         mkdirSync(join(root, "src", "rem"), { recursive: true });
@@ -282,9 +285,9 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
 
         const r = runVerify(root, REAL_VERSION, allowlist);
         const out = `${r.stdout}${r.stderr}`;
-        expect(r.status, `verify should fail on unparseable file type. Output: ${out}`).not.toBe(0);
+        expect(r.status, `verify should fail on an unsupported file type. Output: ${out}`).not.toBe(0);
         expect(out).toContain(
-          'non-release constant "CANDIDATE_LIST_MIN_SERVER_VERSION" in src/rem/restore.md: unsupported file type ".md" for version discovery',
+          'non-release constant "CANDIDATE_LIST_MIN_SERVER_VERSION" in src/rem/restore.md: unsupported file type ".md" for non-release version constants',
         );
       } finally {
         cleanup();
@@ -341,6 +344,36 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
         expect(r.status, `verify should exit 0 when discovery finds the declaration. Output: ${out}`).toBe(0);
         expect(out).toContain("consistent across");
       } finally {
+        cleanup();
+      }
+    });
+
+    test("staleness fails when the entry file is outside discovery's file list", () => {
+      const { root, cleanup } = setupScratchTree();
+      const outsideFile = join(dirname(root), basename(root) + "-outside.ts");
+      try {
+        writeFileSync(
+          outsideFile,
+          'export const CANDIDATE_LIST_MIN_SERVER_VERSION = "' + REAL_VERSION + '";\n',
+        );
+
+        const relativeFile = "../" + basename(outsideFile);
+        const allowlist = [
+          {
+            file: relativeFile,
+            identifier: "CANDIDATE_LIST_MIN_SERVER_VERSION",
+            reason: "Readable file outside the discovery root",
+          },
+        ];
+
+        const r = runVerify(root, REAL_VERSION, allowlist);
+        const out = String(r.stdout ?? "") + String(r.stderr ?? "");
+        expect(r.status, "verify should fail on an entry outside discovery's file list. Output: " + out).not.toBe(0);
+        expect(out).toContain(
+          'non-release constant "CANDIDATE_LIST_MIN_SERVER_VERSION" in ' + relativeFile + " is not in discovery's file list",
+        );
+      } finally {
+        rmSync(outsideFile, { force: true });
         cleanup();
       }
     });

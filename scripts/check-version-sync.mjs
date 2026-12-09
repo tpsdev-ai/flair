@@ -45,8 +45,9 @@
  * pattern (e.g. a minimum server version capability) and whose value happens to
  * match the target release, it can be listed in NON_RELEASE_VERSION_CONSTANTS
  * with a documented rationale so it is not treated as a release declaration site.
- * An entry is stale exactly when discovery, without the allowlist, would not
- * find that identifier at the expected version in the file.
+ * An entry passes only when its file is readable, included in discovery, has a
+ * supported extension, and discovery without the allowlist finds that identifier
+ * at the expected version in it.
  *
  * Usage:
  *   node scripts/check-version-sync.mjs             verify against root package.json
@@ -401,8 +402,9 @@ export function verify(expected, customNonReleaseConstants) {
   const discoveryFiles = new Set(files);
 
   // 2. Non-release constants: staleness guard.
-  // Use the discovery matcher without exemptions. An entry is stale unless
-  // discovery would find that identifier at the expected version in this file.
+  // An entry passes only when its file is readable, included in discovery, has a
+  // supported extension, and discovery without the allowlist finds that
+  // identifier at the expected version in it.
   for (const entry of nonReleaseConstants) {
     const normFile = entry.file.replace(/\\/g, "/");
     const absPath = join(REPO_ROOT, normFile);
@@ -428,7 +430,7 @@ export function verify(expected, customNonReleaseConstants) {
     }
     if (!SUPPORTED_DISCOVERY_EXTENSIONS.has(ext)) {
       problems.push(
-        `non-release constant "${entry.identifier}" in ${normFile}: unsupported file type "${ext}" for version discovery (${entry.reason})`,
+        `non-release constant "${entry.identifier}" in ${normFile}: unsupported file type "${ext}" for non-release version constants (${entry.reason})`,
       );
       continue;
     }
