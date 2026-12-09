@@ -55,11 +55,11 @@ export async function waitForFlairReady(opts: {
   let ownsHttp = false;
   let lastUnavailable = "";
   // An unavailable sample leaves HTTP ownership unverified; the loop retries it
-  // at the poll interval. Route readiness needs a sample that found the Harper
-  // pid (checkHttpPortOwner returns owned: true); a good schema answer moves on
-  // to the route phase immediately. If the start times out with the final
-  // ownership sample unavailable, the error carries its raw lines (at most four,
-  // 200 characters each).
+  // at the poll interval. With an ownership probe configured, route readiness
+  // needs a sample that found the Harper pid (checkHttpPortOwner returns
+  // owned: true); a good schema answer moves on to the route phase immediately.
+  // If the start times out with the final ownership sample unavailable, the
+  // error carries its raw lines (at most four, 200 characters each).
   const probeOwner = (): boolean => {
     if (!opts.checkHttpInstance) return true;
     const probe = opts.checkHttpInstance();
