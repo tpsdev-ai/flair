@@ -142,8 +142,9 @@ function spawn(argv, options) {
 }
 
 function gitEnv() {
+  // Inherited git settings can redirect repository and object writes outside the copy.
   const env = {
-    ...process.env,
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_AUTHOR_NAME: "fixture",
@@ -151,9 +152,6 @@ function gitEnv() {
     GIT_COMMITTER_NAME: "fixture",
     GIT_COMMITTER_EMAIL: "fixture@example.test",
   };
-  // A caller's repository-location overrides would redirect `git -C <copy>`
-  // away from the copy, so drop them before every git invocation.
-  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete env[name];
   return env;
 }
 
@@ -360,24 +358,15 @@ function validateEntriesOnCopy(entries, copyRoot) {
       const hit = text.indexOf(entry.old, from);
       if (hit === -1) break;
       count++;
+      if (count === 2) {
+        fail("E_OLD_DUPLICATE", `${entry.id}: old text has at least two occurrences in ${entry.file}`);
+      }
       // Count overlapping occurrences: the next search starts one code unit
       // on, so `aa` occurs twice in `aaa`.
       from = hit + 1;
     }
     if (count === 0) fail("E_OLD_NOT_FOUND", `${entry.id}: old text not found in ${entry.file}`);
-    if (count > 1) fail("E_OLD_DUPLICATE", `${entry.id}: old text occurs ${count} times in ${entry.file}`);
   }
-}
-
-function decodeXml(text) {
-  return text
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
 }
 
 function isXmlChar(code) {
@@ -400,28 +389,22 @@ function hasOnlyXmlChars(text) {
 }
 
 const XML_ENTITIES = Object.freeze({ lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" });
-const XML_ENTITY = /^&(?:(lt|gt|amp|quot|apos);|#(?:x([0-9a-fA-F]+)|(\d+));)/;
+const XML_ENTITY = /&(?:(lt|gt|amp|quot|apos);|#(?:x([0-9a-fA-F]+)|(\d+));)?/g;
 const MARKUP_CLOSE = Object.freeze({ comment: "-->", cdata: "]]>", doctype: ">", pi: "?>" });
 const REFUSED_MARKUP = Object.freeze({ comment: true, cdata: true, doctype: true, pi: true });
 
-function decodeEntityText(raw) {
-  let out = "";
-  let from = 0;
-  while (true) {
-    const amp = raw.indexOf("&", from);
-    if (amp === -1) return out + raw.slice(from);
-    out += raw.slice(from, amp);
-    const match = XML_ENTITY.exec(raw.slice(amp));
-    if (!match) return null;
-    if (match[1] !== undefined) {
-      out += XML_ENTITIES[match[1]];
-    } else {
-      const code = match[2] !== undefined ? parseInt(match[2], 16) : Number(match[3]);
-      if (!isXmlChar(code)) return null;
-      out += String.fromCodePoint(code);
+function decodeXml(raw) {
+  let valid = true;
+  const decoded = raw.replace(XML_ENTITY, (reference, named, hex, decimal) => {
+    if (named !== undefined) return XML_ENTITIES[named];
+    const code = hex !== undefined ? parseInt(hex, 16) : Number(decimal);
+    if (!isXmlChar(code)) {
+      valid = false;
+      return reference;
     }
-    from = amp + match[0].length;
-  }
+    return String.fromCodePoint(code);
+  });
+  return { decoded, valid };
 }
 
 function parseXmlTree(xml) {
@@ -490,9 +473,9 @@ function parseXmlTree(xml) {
       const raw = source.slice(index + 1, close);
       if (raw.includes("<")) return null;
       if (Object.prototype.hasOwnProperty.call(attrs, attrName)) return null;
-      const value = decodeEntityText(raw);
-      if (value === null) return null;
-      attrs[attrName] = value;
+      const value = decodeXml(raw);
+      if (!value.valid) return null;
+      attrs[attrName] = value.decoded;
       index = close + 1;
     }
     const children = [];
@@ -517,7 +500,8 @@ function parseXmlTree(xml) {
       }
       const next = source.indexOf("<", index);
       if (next === -1) return null;
-      if (decodeEntityText(source.slice(index, next)) === null) return null;
+      const raw = source.slice(index, next);
+      if (raw.includes("]]>") || !decodeXml(raw).valid) return null;
       index = next;
     }
     return null;
@@ -568,7 +552,7 @@ function parseJunit(path) {
     }
   };
   visit(tree);
-  return { xml, decoded: decodeXml(xml), cases };
+  return { xml, decoded: decodeXml(xml).decoded, cases };
 }
 
 function singleTarget(report, entry) {
@@ -622,12 +606,10 @@ function mutateOnce(text, oldText, newText, entryId) {
     const hit = text.indexOf(oldText, from);
     if (hit === -1) break;
     count++;
+    if (count === 2) fail("E_OLD_DUPLICATE", `${entryId}: old text has at least two occurrences`);
     from = hit + 1;
   }
-  if (count !== 1) {
-    if (count === 0) fail("E_OLD_NOT_FOUND", `${entryId}: old text not found`);
-    fail("E_OLD_DUPLICATE", `${entryId}: old text occurs ${count} times`);
-  }
+  if (count === 0) fail("E_OLD_NOT_FOUND", `${entryId}: old text not found`);
   return text.replace(oldText, () => newText);
 }
 

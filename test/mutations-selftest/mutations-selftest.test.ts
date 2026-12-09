@@ -8,6 +8,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   copyFileSync,
+  existsSync,
+  readFileSync,
   cpSync,
   mkdirSync,
   mkdtempSync,
@@ -18,7 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const HERE = import.meta.dir;
@@ -82,6 +84,12 @@ let surrogateRefBin = "";
 let rawNulBin = "";
 let rawNonCharBin = "";
 let protoAttrBin = "";
+let textCloseBin = "";
+let textWithoutCloseBin = "";
+let attributeCloseBin = "";
+let hexRefBin = "";
+let escapedReferenceBin = "";
+let escapedOutOfRangeBin = "";
 
 function materialize(source: string, destination: string): void {
   mkdirSync(destination, { recursive: true });
@@ -96,7 +104,7 @@ function materialize(source: string, destination: string): void {
 
 function git(repo: string, args: string[]): void {
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_AUTHOR_NAME: "fixture",
@@ -104,7 +112,6 @@ function git(repo: string, args: string[]): void {
     GIT_COMMITTER_NAME: "fixture",
     GIT_COMMITTER_EMAIL: "fixture@example.test",
   };
-  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete env[name];
   const result = spawnSync("git", ["-C", repo, ...args], {
     encoding: "utf8",
     timeout: 120_000,
@@ -113,6 +120,20 @@ function git(repo: string, args: string[]): void {
   if (result.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
   }
+}
+
+function directoryBytes(directory: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  const visit = (dir: string, prefix: string): void => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      const relative = prefix + name;
+      if (statSync(path).isDirectory()) visit(path, relative + "/");
+      else files[relative] = readFileSync(path).toString("base64");
+    }
+  };
+  visit(directory, "");
+  return files;
 }
 
 function initRepo(repo: string): void {
@@ -137,6 +158,29 @@ function makePhaseBuildTimeoutBin(name: string, counterPath: string, targetBuild
       "  n=$((n + 1))",
       `  printf '%s' "$n" > '${counterPath}'`,
       `  if [ "$n" = "${targetBuild}" ]; then exec sleep 8; fi`,
+      "fi",
+      `${quotedBun} "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  return bin;
+}
+
+function makePhaseTestTimeoutBin(name: string, counterPath: string, targetRun: number): string {
+  const bin = join(root, name);
+  mkdirSync(bin, { recursive: true });
+  const quotedBun = `'${process.execPath.replace(/'/g, "'\\''")}'`;
+  writeFileSync(
+    join(bin, "bun"),
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "test" ]; then',
+      "  n=0",
+      `  if [ -f '${counterPath}' ]; then n=$(cat '${counterPath}'); fi`,
+      "  n=$((n + 1))",
+      `  printf '%s' "$n" > '${counterPath}'`,
+      `  if [ "$n" = "${targetRun}" ]; then exec sleep 8; fi`,
       "fi",
       `${quotedBun} "$@"`,
       "",
@@ -537,6 +581,12 @@ beforeAll(() => {
     );
     return path;
   };
+  textCloseBin = makeCopyReportBin("text-close-bin", reportWith("text-close.xml", "marker ]]> end"));
+  textWithoutCloseBin = makeCopyReportBin("text-without-close-bin", reportWith("text-without-close.xml", "marker  end"));
+  attributeCloseBin = makeReportBin("attribute-close-bin", '<testsuites><testsuite><testcase name="adds numbers" classname="math" note="]]>"></testcase></testsuite></testsuites>');
+  hexRefBin = makeCopyReportBin("hex-ref-bin", reportWith("hex-ref.xml", "&#xA;"));
+  escapedReferenceBin = makeCopyReportBin("escaped-reference-bin", reportWith("escaped-reference.xml", "marker &#x26;lt; end"));
+  escapedOutOfRangeBin = makeCopyReportBin("escaped-out-of-range-bin", reportWith("escaped-out-of-range.xml", "&#x26;#1114112;"));
   rawNulBin = makeCopyReportBin("raw-nul-bin", reportWith("raw-nul-report.xml", "\u0000"));
   rawNonCharBin = makeCopyReportBin(
     "raw-nonchar-bin",
@@ -585,6 +635,52 @@ describe("mutation-manifests runner", () => {
     );
     expectCode(result, "E_OLD_DUPLICATE");
   });
+
+  for (const phase of ["validation", "mutation"]) {
+    test(`${phase} stops searching a large overlapping input at the second match`, () => {
+      const repo = join(root, `large-overlap-${phase}`);
+      materialize(join(HERE, "fixtures", "base"), repo);
+      const old = "a".repeat(200_000);
+      const large = old + old;
+      writeFileSync(join(repo, "src", "overlap.ts"), phase === "validation" ? large : old);
+      initRepo(repo);
+      const counter = join(root, `large-overlap-${phase}-count`);
+      const preload = join(root, `large-overlap-${phase}-preload.cjs`);
+      writeFileSync(preload, [
+        'const { writeFileSync } = require("node:fs");',
+        'const original = String.prototype.indexOf;',
+        'let calls = 0;',
+        'String.prototype.indexOf = function(needle, from) {',
+        '  if (this.length === 400_000 && needle.length === 200_000) {',
+        '    calls++;',
+        `    writeFileSync(${JSON.stringify(counter)}, String(calls));`,
+        '    if (calls > 2) throw new Error("overlap search exceeded two iterations");',
+        '  }',
+        '  return original.call(this, needle, from);',
+        '};',
+      ].join("\n"));
+      const env: Record<string, string> = { NODE_OPTIONS: `--require=${JSON.stringify(preload)}` };
+      if (phase === "mutation") {
+        const input = join(root, "large-overlap-input");
+        writeFileSync(input, large);
+        const bin = join(root, "large-overlap-bin");
+        mkdirSync(bin);
+        const quotedBun = `'${process.execPath.replace(/'/g, "'\\''")}'`;
+        writeFileSync(join(bin, "bun"), [
+          "#!/bin/sh",
+          `if [ "$1" = "install" ]; then cp '${input}' src/overlap.ts; fi`,
+          `${quotedBun} "$@"`,
+          "",
+        ].join("\n"), { mode: 0o755 });
+        env.PATH = `${bin}:${process.env.PATH ?? ""}`;
+      }
+      const result = runRunner(repo, writeManifest(`large-overlap-${phase}`, [entry({
+        file: "src/overlap.ts", old, new: "b",
+      })]), env);
+      expect(readFileSync(counter, "utf8")).toBe("2");
+      expectCodeAndMessage(result, "E_OLD_DUPLICATE", "at least two occurrences");
+    });
+  }
 
   test("empty old text is E_OLD_EMPTY", () => {
     const result = runRunner(baseRepo, writeManifest("empty-old", [entry({ old: "" })]));
@@ -872,7 +968,71 @@ describe("mutation-manifests runner", () => {
     expect(result.report.errors).toEqual([]);
     expect(result.report.ok).toBe(true);
     expect(result.status).toBe(0);
+    expect(existsSync(indexPath)).toBe(false);
   });
+
+  for (const variable of ["GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) {
+    test(`an ambient ${variable} stays outside the runner's git commands`, () => {
+      const ambient = join(root, `ambient-${variable}`);
+      mkdirSync(ambient);
+      const sentinel = join(ambient, "dirty.txt");
+      writeFileSync(sentinel, "ambient directory stays unchanged\n");
+      const alternate = join(root, `alternate-${variable}`);
+      mkdirSync(alternate);
+      const observed = join(root, `observed-${variable}.jsonl`);
+      const bin = join(root, `git-path-${variable}-bin`);
+      mkdirSync(bin);
+      const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+      writeFileSync(join(bin, "git"), [
+        "#!/usr/bin/env node",
+        'const { spawnSync, execFileSync } = require("node:child_process");',
+        'const { appendFileSync } = require("node:fs");',
+        `const realGit = ${JSON.stringify(realGit)};`,
+        'const args = process.argv.slice(2);',
+        'if (args[2] === "add") {',
+        '  const objects = execFileSync(realGit, ["-C", args[1], "rev-parse", "--git-path", "objects"], {encoding: "utf8"}).trim();',
+        `  appendFileSync(${JSON.stringify(observed)}, JSON.stringify({copy: args[1], objects, inherited: Object.keys(process.env).filter(name => ${JSON.stringify(["GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"])}.includes(name))}) + "\\n");`,
+        '}',
+        'const result = spawnSync(realGit, args, {stdio: "inherit"});',
+        'process.exit(result.status ?? 1);',
+        "",
+      ].join("\n"), { mode: 0o755 });
+      const env: Record<string, string> = { [variable]: ambient };
+      if (variable === "GIT_OBJECT_DIRECTORY") env.GIT_ALTERNATE_OBJECT_DIRECTORIES = alternate;
+      const repo = join(root, `fixture-${variable}`);
+      materialize(join(HERE, "fixtures", "base"), repo);
+      const saved = Object.fromEntries([...Object.keys(env), "PATH"].map(name => [name, process.env[name]]));
+      try {
+        Object.assign(process.env, env, { PATH: `${bin}:${process.env.PATH ?? ""}` });
+        initRepo(repo);
+      } finally {
+        for (const [name, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+      if (variable === "GIT_OBJECT_DIRECTORY") cpSync(join(repo, ".git", "objects"), alternate, { recursive: true });
+      const alternateBefore = directoryBytes(alternate);
+      const result = runRunner(repo, writeManifest(`ambient-${variable}`, [entry()]), {
+        ...env, PATH: `${bin}:${process.env.PATH ?? ""}`,
+      });
+      expect(result.report.errors).toEqual([]);
+      expect(result.report.ok).toBe(true);
+      expect(result.status).toBe(0);
+      expect(readdirSync(ambient)).toEqual(["dirty.txt"]);
+      expect(readFileSync(sentinel, "utf8")).toBe("ambient directory stays unchanged\n");
+      expect(directoryBytes(alternate)).toEqual(alternateBefore);
+      const observations = readFileSync(observed, "utf8").trim().split("\n").map(line => JSON.parse(line) as {
+        copy: string; objects: string; inherited: string[];
+      });
+      expect(observations.length).toBeGreaterThan(0);
+      for (const observation of observations) {
+        const objectPath = resolve(observation.copy, observation.objects);
+        expect(objectPath.startsWith(observation.copy + sep)).toBe(true);
+        expect(observation.inherited).toEqual([]);
+      }
+    });
+  }
 
   test("a failing restored run is E_RESTORE_FAIL", () => {
     const result = runRunner(
@@ -1152,6 +1312,42 @@ describe("mutation-manifests runner", () => {
     expectCode(result, "E_UNPARSEABLE_REPORT");
   });
 
+  test("]]> in element text is E_UNPARSEABLE_REPORT", () => {
+    const manifest = writeManifest("text-close", [entry({ new: "return b + a;" })]);
+    const refused = runRunner(baseRepo, manifest, { PATH: `${textCloseBin}:${process.env.PATH ?? ""}` });
+    expectCode(refused, "E_UNPARSEABLE_REPORT");
+    const accepted = runRunner(baseRepo, manifest, { PATH: `${textWithoutCloseBin}:${process.env.PATH ?? ""}` });
+    expectCode(accepted, "E_MUTATION_SURVIVED");
+  });
+
+  test("]]> in an attribute value is accepted", () => {
+    const result = runRunner(baseRepo, writeManifest("attribute-close", [entry({ new: "return b + a;" })]), {
+      PATH: `${attributeCloseBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_MUTATION_SURVIVED");
+  });
+
+  test("a valid hexadecimal reference reaches the unedited-report outcome", () => {
+    const result = runRunner(baseRepo, writeManifest("hex-ref", [entry({ new: "return b + a;" })]), {
+      PATH: `${hexRefBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_MUTATION_SURVIVED");
+  });
+
+  test("a reference-produced ampersand is decoded once in the passing-report search", () => {
+    const result = runRunner(baseRepo, writeManifest("escaped-reference", [entry({ expect: "marker &lt; end" })]), {
+      PATH: `${escapedReferenceBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_EXPECT_PRESENT");
+  });
+
+  test("reference-produced out-of-range reference text is accepted", () => {
+    const result = runRunner(baseRepo, writeManifest("escaped-out-of-range", [entry({ new: "return b + a;" })]), {
+      PATH: `${escapedOutOfRangeBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_MUTATION_SURVIVED");
+  });
+
   test("a CDATA section is E_UNPARSEABLE_REPORT", () => {
     const result = runRunner(baseRepo, writeManifest("cdata", [entry()]), {
       PATH: `${cdataBin}:${process.env.PATH ?? ""}`,
@@ -1264,6 +1460,25 @@ describe("mutation-manifests runner", () => {
     },
     30_000,
   );
+
+  for (const [run, phase] of [
+    [1, "first pristine run"],
+    [2, "second pristine run"],
+    [3, "mutated run"],
+    [4, "restore run"],
+  ] as const) {
+    test(`${phase} timeout takes precedence over a missing report`, () => {
+      const counter = join(root, `test-timeout-${run}-count`);
+      const bin = makePhaseTestTimeoutBin(`test-timeout-${run}-bin`, counter, run);
+      const manifest = writeManifest(`test-timeout-${run}`, [entry()]);
+      const result = runRunnerArgs(
+        ["--repo", baseRepo, "--manifest", manifest, "--phase-timeout-ms", "2000"],
+        { PATH: `${bin}:${process.env.PATH ?? ""}` },
+      );
+      expectCodeAndMessage(result, "E_TIMEOUT", `${phase} timed out`);
+      expect(readFileSync(counter, "utf8")).toBe(String(run));
+    }, 20_000);
+  }
 
   test("a passing mutated run with no report is E_UNPARSEABLE_REPORT", () => {
     const counter = join(root, "passing-no-report-count");

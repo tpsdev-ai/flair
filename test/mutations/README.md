@@ -77,11 +77,11 @@ bun test test/integration/feed-ephemeral-expiry-e2e.test.ts \
 
 Each focused run is asked to write a JUnit report; a missing report is refused with `E_UNPARSEABLE_REPORT`, and a phase timeout takes precedence over a missing report (`E_TIMEOUT`). The runner reads:
 
-- The report is accepted only in the shape Bun's JUnit reporter writes: an
+- The accepted report shape is: an
   optional byte-order mark, an optional `<?xml ...?>` declaration, exactly one
   `testsuites` root element, opening tags as a name followed by
   whitespace-separated double-quoted `name="value"` attributes, and every
-  element closed in order. Only whitespace may follow the root. Attribute values and element text may contain only the escapes `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and decimal or hexadecimal character references such as `&#10;` and `&#xA;`, and an attribute name may appear only once in a tag. The raw report must contain only XML 1.0 `Char` characters (`#x9`, `#xA`, `#xD`, `#x20`-`#xD7FF`, `#xE000`-`#xFFFD`, `#x10000`-`#x10FFFF`), and every decoded reference in an attribute value or element text must resolve to one of them; other raw characters are refused, and such a reference outside that range is refused. Comments, CDATA,
+  element closed in order, with no raw `]]>` in element text. Only whitespace may follow the root. Attribute values and element text may contain only the escapes `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and decimal or hexadecimal character references such as `&#10;` and `&#xA;`, and an attribute name may appear only once in a tag. The raw report must contain only XML 1.0 `Char` characters (`#x9`, `#xA`, `#xD`, `#x20`-`#xD7FF`, `#xE000`-`#xFFFD`, `#x10000`-`#x10FFFF`), and every decoded reference in an attribute value or element text must resolve to one of them; other raw characters are refused, and such a reference outside that range is refused. Comments, CDATA,
   processing instructions and DOCTYPE are refused.
 - A testcase is executed when its element has no `<skipped>` child. Filtered
   tests are reported as `<skipped>` and are not counted.
