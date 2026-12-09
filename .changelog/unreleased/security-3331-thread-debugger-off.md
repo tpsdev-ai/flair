@@ -1,1 +1,1 @@
-- Flair sets `threads.debug: false` in the Harper configuration it writes, turning Harper's thread debugger off.
+- Flair sets `threads.debug: false` in the Harper configuration it writes and in its launch environments, and its direct starts drop `DEV_MODE`, keeping Harper's thread debugger off. An install whose launchd plist predates this keeps its old configuration until `flair doctor --fix` rewrites it.

@@ -76,6 +76,73 @@ export function httpSocketOwners(
   }
 }
 
+export interface PidListeners {
+  ports: number[];
+  available: boolean;
+  detail: string;
+}
+
+/**
+ * The TCP ports `pid` LISTENS on, read with the same tools as
+ * httpSocketOwners but without the per-port filter (Linux `ss -H -ltnp`,
+ * macOS `lsof -nP -iTCP -sTCP:LISTEN -Fptn`). `available: false` means the
+ * sample cannot name every listener, so the ports must not be read as complete.
+ */
+export function tcpListenPortsForPid(
+  pid: number,
+  platform = process.platform,
+  run: Run = (file, args) => execFileSync(file, args, {
+    encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "pipe"],
+  }),
+): PidListeners {
+  const tool = platform === "darwin" ? "lsof" : platform === "linux" ? "ss" : undefined;
+  if (!tool) return { ports: [], available: false, detail: `socket owner tool unavailable on ${platform}` };
+  const command = tool === "lsof" ? "lsof -nP -iTCP -sTCP:LISTEN -Fptn" : "ss -H -ltnp";
+  let output: string;
+  try {
+    output = run(tool, tool === "lsof" ? ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fptn"] : ["-H", "-ltnp"]);
+  } catch (err) {
+    const error = err as { status?: number; stdout?: string | Buffer; stderr?: string | Buffer; code?: string };
+    // lsof exits 1 with no output when no socket matches.
+    if (tool === "lsof" && error.status === 1 && !String(error.stdout ?? "").trim() && !String(error.stderr ?? "").trim()) {
+      return { ports: [], available: true, detail: "lsof: no listener" };
+    }
+    return { ports: [], available: false, detail: `\`${command}\` unavailable or failed (${error.code ?? error.status ?? "unknown error"})` };
+  }
+  const ports = new Set<number>();
+  if (tool === "ss") {
+    for (const raw of output.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line) continue;
+      const fields = line.split(/\s+/);
+      if (fields.length < 5) continue;
+      const owner = [...line.matchAll(/\bpid=(\d+)/g)].map((match) => Number(match[1]));
+      if (!owner.includes(pid)) continue;
+      const local = fields[3];
+      const colon = local.lastIndexOf(":");
+      const port = colon < 0 ? Number.NaN : Number(local.slice(colon + 1));
+      if (Number.isInteger(port) && port > 0 && port <= 65535) ports.add(port);
+    }
+  } else {
+    let owner: number | null = null;
+    for (const raw of output.split("\n")) {
+      const line = raw.trim();
+      if (!line) continue;
+      if (line[0] === "p") {
+        owner = Number(line.slice(1));
+        continue;
+      }
+      if (line[0] !== "n" || owner !== pid) continue;
+      const name = line.slice(1);
+      const colon = name.lastIndexOf(":");
+      const port = colon < 0 ? Number.NaN : Number(name.slice(colon + 1));
+      if (Number.isInteger(port) && port > 0 && port <= 65535) ports.add(port);
+    }
+  }
+  const sorted = [...ports].sort((a, b) => a - b);
+  return { ports: sorted, available: true, detail: `${tool}: pid ${pid} listens on ${sorted.join(", ") || "no TCP ports"}` };
+}
+
 export function checkHttpPortOwner(
   port: number,
   harperPid: number,

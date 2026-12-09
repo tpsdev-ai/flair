@@ -2,8 +2,8 @@ import { MQTT_DISABLED_CONFIG } from "./mqtt-config.js";
 
 /**
  * The Harper configuration flair pins on the instances it installs and starts.
- * Every HARPER_SET_CONFIG builder spreads the threads fragment; the
- * direct-spawn environment carries the same setting as THREADS_DEBUG.
+ * Every HARPER_SET_CONFIG builder spreads MANAGED_HARPER_CONFIG; the
+ * direct-spawn environment carries the threads setting as THREADS_DEBUG.
  */
 export const MANAGED_THREADS_CONFIG = Object.freeze({
   threads: Object.freeze({ debug: false }),
@@ -38,8 +38,14 @@ export const KEPT_HARPER_DEV_DEFAULTS: readonly KeptHarperDevDefault[] = Object.
     key: "operationsApi_network_securePort",
     reason: "flair leaves the operations API's TLS partner unset unless the instance configuration sets it.",
   },
-  { key: "threads_count", reason: "flair leaves the worker count to the instance configuration." },
-  { key: "node_hostname", reason: "flair leaves the node hostname to the instance configuration." },
+  {
+    key: "threads_count",
+    reason: "init and the launchd environments pin THREADS_COUNT=1; the direct-spawn restarts leave the worker count to the saved instance configuration.",
+  },
+  {
+    key: "node_hostname",
+    reason: "init and the launchd environments pin NODE_HOSTNAME=localhost; the direct-spawn restarts leave the node hostname to the saved instance configuration.",
+  },
   {
     key: "logging_stdStreams",
     reason: "flair leaves Harper's standard-stream logging at the development default.",
@@ -47,6 +53,6 @@ export const KEPT_HARPER_DEV_DEFAULTS: readonly KeptHarperDevDefault[] = Object.
   { key: "logging_level", reason: "flair leaves Harper's log level at the development default." },
   {
     key: "applications_allowedDirectory",
-    reason: "flair installs no applications and leaves the applications directory at the development default.",
+    reason: "Flair runs as a Harper application from its package directory (outside ROOTPATH) via 'harper run', so the applications directory stays at the development default.",
   },
 ]);

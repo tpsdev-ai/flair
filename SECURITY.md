@@ -47,9 +47,12 @@ precedence and rotation model.
 The Harper **operations API** is the admin/management surface. Network
 requests to it require admin Basic auth: Flair ships with
 `authorizeLocal: false`, so an unauthenticated loopback request is
-rejected (`401`) instead of being auto-elevated to super_user. Flair sets
-`threads.debug: false` in the same configuration, which turns Harper's thread
-debugger off. The same
+rejected (`401`) instead of being auto-elevated to super_user. For local
+installs, Flair sets `threads.debug: false` in the Harper configuration it
+writes and in its launch environments, and its direct starts drop `DEV_MODE`;
+both keep Harper's thread debugger off. An install whose launchd plist
+predates this keeps its old configuration until `flair doctor --fix` rewrites
+it. The same
 API is also reachable over a Unix **domain socket**
 (`~/.flair/data/operations-server`), which Harper
 treats as an inherent local-admin channel — a request over the socket is

@@ -8,6 +8,7 @@
  */
 
 import { protoSafeRecord } from "./proto-safe-record.js";
+import { MANAGED_HARPER_CONFIG } from "./harper-managed-config.js";
 
 export type AuthValue = string | number | boolean | null;
 export type Authentication = Record<string, AuthValue>;
@@ -59,6 +60,27 @@ function closedLaunchEnvironment(baseEnv: Record<string, string | undefined>, se
 /** The HARPER_SET_CONFIG string: `config` with INIT_AUTHENTICATION as its `authentication` entry. */
 export function initHarperSetConfig(config: Record<string, unknown>): string {
   return JSON.stringify({ ...config, authentication: INIT_AUTHENTICATION });
+}
+
+/**
+ * The HARPER_SET_CONFIG payload `flair init` hands its direct Harper spawn:
+ * the instance-specific config with the managed Harper defaults spread over it.
+ */
+export function buildInitDirectConfig(config: Record<string, unknown>): Record<string, unknown> {
+  return { ...config, ...MANAGED_HARPER_CONFIG };
+}
+
+/**
+ * The HARPER_SET_CONFIG payload `flair init` writes into the launchd plist:
+ * the instance-specific config with the managed Harper defaults spread over it.
+ */
+export function buildInitLaunchdConfig(config: Record<string, unknown>): Record<string, unknown> {
+  return { ...config, ...MANAGED_HARPER_CONFIG };
+}
+
+/** The direct-spawn environment `flair init` hands Harper, with threads debug off. */
+export function buildInitDirectEnv(baseEnv: Record<string, string>): Record<string, string> {
+  return { ...baseEnv, THREADS_DEBUG: "false" };
 }
 
 /** The direct spawn's HARPER_SET_CONFIG and launch environment. */

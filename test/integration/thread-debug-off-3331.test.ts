@@ -1,26 +1,35 @@
 // flair#3331 acceptance 1 — a real Harper started with flair's managed
 // configuration reads threads.debug false.
 //
-// The helper normally pins THREADS_DEBUG=false so its test instances stay off
-// the shared inspector port. This test opts out of that guard and supplies
-// flair's real HARPER_SET_CONFIG payload instead, so the assertion exercises
-// the configuration flair writes rather than the helper's own environment.
+// The payload comes from the production builder chain `flair init` uses for its
+// launchd HARPER_SET_CONFIG (initHarperSetConfig over buildInitLaunchdConfig),
+// not from the test helper's own environment. This test opts out of the
+// helper's THREADS_DEBUG guard, so the readback exercises the configuration
+// flair writes.
 import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle.ts";
-import { MANAGED_HARPER_CONFIG } from "../../src/lib/harper-managed-config.ts";
+import { buildInitLaunchdConfig, initHarperSetConfig } from "../../src/lib/init-launch-auth.ts";
 
 let harper: HarperInstance | undefined;
+let installDir: string | undefined;
 
 afterAll(async () => {
   if (harper) await stopHarper(harper, { timeoutMs: HARPER_STOP_BUDGET_MS });
+  if (installDir) rmSync(installDir, { recursive: true, force: true });
 }, HARPER_STOP_BUDGET_MS);
 
 test(
   "a started Harper reads threads.debug false from flair's managed configuration",
   async () => {
+    installDir = mkdtempSync(join(tmpdir(), "flair-3331-"));
+    const setConfig = initHarperSetConfig(buildInitLaunchdConfig({ rootPath: installDir }));
     harper = await startHarper({
+      installDir,
       omitThreadsDebugGuard: true,
-      serverEnv: { HARPER_SET_CONFIG: JSON.stringify(MANAGED_HARPER_CONFIG) },
+      serverEnv: { HARPER_SET_CONFIG: setConfig },
     });
 
     const res = await fetch(harper.opsURL, {

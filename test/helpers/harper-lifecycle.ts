@@ -1067,7 +1067,9 @@ export interface StartHarperOptions {
   /**
    * Leave THREADS_DEBUG unset on the spawned Harper. By default the helper sets
    * it to "false" so the shared inspector port stays closed; a test that proves
-   * another launch channel turns the debugger off opts out.
+   * another launch channel turns the debugger off opts out. With this set, an
+   * inherited THREADS_DEBUG is deleted from the spawned environment unless the
+   * caller's own `env` or `serverEnv` sets it.
    */
   omitThreadsDebugGuard?: boolean;
   /**
@@ -1241,6 +1243,21 @@ export function buildHarperServerEnv(
   return env;
 }
 
+/**
+ * Delete an inherited THREADS_DEBUG from the spawned environment when the
+ * guard is omitted, unless the caller's explicit `env`/`serverEnv` sets it.
+ * Without this, an ambient THREADS_DEBUG in the caller's shell reaches Harper
+ * and can stand in for a launch channel that failed to pin it off.
+ */
+export function omitInheritedThreadsDebug(
+  baseEnv: Record<string, string>,
+  opts: Pick<StartHarperOptions, "env" | "serverEnv">,
+): void {
+  const setByCaller = (record: Record<string, string | undefined> | undefined): boolean =>
+    record !== undefined && Object.prototype.hasOwnProperty.call(record, "THREADS_DEBUG") && record.THREADS_DEBUG !== undefined;
+  if (!setByCaller(opts.env) && !setByCaller(opts.serverEnv)) delete baseEnv.THREADS_DEBUG;
+}
+
 export async function startHarper(opts: StartHarperOptions = {}): Promise<HarperInstance> {
   const raisingBudget = opts.raiseReadinessBudgetFor !== undefined;
   if (raisingBudget && opts.raiseReadinessBudgetFor!.trim().length === 0) {
@@ -1378,6 +1395,7 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
     MQTT_WEBSOCKET: "false",
     ...(opts.omitThreadsDebugGuard ? {} : { THREADS_DEBUG: "false" }),
   };
+  if (opts.omitThreadsDebugGuard) omitInheritedThreadsDebug(baseEnv, opts);
   // StartHarperOptions.mqttWebSocket: keep Harper's installed MQTT-over-
   // WebSocket default instead of forcing it off. The TCP/TLS ports stay null.
   if (opts.mqttWebSocket === true) delete baseEnv.MQTT_WEBSOCKET;

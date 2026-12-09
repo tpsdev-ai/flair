@@ -533,7 +533,7 @@ describe("the launch-site guard", () => {
   });
 
   test("a builder name declared other than by its import, or by cli.ts's own declaration, fails", () => {
-    const initImport = 'import { buildInitDirectLaunch, initHarperSetConfig } from "../lib/init-launch-auth.js";';
+    const initImport = 'import { buildInitDirectConfig, buildInitDirectEnv, buildInitDirectLaunch, buildInitLaunchdConfig, initHarperSetConfig } from "../lib/init-launch-auth.js";';
     const appended = (label: string, file: "init" | "cli", code: string, name: string, binder: string): [string, (init: string, cli: string) => [string, string], string] =>
       [label, (init, cli) => (file === "init" ? [`${init}\n${code}\n`, cli] : [init, `${cli}\n${code}\n`]), `${name} is not declared only by ${binder}`];
     const direct = (label: string, code: string) => appended(label, "init", code, "buildInitDirectLaunch", "its import from ../lib/init-launch-auth.js");
@@ -552,7 +552,7 @@ describe("the launch-site guard", () => {
       direct("enum", "enum buildInitDirectLaunch {}"),
       direct("namespace", "namespace buildInitDirectLaunch {}"),
       ["import from another module", (init, cli) => [edit(init, initImport, initImport.replace("../lib/init-launch-auth.js", "../lib/other.js")), cli], "buildInitDirectLaunch is not declared only by its import from ../lib/init-launch-auth.js"],
-      ["aliased import", (init, cli) => [edit(init, initImport, 'import { other as buildInitDirectLaunch, initHarperSetConfig } from "../lib/init-launch-auth.js";'), cli], "buildInitDirectLaunch is not declared only by its import from ../lib/init-launch-auth.js"],
+      ["aliased import", (init, cli) => [edit(init, initImport, 'import { other as buildInitDirectLaunch, buildInitDirectConfig, buildInitDirectEnv, buildInitLaunchdConfig, initHarperSetConfig } from "../lib/init-launch-auth.js";'), cli], "buildInitDirectLaunch is not declared only by its import from ../lib/init-launch-auth.js"],
       appended("cli.ts local const", "cli", "function shadow() { const buildInitLaunchdEnvironment = () => ({}); }", "buildInitLaunchdEnvironment", "its import from ./lib/init-launch-auth.js"),
       plist("cli.ts parameter", "function shadow(buildLaunchdPlist: unknown) {}"),
       ["cli.ts const in place of the declaration", (init, cli) => [init, edit(cli, "export function buildLaunchdPlist(opts: LaunchdPlistOptions): string {", "export const buildLaunchdPlist = function (opts: LaunchdPlistOptions): string {")], "buildLaunchdPlist is not declared only by its one top-level function declaration"],

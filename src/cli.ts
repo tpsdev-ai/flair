@@ -229,7 +229,7 @@ import { snapshotRegularFile, type AtomicWriteHooks, type FileSnapshot as Atomic
 import { homebrewOptAlias, preferVersionManagerAlias } from "./lib/node-alias-path.js";
 import { stabilizeMqttNetworkKeyOrder } from "./lib/stabilize-mqtt-network.js";
 import { MQTT_DISABLED_CONFIG } from "./lib/mqtt-config.js";
-import { MANAGED_THREADS_CONFIG } from "./lib/harper-managed-config.js";
+import { MANAGED_HARPER_CONFIG } from "./lib/harper-managed-config.js";
 import { FABRIC_OPS_PORT, resolveOpsUrlFromTarget } from "./lib/ops-url.js";
 import { detectOpsApiAllInterfacesBind } from "./lib/ops-api-bind.js";
 import {
@@ -2063,7 +2063,10 @@ export const HARPER_CONFIG_ENV_VARS = ["HARPER_DEFAULT_CONFIG", "HARPER_CONFIG",
 
 /**
  * A CLOSED direct-spawn environment: `base` with every Harper config env var
- * removed, then `overrides` applied. The direct-spawn paths (`flair start`'s
+ * removed, then `overrides` applied. It removes HARPER_DEFAULT_CONFIG,
+ * HARPER_CONFIG and HARPER_SET_CONFIG, and DEV_MODE in any case (Harper reads
+ * process.env.DEV_MODE, which opens its inspector; env names are
+ * case-insensitive on Windows). The direct-spawn paths (`flair start`'s
  * fallback, `restart`, `upgrade`) do not set `HARPER_SET_CONFIG` themselves and
  * their whole contract is the INDIVIDUAL vars — so an inherited SET_CONFIG from
  * the operator's shell must not survive into the spawn and outrank them. (The
@@ -2074,7 +2077,11 @@ export function closedDirectSpawnEnv(
   overrides: Record<string, string>,
 ): Record<string, string> {
   const env = { ...(base as Record<string, string>) };
-  for (const key of HARPER_CONFIG_ENV_VARS) delete env[key];
+  for (const key of Object.keys(env)) {
+    if (HARPER_CONFIG_ENV_VARS.includes(key as (typeof HARPER_CONFIG_ENV_VARS)[number]) || key.toUpperCase() === "DEV_MODE") {
+      delete env[key];
+    }
+  }
   return { ...env, ...overrides };
 }
 
@@ -7014,9 +7021,7 @@ export function buildRepairPlist(dataDir: string, config: Record<string, any>): 
         ...(opsSecureBind === undefined ? {} : { securePort: opsSecureBind }),
       },
     },
-    mqtt: MQTT_DISABLED_CONFIG,
-    localStudio: { enabled: false },
-    ...MANAGED_THREADS_CONFIG,
+    ...MANAGED_HARPER_CONFIG,
     authentication: { authorizeLocal: false, enableSessions: true },
   });
   const harperBinPath = harperBin();
