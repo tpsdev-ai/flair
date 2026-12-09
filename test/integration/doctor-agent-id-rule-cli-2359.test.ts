@@ -157,7 +157,8 @@ describe("flair doctor — the Agent IDs section (flair#2359, real CLI + real sp
     //    and counted too; the instruction-event, skill-tombstone and MQTT
     //    listener sections read through the same ops endpoint and are NOT RUN
     //    and counted too. The Scheduled drivers section's federation peer read
-    //    uses that same credential, fails, and is counted.
+    //    runs signed-only (flair#2526: no admin credential is sent while the
+    //    pair is unproven), is refused with HTTP 403, and is counted.
     const unreadable = await runDoctor("wrong-admin-pass-not-a-secret");
     expect(unreadable.stdout).toContain("Agent IDs: NOT RUN");
     expect(unreadable.stdout).toContain("Agent homes: NOT RUN");

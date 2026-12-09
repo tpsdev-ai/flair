@@ -26,6 +26,7 @@ import * as render from "../render.js";
 import { runFederationVerify } from "../federation-verify.js";
 import { resolveHubPeerIdentity } from "../lib/federation-pair-identity.js";
 import { redactTokenMessage } from "../lib/redact-token-id.js";
+import { formatPeerReadError } from "../lib/peer-read-error.js";
 import {
   rewriteFederationPairHubAccessError,
   rewriteFederationPairLocalAccessError,
@@ -2596,11 +2597,11 @@ export function register(program: Command): void {
           now: Date.now(),
         });
         if (render.resolveOutputMode(opts) === "json") {
-          console.log(render.asJSON({ driver: s, assessment: a, lastSyncAt: contact.lastSyncAt, peerReadError: contact.error?.message ?? null }));
+          console.log(render.asJSON({ driver: s, assessment: a, lastSyncAt: contact.lastSyncAt, peerReadError: contact.error ? formatPeerReadError(contact.error) : null }));
           return;
         }
         if (contact.error) {
-          console.error(`${render.icons.warn} The peer list could not be read, so the last peer contact is unknown: ${contact.error.message}`);
+          console.error(`${render.icons.warn} The peer list could not be read, so the last peer contact is unknown: ${formatPeerReadError(contact.error)}`);
         }
         const { lines } = formatStatusReport(s, a);
         for (const line of lines) console.log(line);

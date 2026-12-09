@@ -159,7 +159,9 @@ describe("flair#2921 — a failed Peer read is an error, not an empty list", () 
     expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(0);
     const body = JSON.parse(res.stdout) as { lastSyncAt?: unknown; peerReadError?: unknown; assessment?: { verdict?: unknown } };
     expect(body.lastSyncAt).toBeNull();
-    expect(String(body.peerReadError ?? "")).not.toBe("");
+    expect(String(body.peerReadError ?? "")).toContain("HTTP 503");
+    expect(String(body.peerReadError)).not.toContain("peers_unreadable");
+    expect(String(body.peerReadError)).not.toContain("peer set is unknown");
     expect(body.assessment?.verdict).toBe("unknown");
     expect(res.stdout).not.toContain("never");
     expect(res.stdout).not.toContain("driver-stalled");
@@ -175,6 +177,9 @@ describe("flair#2921 — a failed Peer read is an error, not an empty list", () 
     expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(0);
     const out = `${res.stdout}\n${res.stderr}`;
     expect(res.stderr).toContain("The peer list could not be read, so the last peer contact is unknown");
+    expect(res.stderr).toContain("HTTP 503");
+    expect(out).not.toContain("peers_unreadable");
+    expect(out).not.toContain("peer set is unknown");
     expect(out).not.toContain("never");
     expect(out).not.toContain("no peer contact");
   }, 150_000);
