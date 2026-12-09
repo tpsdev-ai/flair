@@ -70,6 +70,13 @@ let commentCaseBin = "";
 let commentSkippedBin = "";
 let nestedFailureBin = "";
 let uneditedBin = "";
+let unknownEntityBin = "";
+let rawAmpBin = "";
+let duplicateAttrBin = "";
+let cdataBin = "";
+let piBin = "";
+let doctypeBin = "";
+let otherRootBin = "";
 
 function materialize(source: string, destination: string): void {
   mkdirSync(destination, { recursive: true });
@@ -83,7 +90,19 @@ function materialize(source: string, destination: string): void {
 }
 
 function git(repo: string, args: string[]): void {
-  const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", timeout: 120_000 });
+  const result = spawnSync("git", ["-C", repo, ...args], {
+    encoding: "utf8",
+    timeout: 120_000,
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "fixture",
+      GIT_AUTHOR_EMAIL: "fixture@example.test",
+      GIT_COMMITTER_NAME: "fixture",
+      GIT_COMMITTER_EMAIL: "fixture@example.test",
+    },
+  });
   if (result.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
   }
@@ -162,6 +181,12 @@ function expectCode(result: RunResult, code: string): void {
   expect(result.report.ok).toBe(false);
   const codes = result.report.errors.map((error) => error.code);
   expect(codes).toContain(code);
+}
+
+function expectCodeAndMessage(result: RunResult, code: string, text: string): void {
+  expectCode(result, code);
+  const messages = result.report.errors.map((error) => error.message).join("\n");
+  expect(messages).toContain(text);
 }
 
 beforeAll(() => {
@@ -337,7 +362,7 @@ beforeAll(() => {
   );
   buildTimeoutBin = makeDelayBin(
     "build-timeout-bin",
-    'if [ "$1" = "run" ] && [ "$2" = "build" ]; then exec sleep 0.7; fi',
+    'if [ "$1" = "run" ] && [ "$2" = "build" ]; then exec sleep 8; fi',
   );
 
   twoRootsBin = makeReportBin(
@@ -359,6 +384,34 @@ beforeAll(() => {
   nestedFailureBin = makeReportBin(
     "nested-failure-bin",
     '<testsuites><testsuite name="test/integration/valid.test.ts"><testsuite name="math"><testcase name="adds numbers" classname="math"><system-out><failure type="AssertionError" message="nested failure" /></system-out></testcase></testsuite></testsuite></testsuites>',
+  );
+  unknownEntityBin = makeReportBin(
+    "unknown-entity-bin",
+    '<testsuites><testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math"><system-out>&nbsp;</system-out></testcase></testsuite></testsuites>',
+  );
+  rawAmpBin = makeReportBin(
+    "raw-amp-bin",
+    '<testsuites><testsuite name="test/integration/valid.test.ts" note="a & b"><testcase name="adds numbers" classname="math" /></testsuite></testsuites>',
+  );
+  duplicateAttrBin = makeReportBin(
+    "duplicate-attr-bin",
+    '<testsuites><testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math" name="adds numbers" /></testsuite></testsuites>',
+  );
+  cdataBin = makeReportBin(
+    "cdata-bin",
+    '<testsuites><testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math"><![CDATA[x]]></testcase></testsuite></testsuites>',
+  );
+  piBin = makeReportBin(
+    "pi-bin",
+    '<testsuites><testsuite name="test/integration/valid.test.ts"><?process data?><testcase name="adds numbers" classname="math" /></testsuite></testsuites>',
+  );
+  doctypeBin = makeReportBin(
+    "doctype-bin",
+    '<!DOCTYPE testsuites><testsuites><testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math" /></testsuite></testsuites>',
+  );
+  otherRootBin = makeReportBin(
+    "other-root-bin",
+    '<testsuite name="test/integration/valid.test.ts"><testcase name="adds numbers" classname="math" /></testsuite>',
   );
 
   const makeCopyReportBin = (name: string, reportPath: string): string => {
@@ -472,7 +525,7 @@ describe("mutation-manifests runner", () => {
       baseRepo,
       writeManifest("timeout", [entry({ suite: "test/integration/timeout.test.ts", test: "slow" })]),
     );
-    expectCode(result, "E_TIMEOUT");
+    expectCodeAndMessage(result, "E_TIMEOUT", "first pristine run timed out");
   });
 
   test("a hook failure is E_HOOK_FAILURE", () => {
@@ -609,7 +662,7 @@ describe("mutation-manifests runner", () => {
         entry({ suite: "test/integration/pristine-2.test.ts" }),
       ]),
     );
-    expectCode(result, "E_TIMEOUT");
+    expectCodeAndMessage(result, "E_TIMEOUT", "second pristine run timed out");
   });
 
   test("a timeout in the mutated run is E_TIMEOUT", () => {
@@ -617,7 +670,7 @@ describe("mutation-manifests runner", () => {
       timeoutRepo,
       writeManifest("timeout-mutated", [entry({ suite: "test/integration/mutated.test.ts" })]),
     );
-    expectCode(result, "E_TIMEOUT");
+    expectCodeAndMessage(result, "E_TIMEOUT", "mutated run timed out");
   });
 
   test("a timeout in the restored run is E_TIMEOUT", () => {
@@ -625,7 +678,7 @@ describe("mutation-manifests runner", () => {
       timeoutRepo,
       writeManifest("timeout-restored", [entry({ suite: "test/integration/restored.test.ts" })]),
     );
-    expectCode(result, "E_TIMEOUT");
+    expectCodeAndMessage(result, "E_TIMEOUT", "restore run timed out");
   });
 
   test("a restored run that times out after changing the source is E_TIMEOUT", () => {
@@ -635,7 +688,7 @@ describe("mutation-manifests runner", () => {
         entry({ suite: "test/integration/restored-dirty.test.ts" }),
       ]),
     );
-    expectCode(result, "E_TIMEOUT");
+    expectCodeAndMessage(result, "E_TIMEOUT", "restore run timed out");
   });
 
   test("a suite reached through a symlinked parent is E_SUITE", () => {
@@ -678,6 +731,37 @@ describe("mutation-manifests runner", () => {
     expect(result.report.errors).toEqual([]);
     expect(result.report.ok).toBe(true);
     expect(result.status).toBe(0);
+  });
+
+  test("fixture and runner git commands ignore a signing global configuration", () => {
+    const configPath = join(root, "signing-global.gitconfig");
+    writeFileSync(
+      configPath,
+      [
+        "[commit]",
+        "  gpgsign = true",
+        "[gpg]",
+        "  program = /nonexistent-signer",
+        "[user]",
+        "  name = ambient",
+        "  email = ambient@example.test",
+        "",
+      ].join("\n"),
+    );
+    const repo = join(root, "signing-fixture");
+    materialize(join(HERE, "fixtures", "base"), repo);
+    const saved = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = configPath;
+    try {
+      initRepo(repo);
+      const result = runRunner(repo, writeManifest("signing", [entry()]));
+      expect(result.report.errors).toEqual([]);
+      expect(result.report.ok).toBe(true);
+      expect(result.status).toBe(0);
+    } finally {
+      if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = saved;
+    }
   });
 
   test("a failing restored run is E_RESTORE_FAIL", () => {
@@ -902,6 +986,55 @@ describe("mutation-manifests runner", () => {
     expectCode(result, "E_UNPARSEABLE_REPORT");
   });
 
+  test("an unknown entity in element text is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("unknown-entity", [entry()]), {
+      PATH: `${unknownEntityBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a raw ampersand in an attribute value is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("raw-amp", [entry()]), {
+      PATH: `${rawAmpBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a duplicate attribute name is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("duplicate-attr", [entry()]), {
+      PATH: `${duplicateAttrBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a CDATA section is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("cdata", [entry()]), {
+      PATH: `${cdataBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a processing instruction is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("pi", [entry()]), {
+      PATH: `${piBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a DOCTYPE is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("doctype", [entry()]), {
+      PATH: `${doctypeBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
+  test("a root element other than testsuites is E_UNPARSEABLE_REPORT", () => {
+    const result = runRunner(baseRepo, writeManifest("other-root", [entry()]), {
+      PATH: `${otherRootBin}:${process.env.PATH ?? ""}`,
+    });
+    expectCode(result, "E_UNPARSEABLE_REPORT");
+  });
+
   test("a failure nested under another testcase child is not read as the testcase failure", () => {
     const result = runRunner(
       baseRepo,
@@ -939,17 +1072,21 @@ describe("mutation-manifests runner", () => {
       ["--repo", baseRepo, "--manifest", manifest, "--phase-timeout-ms", "250"],
       { PATH: `${installTimeoutBin}:${process.env.PATH ?? ""}` },
     );
-    expectCode(result, "E_TIMEOUT");
+    expectCodeAndMessage(result, "E_TIMEOUT", "install timed out");
   });
 
-  test("a first build that outlasts the phase timeout is E_TIMEOUT", () => {
-    const manifest = writeManifest("build-timeout", [entry()]);
-    const result = runRunnerArgs(
-      ["--repo", baseRepo, "--manifest", manifest, "--phase-timeout-ms", "250"],
-      { PATH: `${buildTimeoutBin}:${process.env.PATH ?? ""}` },
-    );
-    expectCode(result, "E_TIMEOUT");
-  });
+  test(
+    "a first build that outlasts the phase timeout is E_TIMEOUT",
+    () => {
+      const manifest = writeManifest("build-timeout", [entry()]);
+      const result = runRunnerArgs(
+        ["--repo", baseRepo, "--manifest", manifest, "--phase-timeout-ms", "5000"],
+        { PATH: `${buildTimeoutBin}:${process.env.PATH ?? ""}` },
+      );
+      expectCodeAndMessage(result, "E_TIMEOUT", "build timed out");
+    },
+    20_000,
+  );
 
   test("a positive phase timeout is accepted", () => {
     const manifest = writeManifest("phase-timeout-ok", [entry()]);

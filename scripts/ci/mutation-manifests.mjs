@@ -141,8 +141,20 @@ function spawn(argv, options) {
   };
 }
 
+function gitEnv() {
+  return {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "fixture",
+    GIT_AUTHOR_EMAIL: "fixture@example.test",
+    GIT_COMMITTER_NAME: "fixture",
+    GIT_COMMITTER_EMAIL: "fixture@example.test",
+  };
+}
+
 function git(args, cwd, timeoutMs) {
-  return spawn(["git", "-C", cwd, ...args], { cwd, env: process.env, timeoutMs });
+  return spawn(["git", "-C", cwd, ...args], { cwd, env: gitEnv(), timeoutMs });
 }
 
 function assertCleanCaller(repo) {
@@ -362,6 +374,31 @@ function decodeXml(text) {
     .replace(/&amp;/g, "&");
 }
 
+const XML_ENTITIES = Object.freeze({ lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" });
+const XML_ENTITY = /^&(?:(lt|gt|amp|quot|apos);|#(\d+);)/;
+const MARKUP_CLOSE = Object.freeze({ comment: "-->", cdata: "]]>", doctype: ">", pi: "?>" });
+const REFUSED_MARKUP = Object.freeze({ comment: true, cdata: true, doctype: true, pi: true });
+
+function decodeEntityText(raw) {
+  let out = "";
+  let from = 0;
+  while (true) {
+    const amp = raw.indexOf("&", from);
+    if (amp === -1) return out + raw.slice(from);
+    out += raw.slice(from, amp);
+    const match = XML_ENTITY.exec(raw.slice(amp));
+    if (!match) return null;
+    if (match[2] === undefined) {
+      out += XML_ENTITIES[match[1]];
+    } else {
+      const code = Number(match[2]);
+      if (code > 0x10ffff) return null;
+      out += String.fromCodePoint(code);
+    }
+    from = amp + match[0].length;
+  }
+}
+
 function parseXmlTree(xml) {
   const source = xml.replace(/^\uFEFF/, "");
   let index = 0;
@@ -377,17 +414,31 @@ function parseXmlTree(xml) {
     return match[0];
   }
 
-  function refuseMarkup() {
-    return (
-      source.startsWith("<!--", index) ||
-      source.startsWith("<![CDATA[", index) ||
-      source.startsWith("<!", index) ||
-      source.startsWith("<?", index)
-    );
+  function markupKind() {
+    if (source.startsWith("<!--", index)) return "comment";
+    if (source.startsWith("<![CDATA[", index)) return "cdata";
+    if (source.startsWith("<!DOCTYPE", index)) return "doctype";
+    if (source.startsWith("<?", index)) return "pi";
+    return null;
+  }
+
+  function skipMarkup(kind) {
+    const close = MARKUP_CLOSE[kind];
+    const end = source.indexOf(close, index + 1);
+    if (end === -1) return false;
+    index = end + close.length;
+    return true;
+  }
+
+  function consumeMarkup() {
+    const kind = markupKind();
+    if (!kind) return false;
+    if (REFUSED_MARKUP[kind] || !skipMarkup(kind)) return null;
+    return true;
   }
 
   function parseElement() {
-    if (source[index] !== "<" || refuseMarkup()) return null;
+    if (source[index] !== "<" || markupKind()) return null;
     index++;
     const name = readName();
     if (!name) return null;
@@ -412,7 +463,10 @@ function parseXmlTree(xml) {
       if (close === -1) return null;
       const raw = source.slice(index + 1, close);
       if (raw.includes("<")) return null;
-      attrs[attrName] = decodeXml(raw);
+      if (Object.prototype.hasOwnProperty.call(attrs, attrName)) return null;
+      const value = decodeEntityText(raw);
+      if (value === null) return null;
+      attrs[attrName] = value;
       index = close + 1;
     }
     const children = [];
@@ -426,7 +480,9 @@ function parseXmlTree(xml) {
         index++;
         return { name, attrs, children };
       }
-      if (refuseMarkup()) return null;
+      const consumed = consumeMarkup();
+      if (consumed === null) return null;
+      if (consumed) continue;
       if (source[index] === "<") {
         const child = parseElement();
         if (!child) return null;
@@ -435,6 +491,7 @@ function parseXmlTree(xml) {
       }
       const next = source.indexOf("<", index);
       if (next === -1) return null;
+      if (decodeEntityText(source.slice(index, next)) === null) return null;
       index = next;
     }
     return null;
@@ -444,6 +501,12 @@ function parseXmlTree(xml) {
   const declaration = /^<\?xml(?:\s[^?]*)?\?>/i.exec(source.slice(index));
   if (declaration) {
     index += declaration[0].length;
+    skipWhitespace();
+  }
+  while (true) {
+    const consumed = consumeMarkup();
+    if (consumed === null) return null;
+    if (!consumed) break;
     skipWhitespace();
   }
   const root = parseElement();

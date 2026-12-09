@@ -75,13 +75,13 @@ bun test test/integration/feed-ephemeral-expiry-e2e.test.ts \
 
 ## JUnit reading rules
 
-Each focused run writes a JUnit report. The runner reads:
+Each focused run is asked to write a JUnit report; a missing report is refused with `E_UNPARSEABLE_REPORT`. The runner reads:
 
 - The report is accepted only in the shape Bun's JUnit reporter writes: an
   optional byte-order mark, an optional `<?xml ...?>` declaration, exactly one
   `testsuites` root element, opening tags as a name followed by
   whitespace-separated double-quoted `name="value"` attributes, and every
-  element closed in order. Nothing may follow the root. Comments, CDATA,
+  element closed in order. Only whitespace may follow the root. Attribute values and element text may contain only the escapes `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and decimal character references such as `&#10;`, and an attribute name may appear only once in a tag. Comments, CDATA,
   processing instructions and DOCTYPE are refused.
 - A testcase is executed when its element has no `<skipped>` child. Filtered
   tests are reported as `<skipped>` and are not counted.
@@ -98,7 +98,7 @@ Each focused run writes a JUnit report. The runner reads:
 
 Per entry, in a fresh copy under the runner's temporary directory:
 
-1. `bun install --frozen-lockfile --offline` (no symlinked `node_modules`).
+1. `bun install --frozen-lockfile --offline` in the copy; the copy holds no `node_modules` before this install.
 2. Build.
 3. Focused run passes.
 4. Focused run passes again.
