@@ -85,8 +85,9 @@ export async function waitForFlairReady(opts: {
       const ownsHttpBefore = probeOwner();
       ownsHttp = ownsHttpBefore;
       attempts++;
+      const schema = phase === "Flair schema";
+      let responseReady = false;
       try {
-        const schema = phase === "Flair schema";
         const response = await (opts.request ?? fetch)(schema ? opts.opsURL : `${opts.httpURL}/HealthDetail`, {
           method: schema ? "POST" : "GET", headers,
           ...(schema ? { body: JSON.stringify({ operation: "describe_database", database: "flair" }) } : {}),
@@ -95,17 +96,16 @@ export async function waitForFlairReady(opts: {
         const text = await response.text();
         lastResponse = `HTTP ${response.status}: ${text.slice(0, 4000)}`;
         lastError = "";
-        if (now() < deadline && (schema || ownsHttpBefore) &&
-            await flairResponseReady(phase, new Response(text, { status: response.status }), opts.acceptedRouteRefusal)) {
-          // The route answer may come from a listener that took the port after
-          // the pre-request sample; sample again and require Harper's pid here too.
-          if (schema || probeOwner()) {
-            ready = true;
-            break;
-          }
-        }
+        responseReady = now() < deadline && (schema || ownsHttpBefore) &&
+          await flairResponseReady(phase, new Response(text, { status: response.status }), opts.acceptedRouteRefusal);
       } catch (err) {
         lastError = ` Request error: ${(err as Error).message}.`;
+      }
+      // The route answer may come from a listener that took the port after
+      // the pre-request sample; sample again and require Harper's pid here too.
+      if (responseReady && (schema || probeOwner())) {
+        ready = true;
+        break;
       }
       await new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(opts.pollMs ?? 500, deadline - now()))));
     }

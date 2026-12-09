@@ -297,13 +297,13 @@ export const HARPER_START_BUDGET_MS = 2 * HARPER_STARTUP_BUDGET_MS;
 export const HARPER_STOP_BUDGET_MS = 30_000;
 
 /**
- * Opt-in: selects a directory where the helper archives a local install's logs.
- * `stopHarper` (and a failed `startHarper` attempt) best-effort copies the
- * install's `log` directory into `<destination>/<installDir basename>`, and
- * writes the captured process output there (`process-output.log`, or
- * `process-output-attempt-<n>.log` for a failed start attempt); `stopHarper`
- * does this before it removes the install root. A missing archive is ignored;
- * unset, no copy is made.
+ * Opt-in: archives logs under `<destination>/<installDir basename>`.
+ * `stopHarper` best-effort copies helper-owned local installs' (`ownsInstallDir`)
+ * `log` directory, then removes the install root unless `keepInstallDir` is set.
+ * A failed `harper run` attempt archives its installDir regardless of ownership;
+ * installation failures are not archived. Non-empty captured output is written
+ * to `process-output.log`, or `process-output-attempt-<n>.log` for a failed run.
+ * A missing archive is ignored; unset, no copy is made.
  */
 export const HARPER_LOG_ARCHIVE_ENV = "FLAIR_HARPER_LOG_ARCHIVE_DIR";
 

@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { httpSocketOwners } from "../helpers/harper-http-owner";
 
 async function stopChild(child: ChildProcess): Promise<void> {
@@ -20,10 +23,14 @@ test("httpSocketOwners returns the pid of a real listener child", async () => {
     '  process.stdout.write(String(server.address().port) + "\\n");',
     "});",
   ].join("\n");
-  const child = spawn(process.execPath, ["-e", script], {
-    stdio: ["ignore", "pipe", "pipe"], timeout: 10_000,
-  });
+  const fixture = mkdtempSync(join(tmpdir(), "flair-owner-listener-"));
+  let listener: ChildProcess | undefined;
   try {
+    const child = spawn(process.execPath, ["-e", script], {
+      cwd: fixture, env: { PATH: process.env.PATH },
+      stdio: ["ignore", "pipe", "pipe"], timeout: 10_000,
+    });
+    listener = child;
     const port = await new Promise<number>((resolve, reject) => {
       let buffer = "";
       const timer = setTimeout(() => reject(new Error("listener child did not report a port")), 10_000);
@@ -42,6 +49,7 @@ test("httpSocketOwners returns the pid of a real listener child", async () => {
     expect(owners.available).toBe(true);
     expect(owners.pids).toContain(child.pid!);
   } finally {
-    await stopChild(child);
+    if (listener) await stopChild(listener);
+    rmSync(fixture, { recursive: true, force: true });
   }
 }, 30_000);
