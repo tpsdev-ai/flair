@@ -590,7 +590,7 @@ async function run(fn) {
   } catch (err) {
     // Surfaced rather than thrown so a failing assertion in the test reads as
     // the real cause instead of an opaque 500.
-    return { ok: false, error: String(err?.message ?? err), errorName: err?.name };
+    return { ok: false, error: String(err?.message ?? err), errorName: err?.name, code: err?.code ?? null, statusCode: err?.statusCode ?? null };
   }
 }
 

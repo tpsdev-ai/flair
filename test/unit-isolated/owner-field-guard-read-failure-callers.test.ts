@@ -50,7 +50,12 @@ class MockTable {
 const tableCache = new Map<string, any>();
 function tableFor(name: string) {
   if (!tableCache.has(name)) {
-    const C = class extends MockTable {};
+    // The principal policy reads the caller's own Agent row first (flair#2084).
+    // That read is not one of the stored-row reads under test: it answers a
+    // legacy row and is not counted toward the injected failure.
+    const C = name === "Agent"
+      ? class extends MockTable { static async get(id?: any): Promise<any> { return { id }; } }
+      : class extends MockTable {};
     (C as any).primaryStore = { tryLock: () => true, unlock: () => {}, resetReadTxn: () => {} };
     tableCache.set(name, C);
   }

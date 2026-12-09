@@ -241,11 +241,11 @@ describe("annotatedCallerIsAdmin: the decision for a handler that reads the tpsA
     expect(agentGets, "each call reads the row").toBe(2);
   });
 
-  it("a configured id is admitted, and a failed read admits only a configured id", async () => {
-    agentGetThrows = true;
-    expect(await annotatedCallerIsAdmin({ tpsAgent: AGENT })).toBe(false);
+  it("a configured id is admitted, and a failed read admits no one", async () => {
     process.env.FLAIR_ADMIN_AGENTS = AGENT;
     expect(await annotatedCallerIsAdmin({ tpsAgent: AGENT })).toBe(true);
+    agentGetThrows = true;
+    expect(await annotatedCallerIsAdmin({ tpsAgent: AGENT })).toBe(false);
   });
 
   it("a request with no tpsAgent is not an admin", async () => {
