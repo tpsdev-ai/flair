@@ -26,6 +26,7 @@ import * as render from "../render.js";
 import { runFederationVerify } from "../federation-verify.js";
 import { resolveHubPeerIdentity } from "../lib/federation-pair-identity.js";
 import { redactTokenMessage } from "../lib/redact-token-id.js";
+import { formatPeerReadError } from "../lib/peer-read-error.js";
 import {
   rewriteFederationPairHubAccessError,
   rewriteFederationPairLocalAccessError,
@@ -580,10 +581,11 @@ export async function persistLocalPeerPresenceSyncAt(args: {
  * running, the peer is unreachable" (flair#922) — the other half is whether
  * the service manager has a driver loaded.
  *
- * Returns null on ANY failure. A driver verdict is a diagnostic aid; it must
- * never be the reason `federation status` fails.
+ * Returns `lastSyncAt: null` when the read succeeded and no peer has synced,
+ * and `error` when the peer list could not be read. A driver verdict is a
+ * diagnostic aid; it must never be the reason `federation sync status` fails.
  */
-async function latestPeerContact(opts: { target?: string; adminPass?: string; adminUser?: string }): Promise<string | null> {
+async function latestPeerContact(opts: { target?: string; adminPass?: string; adminUser?: string }): Promise<{ lastSyncAt: string | null; error: Error | null }> {
   try {
     const target = resolveTarget(opts);
     const baseUrl = target ? target.replace(/\/$/, "") : undefined;
@@ -603,9 +605,9 @@ async function latestPeerContact(opts: { target?: string; adminPass?: string; ad
       const t = Date.parse(p.lastSyncAt);
       if (Number.isFinite(t) && (best === null || t > best)) best = t;
     }
-    return best === null ? null : new Date(best).toISOString();
-  } catch {
-    return null;
+    return { lastSyncAt: best === null ? null : new Date(best).toISOString(), error: null };
+  } catch (err) {
+    return { lastSyncAt: null, error: err instanceof Error ? err : new Error(String(err)) };
   }
 }
 
@@ -2585,17 +2587,21 @@ export function register(program: Command): void {
       const { schedulerStatus, formatStatusReport, assessDriver } = await import("../federation/scheduler.js");
       try {
         const s = schedulerStatus();
-        const lastSyncAt = await latestPeerContact(opts);
+        const contact = await latestPeerContact(opts);
         const a = assessDriver({
           installed: s.installed,
           active: s.active,
           intervalSeconds: s.intervalSeconds,
-          lastSyncAt,
+          lastSyncAt: contact.lastSyncAt,
+          contactUnknown: contact.error !== null,
           now: Date.now(),
         });
         if (render.resolveOutputMode(opts) === "json") {
-          console.log(render.asJSON({ driver: s, assessment: a, lastSyncAt }));
+          console.log(render.asJSON({ driver: s, assessment: a, lastSyncAt: contact.lastSyncAt, peerReadError: contact.error ? formatPeerReadError(contact.error) : null }));
           return;
+        }
+        if (contact.error) {
+          console.error(`${render.icons.warn} The peer list could not be read, so the last peer contact is unknown: ${formatPeerReadError(contact.error)}`);
         }
         const { lines } = formatStatusReport(s, a);
         for (const line of lines) console.log(line);
