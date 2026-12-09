@@ -112,7 +112,7 @@ function assertOwnInstance(h: HarperInstance): void {
 
 /** Start an isolated Harper with the server-side `env` values declared on the spawn. */
 async function startTarget(homeDir: string, env: Record<string, string>): Promise<Target> {
-  const harper = await startHarper({ homeDir, serverEnv: env });
+  const harper = await startHarper({ homeDir, serverEnv: { ...env, FLAIR_RETRIEVAL_MODE: "hybrid" } });
   assertOwnInstance(harper);
   return { harper, auth: "Basic " + Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64") };
 }
