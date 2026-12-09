@@ -32,6 +32,7 @@ import { mkAgent, registerAgent, type BenchClient } from "../../../packages/flai
 import { runRecallEval, LABELLED_QUERIES } from "./eval";
 import { AGENT_ID, FLOORS } from "./labels";
 import { CORPUS } from "../recall-harness/corpus";
+import { recallEvalLaunchOptions } from "./env";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -62,12 +63,7 @@ async function oneRun(runIdx: number): Promise<Record<MetricKey, number>> {
   let harper: HarperInstance | undefined;
   try {
     console.log(`${label} spawning ephemeral Harper...`);
-    harper = await startHarper({
-      cwd: REPO_ROOT,
-      harperBinDir: REPO_ROOT,
-      // startHarper drops inherited FLAIR_* variables, so the hybrid setting is explicit.
-      serverEnv: { FLAIR_HYBRID_RETRIEVAL: "true" },
-    });
+    harper = await startHarper(recallEvalLaunchOptions(REPO_ROOT));
     const agent = mkAgent(AGENT_ID);
     await registerAgent(harper, agent);
     const client: BenchClient = { harper, agent };

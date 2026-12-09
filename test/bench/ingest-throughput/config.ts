@@ -22,8 +22,9 @@ import {
 
 /**
  * The server environment one ingest-throughput cell needs the spawned Harper
- * to run with. `startHarper` no longer forwards inherited FLAIR_* variables,
- * so the cell's settings are passed explicitly through `serverEnv`.
+ * to run with. `startHarper` no longer forwards inherited non-allowlisted
+ * FLAIR_* variables, so the cell's settings are passed explicitly through
+ * `serverEnv`.
  */
 export function cellHarperOptions(cell: { threads: number | "default"; gpuLayers: number }): {
   serverEnv: Record<string, string | undefined>;

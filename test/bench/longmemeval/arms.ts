@@ -49,8 +49,9 @@ export const ARM_RETRIEVAL_MODE: Record<HarperArm, RetrievalMode> = {
 
 /**
  * The server environment a spawned Harper needs to run an arm's retrieval
- * strategy. `startHarper` no longer forwards inherited FLAIR_* variables, so
- * the process-level mode is passed explicitly through `serverEnv`.
+ * strategy. `startHarper` no longer forwards inherited non-allowlisted FLAIR_*
+ * variables, so the process-level mode is passed explicitly through
+ * `serverEnv`.
  */
 export function retrievalModeHarperOptions(mode: RetrievalMode): { serverEnv: Record<string, string> } {
   return { serverEnv: { FLAIR_RETRIEVAL_MODE: mode } };

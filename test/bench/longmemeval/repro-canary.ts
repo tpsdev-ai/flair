@@ -39,6 +39,7 @@ import {
   type BenchClient, type TestAgent,
 } from "../../../packages/flair-bench/lib/index";
 import { loadDataset, entryToSessions, toSessionHistories } from "./dataset";
+import { reproCanaryLaunchOptions } from "./launch-options";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 
@@ -85,12 +86,7 @@ let questionAgent: TestAgent | null = null;
 
 async function testMode(hybrid: boolean, installDir?: string): Promise<string> {
   process.env.FLAIR_HYBRID_RETRIEVAL = hybrid ? "true" : "false";
-  const harper = await startHarper({
-    ...startOpts,
-    installDir,
-    // startHarper drops inherited FLAIR_* variables, so the mode is explicit.
-    serverEnv: { FLAIR_HYBRID_RETRIEVAL: hybrid ? "true" : "false" },
-  });
+  const harper = await startHarper(reproCanaryLaunchOptions(startOpts, hybrid, installDir));
   const dir = harper.installDir;
   try {
     if (!installDir) {

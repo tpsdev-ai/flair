@@ -66,6 +66,7 @@ import {
   type PayloadFormat,
 } from "./arms";
 import { EXTRACTION_METHOD } from "./extraction";
+import { payloadAbLaunchOptions } from "./launch-options";
 import { stampArtifactHash, verifyStampedHash } from "./artifact";
 import { mcnemarExact, pairedTable, type PairedTable } from "./paired-stats";
 
@@ -265,17 +266,10 @@ async function main(): Promise<void> {
   }
   const todo = slice.filter((e) => !banked.has(e.question_id));
 
-  const startOpts = () => ({
-    cwd: process.env.LME_FLAIR_PKG_DIR ?? REPO_ROOT,
-    harperBinDir: process.env.LME_HARPER_BIN_DIR ?? REPO_ROOT,
-    // startHarper drops inherited FLAIR_* variables, so the arm's retrieval
-    // setting is passed explicitly.
-    serverEnv: { FLAIR_HYBRID_RETRIEVAL: "true" },
-  });
   const prevHybrid = process.env.FLAIR_HYBRID_RETRIEVAL;
   process.env.FLAIR_HYBRID_RETRIEVAL = "true"; // the `flair` arm's retrieval
   const records: PairRecord[] = [...banked.values()];
-  let harper: HarperInstance = await startHarper(startOpts());
+  let harper: HarperInstance = await startHarper(payloadAbLaunchOptions(REPO_ROOT));
   const installDir = harper.installDir;
   console.log(`store: ${installDir}  (hybrid=true, one shared store, no mode flips)\n`);
 
@@ -338,7 +332,7 @@ async function main(): Promise<void> {
     } catch (err) {
       console.log(`  !! readiness timeout (${deadline}ms) for ${entry.question_id} — one same-store restart+retry`);
       await stopHarper(harper, { keepInstallDir: true });
-      harper = await startHarper({ ...startOpts(), installDir });
+      harper = await startHarper(payloadAbLaunchOptions(REPO_ROOT, installDir));
       maxSearchWaitMs = Math.max(maxSearchWaitMs, await pollStamped(entry, deadline));
       console.log(`  recovered after restart: ${entry.question_id} ready`);
     }

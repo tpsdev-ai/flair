@@ -65,6 +65,7 @@ import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { startHarper, stopHarper, type HarperInstance } from "../../helpers/harper-lifecycle";
+import { harnessServerEnv } from "./env";
 import { classifyDelta } from "./verdict";
 import * as CorpusV1 from "./corpus";
 import * as CorpusV2 from "./corpus-v2";
@@ -144,27 +145,15 @@ const { CORPUS, QUERIES } = CORPUS_ARG === "v2" ? CorpusV2 : CorpusV1;
 // separate harness invocations' aggregate numbers, not two arms measured
 // against the same seeded corpus.
 const MODEL_FILE_ARG = argVal("--model-file", "");
-if (MODEL_FILE_ARG) {
+const RESOLVED_MODEL_FILE: string | undefined = (() => {
+  if (!MODEL_FILE_ARG) return undefined;
   const resolvedModelFile = path.resolve(MODEL_FILE_ARG);
   if (!existsSync(resolvedModelFile)) {
     console.error(`FATAL: --model-file ${resolvedModelFile} does not exist.`);
     process.exit(2);
   }
-  process.env.FLAIR_RECALL_HARNESS_MODEL_PATH = resolvedModelFile;
-}
-
-/**
- * The server environment a spawned Harper needs for one harness run.
- * `startHarper` no longer forwards inherited FLAIR_* variables, so the
- * per-run strategy flags are passed explicitly; the model-file override,
- * when set, rides along to every spawn.
- */
-function harnessServerEnv(extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...extra };
-  const modelPath = process.env.FLAIR_RECALL_HARNESS_MODEL_PATH;
-  if (modelPath !== undefined) env.FLAIR_RECALL_HARNESS_MODEL_PATH = modelPath;
-  return env;
-}
+  return resolvedModelFile;
+})();
 // Every topic cluster present in whichever corpus got selected — drives the
 // per-cluster reporting breakdown below. Computed once at module load since
 // CORPUS is fixed for the whole process (selected by --corpus above).
@@ -354,7 +343,7 @@ async function runOnce(hybrid: boolean, prefixesOn: boolean, runIdx: number, tot
       serverEnv: harnessServerEnv({
         FLAIR_HYBRID_RETRIEVAL: hybrid ? "true" : "false",
         FLAIR_RECALL_HARNESS_FORCE_PREFIX: prefixesOn ? undefined : "false",
-      }),
+      }, RESOLVED_MODEL_FILE),
     });
     console.log(`${label} up at ${harper.httpURL} (installDir=${harper.installDir})`);
 
@@ -455,7 +444,7 @@ async function main() {
   console.log(`recall-harness — ISOLATED recall eval (corpus=${CORPUS_ARG}: ${CORPUS.length} records / ${CLUSTERS.length} clusters, queries=${QUERIES.length})`);
   console.log(`config: runs=${RUNS} hybrid=${hybridValues.join(",")} prefixes=${prefixValues.map(p => p ? "on" : "off").join(",")}\n`);
   if (process.env.FLAIR_MODELS_DIR) console.log(`FLAIR_MODELS_DIR=${process.env.FLAIR_MODELS_DIR} (reusing pre-downloaded models)\n`);
-  if (MODEL_FILE_ARG) console.log(`--model-file ${process.env.FLAIR_RECALL_HARNESS_MODEL_PATH} (overriding model selection for this invocation)\n`);
+  if (MODEL_FILE_ARG) console.log(`--model-file ${RESOLVED_MODEL_FILE} (overriding model selection for this invocation)\n`);
 
   // Build the (hybrid, prefixesOn) config list — the full cross product of
   // whatever this invocation asked for.
@@ -790,7 +779,7 @@ async function runUsageRematch(): Promise<void> {
     harper = await startHarper({
       cwd: REPO_ROOT,
       harperBinDir: REPO_ROOT,
-      serverEnv: harnessServerEnv({ FLAIR_HYBRID_RETRIEVAL: "true" }),
+      serverEnv: harnessServerEnv({ FLAIR_HYBRID_RETRIEVAL: "true" }, RESOLVED_MODEL_FILE),
     });
     console.log(`up at ${harper.httpURL} (installDir=${harper.installDir})`);
 
@@ -932,7 +921,7 @@ async function runMixedSpaceCanary(): Promise<void> {
       serverEnv: harnessServerEnv({
         FLAIR_HYBRID_RETRIEVAL: "true",
         FLAIR_RECALL_HARNESS_FORCE_PREFIX: "false",
-      }),
+      }, RESOLVED_MODEL_FILE),
     });
     installDir = inst1.installDir;
     console.log(`[canary] up at ${inst1.httpURL} (installDir=${installDir})`);
@@ -963,7 +952,7 @@ async function runMixedSpaceCanary(): Promise<void> {
       cwd: REPO_ROOT,
       harperBinDir: REPO_ROOT,
       installDir,
-      serverEnv: harnessServerEnv({ FLAIR_HYBRID_RETRIEVAL: "true" }),
+      serverEnv: harnessServerEnv({ FLAIR_HYBRID_RETRIEVAL: "true" }, RESOLVED_MODEL_FILE),
     });
     console.log(`[canary] up at ${inst2.httpURL}`);
     console.log(`[canary] seeding ${prefixedHalf.length} prefixed records...`);

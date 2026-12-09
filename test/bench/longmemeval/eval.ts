@@ -14,7 +14,7 @@
  * ~/.flair / :9926.
  */
 import {
-  startHarper, stopHarper, type HarperInstance,
+  startHarper, stopHarper, type HarperInstance, type StartHarperOptions,
 } from "../../helpers/harper-lifecycle";
 import {
   mkAgent, registerAgent, ingestSessionHistory, retrieveContext, adminOp, signedFetch,
@@ -402,6 +402,35 @@ async function runNoHarperArms(
   return out;
 }
 
+/** Launch options for one per-arm Harper: the arm's mode rides in serverEnv. */
+export function perArmHarperOptions(repoRoot: string, mode: RetrievalMode): StartHarperOptions {
+  return {
+    // tps-bench: cwd => the npm-installed published @tpsdev-ai/flair package
+    // (the system under test), harperBinDir => the install root (npm hoists
+    // harper there). Unset => original worktree behavior.
+    cwd: process.env.LME_FLAIR_PKG_DIR ?? repoRoot,
+    harperBinDir: process.env.LME_HARPER_BIN_DIR ?? repoRoot,
+    ...retrievalModeHarperOptions(mode),
+  };
+}
+
+/**
+ * Launch options for a shared-store restart. The mode is a process-level env
+ * read at boot, so every restart must carry the arm it is switching to.
+ */
+export function sharedStoreRestartHarperOptions(
+  repoRoot: string,
+  arm: HarperArm,
+  installDir: string,
+): StartHarperOptions {
+  return {
+    cwd: process.env.LME_FLAIR_PKG_DIR ?? repoRoot,
+    harperBinDir: process.env.LME_HARPER_BIN_DIR ?? repoRoot,
+    installDir,
+    ...retrievalModeHarperOptions(ARM_RETRIEVAL_MODE[arm]),
+  };
+}
+
 /** A Harper arm: spawn a fresh ephemeral Harper in the arm's retrieval mode,
  *  then per question ingest → wait searchable → retrieve → read → judge. */
 async function runHarperArm(
@@ -414,14 +443,7 @@ async function runHarperArm(
   const out: QuestionArmResult[] = [];
   try {
     log(`  [${arm}] spawning ephemeral Harper (mode=${mode})...`);
-    harper = await startHarper({
-      // tps-bench: cwd => the npm-installed published @tpsdev-ai/flair package
-      // (the system under test), harperBinDir => the install root (npm hoists
-      // harper there). Unset => original worktree behavior.
-      cwd: process.env.LME_FLAIR_PKG_DIR ?? opts.repoRoot,
-      harperBinDir: process.env.LME_HARPER_BIN_DIR ?? opts.repoRoot,
-      ...retrievalModeHarperOptions(mode),
-    });
+    harper = await startHarper(perArmHarperOptions(opts.repoRoot, mode));
     for (let qi = 0; qi < entries.length; qi++) {
       const entry = entries[qi]!;
       const agent = mkAgent(`lme-${arm}-${entry.question_id}`);
@@ -584,7 +606,7 @@ async function runHarperArmsShared(
   async function restartSameMode(): Promise<void> {
     const t0 = performance.now();
     await stopHarper(harper, { keepInstallDir: true });
-    harper = await startHarper({ ...startOpts(), installDir });
+    harper = await startHarper(sharedStoreRestartHarperOptions(opts.repoRoot, currentArm(), installDir));
     restartMs.push(performance.now() - t0);
   }
   // ── Readiness gate v2 (take-5 post-mortem, 2026-08-22) ────────────────────
@@ -682,7 +704,7 @@ async function runHarperArmsShared(
     const t0 = performance.now();
     await stopHarper(harper, { keepInstallDir: true });
     process.env.FLAIR_RETRIEVAL_MODE = ARM_RETRIEVAL_MODE[currentArm()];
-    harper = await startHarper({ ...startOpts(), installDir });
+    harper = await startHarper(sharedStoreRestartHarperOptions(opts.repoRoot, currentArm(), installDir));
     restartMs.push(performance.now() - t0);
   }
   async function flipMode(): Promise<void> {

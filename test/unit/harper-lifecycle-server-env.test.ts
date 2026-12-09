@@ -115,9 +115,9 @@ describe("buildHarperServerEnv", () => {
 // The benchmarks set FLAIR_* in their own process env; the filter drops those,
 // so each spawn passes them through serverEnv. This probe spawns a child with
 // decoy inherited FLAIR_* values, runs the bench env builders through the real
-// merge, and checks the cell/mode settings the benches pass reach the child.
+// merge, and checks the merged environment map carries the cell/mode settings.
 describe("bench settings passed through serverEnv", () => {
-  test("an ingest cell and a LongMemEval mode reach the child environment", async () => {
+  test("an ingest cell and a LongMemEval mode survive the merged environment map", async () => {
     const { status, stdout, stderr } = await runScript(
       "bench-env",
       `import { buildHarperServerEnv } from ${JSON.stringify(HELPER)};
