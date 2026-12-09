@@ -5,7 +5,45 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { childRunning } from "../helpers/child-running.ts";
-import { processGroupTarget, signalProcessGroup } from "../helpers/stop-child-on-exit.ts";
+import { processGroupTarget, signalProcessGroup, stopChildOnExit } from "../helpers/stop-child-on-exit.ts";
+
+test.each([0, 1, -5, 1.5, Number.NaN])("stopChildOnExit rejects pid %s before registering handlers", pid => {
+  const exitBefore = process.listeners("exit");
+  const sigtermBefore = process.listeners("SIGTERM");
+  const calls: Array<[number, NodeJS.Signals]> = [];
+  const fakeKill = (target: number, signal: NodeJS.Signals) => {
+    calls.push([target, signal]);
+  };
+  let error: unknown;
+  let exitAfter: typeof exitBefore = [];
+  let sigtermAfter: typeof sigtermBefore = [];
+  try {
+    try {
+      stopChildOnExit(pid, fakeKill);
+    } catch (caught) {
+      error = caught;
+    }
+    exitAfter = process.listeners("exit");
+    sigtermAfter = process.listeners("SIGTERM");
+  } finally {
+    for (const listener of process.listeners("exit")) {
+      if (!exitBefore.includes(listener)) process.removeListener("exit", listener);
+    }
+    for (const listener of process.listeners("SIGTERM")) {
+      if (!sigtermBefore.includes(listener)) process.removeListener("SIGTERM", listener);
+    }
+  }
+  expect(process.listenerCount("exit")).toBe(exitBefore.length);
+  expect(process.listenerCount("SIGTERM")).toBe(sigtermBefore.length);
+  expect(process.listeners("exit")).toEqual(exitBefore);
+  expect(process.listeners("SIGTERM")).toEqual(sigtermBefore);
+  expect(exitAfter.length).toBe(exitBefore.length);
+  expect(sigtermAfter.length).toBe(sigtermBefore.length);
+  expect(exitAfter).toEqual(exitBefore);
+  expect(sigtermAfter).toEqual(sigtermBefore);
+  expect(error).toBeInstanceOf(RangeError);
+  expect(calls).toEqual([]);
+});
 
 test("processGroupTarget throws unless the pid is an integer greater than 1", () => {
   for (const pid of [0, 1, -5, 1.5, Number.NaN]) {

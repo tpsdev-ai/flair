@@ -272,8 +272,12 @@ test("SIGTERM to the listener fixture stops its keep-alive child", async () => {
   expect(await waitForFile(readyFile, 20_000), "fixture reaches its hold").toBe(true);
   expect(childRunning(childPid)).toBe(true);
 
-  const exited = new Promise<void>(resolve => wrapper.once("exit", () => resolve()));
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve =>
+    wrapper.once("exit", (code, signal) => resolve({ code, signal })),
+  );
   process.kill(wrapper.pid as number, "SIGTERM");
-  await exited;
+  const { code, signal } = await exited;
+  expect(code).toBeNull();
+  expect(signal).toBe("SIGTERM");
   expect(await waitForChildStopped(childPid, 5_000), "keep-alive child is stopped when the fixture gets SIGTERM").toBe(true);
 }, 40_000);
