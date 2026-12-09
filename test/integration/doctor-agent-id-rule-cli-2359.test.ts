@@ -125,6 +125,7 @@ describe("flair doctor — the Agent IDs section (flair#2359, real CLI + real sp
     const base = await runDoctor(ADMIN_PASS);
     expect(base.stderr, base.stderr).toBe("");
     expect(base.stdout).toContain("No stored agent id is outside");
+    expect(base.stdout).not.toContain("Federation peers: the peer list could not be read");
     const baseCount = issueCount(base.stdout);
 
     // 2. A stored id whose createdAt sorts BELOW "1970-01-01" — the old
@@ -155,7 +156,9 @@ describe("flair doctor — the Agent IDs section (flair#2359, real CLI + real sp
     //    instance-identity sections share that pair check, so they are NOT RUN
     //    and counted too; the instruction-event, skill-tombstone and MQTT
     //    listener sections read through the same ops endpoint and are NOT RUN
-    //    and counted too.
+    //    and counted too. The Scheduled drivers section's federation peer read
+    //    runs signed-only (flair#2526: no admin credential is sent while the
+    //    pair is unproven), is refused with HTTP 403, and is counted.
     const unreadable = await runDoctor("wrong-admin-pass-not-a-secret");
     expect(unreadable.stdout).toContain("Agent IDs: NOT RUN");
     expect(unreadable.stdout).toContain("Agent homes: NOT RUN");
@@ -164,22 +167,29 @@ describe("flair doctor — the Agent IDs section (flair#2359, real CLI + real sp
     expect(unreadable.stdout).toContain("Instruction events: NOT RUN");
     expect(unreadable.stdout).toContain("Skill tombstones: NOT RUN");
     expect(unreadable.stdout).toContain("MQTT listeners: NOT RUN");
+    expect(unreadable.stdout).toContain("Federation peers: the peer list could not be read");
+    expect(unreadable.stdout).toContain("peer count is unverified");
+    const federationLine = unreadable.stdout.split("\n").find((line) => line.includes("Federation peers: the peer list could not be read")) ?? "";
+    expect(federationLine).toContain("(HTTP 403)");
+    expect(federationLine).not.toContain("keys");
     // The MQTT section's saved-configuration note is printed on this NOT RUN path too.
     expect(unreadable.stdout.replace(/\s+/g, " ")).toContain(MQTT_CONFIGURATION_NOTE);
     expect(unreadable.stdout).not.toContain("No stored agent id is outside");
-    expect(issueCount(unreadable.stdout), "the unrun checks left the summary clean").toBe(baseCount + 7);
+    expect(issueCount(unreadable.stdout), "the unrun checks left the summary clean").toBe(baseCount + 8);
 
     // 4. No admin credential at all: the Agent-ID check is a counted issue, not
     //    a pass; the Agent homes check is reported skipped and not counted; the
     //    skill-tombstone check cannot read its tables and the MQTT listener
-    //    check cannot read the configuration, so both are NOT RUN and counted.
+    //    check cannot read the configuration, so both are NOT RUN and counted;
+    //    the federation peer read also fails and is counted.
     const noCred = await runDoctor("");
     expect(noCred.stdout).toContain("no admin credentials");
     expect(noCred.stdout).toContain("Agent homes check skipped (no admin credential)");
     expect(noCred.stdout).toContain("Skill tombstones: NOT RUN");
     expect(noCred.stdout).toContain("MQTT listeners: NOT RUN");
+    expect(noCred.stdout).toContain("Federation peers: the peer list could not be read");
     expect(noCred.stdout.replace(/\s+/g, " ")).toContain(MQTT_CONFIGURATION_NOTE);
-    expect(issueCount(noCred.stdout), "the skipped check left the summary clean").toBe(baseCount + 3);
+    expect(issueCount(noCred.stdout), "the skipped check left the summary clean").toBe(baseCount + 4);
   }, 120_000);
 
   test("an unsafe or empty admin-pass file: doctor completes and counts the unrun check with the resolver's reason", async () => {
@@ -207,6 +217,7 @@ describe("flair doctor — the Agent IDs section (flair#2359, real CLI + real sp
         expect(r.stdout, `${c.label}: the unrun check was not reported`).toContain("the admin credential could not be resolved (");
         expect(r.stdout, `${c.label}: the resolver's reason was not reported`).toContain(c.reason);
         expect(r.stdout).toContain("so the agent-id check did not run");
+        expect(r.stdout).toContain("Federation peers: the peer list could not be read");
         expect(r.stdout).not.toContain("No stored agent id is outside");
         expect(issueCount(r.stdout), `${c.label}: the unrun check was not counted`).toBe(unrunCount);
       }

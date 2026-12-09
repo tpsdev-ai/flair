@@ -65,6 +65,7 @@ import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { startHarper, stopHarper, type HarperInstance } from "../../helpers/harper-lifecycle";
+import { harnessServerEnv } from "./env";
 import { classifyDelta } from "./verdict";
 import * as CorpusV1 from "./corpus";
 import * as CorpusV2 from "./corpus-v2";
@@ -144,14 +145,15 @@ const { CORPUS, QUERIES } = CORPUS_ARG === "v2" ? CorpusV2 : CorpusV1;
 // separate harness invocations' aggregate numbers, not two arms measured
 // against the same seeded corpus.
 const MODEL_FILE_ARG = argVal("--model-file", "");
-if (MODEL_FILE_ARG) {
+const RESOLVED_MODEL_FILE: string | undefined = (() => {
+  if (!MODEL_FILE_ARG) return undefined;
   const resolvedModelFile = path.resolve(MODEL_FILE_ARG);
   if (!existsSync(resolvedModelFile)) {
     console.error(`FATAL: --model-file ${resolvedModelFile} does not exist.`);
     process.exit(2);
   }
-  process.env.FLAIR_RECALL_HARNESS_MODEL_PATH = resolvedModelFile;
-}
+  return resolvedModelFile;
+})();
 // Every topic cluster present in whichever corpus got selected — drives the
 // per-cluster reporting breakdown below. Computed once at module load since
 // CORPUS is fixed for the whole process (selected by --corpus above).
@@ -325,7 +327,7 @@ async function runQueries(harper: HarperInstance, agent: TestAgent, scoring: "ra
 // SAME gate-on-by-default dist build the on-arm uses — isolating the prefix
 // effect from every other variable (corpus, HNSW build, embedding-engine
 // warmup). prefixesOn=true needs no hatch — it IS the shipped default.
-async function runOnce(hybrid: boolean, prefixesOn: boolean, runIdx: number, totalRuns: number): Promise<{ raw: ScoringResult; composite: ScoringResult }> {
+export async function runOnce(hybrid: boolean, prefixesOn: boolean, runIdx: number, totalRuns: number): Promise<{ raw: ScoringResult; composite: ScoringResult }> {
   const label = `[hybrid=${hybrid} prefixes=${prefixesOn ? "on" : "off"} run ${runIdx}/${totalRuns}]`;
   const prevHybrid = process.env.FLAIR_HYBRID_RETRIEVAL;
   const prevPrefix = process.env.FLAIR_RECALL_HARNESS_FORCE_PREFIX;
@@ -335,7 +337,14 @@ async function runOnce(hybrid: boolean, prefixesOn: boolean, runIdx: number, tot
   let harper: HarperInstance | undefined;
   try {
     console.log(`${label} spawning ephemeral Harper...`);
-    harper = await startHarper({ cwd: REPO_ROOT, harperBinDir: REPO_ROOT });
+    harper = await startHarper({
+      cwd: REPO_ROOT,
+      harperBinDir: REPO_ROOT,
+      serverEnv: harnessServerEnv({
+        FLAIR_HYBRID_RETRIEVAL: hybrid ? "true" : "false",
+        FLAIR_RECALL_HARNESS_FORCE_PREFIX: prefixesOn ? undefined : "false",
+      }, RESOLVED_MODEL_FILE),
+    });
     console.log(`${label} up at ${harper.httpURL} (installDir=${harper.installDir})`);
 
     const agent = mkAgent(AGENT_ID);
@@ -435,7 +444,7 @@ async function main() {
   console.log(`recall-harness — ISOLATED recall eval (corpus=${CORPUS_ARG}: ${CORPUS.length} records / ${CLUSTERS.length} clusters, queries=${QUERIES.length})`);
   console.log(`config: runs=${RUNS} hybrid=${hybridValues.join(",")} prefixes=${prefixValues.map(p => p ? "on" : "off").join(",")}\n`);
   if (process.env.FLAIR_MODELS_DIR) console.log(`FLAIR_MODELS_DIR=${process.env.FLAIR_MODELS_DIR} (reusing pre-downloaded models)\n`);
-  if (MODEL_FILE_ARG) console.log(`--model-file ${process.env.FLAIR_RECALL_HARNESS_MODEL_PATH} (overriding model selection for this invocation)\n`);
+  if (MODEL_FILE_ARG) console.log(`--model-file ${RESOLVED_MODEL_FILE} (overriding model selection for this invocation)\n`);
 
   // Build the (hybrid, prefixesOn) config list — the full cross product of
   // whatever this invocation asked for.
@@ -755,7 +764,7 @@ async function measureScenario(harper: HarperInstance, agent: TestAgent, label: 
   return { raw, composite };
 }
 
-async function runUsageRematch(): Promise<void> {
+export async function runUsageRematch(): Promise<void> {
   assertBuilt();
   console.log(`recall-harness — USAGE-FEEDBACK REMATCH (flair#683)`);
   console.log(`corpus=${CORPUS.length} records, queries=${QUERIES.length}, ${GT_MARKERS.length} distinct ground-truth markers, hybrid=true (production default)`);
@@ -767,7 +776,11 @@ async function runUsageRematch(): Promise<void> {
   let harper: HarperInstance | undefined;
   try {
     console.log("spawning ephemeral Harper...");
-    harper = await startHarper({ cwd: REPO_ROOT, harperBinDir: REPO_ROOT });
+    harper = await startHarper({
+      cwd: REPO_ROOT,
+      harperBinDir: REPO_ROOT,
+      serverEnv: harnessServerEnv({ FLAIR_HYBRID_RETRIEVAL: "true" }, RESOLVED_MODEL_FILE),
+    });
     console.log(`up at ${harper.httpURL} (installDir=${harper.installDir})`);
 
     const agent = mkAgent(AGENT_ID);
@@ -880,7 +893,7 @@ async function runUsageRematch(): Promise<void> {
 // numbers — the delta IS the quantified transient-degradation risk a re-embed
 // pass carries while mid-flight.
 // ═══════════════════════════════════════════════════════════════════════════
-async function runMixedSpaceCanary(): Promise<void> {
+export async function runMixedSpaceCanary(): Promise<void> {
   assertBuilt();
   const unprefixedHalf = CORPUS.filter((_, i) => i % 2 === 0);
   const prefixedHalf = CORPUS.filter((_, i) => i % 2 === 1);
@@ -902,7 +915,14 @@ async function runMixedSpaceCanary(): Promise<void> {
     // not-yet-re-embedded stamp.
     process.env.FLAIR_RECALL_HARNESS_FORCE_PREFIX = "false";
     console.log(`[canary] spawning ephemeral Harper (phase A: prefix OFF via force-off hatch, simulating not-yet-re-embedded rows)...`);
-    inst1 = await startHarper({ cwd: REPO_ROOT, harperBinDir: REPO_ROOT });
+    inst1 = await startHarper({
+      cwd: REPO_ROOT,
+      harperBinDir: REPO_ROOT,
+      serverEnv: harnessServerEnv({
+        FLAIR_HYBRID_RETRIEVAL: "true",
+        FLAIR_RECALL_HARNESS_FORCE_PREFIX: "false",
+      }, RESOLVED_MODEL_FILE),
+    });
     installDir = inst1.installDir;
     console.log(`[canary] up at ${inst1.httpURL} (installDir=${installDir})`);
     const agent = mkAgent(AGENT_ID);
@@ -928,7 +948,12 @@ async function runMixedSpaceCanary(): Promise<void> {
     // no hatch needed. Simulates the re-embed pass having caught this half up.
     delete process.env.FLAIR_RECALL_HARNESS_FORCE_PREFIX;
     console.log(`[canary] restarting SAME installDir (phase B: prefix ON, real gate-on default, simulating the re-embed pass catching up)...`);
-    inst2 = await startHarper({ cwd: REPO_ROOT, harperBinDir: REPO_ROOT, installDir });
+    inst2 = await startHarper({
+      cwd: REPO_ROOT,
+      harperBinDir: REPO_ROOT,
+      installDir,
+      serverEnv: harnessServerEnv({ FLAIR_HYBRID_RETRIEVAL: "true" }, RESOLVED_MODEL_FILE),
+    });
     console.log(`[canary] up at ${inst2.httpURL}`);
     console.log(`[canary] seeding ${prefixedHalf.length} prefixed records...`);
     await seedCorpus(inst2, agent, prefixedHalf);
@@ -956,22 +981,24 @@ async function runMixedSpaceCanary(): Promise<void> {
   }
 }
 
-if (USAGE_REMATCH) {
-  runUsageRematch().catch(e => {
-    console.error("FATAL:", e?.stack || e?.message || e);
-    if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
-    process.exit(1);
-  });
-} else if (RUN_CANARY) {
-  runMixedSpaceCanary().catch(e => {
-    console.error("FATAL:", e?.stack || e?.message || e);
-    if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
-    process.exit(1);
-  });
-} else {
-  main().catch(e => {
-    console.error("FATAL:", e?.stack || e?.message || e);
-    if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
-    process.exit(1);
-  });
+if (import.meta.main) {
+  if (USAGE_REMATCH) {
+    runUsageRematch().catch(e => {
+      console.error("FATAL:", e?.stack || e?.message || e);
+      if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
+      process.exit(1);
+    });
+  } else if (RUN_CANARY) {
+    runMixedSpaceCanary().catch(e => {
+      console.error("FATAL:", e?.stack || e?.message || e);
+      if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
+      process.exit(1);
+    });
+  } else {
+    main().catch(e => {
+      console.error("FATAL:", e?.stack || e?.message || e);
+      if (!KEEP_ON_FAIL) console.error("(pass --keep-on-fail to leave a failed run's Harper installDir on disk for inspection)");
+      process.exit(1);
+    });
+  }
 }

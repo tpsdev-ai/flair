@@ -602,6 +602,13 @@ describe("assessDriver — driver present vs absent vs present-but-peer-unreacha
     expect(a.contactFresh).toBe(false);
     expect(a.verdict).toBe("no-driver");
   });
+
+  it("an unreadable peer list is unknown contact, never 'never' or a no-contact verdict", () => {
+    const a = assessDriver(input({ lastSyncAt: null, contactUnknown: true }));
+    expect(a.verdict).toBe("unknown");
+    expect(a.detail).not.toMatch(/never/);
+    expect(a.headline).not.toMatch(/never|no peer contact/);
+  });
 });
 
 // ─── report formatting ──────────────────────────────────────────────────────

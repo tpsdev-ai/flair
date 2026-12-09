@@ -13,7 +13,8 @@
  * non-strict entry into the strict check.
  */
 import { Command } from "commander";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { randomBytes } from "node:crypto";
 
 import { dirname, join } from "node:path";
 import nacl from "tweetnacl";
@@ -169,10 +170,51 @@ export function readMcpClientManifest(manifestPath: string): McpClientManifestEn
 /** Write the manifest, 0600 — it names every granted machine client's
  *  key-file path, which is operationally sensitive even though it carries
  *  no key material itself. */
-function writeMcpClientManifest(manifestPath: string, entries: McpClientManifestEntry[]): void {
-  mkdirSync(dirname(manifestPath), { recursive: true });
-  writeFileSync(manifestPath, JSON.stringify(entries, null, 2) + "\n", { mode: 0o600 });
-  chmodSync(manifestPath, 0o600);
+function writeMcpClientManifest(
+  manifestPath: string,
+  entries: McpClientManifestEntry[],
+  deps: McpManifestFileDeps & Pick<McpGrantDeps, "writeManifestData"> = {},
+): void {
+  const writeData = deps.writeManifestData ?? writeFileSync;
+  const sync = deps.manifestFileOps?.fsyncSync ?? fsyncSync;
+  const close = deps.manifestFileOps?.closeSync ?? closeSync;
+  const rename = deps.manifestFileOps?.renameSync ?? renameSync;
+  const directory = dirname(manifestPath);
+  mkdirSync(directory, { recursive: true });
+  const temp = `${manifestPath}.tmp-${deps.manifestTempSuffix?.() ?? randomBytes(16).toString("hex")}`;
+  let fd: number | undefined;
+  let created = false;
+  try {
+    fd = openSync(temp, "wx", 0o600);
+    created = true;
+    fchmodSync(fd, 0o600);
+    writeData(fd, JSON.stringify(entries, null, 2) + "\n");
+    sync(fd);
+    const openFd = fd;
+    fd = undefined;
+    close(openFd);
+    rename(temp, manifestPath);
+  } catch (error) {
+    if (fd !== undefined) {
+      try { close(fd); } catch { /* preserve the write error */ }
+    }
+    if (created) {
+      try { unlinkSync(temp); } catch { /* best effort */ }
+    }
+    throw error;
+  }
+
+  // The rename committed the manifest; a directory-sync error must not roll back the grant.
+  let directoryFd: number | undefined;
+  try {
+    directoryFd = openSync(directory, "r");
+    sync(directoryFd);
+  } catch { /* directory sync is best effort */ }
+  finally {
+    if (directoryFd !== undefined) {
+      try { close(directoryFd); } catch { /* best effort */ }
+    }
+  }
 }
 
 /** Machine-readable "ready-to-paste" MCP config block for `grant`'s output.
@@ -262,8 +304,17 @@ export interface McpGrantParams {
   target?: McpGrantTarget;
 }
 
-export interface McpGrantDeps {
+interface McpManifestFileDeps {
+  /** Manifest filesystem wrappers (tests only). */
+  manifestFileOps?: Partial<Pick<typeof import("node:fs"), "fsyncSync" | "closeSync" | "renameSync">>;
+  /** Temp suffix generator (tests only). */
+  manifestTempSuffix?: () => string;
+}
+
+export interface McpGrantDeps extends McpManifestFileDeps {
   fetchImpl?: typeof fetch;
+  /** Manifest data writer (tests only). */
+  writeManifestData?: (fd: number, data: string) => void;
   now?: () => string;
   /** Injectable Ed25519 keypair generator (tests only; defaults to tweetnacl). */
   generateKeyPair?: () => { publicKey: Uint8Array; secretKey: Uint8Array };
@@ -518,7 +569,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       createdAt: nowIso,
       status: "active",
     };
-    writeMcpClientManifest(manifestPath, [...manifest, entry]);
+    writeMcpClientManifest(manifestPath, [...manifest, entry], deps);
 
     const resource = `${issuer.replace(/\/+$/, "")}/mcp`;
     const config = buildMcpGrantConfig({ name, resource, keyFile: privPath });
@@ -621,8 +672,10 @@ export interface McpRevokeParams {
   keepKeys?: boolean;
 }
 
-export interface McpRevokeDeps {
+export interface McpRevokeDeps extends McpManifestFileDeps {
   fetchImpl?: typeof fetch;
+  /** Manifest data writer (tests only). */
+  writeManifestData?: (fd: number, data: string) => void;
 }
 
 /**
@@ -678,7 +731,7 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
       }
     }
   }
-  writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name));
+  writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps);
 
   return entry;
 }
