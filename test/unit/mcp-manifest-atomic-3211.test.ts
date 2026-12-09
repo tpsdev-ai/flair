@@ -162,10 +162,18 @@ describe("MCP manifest atomic replacement", () => {
   const limitAvailable = process.platform !== "win32" && spawnSync("/bin/sh", ["-c", 'trap "" XFSZ && ulimit -f 1'], { env: limitEnv, timeout: 2_000 }).status === 0;
   test.skipIf(!limitAvailable)("ulimit partial write preserves the seeded manifest and earlier clients", async () => {
     const ops = await seed();
+    // argv stays literal so the test-tree shell scan (shell-spawn-repo-2603) can read it; the runtime values travel in the child env.
     const child = spawnSync("/bin/sh", [
-      "-c", 'trap "" XFSZ; ulimit -f 1 || exit 77; exec "$@"', "mcp-file-limit",
-      nodeBin(), resolve("test/fixtures/mcp-manifest-file-limit-3211.mjs"), JSON.stringify(params("next-client")),
-    ], { env: limitEnv, encoding: "utf8", timeout: 15_000 });
+      "-c", 'trap "" XFSZ; ulimit -f 1 || exit 77; exec "$MCP_LIMIT_NODE" "$MCP_LIMIT_FIXTURE" "$MCP_LIMIT_PARAMS"',
+    ], {
+      env: {
+        ...limitEnv,
+        MCP_LIMIT_NODE: nodeBin(),
+        MCP_LIMIT_FIXTURE: resolve("test/fixtures/mcp-manifest-file-limit-3211.mjs"),
+        MCP_LIMIT_PARAMS: JSON.stringify(params("next-client")),
+      },
+      encoding: "utf8", timeout: 15_000,
+    });
     expect(child.error).toBeUndefined();
     expect(child.status, child.stderr).toBe(0);
     const result = JSON.parse(child.stdout);
