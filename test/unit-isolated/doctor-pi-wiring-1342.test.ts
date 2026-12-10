@@ -487,6 +487,13 @@ describe("doctor — pi wiring check", () => {
       .filter((l) => l.includes("pi:") || l.includes(join(".pi", "agent")) || /\bKeys?\b/.test(l) || l.includes(join(".flair", "keys")));
     expect(checked.some((l) => l.includes(join(".pi", "agent", "settings.json.lock")))).toBe(true);
     for (const l of checked) expect(l).not.toContain("\x07");
+    // The message keeps its template line breaks: the warning, the "Add this to"
+    // line and the JSON snippet print on separate lines.
+    const lines = out.split("\n");
+    const start = lines.findIndex((l) => l.includes("pi: manual wiring needed"));
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(lines[start + 1]?.trimStart().startsWith("Add this to ")).toBe(true);
+    expect(lines.slice(start + 2).some((l) => l.trim().replace(/,$/, "") === JSON.stringify(PINNED_SPEC))).toBe(true);
   }, 30_000);
 
   test("(l) with no identity, the refusal sentence is printed and the file stays byte-identical", async () => {

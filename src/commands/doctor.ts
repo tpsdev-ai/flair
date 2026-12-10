@@ -585,7 +585,7 @@ export async function runInstallTreeDoctorSection(
 // ─── flair doctor ─────────────────────────────────────────────────────────────
 
 
-/** Escape each line of a message and keep every line break, including any inside a path the message names. */
+/** Escape each line of a message and keep the line breaks between its lines. A line break inside a path the message names is not escaped. */
 function escapeMessageLines(message: string): string {
   return message.split("\n").map((line) => escapeTerminalText(line)).join("\n");
 }
