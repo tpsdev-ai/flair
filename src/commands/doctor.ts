@@ -1635,7 +1635,13 @@ program
               issues++;
             } else {
               const pin = viaPath ? piReport.spec : piReport.pinnedVersion ?? piReport.spec;
-              console.log(`  ${render.icons.ok} pi: wired in ${render.wrap(render.c.dim, escapeTerminalText(piReport.wiredIn!))} (${escapeTerminalText(pin!)})`);
+              if (piReport.wiredIn === userSettingsPath) {
+                console.log(`  ${render.icons.ok} pi: wired in ${render.wrap(render.c.dim, escapeTerminalText(piReport.wiredIn!))} (${escapeTerminalText(pin!)})`);
+              } else {
+                // A project settings file: doctor does not check whether pi
+                // loads it, so this is reported as info, never as a pass.
+                console.log(`  ${render.icons.info} pi: wired in ${render.wrap(render.c.dim, escapeTerminalText(piReport.wiredIn!))} (${escapeTerminalText(pin!)}), a project settings file; doctor does not check whether pi loads it`);
+              }
             }
           } else if (piReport.misconfigured.length === 0 && piReport.unreadable.length === 0) {
             console.log(`  ${render.icons.info} pi: detected but not wired to Flair — optional (no pi-flair entry in ${render.wrap(render.c.dim, escapeTerminalText(piReport.settingsPath))})`);

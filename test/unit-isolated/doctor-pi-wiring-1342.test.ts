@@ -20,7 +20,7 @@
  *   (f) a project-scope misplaced entry (user file wired) is named with a
  *       manual remedy, is never touched or counted by --fix, and the project
  *       file stays byte-identical;
- *   (g) `--fix --dry-run` prints the would-move line naming the file and
+ *   (g) `--fix --dry-run` prints the dry-run line naming the file and
  *       leaves the file byte-identical;
  *   (h) wired via an existing file-path `extensions` entry renders a pass line
  *       naming the path;
@@ -36,7 +36,9 @@
  *   (o) the repair message is escaped line by line when it carries a control
  *       character; the check covers the lines the pi branch and the Keys
  *       section print, because other doctor lines (other detected clients,
- *       CLAUDE.md, launchd) print paths as they are and depend on the host.
+ *       CLAUDE.md, launchd) print paths as they are and depend on the host;
+ *   (p) a wiring found only in a project settings file renders an info line
+ *       saying doctor does not check whether pi loads it, never a pass line.
  *
  * The pure helpers `countMisplacedPiFlairSpecs` and `piFixedFromReread` are
  * tested separately in test/unit/count-misplaced-pi-flair-specs.test.ts.
@@ -330,7 +332,7 @@ describe("doctor — pi wiring check", () => {
     expect(fixed.out).not.toContain("Would remove the pi-flair spec(s) under extensions");
   }, 30_000);
 
-  test("(g) --fix --dry-run prints the would-move line and leaves the file byte-identical", async () => {
+  test("(g) --fix --dry-run prints the dry-run line and leaves the file byte-identical", async () => {
     const home = makeHome();
     const raw = JSON.stringify({ extensions: [PINNED_SPEC] }, null, 2) + "\n";
     mkdirSync(join(home, ".pi", "agent"), { recursive: true });
@@ -340,6 +342,23 @@ describe("doctor — pi wiring check", () => {
     expect(readFileSync(piSettingsPath(home), "utf-8")).toBe(raw);
     expect(out).toContain("Would remove the pi-flair spec(s) under extensions");
     expect(out).toContain(piSettingsPath(home));
+  }, 30_000);
+
+  test("(p) a wiring found only in a project settings file renders an info line, never a pass line", async () => {
+    const home = makeHome();
+    writePiSettings(home, { packages: [] });
+    const project = makeProjectDir();
+    mkdirSync(join(project, ".pi"), { recursive: true });
+    const projectSettingsPath = join(project, ".pi", "settings.json");
+    writeFileSync(projectSettingsPath, JSON.stringify({ packages: [PINNED_SPEC] }, null, 2) + "\n");
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort, [], project);
+    const line = lineContaining(out, "pi: wired in");
+    expect(line).toContain("ℹ pi: wired in");
+    expect(line).toContain(projectSettingsPath);
+    expect(line).toContain("doctor does not check whether pi loads it");
+    expect(out).not.toContain("✓ pi:");
+    expect(out).not.toMatch(/✗ pi:/);
   }, 30_000);
 
   test("(h) wired via an existing file-path extensions entry renders a pass line naming the path", async () => {
