@@ -261,6 +261,16 @@ describe("flair#3324 — the holder line is safe for a terminal", () => {
     expect(formatHttpListenerHolder(PORT, [FOREIGN], OWN, () => null)).toContain("(exited)");
   });
 
+  test("a short holder command with terminal controls is printed escaped in the start message", () => {
+    const message = formatHttpListenerOwnerMessage(
+      { kind: "foreign", port: PORT, holderPids: [FOREIGN], ownPid: OWN },
+      { dataDir: "/data", commandFor: () => "node\u001b[2J\u0007 srv" },
+    ) ?? "";
+    expect(message).toContain(`process ${FOREIGN} (node\\u{1b}[2J\\u{07} srv)`);
+    expect(message).not.toContain("\u001b");
+    expect(message).not.toContain("\u0007");
+  });
+
   test("the unavailable message carries the reader remedy once", () => {
     const message = formatHttpListenerOwnerMessage({
       kind: "unavailable",
