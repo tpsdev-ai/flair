@@ -1,7 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
-import { HTTP_PORT, OPS_PORT, runPlain, runPlainWatch } from "../helpers/init-plain-attribution-fixture.ts";
+import { childRunning } from "../helpers/child-running.ts";
+import { HTTP_PORT, OPS_PORT, runPlain, runPlainEarlyExit, runPlainWatch } from "../helpers/init-plain-attribution-fixture.ts";
 
 beforeAll(() => ensureCliBuild(), 120_000);
 
@@ -258,3 +259,28 @@ test("the attribution fixture's keep-alive child survives poll ticks and exits w
     }
   }
 }, 60_000);
+
+async function waitForChildStopped(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (childRunning(pid) && Date.now() < deadline) await Bun.sleep(25);
+  return !childRunning(pid);
+}
+
+test("an early process.exit inside init stops the attribution fixture's keep-alive child", async () => {
+  // "post-unknown" spawns the child, then `refuseUnknownListener` exits at
+  // src/commands/init.ts:1014, before the fixture's finally would stop it.
+  const run = runPlainEarlyExit("post-unknown");
+  expect(run.result.error).toBeUndefined();
+  expect(run.result.status, run.result.stdout + run.result.stderr).toBe(1);
+  expect(run.events.some(e => e.kind === "probe")).toBe(true);
+  expect(run.childPid).toBeGreaterThan(0);
+  try {
+    expect(await waitForChildStopped(run.childPid, 5_000), "keep-alive child is stopped after init exits").toBe(true);
+  } finally {
+    try {
+      process.kill(run.childPid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+}, 30_000);

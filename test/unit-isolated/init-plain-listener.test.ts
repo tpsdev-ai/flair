@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
+import { childRunning } from "../helpers/child-running.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -12,6 +13,7 @@ const TCP_PROBE = pathToFileURL(join(ROOT, "dist/lib/init-tcp-probe.js")).href;
 const ATTRIBUTION = pathToFileURL(join(ROOT, "dist/lib/init-spawn-attribution.js")).href;
 const INIT = pathToFileURL(join(ROOT, "dist/commands/init.js")).href;
 const KEEP_ALIVE_CHILD = pathToFileURL(join(ROOT, "test/helpers/keepalive-with-parent.ts")).href;
+const STOP_CHILD_ON_EXIT = pathToFileURL(join(ROOT, "test/helpers/stop-child-on-exit.ts")).href;
 /** The budget the PR states for the child to be gone after its parent is killed. */
 const EXIT_BUDGET_MS = 5_000;
 /** Four 100 ms poll ticks of `keepAliveChildScript`. */
@@ -47,8 +49,9 @@ function listenerScript(options: {
   skipStart: boolean;
   occupied: boolean;
   watch: boolean;
+  selfMonitor?: boolean;
 }): string {
-  const { home, log, requests, skipStart, occupied, watch } = options;
+  const { home, log, requests, skipStart, occupied, watch, selfMonitor = true } = options;
   const pidFile = join(home, "keepalive-child.pid");
   const readyFile = join(home, "ready");
   return `
@@ -59,6 +62,7 @@ function listenerScript(options: {
       import { appendFileSync, existsSync, writeFileSync } from "node:fs";
       import { join } from "node:path";
       const { keepAliveChildScript } = await import(${JSON.stringify(KEEP_ALIVE_CHILD)});
+      const { stopChildOnExit } = await import(${JSON.stringify(STOP_CHILD_ON_EXIT)});
       const actions = [];
       writeFileSync(${JSON.stringify(log)}, JSON.stringify(actions));
       let running = false;
@@ -73,8 +77,9 @@ function listenerScript(options: {
           writeFileSync(join(options.env.ROOTPATH, "harper-config.yaml"), "rootPath: " + options.env.ROOTPATH + "\\n");
           queueMicrotask(() => proc.emit("exit", 0));
         } else if (args[1] === "run") {
-          ownChild = realSpawn(process.execPath, ["--eval", keepAliveChildScript(process.pid)], { detached: true, stdio: "ignore", env: options.env });
-          ${watch ? `writeFileSync(${JSON.stringify(pidFile)}, String(ownChild.pid));` : ""}
+          ownChild = realSpawn(process.execPath, ["--eval", ${selfMonitor ? "keepAliveChildScript(process.pid)" : JSON.stringify("setInterval(() => {}, 1000)")}], { detached: true, stdio: "ignore", env: options.env });
+          writeFileSync(${JSON.stringify(pidFile)}, String(ownChild.pid));
+          if (ownChild.pid) stopChildOnExit(ownChild.pid);
           running = true;
           return ownChild;
         }
@@ -185,6 +190,12 @@ function alive(pid: number): boolean {
   }
 }
 
+async function waitForChildStopped(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (childRunning(pid) && Date.now() < deadline) await Bun.sleep(25);
+  return !childRunning(pid);
+}
+
 test("the listener fixture's keep-alive child survives poll ticks and exits with its wrapper", async () => {
   const home = tempDir("ipl-");
   const log = join(home, "actions.json");
@@ -218,3 +229,56 @@ test("the listener fixture's keep-alive child survives poll ticks and exits with
   while (alive(childPid) && Date.now() < deadline) await Bun.sleep(50);
   expect(alive(childPid), "child exits after its wrapper is killed").toBe(false);
 }, 60_000);
+
+test("an early process.exit inside init stops the listener fixture's keep-alive child", async () => {
+  const home = tempDir("ipl-");
+  const log = join(home, "actions.json");
+  const requests = join(home, "requests.jsonl");
+  const pidFile = join(home, "keepalive-child.pid");
+  // A plain child (no exit-with-parent watch) so the parent's handler is the
+  // only thing that stops it on this path.
+  const script = listenerScript({ home, log, requests, skipStart: false, occupied: false, watch: false, selfMonitor: false });
+  const result = spawnSync("bun", ["--eval", script], { cwd: home, env: listenerEnv(home), encoding: "utf8", timeout: 20_000 });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  // src/commands/init.ts ends this path with `process.exit(0)` at :2124, before
+  // the fixture's own explicit stop line runs.
+  const childPid = pidFromFile(pidFile);
+  expect(childPid).toBeGreaterThan(0);
+  started.add(childPid);
+  expect(await waitForChildStopped(childPid, 5_000), "keep-alive child is stopped after init exits").toBe(true);
+}, 30_000);
+
+test("SIGTERM to the listener fixture stops its keep-alive child", async () => {
+  const home = tempDir("ipl-");
+  const log = join(home, "actions.json");
+  const requests = join(home, "requests.jsonl");
+  const pidFile = join(home, "keepalive-child.pid");
+  const readyFile = join(home, "ready");
+  // A plain child so the fixture's SIGTERM handler is the only thing that
+  // stops it when the wrapper is signalled.
+  const script = listenerScript({ home, log, requests, skipStart: false, occupied: false, watch: true, selfMonitor: false });
+  const wrapper: ChildProcess = spawn("bun", ["--eval", script], {
+    cwd: home,
+    env: listenerEnv(home),
+    stdio: "ignore",
+    timeout: 40_000,
+  });
+  expect(wrapper.pid).toBeGreaterThan(0);
+  started.add(wrapper.pid as number);
+
+  expect(await waitForFile(pidFile, 20_000), "fixture spawns its keep-alive child").toBe(true);
+  const childPid = pidFromFile(pidFile);
+  expect(childPid).toBeGreaterThan(0);
+  started.add(childPid);
+  expect(await waitForFile(readyFile, 20_000), "fixture reaches its hold").toBe(true);
+  expect(childRunning(childPid)).toBe(true);
+
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve =>
+    wrapper.once("exit", (code, signal) => resolve({ code, signal })),
+  );
+  process.kill(wrapper.pid as number, "SIGTERM");
+  const { code, signal } = await exited;
+  expect(code).toBeNull();
+  expect(signal).toBe("SIGTERM");
+  expect(await waitForChildStopped(childPid, 5_000), "keep-alive child is stopped when the fixture gets SIGTERM").toBe(true);
+}, 40_000);

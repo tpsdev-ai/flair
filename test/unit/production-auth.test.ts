@@ -533,7 +533,7 @@ describe("the launch-site guard", () => {
   });
 
   test("a builder name declared other than by its import, or by cli.ts's own declaration, fails", () => {
-    const initImport = 'import { buildInitDirectLaunch, initHarperSetConfig } from "../lib/init-launch-auth.js";';
+    const initImport = 'import { buildInitDirectConfig, buildInitDirectEnv, buildInitDirectLaunch, buildInitLaunchdConfig, initHarperSetConfig } from "../lib/init-launch-auth.js";';
     const appended = (label: string, file: "init" | "cli", code: string, name: string, binder: string): [string, (init: string, cli: string) => [string, string], string] =>
       [label, (init, cli) => (file === "init" ? [`${init}\n${code}\n`, cli] : [init, `${cli}\n${code}\n`]), `${name} is not declared only by ${binder}`];
     const direct = (label: string, code: string) => appended(label, "init", code, "buildInitDirectLaunch", "its import from ../lib/init-launch-auth.js");
@@ -552,11 +552,25 @@ describe("the launch-site guard", () => {
       direct("enum", "enum buildInitDirectLaunch {}"),
       direct("namespace", "namespace buildInitDirectLaunch {}"),
       ["import from another module", (init, cli) => [edit(init, initImport, initImport.replace("../lib/init-launch-auth.js", "../lib/other.js")), cli], "buildInitDirectLaunch is not declared only by its import from ../lib/init-launch-auth.js"],
-      ["aliased import", (init, cli) => [edit(init, initImport, 'import { other as buildInitDirectLaunch, initHarperSetConfig } from "../lib/init-launch-auth.js";'), cli], "buildInitDirectLaunch is not declared only by its import from ../lib/init-launch-auth.js"],
+      ["aliased import", (init, cli) => [edit(init, initImport, 'import { other as buildInitDirectLaunch, buildInitDirectConfig, buildInitDirectEnv, buildInitLaunchdConfig, initHarperSetConfig } from "../lib/init-launch-auth.js";'), cli], "buildInitDirectLaunch is not declared only by its import from ../lib/init-launch-auth.js"],
       appended("cli.ts local const", "cli", "function shadow() { const buildInitLaunchdEnvironment = () => ({}); }", "buildInitLaunchdEnvironment", "its import from ./lib/init-launch-auth.js"),
       plist("cli.ts parameter", "function shadow(buildLaunchdPlist: unknown) {}"),
       ["cli.ts const in place of the declaration", (init, cli) => [init, edit(cli, "export function buildLaunchdPlist(opts: LaunchdPlistOptions): string {", "export const buildLaunchdPlist = function (opts: LaunchdPlistOptions): string {")], "buildLaunchdPlist is not declared only by its one top-level function declaration"],
     ])).toEqual([]);
+  });
+
+  test("the direct launch's config and env, and the launchd argument, are built by their inner builders", () => {
+    const configCall = 'config: buildInitDirectConfig({\n            rootPath: dataDir,\n            http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },\n            operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),\n          }),';
+    const configObject = 'config: {\n            rootPath: dataDir,\n            http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },\n            operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),\n          },';
+    const launchdCall = 'const setConfig = initHarperSetConfig(buildInitLaunchdConfig({\n            rootPath: dataDir,\n            http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },\n            operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),\n          }));';
+    const launchdObject = 'const setConfig = initHarperSetConfig({\n            rootPath: dataDir,\n            http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },\n            operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),\n          });';
+    const cases: [string, (init: string, cli: string) => [string, string], string][] = [
+      ["config without buildInitDirectConfig", (init, cli) => [edit(init, configCall, configObject), cli], "the direct launch's config is not a direct call to buildInitDirectConfig"],
+      ["env without buildInitDirectEnv", (init, cli) => [edit(init, "env: buildInitDirectEnv({", "env: ({"), cli], "the direct launch's env is not a direct call to buildInitDirectEnv"],
+      ["launchd argument without buildInitLaunchdConfig", (init, cli) => [edit(init, launchdCall, launchdObject), cli], "initHarperSetConfig's argument is not a direct call to buildInitLaunchdConfig"],
+      ["local declaration instead of the import", (init, cli) => [`${init}\nfunction buildInitDirectEnv() {}\n`, cli], "buildInitDirectEnv is not declared only by its import from ../lib/init-launch-auth.js"],
+    ];
+    expect(unflagged(cases)).toEqual([]);
   });
 
   test("the launch-site check reads its repoRoot, and the authentication block refuses another checkout", () => {
