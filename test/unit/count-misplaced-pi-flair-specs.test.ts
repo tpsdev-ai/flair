@@ -4,7 +4,7 @@
 // helper how many npm: pi-flair specs are still under `extensions`.
 import { describe, it, expect } from "bun:test";
 
-import { countMisplacedPiFlairSpecs } from "../../src/doctor-client.ts";
+import { countMisplacedPiFlairSpecs, piFixedFromReread } from "../../src/doctor-client.ts";
 import { PI_FLAIR_PACKAGE } from "../../src/install/clients.ts";
 
 describe("countMisplacedPiFlairSpecs", () => {
@@ -32,5 +32,33 @@ describe("countMisplacedPiFlairSpecs", () => {
     const r = countMisplacedPiFlairSpecs(raw);
     expect(r.readable).toBe(true);
     expect(r.remaining).toBe(0);
+  });
+});
+
+describe("piFixedFromReread", () => {
+  it("reports readable=false and no fix for a null raw text", () => {
+    const r = piFixedFromReread(2, null);
+    expect(r.readable).toBe(false);
+    expect(r.fixed).toBe(0);
+  });
+
+  it("reports readable=false and no fix for unparseable text", () => {
+    const r = piFixedFromReread(2, "{not json");
+    expect(r.readable).toBe(false);
+    expect(r.fixed).toBe(0);
+  });
+
+  it("counts the full before-count when the file is clean after the fix", () => {
+    const raw = JSON.stringify({ packages: [`npm:${PI_FLAIR_PACKAGE}@0.64.0`] });
+    const r = piFixedFromReread(2, raw);
+    expect(r.readable).toBe(true);
+    expect(r.fixed).toBe(2);
+  });
+
+  it("counts only the moved entries when one is still misplaced", () => {
+    const raw = JSON.stringify({ extensions: [`npm:${PI_FLAIR_PACKAGE}@0.64.0`] });
+    const r = piFixedFromReread(2, raw);
+    expect(r.readable).toBe(true);
+    expect(r.fixed).toBe(1);
   });
 });

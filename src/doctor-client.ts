@@ -1229,6 +1229,10 @@ export interface PiFlairWiringReport {
    *  by file. Reported independently of `wired` — a correct packages entry
    *  does not launder a decoy that will mislead the next editor. */
   misconfigured: Array<{ path: string; entry: string }>;
+  /** Settings files that EXIST but cannot be read or parsed as a JSON
+   *  object. The wiring was not checked for these — reported, never silently
+   *  treated as "not wired". */
+  unreadable: Array<{ path: string }>;
 }
 
 export function checkPiFlairWiring(homeDir: string, cwd?: string): PiFlairWiringReport {
@@ -1247,12 +1251,17 @@ export function checkPiFlairWiring(homeDir: string, cwd?: string): PiFlairWiring
     wiredVia: null,
     pinnedVersion: null,
     misconfigured: [],
+    unreadable: [],
   };
 
   for (const file of files) {
+    const exists = existsSync(file.path);
     const raw = readTextFile(file.path);
-    report.checked.push({ path: file.path, exists: raw !== null });
+    report.checked.push({ path: file.path, exists });
     const scan: PiSettingsScan = scanPiSettings(raw);
+    if (exists && (raw === null || !scan.parsed)) {
+      report.unreadable.push({ path: file.path });
+    }
     for (const entry of scan.misconfiguredNpmUnderExtensions) {
       report.misconfigured.push({ path: file.path, entry });
     }
@@ -1280,15 +1289,25 @@ export function checkPiFlairWiring(homeDir: string, cwd?: string): PiFlairWiring
 
 /**
  * Count the npm: pi-flair specs still under `extensions` in a raw pi settings
- * file — the flair#1346 trap, re-read AFTER a fix so the caller can count the
- * entries that actually moved (a `wirePi` ok can also be a hold that moved
- * nothing). Pure — the caller does the fs. `readable: false` for null or
- * unparseable text, so a caller never counts a fix it cannot see.
+ * file read again after a fix. `readable: false` for null or unparseable text.
+ * Pure — the caller does the fs.
  */
 export function countMisplacedPiFlairSpecs(raw: string | null): { readable: boolean; remaining: number } {
   const scan = scanPiSettings(raw);
   if (!scan.parsed) return { readable: false, remaining: 0 };
   return { readable: true, remaining: scan.misconfiguredNpmUnderExtensions.length };
+}
+
+/**
+ * How many entries a fix actually moved, computed from the re-read of the
+ * USER file. Pure — the caller does the fs. `fixed` is 0 when the text is
+ * null or unparseable (the caller cannot see the result), otherwise
+ * `before - remaining` (never below 0).
+ */
+export function piFixedFromReread(before: number, afterRaw: string | null): { readable: boolean; fixed: number } {
+  const after = countMisplacedPiFlairSpecs(afterRaw);
+  if (!after.readable) return { readable: false, fixed: 0 };
+  return { readable: true, fixed: Math.max(0, before - after.remaining) };
 }
 
 // ── check 2: FLAIR_URL to use when (re-)wiring a client (flair#727) ────────

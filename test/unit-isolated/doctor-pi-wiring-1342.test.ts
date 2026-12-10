@@ -349,6 +349,7 @@ describe("doctor — pi wiring check", () => {
   }, 30_000);
 
   test("(i) the same entry whose path does not exist renders a failure line naming the path", async () => {
+    const baseline = await getPlainBaseline();
     const home = makeHome();
     const extPath = join(home, "pi-flair", "index.js"); // NOT created
     writePiSettings(home, { extensions: [extPath] });
@@ -357,6 +358,7 @@ describe("doctor — pi wiring check", () => {
     expect(out).toMatch(/✗ pi:/);
     expect(out).toContain(extPath);
     expect(out).toContain("does not exist");
+    expect(issueCount(out)).toBe(issueCount(baseline.out) + 1);
   }, 30_000);
 
   test("(j) an entry carrying a control character is printed escaped, never raw", async () => {
@@ -382,6 +384,32 @@ describe("doctor — pi wiring check", () => {
     const holdLine = lineContaining(fixed.out, "holding");
     expect(holdLine).toContain("⚠");
     expect(holdLine).not.toContain("✓");
+  }, 30_000);
+
+  test("(n) a settings file that exists but is not a JSON object renders an error line, no info line, and one issue", async () => {
+    const baseline = await getPlainBaseline();
+    const home = makeHome();
+    mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+    writeFileSync(piSettingsPath(home), "{not json");
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort);
+    const line = lineContaining(out, "could not be read as a JSON object");
+    expect(line).toContain(piSettingsPath(home));
+    expect(issueCount(out)).toBe(issueCount(baseline.out) + 1);
+    expect(out).not.toContain("no pi-flair entry");
+  }, 30_000);
+
+  test("(o) the repair message is escaped line by line when it carries a control character", async () => {
+    const home = mkdtempSync(join(tmpdir(), "flair-pi-wiring-home-\x07-"));
+    homes.push(home);
+    writePiSettings(home, { extensions: [PINNED_SPEC] });
+    // A stale lock file makes the critical section refuse; the refusal message
+    // names the lock path, which carries the control character from the HOME dir.
+    writeFileSync(join(home, ".pi", "agent", "settings.json.lock"), "");
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort, ["--fix", "--agent", "local"]);
+    expect(out).toContain("\\u{07}");
+    expect(out).not.toContain("\x07");
   }, 30_000);
 
   test("(l) with no identity, the refusal sentence is printed and the file stays byte-identical", async () => {
