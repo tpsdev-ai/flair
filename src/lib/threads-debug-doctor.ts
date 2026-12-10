@@ -2,15 +2,15 @@
  * threads-debug-doctor.ts — the `flair doctor` check that reports when the
  * instance's saved Harper configuration leaves the thread debugger on.
  *
- * Harper reads `threads.debug` from `<dataDir>/harper-config.yaml`, the same
- * file it rewrites on every boot. `true` opens the Node inspector and keeps a
+ * Harper reads `threads.debug` from `<dataDir>/harper-config.yaml`, a file
+ * Harper reads at boot and may update. `true` opens the Node inspector and keeps a
  * debug server attached to the worker threads; `false` (Harper's default) and
  * an absent key leave it off. The check reads the saved file, never the
  * running process, so it answers for an instance that is stopped.
  *
  * `flair doctor --fix` sets that one key to `false` by editing the file in
  * place: the rest of the file is left byte-for-byte as it was. Harper applies
- * the setting on its next start, so the fix says a restart applies it.
+ * the setting on its next start when the launch configuration's HARPER_SET_CONFIG does not set threads.debug; the configurations Flair generates omit it or set it to false.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -228,9 +228,9 @@ function setThreadsDebugFalse(text: string): string | null {
   // Rewrite only a `debug:` key at the block's direct child indent.
   for (let i = threadsIndex + 1; i < blockEnd; i += 1) {
     if (!lines[i].startsWith(indent)) continue;
-    const match = /^debug\s*:\s*([^\s#]+)(.*)$/.exec(lines[i].slice(indent.length));
-    if (match && /^true$/i.test(match[1])) {
-      lines[i] = `${indent}debug: false${match[2]}`;
+    const match = /^(debug\s*:\s*)([^\s#]+)(.*)$/.exec(lines[i].slice(indent.length));
+    if (match && /^true$/i.test(match[2])) {
+      lines[i] = `${indent}${match[1]}false${match[3]}`;
       return lines.join("\n");
     }
   }

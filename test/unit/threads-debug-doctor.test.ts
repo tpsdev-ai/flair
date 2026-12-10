@@ -176,6 +176,24 @@ describe("fixThreadsDebug", () => {
     expect(readFileSync(file, "utf-8")).toBe(before);
   });
 
+  test("keeps the key-and-colon spacing and every other byte of the line", () => {
+    const before = "threads:\n  debug   :   true   # note\n  count: 2\n";
+    const { dir, file } = fixture(before);
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(true);
+    expect(readFileSync(file, "utf-8")).toBe("threads:\n  debug   :   false   # note\n  count: 2\n");
+  });
+
+  test("a quoted debug: key is refused with the file's bytes unchanged", () => {
+    const before = "threads:\n  \"debug\": true\n";
+    const { dir, file } = fixture(before);
+    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: { kind: "boolean", value: true } });
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(false);
+    expect(fix.error).toBe("not-located");
+    expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+
   test("a column-0 comment inside threads: above debug: true is rewritten, no duplicate key", () => {
     const before = "threads:\n# a comment at column 0\n  debug: true\n";
     const { dir, file } = fixture(before);
