@@ -77,7 +77,7 @@ beforeAll(async () => {
   mkdirSync(keysDir, { recursive: true });
   writeFileSync(join(keysDir, `${AGENT_ID}.key`), agent.secretKey.slice(0, 32), { mode: 0o600 });
   component = componentWithoutMigrationBoot();
-  harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot });
+  harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot, serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
   for (const url of [new URL(harper.httpURL), new URL(harper.opsURL)]) {
     expect(url.hostname).toBe("127.0.0.1");
     expect(["9925", "9926"]).not.toContain(url.port);

@@ -162,11 +162,12 @@ describe("assertVisibilityAllowedForDurability — ephemeral is private-only (fl
 // enough, and I proved it: neutering the guard inside `Memory.post()` broke
 // nothing — 3869 tests still passed. A validator nobody calls is not a control.
 //
-// This scan fails the build if post(), put() or patch() stops calling it. Same shape as
-// claimed-zero-authority-tripwire.test.ts, and same limitation, stated plainly:
-// it detects DELETION, not misbehaviour. A behavioural assertion needs the REST
-// surface against a live Harper, which is the integration lane's job — the
-// tripwire is what makes the unit lane able to notice at all.
+// This scan fails the build if the text `assertValidVisibility(content.visibility)`
+// is missing from post(), put() or patch(), or first appears AFTER that method's
+// create stamp. It matches text, so a guard left only in a comment or a string
+// still satisfies it. The behavioural refusals in
+// test/unit-isolated/memory-put-keeps-visibility.test.ts are what fail when a
+// guard stops running.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -178,23 +179,50 @@ describe("the visibility guard stays wired into the write paths (post, put, patc
     expect(src).toContain("assertValidVisibility");
   });
 
-  test("it is called once per write path — post(), put() and patch()", () => {
-    const calls = src.match(/assertValidVisibility\(content\.visibility\)/g) ?? [];
-    // post(), put() and patch() each have a default-visibility site for a row
-    // they create and a guard; an updating patch() merges.
-    expect(calls.length).toBe(3);
+  // post() and patch() delegate their write body to a *Locked helper defined
+  // before the next verb, so a verb's region runs from its opening line to the
+  // next method's. The order check is per region, never a whole-file count.
+  function methodRegion(startSig: string, endSig: string): string {
+    const start = src.indexOf(startSig);
+    expect(start, `${startSig.trim()} is present`).toBeGreaterThanOrEqual(0);
+    const end = src.indexOf(endSig, start + startSig.length);
+    expect(end, `${endSig.trim()} follows ${startSig.trim()}`).toBeGreaterThan(start);
+    return src.slice(start, end);
+  }
+
+  function writeRegions(): Record<string, string> {
+    return {
+      post: methodRegion("\n  async post(content: any, context?: any) {", "\n  async patch(content: any, query?: any) {"),
+      patch: methodRegion("\n  async patch(content: any, query?: any) {", "\n  async put(content: any, query?: any) {"),
+      put: methodRegion("\n  async put(content: any, query?: any) {", "\n  async delete(id: any) {"),
+    };
+  }
+
+  test("post(), patch() and put() name the visibility guard before their create stamp (text order)", () => {
+    for (const [verb, body] of Object.entries(writeRegions())) {
+      const guard = body.indexOf("assertValidVisibility(content.visibility)");
+      const stamp = body.indexOf("stampCreateVisibility(");
+      expect(guard, `${verb}() names the visibility guard`).toBeGreaterThanOrEqual(0);
+      expect(stamp, `${verb}() has a create stamp`).toBeGreaterThanOrEqual(0);
+      expect(guard, `${verb}(): the guard text precedes the create stamp`).toBeLessThan(stamp);
+    }
   });
 
-  test("every create-visibility stamp has a guard", () => {
-    // The failure this catches: someone adds an additional write path that stamps a
-    // create default and forgets the guard. Counting both and comparing is
-    // what makes a NEW unguarded path fail rather than pass unnoticed.
-    const defaults = src.match(/defaultVisibilityForDurability\(content\.durability\)|stampCreateVisibility\(content/g) ?? [];
-    const guards = src.match(/assertValidVisibility\(content\.visibility\)/g) ?? [];
-    // Each of post(), put() and a creating patch() has both a guard and a
-    // stamp site.
-    expect(defaults.length).toBe(3);
-    expect(guards.length).toBe(defaults.length);
+  test("a create stamp in a path outside these three guarded verbs still fails", () => {
+    // The failure this catches: someone adds an additional write path that
+    // stamps a create default and forgets the guard. Every stamp must sit in
+    // one of the three verbs, and each verb has exactly one.
+    const allStamps = src.match(/stampCreateVisibility\(/g) ?? [];
+    const regions = writeRegions();
+    const inRegions = Object.values(regions).reduce(
+      (count, body) => count + (body.match(/stampCreateVisibility\(/g) ?? []).length,
+      0,
+    );
+    expect(allStamps.length).toBe(3);
+    expect(inRegions).toBe(allStamps.length);
+    for (const [verb, body] of Object.entries(regions)) {
+      expect((body.match(/stampCreateVisibility\(/g) ?? []).length, `${verb}() has exactly one create stamp`).toBe(1);
+    }
   });
 
   test("the flair#1257 ephemeral-private guard is wired into all three write paths", () => {
