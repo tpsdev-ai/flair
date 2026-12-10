@@ -1,0 +1,1 @@
+- **Doctor reports a foreign holder of the local HTTP port as a failure, naming its pid, command and remedy.** An unverifiable owner is a warning and the instance's own listener a pass.

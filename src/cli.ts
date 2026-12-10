@@ -9036,6 +9036,53 @@ export function recordedHttpOwnerPid(dataDir: string): number | null {
   return owner.lastKnownPid ?? null;
 }
 
+/** An expected HTTP owner pid, or the reason it could not be established. */
+export type ExpectedHttpOwnerPid =
+  | { kind: "verified"; pid: number }
+  | { kind: "unverified"; reason: string };
+
+/**
+ * Read-only: the pid recorded for `dataDir` only when the data directory is
+ * safe, `hdb.pid` and the sidecar agree, the pid is alive with the sidecar's
+ * birth time, and the sidecar records `port` (flair#3324). It writes nothing
+ * and never adopts a sidecar; every shortfall returns an explicit reason.
+ */
+export function resolveExpectedHttpOwnerPid(dataDir: string, port: number): ExpectedHttpOwnerPid {
+  const owner = gatherDaemonOwnerEvidence(dataDir);
+  if (owner.dataDirUnsafe !== null) return { kind: "unverified", reason: owner.dataDirUnsafe };
+  if (owner.pidfile.kind === "absent") {
+    return { kind: "unverified", reason: `hdb.pid is absent in ${dataDir}` };
+  }
+  if (owner.pidfile.kind === "unreadable") {
+    return { kind: "unverified", reason: owner.pidfile.reason };
+  }
+  if (owner.sidecar.kind === "absent") {
+    return { kind: "unverified", reason: `flair-daemon.json is absent in ${dataDir}` };
+  }
+  const sidecar = owner.sidecar;
+  if (sidecar.kind !== "present") {
+    return { kind: "unverified", reason: sidecar.reason };
+  }
+  const identity = verifyIdentity({
+    pidfilePid: owner.pidfile.pid,
+    sidecar,
+    readStartTime: readProcessStartTimeMs,
+  });
+  if (identity.kind !== "verified") {
+    return {
+      kind: "unverified",
+      reason: identity.kind === "unverified" ? identity.reason : "the sidecar records no pid for this instance",
+    };
+  }
+  if (identity.pid !== sidecar.pid || sidecar.port !== port) {
+    return {
+      kind: "unverified",
+      reason: `the sidecar records pid ${sidecar.pid} on HTTP port ${sidecar.port}, not the probed pid ${identity.pid} on port ${port}`,
+    };
+  }
+  return { kind: "verified", pid: identity.pid };
+}
+
 /**
  * After a start path's readiness wait, confirm that the processes accepting the
  * dialled HTTP address include this instance's Harper (flair#3324). Both
@@ -9469,6 +9516,7 @@ bindDoctorCli({
   relativeTime,
   repairLaunchdManagement,
   repointMainServiceUnit,
+  resolveExpectedHttpOwnerPid,
   resolveHttpPort,
   verifyDoctorRosterInstance,
   restartFlair,
