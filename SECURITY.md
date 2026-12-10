@@ -48,9 +48,9 @@ The Harper **operations API** is the admin/management surface. Network
 requests to it require admin Basic auth: Flair ships with
 `authorizeLocal: false`, so an unauthenticated loopback request is
 rejected (`401`) instead of being auto-elevated to super_user. For local
-installs, Flair sets `threads.debug: false` in the Harper configuration it
-writes and `THREADS_DEBUG=false` in the environments it launches Harper with,
-and its direct starts drop `DEV_MODE`; these keep Harper's thread debugger off.
+installs, Flair's newly generated launch configurations keep Harper's thread
+debugger off: they set `threads.debug: false` in the Harper configuration and
+`THREADS_DEBUG=false` in the launch environment, and direct starts drop `DEV_MODE`.
 Flair does not change the debugger settings of an existing, already-adopted
 managed launchd plist (`flair init` and `flair doctor --fix` re-point only its
 runtime paths, and the legacy-label migration at start changes only its

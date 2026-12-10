@@ -1,9 +1,9 @@
 import { MQTT_DISABLED_CONFIG } from "./mqtt-config.js";
 
 /**
- * The Harper configuration flair pins on the instances it installs and starts.
- * The three HARPER_SET_CONFIG payload builders spread MANAGED_HARPER_CONFIG;
- * the direct-spawn environment carries the threads setting as THREADS_DEBUG.
+ * The Harper configuration shared by flair's three HARPER_SET_CONFIG payload
+ * builders, which each spread MANAGED_HARPER_CONFIG; the direct-spawn
+ * environment carries the threads setting as THREADS_DEBUG.
  */
 export const MANAGED_THREADS_CONFIG = Object.freeze({
   threads: Object.freeze({ debug: false }),
