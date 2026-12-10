@@ -1,0 +1,1 @@
+- **Fixed readiness polling redirect handling and stage clamping.** `waitForHealth` now refuses HTTP redirects and clamps the startup stage index (flair#3358).
