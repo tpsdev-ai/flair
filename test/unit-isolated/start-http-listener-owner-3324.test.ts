@@ -13,6 +13,7 @@ mock.module("node:child_process", () => ({
 
 const { startFlairDirect, restartFlair } = await import("../../src/cli.ts");
 const {
+  HttpListenerOwnershipError,
   probeHttpEndpoint,
   setHttpListenerOwnerReadForTests,
   setHttpListenerOwnerConnectForTests,
@@ -72,6 +73,29 @@ test("startFlairDirect rejects with an ownership error naming the foreign holder
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("startFlairDirect rejects with a no-listener error naming no holder when the port is empty and the probe is refused", async () => {
+  const home = tempDir("owner-no-listener");
+  const dataDir = join(home, ".flair", "data");
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const port = 19942;
+  globalThis.fetch = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
+  setHttpListenerOwnerReadForTests(() => ({ kind: "sockets" as const, sockets: [] }));
+  setHttpListenerOwnerConnectForTests(async () => "refused");
+  let error: unknown;
+  try {
+    await startFlairDirect(port, dataDir);
+  } catch (caught) {
+    error = caught;
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+  expect(error).toBeInstanceOf(HttpListenerOwnershipError);
+  const message = (error as Error).message;
+  expect(message).toContain(`Nothing is listening on Flair's HTTP port ${port}`);
+  expect(message).toContain("hdb.log");
+  expect(message).not.toMatch(/held by|process \d+/);
 });
 
 test("startFlairDirect succeeds when the listener is the spawned pid", async () => {
@@ -391,6 +415,7 @@ test("a launchd start job with no pid continues and the owner check prints one l
   expect(verifiedPid).toBeNull();
   expect(errors.filter((line) => line.includes("Could not verify"))).toHaveLength(1);
   expect(errors.join("\n")).toContain("no pid is known for this instance's Harper: the service manager reported none, or the recorded pid could not be read");
+  expect(errors.join("\n")).toContain("Check that Flair's service is running and that the instance's hdb.pid is readable, then start Flair again.");
 }, 20_000);
 
 test("a systemd after-health step with MainPID=0 continues and the owner check prints one line when the recorded pid is the holder", async () => {
@@ -419,6 +444,7 @@ test("a systemd after-health step with MainPID=0 continues and the owner check p
   }
   expect(errors.filter((line) => line.includes("Could not verify"))).toHaveLength(1);
   expect(errors.join("\n")).toContain("no pid is known for this instance's Harper: the service manager reported none, or the recorded pid could not be read");
+  expect(errors.join("\n")).toContain("Check that Flair's service is running and that the instance's hdb.pid is readable, then start Flair again.");
 }, 20_000);
 
 test("a start path with an injected probe timeout continues and the owner check prints one line", async () => {
