@@ -276,7 +276,7 @@ export function formatHttpListenerOwnerMessage(
     }
     case "no-listener":
       return `Nothing is listening on Flair's HTTP port ${verdict.port} after it reported healthy. `
-        + `Check ${opts.dataDir ? `${opts.dataDir}/log/hdb.log` : "its hdb.log"}, then run 'flair restart'.`;
+        + `Check hdb.log in ${opts.dataDir ? `the logging root configured for the instance at ${opts.dataDir}` : "Harper's configured logging root"}, then run 'flair restart'.`;
     case "unavailable":
       return `Could not verify which process listens on Flair's HTTP port (${verdict.reason}). `
         + `The start continues. ${verdict.remedy ?? ""}`.trimEnd();

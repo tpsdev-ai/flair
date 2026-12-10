@@ -94,7 +94,7 @@ test("startFlairDirect rejects with a no-listener error naming no holder when th
   expect(error).toBeInstanceOf(HttpListenerOwnershipError);
   const message = (error as Error).message;
   expect(message).toContain(`Nothing is listening on Flair's HTTP port ${port}`);
-  expect(message).toContain("hdb.log");
+  expect(message).toContain("Check hdb.log in the logging root configured for the instance at");
   expect(message).not.toMatch(/held by|process \d+/);
 });
 
