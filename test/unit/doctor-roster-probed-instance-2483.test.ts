@@ -297,16 +297,16 @@ function freePort(): Promise<number> {
 describe("proveLocalInstancePair — the configuration must pair the ops port with a loopback HTTP port", () => {
   test("a configuration recording the asked ops port and a loopback HTTP port, with one process with a recognized Harper command line listening on both, is proven", async () => {
     configure({ http: { port: `127.0.0.1:${capture.port}` }, operationsApi: { network: { port: `127.0.0.1:${serverPort}` } } });
-    expect(await proveLocalInstancePair(serverPort, AUTH, oneHarperOnBoth())).toEqual({ kind: "proven", httpPort: capture.port });
+    expect(await proveLocalInstancePair(serverPort, AUTH, oneHarperOnBoth())).toEqual({ kind: "proven", httpPort: capture.port, httpListener: { kind: "own", pid: ONE_HARPER } });
     // Only the configuration is asked for; no process id an endpoint reports is evidence.
     expect(operations).toEqual(["get_configuration"]);
   });
 
   test("a bare HTTP port and an all-interfaces bind are accepted", async () => {
     configure({ http: { port: capture.port }, operationsApi: { network: { port: serverPort } } });
-    expect(await proveLocalInstancePair(serverPort, AUTH, oneHarperOnBoth())).toEqual({ kind: "proven", httpPort: capture.port });
+    expect(await proveLocalInstancePair(serverPort, AUTH, oneHarperOnBoth())).toEqual({ kind: "proven", httpPort: capture.port, httpListener: { kind: "own", pid: ONE_HARPER } });
     configure({ http: { port: `0.0.0.0:${capture.port}` }, operationsApi: { network: { port: serverPort } } });
-    expect(await proveLocalInstancePair(serverPort, AUTH, oneHarperOnBoth())).toEqual({ kind: "proven", httpPort: capture.port });
+    expect(await proveLocalInstancePair(serverPort, AUTH, oneHarperOnBoth())).toEqual({ kind: "proven", httpPort: capture.port, httpListener: { kind: "own", pid: ONE_HARPER } });
   });
 
   test("a configuration recording a different ops port is unproven", async () => {
@@ -363,6 +363,7 @@ describe("proveLocalInstancePair — the OS listener table must show one process
       kind: "unproven",
       status: null,
       detail: `the process listening on ops port ${serverPort} is ${process.pid} and the process listening on HTTP port ${capture.port} is ${capture.pid}, so they are not the same running instance`,
+      httpListener: { kind: "foreign", port: capture.port, holderPids: [capture.pid], ownPid: process.pid },
     });
   });
 
@@ -383,6 +384,7 @@ describe("proveLocalInstancePair — the OS listener table must show one process
       kind: "unproven",
       status: null,
       detail: `the process listening on ops port ${serverPort} is 1001 and the process listening on HTTP port ${capture.port} is 2002, so they are not the same running instance`,
+      httpListener: { kind: "foreign", port: capture.port, holderPids: [2002], ownPid: 1001 },
     });
   });
 
@@ -502,7 +504,7 @@ describe("proveLocalInstancePair — each listener is bound to its birth identit
   test("a listener that keeps its pid and start time across both reads is proven, after four birth reads", async () => {
     configure({ http: { port: `127.0.0.1:${capture.port}` }, operationsApi: { network: { port: serverPort } } });
     const run = replacedAfter(Number.POSITIVE_INFINITY);
-    expect(await proveLocalInstancePair(serverPort, AUTH, run.deps)).toEqual({ kind: "proven", httpPort: capture.port });
+    expect(await proveLocalInstancePair(serverPort, AUTH, run.deps)).toEqual({ kind: "proven", httpPort: capture.port, httpListener: { kind: "own", pid: ONE_HARPER } });
     expect(run.birthReads()).toBe(4);
   });
 

@@ -75,6 +75,8 @@ import { encodeRecordId } from "./lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./lib/agent-id-rule.js";
 import { agentHomeEndpoint, decideProbedPairIdentity, readHttpInstanceIdentity, resolveTargetInstanceId, resolveTargetInstanceIdentity, stampAgentHome, type ProbedPairIdentity } from "./lib/agent-home.js";
 import { IncompleteInstancePairError, proveLocalInstancePair, type LocalInstancePairProof } from "./lib/local-instance-pair.js";
+import { decideHttpListenerOwner, formatHttpListenerHolderDetail, formatHttpListenerOwnerMessage, type HttpListenerStep } from "./lib/http-listener-owner.js";
+import { readProcessCommandLineAbsolute, readTcpListenerPids } from "./lib/listener-table.js";
 import {
   httpBind,
   httpCorsAccessList,
@@ -246,6 +248,7 @@ import {
   classifyDaemonState,
   verifyIdentity,
   isHarperProcessCommandLine,
+  healthIndicatesListener,
   sidecarStartAgrees,
   parseSidecarJson,
   classifyHealthProbe,
@@ -1707,9 +1710,9 @@ export const DOCTOR_ROSTER_CREDENTIAL_REMEDY =
 
 /** Whether `flair doctor` may read the probed instance over the ops API, and from which ops endpoint. */
 export type DoctorRosterTargetDecision =
-  | { kind: "run"; opsPort: number }
+  | { kind: "run"; opsPort: number; httpListener?: HttpListenerStep }
   /** `credentialRefused`: the ops endpoint refused the admin credential (HTTP 401/403), so the pair was never checked. */
-  | { kind: "not-run"; reason: string; remedy: string; credentialRefused?: true };
+  | { kind: "not-run"; reason: string; remedy: string; credentialRefused?: true; httpListener?: HttpListenerStep };
 
 /**
  * The candidate ops endpoint for `flair doctor`'s instance reads (flair#2483,
@@ -1765,6 +1768,7 @@ export function decideDoctorRosterPair(
       reason: `the ops endpoint on port ${opsPort} did not prove a live HTTP/ops pair (${proof.detail}), so this check cannot be established for the probed HTTP port ${probedHttpPort}`,
       remedy: proof.remedy ?? (credentialRefused ? DOCTOR_ROSTER_CREDENTIAL_REMEDY : DOCTOR_ROSTER_TARGET_REMEDY),
       ...(credentialRefused ? { credentialRefused: true as const } : {}),
+      ...(proof.httpListener ? { httpListener: proof.httpListener } : {}),
     };
   }
   if (proof.httpPort !== probedHttpPort) {
@@ -1772,9 +1776,10 @@ export function decideDoctorRosterPair(
       kind: "not-run",
       reason: `the configured HTTP/ops pair does not match: the ops endpoint on port ${opsPort} is configured with HTTP port ${proof.httpPort}, not the probed HTTP port ${probedHttpPort}, so this check cannot be established`,
       remedy: DOCTOR_ROSTER_TARGET_REMEDY,
+      ...(proof.httpListener ? { httpListener: proof.httpListener } : {}),
     };
   }
-  return { kind: "run", opsPort };
+  return { kind: "run", opsPort, ...(proof.httpListener ? { httpListener: proof.httpListener } : {}) };
 }
 
 /**
@@ -1838,17 +1843,15 @@ export async function verifyDoctorRosterInstance(
   if (candidate.kind === "not-run") return candidate;
   const adminUser = resolveAdminUser(undefined);
   const authorization = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
-  const configured = decideDoctorRosterPair(
-    candidate.opsPort,
-    probedHttpPort,
-    await proveLocalInstancePair(candidate.opsPort, authorization),
-  );
+  const proof = await proveLocalInstancePair(candidate.opsPort, authorization);
+  const configured = decideDoctorRosterPair(candidate.opsPort, probedHttpPort, proof);
   if (configured.kind === "not-run") return configured;
   const [httpIdentity, opsIdentity] = await Promise.all([
     readHttpInstanceIdentity(`http://127.0.0.1:${probedHttpPort}`, adminUser, adminPass),
     resolveTargetInstanceIdentity(agentHomeEndpoint(candidate.opsPort, adminUser, adminPass)),
   ]);
-  return decideDoctorRosterIdentity(candidate.opsPort, decideProbedPairIdentity(httpIdentity, opsIdentity));
+  const identity = decideDoctorRosterIdentity(candidate.opsPort, decideProbedPairIdentity(httpIdentity, opsIdentity));
+  return { ...identity, ...(proof.httpListener ? { httpListener: proof.httpListener } : {}) };
 }
 
 // Ops API bind-host resolution (flair#670, #863): --ops-bind flag >
@@ -5223,6 +5226,7 @@ bindInitCli({
   shouldShowInlineSecretWarning,
   verifyAuditLog,
   verifySemanticSearch,
+  verifyHttpListenerOwnershipAfterStart,
   waitForHealth,
   writeDaemonSidecar,
   registerInitLaunchdService,
@@ -6059,7 +6063,25 @@ export async function gatherDaemonEvidence(port: number, dataDir: string): Promi
     sidecar,
     readStartTime: readProcessStartTimeMs,
   });
-  return { ...owner, identity, health };
+  // The pre-start disagreement branch keeps its verdict; when the listener
+  // table attributes the port, name the holder there too (flair#3324).
+  const recordedPid = pidfile.kind === "present" ? pidfile.pid : lastKnownPid ?? null;
+  let holderDetail: string | undefined;
+  if (
+    healthIndicatesListener(health)
+    && ((recordedPid === null && pidLiveness === null) || pidLiveness?.kind === "gone")
+  ) {
+    const listeners = readTcpListenerPids(port);
+    if (listeners.kind === "listeners" && listeners.pids.length > 0) {
+      holderDetail = formatHttpListenerHolderDetail(
+        port,
+        listeners.pids,
+        recordedPid,
+        (pid) => readProcessCommandLineAbsolute(pid),
+      );
+    }
+  }
+  return { ...owner, identity, health, ...(holderDetail ? { holderDetail } : {}) };
 }
 
 /**
@@ -6206,6 +6228,7 @@ bindServiceCli({
   restartFlair,
   removeStaleSidecarIfConfirmedDead,
   stampEngineVersionIfRunning,
+  verifyHttpListenerOwnershipAfterStart,
   waitForHealth,
   waitForProcessExit,
   writeDaemonSidecar,
@@ -7725,6 +7748,7 @@ async function registerInitLaunchdService(input: {
       unlinkStaleOpsSocket(dataDir);
       loadLaunchdJob({ run: realLaunchctlCommand, domain, label: write.label, plistPath: write.plistPath, strict: true });
       await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
+      await verifyHttpListenerOwnershipAfterStart(port, dataDir, readLaunchctlJobState(write.label, realLaunchctlLister).pid);
       // STRICT: launchd's pid must be the IDENTIFIED serving pid (flair#2040).
       const after = observeLaunchdManagement(dataDir, port);
       const verdict = verifyLaunchdManagement(after);
@@ -7876,6 +7900,7 @@ async function restoreLegacyAfterFailedMigration(r: {
   try {
     loadLaunchdJob({ run: realLaunchctlCommand, domain, label: LEGACY_LAUNCHD_LABEL, plistPath: r.legacyPath, strict: true });
     await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
+    await verifyHttpListenerOwnershipAfterStart(port, dataDir, readLaunchctlJobState(LEGACY_LAUNCHD_LABEL, realLaunchctlLister).pid);
     const legacy = assessLaunchdManagement({
       platform: process.platform,
       label: LEGACY_LAUNCHD_LABEL,
@@ -8986,6 +9011,8 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
           await recordManagedStartSidecar(dataDir, port, launchdLabel(dataDir), {
             adminPass: process.env.HDB_ADMIN_PASSWORD ?? "",
           });
+          const managedPid = readLaunchctlJobState(launchdLabel(dataDir), realLaunchctlLister).pid;
+          await verifyHttpListenerOwnershipAfterStart(port, dataDir, managedPid);
           readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture across restart/upgrade
           stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
           return;
@@ -9007,6 +9034,38 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
   await startFlairDirect(port, dataDir);
 }
 
+/** The pid recorded under `dataDir`, read with the daemon-evidence precedent. */
+function recordedHttpOwnerPid(dataDir: string): number | null {
+  const owner = gatherDaemonOwnerEvidence(dataDir);
+  if (owner.pidfile.kind === "present") return owner.pidfile.pid;
+  return owner.lastKnownPid ?? null;
+}
+
+/**
+ * After a start path's readiness wait, confirm the configured HTTP endpoint is
+ * held by this instance's Harper (flair#3324). `ownPid` is the pid the path
+ * itself holds; null falls back to the recorded pid. A foreign holder or no
+ * listener throws (the command exits non-zero); an unreadable table prints one
+ * line and the start continues.
+ */
+export async function verifyHttpListenerOwnershipAfterStart(
+  port: number,
+  dataDir: string,
+  ownPid: number | null,
+): Promise<void> {
+  const bind = resolveHttpBindFor(port, {});
+  const expected = ownPid ?? recordedHttpOwnerPid(dataDir);
+  const verdict = await decideHttpListenerOwner({ host: bind.host, port: bind.port }, expected);
+  if (verdict.kind === "own") return;
+  const message = formatHttpListenerOwnerMessage(verdict, { dataDir, ownPid: expected });
+  if (message === null) return;
+  if (verdict.kind === "unavailable") {
+    console.error(message);
+    return;
+  }
+  throw new Error(message);
+}
+
 /**
  * Start Flair as a DIRECT (non-launchd) process and wait for it to answer —
  * the fallback half of startFlairProcess, and what `doctor --fix` / `init` use
@@ -9014,7 +9073,7 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
  * (flair#2040). Returns the spawned pid. Throws when Harper cannot be found or
  * does not answer within the startup budget.
  */
-async function startFlairDirect(port: number, dataDir: string): Promise<number | null> {
+export async function startFlairDirect(port: number, dataDir: string): Promise<number | null> {
   // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
   forgetCommandInstanceGuards();
   console.log("Starting...");
@@ -9061,6 +9120,7 @@ async function startFlairDirect(port: number, dataDir: string): Promise<number |
   if (proc.pid) writeDaemonSidecar(dataDir, proc.pid, port);
 
   await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+  await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
   readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture across restart/upgrade
   stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
   return proc.pid ?? null;
@@ -9152,6 +9212,7 @@ export async function restartFlair(port: number, dataDir: string, deps: RestartF
             execFileSync("systemctl", args, { stdio: "pipe", timeout: args[1] === "restart" ? STARTUP_TIMEOUT_MS * 2 : 30_000 });
           },
           waitHealthy: () => waitForHealth(port, DEFAULT_ADMIN_USER, process.env.HDB_ADMIN_PASSWORD ?? "", STARTUP_TIMEOUT_MS),
+          afterHealthy: (mainPid) => verifyHttpListenerOwnershipAfterStart(port, dataDir, mainPid),
           unitState: systemdUserUnitState,
           cwdOf: (pid) => {
             try {

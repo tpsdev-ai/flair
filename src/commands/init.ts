@@ -101,6 +101,7 @@ export type InitCli = {
   shouldShowInlineSecretWarning: (...args: any[]) => any;
   verifyAuditLog: (...args: any[]) => any;
   verifySemanticSearch: (...args: any[]) => any;
+  verifyHttpListenerOwnershipAfterStart: (...args: any[]) => any;
   waitForHealth: (...args: any[]) => any;
   writeDaemonSidecar: (...args: any[]) => any;
   registerInitLaunchdService: (...args: any[]) => any;
@@ -388,6 +389,10 @@ function verifySemanticSearch(...args: any[]): any {
 
 function waitForHealth(...args: any[]): any {
   return cli.waitForHealth(...args);
+}
+
+function verifyHttpListenerOwnershipAfterStart(...args: any[]): any {
+  return cli.verifyHttpListenerOwnershipAfterStart(...args);
 }
 
 function writeDaemonSidecar(...args: any[]): any {
@@ -1422,6 +1427,7 @@ addAdminPassOptions(
       console.log("Waiting for Harper health check...");
       await waitForHealth(httpPort, adminUser, adminPass, STARTUP_TIMEOUT_MS,
         () => attributeBeforeCredential(httpPort, httpBind.host));
+      await verifyHttpListenerOwnershipAfterStart(httpPort, dataDir, ownChild?.pid ?? null);
       console.log("Harper is healthy ✓");
 
       // flair#763: the socket now exists — apply its file mode (+ chgrp for the

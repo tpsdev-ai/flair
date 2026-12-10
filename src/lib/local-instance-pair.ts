@@ -65,6 +65,7 @@
  */
 import { harperPortValue } from "./harper-port-value.js";
 import { isHarperProcessCommandLine } from "./daemon-liveness.js";
+import type { HttpListenerStep } from "./http-listener-owner.js";
 import { readProcessBirth, readTcpListenerPids, LISTENER_VISIBILITY_REMEDY, type BirthRead, type ListenerRead } from "./listener-table.js";
 import { defaultReadProcessCmdline } from "./upgrade-exec-path.js";
 
@@ -73,8 +74,8 @@ const LOCAL_HTTP_BIND_HOSTS = ["127.0.0.1", "localhost", "0.0.0.0", "[::]", ""];
 
 /** The outcome of {@link proveLocalInstancePair}. */
 export type LocalInstancePairProof =
-  | { kind: "proven"; httpPort: number }
-  | { kind: "unproven"; status: number | null; detail: string; remedy?: string; reason?: "listener-table-unavailable" };
+  | { kind: "proven"; httpPort: number; httpListener?: HttpListenerStep }
+  | { kind: "unproven"; status: number | null; detail: string; remedy?: string; reason?: "listener-table-unavailable"; httpListener?: HttpListenerStep };
 
 export class IncompleteInstancePairError extends Error {
   readonly reason: { kind: "one-sided"; supplied: "HTTP" | "ops"; missing: "HTTP" | "ops" };
@@ -178,17 +179,26 @@ export async function proveLocalInstancePair(
   // 3. One process listens on the HTTP port, with a recognized Harper command
   // line, not a forwarder's; note its birth identity.
   const httpFirst = observeListener(os, "HTTP", httpPort);
-  if (!("birth" in httpFirst)) return httpFirst;
+  if (!("birth" in httpFirst)) return { ...httpFirst, httpListener: httpStepFromRefusal(httpFirst, httpPort) };
   const first = { ops: opsFirst, http: httpFirst };
   const notHarper = first.http.pid === first.ops.pid ? null : harperListenerRefusal(os, first.http.pid, "HTTP", httpPort);
-  if (notHarper !== null) return notHarper;
+  if (notHarper !== null) {
+    return {
+      ...notHarper,
+      httpListener: { kind: "foreign", port: httpPort, holderPids: [first.http.pid], ownPid: first.ops.pid },
+    };
+  }
 
   // 4. They are one pid.
   if (first.ops.pid !== first.http.pid) {
-    return unproven(
-      `the process listening on ops port ${opsPort} is ${first.ops.pid} and the process listening on HTTP port ` +
-        `${httpPort} is ${first.http.pid}, so they are not the same running instance`,
-    );
+    return {
+      kind: "unproven",
+      status: null,
+      detail:
+        `the process listening on ops port ${opsPort} is ${first.ops.pid} and the process listening on HTTP port ` +
+          `${httpPort} is ${first.http.pid}, so they are not the same running instance`,
+      httpListener: { kind: "foreign", port: httpPort, holderPids: [first.http.pid], ownPid: first.ops.pid },
+    };
   }
 
   // 5. Nothing changed since steps 1 and 3: the same pid and birth on both ports.
@@ -207,7 +217,7 @@ export async function proveLocalInstancePair(
       );
     }
   }
-  return { kind: "proven", httpPort };
+  return { kind: "proven", httpPort, httpListener: { kind: "own", pid: first.ops.pid } };
 }
 
 /**
@@ -224,11 +234,11 @@ export async function proveLocalInstancePair(
 export function proveLocalHarperListener(httpPort: number, deps: Pick<LocalInstancePairDeps, "osReads"> = {}): LocalInstancePairProof {
   const os: InstancePairOsReads = { ...DEFAULT_OS_READS, ...osReadsForTests, ...deps.osReads };
   const first = observeListener(os, "HTTP", httpPort);
-  if (!("birth" in first)) return first;
+  if (!("birth" in first)) return { ...first, httpListener: httpStepFromRefusal(first, httpPort) };
   const notHarper = harperListenerRefusal(os, first.pid, "HTTP", httpPort);
   if (notHarper !== null) return notHarper;
   const second = observeListener(os, "HTTP", httpPort);
-  if (!("birth" in second)) return second;
+  if (!("birth" in second)) return { ...second, httpListener: httpStepFromRefusal(second, httpPort) };
   if (first.birth !== second.birth) {
     return {
       kind: "unproven",
@@ -238,7 +248,22 @@ export function proveLocalHarperListener(httpPort: number, deps: Pick<LocalInsta
       remedy: RESTARTING_REMEDY,
     };
   }
-  return { kind: "proven", httpPort };
+  return { kind: "proven", httpPort, httpListener: { kind: "own", pid: first.pid } };
+}
+
+/** Map a listener observation's refusal to the HTTP-port step the doctor check reports. */
+function httpStepFromRefusal(proof: LocalInstancePairProof, port: number): HttpListenerStep {
+  if (proof.kind === "unproven" && proof.reason === "listener-table-unavailable") {
+    return { kind: "unavailable", reason: proof.detail, remedy: proof.remedy };
+  }
+  if (proof.kind === "unproven" && proof.detail.includes("shows no process")) {
+    return { kind: "no-listener", port };
+  }
+  return {
+    kind: "unavailable",
+    reason: proof.kind === "unproven" ? proof.detail : "the HTTP-port listener could not be attributed",
+    remedy: proof.kind === "unproven" ? proof.remedy : undefined,
+  };
 }
 
 /** What to do when a listener changed under the check. */

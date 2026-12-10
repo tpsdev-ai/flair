@@ -18,6 +18,7 @@ import { checkGlobalBinOnPath, resolveNpmGlobalPrefix } from "../install/global-
 import { adminPassSource, buildEd25519Auth, defaultAdminPassPath, defaultKeysDir, requestTarget, requestUrl, resolveAdminUser, resolveKeyPath, resolveLocalAdminPass } from "../lib/auth-resolve.js";
 import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { proveLocalHarperListener, type LocalInstancePairProof } from "../lib/local-instance-pair.js";
+import type { HttpListenerStep } from "../lib/http-listener-owner.js";
 import { AGENT_ID_RULE, isValidAgentId } from "../lib/agent-id-rule.js";
 import { agentHomeEndpoint, readAgentHomeRows, resolveTargetInstanceIdentity } from "../lib/agent-home.js";
 import { describeInstructionEventImpostors, readInstructionEventTables } from "../lib/instruction-event-doctor.js";
@@ -154,9 +155,9 @@ export type DoctorCli = {
  * `verifyDoctorRosterInstance` returns it.
  */
 type DoctorProbedRead =
-  | { kind: "run"; opsPort: number }
+  | { kind: "run"; opsPort: number; httpListener?: HttpListenerStep }
   /** `credentialRefused`: the ops endpoint refused the admin credential, so the pair was never checked (flair#2526). */
-  | { kind: "not-run"; reason: string; remedy: string; credentialRefused?: true };
+  | { kind: "not-run"; reason: string; remedy: string; credentialRefused?: true; httpListener?: HttpListenerStep };
 
 /**
  * The admin credential doctor resolved for those four reads, and the target it
@@ -1568,6 +1569,7 @@ program
       keyAgentIds,
       agentFlag: typeof opts.agent === "string" ? opts.agent : undefined,
       workerThreads,
+      httpListenerOwner: probed.read?.httpListener ?? null,
     };
     const catalogBefore = runDoctorChecks(doctorCtx, { catalogIds: doctorCatalogIds });
     // flair#1834 PR-H: a hook file on disk IS the wiring — the same rule the

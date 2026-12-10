@@ -1,0 +1,143 @@
+import { describe, expect, test } from "bun:test";
+import {
+  decideHttpListenerOwner,
+  formatHttpListenerOwnerMessage,
+  type HttpListenerEndpoint,
+  type HttpListenerOwnerIo,
+} from "../../src/lib/http-listener-owner.ts";
+import { LSOF_PATH, type AbsoluteToolIo } from "../../src/lib/listener-table.ts";
+
+const PORT = 19926;
+const ENDPOINT: HttpListenerEndpoint = { host: "127.0.0.1", port: PORT };
+const OWN = 1111;
+const FOREIGN = 2222;
+
+function procRow(pid: number, inode: string): string {
+  return `  0: 0100007F:${PORT.toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 ${inode} 1 0 1 0 0`;
+}
+
+/** Linux io: LISTEN rows on PORT, one socket inode per pid. */
+function linuxIo(pids: number[], opts: { extraInode?: string } = {}): HttpListenerOwnerIo {
+  const inodes = new Map(pids.map((pid, index) => [pid, String(100 + index)]));
+  const rows = pids.map((pid) => procRow(pid, inodes.get(pid)!));
+  if (opts.extraInode) rows.push(procRow(9999, opts.extraInode));
+  const table = ["  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode", ...rows].join("\n");
+  const io: Partial<AbsoluteToolIo> = {
+    platform: "linux",
+    readFile(path: string): string {
+      if (path === "/proc/net/tcp") return table;
+      if (path === "/proc/net/tcp6") return "  sl  local_address rem_address   st";
+      throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+    },
+    readDir(path: string): string[] {
+      if (path === "/proc") return ["1", ...pids.map(String)];
+      const match = /^\/proc\/([0-9]+)\/fd$/.exec(path);
+      if (match && inodes.has(Number(match[1]))) return ["3"];
+      throw Object.assign(new Error("no fd"), { code: "ENOENT" });
+    },
+    readLink(path: string): string {
+      const match = /^\/proc\/([0-9]+)\/fd\/3$/.exec(path);
+      if (match && inodes.has(Number(match[1]))) return `socket:[${inodes.get(Number(match[1]))}]`;
+      throw Object.assign(new Error("no link"), { code: "ENOENT" });
+    },
+  };
+  return io;
+}
+
+/** Non-Linux io: lsof -Fptn output, one socket per pid. */
+function lsofIo(pids: number[], output?: string): HttpListenerOwnerIo {
+  const text = output ?? pids.map((pid) => `p${pid}\ntIPv4\nn127.0.0.1:${PORT}\n`).join("");
+  return {
+    platform: "darwin",
+    run(file: string): string {
+      if (file !== LSOF_PATH) throw Object.assign(new Error("not found"), { code: "ENOENT" });
+      return text;
+    },
+  };
+}
+
+function lsofEmpty(): HttpListenerOwnerIo {
+  return {
+    platform: "darwin",
+    run(): string {
+      throw Object.assign(new Error("no matches"), { status: 1, stdout: "" });
+    },
+  };
+}
+
+function lsofToolError(): HttpListenerOwnerIo {
+  return {
+    platform: "darwin",
+    run(): string {
+      throw Object.assign(new Error("lsof missing"), { code: "ENOENT" });
+    },
+  };
+}
+
+const refusingConnect = async () => false;
+const acceptingConnect = async () => true;
+
+describe("flair#3324 — the HTTP endpoint's owner decides", () => {
+  test("own pid only is OK on the Linux reader", async () => {
+    const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...linuxIo([OWN]), connect: refusingConnect });
+    expect(verdict.kind).toBe("own");
+    if (verdict.kind === "own") expect(verdict.foreign).toEqual([]);
+  });
+
+  test("own pid only is OK on the lsof reader", async () => {
+    const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...lsofIo([OWN]), connect: refusingConnect });
+    expect(verdict.kind).toBe("own");
+  });
+
+  test("a foreign pid only is a mismatch naming the holder", async () => {
+    for (const io of [linuxIo([FOREIGN]), lsofIo([FOREIGN])]) {
+      const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...io, connect: refusingConnect });
+      expect(verdict).toEqual({ kind: "foreign", port: PORT, holderPids: [FOREIGN], ownPid: OWN });
+    }
+  });
+
+  test("own plus a foreign listener is OK and reports the foreign socket", async () => {
+    for (const io of [linuxIo([OWN, FOREIGN]), lsofIo([OWN, FOREIGN])]) {
+      const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...io, connect: refusingConnect });
+      expect(verdict.kind).toBe("own");
+      if (verdict.kind === "own") expect(verdict.foreign.map((s) => s.pid)).toEqual([FOREIGN]);
+    }
+  });
+
+  test("an empty lsof result is no listener; a missing lsof is unavailable", async () => {
+    const empty = await decideHttpListenerOwner(ENDPOINT, OWN, { ...lsofEmpty(), connect: refusingConnect });
+    expect(empty.kind).toBe("no-listener");
+    const errored = await decideHttpListenerOwner(ENDPOINT, OWN, { ...lsofToolError(), connect: refusingConnect });
+    expect(errored.kind).toBe("unavailable");
+    if (errored.kind === "unavailable") expect(errored.reason).toContain("does not exist");
+  });
+
+  test("a line the reader cannot attribute is unavailable, even alongside own", async () => {
+    for (const io of [linuxIo([OWN], { extraInode: "999" }), lsofIo([OWN], `p${OWN}\ntIPv4\nn127.0.0.1:${PORT}\npnot-a-pid\n`)]) {
+      const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...io, connect: refusingConnect });
+      expect(verdict.kind).toBe("unavailable");
+    }
+  });
+
+  test("a successful connect with zero attributed pids is unavailable, never no listener", async () => {
+    for (const io of [linuxIo([]), lsofEmpty()]) {
+      const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...io, connect: acceptingConnect });
+      expect(verdict.kind).toBe("unavailable");
+    }
+  });
+
+  test("an unreadable own pid is unavailable, never a mismatch", async () => {
+    for (const io of [linuxIo([OWN]), lsofIo([OWN])]) {
+      const verdict = await decideHttpListenerOwner(ENDPOINT, null, { ...io, connect: refusingConnect });
+      expect(verdict.kind).toBe("unavailable");
+    }
+  });
+
+  test("the start message names the holder and the remedy", async () => {
+    const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...lsofIo([FOREIGN]), connect: refusingConnect });
+    const message = formatHttpListenerOwnerMessage(verdict, { dataDir: "/data", commandFor: () => "/usr/bin/node server.js" });
+    expect(message).toContain(`HTTP port ${PORT} is held by process ${FOREIGN}`);
+    expect(message).toContain(`this instance's Harper (pid ${OWN})`);
+    expect(message).toContain("flair restart");
+  });
+});

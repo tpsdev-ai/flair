@@ -54,6 +54,7 @@ export type ServiceCli = {
   restartFlair: (...args: any[]) => any;
   removeStaleSidecarIfConfirmedDead: (...args: any[]) => any;
   stampEngineVersionIfRunning: (...args: any[]) => any;
+  verifyHttpListenerOwnershipAfterStart: (...args: any[]) => any;
   waitForHealth: (...args: any[]) => any;
   waitForProcessExit: (...args: any[]) => any;
   writeDaemonSidecar: (...args: any[]) => any;
@@ -209,6 +210,10 @@ function stampEngineVersionIfRunning(...args: any[]): any {
 
 function waitForHealth(...args: any[]): any {
   return cli.waitForHealth(...args);
+}
+
+function verifyHttpListenerOwnershipAfterStart(...args: any[]): any {
+  return cli.verifyHttpListenerOwnershipAfterStart(...args);
 }
 
 function recordManagedStartSidecar(...args: any[]): any {
@@ -684,6 +689,17 @@ program
 
     try {
       await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+    } catch {
+      console.error("❌ Flair failed to start within timeout. Check logs in " + join(dataDir, "harper.log"));
+      process.exit(1);
+    }
+    try {
+      await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
+    } catch (err: any) {
+      console.error(`❌ ${err?.message ?? err}`);
+      process.exit(1);
+    }
+    try {
       readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture on the freshly-created socket
       stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
       if (existsSync(skillSeedPendingPath(dataDir))) {

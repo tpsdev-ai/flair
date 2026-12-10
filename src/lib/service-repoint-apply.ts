@@ -296,6 +296,8 @@ export interface LinuxRestartDeps {
   systemctl: (args: string[]) => void;
   /** Wait until the instance answers again. */
   waitHealthy: () => Promise<void>;
+  /** After the wait, confirm the configured HTTP endpoint is held by the restarted unit's main process. */
+  afterHealthy?: (mainPid: number | null) => Promise<void>;
   unitState: (unitName: string) => SystemdUnitManagerState | null;
   /** The resolved working directory of a live process, or null. */
   cwdOf: (pid: number) => string | null;
@@ -335,6 +337,7 @@ export async function restartOnLinux(d: LinuxRestartDeps): Promise<"systemd" | "
   d.systemctl(["--user", "daemon-reload"]);
   d.systemctl(["--user", "restart", plan.unit]);
   await d.waitHealthy();
+  await d.afterHealthy?.(d.unitMainPid(plan.unit, "user"));
   const problem = restartedUnitProblem(plan.unit, s.pid, d.unitState(plan.unit), d.cwdOf, d.samePath);
   if (problem) throw new Error(`restarted ${plan.unit} through systemd, but ${problem}`);
   return "systemd";

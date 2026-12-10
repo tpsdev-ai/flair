@@ -137,6 +137,8 @@ export interface DaemonEvidence {
   pidLiveness: PidLiveness | null;
   identity: IdentityResult;
   health: HealthResult;
+  /** Holder sentence for the pre-start disagreement branch, when the listener table attributes the port. */
+  holderDetail?: string;
 }
 
 /** Rendering context only — never consulted for the verdict. */
@@ -181,9 +183,9 @@ export function classifyDaemonState(ev: DaemonEvidence, ctx: DaemonContext): Dae
     if (healthIndicatesListener(ev.health)) {
       return {
         state: "DISAGREEMENT",
-        detail: pid === null
+        detail: (pid === null
           ? `a process is serving port ${ctx.port}, but no pid is recorded under ${ctx.dataDir}`
-          : `a process is serving port ${ctx.port}, but the recorded pid ${pid} is not alive`,
+          : `a process is serving port ${ctx.port}, but the recorded pid ${pid} is not alive`) + (ev.holderDetail ?? ""),
       };
     }
     return {
