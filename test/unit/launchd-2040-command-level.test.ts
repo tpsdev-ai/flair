@@ -870,6 +870,22 @@ describe("flair#2040 — init never unloads a serving legacy job it cannot repla
   );
 
   test.skipIf(!isDarwin)(
+    "start leg rejects a foreign holder without falling back to a direct start",
+    async () => {
+      writeFileSync(fx.plistPath, passFilePlist(fx.label));
+      markLoaded(fx.label, null); // loaded but idle: the start leg boots it
+
+      const { result } = await drive("startleg", { dataDir: fx.dataDir, port: fx.port, foreignOwnerPort: fx.port });
+
+      expect(result.started).toBe(false); // whole result printed on failure
+      expect(result.error).toContain(`HTTP port ${fx.port} is held by process 999999`);
+      // No direct-start notice: the typed error reached the caller.
+      expect(stubStarts().length).toBeLessThanOrEqual(1);
+    },
+    120_000,
+  );
+
+  test.skipIf(!isDarwin)(
     "(d3) the replacement fails to load AFTER the legacy job was unloaded -> the legacy job is restored and verified; both plists as they were",
     async () => {
       const { pid, legacyBytes } = await arrangeServingLegacyJob();
