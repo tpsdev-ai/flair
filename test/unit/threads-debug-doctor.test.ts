@@ -44,7 +44,7 @@ describe("readThreadsDebug and threadsDebugCheck", () => {
     expect(check.status).toBe("fail");
     expect(check.detail).toContain(file);
     expect(check.detail).toContain("flair doctor --fix");
-    expect(check.detail).toContain("restart Flair to apply it");
+    expect(check.detail).toContain("restart Flair to apply it unless the launch configuration sets threads.debug to another value");
   });
 
   test("threads.debug: false reads as boolean false and passes", () => {
@@ -75,6 +75,8 @@ describe("readThreadsDebug and threadsDebugCheck", () => {
     const check = threadsDebugCheck(dir);
     expect(check.status).toBe("fail");
     expect(check.detail).toContain("a mapping");
+    expect(check.detail).toContain("edit the file so threads.debug is false or absent, then restart Flair to apply it unless the launch configuration sets threads.debug to another value");
+    expect(check.detail).not.toContain("flair doctor --fix");
   });
 
   test("a string under debug: fails, never reads as absent", () => {

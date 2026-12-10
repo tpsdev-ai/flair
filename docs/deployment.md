@@ -68,7 +68,7 @@ subscriptions.
 The launchd launcher starts Harper with `THREADS_DEBUG=false` and without
 `DEV_MODE`. `flair doctor` reports a saved `threads.debug: true` in
 `<data-dir>/harper-config.yaml` and names `flair doctor --fix`, which sets that
-key to `false`. A restart applies it unless the launch configuration's `HARPER_SET_CONFIG` sets `threads.debug` itself; the configurations Flair generates omit it or set it to `false`. Any other value is reported with a manual remedy: edit the file so `threads.debug` is `false` or absent, then restart Flair. A configuration that cannot be read
+key to `false`. A restart applies it under the launch configurations Flair generates, whose `HARPER_SET_CONFIG` omits `threads` (older plists) or sets `threads.debug` to `false`; a `HARPER_SET_CONFIG` or `HARPER_CONFIG` set by hand that names `threads.debug` overrides the file. Any other non-`null` value is reported with a manual remedy: edit the file so `threads.debug` is `false` or absent, then restart Flair. A configuration that cannot be read
 reports the setting as unverified.
 
 ---

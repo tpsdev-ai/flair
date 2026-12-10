@@ -10,7 +10,10 @@
  *
  * `flair doctor --fix` sets that one key to `false` by editing the file in
  * place: the rest of the file is left byte-for-byte as it was. Harper applies
- * the setting on its next start when the launch configuration's HARPER_SET_CONFIG does not set threads.debug; the configurations Flair generates omit it or set it to false.
+ * the setting on its next start under the launch configurations Flair
+ * generates, whose HARPER_SET_CONFIG omits threads or sets threads.debug to
+ * false; a launch configuration set by hand that names threads.debug
+ * (HARPER_SET_CONFIG or HARPER_CONFIG) overrides the file.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -106,13 +109,13 @@ export function threadsDebugCheck(dataDir: string): ThreadsDebugCheck {
   if (value.kind === "boolean" && value.value === true) {
     return {
       status: "fail",
-      detail: `${path} sets threads.debug to true; run flair doctor --fix, then restart Flair to apply it`,
+      detail: `${path} sets threads.debug to true; run flair doctor --fix, then restart Flair to apply it unless the launch configuration sets threads.debug to another value`,
     };
   }
   if (value.kind === "other") {
     return {
       status: "fail",
-      detail: `${path} sets threads.debug to ${describeValue(value.value)}; edit the file so threads.debug is false or absent, then restart Flair to apply it`,
+      detail: `${path} sets threads.debug to ${describeValue(value.value)}; edit the file so threads.debug is false or absent, then restart Flair to apply it unless the launch configuration sets threads.debug to another value`,
     };
   }
   return {
@@ -176,7 +179,7 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   } catch {
     return { changed: false, path, message: `${path} could not be written`, error: "write-failed" };
   }
-  return { changed: true, path, message: `Set threads.debug to false in ${path}; a restart applies it.` };
+  return { changed: true, path, message: `Set threads.debug to false in ${path}; a restart applies it unless the launch configuration sets threads.debug to another value.` };
 }
 
 /**

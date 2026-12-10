@@ -3,11 +3,12 @@
 // says threads.debug is on.
 //
 // The scenario the fix addresses: an EXISTING install whose harper-config.yaml
-// carries threads.debug: true. The launcher is spawned exactly as launchd
-// spawns it (sh <launcher> <admin-pass-file> <node> <harper entry>), with an
+// carries threads.debug: true. The launcher is spawned through sh with the
+// arguments Flair's plist passes (sh <launcher> <admin-pass-file> <node>
+// <harper entry>; the plist runs the launcher path directly), with an
 // inherited environment that carries THREADS_DEBUG=true and DEV_MODE=true and a
 // HARPER_SET_CONFIG without a threads key — the form older Flair plists carry.
-// The launcher must drop both and exec Harper; the readback of the running
+// The launcher must set THREADS_DEBUG=false, unset DEV_MODE and exec Harper; the readback of the running
 // instance's configuration must show threads.debug false.
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -133,7 +134,7 @@ test(
       MQTT_NETWORK_PORT: "null",
       MQTT_NETWORK_SECUREPORT: "null",
       MQTT_WEBSOCKET: "false",
-      FLAIR_TEST_ALLOW_BUN_HARPER: "spawn the launcher script exactly as launchd does, to verify a real Harper boots with the thread debugger off",
+      FLAIR_TEST_ALLOW_BUN_HARPER: "spawn the launcher script with the plist's arguments, to verify a real Harper boots with the thread debugger off",
     };
 
     child = spawn("sh", [LAUNCHER, adminPassFile, NODE_BIN, HARPER_BIN], {
