@@ -1,0 +1,1 @@
+- **Local `/Health` readiness polling does not follow redirects and stops at its deadline.** A redirect from `/Health` counts as not ready, and no other endpoint is contacted. The pre-request check, each request and each wait between requests end when the time limit does.
