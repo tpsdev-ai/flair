@@ -216,8 +216,15 @@ function setupFixture(port: number): Fixture {
     [
       `import { chmodSync } from "node:fs";`,
       `import { initLaunchdExitCode, repairLaunchdManagement, registerInitLaunchdService, setLaunchdMigrationLintForTests, startFlairProcess } from "./src/cli.ts";`,
+      `import { setHttpListenerOwnerReadForTests } from "./src/lib/http-listener-owner.ts";`,
       `const [what, arg] = process.argv.slice(2);`,
       `const input = JSON.parse(arg);`,
+      // A one-shot foreign listener: the new job's ownership check fails, then the
+      // restore leg sees the real listener table (the reloaded legacy job).
+      `if (input.foreignOwnerPort) setHttpListenerOwnerReadForTests(() => {`,
+      `  setHttpListenerOwnerReadForTests(null);`,
+      `  return { kind: "sockets", sockets: [{ port: input.foreignOwnerPort, pid: 999999, address: "127.0.0.1", family: 4 }] };`,
+      `});`,
       // A migration lint that THROWS instead of answering (flair#2040 r8).
       // `lockDirBeforeThrow` makes that directory read-only first, so putting a
       // plist in it back afterwards fails (flair#2078).
@@ -880,6 +887,28 @@ describe("flair#2040 — init never unloads a serving legacy job it cannot repla
       expect(mutatingCalls()).toContain(`bootstrap ${GUI} ${legacyPlistPath()}`);
       const legacyPid = Number(readFileSync(join(fx.state, "pid", LEGACY_LAUNCHD_LABEL), "utf-8"));
       expect(hdbPid()).toBe(legacyPid);
+      expect(await healthy()).toBe(true);
+    },
+    120_000,
+  );
+
+  test.skipIf(!isDarwin)(
+    "migration restores after owner mismatch",
+    async () => {
+      const { pid, legacyBytes } = await arrangeServingLegacyJob();
+      const input: any = initInput();
+      input.foreignOwnerPort = fx.port;
+
+      const { result } = await drive("init", input);
+
+      expect(result).toMatchObject({ kind: "restored" }); // whole result printed on failure
+      const text = result.lines.map((l: any) => l.text).join("\n");
+      expect(text).toContain("failed after the legacy job was unloaded");
+      expect(text).toContain(`Restored: the legacy job ${LEGACY_LAUNCHD_LABEL} is loaded again and serving`);
+      expect(signals()).toContain(`SIGTERM ${pid}`);
+      expect(readFileSync(legacyPlistPath(), "utf-8")).toBe(legacyBytes);
+      expect(existsSync(fx.plistPath)).toBe(false);
+      expect(mutatingCalls()).toContain(`bootstrap ${GUI} ${legacyPlistPath()}`);
       expect(await healthy()).toBe(true);
     },
     120_000,
