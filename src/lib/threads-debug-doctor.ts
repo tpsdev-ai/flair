@@ -181,10 +181,16 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   return { changed: true, path, message: `Set threads.debug to false in ${path}; a restart applies it unless the launch configuration sets threads.debug to another value.` };
 }
 
-/** Whether `--fix` can rewrite the saved `threads.debug: true` in `path`. */
+/**
+ * Whether `--fix` can rewrite the saved `threads.debug: true` in `path`: the
+ * same edit and re-parse check `fixThreadsDebug` runs before it writes.
+ */
 function fixCanEdit(path: string): boolean {
   try {
-    return setThreadsDebugFalse(readFileSync(path, "utf-8")) !== null;
+    const next = setThreadsDebugFalse(readFileSync(path, "utf-8"));
+    if (next === null) return false;
+    const reparsed = threadsDebugValue(parseYaml(next));
+    return reparsed.kind === "boolean" && reparsed.value === false;
   } catch {
     return false;
   }

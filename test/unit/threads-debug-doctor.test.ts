@@ -55,6 +55,14 @@ describe("readThreadsDebug and threadsDebugCheck", () => {
     expect(check.detail).toContain(file);
   });
 
+  test("a file with no threads section reads threads.debug as absent and passes", () => {
+    const { dir, file } = fixture("rootPath: /fixture\nhttp:\n  port: 9926\n");
+    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: { kind: "absent" } });
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("ok");
+    expect(check.detail).toContain(file);
+  });
+
   test("an absent threads.debug passes", () => {
     const { dir } = fixture("rootPath: /fixture\nhttp:\n  port: 9926\nthreads:\n  count: null\n");
     expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: { kind: "absent" } });
@@ -81,23 +89,53 @@ describe("readThreadsDebug and threadsDebugCheck", () => {
   });
 
   test("a string under debug: fails, never reads as absent", () => {
-    const { dir } = fixture("threads:\n  debug: \"true\"\n");
+    const { dir, file } = fixture("threads:\n  debug: \"true\"\n");
     const read = readThreadsDebug(dir);
     expect(read.kind).toBe("ok");
     if (read.kind === "ok") expect(read.value.kind).toBe("other");
     const check = threadsDebugCheck(dir);
     expect(check.status).toBe("fail");
     expect(check.detail).toContain("a string");
+    expect(check.detail).toContain(file);
+    expect(check.detail).toContain("edit the file so threads.debug is false or absent, then restart Flair to apply it unless the launch configuration sets threads.debug to another value");
   });
 
   test("a number under debug: fails, never reads as absent", () => {
-    const { dir } = fixture("threads:\n  debug: 9229\n");
+    const { dir, file } = fixture("threads:\n  debug: 9229\n");
     const read = readThreadsDebug(dir);
     expect(read.kind).toBe("ok");
     if (read.kind === "ok") expect(read.value.kind).toBe("other");
     const check = threadsDebugCheck(dir);
     expect(check.status).toBe("fail");
     expect(check.detail).toContain("a number");
+    expect(check.detail).toContain(file);
+    expect(check.detail).toContain("edit the file so threads.debug is false or absent, then restart Flair to apply it unless the launch configuration sets threads.debug to another value");
+  });
+
+  test("a debug: true line inside a multi-line string gets the manual remedy, not --fix", () => {
+    const { dir, file } = fixture("threads:\n  note: \"sample\n  debug: true\n  \"\n  debug: true\n");
+    expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: { kind: "boolean", value: true } });
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain(file);
+    expect(check.detail).toContain("in a form flair doctor --fix does not edit; edit the file so threads.debug is false or absent, then restart Flair to apply it unless the launch configuration sets threads.debug to another value");
+    expect(check.detail).not.toContain("run flair doctor --fix");
+    const before = readFileSync(file, "utf-8");
+    expect(fixThreadsDebug(dir).changed).toBe(false);
+    expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+
+  test("a list under debug: fails with the file and the manual remedy, never reads as absent", () => {
+    const { dir, file } = fixture("threads:\n  debug: [true]\n");
+    const read = readThreadsDebug(dir);
+    expect(read.kind).toBe("ok");
+    if (read.kind === "ok") expect(read.value.kind).toBe("other");
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain("a list");
+    expect(check.detail).toContain(file);
+    expect(check.detail).toContain("edit the file so threads.debug is false or absent, then restart Flair to apply it unless the launch configuration sets threads.debug to another value");
+    expect(check.detail).not.toContain("flair doctor --fix");
   });
 
   test("a missing file and an unreadable file are unverified warnings, never failures", () => {
