@@ -559,6 +559,20 @@ describe("the launch-site guard", () => {
     ])).toEqual([]);
   });
 
+  test("the direct launch's config and env, and the launchd argument, are built by their inner builders", () => {
+    const configCall = 'config: buildInitDirectConfig({\n            rootPath: dataDir,\n            http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },\n            operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),\n          }),';
+    const configObject = 'config: {\n            rootPath: dataDir,\n            http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },\n            operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),\n          },';
+    const launchdCall = 'const setConfig = initHarperSetConfig(buildInitLaunchdConfig({\n            rootPath: dataDir,\n            http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },\n            operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),\n          }));';
+    const launchdObject = 'const setConfig = initHarperSetConfig({\n            rootPath: dataDir,\n            http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },\n            operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),\n          });';
+    const cases: [string, (init: string, cli: string) => [string, string], string][] = [
+      ["config without buildInitDirectConfig", (init, cli) => [edit(init, configCall, configObject), cli], "the direct launch's config is not a direct call to buildInitDirectConfig"],
+      ["env without buildInitDirectEnv", (init, cli) => [edit(init, "env: buildInitDirectEnv({", "env: ({"), cli], "the direct launch's env is not a direct call to buildInitDirectEnv"],
+      ["launchd argument without buildInitLaunchdConfig", (init, cli) => [edit(init, launchdCall, launchdObject), cli], "initHarperSetConfig's argument is not a direct call to buildInitLaunchdConfig"],
+      ["local declaration instead of the import", (init, cli) => [`${init}\nfunction buildInitDirectEnv() {}\n`, cli], "buildInitDirectEnv is not declared only by its import from ../lib/init-launch-auth.js"],
+    ];
+    expect(unflagged(cases)).toEqual([]);
+  });
+
   test("the launch-site check reads its repoRoot, and the authentication block refuses another checkout", () => {
     const root = mkdtempSync(join(tmpdir(), "flair-s0-repo-"));
     try {
