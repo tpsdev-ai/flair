@@ -26,6 +26,8 @@
  *       naming the path;
  *   (i) the same entry whose path does not exist renders a failure line
  *       naming the path;
+ *   (i2) a file URL entry that does not resolve to a path renders a failure
+ *       line and doctor still reaches its summary;
  *   (j) an entry carrying a control character is printed escaped, never raw;
  *   (k) a HELD spec (range, not pinned) reports ok-with-hold, moves nothing,
  *       counts no fix, and prints a warn icon;
@@ -430,6 +432,19 @@ describe("doctor — pi wiring check", () => {
     expect(out).toMatch(/✗ pi:/);
     expect(out).toContain(extPath);
     expect(out).toContain("does not exist");
+    expect(issueCount(out)).toBe(issueCount(baseline.out) + 1);
+  }, 30_000);
+
+  test("(i2) a file URL entry that does not resolve to a path renders a failure line and doctor still reaches its summary", async () => {
+    const baseline = await getPlainBaseline();
+    const home = makeHome();
+    // An encoded "/" makes fileURLToPath throw under Node and Bun alike; the
+    // entry names pi-flair so doctor reads it as pi's extension-path wiring.
+    const entry = `file://${join(home, "pi-flair%2Fdist", "index.js")}`;
+    writePiSettings(home, { extensions: [entry] });
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort);
+    expect(lineContaining(out, "pi: wired via")).toContain("not a valid file path");
     expect(issueCount(out)).toBe(issueCount(baseline.out) + 1);
   }, 30_000);
 

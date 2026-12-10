@@ -1225,6 +1225,10 @@ export interface PiFlairWiringReport {
   /** extension-path wiring only: does the resolved file exist? A dangling
    *  path is a broken wiring pi skips silently. */
   extensionPathExists?: boolean;
+  /** extension-path wiring only: the entry does not resolve to a file path
+   *  (e.g. a file URL with a malformed percent-escape); extensionPathExists
+   *  is then false. */
+  extensionPathInvalid?: boolean;
   /** flair#1346 trap instances: npm: pi-flair specs under `extensions`,
    *  by file. Reported independently of `wired` — a correct packages entry
    *  does not launder a decoy that will mislead the next editor. */
@@ -1280,7 +1284,13 @@ export function checkPiFlairWiring(homeDir: string, cwd?: string): PiFlairWiring
       report.wiredVia = "extension-path";
       report.wiredIn = file.path;
       report.spec = entry;
-      report.extensionPathExists = existsSync(resolvePiExtensionPath(entry, homeDir, file.baseDir));
+      try {
+        report.extensionPathExists = existsSync(resolvePiExtensionPath(entry, homeDir, file.baseDir));
+      } catch {
+        // An entry that does not resolve to a file path names no file.
+        report.extensionPathExists = false;
+        report.extensionPathInvalid = true;
+      }
     }
   }
 

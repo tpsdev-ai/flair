@@ -1631,7 +1631,7 @@ program
           if (piReport.wired) {
             const viaPath = piReport.wiredVia === "extension-path";
             if (viaPath && piReport.extensionPathExists === false) {
-              console.log(`  ${render.icons.error} pi: wired via ${render.wrap(render.c.dim, escapeTerminalText(piReport.spec!))} in ${render.wrap(render.c.dim, escapeTerminalText(piReport.wiredIn!))}, but that path does not exist`);
+              console.log(`  ${render.icons.error} pi: wired via ${render.wrap(render.c.dim, escapeTerminalText(piReport.spec!))} in ${render.wrap(render.c.dim, escapeTerminalText(piReport.wiredIn!))}, but ${piReport.extensionPathInvalid ? "that entry is not a valid file path" : "that path does not exist"}`);
               issues++;
             } else {
               const pin = viaPath ? piReport.spec : piReport.pinnedVersion ?? piReport.spec;
