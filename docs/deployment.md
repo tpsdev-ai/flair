@@ -67,9 +67,11 @@ subscriptions.
 
 The launchd launcher starts Harper with `THREADS_DEBUG=false` and without
 `DEV_MODE`. `flair doctor` reports a saved `threads.debug: true` in
-`<data-dir>/harper-config.yaml`. For a `debug: true` line under a `threads:`
-block it names `flair doctor --fix`, which rewrites that line to `false`; for
-other forms, such as an inline mapping, it names the manual remedy below, and
+`<data-dir>/harper-config.yaml`. For a `debug: true` line under a plain
+`threads:` line (no inline value, anchor or tag on it) it names
+`flair doctor --fix`, which rewrites that line to `false`; for other forms, such
+as an inline mapping or an anchored `threads: &t`, it names the manual remedy
+below, and
 `--fix` leaves the file unchanged. A restart applies it under the launch
 configurations Flair generates; a launch configuration set by hand that names
 `threads.debug` can override the file. Any non-boolean, non-`null` value is
