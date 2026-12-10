@@ -218,7 +218,7 @@ beforeAll(async () => {
   homeNewline = makeHome("3128-newline", [agentNewline]);
   logDir = mkdtempSync(join(tmpdir(), "flair-3128-fetch-"));
   component = componentWithoutMigrationBoot();
-  harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot });
+  harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot, serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
   for (const url of [new URL(harper.httpURL), new URL(harper.opsURL)]) {
     expect(url.hostname).toBe("127.0.0.1");
     expect(["9925", "9926"]).not.toContain(url.port);

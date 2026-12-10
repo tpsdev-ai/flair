@@ -16,7 +16,7 @@ import { isStartTimeMatch } from "../../src/lib/daemon-liveness.js";
 import { readProcessStartTimeMs } from "../../src/lib/process-start-time.js";
 import { assertFlairDistFresh } from "./dist-freshness.js";
 import { waitForFlairReady } from "./flair-readiness.js";
-import { checkHttpPortOwner, PortInUseError } from "./harper-http-owner.js";
+import { assertSocketOwnerTool, checkHttpPortOwner, PortInUseError } from "./harper-http-owner.js";
 
 // flair#1450: test-harness Harper only. NODE_OPTIONS --require of this file
 // makes the child exit on EPIPE / reparent rather than loop into a multi-GB
@@ -297,9 +297,13 @@ export const HARPER_START_BUDGET_MS = 2 * HARPER_STARTUP_BUDGET_MS;
 export const HARPER_STOP_BUDGET_MS = 30_000;
 
 /**
- * Opt-in: `stopHarper` best-effort copies a helper-owned local install's log
- * directory into this directory before its root is removed; the upload step
- * ignores a missing archive. Unset, the stop is unchanged.
+ * Opt-in: archives logs under `<destination>/<installDir basename>`.
+ * `stopHarper` best-effort copies helper-owned local installs' (`ownsInstallDir`)
+ * `log` directory, then removes the install root unless `keepInstallDir` is set.
+ * A failed `harper run` attempt archives its installDir regardless of ownership;
+ * installation failures are not archived. Non-empty captured output is written
+ * to `process-output.log`, or `process-output-attempt-<n>.log` for a failed run.
+ * A missing archive is ignored; unset, no copy is made.
  */
 export const HARPER_LOG_ARCHIVE_ENV = "FLAIR_HARPER_LOG_ARCHIVE_DIR";
 
@@ -1065,6 +1069,14 @@ export interface StartHarperOptions {
   threads?: number;
   multiWorkerUnsafe?: boolean;
   /**
+   * Leave THREADS_DEBUG unset on the spawned Harper. By default the helper sets
+   * it to "false" so the shared inspector port stays closed; a test that proves
+   * another launch channel turns the debugger off opts out. With this set, an
+   * inherited THREADS_DEBUG is deleted from the spawned environment unless the
+   * caller's own `env` or `serverEnv` sets it.
+   */
+  omitThreadsDebugGuard?: boolean;
+  /**
    * Raw YAML appended to the instance's `harperdb-config.yaml` AFTER `harper
    * install` writes it and BEFORE `harper run` boots (flair#1257 slice 3).
    * Lets a test declare TOP-LEVEL config blocks the installer doesn't write —
@@ -1077,6 +1089,11 @@ export interface StartHarperOptions {
    * if one does, rather than shipping a silently duplicated key.
    */
   appendRootConfigYaml?: string;
+  /**
+   * Test seam: how to decide whether the platform's listener-owner tool (`ss`
+   * on Linux, `lsof` on macOS) is on PATH. Defaults to scanning PATH.
+   */
+  socketOwnerToolOnPath?: (file: string) => boolean;
   /**
    * Reuse this existing directory as ROOTPATH/HOME instead of `mkdtemp`-ing a
    * fresh one. Used by the downgrade-compat test (flair#637) to boot a
@@ -1235,6 +1252,21 @@ export function buildHarperServerEnv(
   return env;
 }
 
+/**
+ * Delete an inherited THREADS_DEBUG from the spawned environment when the
+ * guard is omitted, unless the caller's explicit `env`/`serverEnv` sets it.
+ * Without this, an ambient THREADS_DEBUG in the caller's shell reaches Harper
+ * and can stand in for a launch channel that failed to pin it off.
+ */
+export function omitInheritedThreadsDebug(
+  baseEnv: Record<string, string>,
+  opts: Pick<StartHarperOptions, "env" | "serverEnv">,
+): void {
+  const setByCaller = (record: Record<string, string | undefined> | undefined): boolean =>
+    record !== undefined && Object.prototype.hasOwnProperty.call(record, "THREADS_DEBUG") && record.THREADS_DEBUG !== undefined;
+  if (!setByCaller(opts.env) && !setByCaller(opts.serverEnv)) delete baseEnv.THREADS_DEBUG;
+}
+
 export async function startHarper(opts: StartHarperOptions = {}): Promise<HarperInstance> {
   const raisingBudget = opts.raiseReadinessBudgetFor !== undefined;
   if (raisingBudget && opts.raiseReadinessBudgetFor!.trim().length === 0) {
@@ -1302,6 +1334,9 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
   }
 
   // ── Local mode: spawn Harper from node_modules ────────────────────────────
+  // The HTTP-owner probe needs the platform's listener tool; fail before any
+  // tree or process work rather than spending the readiness budget per start.
+  assertSocketOwnerTool(process.platform, opts.socketOwnerToolOnPath);
   assertFlairDistFresh(cwd);
   // The supplied harperBinDir is held to the same check. The probe-app fixtures
   // set it to the Flair root they link, whose dist/ the app runs.
@@ -1370,8 +1405,9 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
     MQTT_NETWORK_PORT: "null",
     MQTT_NETWORK_SECUREPORT: "null",
     MQTT_WEBSOCKET: "false",
-    THREADS_DEBUG: "false",
+    ...(opts.omitThreadsDebugGuard ? {} : { THREADS_DEBUG: "false" }),
   };
+  if (opts.omitThreadsDebugGuard) omitInheritedThreadsDebug(baseEnv, opts);
   // StartHarperOptions.mqttWebSocket: keep Harper's installed MQTT-over-
   // WebSocket default instead of forcing it off. The TCP/TLS ports stay null.
   if (opts.mqttWebSocket === true) delete baseEnv.MQTT_WEBSOCKET;

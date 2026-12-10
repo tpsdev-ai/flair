@@ -10,6 +10,7 @@ const INIT = pathToFileURL(join(ROOT, "dist/commands/init.js")).href;
 const SPAWN_ATTRIBUTION = pathToFileURL(join(ROOT, "dist/lib/init-spawn-attribution.js")).href;
 const TCP_PROBE = pathToFileURL(join(ROOT, "dist/lib/init-tcp-probe.js")).href;
 const KEEP_ALIVE_CHILD = pathToFileURL(join(ROOT, "test/helpers/keepalive-with-parent.ts")).href;
+const STOP_CHILD_ON_EXIT = pathToFileURL(join(ROOT, "test/helpers/stop-child-on-exit.ts")).href;
 export const HTTP_PORT = 20991;
 export const OPS_PORT = 20990;
 const OWN_PID = 4242;
@@ -23,7 +24,10 @@ interface Event {
   url?: string;
 }
 
-function preparePlain(scenario: Scenario, probePort: number, authenticates: boolean, watch: boolean) {
+function preparePlain(scenario: Scenario, probePort: number, authenticates: boolean, watch: boolean, options: { writePidFile?: boolean; realProcessExit?: boolean; selfMonitor?: boolean } = {}) {
+  const writePidFile = watch || !!options.writePidFile;
+  const realProcessExit = !!options.realProcessExit;
+  const selfMonitor = options.selfMonitor ?? true;
   // "own-relisten" is "own" with --agent; after the health check's request the
   // HTTP port reports another PID.
   const relisten = scenario === "own-relisten";
@@ -77,6 +81,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
     const procRoot = join(${JSON.stringify(home)}, "proc");
     const attribution = await import(${JSON.stringify(SPAWN_ATTRIBUTION)});
     const { keepAliveChildScript } = await import(${JSON.stringify(KEEP_ALIVE_CHILD)});
+    const { stopChildOnExit } = await import(${JSON.stringify(STOP_CHILD_ON_EXIT)});
     const track = attribution.trackInitChild;
     mock.module(${JSON.stringify(SPAWN_ATTRIBUTION)}, () => ({ ...attribution,
       trackInitChild: child => track(child, { platform: ${JSON.stringify(scenario.startsWith("lsof-") ? "darwin" : "linux")}, procRoot }),
@@ -126,8 +131,9 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
         writeFileSync(join(options.env.ROOTPATH, "harper-config.yaml"), "rootPath: " + options.env.ROOTPATH + "\\n");
         queueMicrotask(() => proc.emit("exit", 0));
       } else if (args[1] === "run") {
-        ownChild = realSpawn(process.execPath, ["--eval", keepAliveChildScript(process.pid)], { detached: true, stdio: "ignore", env: options.env });
-        if (watch) writeFileSync(${JSON.stringify(keepAlivePidFile)}, String(ownChild.pid));
+        ownChild = realSpawn(process.execPath, ["--eval", ${selfMonitor ? "keepAliveChildScript(process.pid)" : JSON.stringify("setInterval(() => {}, 1000)")}], { detached: true, stdio: "ignore", env: options.env });
+        if (${writePidFile}) writeFileSync(${JSON.stringify(keepAlivePidFile)}, String(ownChild.pid));
+        if (ownChild.pid) stopChildOnExit(ownChild.pid);
         running = true;
         mkdirSync(join(procRoot, "net"), { recursive: true });
         mkdirSync(join(procRoot, String(ownChild.pid), "fd"), { recursive: true });
@@ -171,7 +177,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       if (running && ${scenario === "real-decoy"} && String(url).includes(":" + ${probePort} + "/")) return realFetch(url, options);
       const authorized = new Headers(options.headers).get("Authorization") !== null;
       log({ kind: authorized ? "auth" : "fetch", url: String(url) });
-      if (${relisten} && authorized && !relistened && /:${HTTP_PORT}\\/health$/i.test(String(url))) {
+      if (${relisten} && options.redirect !== "manual" && !relistened && /:${HTTP_PORT}\\/Health$/.test(String(url))) {
         relistened = true;
         log({ kind: "relisten", port: ${HTTP_PORT} });
       }
@@ -185,7 +191,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       rootPath: () => ({ rootPath: null, environReadable: false }),
     });
     const realExit = process.exit;
-    process.exit = code => { throw Object.assign(new Error("fixture exit"), { exitCode: code }); };
+    ${realProcessExit ? "" : `process.exit = code => { throw Object.assign(new Error("fixture exit"), { exitCode: code }); };`}
     try {
     await program.parseAsync(${JSON.stringify([
       "init", ...(scenario === "real-decoy" || relisten ? ["--agent", "canary"] : []), "--port", String(HTTP_PORT), "--ops-port", String(OPS_PORT),
@@ -220,6 +226,20 @@ export function runPlain(scenario: Scenario, probePort = HTTP_PORT, authenticate
   const result = spawnSync("bun", ["--eval", script], { cwd: home, env: { ...(env), FLAIR_TEST_ALLOW_BUN_HARPER: "exercise init-plain-attribution-fixture process fixture arguments" }, encoding: "utf8", timeout: 25_000 });
   const eventList: Event[] = readFileSync(events, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
   return { result, home, adminPassPath, originalAdminPass, events: eventList, actions: JSON.parse(readFileSync(actions, "utf8")) as string[] };
+}
+
+/**
+ * Drive a scenario through a real `process.exit` inside init instead of the
+ * throwing stub, so the wrapper exits before its `finally` runs. The child is a
+ * plain keep-alive, so the parent's exit handler is the only stop; its pid is
+ * written so the caller can assert it was stopped.
+ */
+export function runPlainEarlyExit(scenario: Scenario, probePort = HTTP_PORT, authenticates = true) {
+  const { home, env, script, events, keepAlivePidFile } = preparePlain(scenario, probePort, authenticates, false, { writePidFile: true, realProcessExit: true, selfMonitor: false });
+  const result = spawnSync("bun", ["--eval", script], { cwd: home, env: { ...(env), FLAIR_TEST_ALLOW_BUN_HARPER: "exercise init-plain-attribution-fixture process fixture arguments" }, encoding: "utf8", timeout: 25_000 });
+  const childPid = Number(readFileSync(keepAlivePidFile, "utf8").trim());
+  const eventList: Event[] = readFileSync(events, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  return { result, home, childPid, events: eventList };
 }
 
 /**

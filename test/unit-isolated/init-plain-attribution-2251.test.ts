@@ -1,7 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
-import { HTTP_PORT, OPS_PORT, runPlain, runPlainWatch } from "../helpers/init-plain-attribution-fixture.ts";
+import { childRunning } from "../helpers/child-running.ts";
+import { HTTP_PORT, OPS_PORT, runPlain, runPlainEarlyExit, runPlainWatch } from "../helpers/init-plain-attribution-fixture.ts";
 
 beforeAll(() => ensureCliBuild(), 120_000);
 
@@ -189,6 +190,7 @@ test("a simulated HTTP listener whose injected PID changes after the health chec
   const relisten = events.findIndex(e => e.kind === "relisten");
   expect(relisten).toBeGreaterThan(-1);
   expect(events.slice(relisten + 1).filter(e => e.kind === "auth" && e.url?.includes(`:${HTTP_PORT}/`))).toEqual([]);
+  expect(result.stdout).toContain("Harper is healthy ✓");
   const refusal = result.stderr.split("\n").find(line => line.startsWith("Refusing init"));
   expect(refusal).toContain(`port ${HTTP_PORT}, pid 4243`);
   expect(refusal).toContain("attribution to this data directory was not confirmed");
@@ -249,3 +251,28 @@ test("the attribution fixture's keep-alive child survives poll ticks and exits w
     }
   }
 }, 60_000);
+
+async function waitForChildStopped(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (childRunning(pid) && Date.now() < deadline) await Bun.sleep(25);
+  return !childRunning(pid);
+}
+
+test("an early process.exit inside init stops the attribution fixture's keep-alive child", async () => {
+  // "post-unknown" spawns the child, then `refuseUnknownListener` exits at
+  // src/commands/init.ts:1014, before the fixture's finally would stop it.
+  const run = runPlainEarlyExit("post-unknown");
+  expect(run.result.error).toBeUndefined();
+  expect(run.result.status, run.result.stdout + run.result.stderr).toBe(1);
+  expect(run.events.some(e => e.kind === "probe")).toBe(true);
+  expect(run.childPid).toBeGreaterThan(0);
+  try {
+    expect(await waitForChildStopped(run.childPid, 5_000), "keep-alive child is stopped after init exits").toBe(true);
+  } finally {
+    try {
+      process.kill(run.childPid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+}, 30_000);

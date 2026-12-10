@@ -229,6 +229,7 @@ import { snapshotRegularFile, type AtomicWriteHooks, type FileSnapshot as Atomic
 import { homebrewOptAlias, preferVersionManagerAlias } from "./lib/node-alias-path.js";
 import { stabilizeMqttNetworkKeyOrder } from "./lib/stabilize-mqtt-network.js";
 import { MQTT_DISABLED_CONFIG } from "./lib/mqtt-config.js";
+import { MANAGED_HARPER_CONFIG } from "./lib/harper-managed-config.js";
 import { FABRIC_OPS_PORT, resolveOpsUrlFromTarget } from "./lib/ops-url.js";
 import { detectOpsApiAllInterfacesBind } from "./lib/ops-api-bind.js";
 import {
@@ -2036,6 +2037,7 @@ export function buildDirectSpawnEnv(opts: {
     MQTT_NETWORK_SECUREPORT: "null",
     MQTT_WEBSOCKET: "false",
     LOCAL_STUDIO: "false",
+    THREADS_DEBUG: "false",
     // flair#905 / lrf5: Harper's forceDowngradePrompt reads CONFIRM_DOWNGRADE
     // from the environment (via the `prompt` npm package's assignCmdEnvVariables
     // override). Under launchd/systemd stdin is not a TTY, so the prompt gets
@@ -2061,8 +2063,12 @@ export const HARPER_CONFIG_ENV_VARS = ["HARPER_DEFAULT_CONFIG", "HARPER_CONFIG",
 
 /**
  * A CLOSED direct-spawn environment: `base` with every Harper config env var
- * removed, then `overrides` applied. The direct-spawn paths (`flair start`'s
- * fallback, `restart`, `upgrade`) do not set `HARPER_SET_CONFIG` themselves and
+ * removed, then `overrides` applied. It removes HARPER_DEFAULT_CONFIG,
+ * HARPER_CONFIG and HARPER_SET_CONFIG, and DEV_MODE in any case (Harper reads
+ * process.env.DEV_MODE, which opens its inspector; env names are
+ * case-insensitive on Windows). The direct-spawn paths (for example
+ * `flair start`'s fallback, `restart`, `upgrade`, and recovery after a failed
+ * doctor repair or migration) do not set `HARPER_SET_CONFIG` themselves and
  * their whole contract is the INDIVIDUAL vars — so an inherited SET_CONFIG from
  * the operator's shell must not survive into the spawn and outrank them. (The
  * `init` install path DOES set SET_CONFIG deliberately and does not use this.)
@@ -2072,7 +2078,11 @@ export function closedDirectSpawnEnv(
   overrides: Record<string, string>,
 ): Record<string, string> {
   const env = { ...(base as Record<string, string>) };
-  for (const key of HARPER_CONFIG_ENV_VARS) delete env[key];
+  for (const key of Object.keys(env)) {
+    if (HARPER_CONFIG_ENV_VARS.includes(key as (typeof HARPER_CONFIG_ENV_VARS)[number]) || key.toUpperCase() === "DEV_MODE") {
+      delete env[key];
+    }
+  }
   return { ...env, ...overrides };
 }
 
@@ -3020,7 +3030,8 @@ export function isCredentialOnlyFailure(result: ProbeResult): boolean {
   return result.healthy === true && result.authFailureKind === "credentials";
 }
 
-async function waitForHealth(httpPort: number, adminUser: string, adminPass: string, timeoutMs: number, beforeRequest?: () => Promise<void>): Promise<void> {
+// Readiness polling sends no credentials; the user/password parameters are unused.
+export async function waitForHealth(httpPort: number, _adminUser: string, _adminPass: string, timeoutMs: number, beforeRequest?: () => Promise<void>): Promise<void> {
   const url = `http://127.0.0.1:${httpPort}/Health`;
   const deadline = Date.now() + timeoutMs;
   let attempt = 0;
@@ -3029,11 +3040,9 @@ async function waitForHealth(httpPort: number, adminUser: string, adminPass: str
     await beforeRequest?.();
     try {
       const res = await fetch(url, {
-        headers: { Authorization: `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}` },
         signal: AbortSignal.timeout(2000),
       });
-      // 2xx = healthy; 401 = Harper up but credentials wrong — still "reachable"
-      // enough for restart success. Anything else (5xx, 502 during shutdown) keeps polling.
+      // 2xx and 401 show reachability; other responses keep polling.
       if (res.ok || res.status === 401) return;
     } catch { /* not ready yet */ }
     await new Promise((r) => setTimeout(r, HEALTH_POLL_INTERVAL_MS));
@@ -7012,8 +7021,7 @@ export function buildRepairPlist(dataDir: string, config: Record<string, any>): 
         ...(opsSecureBind === undefined ? {} : { securePort: opsSecureBind }),
       },
     },
-    mqtt: MQTT_DISABLED_CONFIG,
-    localStudio: { enabled: false },
+    ...MANAGED_HARPER_CONFIG,
     authentication: { authorizeLocal: false, enableSessions: true },
   });
   const harperBinPath = harperBin();
