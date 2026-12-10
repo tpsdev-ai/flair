@@ -1462,10 +1462,16 @@ function repinPinOnly(
 }
 
 /** The pre-migration pi manual-wiring line (kept byte-identical). */
+function escapePathNewlines(value: string): string {
+  return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
+}
+
 function piManualMessage(display: string, reason: string, envHint: string): string {
+  const safeDisplay = escapePathNewlines(display);
+  const safeReason = escapePathNewlines(reason);
   return (
-    `pi: manual wiring needed (could not update ${display}: ${reason}).\n` +
-    `   Add this to ${display} (${envHint}):\n${indent(piJsonSnippet())}`
+    `pi: manual wiring needed (could not update ${safeDisplay}: ${safeReason}).\n` +
+    `   Add this to ${safeDisplay} (${envHint}):\n${indent(piJsonSnippet())}`
   );
 }
 
