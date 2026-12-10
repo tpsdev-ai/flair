@@ -158,7 +158,7 @@ describe("flair#3324 — the HTTP endpoint's owner decides", () => {
     }
   });
 
-  test("an unreadable own pid is unavailable, never a mismatch", async () => {
+  test("an unknown own pid is unavailable, never a mismatch", async () => {
     for (const io of [linuxIo([OWN]), lsofIo([OWN])]) {
       const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, null, { ...io, connect: refusingConnect });
       expect(verdict.kind).toBe("unavailable");

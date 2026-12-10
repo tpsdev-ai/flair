@@ -15,12 +15,14 @@
  * Start outcomes:
  *   - own pid in the set: OK; a foreign listener alongside it is not a start
  *     failure;
- *   - own pid absent from a non-empty set: the set's pids hold the endpoint;
- *   - no socket reported on the port and a refused TCP connection: no listener;
- *   - no attributed listener and an accepted connection, a timed-out or
- *     errored probe, sockets on the port that do not accept the dial, an
- *     unreadable table, or no pid held by the start path: UNAVAILABLE — a warning line
- *     and the start continues, never a claim that nothing listens.
+ *   - known own pid absent from the non-empty set of processes listening on
+ *     the dialled address: foreign-holder failure;
+ *   - no socket is on the port and the connection is refused: no-listener
+ *     failure; the error names no holder;
+ *   - no attributed listener and an accepted connection, a timed-out probe
+ *     or a probe error other than refusal, sockets that do not accept the dial, an
+ *     unreadable table, or no known own pid: UNAVAILABLE — the owner check
+ *     prints one line and the start continues, never a claim that nothing listens.
  *
  * The limits are the reader's: a listener in another network namespace or
  * container, or one this user may not inspect, is absent or unnamed.
@@ -154,8 +156,8 @@ export function probeHttpEndpoint(
 
 /**
  * Decide who holds the configured HTTP endpoint. `dial` is the address the
- * readiness wait dialled. `ownPid` is the pid the start path holds (spawned
- * child, launchd job pid, systemd MainPID); null means it holds none, which is
+ * readiness wait dialled. `ownPid` is a spawned child pid, launchd job pid,
+ * systemd MainPID, or init's recorded pid; null means no pid is known, which is
  * UNAVAILABLE, never a mismatch.
  */
 export async function decideHttpListenerOwner(
@@ -172,8 +174,8 @@ export async function decideHttpListenerOwner(
   if (ownPid === null) {
     return {
       kind: "unavailable",
-      reason: `the pid of this instance's Harper could not be read`,
-      remedy: "Make the instance's hdb.pid readable.",
+      reason: `no pid is known for this instance's Harper: the service manager reported none, or the recorded pid could not be read`,
+      remedy: "Check that Flair's service is running and that the instance's hdb.pid is readable, then start Flair again.",
     };
   }
   const probe = connectForTests ?? connect ?? probeHttpEndpoint;
@@ -232,7 +234,7 @@ export function formatHolderCommand(command: string): string {
     : escaped;
 }
 
-/** The holder sentence shared by the start message and the start-failure detail. */
+/** The holder sentence in the foreign-holder start-failure message. */
 export function formatHttpListenerHolder(
   port: number,
   holderPids: readonly number[],

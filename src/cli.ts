@@ -9029,13 +9029,15 @@ export function recordedHttpOwnerPid(dataDir: string): number | null {
 
 /**
  * After a start path's readiness wait, confirm that the processes accepting the
- * dialled HTTP address include this instance's Harper (flair#3324). `ownPid` is
- * the pid the path itself holds, or null when it holds none; null is never
- * replaced by a recorded pid and yields an unavailable verdict. `dial` is the
- * exact address the readiness wait dialled. When the accepting pids do not
- * include `ownPid`, or no socket is on the port and the connection is refused,
- * it throws a typed error; an unavailable verdict prints one line and the start
- * continues.
+ * dialled HTTP address include this instance's Harper (flair#3324). Both
+ * direct-start paths pass their spawned child's pid; init can also pass its
+ * recorded pid. A null input yields an unavailable verdict without a fallback.
+ * `dial` is the exact address the readiness wait dialled. With a non-empty
+ * listener set, it throws a typed error when a known own pid is absent from the
+ * set of processes listening on the dialled address. It also throws when no
+ * socket is on the port and the connection is refused; that error names no
+ * holder. For an unavailable verdict, the owner check prints one line and the
+ * start continues.
  */
 export async function verifyHttpListenerOwnershipAfterStart(
   port: number,

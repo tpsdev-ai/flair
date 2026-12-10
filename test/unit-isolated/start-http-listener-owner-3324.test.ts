@@ -316,7 +316,7 @@ test("restartFlair wires the owner check into the systemd after-health step", as
   expect(sawAfterHealthy).toBe(true);
 }, 20_000);
 
-test("a launchd start job with no pid warns once and continues when the recorded pid is the holder", async () => {
+test("a launchd start job with no pid continues and the owner check prints one line when the recorded pid is the holder", async () => {
   Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
   const home = tempDir("launchd-nopid");
   const dataDir = join(home, "data");
@@ -390,9 +390,10 @@ test("a launchd start job with no pid warns once and continues when the recorded
   }
   expect(verifiedPid).toBeNull();
   expect(errors.filter((line) => line.includes("Could not verify"))).toHaveLength(1);
+  expect(errors.join("\n")).toContain("no pid is known for this instance's Harper: the service manager reported none, or the recorded pid could not be read");
 }, 20_000);
 
-test("a systemd after-health step with MainPID=0 warns once and continues when the recorded pid is the holder", async () => {
+test("a systemd after-health step with MainPID=0 continues and the owner check prints one line when the recorded pid is the holder", async () => {
   const home = tempDir("owner-systemd-zero");
   const dataDir = join(home, "data");
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -417,9 +418,10 @@ test("a systemd after-health step with MainPID=0 warns once and continues when t
     rmSync(home, { recursive: true, force: true });
   }
   expect(errors.filter((line) => line.includes("Could not verify"))).toHaveLength(1);
+  expect(errors.join("\n")).toContain("no pid is known for this instance's Harper: the service manager reported none, or the recorded pid could not be read");
 }, 20_000);
 
-test("a start path whose real probe times out warns once and continues", async () => {
+test("a start path with an injected probe timeout warns once and continues", async () => {
   const home = tempDir("owner-probe-timeout");
   const dataDir = join(home, ".flair", "data");
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
