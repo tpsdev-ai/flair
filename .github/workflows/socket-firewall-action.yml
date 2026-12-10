@@ -38,7 +38,7 @@ jobs:
             exit 1
           fi
           if [ "${SOCKET_FIREWALL_RETRIED:-}" != "true" ]; then
-            echo "::error::Retry property broken: the retry branch did not run after the first attempt failed"
+            echo "::error::Retry property broken: no retry marker after a failed setup"
             exit 1
           fi
 
