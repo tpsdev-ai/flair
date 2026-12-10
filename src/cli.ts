@@ -3020,7 +3020,8 @@ export function isCredentialOnlyFailure(result: ProbeResult): boolean {
   return result.healthy === true && result.authFailureKind === "credentials";
 }
 
-async function waitForHealth(httpPort: number, adminUser: string, adminPass: string, timeoutMs: number, beforeRequest?: () => Promise<void>): Promise<void> {
+// Readiness polling sends no credentials; the user/password parameters are unused.
+export async function waitForHealth(httpPort: number, _adminUser: string, _adminPass: string, timeoutMs: number, beforeRequest?: () => Promise<void>): Promise<void> {
   const url = `http://127.0.0.1:${httpPort}/Health`;
   const deadline = Date.now() + timeoutMs;
   let attempt = 0;
@@ -3029,11 +3030,9 @@ async function waitForHealth(httpPort: number, adminUser: string, adminPass: str
     await beforeRequest?.();
     try {
       const res = await fetch(url, {
-        headers: { Authorization: `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}` },
         signal: AbortSignal.timeout(2000),
       });
-      // 2xx = healthy; 401 = Harper up but credentials wrong — still "reachable"
-      // enough for restart success. Anything else (5xx, 502 during shutdown) keeps polling.
+      // 2xx and 401 show reachability; other responses keep polling.
       if (res.ok || res.status === 401) return;
     } catch { /* not ready yet */ }
     await new Promise((r) => setTimeout(r, HEALTH_POLL_INTERVAL_MS));
