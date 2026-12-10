@@ -20,6 +20,7 @@ import {
   renderStartLaunchdUnavailable,
 } from "../lib/launchd-domain-preflight.js";
 import { mapRepairThrow } from "../lib/launchd-repair.js";
+import { HttpListenerOwnershipError } from "../lib/http-listener-owner.js";
 import { opsSocketPathRefusal } from "../lib/socket-path-limit.js";
 import { formatServingTreeLine, formatTreeAssessmentLines, type TreeAssessment } from "../lib/tree-divergence.js";
 import { execSync, spawn } from "node:child_process";
@@ -44,6 +45,7 @@ export type ServiceCli = {
   observeLaunchdManagement: (...args: any[]) => any;
   probeHealth: (...args: any[]) => any;
   readyOpsSocketPosture: (...args: any[]) => any;
+  readLaunchdJobPid: (label: string) => number | null;
   recordManagedStartSidecar: (...args: any[]) => any;
   resolveHarperBin: (...args: any[]) => any;
   resolveHttpBindHost: (...args: any[]) => any;
@@ -218,6 +220,10 @@ function verifyHttpListenerOwnershipAfterStart(...args: any[]): any {
 
 function recordManagedStartSidecar(...args: any[]): any {
   return cli.recordManagedStartSidecar(...args);
+}
+
+function readLaunchdJobPid(label: string): number | null {
+  return cli.readLaunchdJobPid(label);
 }
 
 function waitForProcessExit(...args: any[]): any {
@@ -604,12 +610,10 @@ program
             const recorded = await recordManagedStartSidecar(dataDir, port, label, {
               adminPass: process.env.HDB_ADMIN_PASSWORD ?? "",
             });
-            try {
-              await verifyHttpListenerOwnershipAfterStart(port, dataDir, recorded.recorded ? recorded.pid : null);
-            } catch (err: any) {
-              console.error(`❌ ${err?.message ?? err}`);
-              process.exit(1);
-            }
+            // flair#3324: the launchd job's pid is the identity to check even
+            // when no identity sidecar was recorded; a null argument would
+            // fall back to the stale recorded pid and miss a foreign holder.
+            await verifyHttpListenerOwnershipAfterStart(port, dataDir, recorded.recorded ? recorded.pid : readLaunchdJobPid(label));
             readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture on the freshly-created socket
             stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
             if (recorded.recorded) {
@@ -642,6 +646,9 @@ program
             }
             return;
           } catch (err: any) {
+            // A foreign HTTP holder is not a launchd failure to fall back from:
+            // a direct start would put a second Harper on the port.
+            if (err instanceof HttpListenerOwnershipError) throw err;
             // flair#2040: start directly below only when no job for this
             // instance could start underneath the direct process. A failed LOAD
             // is unloaded again and verified gone; a VALIDATION refusal loaded
@@ -699,12 +706,7 @@ program
       console.error("❌ Flair failed to start within timeout. Check logs in " + join(dataDir, "harper.log"));
       process.exit(1);
     }
-    try {
-      await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
-    } catch (err: any) {
-      console.error(`❌ ${err?.message ?? err}`);
-      process.exit(1);
-    }
+    await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
     try {
       readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture on the freshly-created socket
       stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version

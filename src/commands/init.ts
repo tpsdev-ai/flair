@@ -1427,7 +1427,7 @@ addAdminPassOptions(
       console.log("Waiting for Harper health check...");
       await waitForHealth(httpPort, adminUser, adminPass, STARTUP_TIMEOUT_MS,
         () => attributeBeforeCredential(httpPort, httpBind.host));
-      await verifyHttpListenerOwnershipAfterStart(httpPort, dataDir, ownChild?.pid ?? null);
+      await verifyHttpListenerOwnershipAfterStart(httpPort, dataDir, ownChild?.pid ?? null, httpBind.host);
       console.log("Harper is healthy ✓");
 
       // flair#763: the socket now exists — apply its file mode (+ chgrp for the

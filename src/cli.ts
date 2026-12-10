@@ -75,7 +75,7 @@ import { encodeRecordId } from "./lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./lib/agent-id-rule.js";
 import { agentHomeEndpoint, decideProbedPairIdentity, readHttpInstanceIdentity, resolveTargetInstanceId, resolveTargetInstanceIdentity, stampAgentHome, type ProbedPairIdentity } from "./lib/agent-home.js";
 import { IncompleteInstancePairError, proveLocalInstancePair, type LocalInstancePairProof } from "./lib/local-instance-pair.js";
-import { decideHttpListenerOwner, formatHttpListenerHolderDetail, formatHttpListenerOwnerMessage, type HttpListenerStep } from "./lib/http-listener-owner.js";
+import { decideHttpListenerOwner, formatHttpListenerHolderDetail, formatHttpListenerOwnerMessage, HttpListenerOwnershipError, type HttpListenerStep } from "./lib/http-listener-owner.js";
 import { readProcessCommandLineAbsolute, readTcpListenerPids } from "./lib/listener-table.js";
 import {
   httpBind,
@@ -1744,6 +1744,13 @@ export function resolveDoctorRosterTarget(
   }
 }
 
+/** A proof's HTTP step, kept only when it describes the probed port. */
+function stepForProbedPort(step: HttpListenerStep | undefined, probedHttpPort: number): HttpListenerStep | undefined {
+  if (!step) return undefined;
+  if (step.kind === "own" || step.kind === "unavailable") return step;
+  return step.port === probedHttpPort ? step : undefined;
+}
+
 /**
  * Whether the candidate ops endpoint pairs with the HTTP port doctor probed
  * (flair#2483). `proof` is {@link proveLocalInstancePair}'s answer for
@@ -1768,7 +1775,7 @@ export function decideDoctorRosterPair(
       reason: `the ops endpoint on port ${opsPort} did not prove a live HTTP/ops pair (${proof.detail}), so this check cannot be established for the probed HTTP port ${probedHttpPort}`,
       remedy: proof.remedy ?? (credentialRefused ? DOCTOR_ROSTER_CREDENTIAL_REMEDY : DOCTOR_ROSTER_TARGET_REMEDY),
       ...(credentialRefused ? { credentialRefused: true as const } : {}),
-      ...(proof.httpListener ? { httpListener: proof.httpListener } : {}),
+      ...(stepForProbedPort(proof.httpListener, probedHttpPort) ? { httpListener: stepForProbedPort(proof.httpListener, probedHttpPort) } : {}),
     };
   }
   if (proof.httpPort !== probedHttpPort) {
@@ -1776,10 +1783,9 @@ export function decideDoctorRosterPair(
       kind: "not-run",
       reason: `the configured HTTP/ops pair does not match: the ops endpoint on port ${opsPort} is configured with HTTP port ${proof.httpPort}, not the probed HTTP port ${probedHttpPort}, so this check cannot be established`,
       remedy: DOCTOR_ROSTER_TARGET_REMEDY,
-      ...(proof.httpListener ? { httpListener: proof.httpListener } : {}),
     };
   }
-  return { kind: "run", opsPort, ...(proof.httpListener ? { httpListener: proof.httpListener } : {}) };
+  return { kind: "run", opsPort, ...(stepForProbedPort(proof.httpListener, probedHttpPort) ? { httpListener: stepForProbedPort(proof.httpListener, probedHttpPort) } : {}) };
 }
 
 /**
@@ -1851,7 +1857,8 @@ export async function verifyDoctorRosterInstance(
     resolveTargetInstanceIdentity(agentHomeEndpoint(candidate.opsPort, adminUser, adminPass)),
   ]);
   const identity = decideDoctorRosterIdentity(candidate.opsPort, decideProbedPairIdentity(httpIdentity, opsIdentity));
-  return { ...identity, ...(proof.httpListener ? { httpListener: proof.httpListener } : {}) };
+  const listenerStep = stepForProbedPort(proof.httpListener, probedHttpPort);
+  return { ...identity, ...(listenerStep ? { httpListener: listenerStep } : {}) };
 }
 
 // Ops API bind-host resolution (flair#670, #863): --ops-bind flag >
@@ -6218,6 +6225,7 @@ bindServiceCli({
   observeLaunchdManagement,
   probeHealth,
   readyOpsSocketPosture,
+  readLaunchdJobPid: (label: string) => readLaunchctlJobState(label, realLaunchctlLister).pid,
   recordManagedStartSidecar,
   resolveHarperBin,
   resolveHttpBindHost,
@@ -9017,6 +9025,10 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
           stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
           return;
         } catch (err: any) {
+          // A foreign HTTP holder is not a launchd start failure to fall back
+          // from: a direct start would put a second Harper on the port. Let the
+          // typed error reach the caller.
+          if (err instanceof HttpListenerOwnershipError) throw err;
           // flair#2040: start directly only when no job for this instance could
           // start underneath the direct process. A failed LOAD is unloaded again
           // and verified gone; a VALIDATION refusal loaded and unloaded nothing,
@@ -9044,14 +9056,16 @@ function recordedHttpOwnerPid(dataDir: string): number | null {
 /**
  * After a start path's readiness wait, confirm the configured HTTP endpoint is
  * held by this instance's Harper (flair#3324). `ownPid` is the pid the path
- * itself holds; null falls back to the recorded pid. A foreign holder or no
- * listener throws (the command exits non-zero); an unreadable table prints one
- * line and the start continues.
+ * itself holds; null falls back to the recorded pid. `host` is the resolved
+ * bind host when the caller has one (init's explicit `--http-bind`), else the
+ * configured value. A foreign holder or no listener throws a typed error; an
+ * unreadable table prints one line and the start continues.
  */
 export async function verifyHttpListenerOwnershipAfterStart(
   port: number,
   dataDir: string,
   ownPid: number | null,
+  host?: string,
 ): Promise<void> {
   const bind = resolveHttpBindFor(port, {});
   const expected = ownPid ?? recordedHttpOwnerPid(dataDir);
@@ -9066,7 +9080,7 @@ export async function verifyHttpListenerOwnershipAfterStart(
       }
       return { kind: "sockets" as const, sockets: pids.map((pid) => ({ port, pid, address: "127.0.0.1", family: 4 as const })) };
     };
-  const verdict = await decideHttpListenerOwner({ host: bind.host, port: bind.port }, expected, listeners ? { listeners } : {});
+  const verdict = await decideHttpListenerOwner({ host: host ?? bind.host, port: bind.port }, expected, listeners ? { listeners } : {});
   if (verdict.kind === "own") return;
   const message = formatHttpListenerOwnerMessage(verdict, { dataDir, ownPid: expected });
   if (message === null) return;
@@ -9074,17 +9088,16 @@ export async function verifyHttpListenerOwnershipAfterStart(
     console.error(message);
     return;
   }
-  throw new Error(message);
+  throw new HttpListenerOwnershipError(message, verdict);
 }
 
-/** The same check for a launchd/migration branch whose catch would otherwise fall back and start again. */
+/**
+ * The same check for a launchd/migration branch. It throws a typed ownership
+ * error for the caller's existing catch path, so a migration can restore the
+ * legacy job instead of the process exiting mid-restore.
+ */
 async function verifyHttpListenerOwnershipOrExit(port: number, dataDir: string, ownPid: number | null): Promise<void> {
-  try {
-    await verifyHttpListenerOwnershipAfterStart(port, dataDir, ownPid);
-  } catch (err: any) {
-    console.error(`❌ ${err?.message ?? err}`);
-    process.exit(1);
-  }
+  await verifyHttpListenerOwnershipAfterStart(port, dataDir, ownPid);
 }
 
 /**

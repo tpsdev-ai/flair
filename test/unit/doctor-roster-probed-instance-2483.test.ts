@@ -363,7 +363,7 @@ describe("proveLocalInstancePair — the OS listener table must show one process
       kind: "unproven",
       status: null,
       detail: `the process listening on ops port ${serverPort} is ${process.pid} and the process listening on HTTP port ${capture.port} is ${capture.pid}, so they are not the same running instance`,
-      httpListener: { kind: "foreign", port: capture.port, holderPids: [capture.pid], ownPid: process.pid },
+      httpListener: { kind: "foreign", port: capture.port, holderPids: [capture.pid], ownPid: process.pid, holderCommands: { [capture.pid]: HARPER_CMDLINE } },
     });
   });
 
@@ -384,7 +384,7 @@ describe("proveLocalInstancePair — the OS listener table must show one process
       kind: "unproven",
       status: null,
       detail: `the process listening on ops port ${serverPort} is 1001 and the process listening on HTTP port ${capture.port} is 2002, so they are not the same running instance`,
-      httpListener: { kind: "foreign", port: capture.port, holderPids: [2002], ownPid: 1001 },
+      httpListener: { kind: "foreign", port: capture.port, holderPids: [2002], ownPid: 1001, holderCommands: { 2002: HARPER_CMDLINE } },
     });
   });
 
@@ -516,6 +516,11 @@ describe("proveLocalInstancePair — each listener is bound to its birth identit
       status: null,
       detail: `the process listening on ops port ${serverPort} changed between two reads (${ONE_HARPER}@t0, then ${ONE_HARPER}@t1), so it is not proven to be the process whose command line was checked`,
       remedy: "Re-run this command once the instance is running and not restarting.",
+      httpListener: {
+        kind: "unavailable",
+        reason: `the process listening on ops port ${serverPort} changed between two reads (${ONE_HARPER}@t0, then ${ONE_HARPER}@t1), so it is not proven to be the process whose command line was checked`,
+        remedy: "Re-run this command once the instance is running and not restarting.",
+      },
     });
   });
 
@@ -567,6 +572,16 @@ describe("decideDoctorRosterPair — run only when the ops endpoint's configured
       reason: "the configured HTTP/ops pair does not match: the ops endpoint on port 8925 is configured with HTTP port 8926, not the probed HTTP port 7926, so this check cannot be established",
       remedy: DOCTOR_ROSTER_TARGET_REMEDY,
     });
+  });
+
+  test("doctor does not attribute another port", () => {
+    const decision = decideDoctorRosterPair(8925, 7926, {
+      kind: "proven",
+      httpPort: 8926,
+      httpListener: { kind: "own", pid: 1111 },
+    });
+    expect(decision.kind).toBe("not-run");
+    expect("httpListener" in decision).toBe(false);
   });
 
   test("a check that could not complete is NOT RUN with the target remedy", () => {

@@ -337,7 +337,9 @@ export async function restartOnLinux(d: LinuxRestartDeps): Promise<"systemd" | "
   d.systemctl(["--user", "daemon-reload"]);
   d.systemctl(["--user", "restart", plan.unit]);
   await d.waitHealthy();
-  await d.afterHealthy?.(d.unitMainPid(plan.unit, "user"));
+  // `MainPID=0` means the unit has no main process, so it is not a held pid.
+  const mainPid = d.unitMainPid(plan.unit, "user");
+  await d.afterHealthy?.(mainPid === 0 ? null : mainPid);
   const problem = restartedUnitProblem(plan.unit, s.pid, d.unitState(plan.unit), d.cwdOf, d.samePath);
   if (problem) throw new Error(`restarted ${plan.unit} through systemd, but ${problem}`);
   return "systemd";

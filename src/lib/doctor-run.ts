@@ -614,6 +614,15 @@ function runHttpListenerOwner(ctx: DoctorRunContext): DoctorCheckResult {
   }
   switch (observed.kind) {
     case "own":
+      if (observed.proven === false) {
+        const foreign = (observed.foreign ?? []).map(describeListenerSocket);
+        return result(id, label, "warn", {
+          detail: `a Harper-shaped listener (pid ${observed.pid}) holds the HTTP port`
+            + (foreign.length > 0 ? `, and so does ${foreign.join(", ")}` : "")
+            + ", but no admin credential proves it belongs to this instance",
+          remedy: "Run flair doctor with an admin credential (FLAIR_ADMIN_PASS or ~/.flair/admin-pass).",
+        });
+      }
       if ((observed.foreign ?? []).length > 0) {
         return result(id, label, "warn", {
           detail: `this instance's Harper (pid ${observed.pid}) holds the HTTP port, and so does ${(observed.foreign ?? []).map(describeListenerSocket).join(", ")}`,
@@ -621,11 +630,13 @@ function runHttpListenerOwner(ctx: DoctorRunContext): DoctorCheckResult {
         });
       }
       return result(id, label, "pass", { detail: `HTTP port is held by this instance's Harper (pid ${observed.pid}).` });
-    case "foreign":
+    case "foreign": {
+      const commands = observed.holderCommands ?? {};
       return result(id, label, "fail", {
-        detail: formatHttpListenerHolder(observed.port, observed.holderPids, observed.ownPid),
+        detail: formatHttpListenerHolder(observed.port, observed.holderPids, observed.ownPid, (pid) => commands[pid] ?? null),
         remedy: "Stop that process or choose another port, then restart Flair.",
       });
+    }
     case "no-listener":
       return result(id, label, "fail", {
         detail: `nothing is listening on HTTP port ${observed.port}`,

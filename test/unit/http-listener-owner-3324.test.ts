@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   decideHttpListenerOwner,
+  formatHolderCommand,
+  formatHttpListenerHolder,
   formatHttpListenerOwnerMessage,
   type HttpListenerEndpoint,
   type HttpListenerOwnerIo,
@@ -45,8 +47,7 @@ function linuxIo(pids: number[], opts: { extraInode?: string } = {}): HttpListen
 }
 
 /** Non-Linux io: lsof -Fptn output, one socket per pid. */
-function lsofIo(pids: number[], output?: string): HttpListenerOwnerIo {
-  const text = output ?? pids.map((pid) => `p${pid}\ntIPv4\nn127.0.0.1:${PORT}\n`).join("");
+function lsofIo(pids: number[], output?: string): HttpListenerOwnerIo {  const text = output ?? pids.map((pid) => `p${pid}\ntIPv4\nn127.0.0.1:${PORT}\n`).join("");
   return {
     platform: "darwin",
     run(file: string): string {
@@ -139,5 +140,47 @@ describe("flair#3324 — the HTTP endpoint's owner decides", () => {
     expect(message).toContain(`HTTP port ${PORT} is held by process ${FOREIGN}`);
     expect(message).toContain(`this instance's Harper (pid ${OWN})`);
     expect(message).toContain("flair restart");
+  });
+});
+
+describe("flair#3324 — the owner matcher follows the address a client dials", () => {
+  test("Darwin wildcard foreign holder is a mismatch", async () => {
+    const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, {
+      ...lsofIo([], `p${FOREIGN}\ntIPv4\nn0.0.0.0:${PORT}\n`),
+      connect: refusingConnect,
+    });
+    expect(verdict).toEqual({ kind: "foreign", port: PORT, holderPids: [FOREIGN], ownPid: OWN });
+  });
+
+  test("IPv4 dial served by dual-stack wildcard is attributed", async () => {
+    const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, {
+      ...lsofIo([], `p${FOREIGN}\ntIPv6\nn[::]:${PORT}\n`),
+      connect: acceptingConnect,
+    });
+    expect(verdict).toEqual({ kind: "foreign", port: PORT, holderPids: [FOREIGN], ownPid: OWN });
+  });
+});
+
+describe("flair#3324 — the holder line is safe for a terminal", () => {
+  test("holder command is one safe bounded line", () => {
+    const noisy = `node\u0000${"x".repeat(300)}\u001b[2J\u0007`;
+    const shown = formatHolderCommand(noisy);
+    expect(shown).not.toContain("\u0000");
+    expect(shown).not.toContain("\u001b");
+    expect(shown).toContain(" ");
+    expect(shown.length).toBeLessThanOrEqual(120);
+    expect(formatHttpListenerHolder(PORT, [FOREIGN], OWN, () => null)).toContain("(exited)");
+  });
+
+  test("unverified start prints the reader remedy once", () => {
+    const message = formatHttpListenerOwnerMessage({
+      kind: "unavailable",
+      reason: "lsof does not exist",
+      remedy: "install lsof, then run 'flair doctor'.",
+    });
+    expect(message).not.toBeNull();
+    const text = message ?? "";
+    expect(text.split("install lsof").length - 1).toBe(1);
+    expect(text).not.toContain("iproute2");
   });
 });

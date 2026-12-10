@@ -136,6 +136,15 @@ describe("flair#1454 — classifyDaemonState", () => {
     expect(s.state).toBe("DISAGREEMENT");
   });
 
+  test("pre-start DISAGREEMENT carries the listener table's holder detail", () => {
+    const s = classifyDaemonState(ev({
+      health: { kind: "ok" },
+      holderDetail: " HTTP port 19926 is held by process 2222 (node server.js), not this instance's Harper.",
+    }), ctx);
+    expect(s.state).toBe("DISAGREEMENT");
+    expect((s as any).detail).toContain("held by process 2222");
+  });
+
   test("WEDGED: verified identity, alive pid, foreign HTTP (not flair /Health)", () => {
     const s = classifyDaemonState(ev({
       pidfile: { kind: "present", pid: 4242 },
