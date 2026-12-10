@@ -4,6 +4,21 @@
              "github>tpsdev-ai/flair//.github/renovate-preset"
        ],
        "description": "Flair-specific Renovate overrides extending the shared org preset. Only repo-exception rules live here.",
+       "customManagers": [
+             {
+                   "customType": "regex",
+                   "description": "Tracks the pinned Socket Firewall version in .github/actions/socket-firewall/action.yml",
+                   "managerFilePatterns": [
+                         "/^\\.github/actions/socket-firewall/action\\.yml$/"
+                   ],
+                   "matchStrings": [
+                         "firewall-version: '(?<currentValue>\\d+\\.\\d+\\.\\d+)'"
+                   ],
+                   "datasourceTemplate": "github-releases",
+                   "depNameTemplate": "SocketDev/sfw-free",
+                   "extractVersionTemplate": "^v(?<version>.+)$"
+             }
+       ],
        "packageRules": [
              {
                    "description": "Workspace-internal @tpsdev-ai/* deps are version-locked to what each workspace package ships (enforced by check-workspace-deps.mjs) and bumped by the release process, not Renovate.",
