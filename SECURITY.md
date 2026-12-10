@@ -51,9 +51,10 @@ rejected (`401`) instead of being auto-elevated to super_user. For local
 installs, Flair sets `threads.debug: false` in the Harper configuration it
 writes and `THREADS_DEBUG=false` in the environments it launches Harper with,
 and its direct starts drop `DEV_MODE`; these keep Harper's thread debugger off.
-Flair does not rewrite the debugger settings of an existing launchd plist
-(`flair init` re-points only its runtime paths); existing installs are covered
-by #3343. The same
+Flair does not rewrite the debugger settings of an existing, already-adopted
+managed launchd plist (`flair init` re-points only an adopted plist's runtime
+paths, and `flair doctor --fix` leaves a managed plist as it is); existing
+installs are covered by #3343. The same
 API is also reachable over a Unix **domain socket**
 (`~/.flair/data/operations-server`), which Harper
 treats as an inherent local-admin channel — a request over the socket is
