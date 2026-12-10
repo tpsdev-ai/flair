@@ -3031,23 +3031,40 @@ export function isCredentialOnlyFailure(result: ProbeResult): boolean {
 }
 
 // Readiness polling sends no credentials; the user/password parameters are unused.
+// Each awaited stage (the pre-request hook, the request and the poll interval)
+// is bounded by the time left before the deadline. A redirect from /Health is
+// not followed: it counts as not ready, and no other endpoint is contacted.
 export async function waitForHealth(httpPort: number, _adminUser: string, _adminPass: string, timeoutMs: number, beforeRequest?: () => Promise<void>): Promise<void> {
   const url = `http://127.0.0.1:${httpPort}/Health`;
   const deadline = Date.now() + timeoutMs;
   let attempt = 0;
+  const expired = () => new Error(`Harper at port ${httpPort} did not respond within ${timeoutMs}ms (${attempt} attempts)`);
   while (Date.now() < deadline) {
     attempt++;
-    await beforeRequest?.();
+    if (beforeRequest) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          beforeRequest(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(expired()), Math.max(0, deadline - Date.now()));
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const left = deadline - Date.now();
+    if (left <= 0) break;
     try {
-      const res = await fetch(url, {
-        signal: AbortSignal.timeout(2000),
-      });
-      // 2xx and 401 show reachability; other responses keep polling.
+      const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(Math.min(2000, left)) });
+      // 2xx and 401 show reachability; other responses, a 3xx included, keep polling.
       if (res.ok || res.status === 401) return;
     } catch { /* not ready yet */ }
-    await new Promise((r) => setTimeout(r, HEALTH_POLL_INTERVAL_MS));
+    const pause = Math.min(HEALTH_POLL_INTERVAL_MS, deadline - Date.now());
+    if (pause > 0) await new Promise((r) => setTimeout(r, pause));
   }
-  throw new Error(`Harper at port ${httpPort} did not respond within ${timeoutMs}ms (${attempt} attempts)`);
+  throw expired();
 }
 
 /**
