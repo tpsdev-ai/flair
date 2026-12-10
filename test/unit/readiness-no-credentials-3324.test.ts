@@ -61,4 +61,65 @@ describe("readiness polling sends no credentials", () => {
       expectCredentialFreeHealthGets(seen);
     });
   });
+
+  test("does not follow redirects while polling readiness", async () => {
+    let targetHits = 0;
+    const target = createServer((_req, res) => {
+      targetHits++;
+      res.writeHead(200).end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      target.once("error", reject);
+      target.listen(0, "127.0.0.1", resolve);
+    });
+    const targetAddr = target.address();
+    if (!targetAddr || typeof targetAddr === "string") throw new Error("Expected a TCP address");
+
+    const seen: Seen[] = [];
+    const redirector = createServer((request, response) => {
+      seen.push({ method: request.method, url: request.url, headers: request.headers });
+      response.writeHead(302, { Location: `http://127.0.0.1:${targetAddr.port}/Health` }).end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      redirector.once("error", reject);
+      redirector.listen(0, "127.0.0.1", resolve);
+    });
+    const redirAddr = redirector.address();
+    if (!redirAddr || typeof redirAddr === "string") throw new Error("Expected a TCP address");
+
+    try {
+      await expect(waitForHealth(redirAddr.port, "readiness-user", "readiness-password", 400)).rejects.toThrow(/did not respond within 400ms/);
+      expectCredentialFreeHealthGets(seen);
+      expect(targetHits).toBe(0);
+    } finally {
+      redirector.closeAllConnections();
+      target.closeAllConnections();
+      await Promise.all([
+        new Promise<void>((resolve) => redirector.close(() => resolve())),
+        new Promise<void>((resolve) => target.close(() => resolve())),
+      ]);
+    }
+  });
+
+  test("clamps hung requests to the deadline", async () => {
+    const hung = createServer(() => {
+      // Accept connection and never respond.
+    });
+    await new Promise<void>((resolve, reject) => {
+      hung.once("error", reject);
+      hung.listen(0, "127.0.0.1", resolve);
+    });
+    const addr = hung.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected a TCP address");
+
+    try {
+      const start = Date.now();
+      await expect(waitForHealth(addr.port, "readiness-user", "readiness-password", 300)).rejects.toThrow(/did not respond within 300ms/);
+      const elapsed = Date.now() - start;
+      expect(elapsed).toBeLessThan(650);
+    } finally {
+      hung.closeAllConnections();
+      await new Promise<void>((resolve) => hung.close(() => resolve()));
+    }
+  });
 });
