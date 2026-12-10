@@ -43,7 +43,7 @@ describe("readThreadsDebug and threadsDebugCheck", () => {
     const check = threadsDebugCheck(dir);
     expect(check.status).toBe("fail");
     expect(check.detail).toContain(file);
-    expect(check.detail).toContain("flair doctor --fix");
+    expect(check.detail).toContain("sets threads.debug to true; run flair doctor --fix, then restart Flair");
     expect(check.detail).toContain("restart Flair to apply it unless the launch configuration sets threads.debug to another value");
   });
 
@@ -177,6 +177,15 @@ describe("fixThreadsDebug", () => {
     expect(fix.changed).toBe(false);
     expect(fix.error).toBe("not-located");
     expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+
+  test("an inline threads: { debug: true } fails with a manual remedy, never --fix", () => {
+    const { dir, file } = fixture("threads: { debug: true }\n");
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain(file);
+    expect(check.detail).toContain("in a form flair doctor --fix does not edit; edit the file so threads.debug is false or absent");
+    expect(check.detail).not.toContain("run flair doctor --fix");
   });
 
   test("keeps the key-and-colon spacing and every other byte of the line", () => {

@@ -1,24 +1,17 @@
 /**
- * threads-debug-doctor.ts — the `flair doctor` check that reports when the
- * instance's saved Harper configuration leaves the thread debugger on.
+ * threads-debug-doctor.ts — the `flair doctor` check of the saved
+ * `threads.debug` value in `<dataDir>/harper-config.yaml`.
  *
- * The check reads `threads.debug` from `<dataDir>/harper-config.yaml` only; a
- * missing file reads as unverified. `true` opens the Node inspector and keeps a
- * debug server attached to the worker threads; `false` and an absent key leave
- * it off. The check reads the saved file, never the running process, so it
- * answers for an instance that is stopped.
- *
- * `flair doctor --fix` sets that one key to `false` by editing the file in
- * place; in a UTF-8 file every other byte is left as it was. Harper applies the
- * setting on its next start under the launch configurations Flair generates; a
- * launch configuration set by hand that names threads.debug can override the
- * file.
+ * The check reads that file only, never the running process; a missing or
+ * unparsable file reads as unverified. `flair doctor --fix` rewrites a
+ * `debug: true` line under a `threads:` block to `false`; it refuses other
+ * forms and leaves the file unchanged.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { load as parseYaml } from "js-yaml";
 
-/** The file Harper reads `threads.debug` from, under the instance data dir. */
+/** The filename this check reads `threads.debug` from, under the instance data dir. */
 export const THREADS_DEBUG_CONFIG_FILENAME = "harper-config.yaml";
 
 /** `<dataDir>/harper-config.yaml`. */
@@ -106,6 +99,12 @@ export function threadsDebugCheck(dataDir: string): ThreadsDebugCheck {
   }
   const value = read.value;
   if (value.kind === "boolean" && value.value === true) {
+    if (!fixCanEdit(path)) {
+      return {
+        status: "fail",
+        detail: `${path} sets threads.debug to true in a form flair doctor --fix does not edit; edit the file so threads.debug is false or absent, then restart Flair to apply it unless the launch configuration sets threads.debug to another value`,
+      };
+    }
     return {
       status: "fail",
       detail: `${path} sets threads.debug to true; run flair doctor --fix, then restart Flair to apply it unless the launch configuration sets threads.debug to another value`,
@@ -181,10 +180,18 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   return { changed: true, path, message: `Set threads.debug to false in ${path}; a restart applies it unless the launch configuration sets threads.debug to another value.` };
 }
 
+/** Whether `--fix` can rewrite the saved `threads.debug: true` in `path`. */
+function fixCanEdit(path: string): boolean {
+  try {
+    return setThreadsDebugFalse(readFileSync(path, "utf-8")) !== null;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The file text with `threads.debug` set to `false`, or null when the key is
- * not in a form this edit can change. Only the value differs from `text`;
- * comments, quoting style elsewhere and line endings are preserved. A `debug:`
+ * not in a form this edit can change. Only that line's value changes. A `debug:`
  * key at a deeper indent (nested under a child mapping) is never rewritten,
  * and no `debug:` key is ever appended — a key that cannot be rewritten in
  * place means the whole edit is refused.
