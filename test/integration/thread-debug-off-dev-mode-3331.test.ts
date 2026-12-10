@@ -29,8 +29,9 @@ test(
       );
     }
 
+    const directSpawnInput = { ...process.env, DEV_MODE: "true" };
     const directEnv = closedDirectSpawnEnv(
-      { ...process.env, DEV_MODE: "true" },
+      directSpawnInput,
       buildDirectSpawnEnv({
         dataDir: "/tmp/flair-3331-direct",
         modelsDir: join(process.cwd(), "models"),
@@ -40,8 +41,17 @@ test(
         adminUser: "admin",
       }),
     );
+    // closedDirectSpawnEnv drops the keys its base environment carries (DEV_MODE
+    // in any case, the Harper config env vars). The helper's serverEnv merge only
+    // removes a key when the caller names it with an explicit undefined, so pass
+    // those keys with undefined too — otherwise an inherited value would survive.
+    const removedKeys = Object.keys(directSpawnInput).filter((key) => !(key in directEnv));
+    const serverEnv = {
+      ...Object.fromEntries(removedKeys.map((key) => [key, undefined])),
+      ...directEnv,
+    };
 
-    harper = await startHarper({ omitThreadsDebugGuard: true, serverEnv: directEnv });
+    harper = await startHarper({ omitThreadsDebugGuard: true, serverEnv });
     const pid = harper.process?.pid;
     expect(pid).toBeDefined();
 
