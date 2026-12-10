@@ -10,10 +10,10 @@ import { Command } from "commander";
 import { makeReadInstanceIds } from "./keys.js";
 import { COMPONENT_ENV_FILENAME, MCP_ISSUER_KEY, PUBLIC_URL_KEY, describePublicUrlFinding, readEnvValue } from "../component-env.js";
 import { readTargetMcpRedirectFinding, mcpOAuthEnabledFromComponentEnv } from "../lib/mcp-oauth-env.js";
-import { AgentGateState, checkClaudeMdBootstrap, checkContinuityCaptureHooks, continuityWriteBlockers, describeAgentGateFinding, describeAgentHomeFinding, describeAgentIdRuleFinding, effectiveFlairUrl, embeddingsSkipRemedy, fixClaudeMdBootstrap, fixCommandAgentHint, fixContinuityCaptureHooks, fixSessionStartHook, inspectSessionStartHook, orphanInstanceSeedAdvisory, partitionKeyIds, planAgentIterations, readClientMcpBlock, resolveFixAgentId, resolveWireFlairUrl, upgradeSessionStartHookCommand } from "../doctor-client.js";
+import { AgentGateState, checkClaudeMdBootstrap, checkPiFlairWiring, checkContinuityCaptureHooks, continuityWriteBlockers, describeAgentGateFinding, describeAgentHomeFinding, describeAgentIdRuleFinding, effectiveFlairUrl, embeddingsSkipRemedy, fixClaudeMdBootstrap, fixCommandAgentHint, fixContinuityCaptureHooks, fixSessionStartHook, inspectSessionStartHook, orphanInstanceSeedAdvisory, partitionKeyIds, planAgentIterations, readClientMcpBlock, resolveFixAgentId, resolveWireFlairUrl, upgradeSessionStartHookCommand } from "../doctor-client.js";
 import { FleetPresenceRow, markStale, sortOldestVersionFirst } from "../fleet-presence.js";
 import { hookSettingsPath, resolveHookAgentId } from "../hook-install.js";
-import { ALL_CLIENTS, decideCodexPinOnly, decideJsonPinOnly, detectClients, type ClientId, wireAntigravity, wireClaudeCode, wireCodex, wireCursor, wireGemini } from "../install/clients.js";
+import { ALL_CLIENTS, decideCodexPinOnly, decideJsonPinOnly, detectClients, type ClientId, wireAntigravity, wireClaudeCode, wireCodex, wireCursor, wireGemini, wirePi } from "../install/clients.js";
 import { checkGlobalBinOnPath, resolveNpmGlobalPrefix } from "../install/global-bin-path.js";
 import { adminPassSource, buildEd25519Auth, defaultAdminPassPath, defaultKeysDir, requestTarget, requestUrl, resolveAdminUser, resolveKeyPath, resolveLocalAdminPass } from "../lib/auth-resolve.js";
 import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
@@ -1599,12 +1599,58 @@ program
       }
 
       for (const client of detectedClients) {
-        // flair#989 — pi is a dead namespace: the pi (kind:
-        // "native-extension") check is removed from doctor entirely. pi was
-        // the last non-MCP client here, and a detected-but-unwired pi was
-        // counted as an install failure for a namespace nobody opts into any
-        // more. Doctor now diagnoses only MCP clients the user wired (below).
-        if (client.kind !== "mcp") continue;
+        // A detected client is diagnosed according to its kind. MCP clients
+        // get the MCP-block treatment below; pi (a native-extension host)
+        // gets a check of its own settings file — the pi-flair entry, the
+        // npm:-under-"extensions" trap, and a dangling file-path entry. A
+        // detected-but-unwired client renders as info, never a failure.
+        if (client.kind !== "mcp") {
+          const piReport = checkPiFlairWiring(resolveHome(), process.cwd());
+          if (piReport.wired) {
+            const viaPath = piReport.wiredVia === "extension-path";
+            if (viaPath && piReport.extensionPathExists === false) {
+              console.log(`  ${render.icons.error} pi: wired via ${render.wrap(render.c.dim, piReport.spec!)} in ${render.wrap(render.c.dim, piReport.wiredIn!)}, but that path does not exist — pi will silently skip it`);
+              issues++;
+            } else {
+              const pin = viaPath ? piReport.spec : piReport.pinnedVersion ?? piReport.spec;
+              console.log(`  ${render.icons.ok} pi: wired in ${render.wrap(render.c.dim, piReport.wiredIn!)} (${pin})`);
+            }
+          } else {
+            console.log(`  ${render.icons.info} pi: detected but not wired to Flair — optional (no pi-flair entry in ${render.wrap(render.c.dim, piReport.settingsPath)})`);
+          }
+          for (const m of piReport.misconfigured) {
+            console.log(`  ${render.icons.error} pi: ${m.entry} under "extensions" in ${render.wrap(render.c.dim, m.path)} — pi silently ignores npm: specs under "extensions"; move it to "packages" (flair doctor --fix)`);
+            issues++;
+          }
+          if (autoFix && piReport.misconfigured.length > 0) {
+            if (dryRun) {
+              console.log(`     ${render.wrap(render.c.dim, "Would move the pi-flair spec(s) under extensions to packages in")} ${piReport.settingsPath}`);
+            } else {
+              const proceed = await confirmFix(`  Move the pi-flair spec(s) under "extensions" to "packages" in ${piReport.settingsPath}? [y/N] `);
+              if (!proceed) {
+                console.log(`     Skipped.`);
+              } else {
+                const fixAgentId = resolveFixAgentId({
+                  optsAgent: opts.agent,
+                  envAgentId: process.env.FLAIR_AGENT_ID,
+                  anyKnownAgentId,
+                  keyAgentIds,
+                  keysDir: defaultKeysDir(),
+                });
+                if (!fixAgentId) {
+                  console.log(`     ${render.icons.warn} Cannot auto-fix pi: no agent identity found in keys/ — run \`flair init --agent <name>\` or \`flair agent add <name>\` before wiring a connector`);
+                } else {
+                  const wireEnv = { FLAIR_AGENT_ID: fixAgentId, FLAIR_URL: resolveWireFlairUrl(undefined, baseUrl) };
+                  const wireResult = wirePi(wireEnv);
+                  console.log(`     ${wireResult.ok ? render.icons.ok : render.icons.warn} ${wireResult.message}`);
+                  const after = checkPiFlairWiring(resolveHome(), process.cwd());
+                  if (after.misconfigured.length === 0) fixed++;
+                }
+              }
+            }
+          }
+          continue;
+        }
 
         const block = readClientMcpBlock(client.id, resolveHome());
         if (client.id === "claude-code" && block.agentId) claudeCodeAgentId = block.agentId;

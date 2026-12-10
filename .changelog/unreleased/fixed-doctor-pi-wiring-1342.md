@@ -1,0 +1,1 @@
+- **`flair doctor` checks pi's Flair wiring and names an `npm:` pi-flair entry under `extensions`; `flair doctor --fix` moves it to `packages`.**
