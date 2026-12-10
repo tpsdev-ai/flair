@@ -24,10 +24,10 @@ jobs:
         continue-on-error: true
         with:
           firewall-version: '0.0.0'
-      # The retry branch sets SOCKET_FIREWALL_RETRIED only when the first
-      # attempt failed and the action went on; the warning step tolerates
-      # failure. So the marker plus a failed setup means the second attempt
-      # ran and failed.
+      # The retry branch's step writes SOCKET_FIREWALL_RETRIED as its last
+      # command (bash -e), so the marker exists only when the first attempt
+      # failed, the action went on, and that step succeeded. The marker plus a
+      # failed setup means the second attempt ran and failed.
       - name: Assert a failed setup is retried and fails closed
         if: always()
         env:
