@@ -229,6 +229,7 @@ import { snapshotRegularFile, type AtomicWriteHooks, type FileSnapshot as Atomic
 import { homebrewOptAlias, preferVersionManagerAlias } from "./lib/node-alias-path.js";
 import { stabilizeMqttNetworkKeyOrder } from "./lib/stabilize-mqtt-network.js";
 import { MQTT_DISABLED_CONFIG } from "./lib/mqtt-config.js";
+import { MANAGED_HARPER_CONFIG } from "./lib/harper-managed-config.js";
 import { FABRIC_OPS_PORT, resolveOpsUrlFromTarget } from "./lib/ops-url.js";
 import { detectOpsApiAllInterfacesBind } from "./lib/ops-api-bind.js";
 import {
@@ -2036,6 +2037,7 @@ export function buildDirectSpawnEnv(opts: {
     MQTT_NETWORK_SECUREPORT: "null",
     MQTT_WEBSOCKET: "false",
     LOCAL_STUDIO: "false",
+    THREADS_DEBUG: "false",
     // flair#905 / lrf5: Harper's forceDowngradePrompt reads CONFIRM_DOWNGRADE
     // from the environment (via the `prompt` npm package's assignCmdEnvVariables
     // override). Under launchd/systemd stdin is not a TTY, so the prompt gets
@@ -2061,8 +2063,12 @@ export const HARPER_CONFIG_ENV_VARS = ["HARPER_DEFAULT_CONFIG", "HARPER_CONFIG",
 
 /**
  * A CLOSED direct-spawn environment: `base` with every Harper config env var
- * removed, then `overrides` applied. The direct-spawn paths (`flair start`'s
- * fallback, `restart`, `upgrade`) do not set `HARPER_SET_CONFIG` themselves and
+ * removed, then `overrides` applied. It removes HARPER_DEFAULT_CONFIG,
+ * HARPER_CONFIG and HARPER_SET_CONFIG, and DEV_MODE in any case (Harper reads
+ * process.env.DEV_MODE, which opens its inspector; env names are
+ * case-insensitive on Windows). The direct-spawn paths (for example
+ * `flair start`'s fallback, `restart`, `upgrade`, and recovery after a failed
+ * doctor repair or migration) do not set `HARPER_SET_CONFIG` themselves and
  * their whole contract is the INDIVIDUAL vars — so an inherited SET_CONFIG from
  * the operator's shell must not survive into the spawn and outrank them. (The
  * `init` install path DOES set SET_CONFIG deliberately and does not use this.)
@@ -2072,7 +2078,11 @@ export function closedDirectSpawnEnv(
   overrides: Record<string, string>,
 ): Record<string, string> {
   const env = { ...(base as Record<string, string>) };
-  for (const key of HARPER_CONFIG_ENV_VARS) delete env[key];
+  for (const key of Object.keys(env)) {
+    if (HARPER_CONFIG_ENV_VARS.includes(key as (typeof HARPER_CONFIG_ENV_VARS)[number]) || key.toUpperCase() === "DEV_MODE") {
+      delete env[key];
+    }
+  }
   return { ...env, ...overrides };
 }
 
@@ -7011,8 +7021,7 @@ export function buildRepairPlist(dataDir: string, config: Record<string, any>): 
         ...(opsSecureBind === undefined ? {} : { securePort: opsSecureBind }),
       },
     },
-    mqtt: MQTT_DISABLED_CONFIG,
-    localStudio: { enabled: false },
+    ...MANAGED_HARPER_CONFIG,
     authentication: { authorizeLocal: false, enableSessions: true },
   });
   const harperBinPath = harperBin();
