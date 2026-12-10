@@ -11,7 +11,7 @@ mock.module("node:child_process", () => ({
   spawn: () => ({ pid: SPAWNED, unref() {}, exitCode: null, exitCodeSignal: null }),
 }));
 
-const { startFlairDirect } = await import("../../src/cli.ts");
+const { startFlairDirect, restartFlair } = await import("../../src/cli.ts");
 const {
   setHttpListenerOwnerReadForTests,
   setHttpListenerOwnerConnectForTests,
@@ -45,7 +45,7 @@ test("startFlairDirect exits non-zero and names the foreign holder", async () =>
   const port = 19926;
   globalThis.fetch = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
   setHttpListenerOwnerReadForTests(() => socketsOn(port, 9999));
-  setHttpListenerOwnerConnectForTests(async () => false);
+  setHttpListenerOwnerConnectForTests(async () => "refused");
   try {
     await expect(startFlairDirect(port, dataDir)).rejects.toThrow(
       `HTTP port ${port} is held by process 9999`,
@@ -62,7 +62,7 @@ test("startFlairDirect succeeds when the listener is the spawned pid", async () 
   const port = 19927;
   globalThis.fetch = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
   setHttpListenerOwnerReadForTests(() => socketsOn(port, SPAWNED));
-  setHttpListenerOwnerConnectForTests(async () => false);
+  setHttpListenerOwnerConnectForTests(async () => "refused");
   try {
     await expect(startFlairDirect(port, dataDir)).resolves.toBe(SPAWNED);
   } finally {
@@ -149,7 +149,11 @@ test("launchd start rejects a foreign holder without a recorded pid", async () =
     kind: "sockets",
     sockets: [{ port, pid: 9999, address: "127.0.0.1", family: 4 }],
   }));
-  setHttpListenerOwnerConnectForTests(async () => false);
+  setHttpListenerOwnerConnectForTests(async () => "refused");
+  const realExit = process.exit;
+  process.exit = ((code?: number) => {
+    throw Object.assign(new Error(`exit ${code}`), { exitCode: code });
+  }) as never;
   try {
     const program = new Command();
     registerService(program);
@@ -158,26 +162,33 @@ test("launchd start rejects a foreign holder without a recorded pid", async () =
     );
     expect(verifiedPid).toBe(4242);
   } finally {
+    process.exit = realExit;
     rmSync(home, { recursive: true, force: true });
   }
 }, 20_000);
 
-test("init checks its explicit HTTP bind", async () => {  const home = tempDir("init-bind");
+test("the helper uses the explicit bind over a lower-priority value", async () => {
+  const home = tempDir("init-bind");
   const dataDir = join(home, ".flair", "data");
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const port = 19931;
-  const bindHost = "192.0.2.10";
-  setHttpListenerOwnerConnectForTests(async () => false);
+  process.env.FLAIR_HTTP_BIND = "192.0.2.10";
+  setHttpListenerOwnerConnectForTests(async () => "refused");
   setHttpListenerOwnerReadForTests(() => ({
     kind: "sockets",
-    sockets: [{ port, pid: SPAWNED, address: bindHost, family: 4 }],
+    sockets: [{ port, pid: SPAWNED, address: "127.0.0.1", family: 4 }],
   }));
   try {
-    // The explicit bind host is the address checked: the socket is own there.
-    await expect(cli.verifyHttpListenerOwnershipAfterStart(port, dataDir, SPAWNED, bindHost)).resolves.toBeUndefined();
-    // Ignoring it checks the default loopback, where that socket does not listen.
+    // The supplied bind is the endpoint checked; the lower-priority env value
+    // is never resolved and cannot refuse it.
+    await expect(cli.verifyHttpListenerOwnershipAfterStart(port, dataDir, SPAWNED, {
+      bindHost: "0.0.0.0",
+      dial: { address: "127.0.0.1", family: 4 },
+    })).resolves.toBeUndefined();
+    // Without it the helper resolves the lower-priority value, which the
+    // validator refuses.
     await expect(cli.verifyHttpListenerOwnershipAfterStart(port, dataDir, SPAWNED)).rejects.toThrow(
-      "Nothing is listening",
+      "refusing to bind",
     );
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -237,7 +248,7 @@ test("start direct names a foreign holder", async () => {
     kind: "sockets",
     sockets: [{ port, pid: 9999, address: "127.0.0.1", family: 4 }],
   }));
-  setHttpListenerOwnerConnectForTests(async () => false);
+  setHttpListenerOwnerConnectForTests(async () => "refused");
   try {
     const program = new Command();
     registerService(program);
@@ -247,4 +258,52 @@ test("start direct names a foreign holder", async () => {
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+}, 20_000);
+
+test("an unreadable listener table prints one line on stderr and the start continues", async () => {
+  const home = tempDir("owner-unreadable");
+  const dataDir = join(home, ".flair", "data");
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const port = 19934;
+  globalThis.fetch = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
+  setHttpListenerOwnerReadForTests(() => ({
+    kind: "unavailable",
+    reason: "lsof does not exist",
+    remedy: "install lsof",
+  }));
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    await expect(startFlairDirect(port, dataDir)).resolves.toBe(SPAWNED);
+  } finally {
+    console.error = original;
+    rmSync(home, { recursive: true, force: true });
+  }
+  expect(errors.filter((line) => line.includes("Could not verify"))).toHaveLength(1);
+}, 20_000);
+
+test("restartFlair wires the owner check into the systemd after-health step", async () => {
+  const home = tempDir("owner-systemd");
+  const dataDir = join(home, "data");
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const port = 19935;
+  setHttpListenerOwnerReadForTests(() => socketsOn(port, 9999));
+  setHttpListenerOwnerConnectForTests(async () => "refused");
+  let sawAfterHealthy = false;
+  try {
+    await expect(restartFlair(port, dataDir, {
+      platform: "linux",
+      restartOnLinux: async (build) => {
+        const deps = build();
+        expect(deps.afterHealthy).toBeDefined();
+        sawAfterHealthy = true;
+        await deps.afterHealthy!(4242);
+        return "systemd";
+      },
+    })).rejects.toThrow(`HTTP port ${port} is held by process 9999`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+  expect(sawAfterHealthy).toBe(true);
 }, 20_000);

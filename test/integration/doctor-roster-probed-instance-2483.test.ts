@@ -403,7 +403,7 @@ describe("flair#2483 — one Instance row on each instance", () => {
 
 describe("flair#2526 — the pair check itself against two real Harpers", () => {
   test("a matched pair (A's ops port, A's HTTP port) is proven from the listener table", async () => {
-    expect(await proveLocalInstancePair(Number(opsPort(a)), authOf(a))).toEqual({ kind: "proven", httpPort: Number(httpPort(a)), httpListener: { kind: "own", pid: a.process!.pid! } });
+    expect(await proveLocalInstancePair(Number(opsPort(a)), authOf(a))).toEqual({ kind: "proven", httpPort: Number(httpPort(a)) });
   }, 60_000);
 
   test("B's configuration names A's HTTP port while B's PID file names A's live process: refused, naming both listeners", async () => {

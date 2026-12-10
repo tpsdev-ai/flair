@@ -40,7 +40,7 @@ import { stageRemoteAdminPassword, type RemoteAdminPassStage } from "../lib/remo
 import type { FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
 
 import { join, resolve } from "node:path";
-import { localPortState } from "../lib/init-tcp-probe.js";
+import { localPortState, readinessDial } from "../lib/init-tcp-probe.js";
 import { trackInitChild } from "../lib/init-spawn-attribution.js";
 import nacl from "tweetnacl";
 import { httpCorsAccessList } from "../lib/http-bind.js";
@@ -1427,7 +1427,10 @@ addAdminPassOptions(
       console.log("Waiting for Harper health check...");
       await waitForHealth(httpPort, adminUser, adminPass, STARTUP_TIMEOUT_MS,
         () => attributeBeforeCredential(httpPort, httpBind.host));
-      await verifyHttpListenerOwnershipAfterStart(httpPort, dataDir, ownChild?.pid ?? null, httpBind.host);
+      await verifyHttpListenerOwnershipAfterStart(httpPort, dataDir, ownChild?.pid ?? null, {
+        bindHost: httpBind.host,
+        dial: readinessDial(httpBind.host),
+      });
       console.log("Harper is healthy ✓");
 
       // flair#763: the socket now exists — apply its file mode (+ chgrp for the

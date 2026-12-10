@@ -89,7 +89,7 @@ describe("proveLocalInstancePair proves the ops listener before it sends the cre
 
   test("one Harper listener on both ports: the configuration request carries the credential and the pair is proven", async () => {
     const proof = await proveLocalInstancePair(opsPort, AUTH, table([PID], HARPER_CMDLINE));
-    expect(proof).toEqual({ kind: "proven", httpPort: opsPort + 1, httpListener: { kind: "own", pid: PID } });
+    expect(proof).toEqual({ kind: "proven", httpPort: opsPort + 1 });
     expect(received).toEqual([{ method: "POST", authorization: AUTH }]);
   });
 });

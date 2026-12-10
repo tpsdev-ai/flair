@@ -75,8 +75,7 @@ import { encodeRecordId } from "./lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./lib/agent-id-rule.js";
 import { agentHomeEndpoint, decideProbedPairIdentity, readHttpInstanceIdentity, resolveTargetInstanceId, resolveTargetInstanceIdentity, stampAgentHome, type ProbedPairIdentity } from "./lib/agent-home.js";
 import { IncompleteInstancePairError, proveLocalInstancePair, type LocalInstancePairProof } from "./lib/local-instance-pair.js";
-import { decideHttpListenerOwner, formatHttpListenerHolderDetail, formatHttpListenerOwnerMessage, HttpListenerOwnershipError, type HttpListenerStep } from "./lib/http-listener-owner.js";
-import { readProcessCommandLineAbsolute, readTcpListenerPids } from "./lib/listener-table.js";
+import { decideHttpListenerOwner, formatHttpListenerOwnerMessage, HTTP_READINESS_DIAL, HttpListenerOwnershipError, type ListenerDial } from "./lib/http-listener-owner.js";
 import {
   httpBind,
   httpCorsAccessList,
@@ -248,7 +247,6 @@ import {
   classifyDaemonState,
   verifyIdentity,
   isHarperProcessCommandLine,
-  healthIndicatesListener,
   sidecarStartAgrees,
   parseSidecarJson,
   classifyHealthProbe,
@@ -1710,9 +1708,9 @@ export const DOCTOR_ROSTER_CREDENTIAL_REMEDY =
 
 /** Whether `flair doctor` may read the probed instance over the ops API, and from which ops endpoint. */
 export type DoctorRosterTargetDecision =
-  | { kind: "run"; opsPort: number; httpListener?: HttpListenerStep }
+  | { kind: "run"; opsPort: number }
   /** `credentialRefused`: the ops endpoint refused the admin credential (HTTP 401/403), so the pair was never checked. */
-  | { kind: "not-run"; reason: string; remedy: string; credentialRefused?: true; httpListener?: HttpListenerStep };
+  | { kind: "not-run"; reason: string; remedy: string; credentialRefused?: true };
 
 /**
  * The candidate ops endpoint for `flair doctor`'s instance reads (flair#2483,
@@ -1744,13 +1742,6 @@ export function resolveDoctorRosterTarget(
   }
 }
 
-/** A proof's HTTP step, kept only when it describes the probed port. */
-function stepForProbedPort(step: HttpListenerStep | undefined, probedHttpPort: number): HttpListenerStep | undefined {
-  if (!step) return undefined;
-  if (step.kind === "own" || step.kind === "unavailable") return step;
-  return step.port === probedHttpPort ? step : undefined;
-}
-
 /**
  * Whether the candidate ops endpoint pairs with the HTTP port doctor probed
  * (flair#2483). `proof` is {@link proveLocalInstancePair}'s answer for
@@ -1775,7 +1766,6 @@ export function decideDoctorRosterPair(
       reason: `the ops endpoint on port ${opsPort} did not prove a live HTTP/ops pair (${proof.detail}), so this check cannot be established for the probed HTTP port ${probedHttpPort}`,
       remedy: proof.remedy ?? (credentialRefused ? DOCTOR_ROSTER_CREDENTIAL_REMEDY : DOCTOR_ROSTER_TARGET_REMEDY),
       ...(credentialRefused ? { credentialRefused: true as const } : {}),
-      ...(stepForProbedPort(proof.httpListener, probedHttpPort) ? { httpListener: stepForProbedPort(proof.httpListener, probedHttpPort) } : {}),
     };
   }
   if (proof.httpPort !== probedHttpPort) {
@@ -1785,7 +1775,7 @@ export function decideDoctorRosterPair(
       remedy: DOCTOR_ROSTER_TARGET_REMEDY,
     };
   }
-  return { kind: "run", opsPort, ...(stepForProbedPort(proof.httpListener, probedHttpPort) ? { httpListener: stepForProbedPort(proof.httpListener, probedHttpPort) } : {}) };
+  return { kind: "run", opsPort };
 }
 
 /**
@@ -1849,16 +1839,17 @@ export async function verifyDoctorRosterInstance(
   if (candidate.kind === "not-run") return candidate;
   const adminUser = resolveAdminUser(undefined);
   const authorization = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
-  const proof = await proveLocalInstancePair(candidate.opsPort, authorization);
-  const configured = decideDoctorRosterPair(candidate.opsPort, probedHttpPort, proof);
+  const configured = decideDoctorRosterPair(
+    candidate.opsPort,
+    probedHttpPort,
+    await proveLocalInstancePair(candidate.opsPort, authorization),
+  );
   if (configured.kind === "not-run") return configured;
   const [httpIdentity, opsIdentity] = await Promise.all([
     readHttpInstanceIdentity(`http://127.0.0.1:${probedHttpPort}`, adminUser, adminPass),
     resolveTargetInstanceIdentity(agentHomeEndpoint(candidate.opsPort, adminUser, adminPass)),
   ]);
-  const identity = decideDoctorRosterIdentity(candidate.opsPort, decideProbedPairIdentity(httpIdentity, opsIdentity));
-  const listenerStep = stepForProbedPort(proof.httpListener, probedHttpPort);
-  return { ...identity, ...(listenerStep ? { httpListener: listenerStep } : {}) };
+  return decideDoctorRosterIdentity(candidate.opsPort, decideProbedPairIdentity(httpIdentity, opsIdentity));
 }
 
 // Ops API bind-host resolution (flair#670, #863): --ops-bind flag >
@@ -6070,25 +6061,7 @@ export async function gatherDaemonEvidence(port: number, dataDir: string): Promi
     sidecar,
     readStartTime: readProcessStartTimeMs,
   });
-  // The pre-start disagreement branch keeps its verdict; when the listener
-  // table attributes the port, name the holder there too (flair#3324).
-  const recordedPid = pidfile.kind === "present" ? pidfile.pid : lastKnownPid ?? null;
-  let holderDetail: string | undefined;
-  if (
-    healthIndicatesListener(health)
-    && ((recordedPid === null && pidLiveness === null) || pidLiveness?.kind === "gone")
-  ) {
-    const listeners = readTcpListenerPids(port);
-    if (listeners.kind === "listeners" && listeners.pids.length > 0) {
-      holderDetail = formatHttpListenerHolderDetail(
-        port,
-        listeners.pids,
-        recordedPid,
-        (pid) => readProcessCommandLineAbsolute(pid),
-      );
-    }
-  }
-  return { ...owner, identity, health, ...(holderDetail ? { holderDetail } : {}) };
+  return { ...owner, identity, health };
 }
 
 /**
@@ -9054,20 +9027,24 @@ function recordedHttpOwnerPid(dataDir: string): number | null {
 }
 
 /**
- * After a start path's readiness wait, confirm the configured HTTP endpoint is
- * held by this instance's Harper (flair#3324). `ownPid` is the pid the path
- * itself holds; null falls back to the recorded pid. `host` is the resolved
- * bind host when the caller has one (init's explicit `--http-bind`), else the
- * configured value. A foreign holder or no listener throws a typed error; an
- * unreadable table prints one line and the start continues.
+ * After a start path's readiness wait, confirm the HTTP address that wait
+ * dialled is held by this instance's Harper (flair#3324). `ownPid` is the pid
+ * the path itself holds; null falls back to the recorded pid. `bindHost` is the
+ * bind the caller already resolved (init's explicit `--http-bind`), so the
+ * helper does not re-resolve one from lower-priority settings. `dial` is the
+ * exact address the readiness wait dialled. A foreign holder or no listener
+ * throws a typed error; an unreadable table or an unverified probe prints one
+ * line and the start continues.
  */
 export async function verifyHttpListenerOwnershipAfterStart(
   port: number,
   dataDir: string,
   ownPid: number | null,
-  host?: string,
+  opts: { bindHost?: string; dial?: ListenerDial } = {},
 ): Promise<void> {
-  const bind = resolveHttpBindFor(port, {});
+  const bind = resolveHttpBindFor(port, opts.bindHost === undefined ? {} : { httpBind: opts.bindHost });
+  const endpoint = { host: bind.host, port };
+  const dial = opts.dial ?? HTTP_READINESS_DIAL;
   const expected = ownPid ?? recordedHttpOwnerPid(dataDir);
   // The pre-auth observation seam (used by init fixtures without a real
   // listener) attributes the port to the same recorded pid when set.
@@ -9078,9 +9055,9 @@ export async function verifyHttpListenerOwnershipAfterStart(
       if (pids === null || pids.length === 0) {
         return { kind: "unavailable" as const, reason: "the test listener lookup did not name a listener", remedy: "Set a listener lookup that names this instance." };
       }
-      return { kind: "sockets" as const, sockets: pids.map((pid) => ({ port, pid, address: "127.0.0.1", family: 4 as const })) };
+      return { kind: "sockets" as const, sockets: pids.map((pid) => ({ port, pid, address: dial.address, family: dial.family })) };
     };
-  const verdict = await decideHttpListenerOwner({ host: host ?? bind.host, port: bind.port }, expected, listeners ? { listeners } : {});
+  const verdict = await decideHttpListenerOwner(endpoint, dial, expected, listeners ? { listeners } : {});
   if (verdict.kind === "own") return;
   const message = formatHttpListenerOwnerMessage(verdict, { dataDir, ownPid: expected });
   if (message === null) return;

@@ -18,7 +18,6 @@ import { checkGlobalBinOnPath, resolveNpmGlobalPrefix } from "../install/global-
 import { adminPassSource, buildEd25519Auth, defaultAdminPassPath, defaultKeysDir, requestTarget, requestUrl, resolveAdminUser, resolveKeyPath, resolveLocalAdminPass } from "../lib/auth-resolve.js";
 import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { proveLocalHarperListener, type LocalInstancePairProof } from "../lib/local-instance-pair.js";
-import type { HttpListenerStep } from "../lib/http-listener-owner.js";
 import { AGENT_ID_RULE, isValidAgentId } from "../lib/agent-id-rule.js";
 import { agentHomeEndpoint, readAgentHomeRows, resolveTargetInstanceIdentity } from "../lib/agent-home.js";
 import { describeInstructionEventImpostors, readInstructionEventTables } from "../lib/instruction-event-doctor.js";
@@ -155,9 +154,9 @@ export type DoctorCli = {
  * `verifyDoctorRosterInstance` returns it.
  */
 type DoctorProbedRead =
-  | { kind: "run"; opsPort: number; httpListener?: HttpListenerStep }
+  | { kind: "run"; opsPort: number }
   /** `credentialRefused`: the ops endpoint refused the admin credential, so the pair was never checked (flair#2526). */
-  | { kind: "not-run"; reason: string; remedy: string; credentialRefused?: true; httpListener?: HttpListenerStep };
+  | { kind: "not-run"; reason: string; remedy: string; credentialRefused?: true };
 
 /**
  * The admin credential doctor resolved for those four reads, and the target it
@@ -310,11 +309,11 @@ const DOCTOR_PAIR_NO_CREDENTIAL_REMEDY =
  * could not be checked for want of a usable admin credential, the probed
  * port's own listener is proven without any credential instead.
  */
-async function decideDoctorPairGate(
+function decideDoctorPairGate(
   probed: DoctorProbedTarget,
   probedHttpPort: number,
-  proveListener: (httpPort: number) => Promise<LocalInstancePairProof> = proveLocalHarperListener,
-): Promise<DoctorPairGate> {
+  proveListener: (httpPort: number) => LocalInstancePairProof = proveLocalHarperListener,
+): DoctorPairGate {
   const read = probed.read;
   if (read?.kind === "run") return read;
   if (read?.kind === "not-run" && read.credentialRefused !== true) {
@@ -331,7 +330,7 @@ async function decideDoctorPairGate(
         reason: "no admin credential to read the ops endpoint's configuration with, so the HTTP/ops pair check could not run",
         remedy: DOCTOR_PAIR_NO_CREDENTIAL_REMEDY,
       };
-  const listener = await proveListener(probedHttpPort);
+  const listener = proveListener(probedHttpPort);
   if (listener.kind === "proven") return { kind: "http-only", ...unchecked };
   return {
     kind: "not-run",
@@ -988,7 +987,7 @@ program
     //     `/FederationPeers` read and continues using configured peers.
     // After a --fix step that may change the serving process, the gate is
     // derived again from the re-resolved target (7a below).
-    let pairGate: DoctorPairGate | null = harperResponding ? await decideDoctorPairGate(probed, effectivePort) : null;
+    let pairGate: DoctorPairGate | null = harperResponding ? decideDoctorPairGate(probed, effectivePort) : null;
     /** Why the HTTP/ops pair is unproven (`http-only` or `not-run`), else null. */
     let pairNotRun = pairGate !== null && pairGate.kind !== "run" ? pairGate : null;
     /** Whether requests to the probed HTTP port are held. */
@@ -1561,14 +1560,6 @@ program
     // `upgrade` (flair#1022), but doctor would otherwise double-count the same
     // drift (catalog "detached" fail + repair "regenerate"/"adopt"/"refuse").
     const doctorCatalogIds = DOCTOR_CHECK_IDS.filter((id) => id !== "launchd-management");
-    // The HTTP-port step, derived from a proof, even when /Health is non-2xx.
-    // The pair proof's own step is used when it reached the HTTP port;
-    // otherwise the listener-only proof for the effective port runs. That
-    // proof cannot establish that a Harper-shaped listener belongs to this
-    // instance, so doctor reports it as a WARN.
-    const httpListenerOwner = probedRead?.httpListener
-      ?? (await proveLocalHarperListener(effectivePort)).httpListener
-      ?? null;
     const doctorCtx = {
       homeDir: resolveHome(),
       cwd: process.cwd(),
@@ -1577,7 +1568,6 @@ program
       keyAgentIds,
       agentFlag: typeof opts.agent === "string" ? opts.agent : undefined,
       workerThreads,
-      httpListenerOwner,
     };
     const catalogBefore = runDoctorChecks(doctorCtx, { catalogIds: doctorCatalogIds });
     // flair#1834 PR-H: a hook file on disk IS the wiring — the same rule the
@@ -2302,7 +2292,7 @@ program
     // checks use the same answer.
     const lateProbe: DoctorProbedTarget = servingProcessMayHaveChanged ? await resolveProbedTarget() : probed;
     if (lateProbe !== probed) {
-      pairGate = harperResponding ? await decideDoctorPairGate(lateProbe, effectivePort) : null;
+      pairGate = harperResponding ? decideDoctorPairGate(lateProbe, effectivePort) : null;
       pairNotRun = pairGate !== null && pairGate.kind !== "run" ? pairGate : null;
       httpHeld = pairGate?.kind === "not-run";
       signedOnlyTransport = pairGate?.kind === "http-only";

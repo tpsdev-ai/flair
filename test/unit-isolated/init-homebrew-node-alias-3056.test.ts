@@ -79,7 +79,8 @@ function runInit(f: Fixture) {
     import { once } from "node:events";
     process.execPath = ${JSON.stringify(f.cellar)};
     process.argv[1] = ${JSON.stringify(CLI_PATH)};
-    mock.module(${JSON.stringify(TCP_PROBE)}, () => ({ localPortState: async () => "listening" }));
+    const tcp = await import(${JSON.stringify(TCP_PROBE)});
+    mock.module(${JSON.stringify(TCP_PROBE)}, () => ({ ...tcp, localPortState: async () => "listening" }));
     const child = spawn("node", ${JSON.stringify([entry, "run", "."])}, { stdio: ["ignore", "pipe", "ignore"] });
     await once(child.stdout, "data");
     try {

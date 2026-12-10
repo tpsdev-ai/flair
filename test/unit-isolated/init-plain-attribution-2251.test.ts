@@ -193,6 +193,14 @@ test("a simulated HTTP listener whose injected PID changes after the health chec
   expect(result.stderr).toContain("flair restart");
 }, 30_000);
 
+test("init uses its explicit HTTP bind over a conflicting lower-priority value", () => {
+  const { result, actions } = runPlain("explicit-bind");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(actions).toEqual(["install", "run"]);
+  expect(result.stdout).toContain("Flair initialized");
+}, 30_000);
+
 async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   decideHttpListenerOwner,
   formatHolderCommand,
@@ -6,6 +9,7 @@ import {
   formatHttpListenerOwnerMessage,
   type HttpListenerEndpoint,
   type HttpListenerOwnerIo,
+  type ListenerProbe,
 } from "../../src/lib/http-listener-owner.ts";
 import { LSOF_PATH, type AbsoluteToolIo } from "../../src/lib/listener-table.ts";
 
@@ -47,7 +51,8 @@ function linuxIo(pids: number[], opts: { extraInode?: string } = {}): HttpListen
 }
 
 /** Non-Linux io: lsof -Fptn output, one socket per pid. */
-function lsofIo(pids: number[], output?: string): HttpListenerOwnerIo {  const text = output ?? pids.map((pid) => `p${pid}\ntIPv4\nn127.0.0.1:${PORT}\n`).join("");
+function lsofIo(pids: number[], output?: string): HttpListenerOwnerIo {
+  const text = output ?? pids.map((pid) => `p${pid}\ntIPv4\nn127.0.0.1:${PORT}\n`).join("");
   return {
     platform: "darwin",
     run(file: string): string {
@@ -75,67 +80,70 @@ function lsofToolError(): HttpListenerOwnerIo {
   };
 }
 
-const refusingConnect = async () => false;
-const acceptingConnect = async () => true;
+const refusingConnect = async (): Promise<ListenerProbe> => "refused";
+const acceptingConnect = async (): Promise<ListenerProbe> => "accepted";
+const unverifiedConnect = async (): Promise<ListenerProbe> => "unverified";
+
+const DIAL = { address: "127.0.0.1", family: 4 as const };
 
 describe("flair#3324 — the HTTP endpoint's owner decides", () => {
   test("own pid only is OK on the Linux reader", async () => {
-    const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...linuxIo([OWN]), connect: refusingConnect });
+    const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...linuxIo([OWN]), connect: refusingConnect });
     expect(verdict.kind).toBe("own");
     if (verdict.kind === "own") expect(verdict.foreign).toEqual([]);
   });
 
   test("own pid only is OK on the lsof reader", async () => {
-    const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...lsofIo([OWN]), connect: refusingConnect });
+    const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...lsofIo([OWN]), connect: refusingConnect });
     expect(verdict.kind).toBe("own");
   });
 
   test("a foreign pid only is a mismatch naming the holder", async () => {
     for (const io of [linuxIo([FOREIGN]), lsofIo([FOREIGN])]) {
-      const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...io, connect: refusingConnect });
+      const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...io, connect: refusingConnect });
       expect(verdict).toEqual({ kind: "foreign", port: PORT, holderPids: [FOREIGN], ownPid: OWN });
     }
   });
 
   test("own plus a foreign listener is OK and reports the foreign socket", async () => {
     for (const io of [linuxIo([OWN, FOREIGN]), lsofIo([OWN, FOREIGN])]) {
-      const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...io, connect: refusingConnect });
+      const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...io, connect: refusingConnect });
       expect(verdict.kind).toBe("own");
       if (verdict.kind === "own") expect(verdict.foreign.map((s) => s.pid)).toEqual([FOREIGN]);
     }
   });
 
   test("an empty lsof result is no listener; a missing lsof is unavailable", async () => {
-    const empty = await decideHttpListenerOwner(ENDPOINT, OWN, { ...lsofEmpty(), connect: refusingConnect });
+    const empty = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...lsofEmpty(), connect: refusingConnect });
     expect(empty.kind).toBe("no-listener");
-    const errored = await decideHttpListenerOwner(ENDPOINT, OWN, { ...lsofToolError(), connect: refusingConnect });
+    const errored = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...lsofToolError(), connect: refusingConnect });
     expect(errored.kind).toBe("unavailable");
     if (errored.kind === "unavailable") expect(errored.reason).toContain("does not exist");
   });
 
   test("a line the reader cannot attribute is unavailable, even alongside own", async () => {
     for (const io of [linuxIo([OWN], { extraInode: "999" }), lsofIo([OWN], `p${OWN}\ntIPv4\nn127.0.0.1:${PORT}\npnot-a-pid\n`)]) {
-      const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...io, connect: refusingConnect });
+      const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...io, connect: refusingConnect });
       expect(verdict.kind).toBe("unavailable");
     }
   });
 
   test("a successful connect with zero attributed pids is unavailable, never no listener", async () => {
     for (const io of [linuxIo([]), lsofEmpty()]) {
-      const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...io, connect: acceptingConnect });
+      const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...io, connect: acceptingConnect });
       expect(verdict.kind).toBe("unavailable");
     }
   });
 
   test("an unreadable own pid is unavailable, never a mismatch", async () => {
     for (const io of [linuxIo([OWN]), lsofIo([OWN])]) {
-      const verdict = await decideHttpListenerOwner(ENDPOINT, null, { ...io, connect: refusingConnect });
+      const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, null, { ...io, connect: refusingConnect });
       expect(verdict.kind).toBe("unavailable");
     }
   });
 
   test("the start message names the holder and the remedy", async () => {
-    const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, { ...lsofIo([FOREIGN]), connect: refusingConnect });
+    const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...lsofIo([FOREIGN]), connect: refusingConnect });
     const message = formatHttpListenerOwnerMessage(verdict, { dataDir: "/data", commandFor: () => "/usr/bin/node server.js" });
     expect(message).toContain(`HTTP port ${PORT} is held by process ${FOREIGN}`);
     expect(message).toContain(`this instance's Harper (pid ${OWN})`);
@@ -145,7 +153,7 @@ describe("flair#3324 — the HTTP endpoint's owner decides", () => {
 
 describe("flair#3324 — the owner matcher follows the address a client dials", () => {
   test("Darwin wildcard foreign holder is a mismatch", async () => {
-    const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, {
+    const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, {
       ...lsofIo([], `p${FOREIGN}\ntIPv4\nn0.0.0.0:${PORT}\n`),
       connect: refusingConnect,
     });
@@ -153,11 +161,34 @@ describe("flair#3324 — the owner matcher follows the address a client dials", 
   });
 
   test("IPv4 dial served by dual-stack wildcard is attributed", async () => {
-    const verdict = await decideHttpListenerOwner(ENDPOINT, OWN, {
+    const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, {
       ...lsofIo([], `p${FOREIGN}\ntIPv6\nn[::]:${PORT}\n`),
       connect: acceptingConnect,
     });
     expect(verdict).toEqual({ kind: "foreign", port: PORT, holderPids: [FOREIGN], ownPid: OWN });
+  });
+});
+
+describe("flair#3324 — the probe is tri-state", () => {
+  test("a refused connection is no listener", async () => {
+    const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...linuxIo([]), connect: refusingConnect });
+    expect(verdict.kind).toBe("no-listener");
+  });
+
+  test("a timed-out probe is unverified: one warning line and the start continues", async () => {
+    const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...linuxIo([]), connect: unverifiedConnect });
+    expect(verdict.kind).toBe("unavailable");
+    const message = formatHttpListenerOwnerMessage(verdict);
+    expect(message).not.toBeNull();
+    expect(message).toContain("The start continues");
+  });
+
+  test("sockets on the port that do not accept the dial are never no listener", async () => {
+    const verdict = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, {
+      ...lsofIo([], `p${FOREIGN}\ntIPv6\nn[::1]:${PORT}\n`),
+      connect: refusingConnect,
+    });
+    expect(verdict.kind).toBe("unavailable");
   });
 });
 
@@ -176,11 +207,73 @@ describe("flair#3324 — the holder line is safe for a terminal", () => {
     const message = formatHttpListenerOwnerMessage({
       kind: "unavailable",
       reason: "lsof does not exist",
-      remedy: "install lsof, then run 'flair doctor'.",
+      remedy: "install lsof",
     });
     expect(message).not.toBeNull();
     const text = message ?? "";
     expect(text.split("install lsof").length - 1).toBe(1);
     expect(text).not.toContain("iproute2");
   });
+});
+
+describe("flair#3324 — real sockets on the dialled address", () => {
+  const children: Array<ReturnType<typeof Bun.spawn>> = [];
+  let root: string | undefined;
+
+  afterEach(async () => {
+    for (const child of children.splice(0)) {
+      try { child.kill("SIGKILL"); } catch { /* already gone */ }
+      await child.exited;
+    }
+    if (root) {
+      rmSync(root, { recursive: true, force: true });
+      root = undefined;
+    }
+  });
+
+  test("an IPv4 dial names the IPv4 holder, not the IPv6 listener", async () => {
+    root = mkdtempSync(join(tmpdir(), "flair-3324-real-"));
+    const ready = join(root, "ipv6.port");
+    const v6 = Bun.spawn([process.execPath, "-e", `
+      const net = require("node:net");
+      const { writeFileSync } = require("node:fs");
+      const server = net.createServer((s) => s.end());
+      server.listen(0, "::1", () => writeFileSync(process.argv[1], String(server.address().port)));
+      setInterval(() => {}, 1000);
+    `, ready], { stdout: "ignore", stderr: "pipe" });
+    children.push(v6);
+    const port = await (async () => {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        try {
+          const value = Number(readFileSync(ready, "utf8"));
+          if (Number.isSafeInteger(value) && value > 0) return value;
+        } catch { /* not written yet */ }
+        await Bun.sleep(20);
+      }
+      throw new Error("IPv6 child did not bind");
+    })();
+    const v4Ready = join(root, "ipv4.ready");
+    const v4 = Bun.spawn([process.execPath, "-e", `
+      const net = require("node:net");
+      const { writeFileSync } = require("node:fs");
+      const server = net.createServer((s) => s.end());
+      server.listen(Number(process.argv[2]), "127.0.0.1", () => writeFileSync(process.argv[1], "ready"));
+      setInterval(() => {}, 1000);
+    `, v4Ready, String(port)], { stdout: "ignore", stderr: "pipe" });
+    children.push(v4);
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      try {
+        if (readFileSync(v4Ready, "utf8") === "ready") break;
+      } catch { /* not written yet */ }
+      await Bun.sleep(20);
+    }
+    const verdict = await decideHttpListenerOwner(
+      { host: "::", port },
+      { address: "127.0.0.1", family: 4 },
+      v6.pid,
+    );
+    expect(verdict).toEqual({ kind: "foreign", port, holderPids: [v4.pid], ownPid: v6.pid });
+  }, 30_000);
 });

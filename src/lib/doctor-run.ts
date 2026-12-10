@@ -43,7 +43,6 @@ import {
 import { findUnsafeWiredPins, mcpClientPinFindings, sessionStartHookPinFindings, staleHookRemedy } from "./owned-pins.js";
 import { flairCliVersion, isResolvedVersion } from "./mcp-spec.js";
 import { unsafeAdapterPinDetail } from "./stale-client-pin.js";
-import { describeListenerSocket, formatHttpListenerHolder, type HttpListenerOwnerVerdict, type HttpListenerStep } from "./http-listener-owner.js";
 import {
   isDetached,
   plistCarriesInlineAdminPassword,
@@ -82,8 +81,6 @@ export interface DoctorRunContext {
   keysDir?: string;
   keyAgentIds?: string[];
   agentFlag?: string;
-  /** The HTTP-port step of the listener proof, when doctor could run it. */
-  httpListenerOwner?: HttpListenerOwnerVerdict | HttpListenerStep | null;
 }
 
 export type DoctorCheckFn = (ctx: DoctorRunContext) => DoctorCheckResult;
@@ -113,7 +110,6 @@ export const DOCTOR_CHECK_IDS = [
   "keys-prune",
   "launchd-management",
   "worker-threads",
-  "http-listener-owner",
 ] as const;
 
 export type DoctorCheckId = (typeof DOCTOR_CHECK_IDS)[number];
@@ -605,51 +601,6 @@ function runLaunchdManagement(ctx: DoctorRunContext): DoctorCheckResult {
   return result(id, label, "pass", { detail: m.detail, launchd: m });
 }
 
-function runHttpListenerOwner(ctx: DoctorRunContext): DoctorCheckResult {
-  const id = "http-listener-owner";
-  const label = "HTTP listener owner";
-  const observed = ctx.httpListenerOwner;
-  if (!observed) {
-    return result(id, label, "skip", { detail: "the HTTP-port listener was not checked in this run" });
-  }
-  switch (observed.kind) {
-    case "own":
-      if (observed.proven === false) {
-        const foreign = (observed.foreign ?? []).map(describeListenerSocket);
-        return result(id, label, "warn", {
-          detail: `a Harper-shaped listener (pid ${observed.pid}) holds the HTTP port`
-            + (foreign.length > 0 ? `, and so does ${foreign.join(", ")}` : "")
-            + ", but no admin credential proves it belongs to this instance",
-          remedy: "Run flair doctor with an admin credential (FLAIR_ADMIN_PASS or ~/.flair/admin-pass).",
-        });
-      }
-      if ((observed.foreign ?? []).length > 0) {
-        return result(id, label, "warn", {
-          detail: `this instance's Harper (pid ${observed.pid}) holds the HTTP port, and so does ${(observed.foreign ?? []).map(describeListenerSocket).join(", ")}`,
-          remedy: "Stop the other listener if it is not expected.",
-        });
-      }
-      return result(id, label, "pass", { detail: `HTTP port is held by this instance's Harper (pid ${observed.pid}).` });
-    case "foreign": {
-      const commands = observed.holderCommands ?? {};
-      return result(id, label, "fail", {
-        detail: formatHttpListenerHolder(observed.port, observed.holderPids, observed.ownPid, (pid) => commands[pid] ?? null),
-        remedy: "Stop that process or choose another port, then restart Flair.",
-      });
-    }
-    case "no-listener":
-      return result(id, label, "fail", {
-        detail: `nothing is listening on HTTP port ${observed.port}`,
-        remedy: "Check the instance's hdb.log, then restart it.",
-      });
-    case "unavailable":
-      return result(id, label, "warn", {
-        detail: `could not verify which process holds the HTTP port: ${observed.reason}`,
-        remedy: observed.remedy,
-      });
-  }
-}
-
 /** Default implementations. An id in DOCTOR_CHECK_IDS missing from this
  *  list is emitted as `unrun` — that is a reachable incomplete state. */
 export const DOCTOR_CHECKS: readonly DoctorCheckDef[] = [
@@ -661,7 +612,6 @@ export const DOCTOR_CHECKS: readonly DoctorCheckDef[] = [
   { id: "keys-prune", label: "keys prune classification", run: runKeysPrune },
   { id: "launchd-management", label: "launchd management", run: runLaunchdManagement },
   { id: "worker-threads", label: "worker threads", run: runWorkerThreads },
-  { id: "http-listener-owner", label: "HTTP listener owner", run: runHttpListenerOwner },
 ];
 
 export interface DoctorRun {

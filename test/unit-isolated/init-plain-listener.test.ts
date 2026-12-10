@@ -81,7 +81,8 @@ function listenerScript(options: {
         else throw new Error("unexpected spawn");
         return proc;
       } }));
-      mock.module(${JSON.stringify(TCP_PROBE)}, () => ({ localPortState: async () => running || ${occupied} ? "listening" : "free" }));
+      const tcp = await import(${JSON.stringify(TCP_PROBE)});
+      mock.module(${JSON.stringify(TCP_PROBE)}, () => ({ ...tcp, localPortState: async () => running || ${occupied} ? "listening" : "free" }));
       const attribution = await import(${JSON.stringify(ATTRIBUTION)});
       const track = attribution.trackInitChild;
       mock.module(${JSON.stringify(ATTRIBUTION)}, () => ({ ...attribution,
