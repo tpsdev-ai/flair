@@ -1278,6 +1278,19 @@ export function checkPiFlairWiring(homeDir: string, cwd?: string): PiFlairWiring
   return report;
 }
 
+/**
+ * Count the npm: pi-flair specs still under `extensions` in a raw pi settings
+ * file — the flair#1346 trap, re-read AFTER a fix so the caller can count the
+ * entries that actually moved (a `wirePi` ok can also be a hold that moved
+ * nothing). Pure — the caller does the fs. `readable: false` for null or
+ * unparseable text, so a caller never counts a fix it cannot see.
+ */
+export function countMisplacedPiFlairSpecs(raw: string | null): { readable: boolean; remaining: number } {
+  const scan = scanPiSettings(raw);
+  if (!scan.parsed) return { readable: false, remaining: 0 };
+  return { readable: true, remaining: scan.misconfiguredNpmUnderExtensions.length };
+}
+
 // ── check 2: FLAIR_URL to use when (re-)wiring a client (flair#727) ────────
 
 /**

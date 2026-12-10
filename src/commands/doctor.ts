@@ -10,7 +10,7 @@ import { Command } from "commander";
 import { makeReadInstanceIds } from "./keys.js";
 import { COMPONENT_ENV_FILENAME, MCP_ISSUER_KEY, PUBLIC_URL_KEY, describePublicUrlFinding, readEnvValue } from "../component-env.js";
 import { readTargetMcpRedirectFinding, mcpOAuthEnabledFromComponentEnv } from "../lib/mcp-oauth-env.js";
-import { AgentGateState, checkClaudeMdBootstrap, checkPiFlairWiring, checkContinuityCaptureHooks, continuityWriteBlockers, describeAgentGateFinding, describeAgentHomeFinding, describeAgentIdRuleFinding, effectiveFlairUrl, embeddingsSkipRemedy, fixClaudeMdBootstrap, fixCommandAgentHint, fixContinuityCaptureHooks, fixSessionStartHook, inspectSessionStartHook, orphanInstanceSeedAdvisory, partitionKeyIds, planAgentIterations, readClientMcpBlock, resolveFixAgentId, resolveWireFlairUrl, upgradeSessionStartHookCommand } from "../doctor-client.js";
+import { AgentGateState, checkClaudeMdBootstrap, checkPiFlairWiring, checkContinuityCaptureHooks, countMisplacedPiFlairSpecs, continuityWriteBlockers, describeAgentGateFinding, describeAgentHomeFinding, describeAgentIdRuleFinding, effectiveFlairUrl, embeddingsSkipRemedy, fixClaudeMdBootstrap, fixCommandAgentHint, fixContinuityCaptureHooks, fixSessionStartHook, inspectSessionStartHook, orphanInstanceSeedAdvisory, partitionKeyIds, planAgentIterations, readClientMcpBlock, resolveFixAgentId, resolveWireFlairUrl, upgradeSessionStartHookCommand } from "../doctor-client.js";
 import { FleetPresenceRow, markStale, sortOldestVersionFirst } from "../fleet-presence.js";
 import { hookSettingsPath, resolveHookAgentId } from "../hook-install.js";
 import { ALL_CLIENTS, decideCodexPinOnly, decideJsonPinOnly, detectClients, type ClientId, wireAntigravity, wireClaudeCode, wireCodex, wireCursor, wireGemini, wirePi } from "../install/clients.js";
@@ -49,6 +49,7 @@ import { FLAIR_MCP_PACKAGE, flairCliVersion, mcpServerSpec, unpinnedSpecWarning 
 import { discriminateMcpOAuthDiscovery, reportMcpOAuthDiscovery, type McpOAuthDiscoverySeverity } from "../lib/mcp-enable.js";
 import { mcpClientPinFindings, refreshOwnedPins, repinSessionStartHookGuarded, sessionStartHookPinFindings } from "../lib/owned-pins.js";
 import * as render from "../render.js";
+import { escapeTerminalText } from "../lib/terminal-text.js";
 import { checkVersion, formatVersionNudge, probeInstanceVersion, FLAIR_PKG_NAME } from "../version-check.js";
 import { resolveRegistryNotice } from "../lib/npm-registry.js";
 import { formatServingTreeLine, formatTreeAssessmentLines, type TreeAssessment } from "../lib/tree-divergence.js";
@@ -583,6 +584,15 @@ export async function runInstallTreeDoctorSection(
 
 // ─── flair doctor ─────────────────────────────────────────────────────────────
 
+
+/** Read a pi settings file's raw text; null when absent or unreadable. */
+function readPiSettingsText(path: string): string | null {
+  try {
+    return readFileSync(path, "utf-8");
+  } catch {
+    return null;
+  }
+}
 
 export function register(program: Command): void {
   const __pkgVersion = cli.__pkgVersion;
@@ -1606,27 +1616,32 @@ program
         // detected-but-unwired client renders as info, never a failure.
         if (client.kind !== "mcp") {
           const piReport = checkPiFlairWiring(resolveHome(), process.cwd());
+          const userSettingsPath = piReport.settingsPath;
+          // --fix acts on the USER file only: a project-scope misplaced entry is
+          // named with a manual remedy and never counted as fixed.
+          const userMisconfigured = piReport.misconfigured.filter((m) => m.path === userSettingsPath);
           if (piReport.wired) {
             const viaPath = piReport.wiredVia === "extension-path";
             if (viaPath && piReport.extensionPathExists === false) {
-              console.log(`  ${render.icons.error} pi: wired via ${render.wrap(render.c.dim, piReport.spec!)} in ${render.wrap(render.c.dim, piReport.wiredIn!)}, but that path does not exist — pi will silently skip it`);
+              console.log(`  ${render.icons.error} pi: wired via ${render.wrap(render.c.dim, escapeTerminalText(piReport.spec!))} in ${render.wrap(render.c.dim, escapeTerminalText(piReport.wiredIn!))}, but that path does not exist — pi will silently skip it`);
               issues++;
             } else {
               const pin = viaPath ? piReport.spec : piReport.pinnedVersion ?? piReport.spec;
-              console.log(`  ${render.icons.ok} pi: wired in ${render.wrap(render.c.dim, piReport.wiredIn!)} (${pin})`);
+              console.log(`  ${render.icons.ok} pi: wired in ${render.wrap(render.c.dim, escapeTerminalText(piReport.wiredIn!))} (${escapeTerminalText(pin!)})`);
             }
-          } else {
-            console.log(`  ${render.icons.info} pi: detected but not wired to Flair — optional (no pi-flair entry in ${render.wrap(render.c.dim, piReport.settingsPath)})`);
+          } else if (piReport.misconfigured.length === 0) {
+            console.log(`  ${render.icons.info} pi: detected but not wired to Flair — optional (no pi-flair entry in ${render.wrap(render.c.dim, escapeTerminalText(piReport.settingsPath))})`);
           }
           for (const m of piReport.misconfigured) {
-            console.log(`  ${render.icons.error} pi: ${m.entry} under "extensions" in ${render.wrap(render.c.dim, m.path)} — pi silently ignores npm: specs under "extensions"; move it to "packages" (flair doctor --fix)`);
+            const remedy = m.path === userSettingsPath ? "(flair doctor --fix)" : '— move it to "packages" in that file';
+            console.log(`  ${render.icons.error} pi: ${escapeTerminalText(m.entry)} is under "extensions" in ${render.wrap(render.c.dim, escapeTerminalText(m.path))}; Flair wires pi-flair under "packages" ${remedy}`);
             issues++;
           }
-          if (autoFix && piReport.misconfigured.length > 0) {
+          if (autoFix && userMisconfigured.length > 0) {
             if (dryRun) {
-              console.log(`     ${render.wrap(render.c.dim, "Would move the pi-flair spec(s) under extensions to packages in")} ${piReport.settingsPath}`);
+              console.log(`     ${render.wrap(render.c.dim, "Would move the pi-flair spec(s) under extensions to packages in")} ${escapeTerminalText(userSettingsPath)}`);
             } else {
-              const proceed = await confirmFix(`  Move the pi-flair spec(s) under "extensions" to "packages" in ${piReport.settingsPath}? [y/N] `);
+              const proceed = await confirmFix(`  Move the pi-flair spec(s) under "extensions" to "packages" in ${escapeTerminalText(userSettingsPath)}? [y/N] `);
               if (!proceed) {
                 console.log(`     Skipped.`);
               } else {
@@ -1638,13 +1653,20 @@ program
                   keysDir: defaultKeysDir(),
                 });
                 if (!fixAgentId) {
-                  console.log(`     ${render.icons.warn} Cannot auto-fix pi: no agent identity found in keys/ — run \`flair init --agent <name>\` or \`flair agent add <name>\` before wiring a connector`);
+                  console.log(`     ${render.icons.warn} Cannot auto-fix pi: no single agent identity resolved — pass --agent <id>`);
                 } else {
                   const wireEnv = { FLAIR_AGENT_ID: fixAgentId, FLAIR_URL: resolveWireFlairUrl(undefined, baseUrl) };
                   const wireResult = wirePi(wireEnv);
-                  console.log(`     ${wireResult.ok ? render.icons.ok : render.icons.warn} ${wireResult.message}`);
-                  const after = checkPiFlairWiring(resolveHome(), process.cwd());
-                  if (after.misconfigured.length === 0) fixed++;
+                  // wirePi can report ok without moving anything (a hold), so
+                  // count what actually left `extensions` — re-read the USER file.
+                  const after = countMisplacedPiFlairSpecs(readPiSettingsText(userSettingsPath));
+                  if (!after.readable) {
+                    console.log(`     ${render.icons.warn} ${wireResult.message}`);
+                    console.log(`     ${render.icons.warn} Could not re-read ${escapeTerminalText(userSettingsPath)} — not counting a fix`);
+                  } else {
+                    fixed += userMisconfigured.length - after.remaining;
+                    console.log(`     ${wireResult.ok && after.remaining === 0 ? render.icons.ok : render.icons.warn} ${wireResult.message}`);
+                  }
                 }
               }
             }

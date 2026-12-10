@@ -1,25 +1,52 @@
 /**
- * doctor-pi-wiring-1342.test.ts — the doctor client-integration loop runs the
- * pi wiring check instead of skipping the native-extension host.
+ * doctor-pi-wiring-1342.test.ts — the doctor pi branch: --fix scope, fixed
+ * count, and display of the pi wiring check (flair#1342).
  *
  * WHAT IT EXERCISES. A real `flair doctor` child process, isolated per case
- * (scratch HOME, dead --port), against pi's own settings file:
+ * (scratch HOME, scratch project cwd, dead --port), against pi's own settings
+ * file:
  *   (a) a wired `packages` entry renders a pass line naming the file and the
  *       pinned version;
  *   (b) an npm: pi-flair spec under `extensions` renders a failure line naming
- *       the file and the entry;
+ *       the entry and the file with the `(flair doctor --fix)` remedy;
  *   (c) a detected, unwired pi renders an info line only — no failure or
- *       warning line, and the exit code is unchanged from a home with no pi;
+ *       warning line — with the baseline's issue count and exit code;
  *   (d) `doctor --fix` moves the misplaced spec out of `extensions` into
- *       `packages`, counts the finding fixed, and a plain re-run reports no pi
- *       failure.
+ *       `packages`, counts the finding fixed (one per moved entry), and a
+ *       plain re-run reports no pi failure;
+ *   (e) two misplaced specs (two pinned versions) are each counted — the
+ *       fixed contribution is exactly 2, and no npm: entry is left behind;
+ *   (f) a project-scope misplaced entry (user file wired) is named with a
+ *       manual remedy, is never touched or counted by --fix, and the project
+ *       file stays byte-identical;
+ *   (g) `--fix --dry-run` prints the would-move line naming the file and
+ *       leaves the file byte-identical;
+ *   (h) wired via an existing file-path `extensions` entry renders a pass line
+ *       naming the path;
+ *   (i) the same entry whose path does not exist renders a failure line
+ *       naming the path;
+ *   (j) an entry carrying a control character is printed escaped, never raw;
+ *   (k) a HELD spec (range, not pinned) reports ok-with-hold, moves nothing,
+ *       counts no fix, and prints a warn icon;
+ *   (l) with no --agent, no FLAIR_AGENT_ID and no keys, the refusal sentence
+ *       names the missing identity and leaves the file byte-identical;
+ *   (m) the pure helper `countMisplacedPiFlairSpecs` (test/unit/, plain bun
+ *       test) reports readable=false for null/unparseable text and the
+ *       remaining count of npm: pi-flair specs under `extensions` otherwise.
  *
- * The child is spawned with `PI_CODING_AGENT_DIR` removed from its environment
- * so pi's settings path resolves under the scratch HOME.
+ * The child is spawned with `PI_CODING_AGENT_DIR` and `FLAIR_AGENT_ID` removed
+ * from its environment so pi's settings path resolves under the scratch HOME
+ * and no identity is inherited from the parent shell.
+ *
+ * The child's PATH is sanitized: a scratch bin dir (first on PATH) holds
+ * symlinks to the binaries the child needs (bun, plus node/npm/lsof/git when
+ * they resolve), and every original PATH directory that holds a `pi` executable
+ * is dropped — so the baseline (no settings file) detects no pi and the deltas
+ * below are exactly the pi lines.
  */
 
 import { describe, test, expect, afterAll, setDefaultTimeout } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -31,10 +58,15 @@ setDefaultTimeout(60_000);
 
 const INSTALLED = flairCliVersion();
 const PINNED_SPEC = `npm:${PI_FLAIR_PACKAGE}@${INSTALLED}`;
+const RANGE_SPEC = `npm:${PI_FLAIR_PACKAGE}@^1.0.0`;
+const OLDER_SPEC = `npm:${PI_FLAIR_PACKAGE}@0.60.0`;
+const NEWER_SPEC = `npm:${PI_FLAIR_PACKAGE}@0.61.0`;
 
 const homes: string[] = [];
+const scratchDirs: string[] = [];
 afterAll(() => {
   for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true });
+  for (const d of scratchDirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
 function freePort(): Promise<number> {
@@ -66,6 +98,104 @@ function makeHome(): string {
   return home;
 }
 
+function makeProjectDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "flair-pi-wiring-project-"));
+  scratchDirs.push(dir);
+  return dir;
+}
+
+function resolveBin(name: string): string | null {
+  for (const dir of (process.env.PATH ?? "").split(":").filter(Boolean)) {
+    try {
+      const p = join(dir, name);
+      accessSync(p, constants.X_OK);
+      return p;
+    } catch {
+      // keep looking
+    }
+  }
+  return null;
+}
+
+function makeScratchBin(): string {
+  const dir = mkdtempSync(join(tmpdir(), "flair-pi-wiring-bin-"));
+  scratchDirs.push(dir);
+  try {
+    symlinkSync(process.execPath, join(dir, "bun"));
+  } catch {
+    // best-effort
+  }
+  for (const name of ["node", "npm", "lsof", "git"]) {
+    const resolved = resolveBin(name);
+    if (resolved) {
+      try {
+        symlinkSync(resolved, join(dir, name));
+      } catch {
+        // best-effort
+      }
+    }
+  }
+  return dir;
+}
+
+function sanitizedPath(scratchBin: string): string {
+  const kept = (process.env.PATH ?? "")
+    .split(":")
+    .filter(Boolean)
+    .filter((dir) => {
+      try {
+        accessSync(join(dir, "pi"), constants.X_OK);
+        return false; // a directory holding pi is dropped entirely
+      } catch {
+        return true;
+      }
+    });
+  return [scratchBin, ...kept].join(":");
+}
+
+function issueCount(out: string): number {
+  const lines = out.split("\n").filter((l) => /issues? found/.test(l));
+  const summary = lines[lines.length - 1];
+  if (!summary) return -1;
+  const m = summary.match(/(\d+) issues? found/);
+  return m ? Number(m[1]) : -1;
+}
+
+function fixedCount(out: string): number {
+  const lines = out.split("\n").filter((l) => /issues? found/.test(l));
+  const summary = lines[lines.length - 1];
+  if (!summary) return 0;
+  const m = summary.match(/(\d+) fixed/);
+  return m ? Number(m[1]) : 0;
+}
+
+function lineContaining(out: string, needle: string): string {
+  return out.split("\n").find((l) => l.includes(needle)) ?? "";
+}
+
+let cachedPlainBaseline: { out: string; status: number | null } | null = null;
+let cachedFixBaseline: { out: string; status: number | null } | null = null;
+
+async function getPlainBaseline(): Promise<{ out: string; status: number | null }> {
+  if (cachedPlainBaseline) return cachedPlainBaseline;
+  const home = makeHome();
+  const deadPort = await freePort();
+  const r = await runDoctor(home, deadPort);
+  expect(r.out).not.toMatch(/pi:/);
+  cachedPlainBaseline = r;
+  return r;
+}
+
+async function getFixBaseline(): Promise<{ out: string; status: number | null }> {
+  if (cachedFixBaseline) return cachedFixBaseline;
+  const home = makeHome();
+  const deadPort = await freePort();
+  const r = await runDoctor(home, deadPort, ["--fix", "--agent", "local"]);
+  expect(r.out).not.toMatch(/pi:/);
+  cachedFixBaseline = r;
+  return r;
+}
+
 function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;]*m/g, "");
 }
@@ -74,12 +204,20 @@ async function runDoctor(
   home: string,
   deadPort: number,
   args: string[] = [],
+  cwd?: string,
 ): Promise<{ out: string; status: number | null }> {
-  const env: Record<string, string> = { ...process.env, HOME: home, FLAIR_URL: `http://127.0.0.1:${deadPort}` };
+  const scratchBin = makeScratchBin();
+  const env: Record<string, string> = {
+    ...process.env,
+    HOME: home,
+    PATH: sanitizedPath(scratchBin),
+    FLAIR_URL: `http://127.0.0.1:${deadPort}`,
+  };
   delete env.PI_CODING_AGENT_DIR;
+  delete env.FLAIR_AGENT_ID;
   const proc = Bun.spawn(
     ["bun", join(REPO, "src", "cli.ts"), "doctor", "--port", String(deadPort), ...args],
-    { cwd: home, env, stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    { cwd: cwd ?? home, env, stdout: "pipe", stderr: "pipe", timeout: 20_000 },
   );
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -95,13 +233,15 @@ describe("doctor — pi wiring check", () => {
     writePiSettings(home, { packages: [PINNED_SPEC] });
     const deadPort = await freePort();
     const { out } = await runDoctor(home, deadPort);
-    expect(out).toContain("pi: wired in");
-    expect(out).toContain(piSettingsPath(home));
-    expect(out).toContain(INSTALLED);
+    expect(out).toContain("✓ pi: wired in");
+    const line = lineContaining(out, "pi: wired in");
+    expect(line).toContain(piSettingsPath(home));
+    expect(line).toContain(INSTALLED);
     expect(out).not.toMatch(/✗ pi:/);
   }, 30_000);
 
-  test("(b) an npm: pi-flair spec under extensions renders a failure line naming the file and the entry", async () => {
+  test("(b) an npm: pi-flair spec under extensions renders a failure line naming the entry, the file, and the remedy", async () => {
+    const baseline = await getPlainBaseline();
     const home = makeHome();
     writePiSettings(home, { extensions: [PINNED_SPEC] });
     const deadPort = await freePort();
@@ -110,29 +250,31 @@ describe("doctor — pi wiring check", () => {
     expect(out).toContain(PINNED_SPEC);
     expect(out).toContain(piSettingsPath(home));
     expect(out).toContain('under "extensions"');
+    expect(out).toContain("(flair doctor --fix)");
+    expect(issueCount(out)).toBe(issueCount(baseline.out) + 1);
+    expect(out).not.toContain("no pi-flair entry");
   }, 30_000);
 
-  test("(c) a detected but unwired pi renders an info line only, and does not raise the exit code", async () => {
+  test("(c) a detected but unwired pi renders an info line only, with the baseline's issue count and exit code", async () => {
+    const baseline = await getPlainBaseline();
     const home = makeHome();
     writePiSettings(home, { packages: [] });
-    const baseline = makeHome(); // no pi settings at all
     const deadPort = await freePort();
-    const [pi, base] = await Promise.all([
-      runDoctor(home, deadPort),
-      runDoctor(baseline, deadPort),
-    ]);
-    expect(pi.out).toContain("pi: detected but not wired");
-    expect(pi.out).not.toMatch(/✗ pi:/);
-    expect(pi.out).not.toMatch(/⚠ pi:/);
-    expect(pi.status).toBe(base.status);
+    const { out, status } = await runDoctor(home, deadPort);
+    expect(out).toContain("ℹ pi: detected but not wired");
+    expect(out).not.toMatch(/✗ pi:/);
+    expect(out).not.toMatch(/⚠ pi:/);
+    expect(issueCount(out)).toBe(issueCount(baseline.out));
+    expect(status).toBe(baseline.status);
   }, 30_000);
 
-  test("(d) doctor --fix moves the misplaced spec to packages, counts it fixed, and a re-run is clean", async () => {
+  test("(d) doctor --fix moves the misplaced spec to packages, counts one fix, and a re-run is clean", async () => {
+    const baseline = await getFixBaseline();
     const home = makeHome();
     writePiSettings(home, { extensions: [PINNED_SPEC] });
     const deadPort = await freePort();
     const fixed = await runDoctor(home, deadPort, ["--fix", "--agent", "local"]);
-    expect(fixed.out).toMatch(/\d+ fixed/);
+    expect(fixedCount(fixed.out) - fixedCount(baseline.out)).toBe(1);
 
     const after = readPiSettings(home);
     const packages = (after.packages ?? []) as unknown[];
@@ -143,5 +285,113 @@ describe("doctor — pi wiring check", () => {
 
     const rerun = await runDoctor(home, deadPort);
     expect(rerun.out).not.toMatch(/✗ pi:/);
+  }, 30_000);
+
+  test("(e) two misplaced specs are each counted and no npm: entry is left behind", async () => {
+    const baseline = await getFixBaseline();
+    const home = makeHome();
+    writePiSettings(home, { extensions: [OLDER_SPEC, NEWER_SPEC] });
+    const deadPort = await freePort();
+    const fixed = await runDoctor(home, deadPort, ["--fix", "--agent", "local"]);
+    expect(fixedCount(fixed.out) - fixedCount(baseline.out)).toBe(2);
+
+    const after = readPiSettings(home);
+    const extensions = (after.extensions ?? []) as unknown[];
+    expect(extensions.some((e) => typeof e === "string" && e.startsWith("npm:"))).toBe(false);
+  }, 30_000);
+
+  test("(f) a project-scope misplaced entry is named with a manual remedy and --fix leaves it byte-identical", async () => {
+    const baseline = await getFixBaseline();
+    const home = makeHome();
+    writePiSettings(home, { packages: [PINNED_SPEC] });
+    const project = makeProjectDir();
+    mkdirSync(join(project, ".pi"), { recursive: true });
+    const projectSettingsPath = join(project, ".pi", "settings.json");
+    const projectRaw = JSON.stringify({ extensions: [PINNED_SPEC] }, null, 2) + "\n";
+    writeFileSync(projectSettingsPath, projectRaw);
+    const deadPort = await freePort();
+
+    const plain = await runDoctor(home, deadPort, [], project);
+    const failureLine = lineContaining(plain.out, 'move it to "packages"');
+    expect(failureLine).toContain(projectSettingsPath);
+    expect(failureLine).toContain('under "extensions"');
+    expect(failureLine).not.toContain("--fix");
+
+    const fixed = await runDoctor(home, deadPort, ["--fix", "--agent", "local"], project);
+    expect(readFileSync(projectSettingsPath, "utf-8")).toBe(projectRaw);
+    expect(fixedCount(fixed.out) - fixedCount(baseline.out)).toBe(0);
+    expect(fixed.out).not.toContain("Would move");
+  }, 30_000);
+
+  test("(g) --fix --dry-run prints the would-move line and leaves the file byte-identical", async () => {
+    const home = makeHome();
+    const raw = JSON.stringify({ extensions: [PINNED_SPEC] }, null, 2) + "\n";
+    mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+    writeFileSync(piSettingsPath(home), raw);
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort, ["--fix", "--dry-run", "--agent", "local"]);
+    expect(readFileSync(piSettingsPath(home), "utf-8")).toBe(raw);
+    expect(out).toContain("Would move");
+    expect(out).toContain(piSettingsPath(home));
+  }, 30_000);
+
+  test("(h) wired via an existing file-path extensions entry renders a pass line naming the path", async () => {
+    const home = makeHome();
+    const extPath = join(home, "pi-flair", "index.js");
+    mkdirSync(join(home, "pi-flair"), { recursive: true });
+    writeFileSync(extPath, "// stub\n");
+    writePiSettings(home, { extensions: [extPath] });
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort);
+    expect(out).toContain("✓ pi: wired in");
+    expect(out).toContain(extPath);
+    expect(out).not.toMatch(/✗ pi:/);
+  }, 30_000);
+
+  test("(i) the same entry whose path does not exist renders a failure line naming the path", async () => {
+    const home = makeHome();
+    const extPath = join(home, "pi-flair", "index.js"); // NOT created
+    writePiSettings(home, { extensions: [extPath] });
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort);
+    expect(out).toMatch(/✗ pi:/);
+    expect(out).toContain(extPath);
+    expect(out).toContain("does not exist");
+  }, 30_000);
+
+  test("(j) an entry carrying a control character is printed escaped, never raw", async () => {
+    const home = makeHome();
+    const entry = `npm:${PI_FLAIR_PACKAGE}@1.0.0\u001b`;
+    writePiSettings(home, { extensions: [entry] });
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort);
+    expect(out).toContain("\\u{1b}");
+    expect(out).not.toContain("\u001b");
+  }, 30_000);
+
+  test("(k) a HELD spec reports ok-with-hold, moves nothing, and counts no fix", async () => {
+    const baseline = await getFixBaseline();
+    const home = makeHome();
+    const raw = JSON.stringify({ extensions: [RANGE_SPEC] }, null, 2) + "\n";
+    mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+    writeFileSync(piSettingsPath(home), raw);
+    const deadPort = await freePort();
+    const fixed = await runDoctor(home, deadPort, ["--fix", "--agent", "local"]);
+    expect(readFileSync(piSettingsPath(home), "utf-8")).toBe(raw);
+    expect(fixedCount(fixed.out) - fixedCount(baseline.out)).toBe(0);
+    const holdLine = lineContaining(fixed.out, "holding");
+    expect(holdLine).toContain("⚠");
+    expect(holdLine).not.toContain("✓");
+  }, 30_000);
+
+  test("(l) with no identity, the refusal sentence is printed and the file stays byte-identical", async () => {
+    const home = makeHome();
+    const raw = JSON.stringify({ extensions: [PINNED_SPEC] }, null, 2) + "\n";
+    mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+    writeFileSync(piSettingsPath(home), raw);
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort, ["--fix"]);
+    expect(out).toContain("Cannot auto-fix pi: no single agent identity resolved — pass --agent <id>");
+    expect(readFileSync(piSettingsPath(home), "utf-8")).toBe(raw);
   }, 30_000);
 });
