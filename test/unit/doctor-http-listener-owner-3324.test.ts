@@ -105,6 +105,24 @@ describe("flair#3324 — the read-only expected-pid helper", () => {
     expect(result.kind).toBe("unverified");
     if (result.kind === "unverified") expect(result.reason).toContain("flair-daemon.json is absent");
   });
+
+  test("a pidfile and sidecar naming different live processes are unverified", () => {
+    const dir = tempDir("flair-3324-pid-disagree-");
+    const pidfile = liveProcess();
+    const sidecar = liveProcess();
+    writeFileSync(join(dir, "hdb.pid"), `${pidfile.pid}\n`);
+    writeFileSync(join(dir, "flair-daemon.json"), JSON.stringify({
+      pid: sidecar.pid,
+      startTimeMs: sidecar.startTimeMs,
+      port: PORT,
+      flairVersion: "0.0.0-fixture",
+    }));
+    const result = resolveExpectedHttpOwnerPid(dir, PORT);
+    expect(result.kind).toBe("unverified");
+    if (result.kind === "unverified") {
+      expect(result.reason).toContain(`hdb.pid names pid ${pidfile.pid} but the sidecar records pid ${sidecar.pid}`);
+    }
+  });
 });
 
 function socket(port: number, pid: number, address = "127.0.0.1", family: 4 | 6 = 4): ListenerSocket {

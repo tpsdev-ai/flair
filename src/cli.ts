@@ -75,7 +75,7 @@ import { encodeRecordId } from "./lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./lib/agent-id-rule.js";
 import { agentHomeEndpoint, decideProbedPairIdentity, readHttpInstanceIdentity, resolveTargetInstanceId, resolveTargetInstanceIdentity, stampAgentHome, type ProbedPairIdentity } from "./lib/agent-home.js";
 import { IncompleteInstancePairError, proveLocalInstancePair, type LocalInstancePairProof } from "./lib/local-instance-pair.js";
-import { decideHttpListenerOwner, formatHttpListenerOwnerMessage, HTTP_READINESS_DIAL, HttpListenerOwnershipError, type ListenerDial } from "./lib/http-listener-owner.js";
+import { decideHttpListenerOwner, formatHttpListenerOwnerMessage, HTTP_READINESS_DIAL, HttpListenerOwnershipError, type ExpectedHttpOwnerPid, type ListenerDial } from "./lib/http-listener-owner.js";
 import {
   httpBind,
   httpCorsAccessList,
@@ -9037,15 +9037,13 @@ export function recordedHttpOwnerPid(dataDir: string): number | null {
 }
 
 /** An expected HTTP owner pid, or the reason it could not be established. */
-export type ExpectedHttpOwnerPid =
-  | { kind: "verified"; pid: number }
-  | { kind: "unverified"; reason: string };
+export type { ExpectedHttpOwnerPid };
 
 /**
- * Read-only: the pid recorded for `dataDir` only when the data directory is
- * safe, `hdb.pid` and the sidecar agree, the pid is alive with the sidecar's
- * birth time, and the sidecar records `port` (flair#3324). It writes nothing
- * and never adopts a sidecar; every shortfall returns an explicit reason.
+ * Read-only: the pid recorded for `dataDir` only when the data directory is safe,
+ * `hdb.pid` and the sidecar agree, the process's start time matches the
+ * sidecar's birth time, and the sidecar records `port` (flair#3324). It writes
+ * nothing and never adopts a sidecar; every shortfall returns an explicit reason.
  */
 export function resolveExpectedHttpOwnerPid(dataDir: string, port: number): ExpectedHttpOwnerPid {
   const owner = gatherDaemonOwnerEvidence(dataDir);
