@@ -12,7 +12,7 @@
                          "/^\\.github/actions/socket-firewall/action\\.yml$/"
                    ],
                    "matchStrings": [
-                         "firewall-version: '(?<currentValue>\\d+\\.\\d+\\.\\d+)'"
+                         "default: '(?<currentValue>\\d+\\.\\d+\\.\\d+)'"
                    ],
                    "datasourceTemplate": "github-releases",
                    "depNameTemplate": "SocketDev/sfw-free",
