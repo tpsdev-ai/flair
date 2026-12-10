@@ -7748,7 +7748,7 @@ async function registerInitLaunchdService(input: {
       unlinkStaleOpsSocket(dataDir);
       loadLaunchdJob({ run: realLaunchctlCommand, domain, label: write.label, plistPath: write.plistPath, strict: true });
       await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
-      await verifyHttpListenerOwnershipAfterStart(port, dataDir, readLaunchctlJobState(write.label, realLaunchctlLister).pid);
+      await verifyHttpListenerOwnershipOrExit(port, dataDir, readLaunchctlJobState(write.label, realLaunchctlLister).pid);
       // STRICT: launchd's pid must be the IDENTIFIED serving pid (flair#2040).
       const after = observeLaunchdManagement(dataDir, port);
       const verdict = verifyLaunchdManagement(after);
@@ -7900,7 +7900,7 @@ async function restoreLegacyAfterFailedMigration(r: {
   try {
     loadLaunchdJob({ run: realLaunchctlCommand, domain, label: LEGACY_LAUNCHD_LABEL, plistPath: r.legacyPath, strict: true });
     await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
-    await verifyHttpListenerOwnershipAfterStart(port, dataDir, readLaunchctlJobState(LEGACY_LAUNCHD_LABEL, realLaunchctlLister).pid);
+    await verifyHttpListenerOwnershipOrExit(port, dataDir, readLaunchctlJobState(LEGACY_LAUNCHD_LABEL, realLaunchctlLister).pid);
     const legacy = assessLaunchdManagement({
       platform: process.platform,
       label: LEGACY_LAUNCHD_LABEL,
@@ -9012,7 +9012,7 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
             adminPass: process.env.HDB_ADMIN_PASSWORD ?? "",
           });
           const managedPid = readLaunchctlJobState(launchdLabel(dataDir), realLaunchctlLister).pid;
-          await verifyHttpListenerOwnershipAfterStart(port, dataDir, managedPid);
+          await verifyHttpListenerOwnershipOrExit(port, dataDir, managedPid);
           readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture across restart/upgrade
           stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
           return;
@@ -9055,7 +9055,18 @@ export async function verifyHttpListenerOwnershipAfterStart(
 ): Promise<void> {
   const bind = resolveHttpBindFor(port, {});
   const expected = ownPid ?? recordedHttpOwnerPid(dataDir);
-  const verdict = await decideHttpListenerOwner({ host: bind.host, port: bind.port }, expected);
+  // The pre-auth observation seam (used by init fixtures without a real
+  // listener) attributes the port to the same recorded pid when set.
+  const listeners = occupiedListenerLookupForTests === null
+    ? undefined
+    : (_ports: readonly number[]) => {
+      const pids = occupiedListenerLookupForTests!.pids(port);
+      if (pids === null || pids.length === 0) {
+        return { kind: "unavailable" as const, reason: "the test listener lookup did not name a listener", remedy: "Set a listener lookup that names this instance." };
+      }
+      return { kind: "sockets" as const, sockets: pids.map((pid) => ({ port, pid, address: "127.0.0.1", family: 4 as const })) };
+    };
+  const verdict = await decideHttpListenerOwner({ host: bind.host, port: bind.port }, expected, listeners ? { listeners } : {});
   if (verdict.kind === "own") return;
   const message = formatHttpListenerOwnerMessage(verdict, { dataDir, ownPid: expected });
   if (message === null) return;
@@ -9064,6 +9075,16 @@ export async function verifyHttpListenerOwnershipAfterStart(
     return;
   }
   throw new Error(message);
+}
+
+/** The same check for a launchd/migration branch whose catch would otherwise fall back and start again. */
+async function verifyHttpListenerOwnershipOrExit(port: number, dataDir: string, ownPid: number | null): Promise<void> {
+  try {
+    await verifyHttpListenerOwnershipAfterStart(port, dataDir, ownPid);
+  } catch (err: any) {
+    console.error(`❌ ${err?.message ?? err}`);
+    process.exit(1);
+  }
 }
 
 /**

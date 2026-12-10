@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
@@ -23,10 +23,14 @@ setInterval(() => {}, 1000);
     if (!harperPid) throw new Error("Harper reported no pid");
     const ready = join(root, "squatter-ready.json");
     squatter = Bun.spawn(["node", squatterScript, ready], { stdout: "ignore", stderr: "pipe" });
+    let holder: { port: number; pid: number } | undefined;
     const deadline = Date.now() + 10_000;
-    while (!existsSync(ready) && Date.now() < deadline) await Bun.sleep(20);
-    expect(existsSync(ready)).toBe(true);
-    const holder = JSON.parse(readFileSync(ready, "utf8")) as { port: number; pid: number };
+    while (!holder && Date.now() < deadline) {
+      try { holder = JSON.parse(readFileSync(ready, "utf8")) as { port: number; pid: number }; }
+      catch { await Bun.sleep(20); }
+    }
+    expect(holder).toBeDefined();
+    const squatterHolder = holder!;
 
     const checkScript = join(root, "check.ts");
     writeFileSync(checkScript, `
@@ -40,17 +44,17 @@ if (verdict.kind === "foreign" || verdict.kind === "no-listener") {
 }
 console.log(verdict.kind);
 `);
-    const check = Bun.spawn(["bun", checkScript, String(holder.port), String(harperPid)], {
+    const check = Bun.spawn(["bun", checkScript, String(squatterHolder.port), String(harperPid)], {
       stdout: "pipe", stderr: "pipe",
     });
     const code = await check.exited;
     const stderr = await new Response(check.stderr).text();
     expect(code).not.toBe(0);
-    expect(stderr).toContain(`process ${holder.pid}`);
+    expect(stderr).toContain(`process ${squatterHolder.pid}`);
     expect(stderr).toContain(`this instance's Harper (pid ${harperPid})`);
 
     // Nothing signalled the holder, and the real Harper is still serving.
-    expect(() => process.kill(holder.pid, 0)).not.toThrow();
+    expect(() => process.kill(squatterHolder.pid, 0)).not.toThrow();
     const health = await fetch(`${harper.httpURL}/Health`, { signal: AbortSignal.timeout(3000) });
     expect(health.status).toBe(200);
   } finally {

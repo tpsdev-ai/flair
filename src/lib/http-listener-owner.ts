@@ -53,6 +53,8 @@ export type HttpListenerOwnerVerdict =
 
 /** The I/O the decision uses; tests replace parts of it. */
 export interface HttpListenerOwnerIo extends Partial<AbsoluteToolIo> {
+  /** Replace the listener-table read (a test seam that cannot inject io). */
+  listeners?: (ports: readonly number[], io: Partial<AbsoluteToolIo>) => ListenerSocketsRead;
   /** Whether a TCP connect to the endpoint is accepted; default is a real connect. */
   connect?: (endpoint: HttpListenerEndpoint, timeoutMs: number) => Promise<boolean>;
   /** The command line shown for a foreign holder; default reads /proc or ps. */
@@ -126,11 +128,18 @@ export async function decideHttpListenerOwner(
   ownPid: number | null,
   io: HttpListenerOwnerIo = {},
 ): Promise<HttpListenerOwnerVerdict> {
-  const { connect, commandLine, ...tableIo } = io;
+  const { connect, commandLine, listeners, ...tableIo } = io;
   const full: AbsoluteToolIo = { ...ABSOLUTE_TOOL_IO, ...tableIo };
-  const read = (readForTests ?? readTcpListenerSockets)([endpoint.port], tableIo);
+  const read = (listeners ?? readForTests ?? readTcpListenerSockets)([endpoint.port], tableIo);
   if (read.kind === "unavailable") {
     return { kind: "unavailable", reason: read.reason, remedy: read.remedy };
+  }
+  if (ownPid === null) {
+    return {
+      kind: "unavailable",
+      reason: `the pid of this instance's Harper could not be read`,
+      remedy: "Make the instance's hdb.pid readable, then run 'flair doctor'.",
+    };
   }
   const probe = connectForTests ?? connect;
   const accepts = read.sockets.filter((socket) =>
@@ -147,13 +156,6 @@ export async function decideHttpListenerOwner(
       };
     }
     return { kind: "no-listener", port: endpoint.port };
-  }
-  if (ownPid === null) {
-    return {
-      kind: "unavailable",
-      reason: `the pid of this instance's Harper could not be read while processes ${pids.join(", ")} listen on HTTP port ${endpoint.port}`,
-      remedy: "Make the instance's hdb.pid readable, then run 'flair doctor'.",
-    };
   }
   if (pids.includes(ownPid)) {
     return { kind: "own", pid: ownPid, foreign: accepts.filter((socket) => socket.pid !== ownPid) };

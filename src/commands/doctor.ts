@@ -1569,7 +1569,10 @@ program
       keyAgentIds,
       agentFlag: typeof opts.agent === "string" ? opts.agent : undefined,
       workerThreads,
-      httpListenerOwner: probed.read?.httpListener ?? null,
+      httpListenerOwner: probed.read?.httpListener
+        ?? (harperResponding
+          ? { kind: "unavailable" as const, reason: probed.read ? "the HTTP/ops pair did not reach the HTTP-port step" : "no admin credential to pair the probed HTTP port with the ops endpoint" }
+          : null),
     };
     const catalogBefore = runDoctorChecks(doctorCtx, { catalogIds: doctorCatalogIds });
     // flair#1834 PR-H: a hook file on disk IS the wiring — the same rule the

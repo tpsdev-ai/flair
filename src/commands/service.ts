@@ -604,6 +604,12 @@ program
             const recorded = await recordManagedStartSidecar(dataDir, port, label, {
               adminPass: process.env.HDB_ADMIN_PASSWORD ?? "",
             });
+            try {
+              await verifyHttpListenerOwnershipAfterStart(port, dataDir, recorded.recorded ? recorded.pid : null);
+            } catch (err: any) {
+              console.error(`❌ ${err?.message ?? err}`);
+              process.exit(1);
+            }
             readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture on the freshly-created socket
             stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
             if (recorded.recorded) {
