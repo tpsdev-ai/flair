@@ -1226,7 +1226,7 @@ export interface PiFlairWiringReport {
    *  path is a broken wiring pi skips silently. */
   extensionPathExists?: boolean;
   /** extension-path wiring only: the entry does not resolve to a file path
-   *  (e.g. a file URL with a malformed percent-escape); extensionPathExists
+   *  (e.g. a file URL with an encoded `/`); extensionPathExists
    *  is then false. */
   extensionPathInvalid?: boolean;
   /** flair#1346 trap instances: npm: pi-flair specs under `extensions`,
