@@ -66,7 +66,8 @@ not replace the shared lane. Known local ordering/pollution failures are tracked
 in #1493; this runner standardizes invocation rather than suppressing failures.
 
 Integration tests start real Harper processes and require built server/CLI
-artifacts; model-dependent suites also require the embedding model. Run them on
+artifacts; model-dependent suites also require the embedding model. On Linux
+they also require iproute2 (for `ss`); on macOS they require `lsof`. Run them on
 an isolated development host using the setup in `.github/workflows/test.yml`.
 `test/integration-isolated/` needs one process per file, and
 `test/integration-heavy/` is a separate lane. Python package tests and Playwright
