@@ -1,0 +1,1 @@
+- **The mutation-manifests runner refuses residue after the pristine runs and abnormal mutated exits.** A test that edits the mutation target during a pristine run is now `E_RESIDUE`; a mutated-phase child that ends by signal or spawn error is `E_MUTATED_ABNORMAL_EXIT` instead of a kill.
