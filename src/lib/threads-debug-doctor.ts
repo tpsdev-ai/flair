@@ -2,18 +2,17 @@
  * threads-debug-doctor.ts — the `flair doctor` check that reports when the
  * instance's saved Harper configuration leaves the thread debugger on.
  *
- * Harper reads `threads.debug` from `<dataDir>/harper-config.yaml`, a file
- * Harper reads at boot and may update. `true` opens the Node inspector and keeps a
- * debug server attached to the worker threads; `false` (Harper's default) and
- * an absent key leave it off. The check reads the saved file, never the
- * running process, so it answers for an instance that is stopped.
+ * The check reads `threads.debug` from `<dataDir>/harper-config.yaml` only; a
+ * missing file reads as unverified. `true` opens the Node inspector and keeps a
+ * debug server attached to the worker threads; `false` and an absent key leave
+ * it off. The check reads the saved file, never the running process, so it
+ * answers for an instance that is stopped.
  *
  * `flair doctor --fix` sets that one key to `false` by editing the file in
- * place: the rest of the file is left byte-for-byte as it was. Harper applies
- * the setting on its next start under the launch configurations Flair
- * generates, whose HARPER_SET_CONFIG omits threads or sets threads.debug to
- * false; a launch configuration set by hand that names threads.debug
- * (HARPER_SET_CONFIG or HARPER_CONFIG) overrides the file.
+ * place; in a UTF-8 file every other byte is left as it was. Harper applies the
+ * setting on its next start under the launch configurations Flair generates; a
+ * launch configuration set by hand that names threads.debug can override the
+ * file.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -140,7 +139,7 @@ export interface ThreadsDebugFixResult {
 /**
  * Set `threads.debug` to `false` in `dataDir`'s Harper configuration. The
  * edit rewrites only a `debug:` key at the `threads` section's direct child
- * indent; every other byte of the file is unchanged. When no such key can be
+ * indent; in a UTF-8 file every other byte is unchanged. When no such key can be
  * rewritten in place — the section is inline, empty, or the key is absent or
  * nested — the fix refuses and the file is left byte-for-byte as it was: it
  * never appends a second `debug:` key.

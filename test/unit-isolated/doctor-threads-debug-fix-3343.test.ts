@@ -20,7 +20,8 @@ import { ensureCliBuild, spawnCli } from "../helpers/build-cli-once.js";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
 
 const CHILD_DEADLINE_MS = 20_000;
-// A port nothing listens on — keeps doctor away from any real local Flair.
+// A fixed port assumed unused, so doctor finds no running Flair there; the test
+// does not check that nothing listens on it.
 const DEAD_PORT = "59993";
 
 let home: string;

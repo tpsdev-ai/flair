@@ -114,8 +114,9 @@ test(
     delete configWithoutThreads.threads;
     const setConfig = initHarperSetConfig(configWithoutThreads);
 
-    // 6. The inherited environment: THREADS_DEBUG=true and DEV_MODE=true, the
-    //    values the launcher must drop before exec'ing Harper.
+    // 6. The inherited environment: THREADS_DEBUG=true and DEV_MODE=true, which
+    //    the launcher must override (THREADS_DEBUG=false) and unset (DEV_MODE)
+    //    before exec'ing Harper.
     const env: Record<string, string> = {
       PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
       HOME: installDir,

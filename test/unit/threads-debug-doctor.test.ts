@@ -68,13 +68,14 @@ describe("readThreadsDebug and threadsDebugCheck", () => {
   });
 
   test("a mapping under debug: fails, never reads as absent", () => {
-    const { dir } = fixture("threads:\n  debug:\n    port: 9229\n");
+    const { dir, file } = fixture("threads:\n  debug:\n    port: 9229\n");
     const read = readThreadsDebug(dir);
     expect(read.kind).toBe("ok");
     if (read.kind === "ok") expect(read.value.kind).toBe("other");
     const check = threadsDebugCheck(dir);
     expect(check.status).toBe("fail");
     expect(check.detail).toContain("a mapping");
+    expect(check.detail).toContain(file);
     expect(check.detail).toContain("edit the file so threads.debug is false or absent, then restart Flair to apply it unless the launch configuration sets threads.debug to another value");
     expect(check.detail).not.toContain("flair doctor --fix");
   });
@@ -135,7 +136,7 @@ describe("fixThreadsDebug", () => {
 
     const fix = fixThreadsDebug(dir);
     expect(fix.changed).toBe(true);
-    expect(fix.message).toContain("a restart applies it");
+    expect(fix.message).toContain("a restart applies it unless the launch configuration sets threads.debug to another value");
     expect(readFileSync(file, "utf-8")).toBe(before.replace("  debug: true", "  debug: false"));
     expect(readThreadsDebug(dir)).toEqual({ kind: "ok", value: { kind: "boolean", value: false } });
     expect(threadsDebugCheck(dir).status).toBe("ok");
