@@ -5,8 +5,8 @@
  * The check reads that file only, never the running process; a missing or
  * unparsable file reads as unverified. `flair doctor --fix` rewrites a
  * `debug: true` line under a plain `threads:` line (no inline value, anchor or
- * tag on it) to `false`; it refuses other
- * forms and leaves the file unchanged.
+ * tag on it) to `false` when the edited file re-reads with `threads.debug`
+ * false; it refuses other forms and leaves the file unchanged.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
