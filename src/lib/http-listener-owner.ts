@@ -17,8 +17,8 @@
  *     failure;
  *   - known own pid absent from the non-empty set of processes listening on
  *     the dialled address: foreign-holder failure;
- *   - no socket is on the port and the connection is refused: no-listener
- *     failure; the error names no holder;
+ *   - with a readable table and a known own pid, no socket on the port and a
+ *     refused TCP probe: no-listener failure; the error names no holder;
  *   - no attributed listener and an accepted connection, a timed-out probe
  *     or a probe error other than refusal, sockets that do not accept the dial, an
  *     unreadable table, or no known own pid: UNAVAILABLE — the owner check

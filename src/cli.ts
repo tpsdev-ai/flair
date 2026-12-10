@@ -9034,9 +9034,9 @@ export function recordedHttpOwnerPid(dataDir: string): number | null {
  * recorded pid. A null input yields an unavailable verdict without a fallback.
  * `dial` is the exact address the readiness wait dialled. With a non-empty
  * listener set, it throws a typed error when a known own pid is absent from the
- * set of processes listening on the dialled address. It also throws when no
- * socket is on the port and the connection is refused; that error names no
- * holder. For an unavailable verdict, the owner check prints one line and the
+ * set of processes listening on the dialled address. With a readable table and
+ * a known own pid, it also throws when no socket is on the port and a TCP probe
+ * is refused; that error names no holder. For an unavailable verdict, the owner check prints one line and the
  * start continues.
  */
 export async function verifyHttpListenerOwnershipAfterStart(
