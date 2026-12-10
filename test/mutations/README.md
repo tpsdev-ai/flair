@@ -104,7 +104,7 @@ Per entry, in a fresh copy under the runner's temporary directory:
 1. `bun install --frozen-lockfile --offline` in the copy; the copy holds no `node_modules` before this install.
 2. Build.
 3. Focused run passes.
-4. Focused run passes again. The tracked working tree still matches the baseline tree recorded by `git write-tree` in the copy (the copy has no commit), or the entry is refused with `E_RESIDUE` before the mutation is written. This comparison does not see an edit to a tracked file carrying an index flag (see step 7).
+4. Focused run passes again. No tracked file in the working tree differs from the index (`git diff`), or the entry is refused with `E_RESIDUE` before the mutation is written. Staged changes, untracked files and edits to a file carrying an index flag are covered by step 7.
 5. Apply `old` → `new`, rebuild, focused run ends with an ordinary nonzero exit status and fails with `expect`. A timeout is `E_TIMEOUT`, checked first; a run terminated by a signal is `E_MUTATED_ABNORMAL_EXIT`, even when it wrote a failing report.
 6. Restore the saved bytes, rebuild, focused run passes.
 7. The tracked working tree and the index match the baseline tree recorded by `git write-tree` in the copy (the copy has no commit), and no non-ignored untracked files exist. Before this check, a tracked file whose `git ls-files -v` tag is lowercase (`assume-unchanged`) or `S` (`skip-worktree`) is refused with `E_INDEX_FLAGS`. Ignored paths such as build outputs are outside this check.
