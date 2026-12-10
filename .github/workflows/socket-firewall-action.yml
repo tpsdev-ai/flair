@@ -24,8 +24,9 @@ jobs:
         continue-on-error: true
         with:
           firewall-version: '0.0.0'
-      # The first attempt tolerates failure, so the step fails only when the
-      # second attempt ran and failed too.
+      # The first attempt and the warning step tolerate failure, so the second
+      # attempt is the only step that can fail the action: setup fails only
+      # when the second attempt ran and failed.
       - name: Assert a failed setup is retried and fails closed
         if: always()
         env:
