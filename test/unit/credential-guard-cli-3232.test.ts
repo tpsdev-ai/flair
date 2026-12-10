@@ -498,6 +498,43 @@ describe("the launchd credential check pairs the HTTP port with the ops bind its
     expect(existsSync(join(dir, "admin-pass"))).toBe(false);
     expect(instance.requests()).toEqual([]);
   }, 30_000);
+
+  test("init's plist writer and doctor's credential step: HTTP 503 reports unverified without 'Run flair init', HTTP 401 reports rejected", async () => {
+    for (const [status, expectedKind] of [[503, "unverified"], [401, "rejected"]] as const) {
+      const instance = await harperShapedApart({ federationPeersStatus: status });
+      const dir = tempDir(`flair-3326-launchd-${status}-`);
+      const writeResult = await writeInitLaunchdPlist(writerOptions(dir, instance.httpPort, `127.0.0.1:${instance.opsPort}`));
+      expect(writeResult.kind).toBe("refused");
+      const writeDetail = (writeResult as { detail: string }).detail;
+      expect(existsSync(join(dir, "admin-pass"))).toBe(false);
+      if (expectedKind === "unverified") {
+        expect(writeDetail).toContain("could not verify the admin credential");
+        expect(writeDetail).not.toContain("Run 'flair init'");
+      } else {
+        expect(writeDetail).toContain("does not authenticate");
+        expect(writeDetail).toContain("Run 'flair init'");
+      }
+
+      const homeDir = home();
+      process.env.HOME = homeDir;
+      process.env.FLAIR_ADMIN_PASS = "stub-pass";
+      const repairResult = await materializeRepairAdminPass(
+        instance.httpPort,
+        { operationsApi: { network: { port: `127.0.0.1:${instance.opsPort}` } } },
+        "/fixture/flair.plist",
+      );
+      expect(repairResult).toMatchObject({ kind: "refused", reason: "missing-credential" });
+      const repairDetail = (repairResult as { detail: string }).detail;
+      expect(existsSync(join(homeDir, ".flair", "admin-pass"))).toBe(false);
+      if (expectedKind === "unverified") {
+        expect(repairDetail).toContain("could not verify the credential");
+        expect(repairDetail).not.toContain("Run 'flair init'");
+      } else {
+        expect(repairDetail).toContain("does not authenticate");
+        expect(repairDetail).toContain("Run 'flair init'");
+      }
+    }
+  }, 30_000);
 });
 
 // ─── round 2: --ops-target through the built CLI ────────────────────────────

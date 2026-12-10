@@ -7085,11 +7085,13 @@ function resolveAdminPassAvailability(path: string): AdminPassAvailability {
  * (flair#3232) is thrown as `InstanceGuardRefusal`, not returned: nothing was
  * sent, so it says nothing about the credential.
  */
-export async function proveAdminPassAgainstInstance(
+export type AdminPassProofResult = { kind: "rejected" | "unverified"; detail: string };
+
+export async function proveAdminPassAgainstInstanceResult(
   port: number,
   adminPass: string,
   opsUrl?: string,
-): Promise<string | null> {
+): Promise<AdminPassProofResult | null> {
   try {
     await api("GET", "/FederationPeers", undefined, {
       baseUrl: `http://127.0.0.1:${port}`,
@@ -7102,13 +7104,28 @@ export async function proveAdminPassAgainstInstance(
     if (err instanceof InstanceGuardRefusal) throw err;
     if (err instanceof Error && err.cause instanceof ApiHttpError) err = err.cause;
     if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
-      return `the supplied admin credential was rejected (HTTP ${err.status})`;
+      return {
+        kind: "rejected",
+        detail: `the supplied admin credential was rejected (HTTP ${err.status})`,
+      };
     }
     // Each ApiHttpError sendJsonRequest raises for this request begins its
     // message with `HTTP <status>`.
     const detail = err instanceof Error ? err.message : String(err);
-    return `admin credential verification could not be completed (${detail})`;
+    return {
+      kind: "unverified",
+      detail: `admin credential verification could not be completed (${detail})`,
+    };
   }
+}
+
+export async function proveAdminPassAgainstInstance(
+  port: number,
+  adminPass: string,
+  opsUrl?: string,
+): Promise<string | null> {
+  const result = await proveAdminPassAgainstInstanceResult(port, adminPass, opsUrl);
+  return result?.detail ?? null;
 }
 
 /**
@@ -7364,9 +7381,19 @@ export async function writeInitLaunchdPlist(
             `No pass file was written to ${adminPassPath}.`,
         };
       }
-      let proof: string | null;
+      let proofResult: AdminPassProofResult | null = null;
       try {
-        proof = await prove(opts.port, candidate, recorded.opsUrl);
+        if (deps.prove) {
+          const detail = await prove(opts.port, candidate, recorded.opsUrl);
+          if (detail) {
+            proofResult = {
+              kind: detail.startsWith("admin credential verification could not be completed") ? "unverified" : "rejected",
+              detail,
+            };
+          }
+        } else {
+          proofResult = await proveAdminPassAgainstInstanceResult(opts.port, candidate, recorded.opsUrl);
+        }
       } catch (err) {
         if (!(err instanceof InstanceGuardRefusal)) throw err;
         return {
@@ -7374,11 +7401,11 @@ export async function writeInitLaunchdPlist(
           detail: `refusing to write the launchd plist: ${err.message} No pass file was written to ${adminPassPath}.`,
         };
       }
-      if (proof) {
-        const detail = proof.startsWith("could not be completed")
-          ? `refusing to write the launchd plist: could not verify the admin credential against the running instance (${proof}).`
+      if (proofResult) {
+        const detail = proofResult.kind === "unverified"
+          ? `refusing to write the launchd plist: could not verify the admin credential against the running instance (${proofResult.detail}).`
           : "refusing to write the launchd plist: the admin credential does not authenticate against the running " +
-            `instance (${proof}), so writing it to ${adminPassPath} would create a pass file the instance rejects. ` +
+            `instance (${proofResult.detail}), so writing it to ${adminPassPath} would create a pass file the instance rejects. ` +
             "Run 'flair init' with the instance's current credential.";
         return {
           kind: "refused",
@@ -8195,9 +8222,9 @@ export async function materializeRepairAdminPass(
       plistPath: resolvedPlistPath,
     };
   }
-  let proof: string | null;
+  let proof: AdminPassProofResult | null;
   try {
-    proof = await proveAdminPassAgainstInstance(port, candidate, recorded.opsUrl);
+    proof = await proveAdminPassAgainstInstanceResult(port, candidate, recorded.opsUrl);
   } catch (err) {
     if (!(err instanceof InstanceGuardRefusal)) throw err;
     return {
@@ -8208,11 +8235,11 @@ export async function materializeRepairAdminPass(
     };
   }
   if (proof) {
-    const detail = proof.startsWith("could not be completed")
+    const detail = proof.kind === "unverified"
       ? "refusing to repair the launchd plist: could not verify the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
-        `against the running instance (${proof}).`
+        `against the running instance (${proof.detail}).`
       : "refusing to repair the launchd plist: the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
-        `does not authenticate against the running instance (${proof}), so writing it to ` +
+        `does not authenticate against the running instance (${proof.detail}), so writing it to ` +
         `${adminPassPath} would create a pass file the instance rejects. Run 'flair init' to provision ` +
         "the correct credential.";
     return {

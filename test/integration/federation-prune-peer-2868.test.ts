@@ -290,10 +290,10 @@ describe("flair#2868 — federation prune --apply deletes and confirms the Peer 
     );
 
     expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(1);
-    // The named error proves a signed non-admin credential reached Harper: an
-    // anonymous request is refused with "no credentials sent" (or a 401), not
-    // an AccessViolation on a verified agent.
-    expect(`${res.stdout}${res.stderr}`).toContain("AccessViolation");
+    // The fixed HTTP 403 label proves a signed non-admin credential reached Harper
+    // and was refused for insufficient role: an anonymous request is refused
+    // with HTTP 401, not HTTP 403.
+    expect(`${res.stdout}${res.stderr}`).toContain("Error fetching peers: HTTP 403");
     expect(await peerRow(STALE_SPOKE), "the refused row survives").not.toBeNull();
   }, 180_000);
 
