@@ -104,7 +104,7 @@ jobs:
       trusted_sha: ${{ steps.trusted.outputs.trusted_sha }}
     steps:
       - name: Check out the tag ref (the dispatch ref)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -239,7 +239,7 @@ jobs:
       - name: Check out the tag ref (the dispatch ref)
         # This job executes nothing from this checkout: it is used only for the
         # ancestry check and the byte comparison against origin/main below.
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           fetch-depth: 0
