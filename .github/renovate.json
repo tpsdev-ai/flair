@@ -7,7 +7,7 @@
        "customManagers": [
              {
                    "customType": "regex",
-                   "description": "Tracks the pinned Socket Firewall version in .github/actions/socket-firewall/action.yml",
+                   "description": "Configures a regex match for the Socket Firewall version default in .github/actions/socket-firewall/action.yml",
                    "managerFilePatterns": [
                          "/^\\.github/actions/socket-firewall/action\\.yml$/"
                    ],

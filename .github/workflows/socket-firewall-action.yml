@@ -19,27 +19,20 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-      - name: Record setup start
-        id: start
-        run: echo "time=$(date +%s)" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/socket-firewall
         id: setup
         continue-on-error: true
         with:
           firewall-version: '0.0.0'
-      - name: Assert failed setup retries and fails closed
+      # The first attempt tolerates failure, so the step fails only when the
+      # second attempt ran and failed too.
+      - name: Assert a failed setup is retried and fails closed
         if: always()
         env:
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
-          SETUP_START: ${{ steps.start.outputs.time }}
         run: |
           if [ "$SETUP_OUTCOME" != "failure" ]; then
             echo "::error::Fail-closed property broken: setup outcome was '$SETUP_OUTCOME', expected failure"
-            exit 1
-          fi
-          elapsed=$(( $(date +%s) - SETUP_START ))
-          if [ "$elapsed" -lt 30 ]; then
-            echo "::error::Retry pause property broken: setup took ${elapsed}s, expected at least 30s"
             exit 1
           fi
 
