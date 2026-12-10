@@ -1,0 +1,54 @@
+name: Socket Firewall Action
+
+on:
+  pull_request:
+    paths:
+      - ".github/actions/socket-firewall/**"
+      - ".github/workflows/socket-firewall-action.yml"
+  push:
+    paths:
+      - ".github/actions/socket-firewall/**"
+      - ".github/workflows/socket-firewall-action.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  fail-closed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: ./.github/actions/socket-firewall
+        id: setup
+        continue-on-error: true
+        with:
+          firewall-version: '0.0.0'
+      # The retry branch's step writes SOCKET_FIREWALL_RETRIED as its last
+      # command (bash -e), so the marker exists only when the first attempt
+      # failed, the action went on, and that step succeeded. The marker plus a
+      # failed setup means the second attempt ran and failed.
+      - name: Assert a failed setup is retried and fails closed
+        if: always()
+        env:
+          SETUP_OUTCOME: ${{ steps.setup.outcome }}
+        run: |
+          if [ "$SETUP_OUTCOME" != "failure" ]; then
+            echo "::error::Fail-closed property broken: setup outcome was '$SETUP_OUTCOME', expected failure"
+            exit 1
+          fi
+          if [ "${SOCKET_FIREWALL_RETRIED:-}" != "true" ]; then
+            echo "::error::Retry property broken: no retry marker after a failed setup"
+            exit 1
+          fi
+
+  installs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: ./.github/actions/socket-firewall
+      - name: Assert firewall is usable
+        run: |
+          command -v sfw
+          sfw --help
