@@ -165,11 +165,11 @@ export async function readThing(baseUrl: string, opsUrl: string, pass: string) {
     // selectable stay outside the guard, labelled, until slice 1b-2 moves them;
     // no row is "fixed loopback" (no site has a constant host AND port), and no
     // row is pending this PR.
-    expect(counts["loopback host, selectable port (deferred: slice 1b-2)"]).toBe(44);
+    expect(counts["loopback host, selectable port (deferred: slice 1b-2)"]).toBe(43);
     expect(counts["pair proof (ops listener proven before send)"]).toBe(1);
     expect(counts["fixed loopback"]).toBeUndefined();
     expect(counts["pending round 3"]).toBeUndefined();
-    expect(allowlist.sites).toHaveLength(75);
+    expect(allowlist.sites).toHaveLength(74);
   }, 30_000);
 
   test("CI runs the gate in the lint job that installs the lockfile's typescript", () => {

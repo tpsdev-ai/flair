@@ -189,6 +189,7 @@ test("a simulated HTTP listener whose injected PID changes after the health chec
   const relisten = events.findIndex(e => e.kind === "relisten");
   expect(relisten).toBeGreaterThan(-1);
   expect(events.slice(relisten + 1).filter(e => e.kind === "auth" && e.url?.includes(`:${HTTP_PORT}/`))).toEqual([]);
+  expect(result.stdout).toContain("Harper is healthy ✓");
   const refusal = result.stderr.split("\n").find(line => line.startsWith("Refusing init"));
   expect(refusal).toContain(`port ${HTTP_PORT}, pid 4243`);
   expect(refusal).toContain("attribution to this data directory was not confirmed");

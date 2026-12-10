@@ -171,7 +171,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       if (running && ${scenario === "real-decoy"} && String(url).includes(":" + ${probePort} + "/")) return realFetch(url, options);
       const authorized = new Headers(options.headers).get("Authorization") !== null;
       log({ kind: authorized ? "auth" : "fetch", url: String(url) });
-      if (${relisten} && authorized && !relistened && /:${HTTP_PORT}\\/health$/i.test(String(url))) {
+      if (${relisten} && options.redirect !== "manual" && !relistened && /:${HTTP_PORT}\\/Health$/.test(String(url))) {
         relistened = true;
         log({ kind: "relisten", port: ${HTTP_PORT} });
       }
