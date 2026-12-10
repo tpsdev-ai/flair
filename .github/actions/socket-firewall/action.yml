@@ -16,7 +16,9 @@ runs:
     - if: steps.first.outcome == 'failure'
       continue-on-error: true
       shell: bash
-      run: echo "::warning::Socket Firewall setup failed; retrying once"
+      run: |
+        echo "::warning::Socket Firewall setup failed; retrying once"
+        echo "SOCKET_FIREWALL_RETRIED=true" >> "$GITHUB_ENV"
     - if: steps.first.outcome == 'failure'
       uses: socketdev/action@ba6de6cc0565af1f42295590380973573297e31f # v1.3.2
       with:

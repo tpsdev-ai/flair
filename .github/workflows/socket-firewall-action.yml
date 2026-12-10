@@ -24,9 +24,10 @@ jobs:
         continue-on-error: true
         with:
           firewall-version: '0.0.0'
-      # The first attempt and the warning step tolerate failure, so the second
-      # attempt is the only step that can fail the action: setup fails only
-      # when the second attempt ran and failed.
+      # The retry branch sets SOCKET_FIREWALL_RETRIED only when the first
+      # attempt failed and the action went on; the warning step tolerates
+      # failure. So the marker plus a failed setup means the second attempt
+      # ran and failed.
       - name: Assert a failed setup is retried and fails closed
         if: always()
         env:
@@ -34,6 +35,10 @@ jobs:
         run: |
           if [ "$SETUP_OUTCOME" != "failure" ]; then
             echo "::error::Fail-closed property broken: setup outcome was '$SETUP_OUTCOME', expected failure"
+            exit 1
+          fi
+          if [ "${SOCKET_FIREWALL_RETRIED:-}" != "true" ]; then
+            echo "::error::Retry property broken: the retry branch did not run after the first attempt failed"
             exit 1
           fi
 
