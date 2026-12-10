@@ -45,7 +45,7 @@ import { trackInitChild } from "../lib/init-spawn-attribution.js";
 import nacl from "tweetnacl";
 import { httpCorsAccessList } from "../lib/http-bind.js";
 import { resolveHome } from "../lib/home.js";
-import { buildInitDirectLaunch, initHarperSetConfig } from "../lib/init-launch-auth.js";
+import { buildInitDirectConfig, buildInitDirectEnv, buildInitDirectLaunch, buildInitLaunchdConfig, initHarperSetConfig } from "../lib/init-launch-auth.js";
 import {
   foreignOccupiedListenerDetail,
   type OccupiedHarperListener,
@@ -614,7 +614,6 @@ export async function finishRemoteInit(
 }
 
 export function register(program: Command): void {
-  const MQTT_DISABLED_CONFIG = cli.MQTT_DISABLED_CONFIG;
   const STARTUP_TIMEOUT_MS = cli.STARTUP_TIMEOUT_MS;
 
 // ─── flair init ──────────────────────────────────────────────────────────────
@@ -1314,14 +1313,12 @@ addAdminPassOptions(
         // (init-launch-auth): the environment drops the variables
         // isAuthenticationInput names and pins the block's values.
         const launch = buildInitDirectLaunch({
-          config: {
+          config: buildInitDirectConfig({
             rootPath: dataDir,
             http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },
             operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),
-            mqtt: MQTT_DISABLED_CONFIG,
-            localStudio: { enabled: false },
-          },
-          env: {
+          }),
+          env: buildInitDirectEnv({
             ...(process.env as Record<string, string>),
             ROOTPATH: dataDir,
             FLAIR_MODELS_DIR: modelsDir,
@@ -1344,7 +1341,7 @@ addAdminPassOptions(
             MQTT_NETWORK_PORT: "null",
             MQTT_NETWORK_SECUREPORT: "null",
             MQTT_WEBSOCKET: "false",
-          },
+          }),
         });
         // models (flair#504 Phase 1): the embedding backend registers itself
         // in-process at boot (resources/embeddings-boot.ts, loaded by
@@ -1467,13 +1464,11 @@ addAdminPassOptions(
           // above; the launchd-managed process must not diverge from it.
           // operationsApi (flair#670): same buildOperationsApiConfig posture as the
           // initial spawn above — the launchd-managed process must not diverge.
-          const setConfig = initHarperSetConfig({
+          const setConfig = initHarperSetConfig(buildInitLaunchdConfig({
             rootPath: dataDir,
             http: { port: httpBind.bindValue, cors: true, corsAccessList: httpCorsAccessList(httpPort) },
             operationsApi: buildOperationsApiConfig(opsPort, opsSocket, opsBindHost),
-            mqtt: MQTT_DISABLED_CONFIG,
-            localStudio: { enabled: false },
-          });
+          }));
           // models (flair#504 Phase 1): no env var needed here — the
           // launchd-managed process loads the SAME dist/resources/*.js as any
           // other spawn, so resources/embeddings-boot.ts self-registers the

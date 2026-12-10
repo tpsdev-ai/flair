@@ -36,7 +36,8 @@ const deploySrc = stripComments(readFileSync(join(import.meta.dir, "..", "..", "
 // to src/commands/init.ts, so "every production spawn path" now spans two files.
 const initSrc = stripComments(readFileSync(join(import.meta.dir, "..", "..", "src", "commands", "init.ts"), "utf8"));
 const launchdEnvSrc = stripComments(readFileSync(join(import.meta.dir, "..", "..", "src", "lib", "init-launch-auth.ts"), "utf8"));
-const spawnSrc = `${cliSrc}\n${initSrc}`;
+const managedSrc = stripComments(readFileSync(join(import.meta.dir, "..", "..", "src", "lib", "harper-managed-config.ts"), "utf8"));
+const spawnSrc = `${cliSrc}\n${initSrc}\n${launchdEnvSrc}`;
 const lifecycleSrc = stripComments(
   readFileSync(join(import.meta.dir, "..", "helpers", "harper-lifecycle.ts"), "utf8"),
 );
@@ -63,9 +64,10 @@ describe("MQTT is fully disabled on every production spawn path (flair#1586)", (
     expect(deploySrc).toMatch(/\.\.\.MQTT_DISABLED_SET_CONFIGURATION/);
   });
 
-  test("all three HARPER_SET_CONFIG builders use MQTT_DISABLED_CONFIG", () => {
-    const uses = [...spawnSrc.matchAll(/mqtt:\s*MQTT_DISABLED_CONFIG/g)];
+  test("all three HARPER_SET_CONFIG builders spread the managed configuration", () => {
+    const uses = [...spawnSrc.matchAll(/\.\.\.MANAGED_HARPER_CONFIG/g)];
     expect(uses.length).toBe(3);
+    expect(managedSrc).toMatch(/mqtt:\s*MQTT_DISABLED_CONFIG/);
     expect(spawnSrc).not.toMatch(/mqtt:\s*\{\s*network:\s*\{\s*port:\s*null\s*\}/);
   });
 
