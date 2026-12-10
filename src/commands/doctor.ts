@@ -585,7 +585,7 @@ export async function runInstallTreeDoctorSection(
 // ─── flair doctor ─────────────────────────────────────────────────────────────
 
 
-/** Escape a multi-line message line by line, keeping its intended newlines. */
+/** Escape each line of a message and keep every line break, including any inside a path the message names. */
 function escapeMessageLines(message: string): string {
   return message.split("\n").map((line) => escapeTerminalText(line)).join("\n");
 }
@@ -1624,7 +1624,7 @@ program
           // A settings file that exists but cannot be read as a JSON object is
           // not "not wired" — report it and count it as an issue.
           for (const u of piReport.unreadable) {
-            console.log(`  ${render.icons.error} pi: ${escapeTerminalText(u.path)} could not be read as a JSON object; Flair's pi wiring was not checked`);
+            console.log(`  ${render.icons.error} pi: ${escapeTerminalText(u.path)} could not be read as a JSON object; pi wiring in this file was not checked`);
             issues++;
           }
           const userUnreadable = piReport.unreadable.some((u) => u.path === userSettingsPath);
@@ -1644,7 +1644,7 @@ program
               }
             }
           } else if (piReport.misconfigured.length === 0 && piReport.unreadable.length === 0) {
-            console.log(`  ${render.icons.info} pi: detected but not wired to Flair — optional (no pi-flair entry in ${render.wrap(render.c.dim, escapeTerminalText(piReport.settingsPath))})`);
+            console.log(`  ${render.icons.info} pi: detected; no recognized pi-flair npm package or file-path extension in checked settings — optional (${render.wrap(render.c.dim, escapeTerminalText(piReport.settingsPath))})`);
           }
           for (const m of piReport.misconfigured) {
             const remedy = m.path === userSettingsPath ? "(flair doctor --fix)" : '— move it to "packages" in that file';
@@ -1653,9 +1653,9 @@ program
           }
           if (autoFix && userMisconfigured.length > 0 && !userUnreadable) {
             if (dryRun) {
-              console.log(`     ${render.wrap(render.c.dim, "Would remove the pi-flair spec(s) under extensions and write one packages entry in")} ${escapeTerminalText(userSettingsPath)}`);
+              console.log(`     ${render.wrap(render.c.dim, "Would attempt to remove the pi-flair spec(s) under extensions and write or refresh one packages entry in")} ${escapeTerminalText(userSettingsPath)}`);
             } else {
-              const proceed = await confirmFix(`  Remove the pi-flair spec(s) under "extensions" and write one "packages" entry in ${escapeTerminalText(userSettingsPath)}? [y/N] `);
+              const proceed = await confirmFix(`  Try to remove the pi-flair spec(s) under "extensions" and write or refresh one "packages" entry in ${escapeTerminalText(userSettingsPath)}? [y/N] `);
               if (!proceed) {
                 console.log(`     Skipped.`);
               } else {
@@ -1672,7 +1672,7 @@ program
                   const wireEnv = { FLAIR_AGENT_ID: fixAgentId, FLAIR_URL: resolveWireFlairUrl(undefined, baseUrl) };
                   const wireResult = wirePi(wireEnv);
                   // wirePi can report ok without moving anything (a hold), so
-                  // count what actually left `extensions` — re-read the USER file.
+                  // count the reduction in misplaced specs — re-read the USER file.
                   const reread = piFixedFromReread(userMisconfigured.length, readPiSettingsText(userSettingsPath));
                   if (!reread.readable) {
                     console.log(`     ${render.icons.warn} ${escapeMessageLines(wireResult.message)}`);

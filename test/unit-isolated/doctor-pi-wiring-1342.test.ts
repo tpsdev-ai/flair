@@ -38,7 +38,13 @@
  *       section print, because other doctor lines (other detected clients,
  *       CLAUDE.md, launchd) print paths as they are and depend on the host;
  *   (p) a wiring found only in a project settings file renders an info line
- *       saying doctor does not check whether pi loads it, never a pass line.
+ *       saying doctor does not check whether pi loads it, never a pass line;
+ *   (q) an unreadable project file next to a wired user file names only that
+ *       file as unchecked;
+ *   (r) `--fix --dry-run` on a held spec says it would attempt the change and
+ *       leaves the file byte-identical;
+ *   (s) an unrecognized pi-flair package source (a git: source) gets the
+ *       qualified info line.
  *
  * The pure helpers `countMisplacedPiFlairSpecs` and `piFixedFromReread` are
  * tested separately in test/unit/count-misplaced-pi-flair-specs.test.ts.
@@ -261,7 +267,7 @@ describe("doctor — pi wiring check", () => {
     expect(out).toContain('under "extensions"');
     expect(out).toContain("(flair doctor --fix)");
     expect(issueCount(out)).toBe(issueCount(baseline.out) + 1);
-    expect(out).not.toContain("no pi-flair entry");
+    expect(out).not.toContain("no recognized pi-flair");
   }, 30_000);
 
   test("(c) a detected but unwired pi renders an info line only, with the baseline's issue count and exit code", async () => {
@@ -270,7 +276,7 @@ describe("doctor — pi wiring check", () => {
     writePiSettings(home, { packages: [] });
     const deadPort = await freePort();
     const { out, status } = await runDoctor(home, deadPort);
-    expect(out).toContain("ℹ pi: detected but not wired");
+    expect(out).toContain("ℹ pi: detected; no recognized pi-flair npm package or file-path extension in checked settings — optional");
     expect(out).not.toMatch(/✗ pi:/);
     expect(out).not.toMatch(/⚠ pi:/);
     expect(issueCount(out)).toBe(issueCount(baseline.out));
@@ -329,7 +335,7 @@ describe("doctor — pi wiring check", () => {
     const fixed = await runDoctor(home, deadPort, ["--fix", "--agent", "local"], project);
     expect(readFileSync(projectSettingsPath, "utf-8")).toBe(projectRaw);
     expect(fixedCount(fixed.out) - fixedCount(baseline.out)).toBe(0);
-    expect(fixed.out).not.toContain("Would remove the pi-flair spec(s) under extensions");
+    expect(fixed.out).not.toContain("Would attempt to remove the pi-flair spec(s) under extensions");
   }, 30_000);
 
   test("(g) --fix --dry-run prints the dry-run line and leaves the file byte-identical", async () => {
@@ -340,7 +346,7 @@ describe("doctor — pi wiring check", () => {
     const deadPort = await freePort();
     const { out } = await runDoctor(home, deadPort, ["--fix", "--dry-run", "--agent", "local"]);
     expect(readFileSync(piSettingsPath(home), "utf-8")).toBe(raw);
-    expect(out).toContain("Would remove the pi-flair spec(s) under extensions");
+    expect(out).toContain("Would attempt to remove the pi-flair spec(s) under extensions and write or refresh one packages entry in");
     expect(out).toContain(piSettingsPath(home));
   }, 30_000);
 
@@ -359,6 +365,46 @@ describe("doctor — pi wiring check", () => {
     expect(line).toContain("doctor does not check whether pi loads it");
     expect(out).not.toContain("✓ pi:");
     expect(out).not.toMatch(/✗ pi:/);
+  }, 30_000);
+
+  test("(q) an unreadable project file next to a wired user file names only that file as unchecked", async () => {
+    const home = makeHome();
+    writePiSettings(home, { packages: [PINNED_SPEC] });
+    const project = makeProjectDir();
+    mkdirSync(join(project, ".pi"), { recursive: true });
+    const projectSettingsPath = join(project, ".pi", "settings.json");
+    writeFileSync(projectSettingsPath, "{not json");
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort, [], project);
+    expect(lineContaining(out, "pi: wired in")).toContain(piSettingsPath(home));
+    const line = lineContaining(out, "could not be read as a JSON object");
+    expect(line).toContain(projectSettingsPath);
+    expect(line).toContain("pi wiring in this file was not checked");
+    expect(out).not.toContain("Flair's pi wiring was not checked");
+  }, 30_000);
+
+  test("(r) --fix --dry-run on a HELD spec says it would attempt the change and leaves the file byte-identical", async () => {
+    const home = makeHome();
+    const raw = JSON.stringify({ extensions: [RANGE_SPEC] }, null, 2) + "\n";
+    mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+    writeFileSync(piSettingsPath(home), raw);
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort, ["--fix", "--dry-run", "--agent", "local"]);
+    expect(readFileSync(piSettingsPath(home), "utf-8")).toBe(raw);
+    expect(out).toContain("Would attempt to remove the pi-flair spec(s) under extensions");
+    expect(out).not.toContain("Would remove the pi-flair spec(s)");
+  }, 30_000);
+
+  test("(s) an unrecognized pi-flair package source renders the qualified info line, never 'not wired' or 'no pi-flair entry'", async () => {
+    const home = makeHome();
+    writePiSettings(home, { packages: ["git:github.com/tpsdev-ai/pi-flair"] });
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort);
+    const line = lineContaining(out, "pi: detected");
+    expect(line).toContain("ℹ pi: detected; no recognized pi-flair npm package or file-path extension in checked settings — optional");
+    expect(out).not.toContain("pi: detected but not wired");
+    expect(out).not.toContain("no pi-flair entry");
+    expect(out).not.toContain("✓ pi:");
   }, 30_000);
 
   test("(h) wired via an existing file-path extensions entry renders a pass line naming the path", async () => {
@@ -422,7 +468,8 @@ describe("doctor — pi wiring check", () => {
     const line = lineContaining(out, "could not be read as a JSON object");
     expect(line).toContain(piSettingsPath(home));
     expect(issueCount(out)).toBe(issueCount(baseline.out) + 1);
-    expect(out).not.toContain("no pi-flair entry");
+    expect(out).not.toContain("no recognized pi-flair");
+    expect(line).toContain("pi wiring in this file was not checked");
   }, 30_000);
 
   test("(o) the repair message is escaped line by line when it carries a control character", async () => {
