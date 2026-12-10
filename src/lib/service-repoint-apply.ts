@@ -296,6 +296,12 @@ export interface LinuxRestartDeps {
   systemctl: (args: string[]) => void;
   /** Wait until the instance answers again. */
   waitHealthy: () => Promise<void>;
+  /**
+   * After the wait, check the configured HTTP endpoint's owner against the
+   * unit's reported MainPID. A missing or zero MainPID is passed as null, which
+   * yields an unverified result.
+   */
+  afterHealthy?: (mainPid: number | null) => Promise<void>;
   unitState: (unitName: string) => SystemdUnitManagerState | null;
   /** The resolved working directory of a live process, or null. */
   cwdOf: (pid: number) => string | null;
@@ -335,6 +341,9 @@ export async function restartOnLinux(d: LinuxRestartDeps): Promise<"systemd" | "
   d.systemctl(["--user", "daemon-reload"]);
   d.systemctl(["--user", "restart", plan.unit]);
   await d.waitHealthy();
+  // `MainPID=0` means the unit has no main process, so it is not a held pid.
+  const mainPid = d.unitMainPid(plan.unit, "user");
+  await d.afterHealthy?.(mainPid === 0 ? null : mainPid);
   const problem = restartedUnitProblem(plan.unit, s.pid, d.unitState(plan.unit), d.cwdOf, d.samePath);
   if (problem) throw new Error(`restarted ${plan.unit} through systemd, but ${problem}`);
   return "systemd";
