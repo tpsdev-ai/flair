@@ -18,7 +18,7 @@ const OWN_PID = 4242;
 type Scenario = "own" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
 
 interface Event {
-  kind: "probe" | "fetch" | "auth" | "tcp" | "closed" | "child-alive" | "stopped" | "attribution" | "relisten";
+  kind: "probe" | "fetch" | "auth" | "tcp" | "closed" | "child-alive" | "stopped" | "attribution" | "relisten" | "owner-dial";
   host?: string;
   port?: number;
   url?: string;
@@ -167,6 +167,10 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       repointMainServiceUnit: () => ({ kind: "unchanged" }),
       proveAdminPassAgainstInstance: async () => ${authenticates ? "null" : JSON.stringify("injected credential rejection")},
       resolveInstanceServingPid: ${["own", "own-stopped", "own-stopped-real-free", "own-launchd", "foreign-launchd"].includes(scenario) ? `() => { log({ kind: "attribution" }); return ${OWN_PID}; }` : "fns.resolveInstanceServingPid"},
+      verifyHttpListenerOwnershipAfterStart: (port, dataDir, ownPid, opts) => {
+        log({ kind: "owner-dial", port, host: opts?.dial ? opts.dial.address : "none" });
+        return fns.verifyHttpListenerOwnershipAfterStart(port, dataDir, ownPid, opts);
+      },
     }) }));
     const stored = new Map();
     globalThis.fetch = async (url, options = {}) => {

@@ -610,9 +610,9 @@ program
             const recorded = await recordManagedStartSidecar(dataDir, port, label, {
               adminPass: process.env.HDB_ADMIN_PASSWORD ?? "",
             });
-            // flair#3324: the launchd job's pid is the identity to check even
-            // when no identity sidecar was recorded; a null argument would
-            // fall back to the stale recorded pid and miss a foreign holder.
+            // flair#3324: when no identity sidecar was recorded, the launchd
+            // job's pid is the identity to check; a job that reports no pid
+            // passes null, which the check reports as unavailable.
             await verifyHttpListenerOwnershipAfterStart(port, dataDir, recorded.recorded ? recorded.pid : readLaunchdJobPid(label));
             readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture on the freshly-created socket
             stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version

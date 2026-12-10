@@ -27,6 +27,7 @@ test("simulated launchd-style injected PID and PID file pass the HTTP gate with 
   expect(actions).toEqual([]);
   expect(events.some(e => e.kind === "auth")).toBe(true);
   expect(events.some(e => e.kind === "auth" && e.url?.includes(`:${OPS_PORT}/`))).toBe(false);
+  expect(result.stderr).not.toContain("Could not verify");
 }, 30_000);
 
 test("a simulated listener whose injected PID differs from the PID file refuses before credentials", () => {
@@ -194,11 +195,12 @@ test("a simulated HTTP listener whose injected PID changes after the health chec
 }, 30_000);
 
 test("init uses its explicit HTTP bind over a conflicting lower-priority value", () => {
-  const { result, actions } = runPlain("explicit-bind");
+  const { result, actions, events } = runPlain("explicit-bind");
   expect(result.error).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(actions).toEqual(["install", "run"]);
   expect(result.stdout).toContain("Flair initialized");
+  expect(events.filter(e => e.kind === "owner-dial").map(e => e.host)).toEqual(["127.0.0.1"]);
 }, 30_000);
 
 async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {

@@ -13,6 +13,7 @@ mock.module("node:child_process", () => ({
 
 const { startFlairDirect, restartFlair } = await import("../../src/cli.ts");
 const {
+  probeHttpEndpoint,
   setHttpListenerOwnerReadForTests,
   setHttpListenerOwnerConnectForTests,
 } = await import("../../src/lib/http-listener-owner.ts");
@@ -38,7 +39,25 @@ function socketsOn(port: number, pid: number) {
   return { kind: "sockets" as const, sockets: [{ port, pid, address: "127.0.0.1", family: 4 as const }] };
 }
 
-test("startFlairDirect exits non-zero and names the foreign holder", async () => {
+type ProbeConnect = NonNullable<Parameters<typeof probeHttpEndpoint>[3]>;
+
+/** A connect seam whose stub socket drives the real probe handlers. */
+function stubConnect(
+  behavior: (emit: { timeout: () => void }) => void,
+): ProbeConnect {
+  return ((_options: { host: string; port: number; family: number }) => {
+    const handlers: Record<string, (...args: any[]) => void> = {};
+    const socket = {
+      setTimeout(_ms: number, callback: () => void) { handlers.timeout = callback; },
+      once(event: string, callback: (...args: any[]) => void) { handlers[event] = callback; },
+      destroy() {},
+    };
+    queueMicrotask(() => behavior({ timeout: () => handlers.timeout?.() }));
+    return socket;
+  }) as unknown as ProbeConnect;
+}
+
+test("startFlairDirect rejects with an ownership error naming the foreign holder", async () => {
   const home = tempDir("owner");
   const dataDir = join(home, ".flair", "data");
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -167,29 +186,18 @@ test("launchd start rejects a foreign holder without a recorded pid", async () =
   }
 }, 20_000);
 
-test("the helper uses the explicit bind over a lower-priority value", async () => {
+test("the helper does not resolve the HTTP bind", async () => {
   const home = tempDir("init-bind");
   const dataDir = join(home, ".flair", "data");
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const port = 19931;
   process.env.FLAIR_HTTP_BIND = "192.0.2.10";
   setHttpListenerOwnerConnectForTests(async () => "refused");
-  setHttpListenerOwnerReadForTests(() => ({
-    kind: "sockets",
-    sockets: [{ port, pid: SPAWNED, address: "127.0.0.1", family: 4 }],
-  }));
+  setHttpListenerOwnerReadForTests(() => socketsOn(port, SPAWNED));
   try {
-    // The supplied bind is the endpoint checked; the lower-priority env value
-    // is never resolved and cannot refuse it.
-    await expect(cli.verifyHttpListenerOwnershipAfterStart(port, dataDir, SPAWNED, {
-      bindHost: "0.0.0.0",
-      dial: { address: "127.0.0.1", family: 4 },
-    })).resolves.toBeUndefined();
-    // Without it the helper resolves the lower-priority value, which the
-    // validator refuses.
-    await expect(cli.verifyHttpListenerOwnershipAfterStart(port, dataDir, SPAWNED)).rejects.toThrow(
-      "refusing to bind",
-    );
+    // A bind outside loopback and wildcard must not reach this decision: the
+    // helper reads only the port and the dial.
+    await expect(cli.verifyHttpListenerOwnershipAfterStart(port, dataDir, SPAWNED)).resolves.toBeUndefined();
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -306,4 +314,128 @@ test("restartFlair wires the owner check into the systemd after-health step", as
     rmSync(home, { recursive: true, force: true });
   }
   expect(sawAfterHealthy).toBe(true);
+}, 20_000);
+
+test("a launchd start job with no pid warns once and continues when the recorded pid is the holder", async () => {
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  const home = tempDir("launchd-nopid");
+  const dataDir = join(home, "data");
+  const plistDir = join(home, "Library", "LaunchAgents");
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  mkdirSync(plistDir, { recursive: true });
+  const label = "ai.tpsdev.flair.test";
+  const plistPath = join(plistDir, `${label}.plist`);
+  writeFileSync(plistPath, "<plist></plist>");
+  const port = 19938;
+  writeFileSync(join(dataDir, "hdb.pid"), "9999", { mode: 0o600 });
+  const evidence = {
+    dataDirUnsafe: null,
+    pidfile: { kind: "absent" as const },
+    pidLiveness: null,
+    identity: { kind: "none" as const },
+    health: { kind: "refused" as const },
+  };
+  let verifiedPid: number | null | undefined;
+  bindServiceCli({
+    afterFailedLaunchdAttempt: () => ({ lines: [], directStart: false }),
+    assessInstallTree: () => null,
+    buildDirectSpawnEnv: () => ({}),
+    closedDirectSpawnEnv: () => ({}),
+    defaultDataDir: () => dataDir,
+    ensureLaunchdServiceLoaded: async () => ({ label, migrated: false }),
+    flairPackageDir: () => home,
+    gatherDaemonEvidence: async () => evidence,
+    gatherDaemonOwnerEvidence: () => ({ pidfile: { kind: "present", pid: 9999 } }),
+    guardEngineNotBackwards: () => {},
+    harperBinNotFoundMessage: () => "no harper",
+    harperSearchRoots: () => [],
+    launchdLabel: () => label,
+    observeLaunchdLoadability: () => ({ state: "available" }),
+    observeLaunchdManagement: () => ({ state: "no-service", detail: "not checked" }),
+    probeHealth: async () => ({ kind: "refused" }),
+    readyOpsSocketPosture: () => {},
+    readLaunchdJobPid: () => null,
+    recordManagedStartSidecar: async () => ({ recorded: false, pid: null, confirmation: "foreign", detail: "no identity sidecar was written" }),
+    resolveHarperBin: () => ({ path: null, searched: [] }),
+    resolveHttpBindHost: () => "127.0.0.1",
+    resolveHttpPort: () => port,
+    resolveLaunchdLabel: () => ({ label, plistPath, isLegacy: false }),
+    resolveOpsBindHost: () => "127.0.0.1",
+    resolveOpsPort: () => 19939,
+    restartFlair: async () => {},
+    removeStaleSidecarIfConfirmedDead: () => {},
+    stampEngineVersionIfRunning: () => {},
+    verifyHttpListenerOwnershipAfterStart: (p: number, d: string, ownPid: number | null) => {
+      verifiedPid = ownPid;
+      return cli.verifyHttpListenerOwnershipAfterStart(p, d, ownPid);
+    },
+    waitForHealth: async () => {},
+    waitForProcessExit: async () => {},
+    writeDaemonSidecar: () => {},
+    LEGACY_LAUNCHD_LABEL: "ai.tpsdev.flair.legacy",
+    STARTUP_TIMEOUT_MS: 1_000,
+  } as never);
+  setHttpListenerOwnerReadForTests(() => socketsOn(port, 9999));
+  setHttpListenerOwnerConnectForTests(async () => "refused");
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    const program = new Command();
+    registerService(program);
+    await program.parseAsync(["start"], { from: "user" });
+  } finally {
+    console.error = original;
+    rmSync(home, { recursive: true, force: true });
+  }
+  expect(verifiedPid).toBeNull();
+  expect(errors.filter((line) => line.includes("Could not verify"))).toHaveLength(1);
+}, 20_000);
+
+test("a systemd after-health step with MainPID=0 warns once and continues when the recorded pid is the holder", async () => {
+  const home = tempDir("owner-systemd-zero");
+  const dataDir = join(home, "data");
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dataDir, "hdb.pid"), "9999", { mode: 0o600 });
+  const port = 19940;
+  setHttpListenerOwnerReadForTests(() => socketsOn(port, 9999));
+  setHttpListenerOwnerConnectForTests(async () => "refused");
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    await expect(restartFlair(port, dataDir, {
+      platform: "linux",
+      restartOnLinux: async (build) => {
+        const deps = build();
+        await deps.afterHealthy!(null);
+        return "systemd";
+      },
+    })).resolves.toBeUndefined();
+  } finally {
+    console.error = original;
+    rmSync(home, { recursive: true, force: true });
+  }
+  expect(errors.filter((line) => line.includes("Could not verify"))).toHaveLength(1);
+}, 20_000);
+
+test("a start path whose real probe times out warns once and continues", async () => {
+  const home = tempDir("owner-probe-timeout");
+  const dataDir = join(home, ".flair", "data");
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const port = 19941;
+  globalThis.fetch = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
+  setHttpListenerOwnerReadForTests(() => ({ kind: "sockets" as const, sockets: [] }));
+  setHttpListenerOwnerConnectForTests((dial, p, timeout) =>
+    probeHttpEndpoint(dial, p, timeout, stubConnect(({ timeout: fire }) => fire())));
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    await expect(startFlairDirect(port, dataDir)).resolves.toBe(SPAWNED);
+  } finally {
+    console.error = original;
+    rmSync(home, { recursive: true, force: true });
+  }
+  expect(errors.filter((line) => line.includes("Could not verify"))).toHaveLength(1);
 }, 20_000);

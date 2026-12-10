@@ -6,8 +6,9 @@
  * The listener set comes from src/lib/listener-table.ts (the product reader:
  * `/proc` on Linux, lsof elsewhere), filtered to the sockets that can receive
  * a connection to the exact `{ address, family }` the readiness wait dialled:
- * the same address, that family's wildcard, and a dual-stack `::` socket once
- * IPv4 reachability is confirmed. The dialled address is an input, never
+ * the same address, that family's wildcard, and, for an IPv4 dial that no IPv4
+ * socket on the port accepts, a `::` socket once an IPv4 connection to the
+ * port succeeds. The dialled address is an input, never
  * derived from the configured bind host. The ownership check signals no
  * process and persists nothing.
  *
@@ -15,10 +16,10 @@
  *   - own pid in the set: OK; a foreign listener alongside it is not a start
  *     failure;
  *   - own pid absent from a non-empty set: the set's pids hold the endpoint;
- *   - no attributed listener and a refused TCP connection: no listener;
+ *   - no socket reported on the port and a refused TCP connection: no listener;
  *   - no attributed listener and an accepted connection, a timed-out or
  *     errored probe, sockets on the port that do not accept the dial, an
- *     unreadable table, or an unreadable own pid: UNAVAILABLE — a warning line
+ *     unreadable table, or no pid held by the start path: UNAVAILABLE — a warning line
  *     and the start continues, never a claim that nothing listens.
  *
  * The limits are the reader's: a listener in another network namespace or
@@ -34,10 +35,8 @@ import {
   type ListenerSocketsRead,
 } from "./listener-table.js";
 
-/** The HTTP endpoint: the configured bind host and port. */
+/** The HTTP endpoint: the port a connection is dialled to. */
 export interface HttpListenerEndpoint {
-  /** The configured bind host, without brackets (`127.0.0.1`, `0.0.0.0`, `::`). */
-  host: string;
   port: number;
 }
 
@@ -105,18 +104,22 @@ function wildcardOf(family: 4 | 6): string {
 /**
  * Whether `socket` can receive a connection dialled to `dial`: the exact
  * address, or the same family's wildcard, on either platform. A dual-stack
- * `::` socket can also receive an IPv4 dial, but only when IPv4 reachability
- * is confirmed (`ipv4Reachable`); pass null when that check does not apply.
+ * `::` socket can also receive an IPv4 dial, but only when no family-4 socket
+ * on the port accepts that dial (`ipv4SocketAcceptsDial` is false) and an IPv4
+ * connection to the port succeeds (`ipv4Reachable`); pass null for the probe
+ * when that check does not apply.
  */
 async function ownerSocketAccepts(
   socket: ListenerSocket,
   dial: ListenerDial,
+  ipv4SocketAcceptsDial: boolean,
   ipv4Reachable: (() => Promise<boolean>) | null,
 ): Promise<boolean> {
   if (socket.family === dial.family) {
     return socket.address === dial.address || socket.address === wildcardOf(socket.family);
   }
   if (dial.family === 4 && socket.family === 6 && socket.address === wildcardOf(6)) {
+    if (ipv4SocketAcceptsDial) return false;
     return ipv4Reachable === null ? false : await ipv4Reachable();
   }
   return false;
@@ -126,9 +129,14 @@ async function ownerSocketAccepts(
  * A real TCP connection: accepted when the endpoint accepts, refused only for
  * ECONNREFUSED, and unverified for a timeout or any other socket error.
  */
-export function probeHttpEndpoint(dial: ListenerDial, port: number, timeoutMs = 500): Promise<ListenerProbe> {
+export function probeHttpEndpoint(
+  dial: ListenerDial,
+  port: number,
+  timeoutMs = 500,
+  connect: typeof createConnection = createConnection,
+): Promise<ListenerProbe> {
   return new Promise((resolve) => {
-    const socket = createConnection({ host: dial.address, port, family: dial.family });
+    const socket = connect({ host: dial.address, port, family: dial.family });
     let settled = false;
     const finish = (result: ListenerProbe) => {
       if (settled) return;
@@ -147,9 +155,8 @@ export function probeHttpEndpoint(dial: ListenerDial, port: number, timeoutMs = 
 /**
  * Decide who holds the configured HTTP endpoint. `dial` is the address the
  * readiness wait dialled. `ownPid` is the pid the start path holds (spawned
- * child, launchd job pid, systemd MainPID) or the recorded pid when it holds
- * none; null means it could not be read, which is UNAVAILABLE, never a
- * mismatch.
+ * child, launchd job pid, systemd MainPID); null means it holds none, which is
+ * UNAVAILABLE, never a mismatch.
  */
 export async function decideHttpListenerOwner(
   endpoint: HttpListenerEndpoint,
@@ -175,10 +182,13 @@ export async function decideHttpListenerOwner(
     if (ipv4Probe === null) ipv4Probe = probe(HTTP_READINESS_DIAL, endpoint.port, 500);
     return (await ipv4Probe) === "accepted";
   };
+  const portSockets = read.sockets.filter((socket) => socket.port === endpoint.port);
+  const ipv4SocketAcceptsDial = dial.family === 4
+    && portSockets.some((socket) => socket.family === 4
+      && (socket.address === dial.address || socket.address === wildcardOf(4)));
   const accepts: ListenerSocket[] = [];
-  for (const socket of read.sockets) {
-    if (socket.port !== endpoint.port) continue;
-    if (await ownerSocketAccepts(socket, dial, dial.family === 4 ? ipv4Reachable : null)) accepts.push(socket);
+  for (const socket of portSockets) {
+    if (await ownerSocketAccepts(socket, dial, ipv4SocketAcceptsDial, dial.family === 4 ? ipv4Reachable : null)) accepts.push(socket);
   }
   const pids = [...new Set(accepts.map((socket) => socket.pid))].sort((a, b) => a - b);
   if (pids.length === 0) {

@@ -5225,6 +5225,7 @@ bindInitCli({
   verifyAuditLog,
   verifySemanticSearch,
   verifyHttpListenerOwnershipAfterStart,
+  recordedHttpOwnerPid,
   waitForHealth,
   writeDaemonSidecar,
   registerInitLaunchdService,
@@ -9020,34 +9021,32 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
 }
 
 /** The pid recorded under `dataDir`, read with the daemon-evidence precedent. */
-function recordedHttpOwnerPid(dataDir: string): number | null {
+export function recordedHttpOwnerPid(dataDir: string): number | null {
   const owner = gatherDaemonOwnerEvidence(dataDir);
   if (owner.pidfile.kind === "present") return owner.pidfile.pid;
   return owner.lastKnownPid ?? null;
 }
 
 /**
- * After a start path's readiness wait, confirm the HTTP address that wait
- * dialled is held by this instance's Harper (flair#3324). `ownPid` is the pid
- * the path itself holds; null falls back to the recorded pid. `bindHost` is the
- * bind the caller already resolved (init's explicit `--http-bind`), so the
- * helper does not re-resolve one from lower-priority settings. `dial` is the
- * exact address the readiness wait dialled. A foreign holder or no listener
- * throws a typed error; an unreadable table or an unverified probe prints one
- * line and the start continues.
+ * After a start path's readiness wait, confirm that the processes accepting the
+ * dialled HTTP address include this instance's Harper (flair#3324). `ownPid` is
+ * the pid the path itself holds, or null when it holds none; null is never
+ * replaced by a recorded pid and yields an unavailable verdict. `dial` is the
+ * exact address the readiness wait dialled. When the accepting pids do not
+ * include `ownPid`, or no socket is on the port and the connection is refused,
+ * it throws a typed error; an unavailable verdict prints one line and the start
+ * continues.
  */
 export async function verifyHttpListenerOwnershipAfterStart(
   port: number,
   dataDir: string,
   ownPid: number | null,
-  opts: { bindHost?: string; dial?: ListenerDial } = {},
+  opts: { dial?: ListenerDial } = {},
 ): Promise<void> {
-  const bind = resolveHttpBindFor(port, opts.bindHost === undefined ? {} : { httpBind: opts.bindHost });
-  const endpoint = { host: bind.host, port };
+  const endpoint = { port };
   const dial = opts.dial ?? HTTP_READINESS_DIAL;
-  const expected = ownPid ?? recordedHttpOwnerPid(dataDir);
-  // The pre-auth observation seam (used by init fixtures without a real
-  // listener) attributes the port to the same recorded pid when set.
+  // The pre-auth observation seam (init fixtures without a real listener)
+  // reports the injected pids as the sockets that accept the dial.
   const listeners = occupiedListenerLookupForTests === null
     ? undefined
     : (_ports: readonly number[]) => {
@@ -9057,9 +9056,9 @@ export async function verifyHttpListenerOwnershipAfterStart(
       }
       return { kind: "sockets" as const, sockets: pids.map((pid) => ({ port, pid, address: dial.address, family: dial.family })) };
     };
-  const verdict = await decideHttpListenerOwner(endpoint, dial, expected, listeners ? { listeners } : {});
+  const verdict = await decideHttpListenerOwner(endpoint, dial, ownPid, listeners ? { listeners } : {});
   if (verdict.kind === "own") return;
-  const message = formatHttpListenerOwnerMessage(verdict, { dataDir, ownPid: expected });
+  const message = formatHttpListenerOwnerMessage(verdict, { dataDir, ownPid });
   if (message === null) return;
   if (verdict.kind === "unavailable") {
     console.error(message);
