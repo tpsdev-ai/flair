@@ -12,7 +12,8 @@
  *   (c) a detected, unwired pi renders an info line only — no failure or
  *       warning line — with the baseline's issue count and exit code;
  *   (d) `doctor --fix` moves the misplaced spec out of `extensions` into
- *       `packages`, counts the finding fixed (one per moved entry), and a
+ *       `packages`, counts the finding fixed (one per spec removed from
+ *       `extensions`), and a
  *       plain re-run reports no pi failure;
  *   (e) two misplaced specs (two pinned versions) are each counted — the
  *       fixed contribution is exactly 2, and no npm: entry is left behind;
@@ -30,9 +31,15 @@
  *       counts no fix, and prints a warn icon;
  *   (l) with no --agent, no FLAIR_AGENT_ID and no keys, the refusal sentence
  *       names the missing identity and leaves the file byte-identical;
- *   (m) the pure helper `countMisplacedPiFlairSpecs` (test/unit/, plain bun
- *       test) reports readable=false for null/unparseable text and the
- *       remaining count of npm: pi-flair specs under `extensions` otherwise.
+ *   (n) a settings file that exists but is not a JSON object renders an error
+ *       line, no info line, and one issue;
+ *   (o) the repair message is escaped line by line when it carries a control
+ *       character; the check covers the lines the pi branch and the Keys
+ *       section print, because other doctor lines (other detected clients,
+ *       CLAUDE.md, launchd) print paths as they are and depend on the host.
+ *
+ * The pure helpers `countMisplacedPiFlairSpecs` and `piFixedFromReread` are
+ * tested separately in test/unit/count-misplaced-pi-flair-specs.test.ts.
  *
  * The child is spawned with `PI_CODING_AGENT_DIR` and `FLAIR_AGENT_ID` removed
  * from its environment so pi's settings path resolves under the scratch HOME
@@ -320,7 +327,7 @@ describe("doctor — pi wiring check", () => {
     const fixed = await runDoctor(home, deadPort, ["--fix", "--agent", "local"], project);
     expect(readFileSync(projectSettingsPath, "utf-8")).toBe(projectRaw);
     expect(fixedCount(fixed.out) - fixedCount(baseline.out)).toBe(0);
-    expect(fixed.out).not.toContain("Would move");
+    expect(fixed.out).not.toContain("Would remove the pi-flair spec(s) under extensions");
   }, 30_000);
 
   test("(g) --fix --dry-run prints the would-move line and leaves the file byte-identical", async () => {
@@ -331,7 +338,7 @@ describe("doctor — pi wiring check", () => {
     const deadPort = await freePort();
     const { out } = await runDoctor(home, deadPort, ["--fix", "--dry-run", "--agent", "local"]);
     expect(readFileSync(piSettingsPath(home), "utf-8")).toBe(raw);
-    expect(out).toContain("Would move");
+    expect(out).toContain("Would remove the pi-flair spec(s) under extensions");
     expect(out).toContain(piSettingsPath(home));
   }, 30_000);
 
@@ -409,7 +416,11 @@ describe("doctor — pi wiring check", () => {
     const deadPort = await freePort();
     const { out } = await runDoctor(home, deadPort, ["--fix", "--agent", "local"]);
     expect(out).toContain("\\u{07}");
-    expect(out).not.toContain("\x07");
+    const checked = out
+      .split("\n")
+      .filter((l) => l.includes("pi:") || l.includes(join(".pi", "agent")) || /\bKeys?\b/.test(l) || l.includes(join(".flair", "keys")));
+    expect(checked.some((l) => l.includes(join(".pi", "agent", "settings.json.lock")))).toBe(true);
+    for (const l of checked) expect(l).not.toContain("\x07");
   }, 30_000);
 
   test("(l) with no identity, the refusal sentence is printed and the file stays byte-identical", async () => {

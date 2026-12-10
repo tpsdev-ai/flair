@@ -1299,7 +1299,7 @@ export function countMisplacedPiFlairSpecs(raw: string | null): { readable: bool
 }
 
 /**
- * How many entries a fix actually moved, computed from the re-read of the
+ * How many misplaced specs a fix removed from `extensions`, computed from the re-read of the
  * USER file. Pure — the caller does the fs. `fixed` is 0 when the text is
  * null or unparseable (the caller cannot see the result), otherwise
  * `before - remaining` (never below 0).

@@ -1614,7 +1614,7 @@ program
       }
 
       for (const client of detectedClients) {
-        // A detected client is diagnosed according to its kind. MCP clients get the MCP-block treatment below; pi (a native-extension host) gets a check of its own settings files: the pi-flair entry, an npm: pi-flair spec under "extensions", a file-path entry whose path does not exist, and a settings file that cannot be read as a JSON object. A detected pi with no pi-flair entry and nothing misplaced or unreadable renders as info.
+        // A detected client is diagnosed according to its kind. MCP clients get the MCP-block treatment below; pi (a native-extension host) gets a check of its own settings files: the first pi-flair wiring found (a file-path wiring is checked for a missing path), every npm: pi-flair spec under "extensions", and a settings file that cannot be read as a JSON object. A detected pi with no pi-flair entry and nothing misplaced or unreadable renders as info.
         if (client.kind !== "mcp") {
           const piReport = checkPiFlairWiring(resolveHome(), process.cwd());
           const userSettingsPath = piReport.settingsPath;
@@ -1647,9 +1647,9 @@ program
           }
           if (autoFix && userMisconfigured.length > 0 && !userUnreadable) {
             if (dryRun) {
-              console.log(`     ${render.wrap(render.c.dim, "Would move the pi-flair spec(s) under extensions to packages in")} ${escapeTerminalText(userSettingsPath)}`);
+              console.log(`     ${render.wrap(render.c.dim, "Would remove the pi-flair spec(s) under extensions and write one packages entry in")} ${escapeTerminalText(userSettingsPath)}`);
             } else {
-              const proceed = await confirmFix(`  Move the pi-flair spec(s) under "extensions" to "packages" in ${escapeTerminalText(userSettingsPath)}? [y/N] `);
+              const proceed = await confirmFix(`  Remove the pi-flair spec(s) under "extensions" and write one "packages" entry in ${escapeTerminalText(userSettingsPath)}? [y/N] `);
               if (!proceed) {
                 console.log(`     Skipped.`);
               } else {

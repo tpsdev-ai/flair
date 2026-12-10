@@ -55,10 +55,15 @@ describe("piFixedFromReread", () => {
     expect(r.fixed).toBe(2);
   });
 
-  it("counts only the moved entries when one is still misplaced", () => {
+  it("counts only the specs removed from extensions when one is still misplaced", () => {
     const raw = JSON.stringify({ extensions: [`npm:${PI_FLAIR_PACKAGE}@0.64.0`] });
     const r = piFixedFromReread(2, raw);
     expect(r.readable).toBe(true);
     expect(r.fixed).toBe(1);
+  });
+
+  it("never counts below zero when more specs remain than were misplaced before", () => {
+    const raw = JSON.stringify({ extensions: [`npm:${PI_FLAIR_PACKAGE}@0.64.0`, `npm:${PI_FLAIR_PACKAGE}@0.65.0`] });
+    expect(piFixedFromReread(1, raw)).toEqual({ readable: true, fixed: 0 });
   });
 });
