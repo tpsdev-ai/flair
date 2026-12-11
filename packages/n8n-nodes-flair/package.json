@@ -58,8 +58,8 @@
   },
   "devDependencies": {
     "n8n-workflow": "1.120.37",
-    "@langchain/core": "1.1.44",
-    "@langchain/classic": "1.0.32",
+    "@langchain/core": "1.5.2",
+    "@langchain/classic": "1.0.63",
     "typescript": "5.9.3"
   }
 }
