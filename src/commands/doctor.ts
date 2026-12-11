@@ -776,12 +776,18 @@ program
     let pidAlive = false;
     let pidValue = "";
     if (existsSync(pidFile0)) {
-      const rawPid = (await import("node:fs")).readFileSync(pidFile0, "utf-8").trim();
+      let rawPid: string | null = null;
+      try {
+        rawPid = (await import("node:fs")).readFileSync(pidFile0, "utf-8").trim();
+      } catch (error) {
+        const reason = (error as NodeJS.ErrnoException).code ?? "read failed";
+        console.log(`  ${render.icons.warn} PID file could not be read: ${render.wrap(render.c.dim, pidFile0)} (${reason}) — skipping`);
+      }
       // Strict integer validation — PID must be purely numeric to prevent injection
-      if (/^\d+$/.test(rawPid)) {
+      if (rawPid !== null && /^\d+$/.test(rawPid)) {
         pidValue = rawPid;
         try { process.kill(Number(pidValue), 0); pidAlive = true; } catch { /* dead */ }
-      } else {
+      } else if (rawPid !== null) {
         console.log(`  ${render.icons.warn} PID file contains non-numeric value: ${render.wrap(render.c.dim, pidFile0)} — skipping`);
       }
     }
@@ -1542,8 +1548,15 @@ program
     // 5. Stale PID file (skip if already reported in port check)
     const dataDir = defaultDataDir();
     const pidFile = join(dataDir, "hdb.pid");
+    let pidContent: string | null = null;
     if (existsSync(pidFile)) {
-      const pidContent = (await import("node:fs")).readFileSync(pidFile, "utf-8").trim();
+      try {
+        pidContent = (await import("node:fs")).readFileSync(pidFile, "utf-8").trim();
+      } catch {
+        // Step 1 reports an unreadable PID file; this step skips it.
+      }
+    }
+    if (pidContent !== null) {
       try {
         process.kill(Number(pidContent), 0);
         if (harperResponding) {

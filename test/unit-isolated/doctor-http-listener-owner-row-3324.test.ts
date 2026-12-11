@@ -110,6 +110,8 @@ type Scenario = {
   realBinding?: boolean;
   /** Make the listener-table seam return an unavailable read. */
   listenerUnavailable?: { reason: string; remedy: string };
+  /** Put a directory at hdb.pid, so the path exists and every read of it fails. */
+  pidfileDirectory?: boolean;
 };
 
 let scenario: Scenario = { expected: { kind: "verified", pid: OWN }, sockets: [], connect: "refused" };
@@ -148,7 +150,9 @@ function bindings(): DoctorCli {
 async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | undefined }> {
   scenario = s;
   const live = s.livePid ?? liveProcess();
-  writeFileSync(join(dataDir, "hdb.pid"), `${live}\n`);
+  rmSync(join(dataDir, "hdb.pid"), { recursive: true, force: true });
+  if (s.pidfileDirectory) mkdirSync(join(dataDir, "hdb.pid"));
+  else writeFileSync(join(dataDir, "hdb.pid"), `${live}\n`);
   if (s.sidecar) {
     const startTimeMs = readProcessStartTimeMs(live);
     if (startTimeMs === null) throw new Error("fixture process has no readable start time");
@@ -344,5 +348,22 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     });
     expect(r.output).toContain(`✗ HTTP listener owner: HTTP port ${FINAL} is held by process ${foreignPid}`);
     expect(r.output).toContain("0 fixed");
+  }, 120_000);
+
+  test("an unreadable hdb.pid is a warning and doctor runs its remaining checks", async () => {
+    const pidPath = join(dataDir, "hdb.pid");
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      realBinding: true,
+      fix: true,
+      pidfileDirectory: true,
+    });
+    expect(r.output).toContain(`PID file could not be read: ${pidPath} (EISDIR) — skipping`);
+    expect(r.output).toContain("HTTP listener owner:");
+    expect(r.output).not.toContain(`HTTP listener owner: this instance's Harper`);
+    expect(r.output).not.toContain("Stale PID file");
+    expect(r.output).toMatch(/\d+ issues? found/);
   }, 120_000);
 });
