@@ -60,9 +60,12 @@ test("init publishes after a rejecting health wait and the health error is what 
   expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
 }, 30_000);
 
-test("init publishes nothing when the spawned child exits during the health wait", () => {
-  const { result, home } = runPlain("sidecar-health-reject-exit");
+test("init makes no final publication attempt after its spawned child is killed during the health wait", () => {
+  const { result, home, events } = runPlain("sidecar-health-reject-exit");
   expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(events.some(event => event.kind === "child-exited")).toBe(true);
+  // One attempt right after spawn; none after the health wait.
+  expect(events.filter(event => event.kind === "publish-attempt")).toHaveLength(1);
   expect(result.stderr).toContain("fixture health rejection");
   expect(result.stderr).not.toContain("fixture publication failure");
   const dataDir = join(home, ".flair", "data");

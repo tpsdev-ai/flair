@@ -515,51 +515,60 @@ test("service direct start publishes after a rejecting health wait and reports t
   expect(sidecar).toMatchObject({ kind: "present", pid: process.pid, port });
 }, 20_000);
 
-test("service direct start publishes nothing when the spawned child exits during the health wait", async () => {
-  spawnState.pid = process.pid;
-  const home = tempDir("sd-reject-exit");
-  const dataDir = join(home, "data");
-  // The operations socket must fit the 103-byte sun_path limit, or start refuses before the health wait.
-  expect(Buffer.byteLength(join(dataDir, "operations-server"))).toBeLessThanOrEqual(103);
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  const prior = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
-  writeFileSync(join(dataDir, "flair-daemon.json"), prior);
-  const port = 19956;
-  bindStartDeps(dataDir, port, {
-    writeDaemonSidecar: (d, p, httpPort) => realSidecar.publishDaemonSidecar(d, p, httpPort, { flairVersion: "9.9.9" }),
-    waitForHealth: async () => {
-      writeFileSync(join(dataDir, "hdb.pid"), `${process.pid}\n`, { mode: 0o600 });
-      spawnState.exitCode = 1;
-      throw new Error("fixture health rejection");
-    },
-  });
-  setHttpListenerOwnerReadForTests(() => socketsOn(port, process.pid));
-  setHttpListenerOwnerConnectForTests(async () => "refused");
-  const errors: string[] = [];
-  const originalError = console.error;
-  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
-  const realExit = process.exit;
-  process.exit = ((code?: number) => {
-    throw Object.assign(new Error("fixture exit"), { exitCode: code });
-  }) as never;
-  let kept: string | undefined;
-  let temps: string[] = [];
-  try {
-    const program = new Command();
-    registerService(program);
-    await expect(program.parseAsync(["start"], { from: "user" })).rejects.toThrow("fixture exit");
-    kept = readFileSync(join(dataDir, "flair-daemon.json"), "utf-8");
-    temps = readdirSync(dataDir).filter((name) => name.endsWith(".tmp"));
-  } finally {
-    process.exit = realExit;
-    console.error = originalError;
-    rmSync(home, { recursive: true, force: true });
-  }
-  expect(errors.join("\n")).toContain("Flair failed to start within timeout");
-  expect(errors.join("\n")).not.toContain("fixture publication");
-  expect(kept).toBe(prior);
-  expect(temps).toEqual([]);
-}, 20_000);
+// The two exit states Node can report for a spawned child: an exit code, or the signal that ended it.
+const EXIT_STATES = [
+  ["an exit code", { exitCode: 1, signalCode: null }],
+  ["a signal", { exitCode: null, signalCode: "SIGKILL" }],
+] as const;
+
+for (const [label, exit] of EXIT_STATES) {
+  test(`service direct start publishes nothing when the spawn double reports ${label} during the health wait (simulated exit state)`, async () => {
+    spawnState.pid = process.pid;
+    const home = tempDir("sd-reject-exit");
+    const dataDir = join(home, "data");
+    // The operations socket must fit the 103-byte sun_path limit, or start refuses before the health wait.
+    expect(Buffer.byteLength(join(dataDir, "operations-server"))).toBeLessThanOrEqual(103);
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const prior = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
+    writeFileSync(join(dataDir, "flair-daemon.json"), prior);
+    const port = 19956;
+    bindStartDeps(dataDir, port, {
+      writeDaemonSidecar: (d, p, httpPort) => realSidecar.publishDaemonSidecar(d, p, httpPort, { flairVersion: "9.9.9" }),
+      waitForHealth: async () => {
+        writeFileSync(join(dataDir, "hdb.pid"), `${process.pid}\n`, { mode: 0o600 });
+        spawnState.exitCode = exit.exitCode;
+        spawnState.signalCode = exit.signalCode;
+        throw new Error("fixture health rejection");
+      },
+    });
+    setHttpListenerOwnerReadForTests(() => socketsOn(port, process.pid));
+    setHttpListenerOwnerConnectForTests(async () => "refused");
+    const errors: string[] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+    const realExit = process.exit;
+    process.exit = ((code?: number) => {
+      throw Object.assign(new Error("fixture exit"), { exitCode: code });
+    }) as never;
+    let kept: string | undefined;
+    let temps: string[] = [];
+    try {
+      const program = new Command();
+      registerService(program);
+      await expect(program.parseAsync(["start"], { from: "user" })).rejects.toThrow("fixture exit");
+      kept = readFileSync(join(dataDir, "flair-daemon.json"), "utf-8");
+      temps = readdirSync(dataDir).filter((name) => name.endsWith(".tmp"));
+    } finally {
+      process.exit = realExit;
+      console.error = originalError;
+      rmSync(home, { recursive: true, force: true });
+    }
+    expect(errors.join("\n")).toContain("Flair failed to start within timeout");
+    expect(errors.join("\n")).not.toContain("fixture publication");
+    expect(kept).toBe(prior);
+    expect(temps).toEqual([]);
+  }, 20_000);
+}
 
 test("startFlairDirect publishes after a rejecting health wait and keeps the health error", async () => {
   spawnState.pid = process.pid;
@@ -588,38 +597,41 @@ test("startFlairDirect publishes after a rejecting health wait and keeps the hea
   expect(sidecar).toMatchObject({ kind: "present", pid: process.pid, port });
 }, 20_000);
 
-test("startFlairDirect publishes nothing when the spawned child exits during the health wait", async () => {
-  spawnState.pid = process.pid;
-  const home = tempDir("start-direct-sidecar-reject-exit");
-  const dataDir = join(home, ".flair", "data");
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  const prior = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
-  writeFileSync(join(dataDir, "flair-daemon.json"), prior);
-  const port = 19957;
-  let dateOffset = 0;
-  const realNow = Date.now;
-  globalThis.fetch = (async () => {
-    writeFileSync(join(dataDir, "hdb.pid"), `${process.pid}\n`, { mode: 0o600 });
-    spawnState.exitCode = 1;
-    dateOffset = 120_002;
-    return new Response("", { status: 500 });
-  }) as unknown as typeof fetch;
-  setHttpListenerOwnerReadForTests(() => socketsOn(port, process.pid));
-  setHttpListenerOwnerConnectForTests(async () => "refused");
-  Date.now = () => realNow() + dateOffset;
-  let kept: string | undefined;
-  let temps: string[] = [];
-  try {
-    await expect(startFlairDirect(port, dataDir)).rejects.toThrow("did not respond within 60000ms");
-    kept = readFileSync(join(dataDir, "flair-daemon.json"), "utf-8");
-    temps = readdirSync(dataDir).filter((name) => name.endsWith(".tmp"));
-  } finally {
-    Date.now = realNow;
-    rmSync(home, { recursive: true, force: true });
-  }
-  expect(kept).toBe(prior);
-  expect(temps).toEqual([]);
-}, 20_000);
+for (const [label, exit] of EXIT_STATES) {
+  test(`startFlairDirect publishes nothing when the spawn double reports ${label} during the health wait (simulated exit state)`, async () => {
+    spawnState.pid = process.pid;
+    const home = tempDir("start-direct-sidecar-reject-exit");
+    const dataDir = join(home, ".flair", "data");
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const prior = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
+    writeFileSync(join(dataDir, "flair-daemon.json"), prior);
+    const port = 19957;
+    let dateOffset = 0;
+    const realNow = Date.now;
+    globalThis.fetch = (async () => {
+      writeFileSync(join(dataDir, "hdb.pid"), `${process.pid}\n`, { mode: 0o600 });
+      spawnState.exitCode = exit.exitCode;
+      spawnState.signalCode = exit.signalCode;
+      dateOffset = 120_002;
+      return new Response("", { status: 500 });
+    }) as unknown as typeof fetch;
+    setHttpListenerOwnerReadForTests(() => socketsOn(port, process.pid));
+    setHttpListenerOwnerConnectForTests(async () => "refused");
+    Date.now = () => realNow() + dateOffset;
+    let kept: string | undefined;
+    let temps: string[] = [];
+    try {
+      await expect(startFlairDirect(port, dataDir)).rejects.toThrow("did not respond within 60000ms");
+      kept = readFileSync(join(dataDir, "flair-daemon.json"), "utf-8");
+      temps = readdirSync(dataDir).filter((name) => name.endsWith(".tmp"));
+    } finally {
+      Date.now = realNow;
+      rmSync(home, { recursive: true, force: true });
+    }
+    expect(kept).toBe(prior);
+    expect(temps).toEqual([]);
+  }, 20_000);
+}
 
 test("startFlairDirect keeps the health error when the final publication throws", async () => {
   spawnState.pid = process.pid;

@@ -22,7 +22,7 @@ type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "sidecar-health-re
 export const EXISTING_SIDECAR = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
 
 interface Event {
-  kind: "probe" | "fetch" | "auth" | "tcp" | "closed" | "child-alive" | "stopped" | "attribution" | "relisten" | "owner-dial" | "pidfile";
+  kind: "probe" | "fetch" | "auth" | "tcp" | "closed" | "child-alive" | "stopped" | "attribution" | "relisten" | "owner-dial" | "pidfile" | "child-exited" | "publish-attempt";
   host?: string;
   port?: number;
   url?: string;
@@ -197,9 +197,16 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       proveAdminPassAgainstInstance: async () => ${authenticates ? "null" : JSON.stringify("injected credential rejection")},
       ${healthReject ? `waitForHealth: async () => {
         writeFileSync(join(childRootPath, "hdb.pid"), String(ownChild.pid), { mode: 0o600 });
-        ${childExitsInHealthWait ? `ownChild.exitCode = 0;
-        ownChild.emit("exit", 0, null);` : ""}
+        ${childExitsInHealthWait ? `await new Promise(resolve => {
+          ownChild.once("exit", () => resolve());
+          ownChild.kill("SIGKILL");
+        });
+        log({ kind: "child-exited" });` : ""}
         throw new Error("fixture health rejection");
+      },` : ""}
+      ${childExitsInHealthWait ? `writeDaemonSidecar: (...args) => {
+        log({ kind: "publish-attempt" });
+        return fns.writeDaemonSidecar(...args);
       },` : ""}
       ${publishThrows ? `writeDaemonSidecar: (() => {
         let calls = 0;

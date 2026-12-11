@@ -1435,7 +1435,7 @@ addAdminPassOptions(
       } finally {
         // The final attempt runs when health rejects too, restricted to the
         // child this init spawned; a publication failure must not mask the
-        // health error. A child that has exited publishes nothing.
+        // health error. It is skipped once Node has reported the child's exit.
         if (ownChild?.pid && !ownChild.exited && ownChild.exitCode == null && ownChild.signalCode == null) {
           try { writeDaemonSidecar(dataDir, ownChild.pid, httpPort); } catch { /* never mask a health error */ }
         }
