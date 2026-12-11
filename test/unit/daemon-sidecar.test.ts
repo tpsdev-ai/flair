@@ -256,7 +256,7 @@ describe("flair#3370 — failures are reported, never thrown", () => {
   const SIBLING_TEMP = ".flair-daemon.json.other.tmp";
 
   for (const failure of failures) {
-    test(`an injected ${failure.step} failure keeps the prior record and removes only this attempt's temp`, () => {
+    test(`an injected ${failure.step} failure keeps the prior record and leaves only the other attempt's temp`, () => {
       const dir = scratch();
       writeFileSync(join(dir, "hdb.pid"), "4242\n");
       const prior = seedPriorSidecar(dir);
