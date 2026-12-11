@@ -176,19 +176,21 @@ type DoctorProbedTarget = {
 
 let cli: DoctorCli;
 
-/** Bind the cli-locals this module depends on. */
 /**
  * The process id an hdb.pid value names, or null when it names none: only a
- * positive decimal integer counts. `process.kill(0, 0)` signals the caller's
- * own process group, so an empty file (`Number("")` is 0) or "0" must never
- * reach a liveness check (flair#3373).
+ * decimal integer from 1 to 2147483647 counts. `process.kill(0, 0)` signals
+ * the caller's own process group, so an empty file (`Number("")` is 0) or "0"
+ * must never reach a liveness check; `process.kill` throws above 2147483647,
+ * which the stale-PID step would otherwise report as a dead process
+ * (flair#3373).
  */
 function parsePidFileValue(raw: string): number | null {
   if (!/^\d+$/.test(raw)) return null;
   const pid = Number(raw);
-  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+  return pid > 0 && pid <= 2147483647 ? pid : null;
 }
 
+/** Bind the cli-locals this module depends on. */
 export function bindCli(fns: DoctorCli): void {
   cli = fns;
 }
