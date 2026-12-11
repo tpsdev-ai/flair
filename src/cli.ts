@@ -75,6 +75,7 @@ import { encodeRecordId } from "./lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./lib/agent-id-rule.js";
 import { agentHomeEndpoint, decideProbedPairIdentity, readHttpInstanceIdentity, resolveTargetInstanceId, resolveTargetInstanceIdentity, stampAgentHome, type ProbedPairIdentity } from "./lib/agent-home.js";
 import { IncompleteInstancePairError, proveLocalInstancePair, type LocalInstancePairProof } from "./lib/local-instance-pair.js";
+import { decideHttpListenerOwner, formatHttpListenerOwnerMessage, HTTP_READINESS_DIAL, HttpListenerOwnershipError, type ListenerDial } from "./lib/http-listener-owner.js";
 import {
   httpBind,
   httpCorsAccessList,
@@ -5233,6 +5234,8 @@ bindInitCli({
   shouldShowInlineSecretWarning,
   verifyAuditLog,
   verifySemanticSearch,
+  verifyHttpListenerOwnershipAfterStart,
+  recordedHttpOwnerPid,
   waitForHealth,
   writeDaemonSidecar,
   registerInitLaunchdService,
@@ -6206,6 +6209,7 @@ bindServiceCli({
   observeLaunchdManagement,
   probeHealth,
   readyOpsSocketPosture,
+  readLaunchdJobPid: (label: string) => readLaunchctlJobState(label, realLaunchctlLister).pid,
   recordManagedStartSidecar,
   resolveHarperBin,
   resolveHttpBindHost,
@@ -6216,6 +6220,7 @@ bindServiceCli({
   restartFlair,
   removeStaleSidecarIfConfirmedDead,
   stampEngineVersionIfRunning,
+  verifyHttpListenerOwnershipAfterStart,
   waitForHealth,
   waitForProcessExit,
   writeDaemonSidecar,
@@ -7734,6 +7739,7 @@ async function registerInitLaunchdService(input: {
       unlinkStaleOpsSocket(dataDir);
       loadLaunchdJob({ run: realLaunchctlCommand, domain, label: write.label, plistPath: write.plistPath, strict: true });
       await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
+      await verifyHttpListenerOwnershipOrExit(port, dataDir, readLaunchctlJobState(write.label, realLaunchctlLister).pid);
       // STRICT: launchd's pid must be the IDENTIFIED serving pid (flair#2040).
       const after = observeLaunchdManagement(dataDir, port);
       const verdict = verifyLaunchdManagement(after);
@@ -7885,6 +7891,7 @@ async function restoreLegacyAfterFailedMigration(r: {
   try {
     loadLaunchdJob({ run: realLaunchctlCommand, domain, label: LEGACY_LAUNCHD_LABEL, plistPath: r.legacyPath, strict: true });
     await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
+    await verifyHttpListenerOwnershipOrExit(port, dataDir, readLaunchctlJobState(LEGACY_LAUNCHD_LABEL, realLaunchctlLister).pid);
     const legacy = assessLaunchdManagement({
       platform: process.platform,
       label: LEGACY_LAUNCHD_LABEL,
@@ -8995,10 +9002,16 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
           await recordManagedStartSidecar(dataDir, port, launchdLabel(dataDir), {
             adminPass: process.env.HDB_ADMIN_PASSWORD ?? "",
           });
+          const managedPid = readLaunchctlJobState(launchdLabel(dataDir), realLaunchctlLister).pid;
+          await verifyHttpListenerOwnershipOrExit(port, dataDir, managedPid);
           readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture across restart/upgrade
           stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
           return;
         } catch (err: any) {
+          // A foreign HTTP holder is not a launchd start failure to fall back
+          // from: a direct start would put a second Harper on the port. Let the
+          // typed error reach the caller.
+          if (err instanceof HttpListenerOwnershipError) throw err;
           // flair#2040: start directly only when no job for this instance could
           // start underneath the direct process. A failed LOAD is unloaded again
           // and verified gone; a VALIDATION refusal loaded and unloaded nothing,
@@ -9016,6 +9029,64 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
   await startFlairDirect(port, dataDir);
 }
 
+/** The pid recorded under `dataDir`, read with the daemon-evidence precedent. */
+export function recordedHttpOwnerPid(dataDir: string): number | null {
+  const owner = gatherDaemonOwnerEvidence(dataDir);
+  if (owner.pidfile.kind === "present") return owner.pidfile.pid;
+  return owner.lastKnownPid ?? null;
+}
+
+/**
+ * After a start path's readiness wait, confirm that the processes accepting the
+ * dialled HTTP address include this instance's Harper (flair#3324). Both
+ * direct-start paths pass their spawned child's pid; init can also pass its
+ * recorded pid. A null input yields an unavailable verdict without a fallback.
+ * `dial` is the exact address the readiness wait dialled. With a non-empty
+ * listener set, it throws a typed error when a known own pid is absent from the
+ * set of processes listening on the dialled address. With a readable table and
+ * a known own pid, it also throws when no socket is on the port and a TCP probe
+ * is refused; that error names no holder. For an unavailable verdict, the owner check prints one line and the
+ * start continues.
+ */
+export async function verifyHttpListenerOwnershipAfterStart(
+  port: number,
+  dataDir: string,
+  ownPid: number | null,
+  opts: { dial?: ListenerDial } = {},
+): Promise<void> {
+  const endpoint = { port };
+  const dial = opts.dial ?? HTTP_READINESS_DIAL;
+  // The pre-auth observation seam (init fixtures without a real listener)
+  // reports the injected pids as the sockets that accept the dial.
+  const listeners = occupiedListenerLookupForTests === null
+    ? undefined
+    : (_ports: readonly number[]) => {
+      const pids = occupiedListenerLookupForTests!.pids(port);
+      if (pids === null || pids.length === 0) {
+        return { kind: "unavailable" as const, reason: "the test listener lookup did not name a listener", remedy: "Set a listener lookup that names this instance." };
+      }
+      return { kind: "sockets" as const, sockets: pids.map((pid) => ({ port, pid, address: dial.address, family: dial.family })) };
+    };
+  const verdict = await decideHttpListenerOwner(endpoint, dial, ownPid, listeners ? { listeners } : {});
+  if (verdict.kind === "own") return;
+  const message = formatHttpListenerOwnerMessage(verdict, { dataDir, ownPid });
+  if (message === null) return;
+  if (verdict.kind === "unavailable") {
+    console.error(message);
+    return;
+  }
+  throw new HttpListenerOwnershipError(message, verdict);
+}
+
+/**
+ * The same check for a launchd/migration branch. It throws a typed ownership
+ * error for the caller's existing catch path, so a migration can restore the
+ * legacy job instead of the process exiting mid-restore.
+ */
+async function verifyHttpListenerOwnershipOrExit(port: number, dataDir: string, ownPid: number | null): Promise<void> {
+  await verifyHttpListenerOwnershipAfterStart(port, dataDir, ownPid);
+}
+
 /**
  * Start Flair as a DIRECT (non-launchd) process and wait for it to answer —
  * the fallback half of startFlairProcess, and what `doctor --fix` / `init` use
@@ -9023,7 +9094,7 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
  * (flair#2040). Returns the spawned pid. Throws when Harper cannot be found or
  * does not answer within the startup budget.
  */
-async function startFlairDirect(port: number, dataDir: string): Promise<number | null> {
+export async function startFlairDirect(port: number, dataDir: string): Promise<number | null> {
   // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
   forgetCommandInstanceGuards();
   console.log("Starting...");
@@ -9070,6 +9141,7 @@ async function startFlairDirect(port: number, dataDir: string): Promise<number |
   if (proc.pid) writeDaemonSidecar(dataDir, proc.pid, port);
 
   await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+  await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
   readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture across restart/upgrade
   stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
   return proc.pid ?? null;
@@ -9161,6 +9233,7 @@ export async function restartFlair(port: number, dataDir: string, deps: RestartF
             execFileSync("systemctl", args, { stdio: "pipe", timeout: args[1] === "restart" ? STARTUP_TIMEOUT_MS * 2 : 30_000 });
           },
           waitHealthy: () => waitForHealth(port, DEFAULT_ADMIN_USER, process.env.HDB_ADMIN_PASSWORD ?? "", STARTUP_TIMEOUT_MS),
+          afterHealthy: (mainPid) => verifyHttpListenerOwnershipAfterStart(port, dataDir, mainPid),
           unitState: systemdUserUnitState,
           cwdOf: (pid) => {
             try {
