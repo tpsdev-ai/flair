@@ -34,7 +34,8 @@ import { gatherDaemonOwnerEvidence, readSidecar } from "../../src/cli.ts";
 
 const dirs: string[] = [];
 function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "flair-sidecar-"));
+  // Canonical: publication opens through realpath, and macOS tmpdir() is a /var alias of /private/var.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "flair-sidecar-")));
   dirs.push(dir);
   return dir;
 }

@@ -5,8 +5,8 @@
  * the named pid's kernel birth time — read here, never supplied by the caller —
  * and to a fresh O_NOFOLLOW read of `hdb.pid` taken immediately before the
  * rename that commits the record. A refused attempt renames nothing, tries to
- * remove the temp file it created, and leaves the previous sidecar bytes in
- * place.
+ * unlink its attempt-specific temp path, and leaves the previous sidecar bytes
+ * in place.
  *
  * The record is `JSON.stringify({ pid, startTimeMs, port, flairVersion },
  * null, 2) + "\n"`. There is no provenance field, no incumbent-validity veto,
@@ -98,12 +98,12 @@ function refuse(stage: DaemonSidecarFailureStage, reason: string): DaemonSidecar
   return { published: false, stage, reason };
 }
 
-/** Remove only the temp this attempt created; an unowned candidate is never touched. */
+/** Unlink this attempt's temp path; no other name in the directory is touched. */
 function discardOwnedTemp(io: DaemonSidecarIo, tempPath: string): void {
   try {
     io.unlink(tempPath);
   } catch {
-    // Already gone, or not ours to remove any more.
+    // Already gone, or the unlink failed; the caller still returns its refusal.
   }
 }
 

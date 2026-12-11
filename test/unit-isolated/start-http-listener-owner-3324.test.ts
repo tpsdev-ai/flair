@@ -444,8 +444,10 @@ function bindStartDeps(
 
 test("service direct start publishes the sidecar for the pid hdb.pid names during the health wait", async () => {
   spawnState.pid = process.pid;
-  const home = tempDir("start-direct-sidecar");
+  const home = tempDir("sd-publish");
   const dataDir = join(home, "data");
+  // The operations socket must fit the 103-byte sun_path limit, or start refuses before the health wait.
+  expect(Buffer.byteLength(join(dataDir, "operations-server"))).toBeLessThanOrEqual(103);
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const port = 19945;
   bindStartDeps(dataDir, port, {
@@ -468,8 +470,10 @@ test("service direct start publishes the sidecar for the pid hdb.pid names durin
 
 test("service direct start publishes before a rejecting health wait and reports the start failure", async () => {
   spawnState.pid = process.pid;
-  const home = tempDir("start-direct-sidecar-reject");
+  const home = tempDir("sd-reject");
   const dataDir = join(home, "data");
+  // The operations socket must fit the 103-byte sun_path limit, or start refuses before the health wait.
+  expect(Buffer.byteLength(join(dataDir, "operations-server"))).toBeLessThanOrEqual(103);
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const port = 19946;
   bindStartDeps(dataDir, port, {
