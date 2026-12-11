@@ -25,6 +25,7 @@ import { agentHomeEndpoint, readAgentHomeRows, resolveTargetInstanceIdentity } f
 import { describeInstructionEventImpostors, readInstructionEventTables } from "../lib/instruction-event-doctor.js";
 import { describeLiveSkillTombstones, readSkillTombstoneTables } from "../lib/skill-tombstone-doctor.js";
 import { MQTT_CONFIGURATION_NOTE, mqttListenerSection, readInstanceConfiguration } from "../lib/mqtt-listener-doctor.js";
+import { runThreadsDebugFix } from "../lib/threads-debug-doctor.js";
 import { readAgentRoster } from "../lib/agent-roster.js";
 import { flairConfigYamlCandidates, readPortFromYamlFile, resolveFlairConfigYaml } from "../lib/doctor-config-path.js";
 import { collectFederationEnv, describeFederationDriverFinding, federationPeersConfigured, loadYamlDoc } from "../lib/doctor-federation-driver.js";
@@ -776,12 +777,18 @@ program
     let pidAlive = false;
     let pidValue = "";
     if (existsSync(pidFile0)) {
-      const rawPid = (await import("node:fs")).readFileSync(pidFile0, "utf-8").trim();
+      let rawPid: string | null = null;
+      try {
+        rawPid = (await import("node:fs")).readFileSync(pidFile0, "utf-8").trim();
+      } catch (error) {
+        const reason = (error as NodeJS.ErrnoException).code ?? "read failed";
+        console.log(`  ${render.icons.warn} PID file could not be read: ${render.wrap(render.c.dim, pidFile0)} (${reason}) — skipping`);
+      }
       // Strict integer validation — PID must be purely numeric to prevent injection
-      if (/^\d+$/.test(rawPid)) {
+      if (rawPid !== null && /^\d+$/.test(rawPid)) {
         pidValue = rawPid;
         try { process.kill(Number(pidValue), 0); pidAlive = true; } catch { /* dead */ }
-      } else {
+      } else if (rawPid !== null) {
         console.log(`  ${render.icons.warn} PID file contains non-numeric value: ${render.wrap(render.c.dim, pidFile0)} — skipping`);
       }
     }
@@ -1542,8 +1549,15 @@ program
     // 5. Stale PID file (skip if already reported in port check)
     const dataDir = defaultDataDir();
     const pidFile = join(dataDir, "hdb.pid");
+    let pidContent: string | null = null;
     if (existsSync(pidFile)) {
-      const pidContent = (await import("node:fs")).readFileSync(pidFile, "utf-8").trim();
+      try {
+        pidContent = (await import("node:fs")).readFileSync(pidFile, "utf-8").trim();
+      } catch {
+        // Step 1 reports an unreadable PID file; this step skips it.
+      }
+    }
+    if (pidContent !== null) {
       try {
         process.kill(Number(pidContent), 0);
         if (harperResponding) {
@@ -1628,6 +1642,7 @@ program
       keyAgentIds,
       agentFlag: typeof opts.agent === "string" ? opts.agent : undefined,
       workerThreads,
+      dataDir: defaultDataDir(),
     };
     const catalogBefore = runDoctorChecks(doctorCtx, { catalogIds: doctorCatalogIds });
     // flair#1834 PR-H: a hook file on disk IS the wiring — the same rule the
@@ -2253,6 +2268,13 @@ program
     // Catalog is the install-health verdict — count fail/unrun here, not
     // via a second issues++ on MCP / CLAUDE.md / SessionStart hook above.
     // --fix that cleared a catalog member shows up in the found→fixed delta.
+    // The thread-debugger check's fix edits the saved harper-config.yaml; run
+    // it before the post-fix catalog run so that run reads the new value.
+    if (autoFix && !dryRun) {
+      const threadsDebugFix = runThreadsDebugFix(defaultDataDir());
+      if (threadsDebugFix.print === "ok") console.log(`  ${render.icons.ok} ${threadsDebugFix.message}`);
+      else if (threadsDebugFix.print === "warn") console.log(`  ${render.icons.warn} ${threadsDebugFix.message}`);
+    }
     const catalogAfter = autoFix ? runDoctorChecks(doctorCtx, { catalogIds: doctorCatalogIds }) : catalogBefore;
     const catalogDelta = catalogIssueDelta(catalogBefore, catalogAfter);
     issues += catalogDelta.found;
