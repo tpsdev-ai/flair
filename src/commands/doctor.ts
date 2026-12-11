@@ -176,6 +176,20 @@ type DoctorProbedTarget = {
 
 let cli: DoctorCli;
 
+/**
+ * The process id an hdb.pid value names, or null when it names none: only a
+ * decimal integer from 1 to 2147483647 counts. `process.kill(0, 0)` probes
+ * the caller's own process group, so an empty file (`Number("")` is 0) or "0"
+ * must never reach a liveness check; `process.kill` throws above 2147483647,
+ * which the stale-PID step would otherwise report as a dead process
+ * (flair#3373).
+ */
+function parsePidFileValue(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const pid = Number(raw);
+  return pid > 0 && pid <= 2147483647 ? pid : null;
+}
+
 /** Bind the cli-locals this module depends on. */
 export function bindCli(fns: DoctorCli): void {
   cli = fns;
@@ -785,11 +799,12 @@ program
         console.log(`  ${render.icons.warn} PID file could not be read: ${render.wrap(render.c.dim, pidFile0)} (${reason}) — skipping`);
       }
       // Strict integer validation — PID must be purely numeric to prevent injection
-      if (rawPid !== null && /^\d+$/.test(rawPid)) {
-        pidValue = rawPid;
-        try { process.kill(Number(pidValue), 0); pidAlive = true; } catch { /* dead */ }
+      const parsedPid = rawPid === null ? null : parsePidFileValue(rawPid);
+      if (parsedPid !== null) {
+        pidValue = rawPid as string;
+        try { process.kill(parsedPid, 0); pidAlive = true; } catch { /* dead */ }
       } else if (rawPid !== null) {
-        console.log(`  ${render.icons.warn} PID file contains non-numeric value: ${render.wrap(render.c.dim, pidFile0)} — skipping`);
+        console.log(`  ${render.icons.warn} PID file does not hold a process id: ${render.wrap(render.c.dim, pidFile0)} — skipping`);
       }
     }
 
@@ -1554,12 +1569,15 @@ program
       try {
         pidContent = (await import("node:fs")).readFileSync(pidFile, "utf-8").trim();
       } catch {
-        // Step 1 reports an unreadable PID file; this step skips it.
+        // Skip a file this read cannot read; step 1 warns when its own read fails.
       }
     }
-    if (pidContent !== null) {
+    // Skip content from this read that is not a process id; step 1 warns when
+    // its own read finds one.
+    const stalePid = pidContent === null ? null : parsePidFileValue(pidContent);
+    if (stalePid !== null) {
       try {
-        process.kill(Number(pidContent), 0);
+        process.kill(stalePid, 0);
         if (harperResponding) {
           console.log(`  ${render.icons.ok} PID file: ${render.wrap(render.c.dim, pidFile)} ${render.wrap(render.c.dim, `(process ${pidContent} is alive)`)}`);
         }

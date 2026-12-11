@@ -8,7 +8,7 @@
  */
 import { afterAll, afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DoctorCli } from "../../src/commands/doctor.ts";
@@ -112,6 +112,8 @@ type Scenario = {
   listenerUnavailable?: { reason: string; remedy: string };
   /** Put a directory at hdb.pid, so the path exists and every read of it fails. */
   pidfileDirectory?: boolean;
+  /** Exact hdb.pid contents instead of the live pid (flair#3373). */
+  pidfileContent?: string;
 };
 
 let scenario: Scenario = { expected: { kind: "verified", pid: OWN }, sockets: [], connect: "refused" };
@@ -147,11 +149,12 @@ function bindings(): DoctorCli {
   } as DoctorCli;
 }
 
-async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | undefined }> {
+async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | undefined; killTargets: unknown[] }> {
   scenario = s;
   const live = s.livePid ?? liveProcess();
   rmSync(join(dataDir, "hdb.pid"), { recursive: true, force: true });
   if (s.pidfileDirectory) mkdirSync(join(dataDir, "hdb.pid"));
+  else if (s.pidfileContent !== undefined) writeFileSync(join(dataDir, "hdb.pid"), s.pidfileContent);
   else writeFileSync(join(dataDir, "hdb.pid"), `${live}\n`);
   if (s.sidecar) {
     const startTimeMs = readProcessStartTimeMs(live);
@@ -179,7 +182,14 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
   });
   const lines: string[] = [];
   let exit: number | undefined;
+  // Every pid doctor passes to process.kill, recorded before the real call (flair#3373).
+  const killTargets: unknown[] = [];
+  const realKill = process.kill.bind(process);
   const spies = [
+    spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
+      killTargets.push(pid);
+      return realKill(pid, signal);
+    }) as typeof process.kill),
     spyOn(console, "log").mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(" ")); }),
     spyOn(console, "error").mockImplementation(() => {}),
     spyOn(console, "warn").mockImplementation(() => {}),
@@ -217,7 +227,7 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
     owner.setHttpListenerOwnerReadForTests(null);
     owner.setHttpListenerOwnerConnectForTests(null);
   }
-  return { output: lines.join("\n"), exit };
+  return { output: lines.join("\n"), exit, killTargets };
 }
 
 function issueCount(output: string): number {
@@ -361,7 +371,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
       pidfileDirectory: true,
     });
     expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (EISDIR) — skipping`);
-    expect(r.output).not.toContain("PID file contains non-numeric value");
+    expect(r.output).not.toContain("PID file does not hold a process id");
     expect(r.output).toContain("HTTP listener owner:");
     expect(r.output).not.toContain(`HTTP listener owner: this instance's Harper`);
     expect(r.output).not.toContain("Stale PID file");
@@ -382,5 +392,68 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (EISDIR) — skipping`);
     expect(r.output).not.toContain(`PID file: ${pidPath} (process`);
     expect(r.output).not.toContain("Stale PID file");
+  }, 120_000);
+
+  // flair#3373: Number("") is 0, and process.kill(0, 0) probes doctor's own
+  // process group, so an empty or "0" hdb.pid used to print a green row.
+  for (const [label, content] of [
+    ["an empty", ""],
+    ["a \"0\"", "0\n"],
+    ["a non-numeric", "abc\n"],
+    ["a hexadecimal", "0x10\n"],
+    ["an exponent", "1e3\n"],
+    ["a negative", "-1\n"],
+    ["an out-of-range", "2147483648\n"],
+  ] as const) {
+    test(`with Harper answering, ${label} hdb.pid is a warning and prints no PID file row`, async () => {
+      const pidPath = join(dataDir, "hdb.pid");
+      const r = await runDoctor({
+        expected: { kind: "verified", pid: OWN },
+        sockets: [ownSocket],
+        connect: "refused",
+        healthy: true,
+        realBinding: true,
+        fix: true,
+        pidfileContent: content,
+      });
+      expect(r.output).toContain(`⚠ PID file does not hold a process id: ${pidPath} — skipping`);
+      expect(r.output).not.toContain(`PID file: ${pidPath} (process`);
+      expect(r.output).not.toContain("Stale PID file");
+      expect(existsSync(pidPath)).toBe(true);
+      expect(r.killTargets.filter((pid) => typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0)).toEqual([]);
+    }, 120_000);
+  }
+
+  test("with Harper answering, a live pid in hdb.pid is a PID file row naming it", async () => {
+    const pidPath = join(dataDir, "hdb.pid");
+    const live = liveProcess();
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthy: true,
+      realBinding: true,
+      livePid: live,
+    });
+    expect(r.output).toContain(`PID file: ${pidPath} (process ${live} is alive)`);
+    expect(r.output).not.toContain("PID file does not hold a process id");
+    expect(r.output).not.toContain("Stale PID file");
+  }, 120_000);
+
+  test("a dead pid in hdb.pid is a stale PID file and --fix removes it", async () => {
+    const pidPath = join(dataDir, "hdb.pid");
+    const dead = await exitedProcess();
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthy: true,
+      realBinding: true,
+      fix: true,
+      pidfileContent: `${dead}\n`,
+    });
+    expect(r.output).toContain(`Stale PID file: ${pidPath} (process ${dead} is dead)`);
+    expect(r.output).toContain("Removed stale PID file");
+    expect(existsSync(pidPath)).toBe(false);
   }, 120_000);
 });
