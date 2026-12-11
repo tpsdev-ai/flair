@@ -201,7 +201,7 @@ const PRIMITIVE_PATH = fileURLToPath(new URL("../../src/lib/daemon-sidecar.ts", 
 /** A pid followed by padding: a valid pid once trimmed, but more than 32 bytes. */
 const OVERSIZED_PIDFILE = `4242${" ".repeat(40)}\n`;
 
-describe("flair#3370 — the pidfile read is bounded and never blocks", () => {
+describe("flair#3370 — the pidfile read is bounded and does not wait for a FIFO writer", () => {
   test("a FIFO at hdb.pid refuses publication without blocking", () => {
     const dir = scratch();
     const prior = seedPriorSidecar(dir);
@@ -248,7 +248,7 @@ describe("flair#3370 — the pidfile read is bounded and never blocks", () => {
     expect(tempFilesIn(dir)).toEqual([]);
   });
 
-  test("a pidfile that holds more than 32 bytes after the size check refuses publication", () => {
+  test("a pidfile read that returns more than 32 bytes after the size check refuses publication", () => {
     const dir = scratch();
     writeFileSync(join(dir, "hdb.pid"), OVERSIZED_PIDFILE);
     const prior = seedPriorSidecar(dir);
@@ -291,6 +291,73 @@ describe("flair#3370 — the pidfile names its pid in decimal", () => {
       expect(tempFilesIn(dir)).toEqual([]);
     });
   }
+});
+
+describe("flair#3370 — the pidfile pid is between 1 and 2147483647", () => {
+  // The publisher is asked for the same number the file names, so only the
+  // range check, not the pid comparison, can refuse it.
+  for (const pid of [0, 2147483648]) {
+    test(`a pidfile naming ${pid}, for pid ${pid}, refuses publication`, () => {
+      const dir = scratch();
+      writeFileSync(join(dir, "hdb.pid"), `${pid}\n`);
+      const prior = seedPriorSidecar(dir);
+      const { outcome } = publish(dir, {}, pid);
+      expect(outcome).toMatchObject({ published: false, stage: "pidfile" });
+      expect((outcome as { reason?: string }).reason).toContain("does not contain a valid pid");
+      expect(readFileSync(sidecarPathIn(dir), "utf-8")).toBe(prior);
+      expect(tempFilesIn(dir)).toEqual([]);
+    });
+  }
+  for (const pid of [1, 2147483647]) {
+    test(`a pidfile naming ${pid}, for pid ${pid}, publishes`, () => {
+      const dir = scratch();
+      writeFileSync(join(dir, "hdb.pid"), `${pid}\n`);
+      const { outcome } = publish(dir, {}, pid);
+      expect(outcome).toMatchObject({ published: true, pid });
+    });
+  }
+});
+
+describe("flair#3370 — the 32-byte pidfile bound is exact", () => {
+  const AT_LIMIT = `4242${" ".repeat(27)}\n`;
+  const OVER_LIMIT = `4242${" ".repeat(28)}\n`;
+  test("the bound fixtures are 32 and 33 bytes", () => {
+    expect(Buffer.byteLength(AT_LIMIT)).toBe(32);
+    expect(Buffer.byteLength(OVER_LIMIT)).toBe(33);
+  });
+  test("a 32-byte pidfile publishes, and a 33-byte one refuses at the size check", () => {
+    const at = scratch();
+    writeFileSync(join(at, "hdb.pid"), AT_LIMIT);
+    expect(publish(at).outcome).toMatchObject({ published: true, pid: 4242 });
+    const over = scratch();
+    writeFileSync(join(over, "hdb.pid"), OVER_LIMIT);
+    const prior = seedPriorSidecar(over);
+    const { outcome, calls } = publish(over);
+    expect(outcome).toMatchObject({ published: false, stage: "pidfile" });
+    expect((outcome as { reason?: string }).reason).toContain("larger than 32 bytes");
+    expect(calls.some((call) => call.op === "read")).toBe(false);
+    expect(readFileSync(sidecarPathIn(over), "utf-8")).toBe(prior);
+  });
+  test("past a size check that saw 5 bytes, a 32-byte read publishes and a 33-byte read refuses", () => {
+    const smallStat = {
+      fstat: (fd: number) => {
+        const real = fstatSync(fd);
+        return { isFile: () => real.isFile(), size: 5 };
+      },
+    };
+    const at = scratch();
+    writeFileSync(join(at, "hdb.pid"), AT_LIMIT);
+    expect(publish(at, smallStat).outcome).toMatchObject({ published: true, pid: 4242 });
+    const over = scratch();
+    writeFileSync(join(over, "hdb.pid"), OVER_LIMIT);
+    const prior = seedPriorSidecar(over);
+    const { outcome, calls } = publish(over, smallStat);
+    expect(outcome).toMatchObject({ published: false, stage: "pidfile" });
+    expect((outcome as { reason?: string }).reason).toContain("larger than 32 bytes");
+    expect(calls.some((call) => call.op === "read")).toBe(true);
+    expect(readFileSync(sidecarPathIn(over), "utf-8")).toBe(prior);
+    expect(tempFilesIn(over)).toEqual([]);
+  });
 });
 
 describe("flair#3370 — a shared-write directory cannot receive publication", () => {

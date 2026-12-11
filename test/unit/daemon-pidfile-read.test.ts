@@ -48,6 +48,35 @@ describe("flair#3370 — the CLI's hdb.pid read", () => {
     });
   }
 
+  for (const text of ["0", "2147483648"]) {
+    test(`a pidfile naming ${text}, outside 1..2147483647, is unreadable`, () => {
+      const dir = scratch();
+      writeFileSync(join(dir, "hdb.pid"), `${text}\n`);
+      const pidfile = gatherDaemonOwnerEvidence(dir).pidfile;
+      expect(pidfile).toMatchObject({ kind: "unreadable" });
+      expect((pidfile as { reason?: string }).reason).toContain("does not contain a valid pid");
+    });
+  }
+
+  test("a pidfile naming 1 or 2147483647 is present", () => {
+    for (const pid of [1, 2147483647]) {
+      const dir = scratch();
+      writeFileSync(join(dir, "hdb.pid"), `${pid}\n`);
+      expect(gatherDaemonOwnerEvidence(dir).pidfile).toEqual({ kind: "present", pid });
+    }
+  });
+
+  test("a 32-byte pidfile is present and a 33-byte one is unreadable", () => {
+    const at = scratch();
+    writeFileSync(join(at, "hdb.pid"), `4242${" ".repeat(27)}\n`);
+    expect(gatherDaemonOwnerEvidence(at).pidfile).toEqual({ kind: "present", pid: 4242 });
+    const over = scratch();
+    writeFileSync(join(over, "hdb.pid"), `4242${" ".repeat(28)}\n`);
+    const pidfile = gatherDaemonOwnerEvidence(over).pidfile;
+    expect(pidfile).toMatchObject({ kind: "unreadable" });
+    expect((pidfile as { reason?: string }).reason).toContain("larger than 32 bytes");
+  });
+
   test("a pidfile larger than 32 bytes is unreadable", () => {
     const dir = scratch();
     writeFileSync(join(dir, "hdb.pid"), `4242${" ".repeat(40)}\n`);

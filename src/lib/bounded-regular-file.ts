@@ -2,8 +2,8 @@
 //
 // Callers open the file themselves (with O_NOFOLLOW and O_NONBLOCK), so a
 // symlink is refused at the open and a FIFO or device does not block it. This
-// helper then refuses anything that is not a regular file or that holds more
-// than `maxBytes`, before and while reading.
+// helper then refuses anything that is not a regular file, and any file whose
+// size, or whose bytes seen while reading, exceed `maxBytes`.
 import { fstatSync, readSync } from "node:fs";
 
 /** Low-level seams for the bounded read; tests drive real reads through these. */
@@ -19,9 +19,11 @@ export const defaultBoundedReadIo: BoundedReadIo = {
 };
 
 /**
- * Read the regular file open on `fd` as UTF-8, up to `maxBytes`. Throws when
- * the fd is not a regular file, or when the file holds more than `maxBytes`,
- * including bytes added after the size check. The caller closes the fd.
+ * Read the regular file open on `fd` as UTF-8, up to `maxBytes`. Reads until
+ * end of file or until a `maxBytes + 1` buffer fills. Throws when the fd is not
+ * a regular file, when its size exceeds `maxBytes`, or when the read returns
+ * more than `maxBytes` bytes, such as bytes added after the size check; bytes
+ * appended after the read has finished are not seen. The caller closes the fd.
  */
 export function readBoundedRegularFile(
   fd: number,

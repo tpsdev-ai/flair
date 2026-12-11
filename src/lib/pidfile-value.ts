@@ -1,6 +1,7 @@
-// What an `hdb.pid` may hold, shared by every reader of the file.
+// What an `hdb.pid` may hold, as the sidecar publisher, the CLI's daemon-state
+// evidence (`readPidfile`) and doctor's PID checks parse it.
 
-/** The largest `hdb.pid` accepted: a pid and a newline fit well inside it. */
+/** The most bytes the bounded `hdb.pid` reads (the sidecar publisher and `readPidfile`) accept: a pid and a newline fit well inside it. */
 export const PIDFILE_MAX_BYTES = 32;
 
 /**
