@@ -233,6 +233,135 @@ function carriesFlairAgentRole(userRow: any): boolean {
 }
 
 /**
+ * The permission keys the canonical account carries: this release's grant spec
+ * plus the `system` block Harper adds when it resolves a user's role.
+ */
+const PROVISIONED_PERMISSION_KEYS = new Set(["super_user", "structure_user", "flair", "system"]);
+
+/** A non-null, non-array object. */
+function isGrantObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * True when `system` names no grant: its only key is `tables`, every table
+ * entry is an object using only `read`, `insert`, `update`, `delete` and
+ * `attribute_permissions`, the four flags are false where present, and
+ * `attribute_permissions` is absent or empty.
+ */
+function systemGrantsNothing(system: unknown): boolean {
+  if (!isGrantObject(system)) return false;
+  const keys = Object.keys(system);
+  if (keys.length !== 1 || keys[0] !== "tables") return false;
+  if (!isGrantObject(system.tables)) return false;
+  for (const grant of Object.values(system.tables)) {
+    if (!isGrantObject(grant)) return false;
+    for (const [key, value] of Object.entries(grant)) {
+      if (key === "attribute_permissions") {
+        if (!Array.isArray(value) || value.length !== 0) return false;
+      } else if (key === "read" || key === "insert" || key === "update" || key === "delete") {
+        if (value !== false) return false;
+      } else {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * True when `user` is the account this release provisions: active, named
+ * `flair-agent`, carrying a role named `flair_agent`, without `super_user` or
+ * `structure_user`, with no grant key beyond the canonical ones (`flair`,
+ * `system`, and the two flags), with any `system` block present granting
+ * nothing, and with `flair` grants equal to FLAIR_AGENT_PERMISSION's.
+ */
+export function isProvisionedAgentAccount(user: unknown): boolean {
+  if (user === null || typeof user !== "object") return false;
+  const account = user as { active?: unknown; username?: unknown; role?: unknown };
+  if (account.active !== true) return false;
+  if (account.username !== FLAIR_AGENT_USERNAME) return false;
+  const role = account.role;
+  if (role === null || typeof role !== "object") return false;
+  const named = role as { role?: unknown; name?: unknown; permission?: unknown };
+  if ((named.role ?? named.name) !== FLAIR_AGENT_ROLE_NAME) return false;
+  const permission = named.permission;
+  if (permission === null || typeof permission !== "object" || Array.isArray(permission)) return false;
+  const perms = permission as Record<string, unknown>;
+  if (perms.super_user !== undefined && perms.super_user !== false) return false;
+  if (perms.structure_user !== undefined && perms.structure_user !== false) return false;
+  if (perms.system !== undefined && !systemGrantsNothing(perms.system)) return false;
+  for (const key of Object.keys(perms)) {
+    if (!PROVISIONED_PERMISSION_KEYS.has(key)) return false;
+  }
+  return canonicalJson(perms.flair) === canonicalJson(FLAIR_AGENT_PERMISSION.flair);
+}
+
+/** Why a `flair-agent` lookup did not yield the provisioned account. */
+export type AgentAccountState = "lookup failed" | "absent" | "inactive" | "other role" | "other grants";
+
+// Harper 5.3.6's inactive-user rejection: USER_INACTIVE in
+// utility/errors/commonErrors.ts:116, raised by findAndValidateUser in
+// security/user.ts:585 with status 401.
+const HARPER_USER_INACTIVE_MESSAGE = "Cannot complete request: User is inactive";
+
+/**
+ * The state of the account a refused agent request reports. A lookup that
+ * threw is `lookup failed`, except Harper's inactive-user rejection (that
+ * exact message), which is `inactive`; a returned user not named `flair-agent`
+ * is `lookup failed`; then absent / inactive / other role / other grants.
+ */
+export function agentAccountState(user: unknown, readError: unknown): AgentAccountState {
+  if (readError !== null && readError !== undefined) {
+    return isHarperInactiveRejection(readError) ? "inactive" : "lookup failed";
+  }
+  if (user === null || typeof user !== "object") return "absent";
+  const account = user as { active?: unknown; username?: unknown; role?: unknown };
+  if (account.username !== FLAIR_AGENT_USERNAME) return "lookup failed";
+  const role = account.role;
+  if (role === null || typeof role !== "object") return "absent";
+  if (account.active !== true) return "inactive";
+  const name = (role as { role?: unknown; name?: unknown }).role ?? (role as { name?: unknown }).name;
+  return name === FLAIR_AGENT_ROLE_NAME ? "other grants" : "other role";
+}
+
+/** Whether `error` is Harper's inactive-user rejection. */
+function isHarperInactiveRejection(error: unknown): boolean {
+  if (!(error instanceof Error) || error.message !== HARPER_USER_INACTIVE_MESSAGE) return false;
+  const statusCode = (error as { statusCode?: unknown }).statusCode;
+  return statusCode === undefined || statusCode === 401;
+}
+
+/** The operator action logged for `state`. */
+export function agentAccountRemedy(state: AgentAccountState): string {
+  switch (state) {
+    case "absent":
+      return "flair doctor checks the role and user and reports any problems it finds when it can read the operations API (for example, more than one role named flair_agent); fix them, then flair restart creates the account at start";
+    case "lookup failed":
+      return "the end of this line shows a shortened first line of the thrown message, or the returned username value; a fresh signed request that reaches this check looks the account up again, and flair doctor checks the role and user and reports any problems it finds when it can read the operations API";
+    case "inactive":
+    case "other role":
+    case "other grants":
+      return "flair restart (sets the account up again at start); if this state remains after the restart, flair doctor checks the role and user and reports any problems it finds when it can read the operations API (for example, more than one role named flair_agent)";
+  }
+}
+
+/** The `[flair-agent-role]` refusal line for a refused agent request. */
+export function agentAccountRefusalLine(user: unknown, readError: unknown): string {
+  const state = agentAccountState(user, readError);
+  return `an agent request was refused: the flair-agent account is ${state}. Remedy: ${agentAccountRemedy(state)}${lookupResultSuffix(user, readError, state)}`;
+}
+
+/** The ` Lookup result: ...` suffix a `lookup failed` line carries. */
+function lookupResultSuffix(user: unknown, readError: unknown, state: AgentAccountState): string {
+  if (state !== "lookup failed") return "";
+  const firstLine = (value: string) => value.split(/\r?\n/)[0].slice(0, 200);
+  if (readError !== null && readError !== undefined) return ` Lookup result: ${firstLine(messageOf(readError))}`;
+  const username = (user as { username?: unknown } | null)?.username;
+  return ` Lookup result: returned user ${firstLine(String(username))}`;
+}
+
+/**
  * Brings an existing `flair_agent` role to FLAIR_AGENT_PERMISSION (flair#2141
  * S1): "updated" after an `alter_role`, "unchanged" when it already matches,
  * "absent" when the instance has no such role (this never creates it). Throws
