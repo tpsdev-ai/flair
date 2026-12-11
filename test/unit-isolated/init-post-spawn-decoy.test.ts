@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
-import { HTTP_PORT, OPS_PORT, runPlain } from "../helpers/init-plain-attribution-fixture.ts";
+import { EXISTING_SIDECAR, HTTP_PORT, OPS_PORT, runPlain } from "../helpers/init-plain-attribution-fixture.ts";
 
 beforeAll(() => ensureCliBuild(), 120_000);
 
@@ -45,4 +45,32 @@ test("an unreadable birth publishes nothing and keeps the prior record", () => {
   const record = JSON.parse(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8"));
   expect(record.pid).toBe(1111);
   expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
+}, 30_000);
+
+test("init publishes before a rejecting health wait and the health error is what surfaces", () => {
+  const { result, home } = runPlain("sidecar-health-reject");
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stderr).toContain("fixture health rejection");
+  expect(result.stderr).not.toContain("fixture publication failure");
+  const dataDir = join(home, ".flair", "data");
+  const record = JSON.parse(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8"));
+  const pidfilePid = Number(readFileSync(join(dataDir, "hdb.pid"), "utf-8").trim());
+  expect(record.pid).toBe(pidfilePid);
+  expect(record.port).toBe(HTTP_PORT);
+  expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
+}, 30_000);
+
+test("init keeps the health error when the final publication throws", () => {
+  const { result } = runPlain("sidecar-health-reject-throw");
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stderr).toContain("fixture health rejection");
+  expect(result.stderr).not.toContain("fixture publication failure");
+}, 30_000);
+
+test("init that adopts an already-running instance leaves an existing sidecar unchanged", () => {
+  const { result, home } = runPlain("own-sidecar");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const dataDir = join(home, ".flair", "data");
+  expect(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8")).toBe(EXISTING_SIDECAR);
 }, 30_000);

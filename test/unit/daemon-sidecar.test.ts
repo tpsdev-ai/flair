@@ -247,26 +247,41 @@ describe("flair#3370 — failures are reported, never thrown", () => {
   const failures: Array<{ step: string; code: string; overrides: (dir: string) => Partial<DaemonSidecarIo> }> = [
     { step: "temp-open", code: "EOPENINJ", overrides: () => ({ open: () => { throw Object.assign(new Error("injected open"), { code: "EOPENINJ" }); } }) },
     { step: "write", code: "EWRITEINJ", overrides: () => ({ write: () => { throw Object.assign(new Error("injected write"), { code: "EWRITEINJ" }); } }) },
+    { step: "fchmod", code: "EFCHMODINJ", overrides: () => ({ fchmod: () => { throw Object.assign(new Error("injected fchmod"), { code: "EFCHMODINJ" }); } }) },
     { step: "fsync", code: "EFSYNCINJ", overrides: () => ({ fsync: () => { throw Object.assign(new Error("injected fsync"), { code: "EFSYNCINJ" }); } }) },
     { step: "rename", code: "ERENAMEINJ", overrides: () => ({ rename: () => { throw Object.assign(new Error("injected rename"), { code: "ERENAMEINJ" }); } }) },
   ];
+
+  const SIBLING_TEMP = ".flair-daemon.json.other.tmp";
 
   for (const failure of failures) {
     test(`an injected ${failure.step} failure keeps the prior record and removes only this attempt's temp`, () => {
       const dir = scratch();
       writeFileSync(join(dir, "hdb.pid"), "4242\n");
       const prior = seedPriorSidecar(dir);
+      writeFileSync(join(dir, SIBLING_TEMP), "sibling\n");
       const { outcome } = publish(dir, failure.overrides(dir));
       expect(outcome.published).toBe(false);
       expect((outcome as { reason?: string }).reason).toContain(failure.code);
       expect(readFileSync(sidecarPathIn(dir), "utf-8")).toBe(prior);
-      expect(tempFilesIn(dir)).toEqual([]);
+      expect(tempFilesIn(dir)).toEqual([SIBLING_TEMP]);
     });
   }
 });
 
 describe("flair#3370 — one canonical directory", () => {
-  test("a symlinked parent resolves to canonical paths for every filesystem operation", () => {
+  test("a data directory given as a symlink with a trailing slash is refused", () => {
+    const dir = scratch();
+    const real = join(dir, "real");
+    mkdirSync(real, { mode: 0o700 });
+    writeFileSync(join(real, "hdb.pid"), "4242\n");
+    symlinkSync(real, join(dir, "link"));
+    const { outcome } = publish(`${join(dir, "link")}/`);
+    expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
+    expect(readdirSync(real)).toEqual(["hdb.pid"]);
+  });
+
+  test("a symlinked parent publishes through the canonical directory after resolution", () => {
     const base = scratch();
     const realBase = join(base, "real");
     const dataDir = join(realBase, "data");

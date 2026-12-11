@@ -4,8 +4,9 @@
  * Every CLI writer goes through `publishDaemonSidecar`. It binds the record to
  * the named pid's kernel birth time — read here, never supplied by the caller —
  * and to a fresh O_NOFOLLOW read of `hdb.pid` taken immediately before the
- * rename that commits the record. A refused attempt creates nothing, renames
- * nothing and leaves the previous sidecar bytes in place.
+ * rename that commits the record. A refused attempt renames nothing, tries to
+ * remove the temp file it created, and leaves the previous sidecar bytes in
+ * place.
  *
  * The record is `JSON.stringify({ pid, startTimeMs, port, flairVersion },
  * null, 2) + "\n"`. There is no provenance field, no incumbent-validity veto,
@@ -119,7 +120,7 @@ function writeAll(io: DaemonSidecarIo, fd: number, bytes: Uint8Array): void {
 
 /**
  * Publish `flair-daemon.json` for `pid` on `port`, or refuse and leave the
- * previous record alone. Never throws: every failure is a returned result.
+ * previous record alone. A refusal is returned, not thrown.
  */
 export function publishDaemonSidecar(
   dataDir: string,
@@ -148,6 +149,12 @@ function resolveOptions(options: PublishDaemonSidecarOptions): {
   };
 }
 
+function stripTrailingSlashes(path: string): string {
+  let end = path.length;
+  while (end > 1 && path[end - 1] === "/") end -= 1;
+  return path.slice(0, end);
+}
+
 function publish(
   dataDir: string,
   pid: number,
@@ -157,22 +164,24 @@ function publish(
   flairVersion: string,
 ): DaemonSidecarPublication {
   // The leaf is never a symlink: a symlinked data directory is refused, not
-  // resolved. A symlinked PARENT is resolved by realpath below.
+  // resolved. A symlinked PARENT is resolved by realpath below. A trailing
+  // slash would make lstat follow the leaf symlink, so it is stripped first.
+  const inspectedPath = stripTrailingSlashes(dataDir);
   let leaf: { isSymbolicLink(): boolean };
   try {
-    leaf = io.lstat(dataDir);
+    leaf = io.lstat(inspectedPath);
   } catch (err) {
-    return refuse("data-dir", `data directory ${dataDir} could not be inspected (${failureReason(err)})`);
+    return refuse("data-dir", `data directory ${inspectedPath} could not be inspected (${failureReason(err)})`);
   }
   if (leaf.isSymbolicLink()) {
-    return refuse("data-dir", `data directory ${dataDir} is a symbolic link — refusing to publish the daemon sidecar`);
+    return refuse("data-dir", `data directory ${inspectedPath} is a symbolic link — refusing to publish the daemon sidecar`);
   }
 
   let canonical: string;
   try {
-    canonical = io.realpath(dataDir);
+    canonical = io.realpath(inspectedPath);
   } catch (err) {
-    return refuse("data-dir", `data directory ${dataDir} could not be resolved (${failureReason(err)})`);
+    return refuse("data-dir", `data directory ${inspectedPath} could not be resolved (${failureReason(err)})`);
   }
 
   let dirStat: { mode: number };

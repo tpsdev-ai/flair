@@ -286,6 +286,7 @@ describe("flair#2411 — pid checks around the health probe", () => {
     });
     expect(outcome.recorded).toBe(false);
     if (outcome.recorded) throw new Error("expected a refused publication");
+    expect(outcome.confirmation).toBe("flair");
     expect(outcome.reason).toContain("could not read the start time");
     expect(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8")).toBe(prior);
     expect(warnings.join("\n")).toContain("was not published");

@@ -6055,8 +6055,6 @@ export async function gatherDaemonEvidence(port: number, dataDir: string): Promi
     })) {
       const publication = writeDaemonSidecar(dataDir, pid, port);
       if (publication.published) {
-        // Re-read only after a successful publication; a refused attempt left
-        // the prior record and this call's existing local evidence intact.
         // Self-heal stays best-effort: sidecar === absent falls through to
         // DISAGREEMENT, as before the adoption writer existed.
         sidecar = readSidecar(dataDir);
