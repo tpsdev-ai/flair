@@ -360,10 +360,27 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
       fix: true,
       pidfileDirectory: true,
     });
-    expect(r.output).toContain(`PID file could not be read: ${pidPath} (EISDIR) — skipping`);
+    expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (EISDIR) — skipping`);
+    expect(r.output).not.toContain("PID file contains non-numeric value");
     expect(r.output).toContain("HTTP listener owner:");
     expect(r.output).not.toContain(`HTTP listener owner: this instance's Harper`);
     expect(r.output).not.toContain("Stale PID file");
     expect(r.output).toMatch(/\d+ issues? found/);
+  }, 120_000);
+
+  test("with Harper answering, an unreadable hdb.pid prints no PID file row", async () => {
+    const pidPath = join(dataDir, "hdb.pid");
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthy: true,
+      realBinding: true,
+      fix: true,
+      pidfileDirectory: true,
+    });
+    expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (EISDIR) — skipping`);
+    expect(r.output).not.toContain(`PID file: ${pidPath} (process`);
+    expect(r.output).not.toContain("Stale PID file");
   }, 120_000);
 });
