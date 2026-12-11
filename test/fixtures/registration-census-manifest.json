@@ -2224,11 +2224,13 @@
       },
       "loadEnv": {},
       "name": {},
+      "pluginModule": {},
       "rest": {
         "handlers": [
           "rest"
         ]
-      }
+      },
+      "runOnMainThread": {}
     },
     "schemas": {
       "schemas/agent-key-registration.graphql": {

@@ -13,11 +13,10 @@
 //      before Harper's entry; the surviving child's own publication is what
 //      the real resolver reports afterwards.
 //
-// Linux-only: the direct and interrupted cases drive the direct-start path and
-// /proc listener reader. The macOS launcher case lives in its own file and the
-// explicit macOS CI step.
+// Linux-only: the direct and interrupted cases drive the direct-start path, and the doctor case drives the Linux /proc listener reader.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
 import {
   chmodSync,
   existsSync,
@@ -39,6 +38,7 @@ import { nodeBin } from "../helpers/node-runtime.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const HARPER_BIN = join(REPO_ROOT, "node_modules", "harper", "dist", "bin", "harper.js");
+const HARPER_LOGGER = join(REPO_ROOT, "node_modules", "harper", "dist", "utility", "logging", "harper_logger.js");
 const MODELS_DIR = join(REPO_ROOT, "models");
 const HOLDER_FIXTURE = join(import.meta.dir, "..", "fixtures", "daemon-self-publisher-3370", "foreign-http-holder.mjs");
 const HOLD_PRELOAD = join(import.meta.dir, "..", "fixtures", "daemon-self-publisher-3370", "hold-before-harper.cjs");
@@ -293,6 +293,16 @@ afterAll(async () => {
 const linuxOnly = process.platform === "linux";
 
 describe("daemon self-publication on the real packaged app", () => {
+  test.skipIf(!linuxOnly)("the loaded Harper exposes the logger the warning adapter reads", () => {
+    expect(existsSync(HARPER_LOGGER)).toBe(true);
+    const loaded = createRequire(import.meta.url)(HARPER_LOGGER) as {
+      default?: { warn?: unknown };
+      warn?: unknown;
+    };
+    const logger = loaded.default ?? loaded;
+    expect(typeof logger.warn).toBe("function");
+  }, 30_000);
+
   test.skipIf(!linuxOnly)("a direct run's replacement publishes the surviving pid and configured port", async () => {
     const home = join(scratch, "direct-home");
     const root = join(scratch, "direct-root");

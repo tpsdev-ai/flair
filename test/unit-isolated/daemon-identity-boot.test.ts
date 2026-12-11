@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { readHarperRuntimeIdentity } from "../../src/lib/harper-runtime-identity.ts";
+import { harperWarning, readHarperRuntimeIdentity } from "../../src/lib/harper-runtime-identity.ts";
 import type {
   PublishDaemonIdentityOptions,
 } from "../../src/daemon-identity-boot.ts";
@@ -187,6 +187,18 @@ describe("publication through the real primitive", () => {
     expect(outcome.published).toBe(false);
     expect(outcome.thrown).toBeNull();
   }, 30_000);
+
+  test("a throwing identity read returns no publication and one warning", async () => {
+    const outcome = await directPublish(identityFor(join(scratch, "data")), {
+      readIdentity: () => {
+        throw new Error("identity read is broken");
+      },
+    });
+    expect(outcome.published).toBe(false);
+    expect(outcome.thrown).toBeNull();
+    expect(outcome.warnings.length).toBe(1);
+    expect(outcome.warnings[0]).toContain("publication failed");
+  }, 30_000);
 });
 
 // ─── adapter pin ────────────────────────────────────────────────────────────
@@ -329,6 +341,55 @@ describe("running-host adapter", () => {
       expect(identity, value).toBeNull();
       expect(warnings.length, value).toBe(1);
       expect(warnings[0], value).toContain("no usable configured http_port");
+    }
+  });
+
+  test("a skip path with a throwing warn returns null without throwing", () => {
+    const host = fixtureHost();
+    const other = join(scratch, "other-throwing", "bin", "tool.js");
+    mkdirSync(join(other, ".."), { recursive: true });
+    writeFileSync(other, "// other entry\n");
+    writeJson(join(scratch, "other-throwing", "package.json"), { name: "other-tool", version: "1.0.0" });
+    const identity = readHarperRuntimeIdentity({
+      entryPath: other,
+      flairPackageJsonPath: host.flairPackageJsonPath,
+      requireCache: {},
+      warn: () => {
+        throw new Error("warning sink is broken");
+      },
+    });
+    expect(identity).toBeNull();
+  });
+});
+
+describe("harper warning sink", () => {
+  test("a throwing Harper logger falls back to console.warn", () => {
+    const messages: unknown[] = [];
+    const original = console.warn;
+    console.warn = (message?: unknown) => {
+      messages.push(message);
+    };
+    try {
+      harperWarning("fallback message", {
+        [join("node_modules", "harper", "dist", "utility", "logging", "harper_logger.js")]: {
+          exports: { default: { warn: () => { throw new Error("logger is broken"); } } },
+        },
+      });
+    } finally {
+      console.warn = original;
+    }
+    expect(messages).toEqual(["fallback message"]);
+  });
+
+  test("a throwing console.warn is contained", () => {
+    const original = console.warn;
+    console.warn = () => {
+      throw new Error("console is broken");
+    };
+    try {
+      expect(() => harperWarning("contained", {})).not.toThrow();
+    } finally {
+      console.warn = original;
     }
   });
 });

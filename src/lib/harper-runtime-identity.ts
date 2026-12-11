@@ -8,8 +8,9 @@
  * Harper cannot stand in for the process that is running.
  *
  * Root and port are read through the loaded environment manager, exactly as
- * Harper's own run path reads them. A value Harper did not resolve (or one its
- * port parser rejects) is a skip, never a guessed fallback.
+ * Harper's own run path reads them. A value Harper did not resolve (or one
+ * Flair's port parser (harperPortValue) rejects) is a skip, never a guessed
+ * fallback.
  */
 import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -98,9 +99,12 @@ function defaultWarn(message: string): void {
  * Log through the running Harper's logger, contained. A logger that is absent
  * or throws must not turn an identity skip into a failure of the host process.
  */
-export function harperWarning(message: string): void {
+export function harperWarning(
+  message: string,
+  requireCache?: Record<string, { exports?: unknown } | undefined>,
+): void {
   try {
-    const cache = createRequire(import.meta.url).cache;
+    const cache = requireCache ?? createRequire(import.meta.url).cache;
     for (const key of Object.keys(cache)) {
       if (!key.endsWith(`${join("dist", "utility", "logging", "harper_logger.js")}`)) continue;
       const exports = cache[key]?.exports as JsonRecord | undefined;
