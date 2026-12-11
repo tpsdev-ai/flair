@@ -8,9 +8,8 @@ export const PIDFILE_MAX_BYTES = 32;
  * The process id an hdb.pid value names, or null when it names none: only a
  * decimal integer from 1 to 2147483647 counts. `process.kill(0, 0)` probes
  * the caller's own process group, so an empty file (`Number("")` is 0) or "0"
- * must never reach a liveness check; `process.kill` throws above 2147483647,
- * which the stale-PID step would otherwise report as a dead process
- * (flair#3373). Text such as `0x1092` or `4.242e3` names no process.
+ * must never reach a liveness check, and `process.kill` throws above
+ * 2147483647. Text such as `0x1092` or `4.242e3` names no process.
  */
 export function parsePidFileValue(raw: string): number | null {
   if (!/^\d+$/.test(raw)) return null;
