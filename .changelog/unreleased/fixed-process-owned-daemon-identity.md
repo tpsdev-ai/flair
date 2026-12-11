@@ -1,0 +1,1 @@
+- **A Harper process publishes its own daemon identity after claiming its data directory.** A process that survives an interrupted CLI start, or a supervisor relaunch, leaves `flair-daemon.json` usable by the existing doctor resolver, independently of HTTP health.

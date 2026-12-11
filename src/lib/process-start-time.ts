@@ -13,13 +13,30 @@
  * A null answer is "unverified" — it never decides a verdict toward a
  * destructive branch.
  */
-import { execFileSync } from "node:child_process";
+import * as childProcess from "node:child_process";
+import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import {
   parseProcStatStartTime,
   parsePsLstart,
   procStartTimeToEpochMs,
 } from "./daemon-liveness.js";
+
+/**
+ * `execFileSync` from the real CommonJS built-in. An application scope's
+ * constrained `node:child_process` exposes spawn/exec but not this reader, so
+ * the static namespace is preferred when it carries it (and when a test has
+ * mocked the module) and the real built-in otherwise.
+ */
+function execFileSync(...args: unknown[]): string {
+  const candidate = (childProcess as { execFileSync?: unknown }).execFileSync;
+  const reader = (typeof candidate === "function"
+    ? candidate
+    : (createRequire(import.meta.url)("node:child_process") as typeof import("node:child_process")).execFileSync) as (
+    ...callArgs: unknown[]
+  ) => unknown;
+  return reader(...args) as string;
+}
 
 function readPsLstart(pid: number, deadline = Infinity): string | null {
   const timeout = Math.min(2000, deadline - Date.now());
