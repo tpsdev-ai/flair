@@ -1,7 +1,8 @@
 // A bounded read of a small regular file through an already-open fd.
 //
 // Callers open the file themselves (with O_NOFOLLOW and O_NONBLOCK), so a
-// symlink is refused at the open and a FIFO or device does not block it. This
+// symlink is refused at the open and opening a FIFO does not wait for a
+// writer. This
 // helper then refuses anything that is not a regular file, and any file whose
 // size, or whose bytes seen while reading, exceed `maxBytes`.
 import { fstatSync, readSync } from "node:fs";

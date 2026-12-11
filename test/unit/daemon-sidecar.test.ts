@@ -252,7 +252,8 @@ describe("flair#3370 — the pidfile read is bounded and does not wait for a FIF
     const dir = scratch();
     writeFileSync(join(dir, "hdb.pid"), OVERSIZED_PIDFILE);
     const prior = seedPriorSidecar(dir);
-    // The size check sees 5 bytes; the file holds more by the time it is read.
+    // The file already holds more than 32 bytes; the injected fstat reports 5,
+    // so the size check passes and the bound applied while reading refuses it.
     const { outcome, calls } = publish(dir, {
       fstat: (fd) => {
         const real = fstatSync(fd);

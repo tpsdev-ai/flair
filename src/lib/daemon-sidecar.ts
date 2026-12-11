@@ -5,8 +5,9 @@
  * the named pid's kernel birth time — read here, never supplied by the caller —
  * and to a fresh O_NOFOLLOW, O_NONBLOCK read of `hdb.pid` taken immediately
  * before the rename that commits the record. That read accepts only a regular
- * file of at most 32 bytes, so a FIFO or device at `hdb.pid` is refused without
- * blocking. A refused attempt renames nothing and leaves
+ * file of at most 32 bytes: the open does not wait for a FIFO writer, and a
+ * FIFO, device or other non-regular file that opens is refused. A refused
+ * attempt renames nothing and leaves
  * the previous sidecar bytes in place. When writing, setting the mode,
  * flushing, closing, re-reading `hdb.pid` or renaming fails, the attempt tries
  * to unlink its own temp path; a refusal while checking the data directory,

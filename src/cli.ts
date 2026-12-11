@@ -5645,8 +5645,9 @@ type NoFollowRead =
  * Read a file with O_NOFOLLOW so a symlink planted at the pidfile/sidecar path
  * cannot redirect the read (flair#1454 decision 6). `readFileSync` has no such
  * flag, so this opens the fd first and reads from it. With `maxBytes`, the open
- * adds O_NONBLOCK and the read accepts only a regular file of at most that size,
- * so a FIFO or device at the path is unreadable rather than blocking.
+ * adds O_NONBLOCK, so opening a FIFO does not wait for a writer, and the read
+ * accepts only a regular file of at most that size; any other file that opens
+ * is unreadable.
  */
 function readFileNoFollow(path: string, maxBytes?: number): NoFollowRead {
   let fd: number;

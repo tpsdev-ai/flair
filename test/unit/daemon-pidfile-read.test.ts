@@ -1,5 +1,5 @@
-// flair#3370 slice 2a — the CLI reads hdb.pid as a small regular file holding
-// a decimal pid, without blocking on a FIFO.
+// flair#3370 slice 2a — the CLI's daemon-owner evidence reads hdb.pid as a
+// small regular file holding a decimal pid, without waiting on a FIFO writer.
 //
 // Driven through gatherDaemonOwnerEvidence, the owner evidence that stop,
 // adopt and doctor read, against real files in a scratch data directory.
