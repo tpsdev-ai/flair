@@ -1,7 +1,7 @@
 /**
  * threads-debug-harper-reading-3343.test.ts — reads the thread-debugger
  * spellings with Harper's own config loader and validator, and compares each
- * with flair's doctor verdict.
+ * file with flair's doctor verdict on the same file.
  *
  * Harper's package exports map exposes only ".", so its config modules load by
  * resolved file path under the installed package root.
@@ -20,7 +20,7 @@ const configUtilsUrl = pathToFileURL(join(harperDist, "config", "configUtils.js"
 const configValidatorUrl = pathToFileURL(join(harperDist, "validation", "configValidator.js")).href;
 
 interface HarperConfigUtils {
-  parseYamlDoc(filePath: string): { toJSON(): unknown };
+  parseYamlDoc(filePath: string): { toJSON(): unknown; errors: unknown[] };
   flattenConfig(obj: Record<string, unknown>): Record<string, unknown>;
 }
 
@@ -43,7 +43,9 @@ function fixture(config: string): { dir: string; file: string } {
 }
 
 function harperThreadsDebug(file: string): unknown {
-  const parsed = harperConfigUtils.parseYamlDoc(file).toJSON() as Record<string, unknown>;
+  const doc = harperConfigUtils.parseYamlDoc(file);
+  expect(doc.errors).toHaveLength(0);
+  const parsed = doc.toJSON() as Record<string, unknown>;
   return harperConfigUtils.flattenConfig(parsed).threads_debug;
 }
 
@@ -102,34 +104,46 @@ describe("Harper's loader and flair doctor on the same file", () => {
 
 describe("Harper's validator accepts the file and the flattened setting", () => {
   const spellings: Array<{ name: string; config: string }> = [
-    { name: "a top-level threads_debug: true", config: "threads:\n  count: 1\n  debug: false\nthreads_debug: true\n" },
+    { name: "a top-level threads_debug: true", config: "threads_debug: true\n" },
     { name: "an upper-case THREADS_DEBUG: true", config: "THREADS_DEBUG: true\n" },
     { name: "a case-varied Threads section with Debug: true", config: "Threads:\n  Debug: true\n" },
     { name: "a case-varied Threads section with debug: true", config: "Threads:\n  debug: true\n" },
   ];
 
-  function validateTemplate(template: string): { error: unknown; threadsDebug: unknown } {
-    const dir = mkdtempSync(join(tmpdir(), "threads-debug-harper-"));
-    dirs.push(dir);
-    const file = threadsDebugConfigPath(dir);
-    writeFileSync(file, template, "utf-8");
-    const parsed = harperConfigUtils.parseYamlDoc(file).toJSON() as Record<string, unknown>;
+  function validateTemplate(template: string): {
+    parseErrors: number;
+    error: unknown;
+    threadsDebug: unknown;
+    doctor: string;
+  } {
+    const { dir, file } = fixture(template);
+    const doc = harperConfigUtils.parseYamlDoc(file);
+    const parsed = doc.toJSON() as Record<string, unknown>;
     parsed.rootPath = dir;
     const result = harperValidator.configValidator(parsed, true);
-    return { error: result.error, threadsDebug: harperConfigUtils.flattenConfig(parsed).threads_debug };
+    return {
+      parseErrors: doc.errors.length,
+      error: result.error,
+      threadsDebug: harperConfigUtils.flattenConfig(parsed).threads_debug,
+      doctor: threadsDebugCheck(dir).status,
+    };
   }
 
   for (const spelling of spellings) {
-    test(`${spelling.name} adds no validator error and reads as true`, () => {
+    test(`${spelling.name} parses, adds no validator error, reads as true, and doctor fails`, () => {
       const result = validateTemplate(defaultConfig + spelling.config);
+      expect(result.parseErrors).toBe(0);
       expect(result.error ?? null).toBeNull();
       expect(result.threadsDebug).toBe(true);
+      expect(result.doctor).toBe("fail");
     });
   }
 
-  test("the template alone adds no validator error and reads as false", () => {
+  test("the template alone parses, adds no validator error, reads as false, and doctor passes", () => {
     const result = validateTemplate(defaultConfig);
+    expect(result.parseErrors).toBe(0);
     expect(result.error ?? null).toBeNull();
     expect(result.threadsDebug).toBe(false);
+    expect(result.doctor).toBe("ok");
   });
 });
