@@ -216,8 +216,22 @@ function setupFixture(port: number): Fixture {
     [
       `import { chmodSync } from "node:fs";`,
       `import { initLaunchdExitCode, repairLaunchdManagement, registerInitLaunchdService, setLaunchdMigrationLintForTests, startFlairProcess } from "./src/cli.ts";`,
+      `import { setHttpListenerOwnerReadForTests } from "./src/lib/http-listener-owner.ts";`,
+      `import { readTcpListenerSockets } from "./src/lib/listener-table.ts";`,
       `const [what, arg] = process.argv.slice(2);`,
       `const input = JSON.parse(arg);`,
+      `if (input.fakeDarwin) Object.defineProperty(process, "platform", { value: "darwin", configurable: true });`,
+      // A counted foreign listener: the new job's ownership check fails, and the
+      // restore leg sees either the real listener table (the reloaded legacy job)
+      // or the same foreign holder when the caller asks for two checks.
+      `if (input.foreignOwnerPort) {`,
+      `  let remaining = input.foreignOwnerChecks ?? 1;`,
+      `  setHttpListenerOwnerReadForTests((ports, io) => {`,
+      `    if (remaining-- > 0) return { kind: "sockets", sockets: [{ port: input.foreignOwnerPort, pid: 999999, address: "127.0.0.1", family: 4 }] };`,
+      `    setHttpListenerOwnerReadForTests(null);`,
+      `    return readTcpListenerSockets(ports, io ?? {});`,
+      `  });`,
+      `}`,
       // A migration lint that THROWS instead of answering (flair#2040 r8).
       // `lockDirBeforeThrow` makes that directory read-only first, so putting a
       // plist in it back afterwards fails (flair#2078).
@@ -862,6 +876,22 @@ describe("flair#2040 — init never unloads a serving legacy job it cannot repla
     90_000,
   );
 
+  test(
+    "start leg rejects a foreign holder without falling back to a direct start",
+    async () => {
+      writeFileSync(fx.plistPath, passFilePlist(fx.label));
+      markLoaded(fx.label, null); // loaded but idle: the start leg boots it
+
+      const { result } = await drive("startleg", { dataDir: fx.dataDir, port: fx.port, foreignOwnerPort: fx.port, fakeDarwin: true });
+
+      expect(result.started).toBe(false); // whole result printed on failure
+      expect(result.error).toContain(`HTTP port ${fx.port} is held by process 999999`);
+      // No direct-start notice: the typed error reached the caller.
+      expect(stubStarts().length).toBeLessThanOrEqual(1);
+    },
+    120_000,
+  );
+
   test.skipIf(!isDarwin)(
     "(d3) the replacement fails to load AFTER the legacy job was unloaded -> the legacy job is restored and verified; both plists as they were",
     async () => {
@@ -881,6 +911,50 @@ describe("flair#2040 — init never unloads a serving legacy job it cannot repla
       const legacyPid = Number(readFileSync(join(fx.state, "pid", LEGACY_LAUNCHD_LABEL), "utf-8"));
       expect(hdbPid()).toBe(legacyPid);
       expect(await healthy()).toBe(true);
+    },
+    120_000,
+  );
+
+  test(
+    "migration restores after owner mismatch",
+    async () => {
+      const { pid, legacyBytes } = await arrangeServingLegacyJob();
+      const input: any = initInput();
+      input.foreignOwnerPort = fx.port;
+
+      const { result } = await drive("init", input);
+
+      expect(result).toMatchObject({ kind: "restored" }); // whole result printed on failure
+      const text = result.lines.map((l: any) => l.text).join("\n");
+      expect(text).toContain("failed after the legacy job was unloaded");
+      expect(text).toContain(`HTTP port ${fx.port} is held by process 999999`);
+      expect(text).toMatch(/Restored: the legacy job .* is loaded again and serving|Partly restored: Flair answers on port/);
+      expect(signals()).toContain(`SIGTERM ${pid}`);
+      expect(readFileSync(legacyPlistPath(), "utf-8")).toBe(legacyBytes);
+      expect(existsSync(fx.plistPath)).toBe(false);
+      expect(mutatingCalls()).toContain(`bootstrap ${GUI} ${legacyPlistPath()}`);
+      expect(await healthy()).toBe(true);
+    },
+    120_000,
+  );
+
+  test(
+    "the restore leg rejects a foreign holder after reloading the legacy job",
+    async () => {
+      const { pid, legacyBytes } = await arrangeServingLegacyJob();
+      const input: any = initInput();
+      input.foreignOwnerPort = fx.port;
+      input.foreignOwnerChecks = 2;
+
+      const { result } = await drive("init", input);
+
+      expect(result).toMatchObject({ kind: "restored" }); // whole result printed on failure
+      const text = result.lines.map((l: any) => l.text).join("\n");
+      expect(text).toContain("Reloading the legacy job failed too (HTTP port");
+      expect(text).toContain("is held by process 999999");
+      expect(text).toContain("running directly, NOT launchd-managed");
+      expect(signals()).toContain(`SIGTERM ${pid}`);
+      expect(readFileSync(legacyPlistPath(), "utf-8")).toBe(legacyBytes);
     },
     120_000,
   );

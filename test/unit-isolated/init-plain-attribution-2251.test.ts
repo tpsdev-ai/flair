@@ -28,6 +28,7 @@ test("simulated launchd-style injected PID and PID file pass the HTTP gate with 
   expect(actions).toEqual([]);
   expect(events.some(e => e.kind === "auth")).toBe(true);
   expect(events.some(e => e.kind === "auth" && e.url?.includes(`:${OPS_PORT}/`))).toBe(false);
+  expect(result.stderr).not.toContain("Could not verify");
 }, 30_000);
 
 test("a simulated listener whose injected PID differs from the PID file refuses before credentials", () => {
@@ -190,10 +191,17 @@ test("a simulated HTTP listener whose injected PID changes after the health chec
   const relisten = events.findIndex(e => e.kind === "relisten");
   expect(relisten).toBeGreaterThan(-1);
   expect(events.slice(relisten + 1).filter(e => e.kind === "auth" && e.url?.includes(`:${HTTP_PORT}/`))).toEqual([]);
-  expect(result.stdout).toContain("Harper is healthy ✓");
-  const refusal = result.stderr.split("\n").find(line => line.startsWith("Refusing init"));
-  expect(refusal).toContain(`port ${HTTP_PORT}, pid 4243`);
-  expect(refusal).toContain("attribution to this data directory was not confirmed");
+  expect(result.stderr).toContain(`HTTP port ${HTTP_PORT} is held by process 4243`);
+  expect(result.stderr).toContain("flair restart");
+}, 30_000);
+
+test("init uses its explicit HTTP bind over a conflicting lower-priority value", () => {
+  const { result, actions, events } = runPlain("explicit-bind");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(actions).toEqual(["install", "run"]);
+  expect(result.stdout).toContain("Flair initialized");
+  expect(events.filter(e => e.kind === "owner-dial").map(e => e.host)).toEqual(["127.0.0.1"]);
 }, 30_000);
 
 async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {

@@ -9,16 +9,17 @@ const CLI = pathToFileURL(join(ROOT, "dist/cli.js")).href;
 const INIT = pathToFileURL(join(ROOT, "dist/commands/init.js")).href;
 const SPAWN_ATTRIBUTION = pathToFileURL(join(ROOT, "dist/lib/init-spawn-attribution.js")).href;
 const TCP_PROBE = pathToFileURL(join(ROOT, "dist/lib/init-tcp-probe.js")).href;
+const OWNER = pathToFileURL(join(ROOT, "dist/lib/http-listener-owner.js")).href;
 const KEEP_ALIVE_CHILD = pathToFileURL(join(ROOT, "test/helpers/keepalive-with-parent.ts")).href;
 const STOP_CHILD_ON_EXIT = pathToFileURL(join(ROOT, "test/helpers/stop-child-on-exit.ts")).href;
 export const HTTP_PORT = 20991;
 export const OPS_PORT = 20990;
 const OWN_PID = 4242;
 
-type Scenario = "own" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
+type Scenario = "own" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
 
 interface Event {
-  kind: "probe" | "fetch" | "auth" | "tcp" | "closed" | "child-alive" | "stopped" | "attribution" | "relisten";
+  kind: "probe" | "fetch" | "auth" | "tcp" | "closed" | "child-alive" | "stopped" | "attribution" | "relisten" | "owner-dial";
   host?: string;
   port?: number;
   url?: string;
@@ -59,6 +60,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
     !/^(FLAIR_|HARPER_|HDB_|FABRIC_|ROOTPATH$)/.test(key),
   ));
   Object.assign(env, { HOME: home, USERPROFILE: home, FLAIR_ADMIN_PASS: "plain-attribution-password" });
+  if (scenario === "explicit-bind") env.FLAIR_HTTP_BIND = "192.0.2.10";
   const script = `
     import { mock } from "bun:test";
     import * as childProcess from "node:child_process";
@@ -171,6 +173,10 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       repointMainServiceUnit: () => ({ kind: "unchanged" }),
       proveAdminPassAgainstInstance: async () => ${authenticates ? "null" : JSON.stringify("injected credential rejection")},
       resolveInstanceServingPid: ${["own", "own-stopped", "own-stopped-real-free", "own-launchd", "foreign-launchd"].includes(scenario) ? `() => { log({ kind: "attribution" }); return ${OWN_PID}; }` : "fns.resolveInstanceServingPid"},
+      verifyHttpListenerOwnershipAfterStart: (port, dataDir, ownPid, opts) => {
+        log({ kind: "owner-dial", port, host: opts?.dial ? opts.dial.address : "none" });
+        return fns.verifyHttpListenerOwnershipAfterStart(port, dataDir, ownPid, opts);
+      },
     }) }));
     const stored = new Map();
     globalThis.fetch = async (url, options = {}) => {
@@ -186,15 +192,20 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       return new Response(JSON.stringify(stored.get(String(url)) ?? {}), { status: stored.has(String(url)) || /\\/health$/i.test(String(url)) ? 200 : 404 });
     };
     const { program, setOccupiedListenerLookupForTests } = await import(${JSON.stringify(CLI)});
+    if (${scenario === "explicit-bind"}) {
+      const owner = await import(${JSON.stringify(OWNER)});
+      owner.setHttpListenerOwnerReadForTests(() => ({ kind: "sockets", sockets: [{ port: ${HTTP_PORT}, pid: ownChild.pid, address: "127.0.0.1", family: 4 }] }));
+      owner.setHttpListenerOwnerConnectForTests(async () => "refused");
+    }
     setOccupiedListenerLookupForTests({
-      pids: (port) => { log({ kind: "probe", port }); if (relistened && port === ${HTTP_PORT}) return [${OWN_PID + 1}]; return running && ${scenario === "lsof-child"} ? [ownChild.pid] : running && ${scenario === "lsof-empty"} ? [] : running && ${scenario === "other-child"} ? [ownChild.pid + 1] : ${["own", "own-stopped", "own-stopped-real-free"].includes(scenario) ? `stopped ? [] : [${OWN_PID}]` : ["own-launchd", "foreign-launchd"].includes(scenario) ? `port === ${HTTP_PORT} ? [${scenario === "own-launchd" ? OWN_PID : OWN_PID + 1}] : []` : scenario === "free" ? "[]" : "null"}; },
+      pids: (port) => { log({ kind: "probe", port }); if (relistened && port === ${HTTP_PORT}) return [${OWN_PID + 1}]; return running && ${scenario === "lsof-child"} ? [ownChild.pid] : running && ${scenario === "lsof-empty"} ? [] : running && ${scenario === "other-child"} ? [ownChild.pid + 1] : ${["own", "own-stopped", "own-stopped-real-free"].includes(scenario) ? `stopped ? [] : [${OWN_PID}]` : ["own-launchd", "foreign-launchd"].includes(scenario) ? `port === ${HTTP_PORT} ? [${scenario === "own-launchd" ? OWN_PID : OWN_PID + 1}] : []` : scenario === "free" || scenario === "explicit-bind" ? "[]" : "null"}; },
       rootPath: () => ({ rootPath: null, environReadable: false }),
     });
     const realExit = process.exit;
     ${realProcessExit ? "" : `process.exit = code => { throw Object.assign(new Error("fixture exit"), { exitCode: code }); };`}
     try {
     await program.parseAsync(${JSON.stringify([
-      "init", ...(scenario === "real-decoy" || relisten ? ["--agent", "canary"] : []), "--port", String(HTTP_PORT), "--ops-port", String(OPS_PORT),
+      "init", ...(scenario === "real-decoy" || relisten ? ["--agent", "canary"] : []), ...(scenario === "explicit-bind" ? ["--http-bind", "0.0.0.0"] : []), "--port", String(HTTP_PORT), "--ops-port", String(OPS_PORT),
       "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md",
     ])}, { from: "user" });
     } catch (error) {
