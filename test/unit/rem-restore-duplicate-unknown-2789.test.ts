@@ -26,8 +26,8 @@ const CLI_PATH = join(import.meta.dirname ?? __dirname, "..", "..", "dist", "cli
 const AGENT_ID = "agent-a";
 const DUP_ID = "dup-row";
 const ENCODED = encodeRecordId(DUP_ID);
-// Long enough for every request the fixture answers to complete on a loaded host; the held first PUT still
-// expires at it.
+// Give answered requests more headroom on loaded hosts; the held first PUT
+// still expires at the request deadline.
 const DEADLINE_MS = 2_000;
 
 function runCli(args: string[], env: Record<string, string>): Promise<{ stdout: string; stderr: string; code: number | null }> {
