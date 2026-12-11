@@ -904,43 +904,68 @@ program
     // `effectivePort` is final, independently of the authenticated health and
     // roster checks so an HTTP 401 or 503 does not hide a foreign holder. This
     // read sends no credential and changes no configuration.
-    {
+    type HttpOwnerVerdict = Awaited<ReturnType<typeof decideHttpListenerOwner>>;
+    type HttpOwnerReading = { expected: ExpectedHttpOwnerPid; verdict: HttpOwnerVerdict | null };
+    const readHttpListenerOwner = async (): Promise<HttpOwnerReading> => {
       const expected = cli.resolveExpectedHttpOwnerPid(dataDir0, effectivePort);
+      if (expected.kind === "unverified") return { expected, verdict: null };
+      const verdict = await decideHttpListenerOwner(
+        { port: effectivePort },
+        HTTP_READINESS_DIAL,
+        expected.pid,
+      );
+      return { expected, verdict };
+    };
+    const printHttpListenerOwnerRow = (reading: HttpOwnerReading): number => {
+      const expected = reading.expected;
       if (expected.kind === "unverified") {
         console.log(`  ${render.icons.warn} HTTP listener owner: could not verify the process on HTTP port ${effectivePort} (${expected.reason})`);
-      } else {
-        const verdict = await decideHttpListenerOwner(
-          { port: effectivePort },
-          HTTP_READINESS_DIAL,
-          expected.pid,
-        );
-        const formatForeignSocket = (socket: ListenerSocket): string =>
-          `process ${socket.pid} at ${socket.address}:${socket.port}`;
-        if (verdict.kind === "own") {
-          if (verdict.foreign.length === 0) {
-            console.log(`  ${render.icons.ok} HTTP listener owner: this instance's Harper (pid ${verdict.pid}) owns port ${effectivePort}`);
-          } else {
-            console.log(`  ${render.icons.warn} HTTP listener owner: this instance's Harper (pid ${verdict.pid}) shares port ${effectivePort} with ${verdict.foreign.map(formatForeignSocket).join(", ")}`);
-          }
-        } else if (verdict.kind === "foreign") {
-          const holders = verdict.holderPids.map((pid) => {
-            const command = readProcessCommandLineAbsolute(pid);
-            return `process ${pid} (${command === null ? "command unavailable" : formatHolderCommand(command)})`;
-          }).join(", ");
-          console.log(`  ${render.icons.error} HTTP listener owner: HTTP port ${verdict.port} is held by ${holders}, not this instance's Harper (pid ${verdict.ownPid})`);
-          console.log(`     ${render.wrap(render.c.dim, "Fix:")} Stop that process or choose another port, then run 'flair restart'.`);
-          issues++;
-        } else if (verdict.kind === "no-listener") {
-          // Step 1 counts a Harper that is alive but not answering as an issue.
-          // Reaching this state after step 1 reached the port means the listener
-          // closed in between; this row reports it as a warning and does not count it.
-          console.log(`  ${render.icons.warn} HTTP listener owner: nothing is listening on HTTP port ${verdict.port}`);
-        } else {
-          console.log(`  ${render.icons.warn} HTTP listener owner: could not verify the process on HTTP port ${effectivePort} (${verdict.reason})`);
-          if (verdict.remedy) console.log(`     ${render.wrap(render.c.dim, "Fix:")} ${verdict.remedy}`);
-        }
+        return 0;
       }
+      const verdict = reading.verdict;
+      if (verdict === null) return 0;
+      const formatForeignSocket = (socket: ListenerSocket): string =>
+        `process ${socket.pid} at ${socket.address}:${socket.port}`;
+      let rowIssues = 0;
+      if (verdict.kind === "own") {
+        if (verdict.foreign.length === 0) {
+          console.log(`  ${render.icons.ok} HTTP listener owner: this instance's Harper (pid ${verdict.pid}) owns port ${effectivePort}`);
+        } else {
+          console.log(`  ${render.icons.warn} HTTP listener owner: this instance's Harper (pid ${verdict.pid}) shares port ${effectivePort} with ${verdict.foreign.map(formatForeignSocket).join(", ")}`);
+        }
+      } else if (verdict.kind === "foreign") {
+        const holders = verdict.holderPids.map((pid) => {
+          const command = readProcessCommandLineAbsolute(pid);
+          return `process ${pid} (${command === null ? "command unavailable" : formatHolderCommand(command)})`;
+        }).join(", ");
+        console.log(`  ${render.icons.error} HTTP listener owner: HTTP port ${verdict.port} is held by ${holders}, not this instance's Harper (pid ${verdict.ownPid})`);
+        console.log(`     ${render.wrap(render.c.dim, "Fix:")} Stop that process or choose another port, then run 'flair restart'.`);
+        rowIssues++;
+      } else if (verdict.kind === "no-listener") {
+        // Step 1 counts a Harper that is alive but not answering as an issue.
+        // Reaching this state after step 1 reached the port means the listener
+        // closed in between; this row reports it as a warning and does not count it.
+        console.log(`  ${render.icons.warn} HTTP listener owner: nothing is listening on HTTP port ${verdict.port}`);
+      } else {
+        console.log(`  ${render.icons.warn} HTTP listener owner: could not verify the process on HTTP port ${effectivePort} (${verdict.reason})`);
+        if (verdict.remedy) console.log(`     ${render.wrap(render.c.dim, "Fix:")} ${verdict.remedy}`);
+      }
+      return rowIssues;
+    };
+    // A --fix step below can restart or replace the process holding the port
+    // (the version restart, the launchd repair, the install-tree restart).
+    // Under --fix the row is held back and printed and counted after the last
+    // of those steps that ran, from a reading taken there; without --fix (or
+    // with --dry-run) no such step runs and the row prints here.
+    let httpOwnerRowFromFix = false;
+    let httpOwnerReading: HttpOwnerReading | null = null;
+    if (autoFix && !dryRun) {
+      httpOwnerReading = await readHttpListenerOwner();
+      httpOwnerRowFromFix = true;
+    } else {
+      issues += printHttpListenerOwnerRow(await readHttpListenerOwner());
     }
+    let httpOwnerRowMustReRead = false;
 
     // 1a. CLI ↔ running-server version handshake (flair#695 §B) — the
     // version TRIPLE: this CLI's own version (__pkgVersion, checked against
@@ -977,6 +1002,9 @@ program
           } else {
             try {
               const { execSync } = await import("node:child_process");
+              // flair#3378: a restart can replace the process holding the port,
+              // so the owner row is read again after it.
+              httpOwnerRowMustReRead = true;
               execSync(`${process.argv[0]} ${process.argv[1]} restart --port ${effectivePort}`, { stdio: "inherit" });
               console.log(`     ${render.icons.ok} Restarted onto ${__pkgVersion}`);
               fixed++;
@@ -2342,6 +2370,8 @@ program
       // longer hold: the Agent-roster and Agent-homes checks resolve the
       // credential again and, when one is available, verify the target again.
       if (repairResult.kind !== "no-op") servingProcessMayHaveChanged = true;
+      // flair#3378: a repair can replace the process holding the port.
+      if (repairResult.kind !== "no-op") httpOwnerRowMustReRead = true;
       switch (repairResult.kind) {
         case "no-op":
           console.log(`  ${render.icons.ok} ${repairResult.detail}`);
@@ -2431,6 +2461,7 @@ program
           // and, when one is available, verify the target again.
           restart: () => {
             servingProcessMayHaveChanged = true;
+            httpOwnerRowMustReRead = true;
             return cli.restartFlair(effectivePort, defaultDataDir());
           },
           rewriteFederation: (dry) => rewriteFederationSchedulerRuntime({ dryRun: dry }),
@@ -2438,6 +2469,16 @@ program
       );
       issues += treeSection.issues;
       fixed += treeSection.fixed;
+    }
+
+    // flair#3378: the version restart, the launchd repair and the install-tree
+    // restart above can each replace the process holding the probed HTTP port.
+    // Report the owner row now, after the last of them, from a reading taken
+    // here when one of them ran; otherwise report the reading taken before them
+    // (nothing could have changed it).
+    if (httpOwnerRowFromFix) {
+      const reading = httpOwnerRowMustReRead ? await readHttpListenerOwner() : httpOwnerReading;
+      if (reading !== null) issues += printHttpListenerOwnerRow(reading);
     }
 
     // 7a. Resolve which agent identities the two verified-read sections below

@@ -4,7 +4,8 @@
  * Drives the REAL `flair doctor` action through its `bindCli` seam. Doctor's row, the listener decision, rendering and issue accounting are real; the other bindings, every fetch, the `npm`, `npx` and `lsof` stubs on PATH and the listener-table and TCP-probe seams are fixtures. One test binds the real `resolveExpectedHttpOwnerPid` through `bindDoctorCli` against a real hdb.pid and identity record.
  * Isolation: HOME and cwd are a scratch directory, PATH holds those three stubs
  * and a link to the host's start-time tool (`getconf` on Linux, `ps` on macOS),
- * and every fetch is answered in this file.
+ * and every fetch is answered in this file. The fixture birth times come from the
+ * shared start-time reader, which needs that tool on PATH.
  */
 import { afterAll, afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -13,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DoctorCli } from "../../src/commands/doctor.ts";
 import { readProcessStartTimeMs } from "../../src/lib/process-start-time.ts";
+import { assessTreeDivergence, withRunningVersion, type TreeAssessment } from "../../src/lib/tree-divergence.ts";
 
 const home = mkdtempSync(join(tmpdir(), "flair-3324-doctor-"));
 const savedEnv = { ...process.env };
@@ -35,8 +37,9 @@ mkdirSync(bin);
 writeFileSync(join(bin, "npm"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 writeFileSync(join(bin, "npx"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 writeFileSync(join(bin, "lsof"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-// readProcessStartTimeMs asks getconf for the tick rate on Linux and ps for
-// the start time on macOS.
+// The fixture birth times are read with the shared start-time reader; with
+// PATH replaced by the stubs below it needs the host's start-time tool (getconf
+// on Linux, ps on macOS) linked in.
 if (process.platform === "linux") symlinkSync("/usr/bin/getconf", join(bin, "getconf"));
 else if (process.platform === "darwin") symlinkSync("/bin/ps", join(bin, "ps"));
 process.env.PATH = bin;
@@ -108,6 +111,14 @@ type Scenario = {
   livePid?: number;
   /** Use the real expected-pid function that src/cli.ts bound. */
   realBinding?: boolean;
+  /** A --fix step that changes who holds the port. */
+  fixStep?: "launchd-repair" | "version-restart" | "install-tree-restart";
+  /** What the fixture reads answer once that step has run. */
+  afterFix?: { sockets: Array<{ port: number; pid: number; address: string; family: 4 | 6 }>; expected: { kind: "verified"; pid: number } | { kind: "unverified"; reason: string } };
+  /** The version this CLI reports, when it differs from the one /Health answers. */
+  cliVersion?: string;
+  /** The version /Health answers with. */
+  healthVersion?: string;
   /** Make the listener-table seam return an unavailable read. */
   listenerUnavailable?: { reason: string; remedy: string };
   /** Put a directory at hdb.pid, so the path exists and every read of it fails. */
@@ -121,11 +132,61 @@ type Scenario = {
 let scenario: Scenario = { expected: { kind: "verified", pid: OWN }, sockets: [], connect: "refused" };
 let listenerReads = 0;
 let connectCalls = 0;
+let treeRestarted = false;
+let launchdRepaired = false;
+let versionRestarted = false;
+
+function applyAfterFix(): void {
+  if (scenario.afterFix === undefined) return;
+  scenario.sockets = scenario.afterFix.sockets;
+  scenario.expected = scenario.afterFix.expected;
+}
+
+// The version restart spawns `${process.argv[0]} ${process.argv[1]} restart`.
+// Replace only execSync so that spawn runs the fixture child processes; the
+// fixture restart records the step and changes what the reads answer.
+const actualChildProcess = await import("node:child_process");
+mock.module("node:child_process", () => ({
+  ...actualChildProcess,
+  execSync: (command: string) => {
+    if (/\brestart\b/.test(command)) {
+      versionRestarted = true;
+      applyAfterFix();
+    }
+    return "";
+  },
+}));
+
+const NEW_TREE = "/u/lib/node_modules/@tpsdev-ai/flair";
+const OLD_TREE = "/u/old/lib/node_modules/@tpsdev-ai/flair";
+function treeAssessment(state: "diverged" | "same"): TreeAssessment {
+  const dir = state === "same" ? NEW_TREE : OLD_TREE;
+  return withRunningVersion(
+    assessTreeDivergence({
+      cli: { dir: NEW_TREE, version: "0.61.0" },
+      serving: {
+        kind: "proven",
+        dir,
+        version: "0.61.0",
+        pid: 4242,
+        manager: "launchd",
+        unitName: "ai.tpsdev.flair.fixture3378",
+        unitPath: join(home, "Library", "LaunchAgents", "ai.tpsdev.flair.fixture3378.plist"),
+        unitNodeBin: null,
+        unitTree: dir,
+        dropInPaths: [],
+      },
+      currentNodeBin: "/n",
+      samePath: (a, b) => a === b,
+    }),
+    "0.61.0",
+  );
+}
 
 function bindings(): DoctorCli {
   return {
     api: async () => [],
-    assessInstallTree: () => ({ kind: "same" }),
+    assessInstallTree: () => treeAssessment(scenario.fixStep === "install-tree-restart" && !treeRestarted ? "diverged" : "same"),
     checkAgentRegistered: async () => ({ state: "unknown", detail: "fixture" }),
     classifyOpsSocketPosture: () => ({ flagged: false }),
     configPath: () => join(dataDir, "config.yml"),
@@ -138,16 +199,26 @@ function bindings(): DoctorCli {
     readHarperConfig: () => null,
     readPortFromConfig: () => FINAL,
     relativeTime: () => "now",
-    repairLaunchdManagement: async () => ({ kind: "no-op", reason: "already-managed", detail: "fixture" }),
-    repointMainServiceUnit: () => ({ kind: "no-op", detail: "fixture" }),
+    repairLaunchdManagement: async () => {
+      if (scenario.fixStep !== "launchd-repair" || launchdRepaired) {
+        return { kind: "no-op", reason: "already-managed", detail: "fixture: launchd already manages this instance" };
+      }
+      launchdRepaired = true;
+      applyAfterFix();
+      return { kind: "repaired", detail: "fixture: adopted the instance into launchd" };
+    },
+    repointMainServiceUnit: () => ({ kind: "repointed", detail: "fixture: re-pointed the unit" }),
     resolveExpectedHttpOwnerPid: fixtureResolve,
     resolveHttpPort: () => FINAL,
     verifyDoctorRosterInstance: async () => ({ kind: "not-run", reason: "fixture: no credential", remedy: "fixture remedy" }),
-    restartFlair: async () => {},
+    restartFlair: async () => {
+      treeRestarted = true;
+      applyAfterFix();
+    },
     resolveOpsPort: () => 0,
     verifyAuditLog: async () => ({ state: "skipped", reason: "fixture", detail: "fixture" }),
     verifySemanticSearch: async () => ({ state: "skipped", reason: "fixture", detail: "fixture" }),
-    __pkgVersion: "0.0.0",
+    __pkgVersion: scenario.cliVersion ?? "0.0.0",
   } as DoctorCli;
 }
 
@@ -172,6 +243,9 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
   }
   listenerReads = 0;
   connectCalls = 0;
+  treeRestarted = false;
+  launchdRepaired = false;
+  versionRestarted = false;
   owner.setHttpListenerOwnerReadForTests(() => {
     listenerReads++;
     return s.listenerUnavailable
@@ -203,7 +277,7 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.pathname === "/Health") {
         return s.healthy
-          ? Response.json({ ok: true, version: "0.0.0", searchReady: true, buildCommit: null, capabilities: [] })
+          ? Response.json({ ok: true, version: s.healthVersion ?? "0.0.0", searchReady: true, buildCommit: null, capabilities: [] })
           : new Response("unavailable", { status: 503 });
       }
       return new Response("not found", { status: 404 });
@@ -496,4 +570,72 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
       expect(r.exit).toBe(baseline.exit);
     }, 120_000);
   }
+
+  test("a fix step that replaces this instance's Harper with a foreign holder counts the FAIL from the reading after it", async () => {
+    const foreignPid = liveProcess();
+    const own: Scenario = { expected: { kind: "verified", pid: OWN }, sockets: [ownSocket], connect: "refused", fix: true };
+    const before = await runDoctor(own);
+    expect(before.output).toContain(`✓ HTTP listener owner: this instance's Harper (pid ${OWN}) owns port ${FINAL}`);
+    const r = await runDoctor({
+      ...own,
+      fixStep: "launchd-repair",
+      afterFix: { expected: { kind: "verified", pid: OWN }, sockets: [{ port: FINAL, pid: foreignPid, address: "127.0.0.1", family: 4 }] },
+    });
+    expect(r.output).toContain(`✗ HTTP listener owner: HTTP port ${FINAL} is held by process ${foreignPid}`);
+    expect(r.output).toContain(`not this instance's Harper (pid ${OWN})`);
+    expect(r.output).not.toContain(`✓ HTTP listener owner:`);
+    expect(issueCount(r.output)).toBe(issueCount(before.output) + 1);
+  }, 120_000);
+
+  test("a version restart that replaces the holder counts the FAIL from the reading after it", async () => {
+    const foreignPid = liveProcess();
+    const base = {
+      expected: { kind: "verified" as const, pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused" as const,
+      healthy: true,
+      cliVersion: "0.0.1",
+      healthVersion: "0.0.0",
+      fix: true,
+      fixStep: "version-restart" as const,
+    };
+    const kept = await runDoctor({ ...base, afterFix: { expected: base.expected, sockets: [ownSocket] } });
+    expect(kept.output).toContain("Version mismatch:");
+    expect(kept.output).toContain(`✓ HTTP listener owner: this instance's Harper (pid ${OWN}) owns port ${FINAL}`);
+    const swapped = await runDoctor({
+      ...base,
+      afterFix: { expected: base.expected, sockets: [{ port: FINAL, pid: foreignPid, address: "127.0.0.1", family: 4 }] },
+    });
+    expect(swapped.output).toContain(`✗ HTTP listener owner: HTTP port ${FINAL} is held by process ${foreignPid}`);
+    expect(swapped.output).not.toContain(`✓ HTTP listener owner:`);
+    expect(issueCount(swapped.output)).toBe(issueCount(kept.output) + 1);
+  }, 120_000);
+
+  test("a fix step that frees a foreign-held port for this instance's Harper drops the earlier FAIL from the count", async () => {
+    const foreignPid = liveProcess();
+    const held = {
+      expected: { kind: "verified" as const, pid: OWN },
+      sockets: [{ port: FINAL, pid: foreignPid, address: "127.0.0.1", family: 4 as const }],
+      connect: "refused" as const,
+      fix: true,
+      fixStep: "install-tree-restart" as const,
+    };
+    const stillHeld = await runDoctor({ ...held, afterFix: { expected: held.expected, sockets: held.sockets } });
+    expect(stillHeld.output).toContain(`✗ HTTP listener owner: HTTP port ${FINAL} is held by process ${foreignPid}`);
+    const freed = await runDoctor({ ...held, afterFix: { expected: held.expected, sockets: [ownSocket] } });
+    expect(freed.output).toContain(`✓ HTTP listener owner: this instance's Harper (pid ${OWN}) owns port ${FINAL}`);
+    expect(freed.output).not.toContain("✗ HTTP listener owner:");
+    expect(issueCount(freed.output)).toBe(issueCount(stillHeld.output) - 1);
+  }, 120_000);
+
+  test("without --fix, nothing can replace the holder and the row keeps its place and text", async () => {
+    const r = await runDoctor({ expected: { kind: "verified", pid: OWN }, sockets: [ownSocket], connect: "refused" });
+    const lines = r.output.split("\n");
+    const aliveIndex = lines.findIndex((line) => line.includes("Harper process alive"));
+    const versionIndex = lines.findIndex((line) => line.includes("Keys directory missing"));
+    const rowIndex = lines.indexOf(`  ✓ HTTP listener owner: this instance's Harper (pid ${OWN}) owns port ${FINAL}`);
+    expect(rowIndex).toBeGreaterThan(aliveIndex);
+    expect(versionIndex).toBeGreaterThan(rowIndex);
+    expect(lines.filter((line) => line.includes("HTTP listener owner:"))).toHaveLength(1);
+  }, 120_000);
 });
