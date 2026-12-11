@@ -3,8 +3,8 @@
  *
  * The local doctor check reports who holds its probed HTTP port. It may only
  * treat a pid as this instance's own after the read-only helper proves the
- * data directory safe, `hdb.pid` and the sidecar agree, the pid is alive with
- * the sidecar's birth time, and the sidecar records the probed port. The
+ * data directory safe, `hdb.pid` and the sidecar agree, the process's start
+ * time matches the sidecar's birth time, and the sidecar records the probed port. The
  * decision then follows the listener table and the tri-state TCP probe.
  */
 import { afterAll, afterEach, describe, expect, test } from "bun:test";

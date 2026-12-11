@@ -1,9 +1,10 @@
 /**
  * doctor-http-listener-owner-row-3324.test.ts — flair#3324 slice 3a.
  *
- * Drives the REAL `flair doctor` action through its `bindCli` seam. Doctor's row, the listener decision, rendering and issue accounting are real; the other bindings, every fetch, the PATH tools and the listener-table and TCP-probe seams are fixtures. One test binds the real `resolveExpectedHttpOwnerPid` through `bindDoctorCli` against a real hdb.pid and identity record.
- * Isolation: HOME and cwd are a scratch directory, PATH holds only stubs, and
- * every fetch is answered in this file.
+ * Drives the REAL `flair doctor` action through its `bindCli` seam. Doctor's row, the listener decision, rendering and issue accounting are real; the other bindings, every fetch, the `npm`, `npx` and `lsof` stubs on PATH and the listener-table and TCP-probe seams are fixtures. One test binds the real `resolveExpectedHttpOwnerPid` through `bindDoctorCli` against a real hdb.pid and identity record.
+ * Isolation: HOME and cwd are a scratch directory, PATH holds those three stubs
+ * and a link to the real `getconf` (the Linux start-time reader asks it for the
+ * tick rate), and every fetch is answered in this file.
  */
 import { afterAll, afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
