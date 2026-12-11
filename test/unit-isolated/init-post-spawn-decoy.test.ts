@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
 import { EXISTING_SIDECAR, HTTP_PORT, OPS_PORT, runPlain } from "../helpers/init-plain-attribution-fixture.ts";
@@ -57,6 +57,16 @@ test("init publishes after a rejecting health wait and the health error is what 
   const pidfilePid = Number(readFileSync(join(dataDir, "hdb.pid"), "utf-8").trim());
   expect(record.pid).toBe(pidfilePid);
   expect(record.port).toBe(HTTP_PORT);
+  expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
+}, 30_000);
+
+test("init publishes nothing when the spawned child exits during the health wait", () => {
+  const { result, home } = runPlain("sidecar-health-reject-exit");
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stderr).toContain("fixture health rejection");
+  expect(result.stderr).not.toContain("fixture publication failure");
+  const dataDir = join(home, ".flair", "data");
+  expect(existsSync(join(dataDir, "flair-daemon.json"))).toBe(false);
   expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
 }, 30_000);
 

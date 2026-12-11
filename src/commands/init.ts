@@ -1435,8 +1435,8 @@ addAdminPassOptions(
       } finally {
         // The final attempt runs when health rejects too, restricted to the
         // child this init spawned; a publication failure must not mask the
-        // health error.
-        if (ownChild?.pid) {
+        // health error. A child that has exited publishes nothing.
+        if (ownChild?.pid && !ownChild.exited && ownChild.exitCode == null && ownChild.signalCode == null) {
           try { writeDaemonSidecar(dataDir, ownChild.pid, httpPort); } catch { /* never mask a health error */ }
         }
       }

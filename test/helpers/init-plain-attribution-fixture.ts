@@ -17,7 +17,7 @@ export const HTTP_PORT = 20991;
 export const OPS_PORT = 20990;
 const OWN_PID = 4242;
 
-type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "sidecar-health-reject" | "sidecar-health-reject-throw" | "own" | "own-sidecar" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
+type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "sidecar-health-reject" | "sidecar-health-reject-exit" | "sidecar-health-reject-throw" | "own" | "own-sidecar" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
 
 export const EXISTING_SIDECAR = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
 
@@ -30,7 +30,8 @@ interface Event {
 
 function preparePlain(scenario: Scenario, probePort: number, authenticates: boolean, watch: boolean, options: { writePidFile?: boolean; realProcessExit?: boolean; selfMonitor?: boolean } = {}) {
   const requested = scenario;
-  const healthReject = requested === "sidecar-health-reject" || requested === "sidecar-health-reject-throw";
+  const healthReject = requested === "sidecar-health-reject" || requested === "sidecar-health-reject-throw" || requested === "sidecar-health-reject-exit";
+  const childExitsInHealthWait = requested === "sidecar-health-reject-exit";
   const publishThrows = requested === "sidecar-health-reject-throw";
   const ownSidecar = requested === "own-sidecar";
   // These scenarios reuse an existing structural scenario; `requested` keeps
@@ -196,6 +197,8 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       proveAdminPassAgainstInstance: async () => ${authenticates ? "null" : JSON.stringify("injected credential rejection")},
       ${healthReject ? `waitForHealth: async () => {
         writeFileSync(join(childRootPath, "hdb.pid"), String(ownChild.pid), { mode: 0o600 });
+        ${childExitsInHealthWait ? `ownChild.exitCode = 0;
+        ownChild.emit("exit", 0, null);` : ""}
         throw new Error("fixture health rejection");
       },` : ""}
       ${publishThrows ? `writeDaemonSidecar: (() => {

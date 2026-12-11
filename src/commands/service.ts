@@ -705,8 +705,8 @@ program
         await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
       } finally {
         // The final attempt runs when health rejects too; a publication failure
-        // must not mask the health error.
-        if (proc.pid) {
+        // must not mask the health error. A child that has exited publishes nothing.
+        if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
           try { writeDaemonSidecar(dataDir, proc.pid, port); } catch { /* never mask a health error */ }
         }
       }
