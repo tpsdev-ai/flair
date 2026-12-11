@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import * as childProcess from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Command } from "commander";
 import { tempDir } from "../helpers/temp-dir.ts";
 
 const SPAWNED = 4242;
+/** The mocked spawn pid; a test may replace it with a pid whose birth is readable. */
+const spawnState = { pid: SPAWNED };
 mock.module("node:child_process", () => ({
   ...childProcess,
-  spawn: () => ({ pid: SPAWNED, unref() {}, exitCode: null, exitCodeSignal: null }),
+  spawn: () => ({ pid: spawnState.pid, unref() {}, exitCode: null, exitCodeSignal: null }),
 }));
 
 const { startFlairDirect, restartFlair } = await import("../../src/cli.ts");
@@ -28,6 +30,7 @@ beforeEach(() => {
   process.env.FLAIR_HTTP_BIND = "127.0.0.1";
 });
 afterEach(() => {
+  spawnState.pid = SPAWNED;
   globalThis.fetch = savedFetch;
   setHttpListenerOwnerReadForTests(null);
   setHttpListenerOwnerConnectForTests(null);
@@ -313,6 +316,58 @@ test("an unreadable listener table prints one line on stderr and the start conti
     rmSync(home, { recursive: true, force: true });
   }
   expect(errors.filter((line) => line.includes("Could not verify"))).toHaveLength(1);
+}, 20_000);
+
+test("startFlairDirect publishes only once the health wait introduces hdb.pid, using the kernel birth", async () => {
+  spawnState.pid = process.pid;
+  const home = tempDir("owner-sidecar");
+  const dataDir = join(home, ".flair", "data");
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const prior = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
+  writeFileSync(join(dataDir, "flair-daemon.json"), prior);
+  const port = 19943;
+  let introduced = false;
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    if (!introduced && /\/health$/i.test(String(url))) {
+      introduced = true;
+      writeFileSync(join(dataDir, "hdb.pid"), `${process.pid}\n`, { mode: 0o600 });
+    }
+    return new Response("", { status: 200 });
+  }) as unknown as typeof fetch;
+  setHttpListenerOwnerReadForTests(() => socketsOn(port, process.pid));
+  setHttpListenerOwnerConnectForTests(async () => "refused");
+  try {
+    await expect(startFlairDirect(port, dataDir)).resolves.toBe(process.pid);
+    const sidecar = cli.readSidecar(dataDir);
+    expect(sidecar).toMatchObject({ kind: "present", pid: process.pid, port });
+    if (sidecar.kind !== "present") throw new Error("no sidecar");
+    expect(sidecar.startTimeMs).toBeGreaterThan(Date.now() - process.uptime() * 1000 - 5_000);
+    expect(sidecar.startTimeMs).toBeLessThanOrEqual(Date.now());
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("startFlairDirect with an unreadable birth keeps the prior record and leaves no temp", async () => {
+  const unreadablePid = 999_999_999;
+  spawnState.pid = unreadablePid;
+  const home = tempDir("owner-sidecar-unknown-birth");
+  const dataDir = join(home, ".flair", "data");
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dataDir, "hdb.pid"), `${unreadablePid}\n`, { mode: 0o600 });
+  const prior = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
+  writeFileSync(join(dataDir, "flair-daemon.json"), prior);
+  const port = 19944;
+  globalThis.fetch = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
+  setHttpListenerOwnerReadForTests(() => socketsOn(port, unreadablePid));
+  setHttpListenerOwnerConnectForTests(async () => "refused");
+  try {
+    await expect(startFlairDirect(port, dataDir)).resolves.toBe(unreadablePid);
+    expect(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8")).toBe(prior);
+    expect(readdirSync(dataDir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 }, 20_000);
 
 test("restartFlair wires the owner check into the systemd after-health step", async () => {

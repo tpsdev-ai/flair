@@ -1419,7 +1419,9 @@ addAdminPassOptions(
           proc.unref();
           // flair#1454: write the identity sidecar immediately after spawn so
           // `flair stop` and `flair status` can classify this daemon's state
-          // without lsof. Same call as startFlairProcess() uses.
+          // without lsof. It binds only once hdb.pid names this child and the
+          // kernel birth is readable; the final attempt below covers the
+          // spawn-to-pidfile window.
           if (proc.pid) writeDaemonSidecar(dataDir, proc.pid, httpPort);
         }
       }
@@ -1427,8 +1429,17 @@ addAdminPassOptions(
 
     if (!opts.skipStart) {
       console.log("Waiting for Harper health check...");
-      await waitForHealth(httpPort, adminUser, adminPass, STARTUP_TIMEOUT_MS,
-        () => attributeBeforeCredential(httpPort, httpBind.host));
+      try {
+        await waitForHealth(httpPort, adminUser, adminPass, STARTUP_TIMEOUT_MS,
+          () => attributeBeforeCredential(httpPort, httpBind.host));
+      } finally {
+        // The final attempt runs when health rejects too, restricted to the
+        // child this init spawned; a publication failure must not mask the
+        // health error.
+        if (ownChild?.pid) {
+          try { writeDaemonSidecar(dataDir, ownChild.pid, httpPort); } catch { /* never mask a health error */ }
+        }
+      }
       await verifyHttpListenerOwnershipAfterStart(httpPort, dataDir, ownChild?.pid ?? recordedHttpOwnerPid(dataDir), {
         dial: readinessDial(httpBind.host),
       });

@@ -1,0 +1,289 @@
+/**
+ * The one publication primitive for `flair-daemon.json` (flair#3370).
+ *
+ * Every CLI writer goes through `publishDaemonSidecar`. It binds the record to
+ * the named pid's kernel birth time — read here, never supplied by the caller —
+ * and to a fresh O_NOFOLLOW read of `hdb.pid` taken immediately before the
+ * rename that commits the record. A refused attempt creates nothing, renames
+ * nothing and leaves the previous sidecar bytes in place.
+ *
+ * The record is `JSON.stringify({ pid, startTimeMs, port, flairVersion },
+ * null, 2) + "\n"`. There is no provenance field, no incumbent-validity veto,
+ * no generation comparison and no lock: the fresh `hdb.pid` read decides.
+ */
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  constants as fsConstants,
+  fchmodSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import { join } from "node:path";
+import { readProcessStartTimeMs } from "./process-start-time.js";
+
+export const DAEMON_SIDECAR_FILENAME = "flair-daemon.json";
+export const DAEMON_PIDFILE_NAME = "hdb.pid";
+
+const TEMP_PREFIX = `.${DAEMON_SIDECAR_FILENAME}.`;
+const TEMP_SUFFIX = ".tmp";
+/** The temp inode is created once, exclusively, and never followed. */
+const TEMP_OPEN_FLAGS = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
+const PIDFILE_OPEN_FLAGS = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
+const SIDECAR_MODE = 0o600;
+
+export type DaemonSidecarFailureStage = "data-dir" | "birth" | "temp-open" | "temp-write" | "pidfile" | "rename";
+
+export type DaemonSidecarPublication =
+  | { published: true; pid: number; startTimeMs: number; port: number }
+  | { published: false; stage: DaemonSidecarFailureStage; reason: string };
+
+/** Filesystem seams; tests drive real publication through these. */
+export interface DaemonSidecarIo {
+  realpath: (path: string) => string;
+  lstat: (path: string) => { isSymbolicLink(): boolean; mode: number };
+  stat: (path: string) => { mode: number };
+  open: (path: string, flags: number, mode?: number) => number;
+  write: (fd: number, data: Uint8Array) => number;
+  fchmod: (fd: number, mode: number) => void;
+  fsync: (fd: number) => void;
+  close: (fd: number) => void;
+  read: (fd: number) => string;
+  rename: (from: string, to: string) => void;
+  unlink: (path: string) => void;
+  /** Attempt-specific temp discriminator. */
+  tempTag: () => string;
+}
+
+export interface PublishDaemonSidecarOptions {
+  flairVersion: string;
+  /** Kernel birth reader for the named pid. Defaults to the production reader. */
+  readStartTime?: (pid: number) => number | null;
+  io?: Partial<DaemonSidecarIo>;
+}
+
+function defaultIo(): DaemonSidecarIo {
+  return {
+    realpath: (path) => realpathSync(path),
+    lstat: (path) => lstatSync(path),
+    stat: (path) => statSync(path),
+    open: (path, flags, mode) => openSync(path, flags, mode),
+    write: (fd, data) => writeSync(fd, data),
+    fchmod: (fd, mode) => fchmodSync(fd, mode),
+    fsync: (fd) => fsyncSync(fd),
+    close: (fd) => closeSync(fd),
+    read: (fd) => readFileSync(fd, "utf-8"),
+    rename: (from, to) => renameSync(from, to),
+    unlink: (path) => unlinkSync(path),
+    tempTag: () => `${process.pid}.${randomBytes(4).toString("hex")}`,
+  };
+}
+
+function failureReason(err: unknown): string {
+  const code = (err as { code?: unknown })?.code;
+  if (typeof code === "string" && code.length > 0) return code;
+  const message = (err as { message?: unknown })?.message;
+  return typeof message === "string" && message.length > 0 ? message : String(err);
+}
+
+function refuse(stage: DaemonSidecarFailureStage, reason: string): DaemonSidecarPublication {
+  return { published: false, stage, reason };
+}
+
+/** Remove only the temp this attempt created; an unowned candidate is never touched. */
+function discardOwnedTemp(io: DaemonSidecarIo, tempPath: string): void {
+  try {
+    io.unlink(tempPath);
+  } catch {
+    // Already gone, or not ours to remove any more.
+  }
+}
+
+function writeAll(io: DaemonSidecarIo, fd: number, bytes: Uint8Array): void {
+  let offset = 0;
+  while (offset < bytes.length) {
+    const written = io.write(fd, bytes.subarray(offset));
+    if (!Number.isInteger(written) || written <= 0) {
+      throw new Error("the sidecar temp accepted no bytes");
+    }
+    offset += written;
+  }
+}
+
+/**
+ * Publish `flair-daemon.json` for `pid` on `port`, or refuse and leave the
+ * previous record alone. Never throws: every failure is a returned result.
+ */
+export function publishDaemonSidecar(
+  dataDir: string,
+  pid: number,
+  port: number,
+  options: PublishDaemonSidecarOptions,
+): DaemonSidecarPublication {
+  const { io, readStartTime } = resolveOptions(options);
+
+  try {
+    return publish(dataDir, pid, port, io, readStartTime, options.flairVersion);
+  } catch (err) {
+    // A seam or an unexpected filesystem error: report it, never crash a start
+    // path that must preserve its own error.
+    return refuse("temp-write", `the daemon sidecar was not published: ${failureReason(err)}`);
+  }
+}
+
+function resolveOptions(options: PublishDaemonSidecarOptions): {
+  io: DaemonSidecarIo;
+  readStartTime: (pid: number) => number | null;
+} {
+  return {
+    io: { ...defaultIo(), ...options.io },
+    readStartTime: options.readStartTime ?? readProcessStartTimeMs,
+  };
+}
+
+function publish(
+  dataDir: string,
+  pid: number,
+  port: number,
+  io: DaemonSidecarIo,
+  readStartTime: (pid: number) => number | null,
+  flairVersion: string,
+): DaemonSidecarPublication {
+  // The leaf is never a symlink: a symlinked data directory is refused, not
+  // resolved. A symlinked PARENT is resolved by realpath below.
+  let leaf: { isSymbolicLink(): boolean };
+  try {
+    leaf = io.lstat(dataDir);
+  } catch (err) {
+    return refuse("data-dir", `data directory ${dataDir} could not be inspected (${failureReason(err)})`);
+  }
+  if (leaf.isSymbolicLink()) {
+    return refuse("data-dir", `data directory ${dataDir} is a symbolic link — refusing to publish the daemon sidecar`);
+  }
+
+  let canonical: string;
+  try {
+    canonical = io.realpath(dataDir);
+  } catch (err) {
+    return refuse("data-dir", `data directory ${dataDir} could not be resolved (${failureReason(err)})`);
+  }
+
+  let dirStat: { mode: number };
+  try {
+    dirStat = io.stat(canonical);
+  } catch (err) {
+    return refuse("data-dir", `data directory ${canonical} could not be read (${failureReason(err)})`);
+  }
+  if ((dirStat.mode & 0o022) !== 0) {
+    return refuse("data-dir", `data directory ${canonical} is group- or world-writable — refusing to publish the daemon sidecar`);
+  }
+
+  // Bind the record to the kernel's birth time for this pid; a caller-supplied
+  // timestamp is never trusted and `Date.now()` is never a substitute.
+  let startTimeMs: number | null;
+  try {
+    startTimeMs = readStartTime(pid);
+  } catch {
+    startTimeMs = null;
+  }
+  if (startTimeMs === null) {
+    return refuse("birth", `could not read the start time of process ${pid}`);
+  }
+
+  const payload = JSON.stringify({ pid, startTimeMs, port, flairVersion }, null, 2) + "\n";
+  const bytes = Buffer.from(payload, "utf-8");
+  const tempPath = join(canonical, `${TEMP_PREFIX}${io.tempTag()}${TEMP_SUFFIX}`);
+
+  let fd: number;
+  try {
+    fd = io.open(tempPath, TEMP_OPEN_FLAGS, SIDECAR_MODE);
+  } catch (err) {
+    // No fallback write, and the candidate (which this attempt did not create)
+    // is left exactly as it was found.
+    return refuse("temp-open", `could not create the sidecar temp ${tempPath} (${failureReason(err)})`);
+  }
+
+  try {
+    writeAll(io, fd, bytes);
+  } catch (err) {
+    closeQuietly(io, fd);
+    discardOwnedTemp(io, tempPath);
+    return refuse("temp-write", `could not write the sidecar temp ${tempPath} (${failureReason(err)})`);
+  }
+  try {
+    // O_CREAT's mode is masked by the umask; the fd's mode is set exactly.
+    io.fchmod(fd, SIDECAR_MODE);
+  } catch (err) {
+    closeQuietly(io, fd);
+    discardOwnedTemp(io, tempPath);
+    return refuse("temp-write", `could not set the sidecar mode on ${tempPath} (${failureReason(err)})`);
+  }
+  try {
+    io.fsync(fd);
+  } catch (err) {
+    closeQuietly(io, fd);
+    discardOwnedTemp(io, tempPath);
+    return refuse("temp-write", `could not flush the sidecar temp ${tempPath} (${failureReason(err)})`);
+  }
+  try {
+    io.close(fd);
+  } catch (err) {
+    discardOwnedTemp(io, tempPath);
+    return refuse("temp-write", `could not close the sidecar temp ${tempPath} (${failureReason(err)})`);
+  }
+
+  // Fresh read of hdb.pid, immediately before the commit. A missing, unreadable,
+  // malformed, symlinked or disagreeing pidfile cancels the rename.
+  const pidfilePath = join(canonical, DAEMON_PIDFILE_NAME);
+  let pidFd: number;
+  try {
+    pidFd = io.open(pidfilePath, PIDFILE_OPEN_FLAGS);
+  } catch (err) {
+    discardOwnedTemp(io, tempPath);
+    return refuse("pidfile", `could not read ${pidfilePath} (${failureReason(err)})`);
+  }
+  let content: string;
+  try {
+    content = io.read(pidFd);
+  } catch (err) {
+    closeQuietly(io, pidFd);
+    discardOwnedTemp(io, tempPath);
+    return refuse("pidfile", `could not read ${pidfilePath} (${failureReason(err)})`);
+  }
+  closeQuietly(io, pidFd);
+
+  const named = Number(content.trim());
+  if (!Number.isInteger(named) || named <= 0) {
+    discardOwnedTemp(io, tempPath);
+    return refuse("pidfile", `${pidfilePath} does not contain a valid pid`);
+  }
+  if (named !== pid) {
+    discardOwnedTemp(io, tempPath);
+    return refuse("pidfile", `${pidfilePath} names process ${named}, not ${pid}`);
+  }
+
+  // The rename is the commit.
+  try {
+    io.rename(tempPath, join(canonical, DAEMON_SIDECAR_FILENAME));
+  } catch (err) {
+    discardOwnedTemp(io, tempPath);
+    return refuse("rename", `could not publish the daemon sidecar (${failureReason(err)})`);
+  }
+
+  return { published: true, pid, startTimeMs, port };
+}
+
+function closeQuietly(io: DaemonSidecarIo, fd: number): void {
+  try {
+    io.close(fd);
+  } catch {
+    // Already closed.
+  }
+}

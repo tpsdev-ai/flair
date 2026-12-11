@@ -270,6 +270,7 @@ import {
   type InstanceMatch,
 } from "./lib/daemon-liveness.js";
 import { readProcessStartSecondMs, readProcessStartTimeMs } from "./lib/process-start-time.js";
+import { publishDaemonSidecar, type DaemonSidecarPublication } from "./lib/daemon-sidecar.js";
 import { readInitListenerRootPath } from "./lib/init-listener-environ.js";
 import {
   listenerFromLookup,
@@ -6052,17 +6053,13 @@ export async function gatherDaemonEvidence(port: number, dataDir: string): Promi
       portOwner,
       instanceMatch,
     })) {
-      const startTimeMs = readProcessStartTimeMs(pid);
-      if (startTimeMs !== null) {
-        try {
-          writeDaemonSidecar(dataDir, pid, port, startTimeMs);
-          // Re-read: now that the sidecar exists, classify through the normal path.
-          sidecar = readSidecar(dataDir);
-        } catch {
-          // Self-heal is best-effort. If the write fails (e.g. read-only dataDir),
-          // we proceed with sidecar === absent and fall through to DISAGREEMENT
-          // — the same outcome as before the self-heal path, so no regression.
-        }
+      const publication = writeDaemonSidecar(dataDir, pid, port);
+      if (publication.published) {
+        // Re-read only after a successful publication; a refused attempt left
+        // the prior record and this call's existing local evidence intact.
+        // Self-heal stays best-effort: sidecar === absent falls through to
+        // DISAGREEMENT, as before the adoption writer existed.
+        sidecar = readSidecar(dataDir);
       }
     }
   }
@@ -6076,31 +6073,22 @@ export async function gatherDaemonEvidence(port: number, dataDir: string): Promi
 }
 
 /**
- * Write the identity sidecar atomically (temp + rename) for direct starts,
- * confirmed managed starts, or self-heal (flair#1454 decision 3).
- * `startTimeMs` defaults to `Date.now()` for a fresh direct spawn.
+ * CLI adapter over the shared publication primitive (flair#3370). Direct
+ * starts, confirmed managed starts, init's spawned child, managed-start
+ * recording and the adoption writer all publish through here.
  *
- * Managed start and self-heal callers pass the live process's actual start time (from
- * readProcessStartTimeMs) so the sidecar records an accurate epoch, not a
- * wall-clock approximation. Note: in the self-heal path the ±2s start-time
- * check in verifyIdentity is NOT what prevents recycled-pid adoption —
- * that guard is the flair-identified /Health probe plus the pid→port bind
- * (flair#1478) that the self-heal caller already required before reaching
- * this point. The start time is recorded faithfully for forward
- * compatibility and audit, not as a security gate here.
+ * The adapter supplies the package version; the primitive reads the named
+ * pid's kernel birth time itself and never accepts a caller-supplied
+ * timestamp. A refusal is returned, not thrown, so a health error or an
+ * existing local verdict is never masked.
  */
-function writeDaemonSidecar(dataDir: string, pid: number, port: number, startTimeMs = Date.now()): void {
-  const sidecar = { pid, startTimeMs, port, flairVersion: __pkgVersion };
-  const tmpPath = join(dataDir, `.flair-daemon.json.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  // Write with mode 0600 so the tmp file is never world-readable (flair#1454
-  // decision 6 — same posture as admin-pass and key material).
-  writeFileSync(tmpPath, JSON.stringify(sidecar, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
-  const finalPath = join(dataDir, "flair-daemon.json");
-  renameSync(tmpPath, finalPath);
-  // Re-assert 0600 after the rename: rename preserves the tmp permissions but
-  // a pre-existing file at the destination retains its original mode on some
-  // kernels. An explicit chmod is the only guarantee (flair#1454 decision 6).
-  chmodSync(finalPath, 0o600);
+function writeDaemonSidecar(
+  dataDir: string,
+  pid: number,
+  port: number,
+  readStartTime: (pid: number) => number | null = readProcessStartTimeMs,
+): DaemonSidecarPublication {
+  return publishDaemonSidecar(dataDir, pid, port, { flairVersion: __pkgVersion, readStartTime });
 }
 
 /**
@@ -6871,10 +6859,10 @@ export async function recordManagedStartSidecar(
     probeHealth?: (port: number) => Promise<HealthResult>;
     servingPid?: (dataDir: string, port: number) => number | null;
     readStartTime?: (pid: number) => number | null;
-    write?: (dataDir: string, pid: number, port: number, startTimeMs: number) => void;
+    write?: (dataDir: string, pid: number, port: number, readStartTime?: (pid: number) => number | null) => DaemonSidecarPublication;
     warn?: (line: string) => void;
   } = {},
-): Promise<{ recorded: true; pid: number; detail: string } | { recorded: false; confirmation: ManagedStartConfirmation; detail: string }> {
+): Promise<{ recorded: true; pid: number; detail: string } | { recorded: false; confirmation: ManagedStartConfirmation; detail: string; reason?: string }> {
   const warn = deps.warn ?? ((line: string) => console.error(line));
   const timeoutMs = deps.timeoutMs ?? STARTUP_TIMEOUT_MS;
   try {
@@ -6945,7 +6933,12 @@ export async function recordManagedStartSidecar(
     warn(`⚠️  ${detail}`);
     return { recorded: false, confirmation: "flair", detail };
   }
-  (deps.write ?? writeDaemonSidecar)(dataDir, job.pid, port, startTimeMs);
+  const publication = (deps.write ?? writeDaemonSidecar)(dataDir, job.pid, port, deps.readStartTime);
+  if (publication.published === false) {
+    const detail = `the identity sidecar for launchd job ${label}'s process ${job.pid} was not published (${publication.reason})`;
+    warn(`⚠️  ${detail}`);
+    return { recorded: false, confirmation: "flair", detail, reason: publication.reason };
+  }
   return { recorded: true, pid: job.pid, detail: `launchd job ${label} is running as process ${job.pid}` };
 }
 
@@ -9181,11 +9174,19 @@ export async function startFlairDirect(port: number, dataDir: string): Promise<n
   });
   proc.unref();
 
-  // Identity sidecar immediately after spawn (flair#1454 decision 3), before
-  // waitForHealth so startTimeMs stays within the ±2s tolerance.
+  // Identity sidecar immediately after spawn (flair#1454 decision 3): the
+  // attempt succeeds only once hdb.pid names this pid and its birth is known.
   if (proc.pid) writeDaemonSidecar(dataDir, proc.pid, port);
 
-  await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+  try {
+    await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+  } finally {
+    // The final attempt runs when health rejects too; a publication failure
+    // must not mask the health error.
+    if (proc.pid) {
+      try { writeDaemonSidecar(dataDir, proc.pid, port); } catch { /* never mask a health error */ }
+    }
+  }
   await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
   readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture across restart/upgrade
   stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version

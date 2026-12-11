@@ -10,16 +10,17 @@ const INIT = pathToFileURL(join(ROOT, "dist/commands/init.js")).href;
 const SPAWN_ATTRIBUTION = pathToFileURL(join(ROOT, "dist/lib/init-spawn-attribution.js")).href;
 const TCP_PROBE = pathToFileURL(join(ROOT, "dist/lib/init-tcp-probe.js")).href;
 const OWNER = pathToFileURL(join(ROOT, "dist/lib/http-listener-owner.js")).href;
+const PROCESS_START_TIME = pathToFileURL(join(ROOT, "dist/lib/process-start-time.js")).href;
 const KEEP_ALIVE_CHILD = pathToFileURL(join(ROOT, "test/helpers/keepalive-with-parent.ts")).href;
 const STOP_CHILD_ON_EXIT = pathToFileURL(join(ROOT, "test/helpers/stop-child-on-exit.ts")).href;
 export const HTTP_PORT = 20991;
 export const OPS_PORT = 20990;
 const OWN_PID = 4242;
 
-type Scenario = "own" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
+type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "own" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
 
 interface Event {
-  kind: "probe" | "fetch" | "auth" | "tcp" | "closed" | "child-alive" | "stopped" | "attribution" | "relisten" | "owner-dial";
+  kind: "probe" | "fetch" | "auth" | "tcp" | "closed" | "child-alive" | "stopped" | "attribution" | "relisten" | "owner-dial" | "pidfile";
   host?: string;
   port?: number;
   url?: string;
@@ -75,6 +76,9 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
     let running = false;
     let ownChild;
     let decoy;
+    let childRootPath = "";
+    let pidfileStaged = false;
+    const priorSidecar = ${JSON.stringify(`${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`)};
     const realFetch = globalThis.fetch;
     let installed = false;
     let stopped = false;
@@ -133,6 +137,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
         writeFileSync(join(options.env.ROOTPATH, "harper-config.yaml"), "rootPath: " + options.env.ROOTPATH + "\\n");
         queueMicrotask(() => proc.emit("exit", 0));
       } else if (args[1] === "run") {
+        childRootPath = options.env.ROOTPATH;
         ownChild = realSpawn(process.execPath, ["--eval", ${selfMonitor ? "keepAliveChildScript(process.pid)" : JSON.stringify("setInterval(() => {}, 1000)")}], { detached: true, stdio: "ignore", env: options.env });
         if (${writePidFile}) writeFileSync(${JSON.stringify(keepAlivePidFile)}, String(ownChild.pid));
         if (ownChild.pid) stopChildOnExit(ownChild.pid);
@@ -165,6 +170,10 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       return proc;
     } }));
     if (${["root-mismatch", "root-missing"].includes(scenario)}) mock.module(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/init-listener-environ.js")).href)}, () => ({ readInitListenerRootPath: () => ({ environReadable: true, rootPath: ${scenario === "root-missing" ? "null" : '"/other/data"'} }) }));
+    if (${scenario === "sidecar-unknown-birth"}) {
+      const startTime = await import(${JSON.stringify(PROCESS_START_TIME)});
+      mock.module(${JSON.stringify(PROCESS_START_TIME)}, () => ({ ...startTime, readProcessStartTimeMs: () => null }));
+    }
     const init = await import(${JSON.stringify(INIT)});
     const bindCli = init.bindCli;
     mock.module(${JSON.stringify(INIT)}, () => ({ ...init, bindCli: fns => bindCli({ ...fns,
@@ -180,6 +189,12 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
     }) }));
     const stored = new Map();
     globalThis.fetch = async (url, options = {}) => {
+      if (running && ${["sidecar-publish", "sidecar-unknown-birth"].includes(scenario)} && !pidfileStaged && /\\/health$/i.test(String(url))) {
+        pidfileStaged = true;
+        if (${scenario === "sidecar-unknown-birth"}) writeFileSync(join(childRootPath, "flair-daemon.json"), priorSidecar);
+        writeFileSync(join(childRootPath, "hdb.pid"), String(ownChild.pid), { mode: 0o600 });
+        log({ kind: "pidfile" });
+      }
       if (running && ${scenario === "real-decoy"} && String(url).includes(":" + ${probePort} + "/")) return realFetch(url, options);
       const authorized = new Headers(options.headers).get("Authorization") !== null;
       log({ kind: authorized ? "auth" : "fetch", url: String(url) });

@@ -1,4 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
 import { HTTP_PORT, OPS_PORT, runPlain } from "../helpers/init-plain-attribution-fixture.ts";
 
@@ -16,3 +18,31 @@ for (const port of [HTTP_PORT, OPS_PORT]) {
     expect(events.some(e => e.kind === "auth" && e.url?.includes(`:${port}/`))).toBe(false);
   }, 30_000);
 }
+
+test("init publishes one sidecar record after hdb.pid appears during the health wait", () => {
+  const { result, home, events, actions } = runPlain("sidecar-publish");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(actions).toEqual(["install", "run"]);
+  expect(events.some(event => event.kind === "pidfile")).toBe(true);
+  const dataDir = join(home, ".flair", "data");
+  const record = JSON.parse(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8"));
+  const pidfilePid = Number(readFileSync(join(dataDir, "hdb.pid"), "utf-8").trim());
+  expect(record.pid).toBe(pidfilePid);
+  expect(record.pid).toBeGreaterThan(0);
+  expect(record.port).toBe(HTTP_PORT);
+  expect(record.startTimeMs).toBeGreaterThan(0);
+  expect(record.flairVersion).toEqual(expect.any(String));
+  expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
+}, 30_000);
+
+test("an unreadable birth publishes nothing and keeps the prior record", () => {
+  const { result, home, events } = runPlain("sidecar-unknown-birth");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(events.some(event => event.kind === "pidfile")).toBe(true);
+  const dataDir = join(home, ".flair", "data");
+  const record = JSON.parse(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8"));
+  expect(record.pid).toBe(1111);
+  expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
+}, 30_000);
