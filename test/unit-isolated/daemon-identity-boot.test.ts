@@ -363,21 +363,46 @@ describe("running-host adapter", () => {
 });
 
 describe("harper warning sink", () => {
+  const loggerKey = join("node_modules", "harper", "dist", "utility", "logging", "harper_logger.js");
+
+  for (const [shape, wrap] of [
+    ["default export", (warn: (text: string) => void) => ({ default: { warn } })],
+    ["module exports", (warn: (text: string) => void) => ({ warn })],
+  ] as const) {
+    test(`a loaded Harper logger (${shape}) receives the warning and console.warn does not`, () => {
+      const logged: string[] = [];
+      const consoled: unknown[] = [];
+      const original = console.warn;
+      console.warn = (message?: unknown) => {
+        consoled.push(message);
+      };
+      try {
+        harperWarning("logger message", { [loggerKey]: { exports: wrap((text) => { logged.push(text); }) } });
+      } finally {
+        console.warn = original;
+      }
+      expect(logged).toEqual(["logger message"]);
+      expect(consoled).toEqual([]);
+    });
+  }
+
   test("a throwing Harper logger falls back to console.warn", () => {
     const messages: unknown[] = [];
+    const attempted: string[] = [];
     const original = console.warn;
     console.warn = (message?: unknown) => {
       messages.push(message);
     };
     try {
       harperWarning("fallback message", {
-        [join("node_modules", "harper", "dist", "utility", "logging", "harper_logger.js")]: {
-          exports: { default: { warn: () => { throw new Error("logger is broken"); } } },
+        [loggerKey]: {
+          exports: { default: { warn: (text: string) => { attempted.push(text); throw new Error("logger is broken"); } } },
         },
       });
     } finally {
       console.warn = original;
     }
+    expect(attempted).toEqual(["fallback message"]);
     expect(messages).toEqual(["fallback message"]);
   });
 

@@ -23,10 +23,14 @@ const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const HARPER_BIN = join(REPO_ROOT, "node_modules", "harper", "dist", "bin", "harper.js");
 const LAUNCHER = join(REPO_ROOT, "templates", "launchd", "start-flair-with-admin-pass.sh");
 const MODELS_DIR = join(REPO_ROOT, "models");
+// config.yaml's pluginModule. `bun run build:cli` emits it; `bun run build` does not.
+const BOOT_MODULE = join(REPO_ROOT, "dist", "daemon-identity-boot.js");
 
 interface RunningHarper {
   child: ChildProcess;
   pid: number;
+  /** Everything the launcher's process has written to stdout and stderr so far. */
+  output: () => string;
 }
 
 const liveProcesses = new Set<number>();
@@ -96,13 +100,13 @@ function isAlive(pid: number): boolean {
   }
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs: number, label: string): Promise<void> {
+async function waitFor(predicate: () => boolean, timeoutMs: number, label: string, running: RunningHarper): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
     await new Promise((r) => setTimeout(r, 150));
   }
-  throw new Error(`timed out after ${timeoutMs}ms waiting for ${label}`);
+  throw new Error(`timed out after ${timeoutMs}ms waiting for ${label}; launcher output:\n${running.output()}`);
 }
 
 async function waitHealth(port: number, timeoutMs: number): Promise<void> {
@@ -150,7 +154,10 @@ function installRoot(env: Record<string, string>): void {
 }
 
 function launch(port: number): RunningHarper {
-  const env = launcherEnv(port);
+  const env = {
+    ...launcherEnv(port),
+    FLAIR_TEST_ALLOW_BUN_HARPER: "run the product launchd launcher, which execs the node binary it is given",
+  };
   const child = spawn("/bin/sh", [LAUNCHER, adminPassFile, nodeBin({ env }), HARPER_BIN], {
     cwd: REPO_ROOT,
     env,
@@ -160,11 +167,19 @@ function launch(port: number): RunningHarper {
   const pid = child.pid;
   if (!pid) throw new Error("launcher did not report a pid");
   liveProcesses.add(pid);
-  return { child, pid };
+  let output = "";
+  child.stdout?.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+  child.stderr?.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+  return { child, pid, output: () => output };
 }
 
 beforeAll(async () => {
   if (process.platform !== "darwin") return;
+  if (!existsSync(BOOT_MODULE)) {
+    throw new Error(
+      `${BOOT_MODULE} is missing: run \`bun run build && bun run build:cli\` before this file. config.yaml names it as Harper's pluginModule, and the launched Harper publishes flair-daemon.json only from that module.`,
+    );
+  }
   scratch = mkdtempSync(join(tmpdir(), "flair3370-launcher-"));
   home = join(scratch, "home");
   root = join(scratch, "root");
@@ -175,6 +190,9 @@ beforeAll(async () => {
   chmodSync(adminPassFile, 0o600);
   const installEnv = launcherEnv(0);
   delete installEnv.HTTP_PORT;
+  // harper install reads the admin password from the environment and otherwise prompts for it on a
+  // terminal the test does not have. Only the install gets it: every launch reads it from the pass file.
+  installEnv.HDB_ADMIN_PASSWORD = "test123";
   installRoot(installEnv);
 }, 180_000);
 
@@ -193,7 +211,7 @@ describe("product launcher self-publication", () => {
     const port = await freePort();
 
     const first = launch(port);
-    await waitFor(() => readSidecar() !== null, 150_000, "first published identity");
+    await waitFor(() => readSidecar() !== null, 150_000, "first published identity", first);
     const firstSidecar = readSidecar()!;
     expect(firstSidecar.pid).toBe(first.pid);
     expect(firstSidecar.port).toBe(port);
@@ -203,7 +221,7 @@ describe("product launcher self-publication", () => {
 
     const second = launch(port);
     try {
-      await waitFor(() => readSidecar()?.pid === second.pid, 150_000, "replacement published identity");
+      await waitFor(() => readSidecar()?.pid === second.pid, 150_000, "replacement published identity", second);
       await waitHealth(port, 150_000);
       const replacement = readSidecar()!;
       expect(replacement.pid).toBe(second.pid);
