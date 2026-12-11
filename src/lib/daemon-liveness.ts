@@ -384,7 +384,7 @@ export function procStartTimeToEpochMs(
 }
 
 /**
- * Parse `ps -o lstart= -p <pid>` output ("Sat Aug 29 15:03:22 2026") to epoch
+ * Parse `TZ=UTC ps -o lstart= -p <pid>` output ("Sat Aug 29 15:03:22 2026") to epoch
  * ms. Returns null when the output is empty or unparseable — the caller treats
  * that as "identity unverified", never as a verdict toward the destructive
  * branch.
@@ -392,7 +392,7 @@ export function procStartTimeToEpochMs(
 export function parsePsLstart(output: string): number | null {
   const trimmed = output.trim();
   if (!trimmed) return null;
-  const ms = Date.parse(trimmed);
+  const ms = Date.parse(`${trimmed} UTC`);
   return Number.isFinite(ms) ? ms : null;
 }
 
