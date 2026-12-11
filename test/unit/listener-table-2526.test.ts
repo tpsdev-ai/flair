@@ -22,6 +22,7 @@ import {
   parsePsLstart,
   readProcessBirth,
   readTcpListenerPids,
+  readTcpListenerSockets,
   type ListenerTableIo,
 } from "../../src/lib/listener-table.js";
 
@@ -192,6 +193,48 @@ describe("readTcpListenerPids — every other platform runs lsof", () => {
     expect(escaped.kind === "unavailable" && escaped.reason).toBe("`lsof -nP -iTCP:58448 -sTCP:LISTEN -Fp` exited 1: lsof: \\u{1b}[31mfailed");
   });
 
+  // Each lsof exit-1 shape, through both readers: only an exit that printed
+  // nothing at all is "nothing is listening"; the reason quotes the first
+  // non-blank stderr line, escaped and cut to 200 characters.
+  const ESC200 = "\u001b".repeat(200);
+  const EXIT_1_CASES: Array<{ name: string; stdout: string; stderr: string; said: string | null }> = [
+    { name: "nothing on either stream", stdout: "", stderr: "", said: null },
+    { name: "a pid line on stdout", stdout: "p51067\n", stderr: "", said: "" },
+    { name: "only whitespace on stdout", stdout: " \n", stderr: "", said: "" },
+    { name: "only whitespace on stderr", stdout: "", stderr: " \n", said: "" },
+    { name: "a blank line, then the message", stdout: "", stderr: "\n  lsof: first\nsecond\n", said: ": lsof: first" },
+    { name: "a 300-character line", stdout: "", stderr: `${"a".repeat(300)}\n`, said: `: ${"a".repeat(200)}` },
+    { name: "200 escape characters", stdout: "", stderr: `${ESC200}\n`, said: `: ${"\\u{1b}".repeat(33)}` },
+  ];
+  for (const c of EXIT_1_CASES) {
+    test(`lsof exit 1 with ${c.name}: both readers agree`, () => {
+      const fail = () => { throw Object.assign(new Error("exit 1"), { status: 1, stdout: c.stdout, stderr: c.stderr }); };
+      const pids = readTcpListenerPids(58448, darwin(fail));
+      const sockets = readTcpListenerSockets([58448], { platform: "darwin", run: fail });
+      if (c.said === null) {
+        expect(pids).toEqual({ kind: "listeners", pids: [] });
+        expect(sockets).toEqual({ kind: "sockets", sockets: [] });
+        return;
+      }
+      for (const read of [pids, sockets]) {
+        expect(read.kind).toBe("unavailable");
+        const reason = read.kind === "unavailable" ? read.reason : "";
+        expect(reason.slice(reason.indexOf(" exited 1") + " exited 1".length)).toBe(c.said);
+        expect(reason).not.toContain("\u001b");
+      }
+    });
+  }
+
+  // Real /usr/sbin/lsof on macOS: a clean no-match prints nothing on either
+  // stream, so both readers still read a closed port as "nothing is listening".
+  test.skipIf(process.platform !== "darwin")("real lsof on a closed port: both readers find nothing", () => {
+    const probe = spawnSync(process.execPath, ["-e", "const s=require('node:net').createServer();s.listen(0,'127.0.0.1',()=>{process.stdout.write(String(s.address().port));s.close();});"], { encoding: "utf8", timeout: 10_000 });
+    const port = Number(probe.stdout);
+    expect(Number.isInteger(port) && port > 0).toBe(true);
+    expect(readTcpListenerPids(port)).toEqual({ kind: "listeners", pids: [] });
+    expect(readTcpListenerSockets([port])).toEqual({ kind: "sockets", sockets: [] });
+  });
+
   test("the default lsof runner keeps lsof's stderr, so a failing lsof is refused", () => {
     // An `lsof` on PATH that prints to stderr and exits 1, as a failed lsof does.
     const dir = mkdtempSync(join(tmpdir(), "flair-lsof-shim-"));
@@ -202,7 +245,8 @@ describe("readTcpListenerPids — every other platform runs lsof", () => {
       const read = readTcpListenerPids(58448, { platform: "darwin" });
       expect(read.kind === "unavailable" && read.reason).toBe("`lsof -nP -iTCP:58448 -sTCP:LISTEN -Fp` exited 1: lsof: simulated failure");
     } finally {
-      process.env.PATH = savedPath;
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
       rmSync(dir, { recursive: true, force: true });
     }
   });

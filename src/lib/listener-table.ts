@@ -119,16 +119,34 @@ const DEFAULT_IO: ListenerTableIo = {
 
 /**
  * Whether an lsof error is its "no socket matches" exit: status 1 with nothing
- * printed on either stream. An exit of 1 with a message on stderr is a failure.
+ * printed on either stream, not even whitespace. An exit of 1 that printed
+ * anything is a failure.
  */
 function lsofFoundNothing(err: any): boolean {
-  return err?.status === 1 && String(err?.stdout ?? "").trim() === "" && String(err?.stderr ?? "").trim() === "";
+  return err?.status === 1 && String(err?.stdout ?? "") === "" && String(err?.stderr ?? "") === "";
 }
 
-/** `: <the first line lsof printed on stderr>`, escaped for the terminal, or "" when it printed none. */
+/** The most characters of lsof's stderr a reason quotes, counted after escaping. */
+const LSOF_SAID_MAX = 200;
+
+/**
+ * `: <the first non-blank line lsof printed on stderr>`, trimmed and escaped
+ * for the terminal, or "" when stderr held no non-blank line. The quote stops
+ * before the character whose escaped form would take it past LSOF_SAID_MAX
+ * characters, so it never ends inside an escape.
+ */
 function lsofSaid(err: any): string {
-  const stderr = String(err?.stderr ?? "").trim();
-  return stderr === "" ? "" : `: ${escapeTerminalText(stderr.split("\n")[0].slice(0, 200))}`;
+  const line = String(err?.stderr ?? "").split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
+  let said = "";
+  let shownChars = 0;
+  for (const ch of line) {
+    const shown = escapeTerminalText(ch);
+    const width = [...shown].length;
+    if (shownChars + width > LSOF_SAID_MAX) break;
+    said += shown;
+    shownChars += width;
+  }
+  return said === "" ? "" : `: ${said}`;
 }
 
 /** The processes the OS lists as LISTENING on TCP `port` (see the module comment). */
