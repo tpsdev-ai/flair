@@ -3,8 +3,11 @@
  *
  * Every CLI writer goes through `publishDaemonSidecar`. It binds the record to
  * the named pid's kernel birth time — read here, never supplied by the caller —
- * and to a fresh O_NOFOLLOW read of `hdb.pid` taken immediately before the
- * rename that commits the record. A refused attempt renames nothing and leaves
+ * and to a fresh O_NOFOLLOW, O_NONBLOCK read of `hdb.pid` taken immediately
+ * before the rename that commits the record. That read accepts only a regular
+ * file of at most 32 bytes: the open does not wait for a FIFO writer, and a
+ * FIFO, device or other non-regular file that opens is refused. A refused
+ * attempt renames nothing and leaves
  * the previous sidecar bytes in place. When writing, setting the mode,
  * flushing, closing, re-reading `hdb.pid` or renaming fails, the attempt tries
  * to unlink its own temp path; a refusal while checking the data directory,
@@ -22,7 +25,6 @@ import {
   fsyncSync,
   lstatSync,
   openSync,
-  readFileSync,
   realpathSync,
   renameSync,
   statSync,
@@ -31,6 +33,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { readProcessStartTimeMs } from "./process-start-time.js";
+import { defaultBoundedReadIo, readBoundedRegularFile, type BoundedReadIo } from "./bounded-regular-file.js";
+import { parsePidFileValue, PIDFILE_MAX_BYTES } from "./pidfile-value.js";
 
 export const DAEMON_SIDECAR_FILENAME = "flair-daemon.json";
 export const DAEMON_PIDFILE_NAME = "hdb.pid";
@@ -39,7 +43,7 @@ const TEMP_PREFIX = `.${DAEMON_SIDECAR_FILENAME}.`;
 const TEMP_SUFFIX = ".tmp";
 /** The temp inode is created once, exclusively, and never followed. */
 const TEMP_OPEN_FLAGS = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
-const PIDFILE_OPEN_FLAGS = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
+const PIDFILE_OPEN_FLAGS = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
 const SIDECAR_MODE = 0o600;
 
 export type DaemonSidecarFailureStage = "data-dir" | "birth" | "temp-open" | "temp-write" | "pidfile" | "rename";
@@ -58,7 +62,8 @@ export interface DaemonSidecarIo {
   fchmod: (fd: number, mode: number) => void;
   fsync: (fd: number) => void;
   close: (fd: number) => void;
-  read: (fd: number) => string;
+  fstat: BoundedReadIo["fstat"];
+  readInto: BoundedReadIo["readInto"];
   rename: (from: string, to: string) => void;
   unlink: (path: string) => void;
   /** Attempt-specific temp discriminator. */
@@ -82,7 +87,8 @@ function defaultIo(): DaemonSidecarIo {
     fchmod: (fd, mode) => fchmodSync(fd, mode),
     fsync: (fd) => fsyncSync(fd),
     close: (fd) => closeSync(fd),
-    read: (fd) => readFileSync(fd, "utf-8"),
+    fstat: defaultBoundedReadIo.fstat,
+    readInto: defaultBoundedReadIo.readInto,
     rename: (from, to) => renameSync(from, to),
     unlink: (path) => unlinkSync(path),
     tempTag: () => `${process.pid}.${randomBytes(4).toString("hex")}`,
@@ -250,9 +256,9 @@ function publish(
     return refuse("temp-write", `could not close the sidecar temp ${tempPath} (${failureReason(err)})`);
   }
 
-  // Fresh read of hdb.pid, immediately before the commit. A missing, unreadable
-  // or symlinked pidfile, one whose trimmed text Number() does not read as a
-  // positive integer, or one naming another pid cancels the rename.
+  // Fresh read of hdb.pid, immediately before the commit. A missing, unreadable,
+  // symlinked, non-regular or oversized pidfile, one that does not hold a decimal
+  // pid from 1 to 2147483647, or one naming another pid cancels the rename.
   const pidfilePath = join(canonical, DAEMON_PIDFILE_NAME);
   let pidFd: number;
   try {
@@ -263,7 +269,7 @@ function publish(
   }
   let content: string;
   try {
-    content = io.read(pidFd);
+    content = readBoundedRegularFile(pidFd, PIDFILE_MAX_BYTES, io);
   } catch (err) {
     closeQuietly(io, pidFd);
     discardOwnedTemp(io, tempPath);
@@ -271,8 +277,8 @@ function publish(
   }
   closeQuietly(io, pidFd);
 
-  const named = Number(content.trim());
-  if (!Number.isInteger(named) || named <= 0) {
+  const named = parsePidFileValue(content.trim());
+  if (named === null) {
     discardOwnedTemp(io, tempPath);
     return refuse("pidfile", `${pidfilePath} does not contain a valid pid`);
   }
