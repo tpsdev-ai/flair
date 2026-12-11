@@ -954,9 +954,10 @@ program
     };
     // A --fix step below can restart or replace the process holding the port
     // (the version restart, the launchd repair, the install-tree restart).
-    // Under --fix the row is held back and printed and counted after the last
-    // of those steps that ran, from a reading taken there; without --fix (or
-    // with --dry-run) no such step runs and the row prints here.
+    // Under --fix the row is held back and printed and counted after those
+    // steps, from a reading taken there when one of them ran (otherwise from
+    // the reading taken here); without --fix (or with --dry-run) no such step
+    // runs and the row prints here.
     let httpOwnerRowFromFix = false;
     let httpOwnerReading: HttpOwnerReading | null = null;
     if (autoFix && !dryRun) {
@@ -2475,7 +2476,7 @@ program
     // restart above can each replace the process holding the probed HTTP port.
     // Report the owner row now, after the last of them, from a reading taken
     // here when one of them ran; otherwise report the reading taken before them
-    // (nothing could have changed it).
+    // (none of doctor's holder-changing fix steps ran).
     if (httpOwnerRowFromFix) {
       const reading = httpOwnerRowMustReRead ? await readHttpListenerOwner() : httpOwnerReading;
       if (reading !== null) issues += printHttpListenerOwnerRow(reading);
