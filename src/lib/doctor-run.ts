@@ -42,6 +42,8 @@ import {
 } from "../hook-install.js";
 import { findUnsafeWiredPins, mcpClientPinFindings, sessionStartHookPinFindings, staleHookRemedy } from "./owned-pins.js";
 import { flairCliVersion, isResolvedVersion } from "./mcp-spec.js";
+import { flairDataDir } from "./flair-paths.js";
+import { threadsDebugCheck } from "./threads-debug-doctor.js";
 import { unsafeAdapterPinDetail } from "./stale-client-pin.js";
 import {
   isDetached,
@@ -81,6 +83,10 @@ export interface DoctorRunContext {
   keysDir?: string;
   keyAgentIds?: string[];
   agentFlag?: string;
+  /** The instance data directory whose saved Harper configuration is read.
+   *  Defaults to `flairDataDir(homeDir)` so a caller that passes only a home
+   *  still reads the instance doctor is inspecting. */
+  dataDir?: string;
 }
 
 export type DoctorCheckFn = (ctx: DoctorRunContext) => DoctorCheckResult;
@@ -110,6 +116,7 @@ export const DOCTOR_CHECK_IDS = [
   "keys-prune",
   "launchd-management",
   "worker-threads",
+  "threads-debug",
 ] as const;
 
 export type DoctorCheckId = (typeof DOCTOR_CHECK_IDS)[number];
@@ -553,6 +560,15 @@ function runWorkerThreads(ctx: DoctorRunContext): DoctorCheckResult {
   });
 }
 
+function runThreadsDebug(ctx: DoctorRunContext): DoctorCheckResult {
+  const id = "threads-debug";
+  const label = "thread debugger";
+  const check = threadsDebugCheck(ctx.dataDir ?? flairDataDir(ctx.homeDir));
+  if (check.status === "fail") return result(id, label, "fail", { detail: check.detail, remedy: check.remedy });
+  if (check.status === "warn") return result(id, label, "warn", { detail: check.detail });
+  return result(id, label, "pass", { detail: check.detail });
+}
+
 function runLaunchdManagement(ctx: DoctorRunContext): DoctorCheckResult {
   const id = "launchd-management";
   const label = "launchd management";
@@ -612,6 +628,7 @@ export const DOCTOR_CHECKS: readonly DoctorCheckDef[] = [
   { id: "keys-prune", label: "keys prune classification", run: runKeysPrune },
   { id: "launchd-management", label: "launchd management", run: runLaunchdManagement },
   { id: "worker-threads", label: "worker threads", run: runWorkerThreads },
+  { id: "threads-debug", label: "thread debugger", run: runThreadsDebug },
 ];
 
 export interface DoctorRun {

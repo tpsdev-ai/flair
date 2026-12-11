@@ -25,6 +25,7 @@ import { agentHomeEndpoint, readAgentHomeRows, resolveTargetInstanceIdentity } f
 import { describeInstructionEventImpostors, readInstructionEventTables } from "../lib/instruction-event-doctor.js";
 import { describeLiveSkillTombstones, readSkillTombstoneTables } from "../lib/skill-tombstone-doctor.js";
 import { MQTT_CONFIGURATION_NOTE, mqttListenerSection, readInstanceConfiguration } from "../lib/mqtt-listener-doctor.js";
+import { runThreadsDebugFix } from "../lib/threads-debug-doctor.js";
 import { readAgentRoster } from "../lib/agent-roster.js";
 import { flairConfigYamlCandidates, readPortFromYamlFile, resolveFlairConfigYaml } from "../lib/doctor-config-path.js";
 import { collectFederationEnv, describeFederationDriverFinding, federationPeersConfigured, loadYamlDoc } from "../lib/doctor-federation-driver.js";
@@ -1628,6 +1629,7 @@ program
       keyAgentIds,
       agentFlag: typeof opts.agent === "string" ? opts.agent : undefined,
       workerThreads,
+      dataDir: defaultDataDir(),
     };
     const catalogBefore = runDoctorChecks(doctorCtx, { catalogIds: doctorCatalogIds });
     // flair#1834 PR-H: a hook file on disk IS the wiring — the same rule the
@@ -2253,6 +2255,13 @@ program
     // Catalog is the install-health verdict — count fail/unrun here, not
     // via a second issues++ on MCP / CLAUDE.md / SessionStart hook above.
     // --fix that cleared a catalog member shows up in the found→fixed delta.
+    // The thread-debugger check's fix edits the saved harper-config.yaml; run
+    // it before the post-fix catalog run so that run reads the new value.
+    if (autoFix && !dryRun) {
+      const threadsDebugFix = runThreadsDebugFix(defaultDataDir());
+      if (threadsDebugFix.print === "ok") console.log(`  ${render.icons.ok} ${threadsDebugFix.message}`);
+      else if (threadsDebugFix.print === "warn") console.log(`  ${render.icons.warn} ${threadsDebugFix.message}`);
+    }
     const catalogAfter = autoFix ? runDoctorChecks(doctorCtx, { catalogIds: doctorCatalogIds }) : catalogBefore;
     const catalogDelta = catalogIssueDelta(catalogBefore, catalogAfter);
     issues += catalogDelta.found;
