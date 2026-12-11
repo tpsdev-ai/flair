@@ -271,6 +271,8 @@ import {
 } from "./lib/daemon-liveness.js";
 import { readProcessStartSecondMs, readProcessStartTimeMs } from "./lib/process-start-time.js";
 import { publishDaemonSidecar, type DaemonSidecarPublication } from "./lib/daemon-sidecar.js";
+import { readBoundedRegularFile } from "./lib/bounded-regular-file.js";
+import { parsePidFileValue, PIDFILE_MAX_BYTES } from "./lib/pidfile-value.js";
 import { readInitListenerRootPath } from "./lib/init-listener-environ.js";
 import {
   listenerFromLookup,
@@ -5642,19 +5644,23 @@ type NoFollowRead =
 /**
  * Read a file with O_NOFOLLOW so a symlink planted at the pidfile/sidecar path
  * cannot redirect the read (flair#1454 decision 6). `readFileSync` has no such
- * flag, so this opens the fd first and reads from it.
+ * flag, so this opens the fd first and reads from it. With `maxBytes`, the open
+ * adds O_NONBLOCK and the read accepts only a regular file of at most that size,
+ * so a FIFO or device at the path is unreadable rather than blocking.
  */
-function readFileNoFollow(path: string): NoFollowRead {
+function readFileNoFollow(path: string, maxBytes?: number): NoFollowRead {
   let fd: number;
+  const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (maxBytes === undefined ? 0 : fsConstants.O_NONBLOCK);
   try {
-    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    fd = openSync(path, flags);
   } catch (err: any) {
     if (err?.code === "ENOENT") return { kind: "absent" };
     if (err?.code === "ELOOP") return { kind: "unreadable", reason: `${path} is a symbolic link` };
     return { kind: "unreadable", reason: `cannot open ${path}: ${err?.code ?? err?.message}` };
   }
   try {
-    return { kind: "present", content: readFileSync(fd, "utf-8") };
+    const content = maxBytes === undefined ? readFileSync(fd, "utf-8") : readBoundedRegularFile(fd, maxBytes);
+    return { kind: "present", content };
   } catch (err: any) {
     return { kind: "unreadable", reason: `cannot read ${path}: ${err?.code ?? err?.message}` };
   } finally {
@@ -5689,12 +5695,15 @@ function checkDataDirSafe(dataDir: string): string | null {
   return null;
 }
 
-/** Read `hdb.pid` (O_NOFOLLOW) into a `PidfileRead`. */
+/**
+ * Read `hdb.pid` (O_NOFOLLOW, O_NONBLOCK, a regular file of at most 32 bytes,
+ * a decimal pid from 1 to 2147483647) into a `PidfileRead`.
+ */
 function readPidfile(dataDir: string): PidfileRead {
-  const r = readFileNoFollow(join(dataDir, "hdb.pid"));
+  const r = readFileNoFollow(join(dataDir, "hdb.pid"), PIDFILE_MAX_BYTES);
   if (r.kind !== "present") return r;
-  const n = Number(r.content.trim());
-  if (!Number.isInteger(n) || n <= 0) {
+  const n = parsePidFileValue(r.content.trim());
+  if (n === null) {
     return { kind: "unreadable", reason: `${join(dataDir, "hdb.pid")} does not contain a valid pid` };
   }
   return { kind: "present", pid: n };

@@ -5,17 +5,20 @@
 // bound to a birth read taken here and to a fresh hdb.pid read taken
 // immediately before the rename.
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
   constants as fsConstants,
   fchmodSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
+  readSync,
   readdirSync,
   readlinkSync,
   realpathSync,
@@ -29,6 +32,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { publishDaemonSidecar, type DaemonSidecarIo } from "../../src/lib/daemon-sidecar.ts";
 import { gatherDaemonOwnerEvidence, readSidecar } from "../../src/cli.ts";
 
@@ -71,7 +75,8 @@ function recordingIo(overrides: Partial<DaemonSidecarIo> = {}, beforeRename?: (f
     fchmod: (fd, mode) => { calls.push({ op: "fchmod", mode }); fchmodSync(fd, mode); },
     fsync: (fd) => { calls.push({ op: "fsync" }); fsyncSync(fd); },
     close: (fd) => { calls.push({ op: "close" }); closeSync(fd); },
-    read: (fd) => { calls.push({ op: "read" }); return readFileSync(fd, "utf-8"); },
+    fstat: (fd) => { calls.push({ op: "fstat" }); return fstatSync(fd); },
+    readInto: (fd, buffer, offset, length) => { calls.push({ op: "read" }); return readSync(fd, buffer, offset, length, null); },
     rename: (from, to) => { beforeRename?.(from, to); calls.push({ op: "rename", path: to }); renameSync(from, to); },
     unlink: (path) => { calls.push({ op: "unlink", path }); unlinkSync(path); },
     tempTag: () => TEMP_TAG,
@@ -138,7 +143,9 @@ describe("flair#3370 — publication bytes and mode", () => {
       "fsync",
       "close",
       "open-pidfile",
+      "fstat",
       "read",
+      "read", // end of file
       "close",
       "rename",
     ]);
@@ -164,7 +171,7 @@ describe("flair#3370 — the fresh pidfile read is the arbiter", () => {
   });
 
   for (const variant of ["missing", "non-numeric", "symlinked"] as const) {
-    test(`a ${variant} pidfile refuses publication at an O_NOFOLLOW read`, () => {
+    test(`a ${variant} pidfile refuses publication at an O_NOFOLLOW, O_NONBLOCK read`, () => {
       const dir = scratch();
       if (variant === "non-numeric") writeFileSync(join(dir, "hdb.pid"), "not-a-pid\n");
       if (variant === "symlinked") {
@@ -181,10 +188,107 @@ describe("flair#3370 — the fresh pidfile read is the arbiter", () => {
         (call) => call.op === "open" && call.path === join(dir, "hdb.pid"),
       );
       expect((pidfileOpen?.flags ?? 0) & fsConstants.O_NOFOLLOW).toBe(fsConstants.O_NOFOLLOW);
+      expect((pidfileOpen?.flags ?? 0) & fsConstants.O_NONBLOCK).toBe(fsConstants.O_NONBLOCK);
       if (variant === "symlinked") {
         expect(lstatSync(join(dir, "hdb.pid")).isSymbolicLink()).toBe(true);
         expect(readFileSync(join(dir, "pid-target.txt"), "utf-8")).toBe("4242\n");
       }
+    });
+  }
+});
+
+const PRIMITIVE_PATH = fileURLToPath(new URL("../../src/lib/daemon-sidecar.ts", import.meta.url));
+/** A pid followed by padding: a valid pid once trimmed, but more than 32 bytes. */
+const OVERSIZED_PIDFILE = `4242${" ".repeat(40)}\n`;
+
+describe("flair#3370 — the pidfile read is bounded and never blocks", () => {
+  test("a FIFO at hdb.pid refuses publication without blocking", () => {
+    const dir = scratch();
+    const prior = seedPriorSidecar(dir);
+    expect(spawnSync("mkfifo", [join(dir, "hdb.pid")]).status).toBe(0);
+    const script = join(scratch(), "publish-once.ts");
+    writeFileSync(
+      script,
+      `import { publishDaemonSidecar } from ${JSON.stringify(PRIMITIVE_PATH)};\n` +
+        `const outcome = publishDaemonSidecar(${JSON.stringify(dir)}, 4242, 19926, { flairVersion: "${VERSION}", readStartTime: () => ${BIRTH_MS} });\n` +
+        "console.log(JSON.stringify(outcome));\n",
+    );
+    // An open that waits for a FIFO writer never returns; the deadline ends the child instead of the test run.
+    const run = spawnSync(process.execPath, [script], { encoding: "utf-8", timeout: 8_000 });
+    expect(run.signal).toBeNull();
+    expect(run.status).toBe(0);
+    const outcome = JSON.parse(run.stdout.trim());
+    expect(outcome).toMatchObject({ published: false, stage: "pidfile" });
+    expect(outcome.reason).toContain("not a regular file");
+    expect(readFileSync(sidecarPathIn(dir), "utf-8")).toBe(prior);
+    expect(tempFilesIn(dir)).toEqual([]);
+  }, 15_000);
+
+  test("a directory at hdb.pid refuses publication before any read", () => {
+    const dir = scratch();
+    mkdirSync(join(dir, "hdb.pid"));
+    const prior = seedPriorSidecar(dir);
+    const { outcome, calls } = publish(dir);
+    expect(outcome).toMatchObject({ published: false, stage: "pidfile" });
+    expect((outcome as { reason?: string }).reason).toContain("not a regular file");
+    expect(calls.some((call) => call.op === "read")).toBe(false);
+    expect(readFileSync(sidecarPathIn(dir), "utf-8")).toBe(prior);
+    expect(tempFilesIn(dir)).toEqual([]);
+  });
+
+  test("a pidfile larger than 32 bytes refuses publication before any read", () => {
+    const dir = scratch();
+    writeFileSync(join(dir, "hdb.pid"), OVERSIZED_PIDFILE);
+    const prior = seedPriorSidecar(dir);
+    const { outcome, calls } = publish(dir);
+    expect(outcome).toMatchObject({ published: false, stage: "pidfile" });
+    expect((outcome as { reason?: string }).reason).toContain("larger than 32 bytes");
+    expect(calls.some((call) => call.op === "read")).toBe(false);
+    expect(readFileSync(sidecarPathIn(dir), "utf-8")).toBe(prior);
+    expect(tempFilesIn(dir)).toEqual([]);
+  });
+
+  test("a pidfile that holds more than 32 bytes after the size check refuses publication", () => {
+    const dir = scratch();
+    writeFileSync(join(dir, "hdb.pid"), OVERSIZED_PIDFILE);
+    const prior = seedPriorSidecar(dir);
+    // The size check sees 5 bytes; the file holds more by the time it is read.
+    const { outcome, calls } = publish(dir, {
+      fstat: (fd) => {
+        const real = fstatSync(fd);
+        return { isFile: () => real.isFile(), size: 5 };
+      },
+    });
+    expect(outcome).toMatchObject({ published: false, stage: "pidfile" });
+    expect((outcome as { reason?: string }).reason).toContain("larger than 32 bytes");
+    expect(calls.some((call) => call.op === "read")).toBe(true);
+    expect(calls.some((call) => call.op === "rename")).toBe(false);
+    expect(readFileSync(sidecarPathIn(dir), "utf-8")).toBe(prior);
+    expect(tempFilesIn(dir)).toEqual([]);
+  });
+
+  test("a pidfile returned one byte per read still publishes", () => {
+    const dir = scratch();
+    writeFileSync(join(dir, "hdb.pid"), "4242\n");
+    const { outcome, calls } = publish(dir, {
+      readInto: (fd, buffer, offset) => readSync(fd, buffer, offset, 1, null),
+    });
+    expect(outcome).toEqual({ published: true, pid: 4242, startTimeMs: BIRTH_MS, port: 19926 });
+    expect(readFileSync(sidecarPathIn(dir), "utf-8")).toContain('"pid": 4242');
+  });
+});
+
+describe("flair#3370 — the pidfile names its pid in decimal", () => {
+  for (const text of ["0x1092", "4.242e3", "+4242"]) {
+    test(`a pidfile holding ${text} (4242 as a JavaScript number) refuses publication for pid 4242`, () => {
+      const dir = scratch();
+      writeFileSync(join(dir, "hdb.pid"), `${text}\n`);
+      const prior = seedPriorSidecar(dir);
+      const { outcome } = publish(dir);
+      expect(outcome).toMatchObject({ published: false, stage: "pidfile" });
+      expect((outcome as { reason?: string }).reason).toContain("does not contain a valid pid");
+      expect(readFileSync(sidecarPathIn(dir), "utf-8")).toBe(prior);
+      expect(tempFilesIn(dir)).toEqual([]);
     });
   }
 });
@@ -250,6 +354,8 @@ describe("flair#3370 — failures are reported, never thrown", () => {
     { step: "write", code: "EWRITEINJ", overrides: () => ({ write: () => { throw Object.assign(new Error("injected write"), { code: "EWRITEINJ" }); } }) },
     { step: "fchmod", code: "EFCHMODINJ", overrides: () => ({ fchmod: () => { throw Object.assign(new Error("injected fchmod"), { code: "EFCHMODINJ" }); } }) },
     { step: "fsync", code: "EFSYNCINJ", overrides: () => ({ fsync: () => { throw Object.assign(new Error("injected fsync"), { code: "EFSYNCINJ" }); } }) },
+    { step: "pidfile fstat", code: "EFSTATINJ", overrides: () => ({ fstat: () => { throw Object.assign(new Error("injected fstat"), { code: "EFSTATINJ" }); } }) },
+    { step: "pidfile read", code: "EREADINJ", overrides: () => ({ readInto: () => { throw Object.assign(new Error("injected read"), { code: "EREADINJ" }); } }) },
     { step: "rename", code: "ERENAMEINJ", overrides: () => ({ rename: () => { throw Object.assign(new Error("injected rename"), { code: "ERENAMEINJ" }); } }) },
   ];
 
