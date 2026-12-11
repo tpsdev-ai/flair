@@ -42,6 +42,11 @@ export interface HttpListenerEndpoint {
   port: number;
 }
 
+/** An expected HTTP owner pid, or the reason it could not be established. */
+export type ExpectedHttpOwnerPid =
+  | { kind: "verified"; pid: number }
+  | { kind: "unverified"; reason: string };
+
 /** The exact address a readiness wait dialled. */
 export interface ListenerDial {
   address: string;

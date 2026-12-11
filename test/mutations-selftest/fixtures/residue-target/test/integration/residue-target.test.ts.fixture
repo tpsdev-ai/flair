@@ -1,0 +1,13 @@
+import { expect, test } from "bun:test";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { add } from "../../src/math.ts";
+
+test("edits the mutation target on the first pristine run", () => {
+  const marker = join(process.env.TMPDIR ?? ".", "first-pristine-run");
+  if (!existsSync(marker)) {
+    writeFileSync(marker, "done");
+    appendFileSync("src/math.ts", "\n// residue from the first pristine run\n");
+  }
+  expect(add(2, 3)).toBe(5);
+});

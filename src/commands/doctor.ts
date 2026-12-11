@@ -10,14 +10,16 @@ import { Command } from "commander";
 import { makeReadInstanceIds } from "./keys.js";
 import { COMPONENT_ENV_FILENAME, MCP_ISSUER_KEY, PUBLIC_URL_KEY, describePublicUrlFinding, readEnvValue } from "../component-env.js";
 import { readTargetMcpRedirectFinding, mcpOAuthEnabledFromComponentEnv } from "../lib/mcp-oauth-env.js";
-import { AgentGateState, checkClaudeMdBootstrap, checkContinuityCaptureHooks, continuityWriteBlockers, describeAgentGateFinding, describeAgentHomeFinding, describeAgentIdRuleFinding, effectiveFlairUrl, embeddingsSkipRemedy, fixClaudeMdBootstrap, fixCommandAgentHint, fixContinuityCaptureHooks, fixSessionStartHook, inspectSessionStartHook, orphanInstanceSeedAdvisory, partitionKeyIds, planAgentIterations, readClientMcpBlock, resolveFixAgentId, resolveWireFlairUrl, upgradeSessionStartHookCommand } from "../doctor-client.js";
+import { AgentGateState, checkClaudeMdBootstrap, checkPiFlairWiring, checkContinuityCaptureHooks, piFixedFromReread, continuityWriteBlockers, describeAgentGateFinding, describeAgentHomeFinding, describeAgentIdRuleFinding, effectiveFlairUrl, embeddingsSkipRemedy, fixClaudeMdBootstrap, fixCommandAgentHint, fixContinuityCaptureHooks, fixSessionStartHook, inspectSessionStartHook, orphanInstanceSeedAdvisory, partitionKeyIds, planAgentIterations, readClientMcpBlock, resolveFixAgentId, resolveWireFlairUrl, upgradeSessionStartHookCommand } from "../doctor-client.js";
 import { FleetPresenceRow, markStale, sortOldestVersionFirst } from "../fleet-presence.js";
 import { hookSettingsPath, resolveHookAgentId } from "../hook-install.js";
-import { ALL_CLIENTS, decideCodexPinOnly, decideJsonPinOnly, detectClients, type ClientId, wireAntigravity, wireClaudeCode, wireCodex, wireCursor, wireGemini } from "../install/clients.js";
+import { ALL_CLIENTS, decideCodexPinOnly, decideJsonPinOnly, detectClients, type ClientId, wireAntigravity, wireClaudeCode, wireCodex, wireCursor, wireGemini, wirePi } from "../install/clients.js";
 import { checkGlobalBinOnPath, resolveNpmGlobalPrefix } from "../install/global-bin-path.js";
 import { adminPassSource, buildEd25519Auth, defaultAdminPassPath, defaultKeysDir, requestTarget, requestUrl, resolveAdminUser, resolveKeyPath, resolveLocalAdminPass } from "../lib/auth-resolve.js";
 import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { proveLocalHarperListener, type LocalInstancePairProof } from "../lib/local-instance-pair.js";
+import { decideHttpListenerOwner, formatHolderCommand, HTTP_READINESS_DIAL, type ExpectedHttpOwnerPid } from "../lib/http-listener-owner.js";
+import { readProcessCommandLineAbsolute, type ListenerSocket } from "../lib/listener-table.js";
 import { AGENT_ID_RULE, isValidAgentId } from "../lib/agent-id-rule.js";
 import { agentHomeEndpoint, readAgentHomeRows, resolveTargetInstanceIdentity } from "../lib/agent-home.js";
 import { describeInstructionEventImpostors, readInstructionEventTables } from "../lib/instruction-event-doctor.js";
@@ -50,6 +52,7 @@ import { FLAIR_MCP_PACKAGE, flairCliVersion, mcpServerSpec, unpinnedSpecWarning 
 import { discriminateMcpOAuthDiscovery, reportMcpOAuthDiscovery, type McpOAuthDiscoverySeverity } from "../lib/mcp-enable.js";
 import { mcpClientPinFindings, refreshOwnedPins, repinSessionStartHookGuarded, sessionStartHookPinFindings } from "../lib/owned-pins.js";
 import * as render from "../render.js";
+import { escapeTerminalText } from "../lib/terminal-text.js";
 import { checkVersion, formatVersionNudge, probeInstanceVersion, FLAIR_PKG_NAME } from "../version-check.js";
 import { resolveRegistryNotice } from "../lib/npm-registry.js";
 import { formatServingTreeLine, formatTreeAssessmentLines, type TreeAssessment } from "../lib/tree-divergence.js";
@@ -140,6 +143,7 @@ export type DoctorCli = {
   relativeTime: (...args: any[]) => any;
   repairLaunchdManagement: (...args: any[]) => any;
   repointMainServiceUnit: (...args: any[]) => any;
+  resolveExpectedHttpOwnerPid: (dataDir: string, port: number) => ExpectedHttpOwnerPid;
   resolveHttpPort: (...args: any[]) => any;
   verifyDoctorRosterInstance: (...args: any[]) => any;
   restartFlair: (...args: any[]) => any;
@@ -585,6 +589,20 @@ export async function runInstallTreeDoctorSection(
 // ─── flair doctor ─────────────────────────────────────────────────────────────
 
 
+/** Escape each line of a message and keep the line breaks between its lines. A line break inside a path the message names is not escaped. */
+function escapeMessageLines(message: string): string {
+  return message.split("\n").map((line) => escapeTerminalText(line)).join("\n");
+}
+
+/** Read a pi settings file's raw text; null when absent or unreadable. */
+function readPiSettingsText(path: string): string | null {
+  try {
+    return readFileSync(path, "utf-8");
+  } catch {
+    return null;
+  }
+}
+
 export function register(program: Command): void {
   const __pkgVersion = cli.__pkgVersion;
 
@@ -861,6 +879,48 @@ program
       }
     }
 
+    // flair#3324 slice 3a: report who holds the probed HTTP port once
+    // `effectivePort` is final, independently of the authenticated health and
+    // roster checks so an HTTP 401 or 503 does not hide a foreign holder. This
+    // read sends no credential and changes no configuration.
+    {
+      const expected = cli.resolveExpectedHttpOwnerPid(dataDir0, effectivePort);
+      if (expected.kind === "unverified") {
+        console.log(`  ${render.icons.warn} HTTP listener owner: could not verify the process on HTTP port ${effectivePort} (${expected.reason})`);
+      } else {
+        const verdict = await decideHttpListenerOwner(
+          { port: effectivePort },
+          HTTP_READINESS_DIAL,
+          expected.pid,
+        );
+        const formatForeignSocket = (socket: ListenerSocket): string =>
+          `process ${socket.pid} at ${socket.address}:${socket.port}`;
+        if (verdict.kind === "own") {
+          if (verdict.foreign.length === 0) {
+            console.log(`  ${render.icons.ok} HTTP listener owner: this instance's Harper (pid ${verdict.pid}) owns port ${effectivePort}`);
+          } else {
+            console.log(`  ${render.icons.warn} HTTP listener owner: this instance's Harper (pid ${verdict.pid}) shares port ${effectivePort} with ${verdict.foreign.map(formatForeignSocket).join(", ")}`);
+          }
+        } else if (verdict.kind === "foreign") {
+          const holders = verdict.holderPids.map((pid) => {
+            const command = readProcessCommandLineAbsolute(pid);
+            return `process ${pid} (${command === null ? "command unavailable" : formatHolderCommand(command)})`;
+          }).join(", ");
+          console.log(`  ${render.icons.error} HTTP listener owner: HTTP port ${verdict.port} is held by ${holders}, not this instance's Harper (pid ${verdict.ownPid})`);
+          console.log(`     ${render.wrap(render.c.dim, "Fix:")} Stop that process or choose another port, then run 'flair restart'.`);
+          issues++;
+        } else if (verdict.kind === "no-listener") {
+          // Step 1 counts a Harper that is alive but not answering as an issue.
+          // Reaching this state after step 1 reached the port means the listener
+          // closed in between; this row reports it as a warning and does not count it.
+          console.log(`  ${render.icons.warn} HTTP listener owner: nothing is listening on HTTP port ${verdict.port}`);
+        } else {
+          console.log(`  ${render.icons.warn} HTTP listener owner: could not verify the process on HTTP port ${effectivePort} (${verdict.reason})`);
+          if (verdict.remedy) console.log(`     ${render.wrap(render.c.dim, "Fix:")} ${verdict.remedy}`);
+        }
+      }
+    }
+
     // 1a. CLI ↔ running-server version handshake (flair#695 §B) — the
     // version TRIPLE: this CLI's own version (__pkgVersion, checked against
     // npm-latest in step 0 above), and the RUNNING server's reported
@@ -1017,7 +1077,7 @@ program
         // A keys directory doctor cannot read is not a clean result.
         keysDirUnreadable = true;
         issues++;
-        console.log(`  ${render.icons.warn} Keys directory could not be read: ${render.wrap(render.c.dim, keysDir)} — key checks skipped`);
+        console.log(`  ${render.icons.warn} Keys directory could not be read: ${render.wrap(render.c.dim, escapeTerminalText(keysDir))} — key checks skipped`);
       } else {
         const keyFiles = keyScan.entries.filter((e) => e.kind === "key").map((e) => e.name);
         // ~/.flair/keys is shared by agent Ed25519 signing keys and node-scoped
@@ -1033,7 +1093,7 @@ program
         keyAgentIds = partitioned.agentKeyIds.filter((id) => isValidAgentId(id));
         nodeKeyIds = partitioned.nodeKeyIds;
         if (keyAgentIds.length > 0) {
-          console.log(`  ${render.icons.ok} Keys found: ${render.wrap(render.c.bold, String(keyAgentIds.length))} agent(s) in ${render.wrap(render.c.dim, keysDir)}`);
+          console.log(`  ${render.icons.ok} Keys found: ${render.wrap(render.c.bold, String(keyAgentIds.length))} agent(s) in ${render.wrap(render.c.dim, escapeTerminalText(keysDir))}`);
           if (partitioned.nodeKeyIds.length > 0) {
             console.log(`     ${render.icons.info} ${render.wrap(render.c.dim, `${partitioned.nodeKeyIds.length} node-scoped federation key(s) present — not agent signing keys; skipping`)}`);
           }
@@ -1042,7 +1102,7 @@ program
           // here. Report it plainly (not the old DECODER false alarm) and point
           // at the real remedy. Kept a warn — not an issues++ — so a genuine
           // federation-only host doesn't newly fail doctor's exit code.
-          console.log(`  ${render.icons.warn} No agent signing key found — only ${render.wrap(render.c.bold, String(nodeKeyIds.length))} node-scoped federation key(s) in ${render.wrap(render.c.dim, keysDir)}`);
+          console.log(`  ${render.icons.warn} No agent signing key found — only ${render.wrap(render.c.bold, String(nodeKeyIds.length))} node-scoped federation key(s) in ${render.wrap(render.c.dim, escapeTerminalText(keysDir))}`);
           console.log(`     ${render.wrap(render.c.dim, "These are Fabric node keys, not agent identities. Fix:")} flair init --agent-id <your-agent>`);
         } else {
           console.log(`  ${render.icons.error} Keys directory exists but no .key files found`);
@@ -1062,7 +1122,7 @@ program
         }
       }
     } else {
-      console.log(`  ${render.icons.error} Keys directory missing: ${render.wrap(render.c.dim, keysDir)}`);
+      console.log(`  ${render.icons.error} Keys directory missing: ${render.wrap(render.c.dim, escapeTerminalText(keysDir))}`);
       console.log(`     ${render.wrap(render.c.dim, "Fix:")} flair init --agent-id <your-agent>`);
       issues++;
     }
@@ -1601,12 +1661,79 @@ program
       }
 
       for (const client of detectedClients) {
-        // flair#989 — pi is a dead namespace: the pi (kind:
-        // "native-extension") check is removed from doctor entirely. pi was
-        // the last non-MCP client here, and a detected-but-unwired pi was
-        // counted as an install failure for a namespace nobody opts into any
-        // more. Doctor now diagnoses only MCP clients the user wired (below).
-        if (client.kind !== "mcp") continue;
+        // A detected client is diagnosed according to its kind. MCP clients get the MCP-block treatment below; pi (a native-extension host) gets a check of its own settings files: the first pi-flair wiring found (a file-path wiring is checked for a missing path), every npm: pi-flair spec under "extensions", and a settings file that cannot be read as a JSON object. A detected pi with no pi-flair entry and nothing misplaced or unreadable renders as info.
+        if (client.kind !== "mcp") {
+          const piReport = checkPiFlairWiring(resolveHome(), process.cwd());
+          const userSettingsPath = piReport.settingsPath;
+          // --fix acts on the USER file only: a project-scope misplaced entry is
+          // named with a manual remedy and never counted as fixed.
+          const userMisconfigured = piReport.misconfigured.filter((m) => m.path === userSettingsPath);
+          // A settings file that exists but cannot be read as a JSON object is
+          // not "not wired" — report it and count it as an issue.
+          for (const u of piReport.unreadable) {
+            console.log(`  ${render.icons.error} pi: ${escapeTerminalText(u.path)} could not be read as a JSON object; pi wiring in this file was not checked`);
+            issues++;
+          }
+          const userUnreadable = piReport.unreadable.some((u) => u.path === userSettingsPath);
+          if (piReport.wired) {
+            const viaPath = piReport.wiredVia === "extension-path";
+            if (viaPath && piReport.extensionPathExists === false) {
+              console.log(`  ${render.icons.error} pi: wired via ${render.wrap(render.c.dim, escapeTerminalText(piReport.spec!))} in ${render.wrap(render.c.dim, escapeTerminalText(piReport.wiredIn!))}, but ${piReport.extensionPathInvalid ? "that entry is not a valid file path" : "that path does not exist"}`);
+              issues++;
+            } else {
+              const pin = viaPath ? piReport.spec : piReport.pinnedVersion ?? piReport.spec;
+              if (piReport.wiredIn === userSettingsPath) {
+                console.log(`  ${render.icons.ok} pi: wired in ${render.wrap(render.c.dim, escapeTerminalText(piReport.wiredIn!))} (${escapeTerminalText(pin!)})`);
+              } else {
+                // A project settings file: doctor does not check whether pi
+                // loads it, so this is reported as info, never as a pass.
+                console.log(`  ${render.icons.info} pi: wired in ${render.wrap(render.c.dim, escapeTerminalText(piReport.wiredIn!))} (${escapeTerminalText(pin!)}), a project settings file; doctor does not check whether pi loads it`);
+              }
+            }
+          } else if (piReport.misconfigured.length === 0 && piReport.unreadable.length === 0) {
+            console.log(`  ${render.icons.info} pi: detected; no recognized pi-flair npm package or file-path extension in checked settings — optional (${render.wrap(render.c.dim, escapeTerminalText(piReport.settingsPath))})`);
+          }
+          for (const m of piReport.misconfigured) {
+            const remedy = m.path === userSettingsPath ? "(flair doctor --fix)" : '— move it to "packages" in that file';
+            console.log(`  ${render.icons.error} pi: ${escapeTerminalText(m.entry)} is under "extensions" in ${render.wrap(render.c.dim, escapeTerminalText(m.path))}; Flair wires pi-flair under "packages" ${remedy}`);
+            issues++;
+          }
+          if (autoFix && userMisconfigured.length > 0 && !userUnreadable) {
+            if (dryRun) {
+              console.log(`     ${render.wrap(render.c.dim, "Would attempt to remove the pi-flair spec(s) under extensions and write or refresh one packages entry in")} ${escapeTerminalText(userSettingsPath)}`);
+            } else {
+              const proceed = await confirmFix(`  Try to remove the pi-flair spec(s) under "extensions" and write or refresh one "packages" entry in ${escapeTerminalText(userSettingsPath)}? [y/N] `);
+              if (!proceed) {
+                console.log(`     Skipped.`);
+              } else {
+                const fixAgentId = resolveFixAgentId({
+                  optsAgent: opts.agent,
+                  envAgentId: process.env.FLAIR_AGENT_ID,
+                  anyKnownAgentId,
+                  keyAgentIds,
+                  keysDir: defaultKeysDir(),
+                });
+                if (!fixAgentId) {
+                  console.log(`     ${render.icons.warn} Cannot auto-fix pi: no single agent identity resolved — pass --agent <id>`);
+                } else {
+                  const wireEnv = { FLAIR_AGENT_ID: fixAgentId, FLAIR_URL: resolveWireFlairUrl(undefined, baseUrl) };
+                  const wireResult = wirePi(wireEnv);
+                  // wirePi can report ok without moving anything (a hold), so
+                  // count the reduction in misplaced specs — re-read the USER file.
+                  const reread = piFixedFromReread(userMisconfigured.length, readPiSettingsText(userSettingsPath));
+                  if (!reread.readable) {
+                    console.log(`     ${render.icons.warn} ${escapeMessageLines(wireResult.message)}`);
+                    console.log(`     ${render.icons.warn} Could not re-read ${escapeTerminalText(userSettingsPath)} — not counting a fix`);
+                  } else {
+                    fixed += reread.fixed;
+                    console.log(`     ${wireResult.ok && reread.fixed === userMisconfigured.length ? render.icons.ok : render.icons.warn} ${escapeMessageLines(wireResult.message)}`);
+                  }
+                }
+              }
+            }
+          }
+          continue;
+        }
 
         const block = readClientMcpBlock(client.id, resolveHome());
         if (client.id === "claude-code" && block.agentId) claudeCodeAgentId = block.agentId;
