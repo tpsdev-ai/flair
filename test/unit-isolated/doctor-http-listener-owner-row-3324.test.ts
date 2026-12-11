@@ -114,8 +114,8 @@ type Scenario = {
   pidfileDirectory?: boolean;
   /** Exact hdb.pid contents instead of the live pid (flair#3373). */
   pidfileContent?: string;
-  /** Make process.kill throw this errno code for this pid, before any real call (flair#3373). */
-  killError?: { pid: number; code: string };
+  /** Make process.kill throw for this pid before any real call: an error with this errno code, or with none (flair#3373). */
+  killError?: { pid: number; code?: string };
 };
 
 let scenario: Scenario = { expected: { kind: "verified", pid: OWN }, sockets: [], connect: "refused" };
@@ -191,7 +191,8 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
     spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
       killTargets.push(pid);
       if (s.killError && pid === s.killError.pid) {
-        throw Object.assign(new Error(`kill ${s.killError.code}`), { code: s.killError.code });
+        const { code } = s.killError;
+        throw code === undefined ? new Error("kill failed") : Object.assign(new Error(`kill ${code}`), { code });
       }
       return realKill(pid, signal);
     }) as typeof process.kill),
@@ -462,13 +463,18 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     expect(existsSync(pidPath)).toBe(false);
   }, 120_000);
 
-  // flair#3373: EPERM means the process exists but belongs to another user,
-  // so it is not a dead process and --fix must not remove hdb.pid.
-  for (const code of ["EPERM"] as const) {
-    test(`a pid that process.kill refuses with ${code} is a warning and --fix leaves hdb.pid in place`, async () => {
+  // flair#3373: only ESRCH means there is no such process. Any other error
+  // from the liveness probe, with or without an errno code, is a warning that
+  // adds no issue, and --fix keeps hdb.pid.
+  for (const [label, code, shown] of [
+    ["EPERM", "EPERM", "EPERM"],
+    ["EINVAL", "EINVAL", "EINVAL"],
+    ["an error with no code", undefined, "unknown error"],
+  ] as const) {
+    test(`a live pid that process.kill refuses with ${label} is a warning, adds no issue, and --fix leaves hdb.pid in place`, async () => {
       const pidPath = join(dataDir, "hdb.pid");
-      const pid = await exitedProcess();
-      const r = await runDoctor({
+      const pid = liveProcess();
+      const base: Scenario = {
         expected: { kind: "verified", pid: OWN },
         sockets: [ownSocket],
         connect: "refused",
@@ -476,14 +482,18 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
         realBinding: true,
         fix: true,
         pidfileContent: `${pid}\n`,
-        killError: { pid, code },
-      });
-      expect(r.output).toContain(`⚠ PID file: ${pidPath} (process ${pid} could not be checked: ${code}) — left in place`);
+      };
+      const baseline = await runDoctor(base);
+      expect(baseline.output).toContain(`PID file: ${pidPath} (process ${pid} is alive)`);
+      const r = await runDoctor({ ...base, killError: { pid, code } });
+      expect(r.output).toContain(`⚠ PID file: ${pidPath} (process ${pid} could not be checked: ${shown}) — left in place`);
       expect(r.output).toContain(`Check: ps -o user=,command= -p ${pid} (if it is not this install's Harper, remove the file and run flair restart)`);
       expect(r.output).not.toContain("Stale PID file");
       expect(r.output).not.toContain("Removed stale PID file");
       expect(existsSync(pidPath)).toBe(true);
       expect(r.killTargets).toContain(pid);
+      expect(issueCount(r.output)).toBe(issueCount(baseline.output));
+      expect(r.exit).toBe(baseline.exit);
     }, 120_000);
   }
 });
