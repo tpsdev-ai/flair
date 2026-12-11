@@ -163,10 +163,10 @@ describe("flair#3370 — the fresh pidfile read is the arbiter", () => {
     expect(tempFilesIn(dir)).toEqual([]);
   });
 
-  for (const variant of ["missing", "malformed", "symlinked"] as const) {
+  for (const variant of ["missing", "non-numeric", "symlinked"] as const) {
     test(`a ${variant} pidfile refuses publication at an O_NOFOLLOW read`, () => {
       const dir = scratch();
-      if (variant === "malformed") writeFileSync(join(dir, "hdb.pid"), "not-a-pid\n");
+      if (variant === "non-numeric") writeFileSync(join(dir, "hdb.pid"), "not-a-pid\n");
       if (variant === "symlinked") {
         const target = join(dir, "pid-target.txt");
         writeFileSync(target, "4242\n");

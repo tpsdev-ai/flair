@@ -250,8 +250,9 @@ function publish(
     return refuse("temp-write", `could not close the sidecar temp ${tempPath} (${failureReason(err)})`);
   }
 
-  // Fresh read of hdb.pid, immediately before the commit. A missing, unreadable,
-  // malformed, symlinked or disagreeing pidfile cancels the rename.
+  // Fresh read of hdb.pid, immediately before the commit. A missing, unreadable
+  // or symlinked pidfile, one whose trimmed text Number() does not read as a
+  // positive integer, or one naming another pid cancels the rename.
   const pidfilePath = join(canonical, DAEMON_PIDFILE_NAME);
   let pidFd: number;
   try {
