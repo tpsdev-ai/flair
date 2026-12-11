@@ -4,9 +4,11 @@
  * Every CLI writer goes through `publishDaemonSidecar`. It binds the record to
  * the named pid's kernel birth time — read here, never supplied by the caller —
  * and to a fresh O_NOFOLLOW read of `hdb.pid` taken immediately before the
- * rename that commits the record. A refused attempt renames nothing, tries to
- * unlink its attempt-specific temp path, and leaves the previous sidecar bytes
- * in place.
+ * rename that commits the record. A refused attempt renames nothing and leaves
+ * the previous sidecar bytes in place. When writing, setting the mode,
+ * flushing, closing, re-reading `hdb.pid` or renaming fails, the attempt tries
+ * to unlink its own temp path; a refusal while checking the data directory,
+ * reading the birth time or opening the temp unlinks nothing.
  *
  * The record is `JSON.stringify({ pid, startTimeMs, port, flairVersion },
  * null, 2) + "\n"`. There is no provenance field, no incumbent-validity veto,

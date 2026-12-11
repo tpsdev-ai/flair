@@ -47,7 +47,7 @@ test("an unreadable birth publishes nothing and keeps the prior record", () => {
   expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
 }, 30_000);
 
-test("init publishes before a rejecting health wait and the health error is what surfaces", () => {
+test("init publishes after a rejecting health wait and the health error is what surfaces", () => {
   const { result, home } = runPlain("sidecar-health-reject");
   expect(result.status, result.stdout + result.stderr).toBe(1);
   expect(result.stderr).toContain("fixture health rejection");

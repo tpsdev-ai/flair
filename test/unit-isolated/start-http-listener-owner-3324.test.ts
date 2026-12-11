@@ -468,7 +468,7 @@ test("service direct start publishes the sidecar for the pid hdb.pid names durin
   }
 }, 20_000);
 
-test("service direct start publishes before a rejecting health wait and reports the start failure", async () => {
+test("service direct start publishes after a rejecting health wait and reports the start failure", async () => {
   spawnState.pid = process.pid;
   const home = tempDir("sd-reject");
   const dataDir = join(home, "data");
@@ -508,7 +508,7 @@ test("service direct start publishes before a rejecting health wait and reports 
   expect(sidecar).toMatchObject({ kind: "present", pid: process.pid, port });
 }, 20_000);
 
-test("startFlairDirect publishes before a rejecting health wait and keeps the health error", async () => {
+test("startFlairDirect publishes after a rejecting health wait and keeps the health error", async () => {
   spawnState.pid = process.pid;
   const home = tempDir("start-direct-sidecar-reject");
   const dataDir = join(home, ".flair", "data");
