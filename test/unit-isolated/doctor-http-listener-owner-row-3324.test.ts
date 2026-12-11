@@ -114,6 +114,8 @@ type Scenario = {
   pidfileDirectory?: boolean;
   /** Exact hdb.pid contents instead of the live pid (flair#3373). */
   pidfileContent?: string;
+  /** Make process.kill throw this errno code for this pid, before any real call (flair#3373). */
+  killError?: { pid: number; code: string };
 };
 
 let scenario: Scenario = { expected: { kind: "verified", pid: OWN }, sockets: [], connect: "refused" };
@@ -188,6 +190,9 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
   const spies = [
     spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
       killTargets.push(pid);
+      if (s.killError && pid === s.killError.pid) {
+        throw Object.assign(new Error(`kill ${s.killError.code}`), { code: s.killError.code });
+      }
       return realKill(pid, signal);
     }) as typeof process.kill),
     spyOn(console, "log").mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(" ")); }),
@@ -456,4 +461,29 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     expect(r.output).toContain("Removed stale PID file");
     expect(existsSync(pidPath)).toBe(false);
   }, 120_000);
+
+  // flair#3373: EPERM means the process exists but belongs to another user,
+  // so it is not a dead process and --fix must not remove hdb.pid.
+  for (const code of ["EPERM"] as const) {
+    test(`a pid that process.kill refuses with ${code} is a warning and --fix leaves hdb.pid in place`, async () => {
+      const pidPath = join(dataDir, "hdb.pid");
+      const pid = await exitedProcess();
+      const r = await runDoctor({
+        expected: { kind: "verified", pid: OWN },
+        sockets: [ownSocket],
+        connect: "refused",
+        healthy: true,
+        realBinding: true,
+        fix: true,
+        pidfileContent: `${pid}\n`,
+        killError: { pid, code },
+      });
+      expect(r.output).toContain(`⚠ PID file: ${pidPath} (process ${pid} could not be checked: ${code}) — left in place`);
+      expect(r.output).toContain(`Check: ps -o user=,command= -p ${pid} (if it is not this install's Harper, remove the file and run flair restart)`);
+      expect(r.output).not.toContain("Stale PID file");
+      expect(r.output).not.toContain("Removed stale PID file");
+      expect(existsSync(pidPath)).toBe(true);
+      expect(r.killTargets).toContain(pid);
+    }, 120_000);
+  }
 });
