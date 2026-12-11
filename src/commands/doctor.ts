@@ -178,7 +178,7 @@ let cli: DoctorCli;
 
 /**
  * The process id an hdb.pid value names, or null when it names none: only a
- * decimal integer from 1 to 2147483647 counts. `process.kill(0, 0)` signals
+ * decimal integer from 1 to 2147483647 counts. `process.kill(0, 0)` probes
  * the caller's own process group, so an empty file (`Number("")` is 0) or "0"
  * must never reach a liveness check; `process.kill` throws above 2147483647,
  * which the stale-PID step would otherwise report as a dead process
@@ -1569,10 +1569,11 @@ program
       try {
         pidContent = (await import("node:fs")).readFileSync(pidFile, "utf-8").trim();
       } catch {
-        // Step 1 reports an unreadable PID file; this step skips it.
+        // Skip a file this read cannot read; step 1 warns when its own read fails.
       }
     }
-    // Step 1 also reports a value that is not a process id; this step skips it.
+    // Skip content from this read that is not a process id; step 1 warns when
+    // its own read finds one.
     const stalePid = pidContent === null ? null : parsePidFileValue(pidContent);
     if (stalePid !== null) {
       try {

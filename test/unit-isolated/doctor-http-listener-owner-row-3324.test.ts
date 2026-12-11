@@ -394,7 +394,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     expect(r.output).not.toContain("Stale PID file");
   }, 120_000);
 
-  // flair#3373: Number("") is 0, and process.kill(0, 0) signals doctor's own
+  // flair#3373: Number("") is 0, and process.kill(0, 0) probes doctor's own
   // process group, so an empty or "0" hdb.pid used to print a green row.
   for (const [label, content] of [
     ["an empty", ""],
