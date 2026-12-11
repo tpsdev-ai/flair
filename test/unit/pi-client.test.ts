@@ -452,4 +452,46 @@ describe("checkPiFlairWiring — what doctor reports for pi (flair#1342)", () =>
     expect(report.wired).toBe(false);
     expect(report.checked[0]!.exists).toBe(true);
   });
+
+  it("a settings file under a directory without traverse permission is reported in unreadable", () => {
+    if (process.platform === "win32") return;
+    const lockedDir = join(isoHome, ".pi", "agent");
+    mkdirSync(lockedDir, { recursive: true });
+    writeFileSync(join(lockedDir, "settings.json"), JSON.stringify({ packages: ["npm:@tpsdev-ai/pi-flair"] }));
+    chmodSync(lockedDir, 0o000);
+    try {
+      const report = checkPiFlairWiring(isoHome);
+      expect(report.unreadable.length).toBeGreaterThan(0);
+      expect(report.unreadable[0]!.path).toBe(join(lockedDir, "settings.json"));
+    } finally {
+      chmodSync(lockedDir, 0o755);
+    }
+  });
+});
+
+describe("flair#3365 — wirePi repair messages escape line breaks in paths", () => {
+  it("PI_CODING_AGENT_DIR containing a newline produces a repair message with the same line count as an ordinary path", () => {
+    const prevDir = process.env.PI_CODING_AGENT_DIR;
+    try {
+      const normalDir = join(isoHome, "pi-normal");
+      mkdirSync(normalDir, { recursive: true });
+      writeFileSync(join(normalDir, "settings.json"), "{invalid json");
+      process.env.PI_CODING_AGENT_DIR = normalDir;
+      const normalRes = wirePi({ FLAIR_URL: "http://127.0.0.1:9926", FLAIR_AGENT_ID: "a" });
+      expect(normalRes.ok).toBe(false);
+
+      const newlineDir = join(isoHome, "pi-line\nbreak");
+      if (process.platform !== "win32") {
+        mkdirSync(newlineDir, { recursive: true });
+        writeFileSync(join(newlineDir, "settings.json"), "{invalid json");
+      }
+      process.env.PI_CODING_AGENT_DIR = newlineDir;
+      const newlineRes = wirePi({ FLAIR_URL: "http://127.0.0.1:9926", FLAIR_AGENT_ID: "a" });
+      expect(newlineRes.ok).toBe(false);
+      expect(newlineRes.message.split("\n").length).toBe(normalRes.message.split("\n").length);
+    } finally {
+      if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = prevDir;
+    }
+  });
 });
