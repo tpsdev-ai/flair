@@ -1,0 +1,1 @@
+- **macOS process start-time reads agree across exec and timezones.** Refs #3370.
