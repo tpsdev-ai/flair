@@ -18,6 +18,8 @@ import { checkGlobalBinOnPath, resolveNpmGlobalPrefix } from "../install/global-
 import { adminPassSource, buildEd25519Auth, defaultAdminPassPath, defaultKeysDir, requestTarget, requestUrl, resolveAdminUser, resolveKeyPath, resolveLocalAdminPass } from "../lib/auth-resolve.js";
 import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { proveLocalHarperListener, type LocalInstancePairProof } from "../lib/local-instance-pair.js";
+import { decideHttpListenerOwner, formatHolderCommand, HTTP_READINESS_DIAL, type ExpectedHttpOwnerPid } from "../lib/http-listener-owner.js";
+import { readProcessCommandLineAbsolute, type ListenerSocket } from "../lib/listener-table.js";
 import { AGENT_ID_RULE, isValidAgentId } from "../lib/agent-id-rule.js";
 import { agentHomeEndpoint, readAgentHomeRows, resolveTargetInstanceIdentity } from "../lib/agent-home.js";
 import { describeInstructionEventImpostors, readInstructionEventTables } from "../lib/instruction-event-doctor.js";
@@ -140,6 +142,7 @@ export type DoctorCli = {
   relativeTime: (...args: any[]) => any;
   repairLaunchdManagement: (...args: any[]) => any;
   repointMainServiceUnit: (...args: any[]) => any;
+  resolveExpectedHttpOwnerPid: (dataDir: string, port: number) => ExpectedHttpOwnerPid;
   resolveHttpPort: (...args: any[]) => any;
   verifyDoctorRosterInstance: (...args: any[]) => any;
   restartFlair: (...args: any[]) => any;
@@ -872,6 +875,48 @@ program
           }
         }
         issues++;
+      }
+    }
+
+    // flair#3324 slice 3a: report who holds the probed HTTP port once
+    // `effectivePort` is final, independently of the authenticated health and
+    // roster checks so an HTTP 401 or 503 does not hide a foreign holder. This
+    // read sends no credential and changes no configuration.
+    {
+      const expected = cli.resolveExpectedHttpOwnerPid(dataDir0, effectivePort);
+      if (expected.kind === "unverified") {
+        console.log(`  ${render.icons.warn} HTTP listener owner: could not verify the process on HTTP port ${effectivePort} (${expected.reason})`);
+      } else {
+        const verdict = await decideHttpListenerOwner(
+          { port: effectivePort },
+          HTTP_READINESS_DIAL,
+          expected.pid,
+        );
+        const formatForeignSocket = (socket: ListenerSocket): string =>
+          `process ${socket.pid} at ${socket.address}:${socket.port}`;
+        if (verdict.kind === "own") {
+          if (verdict.foreign.length === 0) {
+            console.log(`  ${render.icons.ok} HTTP listener owner: this instance's Harper (pid ${verdict.pid}) owns port ${effectivePort}`);
+          } else {
+            console.log(`  ${render.icons.warn} HTTP listener owner: this instance's Harper (pid ${verdict.pid}) shares port ${effectivePort} with ${verdict.foreign.map(formatForeignSocket).join(", ")}`);
+          }
+        } else if (verdict.kind === "foreign") {
+          const holders = verdict.holderPids.map((pid) => {
+            const command = readProcessCommandLineAbsolute(pid);
+            return `process ${pid} (${command === null ? "command unavailable" : formatHolderCommand(command)})`;
+          }).join(", ");
+          console.log(`  ${render.icons.error} HTTP listener owner: HTTP port ${verdict.port} is held by ${holders}, not this instance's Harper (pid ${verdict.ownPid})`);
+          console.log(`     ${render.wrap(render.c.dim, "Fix:")} Stop that process or choose another port, then run 'flair restart'.`);
+          issues++;
+        } else if (verdict.kind === "no-listener") {
+          // Step 1 counts a Harper that is alive but not answering as an issue.
+          // Reaching this state after step 1 reached the port means the listener
+          // closed in between; this row reports it as a warning and does not count it.
+          console.log(`  ${render.icons.warn} HTTP listener owner: nothing is listening on HTTP port ${verdict.port}`);
+        } else {
+          console.log(`  ${render.icons.warn} HTTP listener owner: could not verify the process on HTTP port ${effectivePort} (${verdict.reason})`);
+          if (verdict.remedy) console.log(`     ${render.wrap(render.c.dim, "Fix:")} ${verdict.remedy}`);
+        }
       }
     }
 
