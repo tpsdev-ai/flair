@@ -415,6 +415,18 @@ describe("checkPiFlairWiring — what doctor reports for pi (flair#1342)", () =>
     expect(dangling.extensionPathExists).toBe(false);
   });
 
+  it("an extension file URL that does not resolve to a path is reported invalid instead of throwing", () => {
+    // fileURLToPath throws for an encoded "/" under both Node and Bun, so this test uses
+    // that form. Node also throws for a malformed percent-escape (e.g. %ZZ), which Bun
+    // accepts, and, on POSIX, for a non-local host (Windows resolves it to a UNC path);
+    // neither of those forms is exercised here.
+    writeUserSettings({ extensions: ["file:///tmp/pi-flair%2Fdist/index.js"] });
+    const report = checkPiFlairWiring(isoHome);
+    expect(report.wiredVia).toBe("extension-path");
+    expect(report.extensionPathExists).toBe(false);
+    expect(report.extensionPathInvalid).toBe(true);
+  });
+
   it("resolves a ~/ extension path against the given home", () => {
     mkdirSync(join(isoHome, "dist"), { recursive: true });
     writeFileSync(join(isoHome, "dist", "pi-flair.js"), "// build\n");
