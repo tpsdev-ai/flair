@@ -3,8 +3,8 @@
  *
  * Drives the REAL `flair doctor` action through its `bindCli` seam. Doctor's row, the listener decision, rendering and issue accounting are real; the other bindings, every fetch, the `npm`, `npx` and `lsof` stubs on PATH and the listener-table and TCP-probe seams are fixtures. One test binds the real `resolveExpectedHttpOwnerPid` through `bindDoctorCli` against a real hdb.pid and identity record.
  * Isolation: HOME and cwd are a scratch directory, PATH holds those three stubs
- * and a link to the real `getconf` (the Linux start-time reader asks it for the
- * tick rate), and every fetch is answered in this file.
+ * and a link to the host's start-time tool (`getconf` on Linux, `ps` on macOS),
+ * and every fetch is answered in this file.
  */
 import { afterAll, afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -35,8 +35,10 @@ mkdirSync(bin);
 writeFileSync(join(bin, "npm"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 writeFileSync(join(bin, "npx"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 writeFileSync(join(bin, "lsof"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-// readProcessStartTimeMs asks getconf for the tick rate on Linux.
-symlinkSync("/usr/bin/getconf", join(bin, "getconf"));
+// readProcessStartTimeMs asks getconf for the tick rate on Linux and ps for
+// the start time on macOS.
+if (process.platform === "linux") symlinkSync("/usr/bin/getconf", join(bin, "getconf"));
+else if (process.platform === "darwin") symlinkSync("/bin/ps", join(bin, "ps"));
 process.env.PATH = bin;
 
 const dataDir = join(home, ".flair");
