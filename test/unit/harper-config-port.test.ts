@@ -715,7 +715,7 @@ describe("flair#1454 — self-heal requires /Health proof, not just a live pid",
   beforeEach(() => {
     tmpHome = mkdtempSync(join(tmpdir(), "flair1454-selfheal-"));
     dataDir = join(tmpHome, ".flair", "data");
-    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   });
 
   afterEach(() => {
@@ -814,7 +814,7 @@ describe("flair#1478 — self-heal requires flair /Health identity and pid→por
   beforeEach(() => {
     tmpHome = mkdtempSync(join(tmpdir(), "flair1478-selfheal-"));
     dataDir = join(tmpHome, ".flair", "data");
-    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   });
 
   afterEach(() => {

@@ -1,6 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
-import { HTTP_PORT, OPS_PORT, runPlain } from "../helpers/init-plain-attribution-fixture.ts";
+import { EXISTING_SIDECAR, HTTP_PORT, OPS_PORT, runPlain } from "../helpers/init-plain-attribution-fixture.ts";
 
 beforeAll(() => ensureCliBuild(), 120_000);
 
@@ -16,3 +18,72 @@ for (const port of [HTTP_PORT, OPS_PORT]) {
     expect(events.some(e => e.kind === "auth" && e.url?.includes(`:${port}/`))).toBe(false);
   }, 30_000);
 }
+
+test("init publishes one sidecar record after hdb.pid appears during the health wait", () => {
+  const { result, home, events, actions } = runPlain("sidecar-publish");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(actions).toEqual(["install", "run"]);
+  expect(events.some(event => event.kind === "pidfile")).toBe(true);
+  const dataDir = join(home, ".flair", "data");
+  const record = JSON.parse(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8"));
+  const pidfilePid = Number(readFileSync(join(dataDir, "hdb.pid"), "utf-8").trim());
+  expect(record.pid).toBe(pidfilePid);
+  expect(record.pid).toBeGreaterThan(0);
+  expect(record.port).toBe(HTTP_PORT);
+  expect(record.startTimeMs).toBeGreaterThan(0);
+  expect(record.flairVersion).toEqual(expect.any(String));
+  expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
+}, 30_000);
+
+test("an unreadable birth publishes nothing and keeps the prior record", () => {
+  const { result, home, events } = runPlain("sidecar-unknown-birth");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(events.some(event => event.kind === "pidfile")).toBe(true);
+  const dataDir = join(home, ".flair", "data");
+  const record = JSON.parse(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8"));
+  expect(record.pid).toBe(1111);
+  expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
+}, 30_000);
+
+test("init publishes after a rejecting health wait and the health error is what surfaces", () => {
+  const { result, home } = runPlain("sidecar-health-reject");
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stderr).toContain("fixture health rejection");
+  expect(result.stderr).not.toContain("fixture publication failure");
+  const dataDir = join(home, ".flair", "data");
+  const record = JSON.parse(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8"));
+  const pidfilePid = Number(readFileSync(join(dataDir, "hdb.pid"), "utf-8").trim());
+  expect(record.pid).toBe(pidfilePid);
+  expect(record.port).toBe(HTTP_PORT);
+  expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
+}, 30_000);
+
+test("init makes no final publication attempt after its spawned child is killed during the health wait", () => {
+  const { result, home, events } = runPlain("sidecar-health-reject-exit");
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(events.some(event => event.kind === "child-exited")).toBe(true);
+  // One attempt right after spawn; none after the health wait.
+  expect(events.filter(event => event.kind === "publish-attempt")).toHaveLength(1);
+  expect(result.stderr).toContain("fixture health rejection");
+  expect(result.stderr).not.toContain("fixture publication failure");
+  const dataDir = join(home, ".flair", "data");
+  expect(existsSync(join(dataDir, "flair-daemon.json"))).toBe(false);
+  expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
+}, 30_000);
+
+test("init keeps the health error when the final publication throws", () => {
+  const { result } = runPlain("sidecar-health-reject-throw");
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stderr).toContain("fixture health rejection");
+  expect(result.stderr).not.toContain("fixture publication failure");
+}, 30_000);
+
+test("init that adopts an already-running instance leaves an existing sidecar unchanged", () => {
+  const { result, home } = runPlain("own-sidecar");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const dataDir = join(home, ".flair", "data");
+  expect(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8")).toBe(EXISTING_SIDECAR);
+}, 30_000);
