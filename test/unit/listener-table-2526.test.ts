@@ -12,6 +12,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -174,6 +175,36 @@ describe("readTcpListenerPids — every other platform runs lsof", () => {
   test("lsof exiting 1 with no output is no listener", () => {
     const read = readTcpListenerPids(58448, darwin(() => { throw Object.assign(new Error("exit 1"), { status: 1, stdout: "" }); }));
     expect(read).toEqual({ kind: "listeners", pids: [] });
+  });
+
+  test("lsof exiting 1 with a message on stderr is refused, quoting the message", () => {
+    const read = readTcpListenerPids(58448, darwin(() => {
+      throw Object.assign(new Error("exit 1"), { status: 1, stdout: "", stderr: "lsof: unknown service x for tcp\nlsof 4.91\n" });
+    }));
+    expect(read).toEqual({
+      kind: "unavailable",
+      reason: "`lsof -nP -iTCP:58448 -sTCP:LISTEN -Fp` exited 1: lsof: unknown service x for tcp",
+      remedy: "Run `lsof -nP -iTCP:58448 -sTCP:LISTEN -Fp` yourself to see why it fails, fix that, and re-run this command.",
+    });
+    const escaped = readTcpListenerPids(58448, darwin(() => {
+      throw Object.assign(new Error("exit 1"), { status: 1, stdout: "", stderr: "lsof: \u001b[31mfailed\n" });
+    }));
+    expect(escaped.kind === "unavailable" && escaped.reason).toBe("`lsof -nP -iTCP:58448 -sTCP:LISTEN -Fp` exited 1: lsof: \\u{1b}[31mfailed");
+  });
+
+  test("the default lsof runner keeps lsof's stderr, so a failing lsof is refused", () => {
+    // An `lsof` on PATH that prints to stderr and exits 1, as a failed lsof does.
+    const dir = mkdtempSync(join(tmpdir(), "flair-lsof-shim-"));
+    const savedPath = process.env.PATH;
+    try {
+      writeFileSync(join(dir, "lsof"), '#!/usr/bin/env node\nprocess.stderr.write("lsof: simulated failure\\n");\nprocess.exit(1);\n', { mode: 0o755 });
+      process.env.PATH = `${dir}:${savedPath ?? ""}`;
+      const read = readTcpListenerPids(58448, { platform: "darwin" });
+      expect(read.kind === "unavailable" && read.reason).toBe("`lsof -nP -iTCP:58448 -sTCP:LISTEN -Fp` exited 1: lsof: simulated failure");
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("lsof missing is refused by name, with the command it would run and a remedy", () => {

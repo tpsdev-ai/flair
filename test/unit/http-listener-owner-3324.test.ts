@@ -13,7 +13,7 @@ import {
   type HttpListenerOwnerIo,
   type ListenerProbe,
 } from "../../src/lib/http-listener-owner.ts";
-import { LSOF_PATH, type AbsoluteToolIo } from "../../src/lib/listener-table.ts";
+import { ABSOLUTE_TOOL_IO, LSOF_PATH, type AbsoluteToolIo } from "../../src/lib/listener-table.ts";
 
 const PORT = 19926;
 const ENDPOINT: HttpListenerEndpoint = { port: PORT };
@@ -69,6 +69,16 @@ function lsofEmpty(): HttpListenerOwnerIo {
     platform: "darwin",
     run(): string {
       throw Object.assign(new Error("no matches"), { status: 1, stdout: "" });
+    },
+  };
+}
+
+/** Non-Linux io: lsof exits 1 with a message on stderr, as a failed lsof does. */
+function lsofFailing(): HttpListenerOwnerIo {
+  return {
+    platform: "darwin",
+    run(): string {
+      throw Object.assign(new Error("exit 1"), { status: 1, stdout: "", stderr: "lsof: unknown service x for tcp\n" });
     },
   };
 }
@@ -142,6 +152,23 @@ describe("flair#3324 — the HTTP endpoint's owner decides", () => {
     const errored = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...lsofToolError(), connect: refusingConnect });
     expect(errored.kind).toBe("unavailable");
     if (errored.kind === "unavailable") expect(errored.reason).toContain("does not exist");
+  });
+
+  test("an lsof that exits 1 with a message on stderr is unavailable, quoting it, never no listener", async () => {
+    const failed = await decideHttpListenerOwner(ENDPOINT, DIAL, OWN, { ...lsofFailing(), connect: refusingConnect });
+    expect(failed.kind).toBe("unavailable");
+    if (failed.kind === "unavailable") expect(failed.reason).toContain("exited 1: lsof: unknown service x for tcp");
+  });
+
+  test("the absolute-path runner keeps a failing program's stderr on the error", () => {
+    let caught: any;
+    try {
+      ABSOLUTE_TOOL_IO.run("/bin/ls", ["/nonexistent-flair-3379"]);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeDefined();
+    expect(String(caught?.stderr ?? "")).toContain("nonexistent-flair-3379");
   });
 
   test("a line the reader cannot attribute is unavailable, even alongside own", async () => {
