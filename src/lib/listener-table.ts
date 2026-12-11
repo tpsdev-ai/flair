@@ -28,6 +28,7 @@ import { isIPv4, isIPv6 } from "node:net";
 import { endianness } from "node:os";
 import { isAbsolute } from "node:path";
 import { parseProcStatStartTime } from "./daemon-liveness.js";
+import { escapeTerminalText } from "./terminal-text.js";
 
 /** What the listener table says about one TCP port. `pids` are distinct and sorted. */
 export type ListenerRead =
@@ -90,7 +91,7 @@ export function parseProcNetTcpListenInodes(table: string, port: number): string
 /** The I/O the readers use; tests replace parts of it. */
 export interface ListenerTableIo {
   platform: NodeJS.Platform;
-  /** Run lsof with these arguments and return its stdout; throws as `execFileSync` does. */
+  /** Run lsof with these arguments and return its stdout; throws as `execFileSync` does, with lsof's stdout and stderr on the error. */
   runLsof: (args: string[]) => string;
   /** Run ps with these arguments and return its stdout; throws as `execFileSync` does. */
   runPs: (args: string[]) => string;
@@ -102,7 +103,7 @@ export interface ListenerTableIo {
 const DEFAULT_IO: ListenerTableIo = {
   platform: process.platform,
   runLsof: (args) =>
-    execFileSync("lsof", args, { encoding: "utf-8", timeout: 5_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] }),
+    execFileSync("lsof", args, { encoding: "utf-8", timeout: 5_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"] }),
   runPs: (args) =>
     execFileSync("ps", args, {
       encoding: "utf-8",
@@ -115,6 +116,38 @@ const DEFAULT_IO: ListenerTableIo = {
   readDir: (path) => readdirSync(path),
   readLink: (path) => readlinkSync(path),
 };
+
+/**
+ * Whether an lsof error is its "no socket matches" exit: status 1 with nothing
+ * printed on either stream, not even whitespace. An exit of 1 that printed
+ * anything is a failure.
+ */
+function lsofFoundNothing(err: any): boolean {
+  return err?.status === 1 && String(err?.stdout ?? "") === "" && String(err?.stderr ?? "") === "";
+}
+
+/** The most characters of lsof's stderr a reason quotes, counted after escaping. */
+const LSOF_SAID_MAX = 200;
+
+/**
+ * `: <the first non-blank line lsof printed on stderr>`, trimmed and escaped
+ * for the terminal, or "" when stderr held no non-blank line. The quote stops
+ * before the character whose escaped form would take it past LSOF_SAID_MAX
+ * characters, so it never ends inside an escape.
+ */
+function lsofSaid(err: any): string {
+  const line = String(err?.stderr ?? "").split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
+  let said = "";
+  let shownChars = 0;
+  for (const ch of line) {
+    const shown = escapeTerminalText(ch);
+    const width = [...shown].length;
+    if (shownChars + width > LSOF_SAID_MAX) break;
+    said += shown;
+    shownChars += width;
+  }
+  return said === "" ? "" : `: ${said}`;
+}
 
 /** The processes the OS lists as LISTENING on TCP `port` (see the module comment). */
 export function readTcpListenerPids(port: number, io: Partial<ListenerTableIo> = {}): ListenerRead {
@@ -135,12 +168,11 @@ function readFromLsof(port: number, io: ListenerTableIo): ListenerRead {
         remedy: "Install lsof or put it on PATH (macOS ships it as /usr/sbin/lsof), then re-run this command on the host where Harper runs.",
       };
     }
-    // lsof exits 1 with no output when no socket matches.
-    if (err?.status === 1 && String(err?.stdout ?? "").trim() === "") return { kind: "listeners", pids: [] };
+    if (lsofFoundNothing(err)) return { kind: "listeners", pids: [] };
     const how = err?.signal ? `was stopped by ${err.signal}` : `exited ${err?.status ?? err?.code ?? "abnormally"}`;
     return {
       kind: "unavailable",
-      reason: `\`${command}\` ${how}`,
+      reason: `\`${command}\` ${how}${lsofSaid(err)}`,
       remedy: `Run \`${command}\` yourself to see why it fails, fix that, and re-run this command.`,
     };
   }
@@ -338,7 +370,10 @@ export const PS_PATH = "/bin/ps";
 /** The I/O the address-aware reader and the absolute-path process readers use; tests replace parts of it. */
 export interface AbsoluteToolIo {
   platform: NodeJS.Platform;
-  /** Run the program at absolute path `file` with `args` and return its stdout; throws as `execFileSync` does. */
+  /**
+   * Run the program at absolute path `file` with `args` and return its stdout;
+   * throws as `execFileSync` does, with the program's stdout and stderr on the error.
+   */
   run: (file: string, args: string[]) => string;
   readFile: (path: string) => string;
   readDir: (path: string) => string[];
@@ -355,7 +390,7 @@ export const ABSOLUTE_TOOL_IO: AbsoluteToolIo = {
       encoding: "utf-8",
       timeout: 5_000,
       killSignal: "SIGKILL",
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
       env: { LC_ALL: "C" },
     });
   },
@@ -505,12 +540,11 @@ function readSocketsFromLsof(ports: readonly number[], io: AbsoluteToolIo): List
         remedy: `Run this command on a host with lsof at ${LSOF_PATH} (macOS ships it there), or on Linux, which reads /proc.`,
       };
     }
-    // lsof exits 1 with no output when no socket matches.
-    if (err?.status === 1 && String(err?.stdout ?? "").trim() === "") return { kind: "sockets", sockets: [] };
+    if (lsofFoundNothing(err)) return { kind: "sockets", sockets: [] };
     const how = err?.signal ? `was stopped by ${err.signal}` : `exited ${err?.status ?? err?.code ?? "abnormally"}`;
     return {
       kind: "unavailable",
-      reason: `\`${command}\` ${how}`,
+      reason: `\`${command}\` ${how}${lsofSaid(err)}`,
       remedy: `Run \`${command}\` yourself to see why it fails, fix that, and re-run this command.`,
     };
   }
