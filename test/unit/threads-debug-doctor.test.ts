@@ -317,3 +317,59 @@ describe("runThreadsDebugFix", () => {
     expect(step.print).toBe("none");
   });
 });
+
+describe("other spellings Harper reads as threads_debug", () => {
+  test("a top-level threads_debug: true fails while threads.debug is false, and --fix leaves the file unchanged", () => {
+    const before = "threads:\n  count: 1\n  debug: false\nthreads_debug: true\n";
+    const { dir, file } = fixture(before);
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain(file);
+    expect(check.detail).toContain("threads_debug");
+    expect(check.detail).toContain("edit the file");
+    expect(check.detail).not.toContain("--fix");
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(false);
+    expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+
+  test("a top-level threads_debug: true blocks the otherwise-editable threads.debug: true", () => {
+    const before = "threads:\n  count: 1\n  debug: true\nthreads_debug: true\n";
+    const { dir, file } = fixture(before);
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain("threads_debug");
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(false);
+    expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+
+  test("an upper-case THREADS_DEBUG: true fails with no threads section", () => {
+    const { dir, file } = fixture("THREADS_DEBUG: true\n");
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain(file);
+    expect(check.detail).toContain("THREADS_DEBUG");
+  });
+
+  test("a case-varied Threads section with Debug: true fails naming Threads.Debug", () => {
+    const { dir } = fixture("Threads:\n  Debug: true\n");
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain("Threads.Debug");
+  });
+
+  test("a case-varied Debug key inside the exact threads section fails naming threads.Debug", () => {
+    const { dir } = fixture("threads:\n  Debug: true\n");
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain("threads.Debug");
+  });
+
+  test("a threads_debug spelling set to false or null is ignored and the file passes", () => {
+    const off = fixture("threads:\n  debug: false\nthreads_debug: false\n");
+    expect(threadsDebugCheck(off.dir).status).toBe("ok");
+    const empty = fixture("threads:\n  debug: false\nthreads_debug: null\n");
+    expect(threadsDebugCheck(empty.dir).status).toBe("ok");
+  });
+});

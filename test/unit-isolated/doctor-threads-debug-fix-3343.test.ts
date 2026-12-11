@@ -90,4 +90,18 @@ describe("flair doctor --fix through the thread-debugger check", () => {
     expect(readFileSync(configFile, "utf-8")).toBe(before);
     expect(r.stdout).toContain("thread debugger: fail");
   }, 60_000);
+
+  test("refuses a top-level threads_debug: true with the manual remedy and credits no fix", async () => {
+    const config = "threads:\n  count: 1\n  debug: false\nthreads_debug: true\n";
+    writeFileSync(configFile, config, "utf-8");
+    const before = readFileSync(configFile, "utf-8");
+    const r = await runDoctor(["doctor", "--fix", "--port", DEAD_PORT]);
+    expect(readFileSync(configFile, "utf-8")).toBe(before);
+    expect(r.stdout).toContain("threads_debug");
+    expect(r.stdout).toContain("which Harper reads as threads.debug");
+    expect(r.stdout).toContain("edit the file to remove it");
+    expect(r.stdout).not.toContain("Set threads.debug to false");
+    expect(r.stdout).not.toContain("1 fixed");
+    expect(r.stdout).toContain("0 fixed");
+  }, 60_000);
 });

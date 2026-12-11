@@ -6,7 +6,10 @@
  * unparsable file reads as unverified. `flair doctor --fix` rewrites a
  * `debug: true` line under a plain `threads:` line (no inline value, anchor or
  * tag on it) to `false` when the edited file re-reads with `threads.debug`
- * false; it refuses other forms and leaves the file unchanged.
+ * false; it refuses other forms and leaves the file unchanged. Another spelling
+ * Harper reads as `threads.debug` (a top-level `threads_debug`, or either key in
+ * another letter case) with a value other than false or null fails with a manual
+ * remedy, and `--fix` refuses.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -56,8 +59,12 @@ function describeValue(value: unknown): string {
   return `a ${typeof value}`;
 }
 
-/** Read the saved `threads.debug` from `dataDir`'s Harper configuration. */
-export function readThreadsDebug(dataDir: string): ThreadsDebugRead {
+type ParsedConfigRead =
+  | { kind: "unreadable"; reason: string }
+  | { kind: "ok"; config: Record<string, unknown> };
+
+/** Read and parse `dataDir`'s Harper configuration, keeping the raw mapping. */
+function parseThreadsDebugConfig(dataDir: string): ParsedConfigRead {
   const path = threadsDebugConfigPath(dataDir);
   let text: string;
   try {
@@ -74,7 +81,57 @@ export function readThreadsDebug(dataDir: string): ThreadsDebugRead {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { kind: "unreadable", reason: `${path} did not parse to a configuration object` };
   }
-  return { kind: "ok", value: threadsDebugValue(parsed) };
+  return { kind: "ok", config: parsed as Record<string, unknown> };
+}
+
+/** Read the saved `threads.debug` from `dataDir`'s Harper configuration. */
+export function readThreadsDebug(dataDir: string): ThreadsDebugRead {
+  const parsed = parseThreadsDebugConfig(dataDir);
+  if (parsed.kind === "unreadable") return { kind: "unreadable", reason: parsed.reason };
+  return { kind: "ok", value: threadsDebugValue(parsed.config) };
+}
+
+/** A key Harper's flattenConfig maps onto `threads_debug`, other than the exact `threads.debug`. */
+interface ThreadsDebugSpelling {
+  /** The key as written in the file, e.g. `threads_debug` or `Threads.Debug`. */
+  spelling: string;
+  value: unknown;
+}
+
+/**
+ * Every spelling in `config` that Harper's flattenConfig also reads as
+ * `threads_debug`, except the exact `threads` → `debug` pair: a top-level key
+ * lowercasing to `threads_debug`, a top-level key lowercasing to `threads` (but
+ * not exactly `threads`) holding a key lowercasing to `debug`, and a non-exact
+ * `debug` key inside the exact `threads` mapping.
+ */
+function otherThreadsDebugSpellings(config: Record<string, unknown>): ThreadsDebugSpelling[] {
+  const spellings: ThreadsDebugSpelling[] = [];
+  for (const [key, value] of Object.entries(config)) {
+    const lower = key.toLowerCase();
+    if (lower === "threads_debug") {
+      spellings.push({ spelling: key, value });
+      continue;
+    }
+    if (lower !== "threads") continue;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
+    for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
+      if (childKey.toLowerCase() !== "debug") continue;
+      if (key === "threads" && childKey === "debug") continue;
+      spellings.push({ spelling: `${key}.${childKey}`, value: childValue });
+    }
+  }
+  return spellings;
+}
+
+/** A spelling only turns the debugger on when its value is neither `false` nor `null`. */
+function spellingIsOn(value: unknown): boolean {
+  return value !== false && value !== null;
+}
+
+/** The C1 fail detail for the first spelling that is not explicitly off. */
+function spellingDetail(path: string, spelling: ThreadsDebugSpelling): string {
+  return `${path} sets ${spelling.spelling} to ${describeValue(spelling.value)}, which Harper reads as threads.debug; edit the file to remove it, keeping threads.debug false or absent, then restart Flair`;
 }
 
 /** One doctor verdict for the saved thread-debugger setting. */
@@ -94,11 +151,15 @@ export interface ThreadsDebugCheck {
  */
 export function threadsDebugCheck(dataDir: string): ThreadsDebugCheck {
   const path = threadsDebugConfigPath(dataDir);
-  const read = readThreadsDebug(dataDir);
-  if (read.kind === "unreadable") {
-    return { status: "warn", detail: `thread debugger state unverified: ${read.reason}` };
+  const parsed = parseThreadsDebugConfig(dataDir);
+  if (parsed.kind === "unreadable") {
+    return { status: "warn", detail: `thread debugger state unverified: ${parsed.reason}` };
   }
-  const value = read.value;
+  const spelling = otherThreadsDebugSpellings(parsed.config).find((entry) => spellingIsOn(entry.value));
+  if (spelling) {
+    return { status: "fail", detail: spellingDetail(path, spelling) };
+  }
+  const value = threadsDebugValue(parsed.config);
   if (value.kind === "boolean" && value.value === true) {
     if (!fixCanEdit(path)) {
       return {
@@ -146,11 +207,16 @@ export interface ThreadsDebugFixResult {
  */
 export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   const path = threadsDebugConfigPath(dataDir);
-  const read = readThreadsDebug(dataDir);
-  if (read.kind === "unreadable") {
-    return { changed: false, path, message: read.reason, error: "unreadable" };
+  const parsed = parseThreadsDebugConfig(dataDir);
+  if (parsed.kind === "unreadable") {
+    return { changed: false, path, message: parsed.reason, error: "unreadable" };
   }
-  if (read.value.kind !== "boolean" || read.value.value !== true) {
+  const spelling = otherThreadsDebugSpellings(parsed.config).find((entry) => spellingIsOn(entry.value));
+  if (spelling) {
+    return { changed: false, path, message: spellingDetail(path, spelling), error: "not-located" };
+  }
+  const value = threadsDebugValue(parsed.config);
+  if (value.kind !== "boolean" || value.value !== true) {
     return { changed: false, path, message: `${path} does not set threads.debug to true` };
   }
   let text: string;
@@ -187,7 +253,13 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
  */
 function fixCanEdit(path: string): boolean {
   try {
-    const next = setThreadsDebugFalse(readFileSync(path, "utf-8"));
+    const text = readFileSync(path, "utf-8");
+    const parsed = parseYaml(text);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    if (otherThreadsDebugSpellings(parsed as Record<string, unknown>).some((entry) => spellingIsOn(entry.value))) {
+      return false;
+    }
+    const next = setThreadsDebugFalse(text);
     if (next === null) return false;
     const reparsed = threadsDebugValue(parseYaml(next));
     return reparsed.kind === "boolean" && reparsed.value === false;

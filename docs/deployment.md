@@ -79,7 +79,7 @@ configurations Flair generates; a launch configuration set by hand that names
 also reported with the manual remedy: edit the file so `threads.debug` is `false` or absent,
 remove any `threads.debug` value from a launch configuration set by hand, then
 restart Flair. A configuration that cannot be read
-reports the setting as unverified.
+reports the setting as unverified. Harper also reads a top-level `threads_debug` key, and either key in another letter case, as the same setting, and a later one overrides an earlier one: such a spelling with a value other than `false` or `null` fails with a manual remedy naming it, and `--fix` leaves the file unchanged.
 
 ---
 
