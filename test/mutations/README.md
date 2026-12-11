@@ -104,8 +104,8 @@ Per entry, in a fresh copy under the runner's temporary directory:
 1. `bun install --frozen-lockfile --offline` in the copy; the copy holds no `node_modules` before this install.
 2. Build.
 3. Focused run passes.
-4. Focused run passes again.
-5. Apply `old` → `new`, rebuild, focused run fails with `expect`.
+4. Focused run passes again. No tracked file in the working tree differs from the index (`git diff`), or the entry is refused with `E_RESIDUE` before the mutation is written. Step 7 checks staged changes and edits to a file carrying an index flag; untracked files are not compared at this step.
+5. Apply `old` → `new`, rebuild, focused run ends with an ordinary nonzero exit status and fails with `expect`. A timeout is `E_TIMEOUT`, checked first; a run terminated by a signal is `E_MUTATED_ABNORMAL_EXIT`, even when it wrote a failing report.
 6. Restore the saved bytes, rebuild, focused run passes.
 7. The tracked working tree and the index match the baseline tree recorded by `git write-tree` in the copy (the copy has no commit), and no non-ignored untracked files exist. Before this check, a tracked file whose `git ls-files -v` tag is lowercase (`assume-unchanged`) or `S` (`skip-worktree`) is refused with `E_INDEX_FLAGS`. Ignored paths such as build outputs are outside this check.
 
@@ -126,7 +126,7 @@ these codes:
 `E_NOT_GIT`, `E_COPY`, `E_INSTALL`, `E_BUILD`, `E_UNPARSEABLE_REPORT`,
 `E_HOOK_FAILURE`, `E_ZERO_TESTS`, `E_MULTIPLE_TESTS`, `E_OTHER_TEST_FAILED`,
 `E_TIMEOUT`, `E_FAILURE_TYPE`, `E_FAILURE_TEXT`, `E_EXPECT_PRESENT`,
-`E_MUTATION_SURVIVED`, `E_PRISTINE_FAIL`, `E_RESIDUE`, `E_INDEX_FLAGS`,
+`E_MUTATION_SURVIVED`, `E_PRISTINE_FAIL`, `E_RESIDUE`, `E_MUTATED_ABNORMAL_EXIT`, `E_INDEX_FLAGS`,
 `E_DIRTY_RESTORE`, `E_RESTORE_FAIL`.
 
 ## Self-tests
