@@ -239,6 +239,13 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   if (reparsedValue.kind !== "boolean" || reparsedValue.value !== false) {
     return { changed: false, path, message: `the edit to ${path} did not turn threads.debug off`, error: "not-located" };
   }
+  const reparsedSpelling =
+    reparsed !== null && typeof reparsed === "object" && !Array.isArray(reparsed)
+      ? otherThreadsDebugSpellings(reparsed as Record<string, unknown>).find((entry) => spellingIsOn(entry.value))
+      : undefined;
+  if (reparsedSpelling) {
+    return { changed: false, path, message: spellingDetail(path, reparsedSpelling), error: "not-located" };
+  }
   try {
     writeFileSync(path, next, "utf-8");
   } catch {

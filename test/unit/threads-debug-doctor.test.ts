@@ -372,4 +372,32 @@ describe("other spellings Harper reads as threads_debug", () => {
     const empty = fixture("threads:\n  debug: false\nthreads_debug: null\n");
     expect(threadsDebugCheck(empty.dir).status).toBe("ok");
   });
+
+  test("a threads_debug value that is neither boolean nor null fails with the file and a manual remedy, and --fix leaves the bytes unchanged", () => {
+    const cases = ["threads_debug:\n  port: 9229\n", 'threads_debug: "true"\n', "threads_debug: 9229\n", "threads_debug: [true]\n"];
+    for (const before of cases) {
+      const { dir, file } = fixture(before);
+      const check = threadsDebugCheck(dir);
+      expect(check.status).toBe("fail");
+      expect(check.detail).toContain(file);
+      expect(check.detail).toContain("threads_debug");
+      expect(check.detail).toContain("edit the file");
+      expect(check.detail).not.toContain("--fix");
+      const fix = fixThreadsDebug(dir);
+      expect(fix.changed).toBe(false);
+      expect(readFileSync(file, "utf-8")).toBe(before);
+    }
+  });
+
+  test("a case-varied Threads section with debug: true fails naming Threads.debug and --fix leaves the bytes unchanged", () => {
+    const before = "Threads:\n  debug: true\n";
+    const { dir, file } = fixture(before);
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain(file);
+    expect(check.detail).toContain("Threads.debug");
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(false);
+    expect(readFileSync(file, "utf-8")).toBe(before);
+  });
 });
