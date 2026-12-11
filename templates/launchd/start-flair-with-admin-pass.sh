@@ -288,6 +288,12 @@ fi
 
 export HDB_ADMIN_PASSWORD="$ADMIN_PASS"
 
+# flair#3343: start Harper with THREADS_DEBUG=false (overriding an inherited
+# value) and without DEV_MODE.
+THREADS_DEBUG=false
+export THREADS_DEBUG
+unset DEV_MODE
+
 # flair#2697: move hdb.pid aside (marked above) so Harper's own check does not
 # refuse on a live process that is not this instance. The copy is named
 # hdb.pid.stale-<epoch seconds>, or .<n> after it when that name is taken when
