@@ -177,6 +177,18 @@ type DoctorProbedTarget = {
 let cli: DoctorCli;
 
 /** Bind the cli-locals this module depends on. */
+/**
+ * The process id an hdb.pid value names, or null when it names none: only a
+ * positive decimal integer counts. `process.kill(0, 0)` signals the caller's
+ * own process group, so an empty file (`Number("")` is 0) or "0" must never
+ * reach a liveness check (flair#3373).
+ */
+function parsePidFileValue(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const pid = Number(raw);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
 export function bindCli(fns: DoctorCli): void {
   cli = fns;
 }
@@ -785,11 +797,12 @@ program
         console.log(`  ${render.icons.warn} PID file could not be read: ${render.wrap(render.c.dim, pidFile0)} (${reason}) — skipping`);
       }
       // Strict integer validation — PID must be purely numeric to prevent injection
-      if (rawPid !== null && /^\d+$/.test(rawPid)) {
-        pidValue = rawPid;
-        try { process.kill(Number(pidValue), 0); pidAlive = true; } catch { /* dead */ }
+      const parsedPid = rawPid === null ? null : parsePidFileValue(rawPid);
+      if (parsedPid !== null) {
+        pidValue = rawPid as string;
+        try { process.kill(parsedPid, 0); pidAlive = true; } catch { /* dead */ }
       } else if (rawPid !== null) {
-        console.log(`  ${render.icons.warn} PID file contains non-numeric value: ${render.wrap(render.c.dim, pidFile0)} — skipping`);
+        console.log(`  ${render.icons.warn} PID file does not hold a process id: ${render.wrap(render.c.dim, pidFile0)} — skipping`);
       }
     }
 
@@ -1557,9 +1570,11 @@ program
         // Step 1 reports an unreadable PID file; this step skips it.
       }
     }
-    if (pidContent !== null) {
+    // Step 1 also reports a value that is not a process id; this step skips it.
+    const stalePid = pidContent === null ? null : parsePidFileValue(pidContent);
+    if (stalePid !== null) {
       try {
-        process.kill(Number(pidContent), 0);
+        process.kill(stalePid, 0);
         if (harperResponding) {
           console.log(`  ${render.icons.ok} PID file: ${render.wrap(render.c.dim, pidFile)} ${render.wrap(render.c.dim, `(process ${pidContent} is alive)`)}`);
         }

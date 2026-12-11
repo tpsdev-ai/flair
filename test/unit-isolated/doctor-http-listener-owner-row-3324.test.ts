@@ -8,7 +8,7 @@
  */
 import { afterAll, afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DoctorCli } from "../../src/commands/doctor.ts";
@@ -112,6 +112,8 @@ type Scenario = {
   listenerUnavailable?: { reason: string; remedy: string };
   /** Put a directory at hdb.pid, so the path exists and every read of it fails. */
   pidfileDirectory?: boolean;
+  /** Exact hdb.pid contents instead of the live pid (flair#3373). */
+  pidfileContent?: string;
 };
 
 let scenario: Scenario = { expected: { kind: "verified", pid: OWN }, sockets: [], connect: "refused" };
@@ -152,6 +154,7 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
   const live = s.livePid ?? liveProcess();
   rmSync(join(dataDir, "hdb.pid"), { recursive: true, force: true });
   if (s.pidfileDirectory) mkdirSync(join(dataDir, "hdb.pid"));
+  else if (s.pidfileContent !== undefined) writeFileSync(join(dataDir, "hdb.pid"), s.pidfileContent);
   else writeFileSync(join(dataDir, "hdb.pid"), `${live}\n`);
   if (s.sidecar) {
     const startTimeMs = readProcessStartTimeMs(live);
@@ -361,7 +364,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
       pidfileDirectory: true,
     });
     expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (EISDIR) — skipping`);
-    expect(r.output).not.toContain("PID file contains non-numeric value");
+    expect(r.output).not.toContain("PID file does not hold a process id");
     expect(r.output).toContain("HTTP listener owner:");
     expect(r.output).not.toContain(`HTTP listener owner: this instance's Harper`);
     expect(r.output).not.toContain("Stale PID file");
@@ -383,4 +386,25 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     expect(r.output).not.toContain(`PID file: ${pidPath} (process`);
     expect(r.output).not.toContain("Stale PID file");
   }, 120_000);
+
+  // flair#3373: Number("") is 0, and process.kill(0, 0) signals doctor's own
+  // process group, so an empty or "0" hdb.pid used to print a green row.
+  for (const [label, content] of [["an empty", ""], ["a \"0\"", "0\n"], ["a non-numeric", "abc\n"]] as const) {
+    test(`with Harper answering, ${label} hdb.pid is a warning and prints no PID file row`, async () => {
+      const pidPath = join(dataDir, "hdb.pid");
+      const r = await runDoctor({
+        expected: { kind: "verified", pid: OWN },
+        sockets: [ownSocket],
+        connect: "refused",
+        healthy: true,
+        realBinding: true,
+        fix: true,
+        pidfileContent: content,
+      });
+      expect(r.output).toContain(`⚠ PID file does not hold a process id: ${pidPath} — skipping`);
+      expect(r.output).not.toContain(`PID file: ${pidPath} (process`);
+      expect(r.output).not.toContain("Stale PID file");
+      expect(existsSync(pidPath)).toBe(true);
+    }, 120_000);
+  }
 });
