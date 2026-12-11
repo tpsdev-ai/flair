@@ -1,77 +1,103 @@
-// Adapter test for the Darwin start-time reader's `ps` child timeout (flair#2285).
-//
-// The doctor stop-deadline test (launchd-adopt-stop-deadline-2205) replaces the
-// whole reader with a fake that enforces the deadline itself, so nothing checks
-// that the REAL reader bounds the timeout it hands to each `ps` invocation by
-// the caller's remaining deadline. This file calls the real reader with the `ps`
-// spawn seam stubbed and the clock held, so the timeout it sees at the process
-// boundary is the one the reader computed.
-//
-// Module mocks are process-global (as in process-start-time-clock-rate), so this
-// file runs in the isolated lane.
+// Module mocks are process-global, so this adapter test runs in the isolated lane.
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import * as childProcess from "node:child_process";
 
-const T0 = 1_700_000_000_000; // fake clock origin
-const LSTART = "Wed Oct 10 05:37:16 2026"; // a parsable `ps -o lstart=` line
-
+const KERNEL_EPOCH = Date.UTC(2026, 9, 10, 5, 37, 16);
+const T0 = KERNEL_EPOCH + 180_000;
+const LSTART = "Sat Oct 10 05:37:16 2026";
+const TARGET_PID = process.pid + 1000;
 let clock = T0;
 let psDurationMs = 0;
-let psCalls: { timeout: number; at: number }[] = [];
+let psOutput = LSTART;
+let psThrows = false;
+let psCalls: { timeout: number; at: number; pid: string; env: Record<string, string> }[] = [];
 
 mock.module("node:child_process", () => ({
   ...childProcess,
-  execFileSync: (command: string, args: string[], options: { timeout: number }) => {
+  execFileSync: (command: string, args: string[], options: { timeout: number; env: Record<string, string>; killSignal: string }) => {
     expect(command).toBe("ps");
-    expect(args[1]).toBe("lstart=");
-    psCalls.push({ timeout: options.timeout, at: clock });
-    clock += psDurationMs; // let the stubbed child consume time
-    return LSTART;
+    expect(args.slice(0, 3)).toEqual(["-o", "lstart=", "-p"]);
+    expect(options.killSignal).toBe("SIGKILL");
+    psCalls.push({ timeout: options.timeout, at: clock, pid: args[3], env: options.env });
+    clock += psDurationMs;
+    if (psThrows) throw new Error("ps timed out");
+    return psOutput;
   },
 }));
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
 Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
 let now: ReturnType<typeof spyOn>;
+let uptime: ReturnType<typeof spyOn>;
+let originalTZ: string | undefined;
 beforeEach(() => {
   clock = T0;
   psDurationMs = 0;
+  psOutput = LSTART;
+  psThrows = false;
   psCalls = [];
+  originalTZ = process.env.TZ;
+  process.env.TZ = "Asia/Kathmandu";
   now = spyOn(Date, "now").mockImplementation(() => clock);
+  uptime = spyOn(process, "uptime").mockReturnValue(10);
 });
-afterEach(() => now.mockRestore());
+afterEach(() => {
+  now.mockRestore();
+  uptime.mockRestore();
+  if (originalTZ === undefined) delete process.env.TZ;
+  else process.env.TZ = originalTZ;
+});
 afterAll(() => Object.defineProperty(process, "platform", originalPlatform));
 
-const { readProcessStartTimeMs } = await import("../../src/lib/process-start-time.js");
+const { readProcessStartSecondMs, readProcessStartTimeMs } = await import("../../src/lib/process-start-time.js");
 
-// A pid other than our own, so the reader makes the target read AND the
-// self-calibration read: two separate `ps` invocations.
-function targetPid(): number {
-  return process.pid + 1000;
+for (const reader of [readProcessStartSecondMs, readProcessStartTimeMs]) {
+  for (const pid of [process.pid, TARGET_PID]) {
+    test(`${reader.name} returns the kernel birth after delayed exec for ${pid === process.pid ? "self" : "observer"}`, () => {
+      // Runtime starts 170 seconds after kernel birth, across a minute boundary.
+      expect(Date.now() - process.uptime() * 1000 - KERNEL_EPOCH).toBe(170_000);
+      const value = reader(pid);
+      expect(value).not.toBeNull();
+      expect(Math.abs(value! - KERNEL_EPOCH)).toBeLessThanOrEqual(2000);
+      expect(value).toBe(KERNEL_EPOCH);
+      expect(psCalls).toHaveLength(1);
+      expect(psCalls[0].pid).toBe(String(pid));
+      expect(psCalls[0].env.TZ).toBe("UTC");
+      expect(psCalls[0].env.LC_ALL).toBe("C");
+      expect(new Date(KERNEL_EPOCH).getTimezoneOffset()).toBe(-345);
+    });
+  }
+
+  test(`${reader.name} returns null for empty, malformed or failed ps output`, () => {
+    for (const output of ["", "   ", "not a date"]) {
+      psOutput = output;
+      expect(reader(TARGET_PID)).toBeNull();
+    }
+    psThrows = true;
+    expect(reader(TARGET_PID)).toBeNull();
+  });
 }
 
-test("each ps timeout is bounded by the caller's remaining deadline, including after time has passed", () => {
+test("target ps timeout is capped and respects the remaining deadline on later reads", () => {
   const deadline = T0 + 60_000;
-  psDurationMs = 59_000; // the first read consumes most of the shared deadline
-  const value = readProcessStartTimeMs(targetPid(), deadline);
-  expect(value).not.toBeNull();
-  expect(psCalls).toHaveLength(2);
-  for (const call of psCalls) {
-    const remaining = deadline - call.at;
-    expect(call.timeout).toBeGreaterThan(0);
-    expect(call.timeout).toBeLessThanOrEqual(remaining);
-  }
-  // First read: the 2 s per-call cap. Second read, after 59 s elapsed: the 1 s left.
-  expect(psCalls.map((call) => call.timeout)).toEqual([2_000, 1_000]);
-});
-
-test("the first ps timeout honours a deadline shorter than the per-call cap", () => {
-  const deadline = T0 + 1_500;
   psDurationMs = 200;
-  const value = readProcessStartTimeMs(targetPid(), deadline);
-  expect(value).not.toBeNull();
-  expect(psCalls.map((call) => call.timeout)).toEqual([1_500, 1_300]);
+  expect(readProcessStartTimeMs(TARGET_PID, deadline)).toBe(KERNEL_EPOCH);
+  clock = deadline - 1000;
+  expect(readProcessStartTimeMs(TARGET_PID, deadline)).toBe(KERNEL_EPOCH);
+  expect(psCalls.map((call) => call.timeout)).toEqual([2000, 1000]);
   for (const call of psCalls) {
+    expect(call.pid).toBe(String(TARGET_PID));
     expect(call.timeout).toBeLessThanOrEqual(deadline - call.at);
   }
+});
+
+test("target ps timeout honours a deadline shorter than the per-call cap", () => {
+  expect(readProcessStartTimeMs(TARGET_PID, T0 + 1500)).toBe(KERNEL_EPOCH);
+  expect(psCalls.map((call) => call.timeout)).toEqual([1500]);
+});
+
+test("an expired deadline does not spawn ps", () => {
+  expect(readProcessStartTimeMs(TARGET_PID, T0)).toBeNull();
+  expect(readProcessStartTimeMs(TARGET_PID, T0 - 1)).toBeNull();
+  expect(psCalls).toHaveLength(0);
 });

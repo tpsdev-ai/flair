@@ -14,7 +14,7 @@
  * Invariant: a start-time **mismatch** verdict (`already-gone`) removes the
  * tree and may leave a still-live process whose identity did not match —
  * correct for pid recycling. That is safe only because the shared reader is
- * zone-stable (darwin self-calibrates `ps lstart` against this process). A
+ * zone-stable (darwin requests UTC from `ps lstart` and parses it as UTC). A
  * TZ-skewed parse that looked like a mismatch would delete the stamp and
  * hide a real orphan from the next sweep (Kern #1708).
  */

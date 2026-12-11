@@ -1,11 +1,11 @@
 // The I/O adapter around daemon-liveness parsers. One reader — production
 // daemon identity and the #1372 scratch-owner stamp share it.
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isStartTimeMatch } from "../../src/lib/daemon-liveness.js";
 import {
-  applyLstartZoneOffset,
   procStartSecondMsFromStat,
   readProcessStartSecondMs,
   readProcessStartTimeMs,
@@ -19,24 +19,22 @@ describe("readProcessStartTimeMs — shared start-time reader (flair#1372)", () 
     expect(CODE).toMatch(/parseProcStatStartTime/);
     expect(CODE).toMatch(/procStartTimeToEpochMs/);
     expect(CODE).toMatch(/parsePsLstart/);
-    expect(CODE).toMatch(/applyLstartZoneOffset/);
-    expect(CODE).toMatch(/process\.uptime/);
     expect(CODE).not.toMatch(/lastIndexOf\("\)"\)/);
     expect(CODE).not.toMatch(/Date\.parse/);
   });
 
-  test("applyLstartZoneOffset cancels an injected zone skew (Kern #1708 PDT vs bun-test UTC)", () => {
-    const trueOwn = 1_000_000;
-    const trueTarget = 1_500_000;
-    const skew = 7 * 60 * 60 * 1000;
-    expect(applyLstartZoneOffset(trueTarget + skew, trueOwn + skew, trueOwn)).toBe(trueTarget);
-    expect(applyLstartZoneOffset(trueTarget, trueOwn, trueOwn)).toBe(trueTarget);
-    // Rockit: bun test parses lstart as UTC, stamp was written in PDT.
-    // UTC parse is 7h behind the PDT stamp (1789508177000 vs 1789533377000).
-    const utcParse = 1_789_508_177_000;
-    const pdtStamp = 1_789_533_377_000;
-    expect(pdtStamp - utcParse).toBe(skew);
-    expect(applyLstartZoneOffset(utcParse, trueOwn - skew, trueOwn)).toBe(pdtStamp);
+  test.skipIf(process.platform !== "darwin")("Darwin readers agree with UTC ps for self and observer pids", () => {
+    for (const pid of [process.pid, process.ppid]) {
+      const raw = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+        encoding: "utf-8",
+        env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+        timeout: 2000,
+      });
+      const expected = Date.parse(`${raw.trim()} UTC`);
+      expect(Number.isFinite(expected)).toBe(true);
+      expect(readProcessStartTimeMs(pid)).toBe(expected);
+      expect(readProcessStartSecondMs(pid)).toBe(expected);
+    }
   });
 
   test("reads this process as a plausible past epoch", () => {
