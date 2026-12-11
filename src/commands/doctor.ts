@@ -1582,20 +1582,29 @@ program
           console.log(`  ${render.icons.ok} PID file: ${render.wrap(render.c.dim, pidFile)} ${render.wrap(render.c.dim, `(process ${pidContent} is alive)`)}`);
         }
         // If not responding, we already reported the issue in step 1
-      } catch {
-        console.log(`  ${render.icons.error} Stale PID file: ${render.wrap(render.c.dim, pidFile)} ${render.wrap(render.c.dim, `(process ${pidContent} is dead)`)}`);
-        if (autoFix) {
-          if (dryRun) {
-            console.log(`     ${render.wrap(render.c.dim, "Would remove:")} ${pidFile}`);
-          } else {
-            (await import("node:fs")).unlinkSync(pidFile);
-            console.log(`     ${render.icons.ok} Removed stale PID file`);
-            fixed++;
-          }
+      } catch (error) {
+        // Only ESRCH means there is no such process. Any other error, such as
+        // EPERM for a process that belongs to another user, means the process
+        // may exist, so the file is not reported stale and --fix keeps it.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ESRCH") {
+          console.log(`  ${render.icons.warn} PID file: ${render.wrap(render.c.dim, pidFile)} ${render.wrap(render.c.dim, `(process ${pidContent} could not be checked: ${code ?? "unknown error"})`)} — left in place`);
+          console.log(`     ${render.wrap(render.c.dim, "Check:")} ps -o user=,command= -p ${stalePid} ${render.wrap(render.c.dim, "(if it is not this install's Harper, remove the file and run flair restart)")}`);
         } else {
-          console.log(`     ${render.wrap(render.c.dim, "Fix:")} rm ${pidFile} && flair restart`);
+          console.log(`  ${render.icons.error} Stale PID file: ${render.wrap(render.c.dim, pidFile)} ${render.wrap(render.c.dim, `(process ${pidContent} is dead)`)}`);
+          if (autoFix) {
+            if (dryRun) {
+              console.log(`     ${render.wrap(render.c.dim, "Would remove:")} ${pidFile}`);
+            } else {
+              (await import("node:fs")).unlinkSync(pidFile);
+              console.log(`     ${render.icons.ok} Removed stale PID file`);
+              fixed++;
+            }
+          } else {
+            console.log(`     ${render.wrap(render.c.dim, "Fix:")} rm ${pidFile} && flair restart`);
+          }
+          issues++;
         }
-        issues++;
       }
     }
 
