@@ -54,15 +54,15 @@ function liveProcess(): number {
   return child.pid;
 }
 
-/** Ports the fixtures print; a fixture pid must not collide with them. */
-const fixturePorts = [FINAL, OWN];
-/** A fixture pid that is not also a printed port, so assertions compare pid fields, not substrings. */
-function liveProcessOffPorts(): number {
+/** Fixed port and synthetic own pid printed by the fixtures; a spawned pid must not collide with them. */
+const reservedFixtureNumbers = [FINAL, OWN];
+/** A fixture pid distinct from the printed port and synthetic own pid. */
+function liveProcessOffFixtureIds(): number {
   for (let attempt = 0; attempt < 5; attempt++) {
     const pid = liveProcess();
-    if (!fixturePorts.includes(pid)) return pid;
+    if (!reservedFixtureNumbers.includes(pid)) return pid;
   }
-  throw new Error("fixture process pid matched a printed port");
+  throw new Error("fixture process pid matched a reserved fixture port or pid");
 }
 
 async function exitedProcess(): Promise<number> {
@@ -113,6 +113,8 @@ type FixState = {
   expected: { kind: "verified"; pid: number } | { kind: "unverified"; reason: string };
   /** Rewrite hdb.pid and the sidecar for this live pid: simulate a replacement that published a matching sidecar. */
   pidfile?: number;
+  /** Rewrite hdb.pid only, leaving the sidecar in place. */
+  pidfileOnly?: number;
 };
 
 type Scenario = {
@@ -138,11 +140,11 @@ type Scenario = {
   fixSteps?: FixStep[];
   /** What the fixture reads answer once a step has run, one entry per step. */
   afterFix?: FixState | FixState[];
-  /** Make the version restart replace the holder and then throw. */
+  /** The version restart records the call, applies the next queued state if present, then throws if requested. */
   versionRestartThrows?: boolean;
-  /** Make the install-tree restart replace the holder and then throw. */
+  /** The install-tree restart records the call, applies the next queued state if present, then throws if requested. */
   installTreeRestartThrows?: boolean;
-  /** What the launchd repair answers after it changes the holder. */
+  /** What the launchd repair answers: the result returned after applying any queued state. */
   launchdRepairOutcome?: "repaired" | "failed";
   /** The version this CLI reports, when it differs from the one /Health answers. */
   cliVersion?: string;
@@ -179,6 +181,9 @@ function applyAfterFix(): void {
   if (next === undefined) return;
   scenario.sockets = next.sockets;
   scenario.expected = next.expected;
+  if (next.pidfileOnly !== undefined) {
+    writeFileSync(join(dataDir, "hdb.pid"), `${next.pidfileOnly}\n`);
+  }
   if (next.pidfile !== undefined) {
     const startTimeMs = readProcessStartTimeMs(next.pidfile);
     if (startTimeMs === null) throw new Error("fixture after-fix process has no readable start time");
@@ -192,9 +197,9 @@ function applyAfterFix(): void {
   }
 }
 
-// The version restart spawns `${process.argv[0]} ${process.argv[1]} restart`.
+// The version restart spawns `${process.argv[0]} ${process.argv[1]} restart --port ${effectivePort}`.
 // Replace only execSync so that spawn runs the fixture child processes; the
-// fixture restart changes what the reads answer and throws when configured.
+// fixture restart records the call, consumes the next fixture state if present, and throws when configured.
 const actualChildProcess = await import("node:child_process");
 mock.module("node:child_process", () => ({
   ...actualChildProcess,
@@ -395,7 +400,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }, 120_000);
 
   test("a foreign holder is a FAIL row naming the port, pid, command and remedy, counted once", async () => {
-    const foreignPid = liveProcess();
+    const foreignPid = liveProcessOffFixtureIds();
     const deadPid = await exitedProcess();
     const pass = await runDoctor({ expected: { kind: "verified", pid: OWN }, sockets: [ownSocket], connect: "refused" });
     const r = await runDoctor({
@@ -414,7 +419,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }, 120_000);
 
   test("own plus a foreign listener is a WARN naming the foreign socket, not an issue", async () => {
-    const foreignPid = liveProcess();
+    const foreignPid = liveProcessOffFixtureIds();
     const pass = await runDoctor({ expected: { kind: "verified", pid: OWN }, sockets: [ownSocket], connect: "refused" });
     const r = await runDoctor({
       expected: { kind: "verified", pid: OWN },
@@ -496,7 +501,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }, 120_000);
 
   test("a foreign holder gets no --fix credit", async () => {
-    const foreignPid = liveProcess();
+    const foreignPid = liveProcessOffFixtureIds();
     const r = await runDoctor({
       expected: { kind: "verified", pid: OWN },
       sockets: [{ port: FINAL, pid: foreignPid, address: "127.0.0.1", family: 4 }],
@@ -640,7 +645,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }
 
   test("a fix step that replaces this instance's Harper with a foreign holder counts the FAIL from the reading after it", async () => {
-    const foreignPid = liveProcess();
+    const foreignPid = liveProcessOffFixtureIds();
     const own: Scenario = { expected: { kind: "verified", pid: OWN }, sockets: [ownSocket], connect: "refused", fix: true };
     const before = await runDoctor(own);
     expect(before.output).toContain(`✓ HTTP listener owner: this instance's Harper (pid ${OWN}) owns port ${FINAL}`);
@@ -656,7 +661,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }, 120_000);
 
   test("a version restart that replaces the holder counts the FAIL from the reading after it", async () => {
-    const foreignPid = liveProcess();
+    const foreignPid = liveProcessOffFixtureIds();
     const base = {
       expected: { kind: "verified" as const, pid: OWN },
       sockets: [ownSocket],
@@ -680,7 +685,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }, 120_000);
 
   test("a fix step that frees a foreign-held port for this instance's Harper drops the earlier FAIL from the count", async () => {
-    const foreignPid = liveProcess();
+    const foreignPid = liveProcessOffFixtureIds();
     const held = {
       expected: { kind: "verified" as const, pid: OWN },
       sockets: [{ port: FINAL, pid: foreignPid, address: "127.0.0.1", family: 4 as const }],
@@ -708,7 +713,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }, 120_000);
 
   test("--fix --dry-run with a holder-changing step available prints the row in place, once, from one read", async () => {
-    const foreignPid = liveProcess();
+    const foreignPid = liveProcessOffFixtureIds();
     const base = {
       expected: { kind: "verified" as const, pid: OWN },
       sockets: [ownSocket],
@@ -719,6 +724,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
       fixSteps: ["launchd-repair", "version-restart", "install-tree-restart"] as FixStep[],
     };
     const noFix = await runDoctor({ ...base });
+    expect(events).toEqual(["read"]);
     const dry = await runDoctor({
       ...base,
       fix: true,
@@ -728,8 +734,17 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     const row = `  ✓ HTTP listener owner: this instance's Harper (pid ${OWN}) owns port ${FINAL}`;
     expect(dry.output).toContain("Would adopt");
     expect(dry.output).toContain("Would run:");
-    expect(dry.output.split("\n").indexOf(row)).toBe(noFix.output.split("\n").indexOf(row));
-    expect(dry.output.split("\n").filter((line) => line.includes("HTTP listener owner:"))).toHaveLength(1);
+    for (const output of [noFix.output, dry.output]) {
+      const lines = output.split("\n");
+      const respondingIndex = lines.findIndex((line) => line.includes("Harper responding on port"));
+      const mismatchIndex = lines.findIndex((line) => line.includes("Version mismatch:"));
+      const rowIndex = lines.indexOf(row);
+      expect(respondingIndex).toBeGreaterThanOrEqual(0);
+      expect(mismatchIndex).toBeGreaterThan(respondingIndex);
+      expect(lines.filter((line) => line.includes("HTTP listener owner:"))).toHaveLength(1);
+      expect(rowIndex).toBeGreaterThan(respondingIndex);
+      expect(rowIndex).toBeLessThan(mismatchIndex);
+    }
     expect(issueCount(dry.output)).toBe(issueCount(noFix.output));
     expect(listenerReads).toBe(1);
     expect(repairCalls).toBe(0);
@@ -738,7 +753,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }, 120_000);
 
   test("a no-op --fix keeps the first reading; a holder-changing step re-reads once after it", async () => {
-    const foreignPid = liveProcess();
+    const foreignPid = liveProcessOffFixtureIds();
     const base = { expected: { kind: "verified" as const, pid: OWN }, sockets: [ownSocket], connect: "refused" as const, fix: true };
     const noOp = await runDoctor({ ...base });
     expect(noOp.output).toContain(`✓ HTTP listener owner: this instance's Harper (pid ${OWN}) owns port ${FINAL}`);
@@ -755,8 +770,8 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }, 120_000);
 
   test("a fix step that replaces the expected pid is reported from the pid read after the step", async () => {
-    const oldPid = liveProcessOffPorts();
-    const newPid = liveProcessOffPorts();
+    const oldPid = liveProcessOffFixtureIds();
+    const newPid = liveProcessOffFixtureIds();
     const base = {
       expected: { kind: "verified" as const, pid: oldPid },
       sockets: [{ port: FINAL, pid: oldPid, address: "127.0.0.1", family: 4 as const }],
@@ -777,6 +792,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
         pidfile: newPid,
       },
     });
+    // Whole-field matching comes from the `(pid N)` delimiters: a pid that contains these digits does not satisfy the check.
     const rows = r.output.split("\n").filter((line) => line.includes("HTTP listener owner:"));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toContain(`this instance's Harper (pid ${newPid}) owns port ${FINAL}`);
@@ -784,9 +800,68 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     expect(issueCount(r.output)).toBe(issueCount(before.output));
   }, 120_000);
 
+  test("a fix step that replaces hdb.pid and leaves the old sidecar reports one verification warning, not the earlier foreign verdict", async () => {
+    const ownPid = liveProcessOffFixtureIds();
+    const foreignPid = liveProcessOffFixtureIds();
+    const newPid = liveProcessOffFixtureIds();
+    const base = {
+      expected: { kind: "verified" as const, pid: ownPid },
+      sockets: [{ port: FINAL, pid: foreignPid, address: "127.0.0.1", family: 4 as const }],
+      connect: "refused" as const,
+      livePid: ownPid,
+      sidecar: true,
+      realBinding: true,
+      fix: true,
+    };
+    const held = await runDoctor({ ...base });
+    expect(held.output).toContain(`✗ HTTP listener owner: HTTP port ${FINAL} is held by process ${foreignPid}`);
+    const r = await runDoctor({
+      ...base,
+      fixStep: "launchd-repair",
+      afterFix: {
+        expected: { kind: "unverified" as const, reason: "fixture" },
+        sockets: [{ port: FINAL, pid: newPid, address: "127.0.0.1", family: 4 as const }],
+        pidfileOnly: newPid,
+      },
+    });
+    const rows = r.output.split("\n").filter((line) => line.includes("HTTP listener owner:"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain("⚠ HTTP listener owner: could not verify");
+    expect(rows[0]).not.toContain("held by process");
+    expect(rows[0]).not.toContain("owns port");
+    expect(issueCount(r.output)).toBe(issueCount(held.output) - 1);
+  }, 120_000);
+
+  test("a verified replacement after a fix step is reported when the first reading had no sidecar", async () => {
+    const oldPid = liveProcessOffFixtureIds();
+    const newPid = liveProcessOffFixtureIds();
+    const base = {
+      expected: { kind: "verified" as const, pid: oldPid },
+      sockets: [{ port: FINAL, pid: oldPid, address: "127.0.0.1", family: 4 as const }],
+      connect: "refused" as const,
+      livePid: oldPid,
+      realBinding: true,
+      fix: true,
+    };
+    const r = await runDoctor({
+      ...base,
+      fixStep: "launchd-repair",
+      afterFix: {
+        expected: { kind: "verified" as const, pid: newPid },
+        sockets: [{ port: FINAL, pid: newPid, address: "127.0.0.1", family: 4 as const }],
+        pidfile: newPid,
+      },
+    });
+    const rows = r.output.split("\n").filter((line) => line.includes("HTTP listener owner:"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain(`✓ HTTP listener owner: this instance's Harper (pid ${newPid}) owns port ${FINAL}`);
+    expect(rows[0]).not.toContain("could not verify");
+    expect(rows[0]).not.toContain(`(pid ${oldPid})`);
+  }, 120_000);
+
   test("two holder-changing steps in one --fix print one row, counted from the holder after the second", async () => {
-    const initialPid = liveProcessOffPorts();
-    const firstPid = liveProcessOffPorts();
+    const initialPid = liveProcessOffFixtureIds();
+    const firstPid = liveProcessOffFixtureIds();
     const initial = {
       expected: { kind: "verified" as const, pid: OWN },
       sockets: [{ port: FINAL, pid: initialPid, address: "127.0.0.1", family: 4 as const }],
@@ -803,6 +878,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
         { expected: initial.expected, sockets: [ownSocket] },
       ],
     });
+    // Whole-field matching comes from the `(pid N)` delimiters: a pid that contains these digits does not satisfy the check.
     const rows = r.output.split("\n").filter((line) => line.includes("HTTP listener owner:"));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toContain(`✓ HTTP listener owner: this instance's Harper (pid ${OWN}) owns port ${FINAL}`);
@@ -813,7 +889,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }, 120_000);
 
   test("a version restart that swaps the holder and then throws is reported from the reading after it", async () => {
-    const foreignPid = liveProcess();
+    const foreignPid = liveProcessOffFixtureIds();
     const base = {
       expected: { kind: "verified" as const, pid: OWN },
       sockets: [ownSocket],
@@ -839,7 +915,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }, 120_000);
 
   test("an install-tree restart that swaps the holder and then throws is reported from the reading after it", async () => {
-    const foreignPid = liveProcess();
+    const foreignPid = liveProcessOffFixtureIds();
     const before = await runDoctor({ expected: { kind: "verified", pid: OWN }, sockets: [ownSocket], connect: "refused" });
     const r = await runDoctor({
       expected: { kind: "verified", pid: OWN },
@@ -859,7 +935,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
   }, 120_000);
 
   test("a launchd repair that swaps the holder and returns failed is reported from the reading after it", async () => {
-    const foreignPid = liveProcess();
+    const foreignPid = liveProcessOffFixtureIds();
     const pass = await runDoctor({ expected: { kind: "verified", pid: OWN }, sockets: [ownSocket], connect: "refused", fix: true });
     const r = await runDoctor({
       expected: { kind: "verified", pid: OWN },
