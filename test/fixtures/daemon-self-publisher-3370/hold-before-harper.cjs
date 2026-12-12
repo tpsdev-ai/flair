@@ -19,8 +19,10 @@ const harperEntry = /(?:^|[\\/])harper(?:[\\/]|\.js$)/.test(argv1) && /dist[\\/]
 
 if (harperEntry && childHeld && release) {
   try {
-    fs.writeFileSync(childHeld, String(process.pid));
+    // The pid file first: the test reads it once childHeld exists, so childHeld
+    // must be the last barrier file written.
     if (childPidFile) fs.writeFileSync(childPidFile, String(process.pid));
+    fs.writeFileSync(childHeld, String(process.pid));
   } catch {
     // The test checks the barrier files.
   }
