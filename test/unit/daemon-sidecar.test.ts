@@ -510,6 +510,7 @@ describe("flair#3370 — one canonical directory", () => {
       const { outcome, calls } = publish(`${data}${suffix}`);
       expect(outcome.published).toBe(true);
       expect(calls.filter((call) => call.op === "lstat").map((call) => call.path)).toEqual([data]);
+      expect(calls.filter((call) => call.op === "realpath").map((call) => call.path)).toEqual([data]);
       const destinations = calls
         .filter((call) => (call.op === "open" || call.op === "rename") && call.path !== undefined)
         .map((call) => dirname(call.path!));
@@ -522,7 +523,7 @@ describe("flair#3370 — one canonical directory", () => {
   test("an empty data directory path is refused and nothing is opened", () => {
     const { outcome, calls } = publish("");
     expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
-    expect(calls.some((call) => call.op === "open")).toBe(false);
+    expect(calls).toEqual([]);
   });
 
   test("an unknown birth writes nothing and leaves no temp", () => {
