@@ -832,6 +832,40 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     expect(issueCount(r.output)).toBe(issueCount(held.output) - 1);
   }, 120_000);
 
+  test("a fix step that replaces hdb.pid after verified ownership reports one sidecar disagreement warning", async () => {
+    const oldPid = liveProcessOffFixtureIds();
+    const newPid = liveProcessOffFixtureIds();
+    const base = {
+      expected: { kind: "verified" as const, pid: oldPid },
+      sockets: [{ ...ownSocket, pid: oldPid }],
+      connect: "refused" as const,
+      livePid: oldPid,
+      sidecar: true,
+      realBinding: true,
+      fix: true,
+    };
+    const before = await runDoctor({ ...base });
+    expect(before.output).toContain(`✓ HTTP listener owner: this instance's Harper (pid ${oldPid}) owns port ${FINAL}`);
+    const r = await runDoctor({
+      ...base,
+      fixStep: "launchd-repair",
+      afterFix: {
+        expected: { kind: "unverified", reason: "fixture" },
+        sockets: [{ ...ownSocket, pid: newPid }],
+        pidfileOnly: newPid,
+      },
+    });
+    const rows = r.output.split("\n").filter((line) => line.includes("HTTP listener owner:"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain("⚠ HTTP listener owner: could not verify");
+    expect(rows[0]).toContain(`(hdb.pid names pid ${newPid} but the sidecar records pid ${oldPid})`);
+    expect(r.output).not.toContain("✓ HTTP listener owner:");
+    expect(r.output).not.toContain("✗ HTTP listener owner:");
+    expect(rows[0]).not.toContain("owns port");
+    expect(rows[0]).not.toContain("held by process");
+    expect(issueCount(r.output)).toBe(issueCount(before.output));
+  }, 120_000);
+
   test("a verified replacement after a fix step is reported when the first reading had no sidecar", async () => {
     const oldPid = liveProcessOffFixtureIds();
     const newPid = liveProcessOffFixtureIds();
