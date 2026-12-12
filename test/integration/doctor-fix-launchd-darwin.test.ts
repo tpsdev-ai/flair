@@ -302,7 +302,7 @@ async function waitForHttp(url: string, timeoutMs: number): Promise<void> {
   throw new Error(`no response from ${url} within ${timeoutMs}ms (${last})`);
 }
 
-/** The version the loaded component publishes: the package.json Harper loaded. */
+/** Version in the repository manifest. */
 function componentVersion(): string {
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf-8")) as { version?: unknown };
   if (typeof pkg.version !== "string" || pkg.version.length === 0) {
@@ -861,13 +861,8 @@ async function directSpawnDetached(sb: Sandbox): Promise<number> {
   proc.unref();
   sb.direct = proc;
   if (!proc.pid) throw new Error("direct spawn produced no pid");
-  // The component Harper loads publishes flair-daemon.json itself at boot
-  // (its configured pluginModule), so this spawn's own process writes the
-  // sidecar naming this pid. Without it, doctor can self-heal only with a
-  // safe data dir, a live pidfile PID, flair-identified /Health, and no known
-  // port-owner or worktree mismatch (unavailable evidence is permitted).
-  // If self-heal does not fire here, doctor refuses to adopt with "no identity
-  // sidecar" — the observed signature (flair#2130).
+  // Expect the direct spawn to publish before doctor can reconstruct a missing sidecar.
+  // Without either, adoption can fail with "no identity sidecar" (flair#2130).
   await waitForHttp(sb.httpURL, 60_000);
   await waitForSidecar(sb, proc.pid, 60_000);
   const listenerPids = [...new Set(listeningPids(sb.httpPort))].sort((a, b) => a - b);

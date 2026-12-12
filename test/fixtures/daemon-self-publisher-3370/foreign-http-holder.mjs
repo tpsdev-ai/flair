@@ -1,7 +1,6 @@
 // Controlled foreign HTTP holder for flair#3370 slice 2b.
 //
-// It owns the attempted HTTP port, answers /__alive, records SIGTERM, SIGINT
-// and SIGHUP, and never exits on its own.
+// Answers /__alive and records SIGTERM, SIGINT and SIGHUP.
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 

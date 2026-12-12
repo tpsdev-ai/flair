@@ -14,7 +14,6 @@
  * destructive branch.
  */
 import * as childProcess from "node:child_process";
-import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import {
   parseProcStatStartTime,
@@ -22,25 +21,11 @@ import {
   procStartTimeToEpochMs,
 } from "./daemon-liveness.js";
 
-/**
- * `execFileSync` from the static namespace when it carries one; otherwise from
- * the CommonJS built-in require.
- */
-function execFileSync(...args: unknown[]): string {
-  const candidate = (childProcess as { execFileSync?: unknown }).execFileSync;
-  const reader = (typeof candidate === "function"
-    ? candidate
-    : (createRequire(import.meta.url)("node:child_process") as typeof import("node:child_process")).execFileSync) as (
-    ...callArgs: unknown[]
-  ) => unknown;
-  return reader(...args) as string;
-}
-
 function readPsLstart(pid: number, deadline = Infinity): string | null {
   const timeout = Math.min(2000, deadline - Date.now());
   if (timeout <= 0) return null;
   try {
-    return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    return childProcess.execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf-8",
       env: { ...(process.env as Record<string, string>), LC_ALL: "C", TZ: "UTC" },
       timeout,
@@ -56,7 +41,7 @@ let cachedClockTicksPerSecond: number | undefined;
 function clockTicksPerSecond(): number | null {
   if (cachedClockTicksPerSecond !== undefined) return cachedClockTicksPerSecond;
   try {
-    const raw = execFileSync("getconf", ["CLK_TCK"], {
+    const raw = childProcess.execFileSync("getconf", ["CLK_TCK"], {
       encoding: "utf-8",
       timeout: 2000,
       stdio: ["ignore", "pipe", "ignore"],

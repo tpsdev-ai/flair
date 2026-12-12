@@ -1,8 +1,4 @@
 // daemon-identity-boot.test.ts — flair#3370 slice 2b, isolated.
-//
-// A worker import records no publication; a main-thread re-evaluation publishes
-// once. The adapter reads the entry's Harper package, and a refused publication
-// leaves the previous sidecar bytes in place.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +6,7 @@ import { join, relative, resolve } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { harperWarning, readHarperRuntimeIdentity } from "../../src/lib/harper-runtime-identity.ts";
+import { readHarperRuntimeIdentity } from "../../src/lib/harper-runtime-identity.ts";
 import type {
   PublishDaemonIdentityOptions,
 } from "../../src/daemon-identity-boot.ts";
@@ -57,7 +53,6 @@ function evaluateBootInFreshGlobal(shared: VmShared): void {
   const prologue = [
     "const isMainThread = true;",
     "function formatThrown(err) { try { return String(err); } catch { return 'unknown error'; } }",
-    "function harperWarning() {}",
     "function readHarperRuntimeIdentity() {",
     "  shared.reads += 1;",
     '  return { root: "/vm-root", port: 45678, flairVersion: "0.0.0-fixture", harperVersion: "5.3.6" };',
@@ -92,12 +87,12 @@ function runWorker(): Promise<boolean> {
 }
 
 describe("daemon identity boot", () => {
-  test("a worker import records no publication", async () => {
+  test("a worker import leaves the attempt marker unset", async () => {
     const marked = await runWorker();
     expect(marked).toBe(false);
   }, 30_000);
 
-  test("a main-thread re-import publishes only once", async () => {
+  test("two main-thread imports read identity once", async () => {
     const root = join(scratch, "data");
     const probe = Bun.spawn([process.execPath, "test", `./${relative(REPO_ROOT, REIMPORT_PROBE)}`], {
       cwd: REPO_ROOT,
@@ -117,7 +112,7 @@ describe("daemon identity boot", () => {
     expect(JSON.parse(readFileSync(join(root, "flair-daemon.json"), "utf-8")).port).toBe(45678);
   }, 90_000);
 
-  test("two vm scopes in one process publish once", () => {
+  test("two VM scopes sharing process attempt publication once", () => {
     const symbol = Symbol.for("flair.daemonIdentityBoot.published");
     forgetPublication(symbol);
     try {
@@ -231,7 +226,7 @@ describe("publication through the real primitive", () => {
     expect(readFileSync(join(root, "flair-daemon.json"), "utf-8")).toBe(previous);
   }, 30_000);
 
-  test("a throwing warning path leaks nothing", async () => {
+  test("boot catches an exception from the warning callback", async () => {
     const root = join(scratch, "data");
     mkdirSync(root, { recursive: true });
     chmodSync(root, 0o700);
@@ -365,9 +360,12 @@ describe("running-host adapter", () => {
     process.env.ROOTPATH = join(scratch, "ambient-root");
     process.env.HTTP_PORT = "9999";
     try {
-      const { identity, warnings } = readFixtureIdentity(host, {
-        ROOTPATH: host.root,
-        http_port: "127.0.0.1:47001",
+      const values: Record<string, unknown> = { ROOTPATH: host.root, http_port: "127.0.0.1:47001" };
+      const { identity, warnings } = readFixtureIdentity(host, {}, {
+        [join(scratch, "other", "dist", "utility", "environment", "environmentManager.js")]: {
+          exports: { get: (name: string) => name === "ROOTPATH" ? join(scratch, "other-root") : "47002" },
+        },
+        [realpathSync(host.environmentManagerPath)]: { exports: { get: (name: string) => values[name] } },
       });
       expect(warnings).toEqual([]);
       expect(identity.root).toBe(host.root);
@@ -386,6 +384,7 @@ describe("running-host adapter", () => {
     const host = fixtureHost();
     mkdirSync(host.root, { recursive: true });
     chmodSync(host.root, 0o700);
+    writeFileSync(join(host.root, "hdb.pid"), String(process.pid));
     const previous = '{"pid":9}\n';
     writeFileSync(join(host.root, "flair-daemon.json"), previous);
     const warnings: string[] = [];
@@ -408,7 +407,7 @@ describe("running-host adapter", () => {
     expect(readFileSync(join(host.root, "flair-daemon.json"), "utf-8")).toBe(previous);
   }, 30_000);
 
-  test("an IPv6-qualified configured port publishes", () => {
+  test("resolves an IPv6-qualified configured port", () => {
     const host = fixtureHost();
     const { identity, warnings } = readFixtureIdentity(host, {
       ROOTPATH: host.root,
@@ -418,7 +417,7 @@ describe("running-host adapter", () => {
     expect(identity.port).toBe(47004);
   });
 
-  test("a different loaded host version than the Flair pin warns and skips", () => {
+  test("a Harper manifest version that differs from the Flair pin warns and skips", () => {
     const host = fixtureHost({ harperVersion: "5.3.5", pin: "5.3.6" });
     const { identity, warnings } = readFixtureIdentity(host, {
       ROOTPATH: host.root,
@@ -426,7 +425,7 @@ describe("running-host adapter", () => {
     });
     expect(identity).toBeNull();
     expect(warnings.length).toBe(1);
-    expect(warnings[0]).toContain("does not match the version 5.3.6");
+    expect(warnings[0]).toBe("Harper manifest version does not match the Flair pin.");
   });
 
   test("a corrupt nearer package.json refuses instead of climbing", () => {
@@ -454,6 +453,16 @@ describe("running-host adapter", () => {
     expect(warnings[0]).toContain("bin declaration");
   });
 
+  test("a declared bin pointing to a different existing file refuses", () => {
+    const host = fixtureHost();
+    writeFileSync(join(host.harperDir, "other.js"), "");
+    writeJson(join(host.harperDir, "package.json"), { name: "harper", version: "5.3.6", bin: { harper: "other.js" } });
+    const { identity, warnings } = readFixtureIdentity(host, { ROOTPATH: host.root, http_port: "47006" });
+    expect(identity).toBeNull();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("is not the entry");
+  });
+
   test("an empty Harper version refuses", () => {
     const host = fixtureHost();
     writeJson(join(host.harperDir, "package.json"), { name: "harper", version: "", bin: { harper: "./dist/bin/harper.js" } });
@@ -466,6 +475,15 @@ describe("running-host adapter", () => {
     expect(warnings[0]).toContain("no version");
   });
 
+  test("an empty Flair version refuses", () => {
+    const host = fixtureHost();
+    writeJson(host.flairPackageJsonPath, { name: "@tpsdev-ai/flair", version: "", dependencies: { harper: "5.3.6" } });
+    const { identity, warnings } = readFixtureIdentity(host, { ROOTPATH: host.root, http_port: "47007" });
+    expect(identity).toBeNull();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("Flair metadata");
+  });
+
   test("an empty Flair pin refuses", () => {
     const host = fixtureHost({ pin: "" });
     const { identity, warnings } = readFixtureIdentity(host, {
@@ -474,10 +492,10 @@ describe("running-host adapter", () => {
     });
     expect(identity).toBeNull();
     expect(warnings.length).toBe(1);
-    expect(warnings[0]).toContain("does not match the version");
+    expect(warnings[0]).toBe("Harper manifest version does not match the Flair pin.");
   });
 
-  test("a runtime that is not already loaded warns and skips", () => {
+  test("an absent cached environment manager warns and skips", () => {
     const host = fixtureHost();
     const { identity, warnings } = readFixtureIdentity(host, {}, {});
     expect(identity).toBeNull();
@@ -513,6 +531,14 @@ describe("running-host adapter", () => {
     }
   });
 
+  test("a missing root with a valid port warns and skips", () => {
+    const host = fixtureHost();
+    const { identity, warnings } = readFixtureIdentity(host, { http_port: "47009" });
+    expect(identity).toBeNull();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("no resolved ROOTPATH");
+  });
+
   test("a skip path with a throwing warn returns null without throwing", () => {
     const host = fixtureHost();
     const other = join(scratch, "other-throwing", "bin", "tool.js");
@@ -528,60 +554,5 @@ describe("running-host adapter", () => {
       },
     });
     expect(identity).toBeNull();
-  });
-});
-
-describe("harper warning sink", () => {
-  const loggerKey = join("node_modules", "harper", "dist", "utility", "logging", "harper_logger.js");
-
-  for (const [shape, wrap] of [
-    ["default export", (warn: (text: string) => void) => ({ default: { warn } })],
-    ["module exports", (warn: (text: string) => void) => ({ warn })],
-  ] as const) {
-    test(`a loaded Harper logger (${shape}) receives the warning and console.warn does not`, () => {
-      const logged: string[] = [];
-      const consoled: unknown[] = [];
-      const original = console.warn;
-      console.warn = (message?: unknown) => {
-        consoled.push(message);
-      };
-      try {
-        harperWarning("logger message", { [loggerKey]: { exports: wrap((text) => { logged.push(text); }) } });
-      } finally {
-        console.warn = original;
-      }
-      expect(logged).toEqual(["logger message"]);
-      expect(consoled).toEqual([]);
-    });
-  }
-
-  test("a throwing Harper logger falls back to console.warn", () => {
-    const events: string[] = [];
-    const original = console.warn;
-    console.warn = () => {
-      events.push("console");
-    };
-    try {
-      harperWarning("fallback message", {
-        [loggerKey]: {
-          exports: { default: { warn: () => { events.push("logger"); throw new Error("logger is broken"); } } },
-        },
-      });
-    } finally {
-      console.warn = original;
-    }
-    expect(events).toEqual(["logger", "console"]);
-  });
-
-  test("a throwing console.warn is contained", () => {
-    const original = console.warn;
-    console.warn = () => {
-      throw new Error("console is broken");
-    };
-    try {
-      expect(() => harperWarning("contained", {})).not.toThrow();
-    } finally {
-      console.warn = original;
-    }
   });
 });

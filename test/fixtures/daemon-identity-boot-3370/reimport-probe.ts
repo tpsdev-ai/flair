@@ -1,14 +1,10 @@
-// Child probe for the re-import case. It runs under `bun test` in its own
-// process and evaluates two distinct copies of the boot module, each importing
-// the same adapter fixture. The fixture counts reads on globalThis, so a second
-// evaluation of the boot module is observable; the stable global registry key
-// must keep it to one.
+// Count adapter reads across two boot module copies in a fresh process.
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-test("a main-thread re-import publishes only once", async () => {
+test("two main-thread imports read identity once", async () => {
   const root = process.env.PROBE_ROOT;
   const dir = process.env.PROBE_DIR;
   const repo = process.env.PROBE_REPO;
@@ -28,7 +24,6 @@ test("a main-thread re-import publishes only once", async () => {
       "  state[key] = (state[key] ?? 0) + 1;",
       '  return { root: process.env.PROBE_ROOT!, port: 45678, flairVersion: "0.0.0-fixture", harperVersion: "5.3.6" };',
       "}",
-      "export function harperWarning() {}",
       "export function formatThrown(err: unknown) { return String(err); }",
       "",
     ].join("\n"),

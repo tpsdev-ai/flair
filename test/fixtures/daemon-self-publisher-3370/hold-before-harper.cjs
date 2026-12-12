@@ -22,7 +22,7 @@ if (harperEntry && childHeld && release) {
     fs.writeFileSync(childHeld, String(process.pid));
     if (childPidFile) fs.writeFileSync(childPidFile, String(process.pid));
   } catch {
-    // The test's barrier read will time out and name the missing marker.
+    // The test checks the barrier files.
   }
   const deadline = Date.now() + 180_000;
   const sleeper = new Int32Array(new SharedArrayBuffer(4));

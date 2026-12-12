@@ -5,9 +5,7 @@
 // write: the replacement process's own publication is the identity the real
 // resolver reports.
 //
-// macOS only (skips elsewhere). HOME and every Harper path are under one
-// throwaway scratch directory, and teardown signals only pids this file
-// spawned.
+// On macOS, HOME, the data root and the pass file share a scratch directory.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -29,7 +27,7 @@ const BOOT_MODULE = join(REPO_ROOT, "dist", "daemon-identity-boot.js");
 interface RunningHarper {
   child: ChildProcess;
   pid: number;
-  /** Everything the launcher's process has written to stdout and stderr so far. */
+  /** Captured output so far. */
   output: () => string;
 }
 

@@ -1,21 +1,9 @@
 // daemon-self-publisher-linux-3370.test.ts — flair#3370 slice 2b, real seams.
 //
-// The packaged app is unpacked and run with the Node the major CI selects and
-// the pinned Harper. Three lifecycles are exercised against it:
-//   1. A direct `node <harper> run <app>` is stopped and relaunched on the same
-//      non-default root and configured port; the replacement process's own
-//      publication is the identity the real resolver reports.
-//   2. A controlled foreign HTTP holder occupies the attempted port while the
-//      launching Harper still publishes its configured port; the real
-//      dist/cli.js doctor checks the listener row and the net issue count.
-//   3. The actual CLI start action is interrupted while its child is held
-//      before Harper's entry; the surviving child's own publication is what
-//      the real resolver reports afterwards.
-//
-// Linux-only: the direct and interrupted cases drive the direct-start path, and the doctor case drives the Linux /proc listener reader.
+// nodeBin selects Node for direct Harper runs and the packaged CLI.
+// The interrupted-start case launches Harper through the CLI.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { createRequire } from "node:module";
 import {
   chmodSync,
   existsSync,
@@ -37,7 +25,6 @@ import { nodeBin } from "../helpers/node-runtime.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const HARPER_BIN = join(REPO_ROOT, "node_modules", "harper", "dist", "bin", "harper.js");
-const HARPER_LOGGER = join(REPO_ROOT, "node_modules", "harper", "dist", "utility", "logging", "harper_logger.js");
 const MODELS_DIR = join(REPO_ROOT, "models");
 const HOLDER_FIXTURE = join(import.meta.dir, "..", "fixtures", "daemon-self-publisher-3370", "foreign-http-holder.mjs");
 const HOLD_PRELOAD = join(import.meta.dir, "..", "fixtures", "daemon-self-publisher-3370", "hold-before-harper.cjs");
@@ -213,7 +200,7 @@ async function waitHealth(port: number, timeoutMs: number): Promise<void> {
 
 function runDoctor(home: string, port: number): { status: number | null; stdout: string; stderr: string } {
   const env: Record<string, string> = { ...stripAmbientFlair(process.env), HOME: home };
-  // No usable admin credential: nothing to authenticate the roster reads with.
+  // Omit FLAIR_ADMIN_PASS and HDB_ADMIN_PASSWORD from doctor's environment.
   delete env.FLAIR_ADMIN_PASS;
   delete env.HDB_ADMIN_PASSWORD;
   const result = spawnSync(nodeBin({ env }), [cliJs, "doctor", "--port", String(port)], {
@@ -292,16 +279,6 @@ afterAll(async () => {
 const linuxOnly = process.platform === "linux";
 
 describe("daemon self-publication on the real packaged app", () => {
-  test.skipIf(!linuxOnly)("the loaded Harper exposes the logger the warning adapter reads", () => {
-    expect(existsSync(HARPER_LOGGER)).toBe(true);
-    const loaded = createRequire(import.meta.url)(HARPER_LOGGER) as {
-      default?: { warn?: unknown };
-      warn?: unknown;
-    };
-    const logger = loaded.default ?? loaded;
-    expect(typeof logger.warn).toBe("function");
-  }, 30_000);
-
   test.skipIf(!linuxOnly)("a direct run's replacement publishes the surviving pid and configured port", async () => {
     const home = join(scratch, "direct-home");
     const root = join(scratch, "direct-root");
@@ -349,7 +326,7 @@ describe("daemon self-publication on the real packaged app", () => {
     }
   }, 300_000);
 
-  test.skipIf(!linuxOnly)("doctor names a foreign holder; hiding the generated sidecar changes exactly that issue", async () => {
+  test.skipIf(!linuxOnly)("doctor names a foreign holder and reports one fewer issue overall without the sidecar", async () => {
     const home = join(scratch, "doctor-home");
     const root = join(home, ".flair", "data");
     mkdirSync(root, { recursive: true });
@@ -433,8 +410,8 @@ describe("daemon self-publication on the real packaged app", () => {
       expect(Number.isInteger(childPid) && childPid > 0).toBe(true);
       liveProcesses.add(childPid);
       expect(isAlive(cliPid)).toBe(true);
-      expect(readPidfile(root)).toBeNull();
-      expect(readSidecar(root)).toBeNull();
+      expect(existsSync(join(root, "hdb.pid"))).toBe(false);
+      expect(existsSync(join(root, "flair-daemon.json"))).toBe(false);
 
       try { process.kill(cliPid, "SIGTERM"); } catch { /* gone */ }
       await waitExit(cli, 20_000, "CLI start");

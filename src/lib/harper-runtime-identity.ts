@@ -1,16 +1,6 @@
 /**
- * Read the running Harper process's identity from the host Harper itself.
- *
- * The adapter resolves from the running entry (`realpath(process.argv[1])`);
- * the nearest existing package.json must name Harper. It never resolves a
- * Harper package from Flair's adjacent `node_modules` and never initializes
- * one: the environment manager's exports are taken from the CommonJS cache, so
- * a Flair-side copy of Harper cannot stand in for the process that is running.
- *
- * Root and port are read through the loaded environment manager, exactly as
- * Harper's own run path reads them. A value Harper did not resolve (or one
- * Flair's port parser (harperPortValue) rejects) is a skip, never a guessed
- * fallback.
+ * Resolve the cached environment manager relative to the Harper entry
+ * to avoid initializing a separate Harper copy from Flair's dependencies.
  */
 import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -21,11 +11,11 @@ import { harperPortValue } from "./harper-port-value.js";
 export interface HarperRuntimeIdentity {
   /** Harper's resolved ROOTPATH — the directory holding hdb.pid. */
   root: string;
-  /** Harper's resolved, enabled http_port. */
+  /** Configured TCP port. */
   port: number;
-  /** Version of the Flair package this module loaded from. */
+  /** Version in Flair's on-disk manifest. */
   flairVersion: string;
-  /** Version of the Harper package named by the running entry. */
+  /** Version in the on-disk Harper manifest above the entry. */
   harperVersion: string;
 }
 
@@ -36,7 +26,6 @@ export interface HarperRuntimeIdentityOptions {
   flairPackageJsonPath?: string;
   /** Defaults to the process CommonJS cache. */
   requireCache?: Record<string, { exports?: unknown } | undefined>;
-  /** Defaults to the loaded Harper logger, contained; falls back to console. */
   warn?: (message: string) => void;
   realpath?: (path: string) => string;
 }
@@ -116,54 +105,16 @@ function harperEntryMatchesPackage(
   }
 }
 
-function defaultWarn(message: string): void {
-  harperWarning(message);
-}
-
-/**
- * Log through a loaded Harper logger (the first harper_logger.js in the module
- * cache), contained. A logger that is absent or throws must not turn an
- * identity skip into a failure of the host process.
- */
-export function harperWarning(
-  message: string,
-  requireCache?: Record<string, { exports?: unknown } | undefined>,
-): void {
-  try {
-    const cache = requireCache ?? createRequire(import.meta.url).cache;
-    for (const key of Object.keys(cache)) {
-      if (!key.endsWith(`${join("dist", "utility", "logging", "harper_logger.js")}`)) continue;
-      const exports = cache[key]?.exports as JsonRecord | undefined;
-      const logger = (exports?.default ?? exports) as { warn?: unknown } | undefined;
-      if (logger && typeof logger.warn === "function") {
-        (logger.warn as (text: string) => void)(message);
-        return;
-      }
-    }
-  } catch {
-    // Fall through to the contained console path.
-  }
-  try {
-    console.warn(message);
-  } catch {
-    // Nothing left to contain to.
-  }
-}
-
-/**
- * Read the running host's root, configured port and versions, or return null
- * after warning. The caller publishes only when this returns an identity.
- */
 export function readHarperRuntimeIdentity(
   options: HarperRuntimeIdentityOptions = {},
 ): HarperRuntimeIdentity | null {
-  const warn = options.warn ?? defaultWarn;
+  const warn = options.warn ?? console.warn;
   const realpath = options.realpath ?? realpathSync;
   const skip = (message: string): null => {
     try {
       warn(message);
     } catch {
-      // A warning failure is contained, like every other failure in this path.
+      // A warning failure must not turn a refusal into a host failure.
     }
     return null;
   };
@@ -216,9 +167,7 @@ export function readHarperRuntimeIdentity(
     ? (dependencies as JsonRecord).harper
     : undefined;
   if (typeof pinnedHarper !== "string" || pinnedHarper.length === 0 || pinnedHarper !== harperPackage.version) {
-    return skip(
-      `daemon identity: loaded Harper ${harperPackage.version} does not match the version ${String(pinnedHarper)} this Flair package pins`,
-    );
+    return skip("Harper manifest version does not match the Flair pin.");
   }
 
   const environmentManagerPath = join(harperDir, "dist", "utility", "environment", "environmentManager.js");
