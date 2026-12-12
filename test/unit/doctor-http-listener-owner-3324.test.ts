@@ -61,7 +61,7 @@ afterAll(() => {
 });
 
 describe("flair#3324 — the read-only expected-pid helper", () => {
-  test("a safe directory, agreeing pidfile and sidecar, live birth time and the probed port verify", () => {
+  test("a safe directory, agreeing pidfile and sidecar, a matching birth time and the probed port verify", () => {
     const dir = tempDir("flair-3324-pid-");
     const live = liveProcess();
     writeInstance(dir, { ...live, port: PORT });
