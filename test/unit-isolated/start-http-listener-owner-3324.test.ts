@@ -21,14 +21,20 @@ mock.module("node:child_process", () => ({
 // The real publication is loaded under a query-string specifier so the mock
 // registered at the import specifier can delegate to it. `throwOnCall` lets a
 // test replace the final publication with a throw without touching the first.
-const publishState = { calls: 0, throwOnCall: 0 };
+// `thrown` counts the injected throws that actually happened.
+const publishState = { calls: 0, throwOnCall: 0, thrown: 0 };
 const realSidecarSpecifier: string = "../../src/lib/daemon-sidecar.ts?real";
 const realSidecar = (await import(realSidecarSpecifier)) as typeof import("../../src/lib/daemon-sidecar.ts");
 mock.module("../../src/lib/daemon-sidecar.ts", () => ({
   publishDaemonSidecar: (...args: Parameters<typeof realSidecar.publishDaemonSidecar>) => {
     publishState.calls += 1;
     if (publishState.throwOnCall > 0 && publishState.calls === publishState.throwOnCall) {
-      throw new Error("fixture publication failure");
+      try {
+        throw new Error("fixture publication failure");
+      } catch (injected) {
+        publishState.thrown += 1;
+        throw injected;
+      }
     }
     return realSidecar.publishDaemonSidecar(...args);
   },
@@ -56,6 +62,7 @@ afterEach(() => {
   spawnState.signalCode = null;
   publishState.calls = 0;
   publishState.throwOnCall = 0;
+  publishState.thrown = 0;
   globalThis.fetch = savedFetch;
   setHttpListenerOwnerReadForTests(null);
   setHttpListenerOwnerConnectForTests(null);
@@ -660,6 +667,7 @@ test("startFlairDirect keeps the health error when the final publication throws"
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain("did not respond within 60000ms");
     expect((error as Error).message).not.toContain("fixture publication failure");
+    expect(publishState.thrown).toBe(1);
   } finally {
     Date.now = realNow;
     rmSync(home, { recursive: true, force: true });

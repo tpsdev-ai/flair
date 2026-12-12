@@ -488,6 +488,43 @@ describe("flair#3370 — one canonical directory", () => {
     expect(readdirSync(real)).toEqual(["hdb.pid"]);
   });
 
+  for (const suffix of ["/.", "/./", "/sub/.."]) {
+    test(`a symlinked data directory named as link${suffix} is refused`, () => {
+      const dir = scratch();
+      const real = join(dir, "real");
+      mkdirSync(join(real, "sub"), { recursive: true, mode: 0o700 });
+      writeFileSync(join(real, "hdb.pid"), "4242\n");
+      symlinkSync(real, join(dir, "link"));
+      const { outcome } = publish(`${join(dir, "link")}${suffix}`);
+      expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
+      expect(readdirSync(real).sort()).toEqual(["hdb.pid", "sub"]);
+    });
+  }
+
+  for (const suffix of ["/.", "/sub/.."]) {
+    test(`a data directory named as data${suffix} is inspected and published as data`, () => {
+      const dir = scratch();
+      const data = join(dir, "data");
+      mkdirSync(join(data, "sub"), { recursive: true, mode: 0o700 });
+      writeFileSync(join(data, "hdb.pid"), "4242\n");
+      const { outcome, calls } = publish(`${data}${suffix}`);
+      expect(outcome.published).toBe(true);
+      expect(calls.filter((call) => call.op === "lstat").map((call) => call.path)).toEqual([data]);
+      const destinations = calls
+        .filter((call) => (call.op === "open" || call.op === "rename") && call.path !== undefined)
+        .map((call) => dirname(call.path!));
+      expect(destinations.length).toBeGreaterThan(0);
+      for (const directory of destinations) expect(directory).toBe(data);
+      expect(readFileSync(sidecarPathIn(data), "utf-8")).toContain('"pid": 4242');
+    });
+  }
+
+  test("an empty data directory path is refused and nothing is opened", () => {
+    const { outcome, calls } = publish("");
+    expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
+    expect(calls.some((call) => call.op === "open")).toBe(false);
+  });
+
   test("an unknown birth writes nothing and leaves no temp", () => {
     const dir = scratch();
     writeFileSync(join(dir, "hdb.pid"), "4242\n");

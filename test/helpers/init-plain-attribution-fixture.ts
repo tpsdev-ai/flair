@@ -22,7 +22,7 @@ type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "sidecar-health-re
 export const EXISTING_SIDECAR = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
 
 interface Event {
-  kind: "probe" | "fetch" | "auth" | "tcp" | "closed" | "child-alive" | "stopped" | "attribution" | "relisten" | "owner-dial" | "pidfile" | "child-exited" | "publish-attempt";
+  kind: "probe" | "fetch" | "auth" | "tcp" | "closed" | "child-alive" | "stopped" | "attribution" | "relisten" | "owner-dial" | "pidfile" | "child-exited" | "publish-attempt" | "publish-throw";
   host?: string;
   port?: number;
   url?: string;
@@ -212,7 +212,14 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
         let calls = 0;
         return (...args) => {
           calls += 1;
-          if (calls >= 2) throw new Error("fixture publication failure");
+          if (calls >= 2) {
+            try {
+              throw new Error("fixture publication failure");
+            } catch (injected) {
+              log({ kind: "publish-throw" });
+              throw injected;
+            }
+          }
           return fns.writeDaemonSidecar(...args);
         };
       })(),` : ""}
