@@ -499,6 +499,14 @@ jobs:
         run: bun test test/integration/doctor-fix-launchd-darwin.test.ts
       - name: Real-launchd stop when the job is not loaded (flair#3067)
         run: bun test test/integration/stop-unloaded-launchd-darwin-3067.test.ts
+      - name: Launcher-sidecar self-publication, 3x (flair#3370)
+        timeout-minutes: 45
+        run: |
+          for attempt in 1 2 3; do
+            echo "::group::launcher-sidecar attempt ${attempt}/3"
+            bun test test/integration/daemon-self-publisher-launcher-darwin-3370.test.ts
+            echo "::endgroup::"
+          done
 
   # flair#1671 slice 1 + flair#1683. The darwin-gated job above proves the
   # #1573 adoption path works on a clean host. It does NOT prove the path
