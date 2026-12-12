@@ -36,6 +36,7 @@ import { describeEmbedGpuDoctorFinding } from "../lib/embed-gpu-doctor.js";
 import { describeEmbeddingSpaceDoctorFinding } from "../lib/embedding-space-doctor.js";
 import { adminPassDesyncFinding, detectPersistedAdminUser } from "../lib/init-admin-pass.js";
 import { opsApiBindFinding } from "../lib/ops-api-bind.js";
+import { parsePidFileValue } from "../lib/pidfile-value.js";
 import { agentKeyPath, formatKeyModeFinding, keyModesUnsupported, KEY_MODES_UNSUPPORTED_MESSAGE, scanAgentKeyModes, scanKeyDir, sameKeyDir } from "../lib/key-dir.js";
 import {
   instanceIdentityLines,
@@ -175,20 +176,6 @@ type DoctorProbedTarget = {
 };
 
 let cli: DoctorCli;
-
-/**
- * The process id an hdb.pid value names, or null when it names none: only a
- * decimal integer from 1 to 2147483647 counts. `process.kill(0, 0)` probes
- * the caller's own process group, so an empty file (`Number("")` is 0) or "0"
- * must never reach a liveness check; `process.kill` throws above 2147483647,
- * which the stale-PID step would otherwise report as a dead process
- * (flair#3373).
- */
-function parsePidFileValue(raw: string): number | null {
-  if (!/^\d+$/.test(raw)) return null;
-  const pid = Number(raw);
-  return pid > 0 && pid <= 2147483647 ? pid : null;
-}
 
 /** Bind the cli-locals this module depends on. */
 export function bindCli(fns: DoctorCli): void {
