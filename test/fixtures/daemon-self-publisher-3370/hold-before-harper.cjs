@@ -1,7 +1,8 @@
 // Test-only preload for the interrupted-start case (flair#3370 slice 2b).
 //
-// In the CLI process it observes (and delegates) every fetch of /Health. In the
-// Harper child it holds the process before Harper's main module runs, bounded
+// In the CLI process it observes (and delegates) a fetch whose URL ends in
+// /Health. In the Harper child it holds the process before Harper's main module
+// runs, bounded
 // by the release file and a hard deadline. It never writes identity files and
 // never participates in publication.
 "use strict";

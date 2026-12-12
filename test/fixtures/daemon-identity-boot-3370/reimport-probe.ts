@@ -29,6 +29,7 @@ test("a main-thread re-import publishes only once", async () => {
       '  return { root: process.env.PROBE_ROOT!, port: 45678, flairVersion: "0.0.0-fixture", harperVersion: "5.3.6" };',
       "}",
       "export function harperWarning() {}",
+      "export function formatThrown(err: unknown) { return String(err); }",
       "",
     ].join("\n"),
   );

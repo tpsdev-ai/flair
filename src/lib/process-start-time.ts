@@ -23,10 +23,8 @@ import {
 } from "./daemon-liveness.js";
 
 /**
- * `execFileSync` from the real CommonJS built-in. An application scope's
- * constrained `node:child_process` exposes spawn/exec but not this reader, so
- * the static namespace is preferred when it carries it (and when a test has
- * mocked the module) and the real built-in otherwise.
+ * `execFileSync` from the static namespace when it carries one; otherwise from
+ * the CommonJS built-in require.
  */
 function execFileSync(...args: unknown[]): string {
   const candidate = (childProcess as { execFileSync?: unknown }).execFileSync;

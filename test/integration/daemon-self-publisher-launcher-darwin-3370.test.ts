@@ -5,9 +5,9 @@
 // write: the replacement process's own publication is the identity the real
 // resolver reports.
 //
-// Darwin-only. Linux cannot run this file; the macOS test-darwin-gated job runs
-// it explicitly three times. HOME and every Harper path are under one throwaway
-// scratch directory, and teardown signals only pids this file spawned.
+// macOS only (skips elsewhere). HOME and every Harper path are under one
+// throwaway scratch directory, and teardown signals only pids this file
+// spawned.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -142,8 +142,8 @@ async function stopProcess(child: ChildProcess, pid: number, label: string): Pro
   if (isAlive(pid)) throw new Error(`${label} did not exit`);
 }
 
-function installRoot(env: Record<string, string>): void {
-  const result = spawnSync(nodeBin({ env }), [HARPER_BIN, "install"], {
+function installRoot(env: Record<string, string>, node: string): void {
+  const result = spawnSync(node, [HARPER_BIN, "install"], {
     cwd: REPO_ROOT,
     env,
     encoding: "utf-8",
@@ -190,10 +190,11 @@ beforeAll(async () => {
   chmodSync(adminPassFile, 0o600);
   const installEnv = launcherEnv(0);
   delete installEnv.HTTP_PORT;
-  // harper install reads the admin password from the environment and otherwise prompts for it on a
-  // terminal the test does not have. Only the install gets it: every launch reads it from the pass file.
+  const installNode = nodeBin({ env: installEnv });
+  // harper install reads the admin password from its environment; launches run the product launcher,
+  // which reads it from the pass file and passes it to Harper.
   installEnv.HDB_ADMIN_PASSWORD = "test123";
-  installRoot(installEnv);
+  installRoot(installEnv, installNode);
 }, 180_000);
 
 afterAll(async () => {

@@ -1,11 +1,11 @@
 /**
  * Read the running Harper process's identity from the host Harper itself.
  *
- * The adapter is anchored to the Harper entry node was started with
- * (`realpath(process.argv[1])`). It never resolves a Harper package from
- * Flair's adjacent `node_modules` and never initializes one: the environment
- * manager's exports are taken from the CommonJS cache, so a Flair-side copy of
- * Harper cannot stand in for the process that is running.
+ * The adapter resolves from the running entry (`realpath(process.argv[1])`);
+ * the nearest existing package.json must name Harper. It never resolves a
+ * Harper package from Flair's adjacent `node_modules` and never initializes
+ * one: the environment manager's exports are taken from the CommonJS cache, so
+ * a Flair-side copy of Harper cannot stand in for the process that is running.
  *
  * Root and port are read through the loaded environment manager, exactly as
  * Harper's own run path reads them. A value Harper did not resolve (or one
@@ -43,12 +43,25 @@ export interface HarperRuntimeIdentityOptions {
 
 type JsonRecord = Record<string, unknown>;
 
-function readJsonFile(path: string): JsonRecord | null {
+type JsonRead =
+  | { kind: "missing" }
+  | { kind: "invalid"; path: string }
+  | { kind: "ok"; value: JsonRecord };
+
+function readJsonFile(path: string): JsonRead {
+  let raw: string;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf-8"));
-    return parsed !== null && typeof parsed === "object" ? (parsed as JsonRecord) : null;
+    raw = readFileSync(path, "utf-8");
+  } catch (err) {
+    return (err as { code?: unknown })?.code === "ENOENT" ? { kind: "missing" } : { kind: "invalid", path };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? { kind: "ok", value: parsed as JsonRecord }
+      : { kind: "invalid", path };
   } catch {
-    return null;
+    return { kind: "invalid", path };
   }
 }
 
@@ -56,20 +69,29 @@ function defaultFlairPackageJsonPath(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json");
 }
 
-/** Resolve the nearest package.json above `entryPath` and require it to be Harper's. */
-function harperPackageJsonPath(entryPath: string, realpath: (path: string) => string): string | null {
+type PackageLookup =
+  | { kind: "ok"; path: string; value: JsonRecord }
+  | { kind: "missing" }
+  | { kind: "unreadable"; path: string }
+  | { kind: "not-harper"; path: string };
+
+/** Resolve the nearest existing package.json above entryPath; it must name Harper. */
+function harperPackageJsonPath(entryPath: string): PackageLookup {
   let dir = dirname(entryPath);
   for (let depth = 0; depth < 16; depth += 1) {
     const candidate = join(dir, "package.json");
-    const pkg = readJsonFile(candidate);
-    if (pkg !== null) {
-      return pkg.name === "harper" ? candidate : null;
+    const read = readJsonFile(candidate);
+    if (read.kind === "invalid") return { kind: "unreadable", path: candidate };
+    if (read.kind === "ok") {
+      return read.value.name === "harper"
+        ? { kind: "ok", path: candidate, value: read.value }
+        : { kind: "not-harper", path: candidate };
     }
     const parent = dirname(dir);
-    if (parent === dir) return null;
+    if (parent === dir) return { kind: "missing" };
     dir = parent;
   }
-  return null;
+  return { kind: "missing" };
 }
 
 function harperEntryMatchesPackage(
@@ -77,17 +99,20 @@ function harperEntryMatchesPackage(
   packageDir: string,
   pkg: JsonRecord,
   realpath: (path: string) => string,
-): boolean {
+): "ok" | "missing-bin" | "mismatch" {
   const bin = pkg.bin;
-  const relative = typeof bin === "string"
-    ? bin
-    : bin !== null && typeof bin === "object" && typeof (bin as JsonRecord).harper === "string"
-      ? (bin as JsonRecord).harper as string
-      : "dist/bin/harper.js";
+  let relative: string | null = null;
+  if (typeof bin === "string" && bin.length > 0) {
+    relative = bin;
+  } else if (bin !== null && typeof bin === "object" && typeof (bin as JsonRecord).harper === "string") {
+    const declared = (bin as JsonRecord).harper as string;
+    if (declared.length > 0) relative = declared;
+  }
+  if (relative === null) return "missing-bin";
   try {
-    return realpath(join(packageDir, relative)) === entryPath;
+    return realpath(join(packageDir, relative)) === entryPath ? "ok" : "mismatch";
   } catch {
-    return false;
+    return "mismatch";
   }
 }
 
@@ -96,8 +121,9 @@ function defaultWarn(message: string): void {
 }
 
 /**
- * Log through the running Harper's logger, contained. A logger that is absent
- * or throws must not turn an identity skip into a failure of the host process.
+ * Log through a loaded Harper logger (the first harper_logger.js in the module
+ * cache), contained. A logger that is absent or throws must not turn an
+ * identity skip into a failure of the host process.
  */
 export function harperWarning(
   message: string,
@@ -151,32 +177,45 @@ export function readHarperRuntimeIdentity(
   try {
     entryPath = realpath(argvEntry);
   } catch (err) {
-    return skip(`daemon identity: the Harper entry ${argvEntry} could not be resolved (${messageOf(err)})`);
+    return skip(`daemon identity: the Harper entry ${argvEntry} could not be resolved (${formatThrown(err)})`);
   }
 
-  const harperPackageJson = harperPackageJsonPath(entryPath, realpath);
-  if (harperPackageJson === null) {
+  const harperLookup = harperPackageJsonPath(entryPath);
+  if (harperLookup.kind === "missing" || harperLookup.kind === "not-harper") {
     return skip(`daemon identity: ${entryPath} does not belong to a Harper package`);
   }
-  const harperPackage = readJsonFile(harperPackageJson);
-  if (harperPackage === null || typeof harperPackage.version !== "string") {
-    return skip(`daemon identity: Harper metadata at ${harperPackageJson} is unreadable`);
+  if (harperLookup.kind === "unreadable") {
+    return skip(`daemon identity: the package manifest at ${harperLookup.path} is unreadable`);
+  }
+  const harperPackageJson = harperLookup.path;
+  const harperPackage = harperLookup.value;
+  if (typeof harperPackage.version !== "string" || harperPackage.version.length === 0) {
+    return skip(`daemon identity: Harper metadata at ${harperPackageJson} has no version`);
   }
   const harperDir = dirname(harperPackageJson);
-  if (!harperEntryMatchesPackage(entryPath, harperDir, harperPackage, realpath)) {
+  const entryMatch = harperEntryMatchesPackage(entryPath, harperDir, harperPackage, realpath);
+  if (entryMatch === "missing-bin") {
+    return skip(`daemon identity: the Harper package at ${harperDir} has no valid bin declaration`);
+  }
+  if (entryMatch === "mismatch") {
     return skip(`daemon identity: ${entryPath} is not the entry of the Harper package at ${harperDir}`);
   }
 
   const flairPackageJson = options.flairPackageJsonPath ?? defaultFlairPackageJsonPath();
-  const flairPackage = readJsonFile(flairPackageJson);
-  if (flairPackage === null || typeof flairPackage.version !== "string") {
+  const flairRead = readJsonFile(flairPackageJson);
+  if (flairRead.kind !== "ok") {
     return skip(`daemon identity: Flair metadata at ${flairPackageJson} is unreadable`);
   }
+  const flairVersion = flairRead.value.version;
+  if (typeof flairVersion !== "string" || flairVersion.length === 0) {
+    return skip(`daemon identity: Flair metadata at ${flairPackageJson} is unreadable`);
+  }
+  const flairPackage = flairRead.value;
   const dependencies = flairPackage.dependencies;
   const pinnedHarper = dependencies !== null && typeof dependencies === "object"
     ? (dependencies as JsonRecord).harper
     : undefined;
-  if (typeof pinnedHarper !== "string" || pinnedHarper !== harperPackage.version) {
+  if (typeof pinnedHarper !== "string" || pinnedHarper.length === 0 || pinnedHarper !== harperPackage.version) {
     return skip(
       `daemon identity: loaded Harper ${harperPackage.version} does not match the version ${String(pinnedHarper)} this Flair package pins`,
     );
@@ -187,13 +226,13 @@ export function readHarperRuntimeIdentity(
   try {
     cache = options.requireCache ?? createRequire(entryPath).cache;
   } catch (err) {
-    return skip(`daemon identity: the Harper module cache could not be read (${messageOf(err)})`);
+    return skip(`daemon identity: the Harper module cache could not be read (${formatThrown(err)})`);
   }
   let resolvedEnvironmentManager: string;
   try {
     resolvedEnvironmentManager = realpath(environmentManagerPath);
   } catch (err) {
-    return skip(`daemon identity: the loaded Harper environment manager is unavailable (${messageOf(err)})`);
+    return skip(`daemon identity: the loaded Harper environment manager is unavailable (${formatThrown(err)})`);
   }
   const environment = cache[resolvedEnvironmentManager]?.exports as
     | { get?: (name: string) => unknown }
@@ -206,7 +245,7 @@ export function readHarperRuntimeIdentity(
   try {
     root = environment.get("ROOTPATH");
   } catch (err) {
-    return skip(`daemon identity: Harper could not report ROOTPATH (${messageOf(err)})`);
+    return skip(`daemon identity: Harper could not report ROOTPATH (${formatThrown(err)})`);
   }
   if (typeof root !== "string" || root.length === 0) {
     return skip("daemon identity: Harper has no resolved ROOTPATH");
@@ -216,7 +255,10 @@ export function readHarperRuntimeIdentity(
   try {
     configuredPort = environment.get("http_port");
   } catch (err) {
-    return skip(`daemon identity: Harper could not report http_port (${messageOf(err)})`);
+    return skip(`daemon identity: Harper could not report http_port (${formatThrown(err)})`);
+  }
+  if (typeof configuredPort === "string" && configuredPort.includes("/")) {
+    return skip("daemon identity: Harper's configured http_port names a Unix domain socket");
   }
   const port = harperPortValue(configuredPort);
   if (port === null) {
@@ -226,12 +268,24 @@ export function readHarperRuntimeIdentity(
   return {
     root,
     port,
-    flairVersion: flairPackage.version,
+    flairVersion,
     harperVersion: harperPackage.version,
   };
 }
 
-function messageOf(err: unknown): string {
-  const message = (err as { message?: unknown })?.message;
-  return typeof message === "string" && message.length > 0 ? message : String(err);
+/** Format any thrown value without throwing: guarded message read, then String(). */
+export function formatThrown(err: unknown): string {
+  let message: unknown;
+  try {
+    message = (err as { message?: unknown } | null)?.message;
+  } catch {
+    message = undefined;
+  }
+  if (typeof message === "string" && message.length > 0) return message;
+  try {
+    const text = String(err);
+    return text.length > 0 ? text : "unknown error";
+  } catch {
+    return "unknown error";
+  }
 }

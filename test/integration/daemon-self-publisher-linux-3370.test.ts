@@ -1,14 +1,13 @@
 // daemon-self-publisher-linux-3370.test.ts — flair#3370 slice 2b, real seams.
 //
-// The packaged app is unpacked and run with the pinned Node and the pinned
-// Harper. Three lifecycles are exercised against it:
+// The packaged app is unpacked and run with the Node the major CI selects and
+// the pinned Harper. Three lifecycles are exercised against it:
 //   1. A direct `node <harper> run <app>` is stopped and relaunched on the same
 //      non-default root and configured port; the replacement process's own
 //      publication is the identity the real resolver reports.
 //   2. A controlled foreign HTTP holder occupies the attempted port while the
 //      launching Harper still publishes its configured port; the real
-//      dist/cli.js doctor names the holder, and hiding the generated sidecar
-//      changes exactly that row's issue.
+//      dist/cli.js doctor checks the listener row and the net issue count.
 //   3. The actual CLI start action is interrupted while its child is held
 //      before Harper's entry; the surviving child's own publication is what
 //      the real resolver reports afterwards.
@@ -432,6 +431,7 @@ describe("daemon self-publication on the real packaged app", () => {
       await waitFor(() => existsSync(childHeld) && existsSync(healthMarker), 90_000, "held child and CLI health fetch");
       const childPid = Number(readFileSync(childPidFile, "utf-8").trim());
       expect(Number.isInteger(childPid) && childPid > 0).toBe(true);
+      liveProcesses.add(childPid);
       expect(isAlive(cliPid)).toBe(true);
       expect(readPidfile(root)).toBeNull();
       expect(readSidecar(root)).toBeNull();
@@ -449,7 +449,6 @@ describe("daemon self-publication on the real packaged app", () => {
       expect(readPidfile(root)).toBe(childPid);
       expect(resolveExpectedHttpOwnerPid(root, port)).toEqual({ kind: "verified", pid: childPid });
 
-      liveProcesses.add(childPid);
       try { process.kill(childPid, "SIGTERM"); } catch { /* gone */ }
       await waitFor(() => !isAlive(childPid), 20_000, "surviving child exit");
       liveProcesses.delete(childPid);

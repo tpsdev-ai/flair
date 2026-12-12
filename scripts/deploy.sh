@@ -34,6 +34,7 @@ bun install 2>&1 | tee -a "$LOG"
 # 3. Build
 log "Building dist/..."
 npx tsc -p tsconfig.json 2>&1 | tee -a "$LOG"
+npx tsc -p tsconfig.cli.json 2>&1 | tee -a "$LOG"
 
 # 4. Verify critical exports exist in compiled output
 log "Verifying exports..."

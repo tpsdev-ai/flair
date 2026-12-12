@@ -1,13 +1,13 @@
 // daemon-identity-boot.test.ts — flair#3370 slice 2b, isolated.
 //
-// The boot module runs during Harper's component load: a worker import must
-// touch nothing, and a main-thread re-evaluation must publish only once. The
-// adapter is pinned to the Harper package node actually started, and every
-// publication refusal stays contained with the previous sidecar bytes intact.
+// A worker import records no publication; a main-thread re-evaluation publishes
+// once. The adapter reads the entry's Harper package, and a refused publication
+// leaves the previous sidecar bytes in place.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { createContext, runInContext } from "node:vm";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { harperWarning, readHarperRuntimeIdentity } from "../../src/lib/harper-runtime-identity.ts";
@@ -39,7 +39,36 @@ async function bootModule(): Promise<typeof import("../../src/daemon-identity-bo
 }
 
 function forgetPublication(symbol: symbol): void {
-  delete (globalThis as unknown as Record<symbol, unknown>)[symbol];
+  delete (process as unknown as Record<symbol, unknown>)[symbol];
+}
+
+interface VmShared {
+  reads: number;
+  attempts: number;
+  refuse: boolean;
+}
+
+/** Evaluate the boot module's body in a fresh JS global that shares this process. */
+function evaluateBootInFreshGlobal(shared: VmShared): void {
+  const transpiled = new Bun.Transpiler({ loader: "ts" }).transformSync(readFileSync(BOOT_SRC, "utf-8"));
+  const body = transpiled
+    .replace(/^import[\s\S]*?;\s*$/gm, "")
+    .replace(/^export /gm, "");
+  const prologue = [
+    "const isMainThread = true;",
+    "function formatThrown(err) { try { return String(err); } catch { return 'unknown error'; } }",
+    "function harperWarning() {}",
+    "function readHarperRuntimeIdentity() {",
+    "  shared.reads += 1;",
+    '  return { root: "/vm-root", port: 45678, flairVersion: "0.0.0-fixture", harperVersion: "5.3.6" };',
+    "}",
+    "function publishDaemonSidecar() {",
+    "  shared.attempts += 1;",
+    '  return shared.refuse ? { published: false, stage: "pidfile", reason: "refused" } : { published: true };',
+    "}",
+  ].join("\n");
+  const context = createContext({ process, shared });
+  runInContext(`${prologue}\n${body}`, context, { filename: "daemon-identity-boot.vm.js" });
 }
 
 function runWorker(): Promise<boolean> {
@@ -87,6 +116,34 @@ describe("daemon identity boot", () => {
     expect(code, stderr).toBe(0);
     expect(JSON.parse(readFileSync(join(root, "flair-daemon.json"), "utf-8")).port).toBe(45678);
   }, 90_000);
+
+  test("two vm scopes in one process publish once", () => {
+    const symbol = Symbol.for("flair.daemonIdentityBoot.published");
+    forgetPublication(symbol);
+    try {
+      const shared: VmShared = { reads: 0, attempts: 0, refuse: false };
+      evaluateBootInFreshGlobal(shared);
+      evaluateBootInFreshGlobal(shared);
+      expect(shared.reads).toBe(1);
+      expect(shared.attempts).toBe(1);
+    } finally {
+      forgetPublication(symbol);
+    }
+  }, 30_000);
+
+  test("a refused first attempt stays a single attempt across vm scopes", () => {
+    const symbol = Symbol.for("flair.daemonIdentityBoot.published");
+    forgetPublication(symbol);
+    try {
+      const shared: VmShared = { reads: 0, attempts: 0, refuse: true };
+      evaluateBootInFreshGlobal(shared);
+      evaluateBootInFreshGlobal(shared);
+      expect(shared.reads).toBe(1);
+      expect(shared.attempts).toBe(1);
+    } finally {
+      forgetPublication(symbol);
+    }
+  }, 30_000);
 });
 
 async function directPublish(
@@ -199,6 +256,34 @@ describe("publication through the real primitive", () => {
     expect(outcome.warnings.length).toBe(1);
     expect(outcome.warnings[0]).toContain("publication failed");
   }, 30_000);
+
+  test("a thrown null-prototype object is formatted without throwing", async () => {
+    const outcome = await directPublish(identityFor(join(scratch, "data")), {
+      readIdentity: () => {
+        throw Object.create(null);
+      },
+    });
+    expect(outcome.thrown).toBeNull();
+    expect(outcome.warnings.length).toBe(1);
+    expect(outcome.warnings[0]).toContain("unknown error");
+  }, 30_000);
+
+  test("an error whose message getter throws is formatted without throwing", async () => {
+    const err = new Error("hidden");
+    Object.defineProperty(err, "message", {
+      get() {
+        throw new Error("getter");
+      },
+    });
+    const outcome = await directPublish(identityFor(join(scratch, "data")), {
+      readIdentity: () => {
+        throw err;
+      },
+    });
+    expect(outcome.thrown).toBeNull();
+    expect(outcome.warnings.length).toBe(1);
+    expect(outcome.warnings[0]).toContain("publication failed");
+  }, 30_000);
 });
 
 // ─── adapter pin ────────────────────────────────────────────────────────────
@@ -297,6 +382,42 @@ describe("running-host adapter", () => {
     }
   });
 
+  test("a configured port that names a Unix socket warns and does not publish", async () => {
+    const host = fixtureHost();
+    mkdirSync(host.root, { recursive: true });
+    chmodSync(host.root, 0o700);
+    const previous = '{"pid":9}\n';
+    writeFileSync(join(host.root, "flair-daemon.json"), previous);
+    const warnings: string[] = [];
+    const outcome = await directPublish(identityFor(host.root), {
+      readIdentity: () => readHarperRuntimeIdentity({
+        entryPath: host.entryPath,
+        flairPackageJsonPath: host.flairPackageJsonPath,
+        requireCache: {
+          [realpathSync(host.environmentManagerPath)]: {
+            exports: { get: (name: string) => (name === "ROOTPATH" ? host.root : "/tmp/example.sock:47001") },
+          },
+        },
+        warn: (message) => warnings.push(message),
+      }),
+    });
+    expect(outcome.published).toBe(false);
+    expect(outcome.thrown).toBeNull();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("Unix domain socket");
+    expect(readFileSync(join(host.root, "flair-daemon.json"), "utf-8")).toBe(previous);
+  }, 30_000);
+
+  test("an IPv6-qualified configured port publishes", () => {
+    const host = fixtureHost();
+    const { identity, warnings } = readFixtureIdentity(host, {
+      ROOTPATH: host.root,
+      http_port: "[::1]:47004",
+    });
+    expect(warnings).toEqual([]);
+    expect(identity.port).toBe(47004);
+  });
+
   test("a different loaded host version than the Flair pin warns and skips", () => {
     const host = fixtureHost({ harperVersion: "5.3.5", pin: "5.3.6" });
     const { identity, warnings } = readFixtureIdentity(host, {
@@ -306,6 +427,54 @@ describe("running-host adapter", () => {
     expect(identity).toBeNull();
     expect(warnings.length).toBe(1);
     expect(warnings[0]).toContain("does not match the version 5.3.6");
+  });
+
+  test("a corrupt nearer package.json refuses instead of climbing", () => {
+    const host = fixtureHost();
+    mkdirSync(join(host.harperDir, "dist", "bin"), { recursive: true });
+    writeFileSync(join(host.harperDir, "dist", "bin", "package.json"), "{ not json");
+    const { identity, warnings } = readFixtureIdentity(host, {
+      ROOTPATH: host.root,
+      http_port: "127.0.0.1:47005",
+    });
+    expect(identity).toBeNull();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("unreadable");
+  });
+
+  test("a Harper package without a usable bin declaration refuses", () => {
+    const host = fixtureHost();
+    writeJson(join(host.harperDir, "package.json"), { name: "harper", version: "5.3.6", bin: { harper: false } });
+    const { identity, warnings } = readFixtureIdentity(host, {
+      ROOTPATH: host.root,
+      http_port: "127.0.0.1:47006",
+    });
+    expect(identity).toBeNull();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("bin declaration");
+  });
+
+  test("an empty Harper version refuses", () => {
+    const host = fixtureHost();
+    writeJson(join(host.harperDir, "package.json"), { name: "harper", version: "", bin: { harper: "./dist/bin/harper.js" } });
+    const { identity, warnings } = readFixtureIdentity(host, {
+      ROOTPATH: host.root,
+      http_port: "127.0.0.1:47007",
+    });
+    expect(identity).toBeNull();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("no version");
+  });
+
+  test("an empty Flair pin refuses", () => {
+    const host = fixtureHost({ pin: "" });
+    const { identity, warnings } = readFixtureIdentity(host, {
+      ROOTPATH: host.root,
+      http_port: "127.0.0.1:47008",
+    });
+    expect(identity).toBeNull();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("does not match the version");
   });
 
   test("a runtime that is not already loaded warns and skips", () => {
@@ -387,23 +556,21 @@ describe("harper warning sink", () => {
   }
 
   test("a throwing Harper logger falls back to console.warn", () => {
-    const messages: unknown[] = [];
-    const attempted: string[] = [];
+    const events: string[] = [];
     const original = console.warn;
-    console.warn = (message?: unknown) => {
-      messages.push(message);
+    console.warn = () => {
+      events.push("console");
     };
     try {
       harperWarning("fallback message", {
         [loggerKey]: {
-          exports: { default: { warn: (text: string) => { attempted.push(text); throw new Error("logger is broken"); } } },
+          exports: { default: { warn: () => { events.push("logger"); throw new Error("logger is broken"); } } },
         },
       });
     } finally {
       console.warn = original;
     }
-    expect(attempted).toEqual(["fallback message"]);
-    expect(messages).toEqual(["fallback message"]);
+    expect(events).toEqual(["logger", "console"]);
   });
 
   test("a throwing console.warn is contained", () => {

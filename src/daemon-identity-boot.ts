@@ -2,21 +2,20 @@
  * Harper plugin entry that publishes the daemon identity sidecar once, from
  * the process that owns the data directory (flair#3370 slice 2b).
  *
- * Harper's loader imports this module in every worker as well as on the main
- * thread; only the main thread owns the data directory, so a worker import
- * returns before any runtime lookup. The module is synchronous by design: the
- * publication decision is made during evaluation, before Harper's main-thread
- * components start.
+ * Only the main thread owns the data directory; an import on any other thread
+ * returns before any runtime lookup. A main-thread import attempts publication
+ * during evaluation.
  */
 import { isMainThread } from "node:worker_threads";
 import { publishDaemonSidecar } from "./lib/daemon-sidecar.js";
 import {
+  formatThrown,
   harperWarning,
   readHarperRuntimeIdentity,
   type HarperRuntimeIdentity,
 } from "./lib/harper-runtime-identity.js";
 
-/** Stable registry key: a re-evaluated module still sees the same publication. */
+/** Stable process-shared registry key: a re-evaluated module sees the same publication. */
 export const DAEMON_IDENTITY_BOOT_SYMBOL = Symbol.for("flair.daemonIdentityBoot.published");
 
 export interface PublishDaemonIdentityOptions {
@@ -24,11 +23,6 @@ export interface PublishDaemonIdentityOptions {
   readIdentity?: () => HarperRuntimeIdentity | null;
   /** Test seam: receive refusal and failure warnings. */
   warn?: (message: string) => void;
-}
-
-function messageOf(err: unknown): string {
-  const message = (err as { message?: unknown })?.message;
-  return typeof message === "string" && message.length > 0 ? message : String(err);
 }
 
 /**
@@ -39,7 +33,7 @@ function messageOf(err: unknown): string {
 export function publishDaemonIdentityOnce(options: PublishDaemonIdentityOptions = {}): boolean {
   if (!isMainThread) return false;
 
-  const state = globalThis as unknown as Record<symbol, unknown>;
+  const state = process as unknown as Record<symbol, unknown>;
   if (state[DAEMON_IDENTITY_BOOT_SYMBOL]) return false;
   state[DAEMON_IDENTITY_BOOT_SYMBOL] = true;
 
@@ -63,7 +57,7 @@ export function publishDaemonIdentityOnce(options: PublishDaemonIdentityOptions 
     }
     return true;
   } catch (err) {
-    warn(`daemon identity publication failed: ${messageOf(err)}`);
+    warn(`daemon identity publication failed: ${formatThrown(err)}`);
     return false;
   }
 }
