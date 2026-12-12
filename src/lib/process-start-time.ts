@@ -13,7 +13,7 @@
  * A null answer is "unverified" — it never decides a verdict toward a
  * destructive branch.
  */
-import { execFileSync } from "node:child_process";
+import * as childProcess from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
   parseProcStatStartTime,
@@ -25,7 +25,7 @@ function readPsLstart(pid: number, deadline = Infinity): string | null {
   const timeout = Math.min(2000, deadline - Date.now());
   if (timeout <= 0) return null;
   try {
-    return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    return childProcess.execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf-8",
       env: { ...(process.env as Record<string, string>), LC_ALL: "C", TZ: "UTC" },
       timeout,
@@ -41,7 +41,7 @@ let cachedClockTicksPerSecond: number | undefined;
 function clockTicksPerSecond(): number | null {
   if (cachedClockTicksPerSecond !== undefined) return cachedClockTicksPerSecond;
   try {
-    const raw = execFileSync("getconf", ["CLK_TCK"], {
+    const raw = childProcess.execFileSync("getconf", ["CLK_TCK"], {
       encoding: "utf-8",
       timeout: 2000,
       stdio: ["ignore", "pipe", "ignore"],
