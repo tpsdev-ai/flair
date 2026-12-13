@@ -13,10 +13,12 @@
 // credentialed reachability wait goes to a loopback server this file starts and
 // stops.
 //
-// The reachability wait follows redirects; the probes set `redirect: "manual"`,
-// which is how they are told apart. In the redirect case the probe is served by the
-// real fetch against the local server, so that case exercises the real
-// `probeHealth`/`fetch` redirect behaviour rather than a stub of it.
+// The reachability wait and the probes all set `redirect: "manual"` (flair#3358), so
+// they are told apart by order: the first `/Health` request is the daemon-evidence
+// probe, the second is the reachability wait, and the third is the confirmation
+// probe. In the redirect case the confirmation probe is served by the real fetch
+// against the local server, so that case exercises the real `probeHealth`/`fetch`
+// redirect behaviour rather than a stub of it.
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import * as childProcess from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
@@ -62,13 +64,12 @@ const netError = (code: string) => Object.assign(new Error(code), { cause: { cod
 const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: unknown, init?: RequestInit) => {
   const url = String(input);
   if (!url.endsWith("/Health")) return realFetch(input as string, init);
-  // The reachability wait follows redirects; the probes set redirect: "manual".
-  if (init?.redirect !== "manual") return realFetch(input as string, init);
   noAuthProbes += 1;
   // The first no-auth probe is gatherDaemonEvidence's: refused, so the command
   // reads the instance as NOT_RUNNING and proceeds to the launchd branch.
   if (noAuthProbes === 1) return Promise.reject(netError("ECONNREFUSED"));
-  if (noAuthProbes > 2) return Promise.reject(netError("ECONNREFUSED"));
+  // The second is the reachability wait's: the probed port's real Flair 200.
+  if (noAuthProbes === 2) return realFetch(input as string, init);
   if (outcome === "redirect") return realFetch(input as string, init); // real fetch + real 302
   if (outcome === "refused") return Promise.reject(netError("ECONNREFUSED"));
   return Promise.reject(Object.assign(new Error("timeout"), { cause: { code: "ETIMEDOUT" } }));

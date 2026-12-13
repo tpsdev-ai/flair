@@ -122,4 +122,53 @@ describe("readiness polling sends no credentials", () => {
       await new Promise<void>((resolve) => hung.close(() => resolve()));
     }
   });
+
+  test("rejects near the deadline when the server only returns 503 and the deadline is shorter than the poll interval", async () => {
+    const server = createServer((_req, res) => {
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false }));
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected a TCP address");
+
+    try {
+      const start = Date.now();
+      await expect(waitForHealth(addr.port, "readiness-user", "readiness-password", 300)).rejects.toThrow(/did not respond within 300ms/);
+      const elapsed = Date.now() - start;
+      expect(elapsed).toBeLessThan(480);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  test("rejects near the deadline and sends no request when beforeRequest never settles", async () => {
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected a TCP address");
+
+    try {
+      const start = Date.now();
+      await expect(
+        waitForHealth(addr.port, "readiness-user", "readiness-password", 250, () => new Promise<void>(() => {})),
+      ).rejects.toThrow(/did not respond within 250ms/);
+      const elapsed = Date.now() - start;
+      expect(elapsed).toBeLessThan(600);
+      expect(requests).toBe(0);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 2_000);
 });
