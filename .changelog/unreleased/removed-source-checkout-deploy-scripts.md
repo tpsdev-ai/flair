@@ -1,0 +1,1 @@
+- **`scripts/deploy.sh`, `scripts/harper-watchdog.sh` and the watchdog launchd template are removed.** Install and upgrade Flair from the published package; its build produces every module `config.yaml` loads.
