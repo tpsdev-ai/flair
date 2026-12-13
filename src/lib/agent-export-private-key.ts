@@ -1,3 +1,38 @@
+import { createPrivateKey } from "node:crypto";
+
+const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+
+/** Decode any Ed25519 key file format accepted for signing into its raw 32-byte seed. */
+export function decodeEd25519SeedBytes(raw: Buffer, keyPath: string): Buffer {
+  let privKey: ReturnType<typeof createPrivateKey>;
+  let seed: Buffer | undefined;
+
+  if (raw.length === 32) {
+    seed = raw;
+    privKey = createPrivateKey({ key: Buffer.concat([ED25519_PKCS8_PREFIX, raw]), format: "der", type: "pkcs8" });
+  } else {
+    const decoded = Buffer.from(raw.toString("utf-8").trim(), "base64");
+    if (decoded.length === 32) {
+      seed = decoded;
+      privKey = createPrivateKey({ key: Buffer.concat([ED25519_PKCS8_PREFIX, decoded]), format: "der", type: "pkcs8" });
+    } else {
+      try {
+        privKey = createPrivateKey({ key: decoded, format: "der", type: "pkcs8" });
+      } catch {
+        privKey = createPrivateKey(raw);
+      }
+    }
+  }
+
+  if (privKey.asymmetricKeyType !== "ed25519") {
+    throw new Error(`signing key ${keyPath} is not an Ed25519 private key`);
+  }
+
+  if (seed) return seed;
+  const der = privKey.export({ format: "der", type: "pkcs8" });
+  return Buffer.from(der.subarray(der.length - 32));
+}
+
 /** Decode the base64 Ed25519 seed carried by a `flair export` file. */
 export function decodeExportedPrivateKey(value: unknown): Uint8Array | undefined {
   if (value === undefined) return undefined;

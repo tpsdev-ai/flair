@@ -1,1 +1,1 @@
-- **Agent exports preserve private keys as base64-encoded Ed25519 seeds, and imports reject malformed keys before writing or contacting the instance.**
+- **Agent exports normalize Ed25519 key files (raw 32-byte seed, base64 seed, base64 PKCS8 DER, or PEM) to a base64-encoded 32-byte seed and refuse invalid key files; imports normalize existing key files with the same decoder and reject malformed exported keys before writing or contacting the instance.**

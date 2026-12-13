@@ -137,7 +137,8 @@ describe("flair export: failed reads never create a complete-looking file (#1970
   test("--include-key over an existing 0644 file publishes the new contents at 0600", async () => {
     const keysDir = join(scratch, "keys-3120");
     mkdirSync(keysDir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(keysDir, "agent-a.key"), "test-key-material\n", { mode: 0o600 });
+    const seed = Buffer.alloc(32, 0xab);
+    writeFileSync(join(keysDir, "agent-a.key"), seed, { mode: 0o600 });
     const output = join(scratch, "existing-wide.json");
     writeFileSync(output, '{"old":true}\n', { mode: 0o644 });
     chmodSync(output, 0o644);
@@ -151,7 +152,7 @@ describe("flair export: failed reads never create a complete-looking file (#1970
     expect(code).toBe(0);
     const data = JSON.parse(readFileSync(output, "utf8"));
     const st = statSync(output);
-    expect(data.privateKey).toBe("test-key-material");
+    expect(data.privateKey).toBe(seed.toString("base64"));
     expect(st.mode & 0o777).toBe(0o600);
     expect(stdout).toMatch(/Mode\s+600\b/);
     expect(stdout).not.toContain("owner-only");

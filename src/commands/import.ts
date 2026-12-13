@@ -26,7 +26,7 @@ import {
 } from "../lib/instance-credential-send.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
-import { decodeExportedPrivateKey } from "../lib/agent-export-private-key.js";
+import { decodeEd25519SeedBytes, decodeExportedPrivateKey } from "../lib/agent-export-private-key.js";
 import { SOUL_SCOPE_FIELDS_REFUSAL, suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
 import * as render from "../render.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -253,6 +253,7 @@ addAdminPassOptions(
     const privPath = privKeyPath(agentId, keysDir);
 
     let keyFile: AgentKeyFileContents;
+    let keySeedBytes: Buffer;
     try {
       ensureAgentKeysDir(keysDir);
       keyFile = readOrCreateAgentKey(privPath, () => {
@@ -260,9 +261,7 @@ addAdminPassOptions(
         const kp = nacl.sign.keyPair();
         return Buffer.from(kp.secretKey.slice(0, 32));
       });
-      if (keyFile.bytes.length !== 32) {
-        throw new Error(`key file ${privPath} must contain a 32-byte Ed25519 seed`);
-      }
+      keySeedBytes = decodeEd25519SeedBytes(keyFile.bytes, privPath);
     } catch (err: unknown) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
@@ -275,7 +274,7 @@ addAdminPassOptions(
     }
 
     // Read public key for registration
-    const pubKey = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes)).publicKey;
+    const pubKey = nacl.sign.keyPair.fromSeed(new Uint8Array(keySeedBytes)).publicKey;
     const pubKeyB64url = b64url(pubKey);
 
     // The admin password goes only through this command's credential guard,
