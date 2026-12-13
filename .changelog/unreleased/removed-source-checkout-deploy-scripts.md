@@ -1,0 +1,3 @@
+- **`scripts/deploy.sh`, `scripts/harper-watchdog.sh` and the watchdog launchd template are removed.** Install and upgrade Flair from the published package.
+
+  > **Heads-up:** A watchdog job loaded from the template runs `scripts/harper-watchdog.sh` from your checkout, so updating the checkout stops its checks, restarts and alerts. For a job loaded as a launch agent in your user's GUI domain with its plist in `~/Library/LaunchAgents`, stop it with `launchctl bootout gui/$(id -u)/ai.tpsdev.flair-watchdog` and delete that plist; a job loaded in another domain or from another location is stopped and removed with its own domain and path. Health checks and alerts need their own monitor.
