@@ -47,7 +47,7 @@ afterEach(async () => {
  * replaces the /HealthDetail body and `other` the body of every other route. A request to
  * `rejectSignatureOn` gets the 401 `unknown_agent` answer Flair gives a signature it cannot verify.
  */
-async function foreign(opts: { host?: string; port?: number; detail?: unknown; other?: unknown; rejectSignatureOn?: string } = {}): Promise<Foreign> {
+async function foreign(opts: { host?: string; port?: number; detail?: unknown; other?: unknown; rejectSignatureOn?: string; federationPeersStatus?: number } = {}): Promise<Foreign> {
   const host = opts.host ?? "127.0.0.1";
   const requests: Foreign["requests"] = [];
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -55,6 +55,11 @@ async function foreign(opts: { host?: string; port?: number; detail?: unknown; o
     req.on("end", () => {
       const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
       requests.push({ method: req.method ?? "", path, scheme: (req.headers.authorization ?? "").split(" ")[0] });
+      if (path === "/FederationPeers" && opts.federationPeersStatus !== undefined) {
+        res.writeHead(opts.federationPeersStatus, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: `status_${opts.federationPeersStatus}` }));
+        return;
+      }
       if (path === opts.rejectSignatureOn) {
         res.writeHead(401, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "unknown_agent" }));
@@ -106,8 +111,8 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-async function harperShaped(ports: { httpPort?: number; opsPort?: number } = {}): Promise<HarperShapedInstance> {
-  const instance = await startHarperShapedInstance(tempDir("flair-3232-1b-instance-"), ports);
+async function harperShaped(ports: { httpPort?: number; opsPort?: number } = {}, upstream?: string): Promise<HarperShapedInstance> {
+  const instance = await startHarperShapedInstance(tempDir("flair-3232-1b-instance-"), ports, upstream);
   stops.push(instance.stop);
   return instance;
 }
@@ -236,9 +241,9 @@ describe("api(): the alternate configured port gets its own guard", () => {
 });
 
 /** A Harper-shaped instance whose ops port is not its HTTP port minus one, so only an explicit ops port or bind names it. */
-async function harperShapedApart(): Promise<HarperShapedInstance> {
+async function harperShapedApart(upstream?: string): Promise<HarperShapedInstance> {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const instance = await harperShaped();
+    const instance = await harperShaped({}, upstream);
     if (instance.opsPort !== instance.httpPort - 1) return instance;
   }
   throw new Error("five Harper-shaped instances in a row had adjacent ports");
@@ -501,7 +506,8 @@ describe("the launchd credential check pairs the HTTP port with the ops bind its
 
   test("init's plist writer and doctor's credential step: HTTP 503 reports unverified without 'Run flair init', HTTP 401 reports rejected", async () => {
     for (const [status, expectedKind] of [[503, "unverified"], [401, "rejected"]] as const) {
-      const instance = await harperShapedApart({ federationPeersStatus: status });
+      const upstream = await foreign({ federationPeersStatus: status });
+      const instance = await harperShapedApart(upstream.baseUrl);
       const dir = tempDir(`flair-3326-launchd-${status}-`);
       const writeResult = await writeInitLaunchdPlist(writerOptions(dir, instance.httpPort, `127.0.0.1:${instance.opsPort}`));
       expect(writeResult.kind).toBe("refused");
