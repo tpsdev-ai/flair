@@ -74,10 +74,11 @@ test("init makes no final publication attempt after its spawned child is killed 
 }, 30_000);
 
 test("init keeps the health error when the final publication throws", () => {
-  const { result } = runPlain("sidecar-health-reject-throw");
+  const { result, events } = runPlain("sidecar-health-reject-throw");
   expect(result.status, result.stdout + result.stderr).toBe(1);
   expect(result.stderr).toContain("fixture health rejection");
   expect(result.stderr).not.toContain("fixture publication failure");
+  expect(events.filter(event => event.kind === "publish-throw")).toHaveLength(1);
 }, 30_000);
 
 test("init that adopts an already-running instance leaves an existing sidecar unchanged", () => {

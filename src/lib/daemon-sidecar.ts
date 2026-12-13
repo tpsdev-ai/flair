@@ -31,7 +31,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { readProcessStartTimeMs } from "./process-start-time.js";
 import { defaultBoundedReadIo, readBoundedRegularFile, type BoundedReadIo } from "./bounded-regular-file.js";
 import { parsePidFileValue, PIDFILE_MAX_BYTES } from "./pidfile-value.js";
@@ -157,12 +157,6 @@ function resolveOptions(options: PublishDaemonSidecarOptions): {
   };
 }
 
-function stripTrailingSlashes(path: string): string {
-  let end = path.length;
-  while (end > 1 && path[end - 1] === "/") end -= 1;
-  return path.slice(0, end);
-}
-
 function publish(
   dataDir: string,
   pid: number,
@@ -172,9 +166,13 @@ function publish(
   flairVersion: string,
 ): DaemonSidecarPublication {
   // The leaf is never a symlink: a symlinked data directory is refused, not
-  // resolved. A symlinked PARENT is resolved by realpath below. A trailing
-  // slash would make lstat follow the leaf symlink, so it is stripped first.
-  const inspectedPath = stripTrailingSlashes(dataDir);
+  // resolved. A symlinked PARENT is resolved by realpath below. The path is
+  // normalized with resolve() first, so lstat, realpath and the publication
+  // all see the same final component.
+  if (dataDir.length === 0) {
+    return refuse("data-dir", "no data directory was named — refusing to publish the daemon sidecar");
+  }
+  const inspectedPath = resolve(dataDir);
   let leaf: { isSymbolicLink(): boolean };
   try {
     leaf = io.lstat(inspectedPath);
