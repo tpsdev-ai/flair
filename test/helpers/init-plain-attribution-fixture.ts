@@ -91,7 +91,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
     let childRootPath = "";
     let pidfileStaged = false;
     let publicationMock;
-    let injectedPublicationError;
+    const injectedPublicationErrors = new Set();
     const priorSidecar = ${JSON.stringify(`${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`)};
     const ownPid = ${ownSidecar ? "process.pid" : String(OWN_PID)};
     if (${ownSidecar ? "true" : "false"}) writeFileSync(join(${JSON.stringify(join(home, ".flair", "data"))}, "hdb.pid"), String(process.pid), { mode: 0o600 });
@@ -218,7 +218,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
             try {
               throw new Error("fixture publication failure");
             } catch (injected) {
-              injectedPublicationError = injected;
+              injectedPublicationErrors.add(injected);
               throw injected;
             }
           }
@@ -272,7 +272,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       process.exitCode = error.exitCode;
     } finally {
       for (const result of publicationMock?.mock.results ?? []) {
-        if (result.type === "throw" && result.value === injectedPublicationError) log({ kind: "publish-throw" });
+        if (result.type === "throw" && injectedPublicationErrors.has(result.value)) log({ kind: "publish-throw" });
       }
       if (watch) {
         writeFileSync(${JSON.stringify(keepAliveReadyFile)}, "ready");
