@@ -1,9 +1,8 @@
 /**
  * flair-instance.ts — Smoke test helper for Flair instance lifecycle.
  *
- * Supports two modes:
- *   1. FLAIR_TEST_URL env → use external Flair (CI-friendly, Docker)
- *   2. Auto-detect at http://127.0.0.1:9926 (local dev, already running)
+ * The instance under test is the one FLAIR_TEST_URL names; there is no
+ * default. The ops URL is that instance's HTTP port minus one.
  *
  * Returns a handle with {baseUrl, opsUrl, adminUser, adminPass, cleanup()}.
  * cleanup() deletes any agents/memories/souls created during the test.
@@ -63,32 +62,40 @@ export interface ResolveFlairInstanceOptions {
   timeoutSignal?: (ms: number) => AbortSignal;
   /** Resolution budget (default `INSTANCE_RESOLVE_BUDGET_MS`), so the default clock can be tested in real time. */
   budgetMs?: number;
+  /** Environment to read the Flair settings from (default `process.env`). */
+  env?: Record<string, string | undefined>;
 }
 
-function resolvePorts(): { httpPort: number; opsPort: number } {
-  if (process.env.FLAIR_TEST_URL) {
-    const u = new URL(process.env.FLAIR_TEST_URL);
-    const hp = parseInt(u.port || "9926", 10);
-    return { httpPort: hp, opsPort: hp - 1 };
+function resolvePorts(testUrl: string): { httpPort: number; opsPort: number } {
+  const u = new URL(testUrl);
+  const httpPort = Number(u.port);
+  if (!Number.isInteger(httpPort) || httpPort <= 0) {
+    throw new Error(`FLAIR_TEST_URL must include a port, e.g. FLAIR_TEST_URL=http://127.0.0.1:<port>`);
   }
-  return { httpPort: 9926, opsPort: 9925 };
+  return { httpPort, opsPort: httpPort - 1 };
 }
 
 /**
  * Resolve a Flair instance for smoke testing.
  *
- * Priority:
- *   1. FLAIR_TEST_URL env (CI / Docker)
- *   2. Auto-detect at http://127.0.0.1:9926 (local dev)
+ * FLAIR_TEST_URL names the instance; when it is unset or empty this throws
+ * before any request.
  *
  * Admin credentials: FLAIR_ADMIN_PASS env > "admin123" (Docker default)
  */
 export async function resolveFlairInstance(opts: ResolveFlairInstanceOptions = {}): Promise<FlairInstance> {
-  const { httpPort, opsPort } = resolvePorts();
-  const baseUrl = process.env.FLAIR_TEST_URL ?? `http://127.0.0.1:${httpPort}`;
+  const env = opts.env ?? process.env;
+  const testUrl = env.FLAIR_TEST_URL ?? "";
+  if (testUrl === "") {
+    throw new Error(
+      "FLAIR_TEST_URL is not set. Set it to the Flair instance to test, e.g. FLAIR_TEST_URL=http://127.0.0.1:<port>",
+    );
+  }
+  const { opsPort } = resolvePorts(testUrl);
+  const baseUrl = testUrl;
   const opsUrl = `http://127.0.0.1:${opsPort}`;
-  const adminUser = process.env.FLAIR_ADMIN_USER ?? "admin";
-  const adminPass = process.env.FLAIR_ADMIN_PASS ?? "admin123";
+  const adminUser = env.FLAIR_ADMIN_USER ?? "admin";
+  const adminPass = env.FLAIR_ADMIN_PASS ?? "admin123";
   const authHeader = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
 
   // Wait for Flair to be healthy, within INSTANCE_RESOLVE_BUDGET_MS measured on
