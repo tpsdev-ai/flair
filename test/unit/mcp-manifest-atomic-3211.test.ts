@@ -365,6 +365,7 @@ describe("MCP manifest atomic replacement", () => {
 
   test.skipIf(process.platform === "win32")("enforces 0600 on the manifest even under a restrictive umask (#3329)", async () => {
     const ops = operations();
+    mkdirSync(keysDir, { recursive: true, mode: 0o700 });
     const previousUmask = process.umask(0o177);
     try {
       await grantMcpClient(params("umask-client"), { fetchImpl: ops.fetchImpl });

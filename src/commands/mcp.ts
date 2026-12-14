@@ -167,48 +167,41 @@ export function readMcpClientManifest(manifestPath: string): McpClientManifestEn
   }
 }
 
-const manifestQueue = new Map<string, Promise<unknown>>();
-
 /**
- * Serialize read-modify-write updates to `manifestPath` across both concurrent
- * in-process calls and separate processes, after verifying the parent directory
+ * Serialize synchronous read-modify-write updates to `manifestPath` via a
+ * lockfile (`${manifestPath}.lock`) after verifying the parent directory
  * ownership and symlink rules via `ensureAgentKeysDir`.
  */
-async function withManifestLock<T>(manifestPath: string, fn: () => Promise<T>): Promise<T> {
+function withManifestLockSync<T>(manifestPath: string, fn: () => T): T {
   ensureAgentKeysDir(dirname(manifestPath));
-  const key = resolve(manifestPath);
   const lockPath = `${manifestPath}.lock`;
-
-  const previous = manifestQueue.get(key) ?? Promise.resolve();
-  let releaseQueue!: () => void;
-  const current = new Promise<void>((r) => { releaseQueue = r; });
-  manifestQueue.set(key, current);
-
-  await previous.catch(() => {});
-  try {
-    const deadline = Date.now() + 10_000;
-    let locked = false;
-    while (!locked) {
-      try {
-        const lockFd = openSync(lockPath, "wx", 0o600);
-        closeSync(lockFd);
-        locked = true;
-      } catch (err: unknown) {
-        const code = (err as NodeJS.ErrnoException)?.code;
-        if (code !== "EEXIST" || Date.now() >= deadline) throw err;
-        await new Promise((r) => setTimeout(r, 15));
-      }
-    }
+  const deadline = Date.now() + 5_000;
+  let locked = false;
+  while (!locked) {
     try {
-      return await fn();
-    } finally {
-      try { unlinkSync(lockPath); } catch { /* best effort */ }
+      const lockFd = openSync(lockPath, "wx", 0o600);
+      closeSync(lockFd);
+      locked = true;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "EEXIST" && Date.now() < deadline) {
+        const until = Date.now() + 10;
+        while (Date.now() < until) { /* brief busy-wait for sync lock release */ }
+        continue;
+      }
+      if (code === "EEXIST") {
+        throw new Error(
+          `Timed out waiting for manifest lock ${lockPath}; if no other 'flair mcp' process is running, remove the stale lock file and retry.`,
+          { cause: err },
+        );
+      }
+      throw err;
     }
+  }
+  try {
+    return fn();
   } finally {
-    releaseQueue();
-    if (manifestQueue.get(key) === current) {
-      manifestQueue.delete(key);
-    }
+    try { unlinkSync(lockPath); } catch { /* best effort */ }
   }
 }
 
@@ -507,7 +500,6 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     );
   }
 
-  return withManifestLock(manifestPath, async () => {
   const manifest = readMcpClientManifest(manifestPath);
   if (manifest.some((e) => e.name === name)) {
     throw new McpClientNameExistsError(name);
@@ -643,7 +635,13 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       createdAt: nowIso,
       status: "active",
     };
-    writeMcpClientManifest(manifestPath, [...manifest, entry], deps);
+    withManifestLockSync(manifestPath, () => {
+      const latestManifest = readMcpClientManifest(manifestPath);
+      if (latestManifest.some((e) => e.name === name)) {
+        throw new McpClientNameExistsError(name);
+      }
+      writeMcpClientManifest(manifestPath, [...latestManifest, entry], deps);
+    });
 
     const resource = `${issuer.replace(/\/+$/, "")}/mcp`;
     const config = buildMcpGrantConfig({ name, resource, keyFile: privPath });
@@ -748,7 +746,6 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     }
     throw error;
   }
-  });
 }
 
 export interface McpRevokeParams {
@@ -780,7 +777,6 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   const { name, manifestPath, opsPortOrUrl, adminUser, adminPass, keepKeys } = params;
   const fetchImpl = deps.fetchImpl ?? fetch;
 
-  return withManifestLock(manifestPath, async () => {
   const manifest = readMcpClientManifest(manifestPath);
   const entry = manifest.find((e) => e.name === name);
   if (!entry) {
@@ -820,10 +816,12 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
       }
     }
   }
-  writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps);
+  withManifestLockSync(manifestPath, () => {
+    const latestManifest = readMcpClientManifest(manifestPath);
+    writeMcpClientManifest(manifestPath, latestManifest.filter((e) => e.name !== name), deps);
+  });
 
   return entry;
-  });
 }
 
 // ─── flair mcp enable / disable / status ────────────────────────────────────
