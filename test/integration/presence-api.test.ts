@@ -651,7 +651,7 @@ describe("Presence API integration", () => {
     expect(row.presenceStatus).toBe("active");
   });
 
-  test("an unknown activity returns 400 invalid_activity and the prior row is unchanged", async () => {
+  test("an unknown activity returns 400 invalid_activity and the roster's activity and task are unchanged", async () => {
     const priorTask = "still waiting on the design review";
     const auth = buildAuthHeader(agent3.id, "POST", "/Presence", agent3.privateKey);
     await fetch(`${harper.httpURL}/Presence`, {

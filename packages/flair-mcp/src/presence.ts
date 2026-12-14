@@ -34,7 +34,7 @@ export const PRESENCE_ACTIVITIES: readonly PresenceActivity[] = [
   "idle",
 ];
 
-/** The POST /Presence currentTask cap, matching the server's stored slice. */
+/** The `presence_set` currentTask cap in UTF-16 code units. */
 export const PRESENCE_CURRENT_TASK_MAX_LENGTH = 200;
 
 /** Whether a value is one of the presence activities. */

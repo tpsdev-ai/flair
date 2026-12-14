@@ -37,9 +37,14 @@ function makeCtx(poster?: PresencePoster, initialTask?: string) {
     },
   } as never;
   const presencePoster: PresencePoster = poster ?? {
-    request: async (method, path, body, opts) => {
+    request: async <T = unknown>(
+      method: string,
+      path: string,
+      body?: unknown,
+      opts?: { requireSigningKey?: boolean },
+    ) => {
       presenceCalls.push({ method, path, body: body as Record<string, unknown>, opts });
-      return { ok: true, agentId: "agent-a" };
+      return { ok: true, agentId: "agent-a" } as T;
     },
   };
   const ctx = {
@@ -53,11 +58,6 @@ function makeCtx(poster?: PresencePoster, initialTask?: string) {
     presencePoster,
   } as unknown as AdapterContext;
   return { ctx, presenceCalls, remembered, cachedTask: () => cachedTask };
-}
-
-function jsonRes(res: ServerResponse, status: number, data: unknown) {
-  res.writeHead(status, { "Content-Type": "application/json" });
-  res.end(JSON.stringify(data));
 }
 
 function startMockServer(
@@ -164,7 +164,7 @@ describe("presence_set identity acknowledgement (flair#3390)", () => {
 
   test("a response for a different agent is an error and records no task", async () => {
     const poster: PresencePoster = {
-      request: async () => ({ ok: true, agentId: "agent-b" }),
+      request: async <T = unknown>() => ({ ok: true, agentId: "agent-b" }) as T,
     };
     const { ctx, remembered, cachedTask } = makeCtx(poster, "previous");
     const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "waiting", task: "hold" }, ctx);
@@ -173,8 +173,26 @@ describe("presence_set identity acknowledgement (flair#3390)", () => {
     expect(cachedTask()).toBe("previous");
   });
 
+  for (const [label, acknowledgement] of [
+    ["ok false", { ok: false, agentId: "agent-a" }],
+    ["no ok", { agentId: "agent-a" }],
+    ['ok "true"', { ok: "true", agentId: "agent-a" }],
+  ] as const) {
+    test(`a configured-agent response with ${label} is an error and records no task`, async () => {
+      const poster: PresencePoster = {
+        request: async <T = unknown>() => acknowledgement as unknown as T,
+      };
+      const { ctx, remembered, cachedTask } = makeCtx(poster, "previous");
+      const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "waiting", task: "hold" }, ctx);
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).not.toContain("Presence set to");
+      expect(remembered).toEqual([]);
+      expect(cachedTask()).toBe("previous");
+    });
+  }
+
   test("an empty response is an error and records no task", async () => {
-    const poster: PresencePoster = { request: async () => ({}) };
+    const poster: PresencePoster = { request: async <T = unknown>() => ({}) as T };
     const { ctx, remembered, cachedTask } = makeCtx(poster, "previous");
     const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "waiting", task: "hold" }, ctx);
     expect(result.isError).toBe(true);
@@ -286,6 +304,83 @@ describe("presence_set argument validation (flair#3390)", () => {
   });
 });
 
+describe("presence_set advertised schema (flair#3390)", () => {
+  async function withClient(run: (client: Client) => Promise<void>) {
+    const server = new McpServer(serverInfo());
+    const { ctx } = makeCtx();
+    registerStdioTools(server, ctx);
+    const client = new Client({ name: "flair-mcp-presence-set-schema-test", version: "0.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      await run(client);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+
+  test("listTools advertises the full vocabulary, a required activity and an optional 200-unit task", async () => {
+    await withClient(async (client) => {
+      const listed = await client.listTools();
+      const tool = listed.tools.find((entry) => entry.name === "presence_set");
+      expect(tool).toBeDefined();
+      const schema = tool!.inputSchema as unknown as {
+        required?: string[];
+        properties: {
+          activity: { type: string; enum: string[] };
+          task: { type: string; maxLength?: number };
+        };
+      };
+      expect(schema.required).toEqual(["activity"]);
+      expect(schema.properties.activity.type).toBe("string");
+      expect(schema.properties.activity.enum).toEqual([
+        "coding",
+        "reviewing",
+        "planning",
+        "debugging",
+        "waiting",
+        "idle",
+      ]);
+      expect(schema.properties.task.type).toBe("string");
+      expect(schema.properties.task.maxLength).toBe(200);
+    });
+  });
+
+  test("callTool accepts every activity and rejects a missing activity or a non-string task", async () => {
+    await withClient(async (client) => {
+      for (const activity of ["coding", "reviewing", "planning", "debugging", "waiting", "idle"]) {
+        const result = await client.callTool({ name: "presence_set", arguments: { activity } });
+        expect(result.isError).toBeFalsy();
+      }
+      const missing = await client.callTool({ name: "presence_set", arguments: {} });
+      expect(missing.isError).toBe(true);
+      const nonString = await client.callTool({ name: "presence_set", arguments: { activity: "coding", task: 42 } });
+      expect(nonString.isError).toBe(true);
+    });
+  });
+
+  test("callTool accepts 200 ASCII units and refuses 201; accepts 100 supplementary characters and refuses 101", async () => {
+    await withClient(async (client) => {
+      const ascii200 = await client.callTool({ name: "presence_set", arguments: { activity: "coding", task: "a".repeat(200) } });
+      expect(ascii200.isError).toBeFalsy();
+      const ascii201 = await client.callTool({ name: "presence_set", arguments: { activity: "coding", task: "a".repeat(201) } });
+      expect(ascii201.isError).toBe(true);
+
+      const supp100 = await client.callTool({
+        name: "presence_set",
+        arguments: { activity: "waiting", task: "\u{1F600}".repeat(100) },
+      });
+      expect(supp100.isError).toBeFalsy();
+      const supp101 = await client.callTool({
+        name: "presence_set",
+        arguments: { activity: "waiting", task: "\u{1F600}".repeat(101) },
+      });
+      expect(supp101.isError).toBe(true);
+    });
+  });
+});
+
 describe("presence_set acknowledgement and task retention (flair#3390)", () => {
   test("acknowledges an ordinary task with the normalized text and structuredContent", async () => {
     const { ctx } = makeCtx();
@@ -305,7 +400,7 @@ describe("presence_set acknowledgement and task retention (flair#3390)", () => {
     }
   });
 
-  test("trims a padded task once for the request, acknowledgement, structuredContent and cache", async () => {
+  test("trims a padded task for the request, acknowledgement, structuredContent and cache", async () => {
     const { ctx, presenceCalls, remembered } = makeCtx();
     const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "waiting", task: "  hold the line  " }, ctx);
     expect(presenceCalls[0].body).toEqual({ activity: "waiting", currentTask: "hold the line" });
