@@ -27,4 +27,33 @@ describe("flair#3389 — smoke helper refuses to fall back to the default port w
     await expect(resolveFlairInstance({ fetchImpl })).rejects.toThrow(/FLAIR_TEST_URL=http:\/\/127\.0\.0\.1:19926/);
     expect(requests).toBe(0);
   });
+
+  test("stops before any request and names FLAIR_TEST_URL when URL embeds credentials", async () => {
+    process.env.FLAIR_TEST_URL = "http://admin:pw@127.0.0.1:19926";
+    let requests = 0;
+    const fetchImpl = (async () => {
+      requests += 1;
+      throw new Error("unexpected network request");
+    }) as unknown as typeof fetch;
+
+    await expect(resolveFlairInstance({ fetchImpl })).rejects.toThrow(/FLAIR_TEST_URL/);
+    expect(requests).toBe(0);
+  });
+
+  test("preserves non-loopback host and https scheme on opsUrl for an accepted URL", async () => {
+    process.env.FLAIR_TEST_URL = "https://flair.test:19926";
+    const requestedUrls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      requestedUrls.push(String(input));
+      return new Response(JSON.stringify({ status: "ok" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const instance = await resolveFlairInstance({ fetchImpl });
+    expect(instance.baseUrl).toBe("https://flair.test:19926");
+    expect(instance.opsUrl).toBe("https://flair.test:19925");
+    expect(requestedUrls).toEqual(["https://flair.test:19926/Health"]);
+  });
 });

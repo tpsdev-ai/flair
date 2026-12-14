@@ -73,11 +73,14 @@ function resolveTarget(rawUrl: string | undefined): { baseUrl: string; opsUrl: s
     );
   }
   const u = new URL(trimmed);
+  if (u.username || u.password) {
+    throw new Error("FLAIR_TEST_URL must not contain a username or password.");
+  }
   const httpPort = parseInt(portMatch[1], 10);
   const opsPort = httpPort - 1;
   return {
     baseUrl: trimmed,
-    opsUrl: `http://${u.hostname || "127.0.0.1"}:${opsPort}`,
+    opsUrl: `${u.protocol}//${u.hostname || "127.0.0.1"}:${opsPort}`,
   };
 }
 
