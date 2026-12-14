@@ -3,15 +3,16 @@ import { createPrivateKey } from "node:crypto";
 const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 
 /** Decode any Ed25519 key file format accepted for signing into its raw 32-byte seed. */
-export function decodeEd25519SeedBytes(raw: Buffer, keyPath: string): Buffer {
+export function decodeEd25519SeedBytes(raw: Uint8Array, keyPath: string): Buffer {
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
   let privKey: ReturnType<typeof createPrivateKey>;
   let seed: Buffer | undefined;
 
-  if (raw.length === 32) {
-    seed = raw;
-    privKey = createPrivateKey({ key: Buffer.concat([ED25519_PKCS8_PREFIX, raw]), format: "der", type: "pkcs8" });
+  if (buf.length === 32) {
+    seed = buf;
+    privKey = createPrivateKey({ key: Buffer.concat([ED25519_PKCS8_PREFIX, buf]), format: "der", type: "pkcs8" });
   } else {
-    const decoded = Buffer.from(raw.toString("utf-8").trim(), "base64");
+    const decoded = Buffer.from(buf.toString("utf-8").trim(), "base64");
     if (decoded.length === 32) {
       seed = decoded;
       privKey = createPrivateKey({ key: Buffer.concat([ED25519_PKCS8_PREFIX, decoded]), format: "der", type: "pkcs8" });
@@ -19,7 +20,7 @@ export function decodeEd25519SeedBytes(raw: Buffer, keyPath: string): Buffer {
       try {
         privKey = createPrivateKey({ key: decoded, format: "der", type: "pkcs8" });
       } catch {
-        privKey = createPrivateKey(raw);
+        privKey = createPrivateKey(buf);
       }
     }
   }
