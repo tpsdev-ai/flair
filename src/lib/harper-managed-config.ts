@@ -53,6 +53,7 @@ export const KEPT_HARPER_DEV_DEFAULTS: readonly KeptHarperDevDefault[] = Object.
   { key: "logging_level", reason: "flair leaves Harper's log level at the development default." },
   {
     key: "applications_allowedDirectory",
-    reason: "Flair runs as a Harper application from its package directory (outside ROOTPATH) via 'harper run', so the applications directory stays at the development default.",
+    reason:
+      "Flair runs as a Harper application from its package directory (outside ROOTPATH) via 'harper run', so the applications directory stays at the development default. The module set is fixed by the installed package and its configuration, and deployment and configuration writes go only through the admin-authenticated operations API or the owner-only domain socket.",
   },
 ]);

@@ -87,4 +87,20 @@ describe("closedDirectSpawnEnv (flair#3331 blocker 1)", () => {
     expect(env.PATH).toBe("/bin");
     expect(env.THREADS_DEBUG).toBe("false");
   });
+
+  test("removes HARPER_DEFAULT_CONFIG, HARPER_CONFIG, and HARPER_SET_CONFIG in any case (flair#3351)", () => {
+    const env = closedDirectSpawnEnv(
+      {
+        PATH: "/bin",
+        harper_default_config: "{}",
+        Harper_Config: "{}",
+        harper_set_config: "{}",
+      },
+      { PATH: "/bin", THREADS_DEBUG: "false" },
+    );
+    const upperKeys = Object.keys(env).map((key) => key.toUpperCase());
+    expect(upperKeys).not.toContain("HARPER_DEFAULT_CONFIG");
+    expect(upperKeys).not.toContain("HARPER_CONFIG");
+    expect(upperKeys).not.toContain("HARPER_SET_CONFIG");
+  });
 });
