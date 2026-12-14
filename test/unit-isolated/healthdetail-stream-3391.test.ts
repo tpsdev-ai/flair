@@ -23,7 +23,7 @@ const rows: Array<Record<string, unknown>> = [];
 const memorySearches: unknown[] = [];
 let authResult: { kind: "internal" } | { kind: "agent"; agentId: string; isAdmin: boolean } = { kind: "internal" };
 
-/** Yields each fixture row with only the fields the caller selected. */
+/** Returns a fixture row with only the fields in options.select, or the full row when select is omitted. */
 function projectRow(row: Record<string, unknown>, options?: unknown): Record<string, unknown> {
   const select = (options as { select?: string[] } | undefined)?.select;
   if (!select) return row;
@@ -190,11 +190,6 @@ async function fixtureResponse(): Promise<Record<string, unknown>> {
 }
 
 test("T1: the response matches the pre-change fixture byte for byte", async () => {
-  if (process.env.WRITE_FIXTURE === "1") {
-    const detail = await fixtureResponse();
-    await Bun.write(FIXTURE, stableResponse(detail) + "\n");
-    return;
-  }
   const expected = await Bun.file(FIXTURE).text();
   const detail = await fixtureResponse();
   expect(stableResponse(detail) + "\n").toBe(expected);
@@ -210,8 +205,7 @@ const IN_PASS_BOUND_BYTES = 64 * 1024 * 1024;
 /**
  * Yields N rows one at a time; each row's 768-value embedding is allocated for
  * the yield and dropped by the loop, so the corpus itself retains nothing.
- * The values are fractional JavaScript numbers, so the rows carry a large
- * retained heap for the pass to avoid keeping.
+ * The arrays include fractional JavaScript numbers to exercise retained heap.
  */
 type HeapCounter = { produced: number; heapAtEnd?: number };
 
@@ -304,20 +298,22 @@ test("T4: per-agent rows and unregistered authors keep exact values and order", 
     { agentId: "agent-b", embeddingModel: "hash-512d", createdAt: "2026-12-13T00:00:00Z", durability: "standard", usageCount: 1 },
     { agentId: "agent-y", createdAt: "2026-12-01T00:00:00Z" },
     { agentId: "agent-x", createdAt: "2026-12-02T00:00:00Z" },
+    { agentId: "agent-z", createdAt: "2026-12-13T10:00:00Z" },
+    { agentId: "agent-z", createdAt: "2026-12-13T09:00:00Z" },
   );
   agentSource = async function* () { yield* AGENTS; };
 
   const adminDetail = await new HealthDetail().get();
   const adminAgents = adminDetail.agents as Record<string, unknown>;
   expect(adminAgents.count).toBe(2);
-  expect((adminAgents.perAgent as Array<Record<string, unknown>>).map((r) => r.id)).toEqual(["agent-b", "agent-a"]);
-  expect((adminAgents.perAgent as Array<Record<string, unknown>>)[0]).toMatchObject({
-    memoryCount: 2, usageCount: 4, hashFallback: 1, writes24h: 1, lastWriteAt: "2026-12-13T00:00:00Z",
-  });
-  expect((adminAgents.perAgent as Array<Record<string, unknown>>)[1]).toMatchObject({
-    memoryCount: 0, usageCount: 0, hashFallback: 0, writes24h: 0, lastWriteAt: null,
-  });
+  const expectedPerAgent = [
+    { id: "agent-b", memoryCount: 2, usageCount: 4, hashFallback: 1, writes24h: 1, lastWriteAt: "2026-12-13T00:00:00Z" },
+    { id: "agent-a", memoryCount: 0, usageCount: 0, hashFallback: 0, writes24h: 0, lastWriteAt: null },
+  ];
+  expect(adminAgents.perAgent).toEqual(expectedPerAgent);
+  expect(adminDetail.lastWrite).toBe("2026-12-13T10:00:00Z");
   expect(adminAgents.unregisteredMemoryAuthors).toEqual([
+    { id: "agent-z", memoryCount: 2 },
     { id: "agent-y", memoryCount: 1 },
     { id: "agent-x", memoryCount: 1 },
   ]);
@@ -327,11 +323,11 @@ test("T4: per-agent rows and unregistered authors keep exact values and order", 
   const nonAdminAgents = nonAdminDetail.agents as Record<string, unknown>;
   expect(nonAdminAgents.names).toBeUndefined();
   expect(nonAdminAgents.unregisteredMemoryAuthors).toBeUndefined();
-  expect((nonAdminAgents.perAgent as Array<Record<string, unknown>>).map((r) => r.id)).toEqual(["agent-b", "agent-a"]);
-  expect((nonAdminAgents.perAgent as Array<Record<string, unknown>>)[0]).toMatchObject({ memoryCount: 2, usageCount: 4 });
+  expect(nonAdminAgents.perAgent).toEqual(expectedPerAgent);
+  expect(nonAdminDetail.lastWrite).toBe("2026-12-13T10:00:00Z");
 }, 20_000);
 
-test("T5: latest-write fields ignore malformed timestamps and keep the first equal instant", async () => {
+test("T5: latest-write fields ignore timestamps that do not parse to a finite time and keep the first equal instant", async () => {
   agentSource = async function* () { yield* AGENTS; };
   const run = async (createdAts: string[]) => {
     rows.length = 0;
