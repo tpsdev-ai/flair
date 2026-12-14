@@ -19,7 +19,6 @@ import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import nacl from "tweetnacl";
 import * as render from "../render.js";
-import { ensureAgentKeysDir } from "../lib/agent-key-file.js";
 import { defaultKeysDir, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions } from "../lib/auth-resolve.js";
 import {
   resolveAgentKeyPath,
