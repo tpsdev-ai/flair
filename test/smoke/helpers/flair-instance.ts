@@ -66,13 +66,14 @@ export interface ResolveFlairInstanceOptions {
 
 function resolveTarget(rawUrl: string | undefined): { baseUrl: string; opsUrl: string } {
   const trimmed = rawUrl?.trim();
-  if (!trimmed) {
+  const portMatch = trimmed?.match(/^[a-zA-Z][a-zA-Z\d+.-]*:\/\/(?:[^@/?#]+@)?(?:\[[^\]]+\]|[^:/?#]+):(\d+)(?:[/?#]|$)/);
+  if (!trimmed || !portMatch) {
     throw new Error(
-      "FLAIR_TEST_URL is not set. Point smoke tests at a dedicated Flair instance (e.g. FLAIR_TEST_URL=http://127.0.0.1:19926) rather than falling back to the default port.",
+      "FLAIR_TEST_URL must be set with an explicit port (e.g. FLAIR_TEST_URL=http://127.0.0.1:19926) rather than falling back to the default port.",
     );
   }
   const u = new URL(trimmed);
-  const httpPort = parseInt(u.port || "9926", 10);
+  const httpPort = parseInt(portMatch[1], 10);
   const opsPort = httpPort - 1;
   return {
     baseUrl: trimmed,

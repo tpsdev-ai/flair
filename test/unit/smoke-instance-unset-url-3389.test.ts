@@ -13,6 +13,7 @@ describe("flair#3389 — smoke helper refuses to fall back to the default port w
     ["unset", undefined],
     ["empty", ""],
     ["whitespace", "   "],
+    ["without a port", "http://127.0.0.1"],
   ])("stops before any request and names FLAIR_TEST_URL when %s", async (_label, value) => {
     if (value === undefined) delete process.env.FLAIR_TEST_URL;
     else process.env.FLAIR_TEST_URL = value;
@@ -23,7 +24,7 @@ describe("flair#3389 — smoke helper refuses to fall back to the default port w
       throw new Error("unexpected network request");
     }) as unknown as typeof fetch;
 
-    await expect(resolveFlairInstance({ fetchImpl })).rejects.toThrow(/FLAIR_TEST_URL/);
+    await expect(resolveFlairInstance({ fetchImpl })).rejects.toThrow(/FLAIR_TEST_URL=http:\/\/127\.0\.0\.1:19926/);
     expect(requests).toBe(0);
   });
 });
