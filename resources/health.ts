@@ -285,9 +285,9 @@ export class HealthDetail extends Resource {
 
     // ── Memory stats ──
     try {
-      // One streaming pass, projecting only the fields these stats read. No
-      // Memory row (or array of rows) outlives its iteration, so a large
-      // embedded corpus does not keep its vectors alive here.
+      // One streaming pass, projecting only the fields these stats read. The
+      // pass keeps no full Memory records or embeddings, so a large embedded
+      // corpus does not keep its vectors alive here.
       // Per-model counts: "hash-512d" is the hash-fallback marker; any other
       // value (or missing value) is a real embedding. Multiple distinct
       // non-hash models means mixed vector spaces — cross-space searches
@@ -315,7 +315,7 @@ export class HealthDetail extends Resource {
           expiredAgentCounts.set(owner, (expiredAgentCounts.get(owner) ?? 0) + 1);
         }
         const ts = m.createdAt ? new Date(m.createdAt).getTime() : NaN;
-        if (m.createdAt && (latestWrite === undefined || ts > latestWriteMs)) {
+        if (Number.isFinite(ts) && (latestWrite === undefined || ts > latestWriteMs)) {
           latestWrite = m.createdAt;
           latestWriteMs = ts;
         }
@@ -328,7 +328,7 @@ export class HealthDetail extends Resource {
           row.memoryCount++;
           row.usageCount += (m.usageCount ?? 0);
           if (!m.embeddingModel || m.embeddingModel === "hash-512d") row.hashFallback++;
-          if (m.createdAt) {
+          if (Number.isFinite(ts)) {
             if (ts >= cutoff24h) row.writes24h++;
             if (!row.lastWriteAt || ts > new Date(row.lastWriteAt).getTime()) {
               row.lastWriteAt = m.createdAt;

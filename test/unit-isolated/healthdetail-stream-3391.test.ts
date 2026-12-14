@@ -1,14 +1,16 @@
 /**
  * flair#3391 — HealthDetail computes its Memory stats in one streaming pass.
  *
- * All runtime I/O is mocked; no Harper, HOME files, network or service manager.
- * Run in its own process because module mocks are process-global.
- *
- * T1 compares the full response (minus the process-owned pid/uptime/version
- * fields) with the fixture generated from the pre-change resource.
+ * T1 runs a request over a fixed corpus and compares the response with
+ * test/fixtures/healthdetail-3391.json; both are read with the process-owned
+ * pid, uptimeSeconds, version and buildCommit fields removed.
  * T2 measures retained heap for one request over a corpus whose Memory rows
  * each carry a 768-value embedding.
- * T3 runs three concurrent requests over that corpus and compares their stats.
+ * T3 runs three concurrent requests over that corpus and compares each with a
+ * serial result.
+ * T4 checks the per-agent table and the unregistered-author list for an admin
+ * and for a non-admin caller.
+ * Run in its own process because module mocks are process-global.
  */
 import { afterEach, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
 
@@ -18,8 +20,22 @@ const LOG = HOME + "/.flair/logs/rem-nightly.jsonl";
 const FIXTURE = new URL("../fixtures/healthdetail-3391.json", import.meta.url).pathname;
 
 const rows: Array<Record<string, unknown>> = [];
-let memorySource: (options?: unknown) => AsyncIterable<Record<string, unknown>> = async function* () {
-  yield* rows;
+const memorySearches: unknown[] = [];
+let authResult: { kind: "internal" } | { kind: "agent"; agentId: string; isAdmin: boolean } = { kind: "internal" };
+
+/** Yields each fixture row with only the fields the caller selected. */
+function projectRow(row: Record<string, unknown>, options?: unknown): Record<string, unknown> {
+  const select = (options as { select?: string[] } | undefined)?.select;
+  if (!select) return row;
+  const projected: Record<string, unknown> = {};
+  for (const field of select) {
+    if (field in row) projected[field] = row[field];
+  }
+  return projected;
+}
+
+let memorySource: (options?: unknown) => AsyncIterable<Record<string, unknown>> = async function* (options?: unknown) {
+  for (const row of rows) yield projectRow(row, options);
 };
 
 function absent(): never {
@@ -45,7 +61,10 @@ mock.module("harper", () => ({
   Resource: class {},
   databases: { flair: {
     Memory: {
-      search: (options?: unknown) => memorySource(options),
+      search: (options?: unknown) => {
+        memorySearches.push(options);
+        return memorySource(options);
+      },
     },
     Agent: { search: () => agentSource() },
     Relationship: { search: async function* () {} },
@@ -60,7 +79,7 @@ mock.module("harper", () => ({
 mock.module("../../resources/agent-auth.js", () => ({
   allowVerified: async () => true,
   annotatedCallerIsAdmin: async () => false,
-  resolveAgentAuth: async () => ({ kind: "internal" }),
+  resolveAgentAuth: async () => authResult,
 }));
 mock.module("../../resources/build-info.js", () => ({ resolveBuildInfo: () => null }));
 mock.module("../../resources/migrations/status.js", () => ({
@@ -84,6 +103,9 @@ mock.module("../../resources/embedding-space-guard.js", () => ({
   spaceGuardState: () => ({ state: "uniform", reason: null }),
 }));
 mock.module("../../resources/embeddings-provider.js", () => ({ getModelId: () => "fixture-model" }));
+mock.module("../../resources/mcp-oauth-env-guard.js", () => ({
+  mcpOAuthProviderReadiness: () => ({ credentialsPresent: false, redirectPresent: false }),
+}));
 mock.module("../../resources/migrations/stamp-outstanding.js", () => ({
   describeStampOutstanding: () => ({ outstanding: false }), EMBEDDING_STAMP_ID: "fixture",
 }));
@@ -126,7 +148,11 @@ const { HealthDetail } = await import("../../resources/health.ts");
 
 beforeEach(() => {
   rows.length = 0;
-  memorySource = async function* () { yield* rows; };
+  memorySearches.length = 0;
+  authResult = { kind: "internal" };
+  memorySource = async function* (options?: unknown) {
+    for (const row of rows) yield projectRow(row, options);
+  };
   setSystemTime(NOW);
 });
 afterEach(() => {
@@ -164,12 +190,17 @@ async function fixtureResponse(): Promise<Record<string, unknown>> {
 }
 
 test("T1: the response matches the pre-change fixture byte for byte", async () => {
-  const detail = await fixtureResponse();
-  const json = stableResponse(detail);
   if (process.env.WRITE_FIXTURE === "1") {
-    await Bun.write(FIXTURE, json + "\n");
+    const detail = await fixtureResponse();
+    await Bun.write(FIXTURE, stableResponse(detail) + "\n");
+    return;
   }
-  expect(await Bun.file(FIXTURE).text()).toBe(json + "\n");
+  const expected = await Bun.file(FIXTURE).text();
+  const detail = await fixtureResponse();
+  expect(stableResponse(detail) + "\n").toBe(expected);
+  expect(memorySearches).toEqual([
+    { select: ["embeddingModel", "agentId", "createdAt", "validTo", "durability", "archived", "usageCount"] },
+  ]);
 }, 20_000);
 
 const N = 40_000;
@@ -179,8 +210,8 @@ const IN_PASS_BOUND_BYTES = 64 * 1024 * 1024;
 /**
  * Yields N rows one at a time; each row's 768-value embedding is allocated for
  * the yield and dropped by the loop, so the corpus itself retains nothing.
- * The values are fractional to make the array a double array (8 bytes/value),
- * as an embedding row in the store is.
+ * The values are fractional JavaScript numbers, so the rows carry a large
+ * retained heap for the pass to avoid keeping.
  */
 type HeapCounter = { produced: number; heapAtEnd?: number };
 
@@ -201,8 +232,8 @@ function embeddedSource(counter?: HeapCounter): () => AsyncIterable<Record<strin
         embedding,
       };
     }
-    // The consumer's loop has not resumed from the last next() yet, so any
-    // row the pass retained is still live here.
+    // Retained heap at iterator exhaustion, before the terminal next()
+    // resolves; not peak heap.
     if (counter) counter.heapAtEnd = retainedHeap();
   };
 }
@@ -218,29 +249,111 @@ test("T2: one request keeps in-pass heap growth under the bound on a large embed
   agentSource = async function* () { yield* AGENTS; };
   const before = retainedHeap();
   const detail = await new HealthDetail().get();
-  const inPass = (counter.heapAtEnd ?? 0) - before;
+  const heapAtEnd = counter.heapAtEnd;
+  expect(heapAtEnd).toBeDefined();
+  if (heapAtEnd === undefined) throw new Error("heap sample missing");
+  expect(Number.isFinite(heapAtEnd)).toBe(true);
+  const inPass = heapAtEnd - before;
   console.log(`T2 in-pass heap growth: ${inPass} bytes (bound ${IN_PASS_BOUND_BYTES})`);
   expect(counter.produced).toBe(N);
   expect((detail.memories as Record<string, unknown>).total).toBe(N);
   expect(inPass).toBeLessThan(IN_PASS_BOUND_BYTES);
 }, 30_000);
 
-test("T3: three concurrent requests over the same corpus return equal stats", async () => {
+const GENERATED_AGENTS: Array<{ id: string }> = [0, 1, 2, 3].map((i) => ({ id: "agent-" + i }));
+
+function generatedAgentSource(): () => AsyncIterable<Record<string, unknown>> {
+  return async function* () { yield* GENERATED_AGENTS; };
+}
+
+test("T3: three concurrent requests return the serial stats and the corpus counts", async () => {
   memorySource = embeddedSource();
-  agentSource = async function* () { yield* AGENTS; };
+  agentSource = generatedAgentSource();
+  const serial = await new HealthDetail().get();
+
+  memorySource = embeddedSource();
   const results = await Promise.all([
     new HealthDetail().get(),
     new HealthDetail().get(),
     new HealthDetail().get(),
   ]);
+
+  const perAgentCount = N / GENERATED_AGENTS.length;
+  const expected = stableResponse(serial);
   for (const result of results) {
-    expect(result.ok).toBe(true);
-    expect((result.memories as Record<string, unknown>).total).toBe(N);
+    expect(stableResponse(result)).toBe(expected);
   }
-  const memories = JSON.stringify(results[0].memories);
-  const agents = JSON.stringify(results[0].agents);
-  for (const result of results.slice(1)) {
-    expect(JSON.stringify(result.memories)).toBe(memories);
-    expect(JSON.stringify(result.agents)).toBe(agents);
+  for (const result of [serial, ...results]) {
+    expect(result.ok).toBe(true);
+    const memories = result.memories as Record<string, unknown>;
+    expect(memories.total).toBe(N);
+    expect(memories.withEmbeddings).toBe(N);
+    expect(memories.hashFallback).toBe(0);
+    const perAgent = (result.agents as Record<string, unknown>).perAgent as Array<Record<string, unknown>>;
+    expect(perAgent.map((r) => r.id)).toEqual(GENERATED_AGENTS.map((a) => a.id));
+    for (const row of perAgent) {
+      expect(row.memoryCount).toBe(perAgentCount);
+      expect(row.usageCount).toBe(perAgentCount);
+    }
   }
 }, 30_000);
+
+test("T4: per-agent rows and unregistered authors keep exact values and order", async () => {
+  rows.push(
+    { agentId: "agent-b", embeddingModel: "model-x", createdAt: "2026-12-10T00:00:00Z", durability: "permanent", usageCount: 3 },
+    { agentId: "agent-b", embeddingModel: "hash-512d", createdAt: "2026-12-13T00:00:00Z", durability: "standard", usageCount: 1 },
+    { agentId: "agent-y", createdAt: "2026-12-01T00:00:00Z" },
+    { agentId: "agent-x", createdAt: "2026-12-02T00:00:00Z" },
+  );
+  agentSource = async function* () { yield* AGENTS; };
+
+  const adminDetail = await new HealthDetail().get();
+  const adminAgents = adminDetail.agents as Record<string, unknown>;
+  expect(adminAgents.count).toBe(2);
+  expect((adminAgents.perAgent as Array<Record<string, unknown>>).map((r) => r.id)).toEqual(["agent-b", "agent-a"]);
+  expect((adminAgents.perAgent as Array<Record<string, unknown>>)[0]).toMatchObject({
+    memoryCount: 2, usageCount: 4, hashFallback: 1, writes24h: 1, lastWriteAt: "2026-12-13T00:00:00Z",
+  });
+  expect((adminAgents.perAgent as Array<Record<string, unknown>>)[1]).toMatchObject({
+    memoryCount: 0, usageCount: 0, hashFallback: 0, writes24h: 0, lastWriteAt: null,
+  });
+  expect(adminAgents.unregisteredMemoryAuthors).toEqual([
+    { id: "agent-y", memoryCount: 1 },
+    { id: "agent-x", memoryCount: 1 },
+  ]);
+
+  authResult = { kind: "agent", agentId: "agent-a", isAdmin: false };
+  const nonAdminDetail = await new HealthDetail().get();
+  const nonAdminAgents = nonAdminDetail.agents as Record<string, unknown>;
+  expect(nonAdminAgents.names).toBeUndefined();
+  expect(nonAdminAgents.unregisteredMemoryAuthors).toBeUndefined();
+  expect((nonAdminAgents.perAgent as Array<Record<string, unknown>>).map((r) => r.id)).toEqual(["agent-b", "agent-a"]);
+  expect((nonAdminAgents.perAgent as Array<Record<string, unknown>>)[0]).toMatchObject({ memoryCount: 2, usageCount: 4 });
+}, 20_000);
+
+test("T5: latest-write fields ignore malformed timestamps and keep the first equal instant", async () => {
+  agentSource = async function* () { yield* AGENTS; };
+  const run = async (createdAts: string[]) => {
+    rows.length = 0;
+    for (const createdAt of createdAts) rows.push({ agentId: "agent-a", createdAt });
+    const detail = await new HealthDetail().get();
+    const row = (detail.agents as any).perAgent[0];
+    return { lastWrite: detail.lastWrite, lastWriteAt: row.lastWriteAt, writes24h: row.writes24h };
+  };
+
+  expect(await run(["not-a-date", "2026-12-13T05:00:00Z"])).toEqual({
+    lastWrite: "2026-12-13T05:00:00Z", lastWriteAt: "2026-12-13T05:00:00Z", writes24h: 1,
+  });
+  expect(await run(["2026-12-13T01:00:00Z", "not-a-date", "2026-12-13T02:00:00Z"])).toEqual({
+    lastWrite: "2026-12-13T02:00:00Z", lastWriteAt: "2026-12-13T02:00:00Z", writes24h: 2,
+  });
+  expect(await run(["not-a-date", "also-not-a-date"])).toEqual({
+    lastWrite: undefined, lastWriteAt: null, writes24h: 0,
+  });
+  expect(await run([
+    "2026-12-13T10:00:00Z", "2026-12-13T22:00:00Z", "2026-12-13T15:00:00Z", "2026-12-13T01:00:00Z",
+  ])).toEqual({ lastWrite: "2026-12-13T22:00:00Z", lastWriteAt: "2026-12-13T22:00:00Z", writes24h: 4 });
+  expect(await run(["2026-12-13T10:00:00Z", "2026-12-13T11:00:00+01:00"])).toEqual({
+    lastWrite: "2026-12-13T10:00:00Z", lastWriteAt: "2026-12-13T10:00:00Z", writes24h: 2,
+  });
+}, 20_000);

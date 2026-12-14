@@ -1,1 +1,1 @@
-- **HealthDetail streams Memory rows instead of holding them all.** The stats pass projects the fields it reads and counts per model, latest write and per-agent totals in that one pass, so a large embedded corpus does not keep every record's vector alive.
+- **HealthDetail streams Memory rows instead of holding them all.** The stats pass projects the fields it reads and counts per model, latest write and per-agent totals in that one pass; it keeps no full Memory records or embeddings. A malformed timestamp is ignored for the latest-write fields.
