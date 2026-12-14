@@ -216,6 +216,7 @@ export async function runMcp(): Promise<void> {
     rememberTask: (task) => {
       if (task) lastKnownTask = task;
     },
+    presencePoster: presenceFlair,
   });
 
   // ─── Start ───────────────────────────────────────────────────────────────────

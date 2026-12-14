@@ -205,6 +205,73 @@ describe("flair presence set", () => {
     }
   }, 60_000);
 
+  it("accepts activity 'waiting' with a 120-character task and posts it", async () => {
+    const agentId = "test-agent-presence";
+    writeAgentKey(keysDir, agentId);
+    const exactTask = "w".repeat(120);
+
+    const { server, url } = await startMockServer((req, body, res) => {
+      const parsed = JSON.parse(body);
+      expect(parsed.activity).toBe("waiting");
+      expect(parsed.currentTask).toBe(exactTask);
+      jsonRes(res, 200, { ok: true, agentId, presenceStatus: "active" });
+    });
+
+    try {
+      const { code } = await runCli(
+        ["presence", "set", "--activity", "waiting", "--task", exactTask],
+        { FLAIR_AGENT_ID: agentId, FLAIR_KEY_DIR: keysDir, FLAIR_URL: url },
+      );
+      expect(code).toBe(0);
+    } finally {
+      await stopServer(server);
+    }
+  }, 60_000);
+
+  it("refuses a 121-character waiting task before sending any request", async () => {
+    const agentId = "test-agent-presence";
+    writeAgentKey(keysDir, agentId);
+    let requests = 0;
+    const { server, url } = await startMockServer((req, body, res) => {
+      requests++;
+      jsonRes(res, 200, { ok: true });
+    });
+
+    try {
+      const { stderr, code } = await runCli(
+        ["presence", "set", "--activity", "waiting", "--task", "x".repeat(121)],
+        { FLAIR_AGENT_ID: agentId, FLAIR_KEY_DIR: keysDir, FLAIR_URL: url },
+      );
+      expect(code).toBe(1);
+      expect(stderr).toContain("120 character limit");
+      expect(requests).toBe(0);
+    } finally {
+      await stopServer(server);
+    }
+  }, 60_000);
+
+  it("refuses an unknown activity before sending any request", async () => {
+    const agentId = "test-agent-presence";
+    writeAgentKey(keysDir, agentId);
+    let requests = 0;
+    const { server, url } = await startMockServer((req, body, res) => {
+      requests++;
+      jsonRes(res, 200, { ok: true });
+    });
+
+    try {
+      const { stderr, code } = await runCli(
+        ["presence", "set", "--activity", "sleeping", "--task", "napping"],
+        { FLAIR_AGENT_ID: agentId, FLAIR_KEY_DIR: keysDir, FLAIR_URL: url },
+      );
+      expect(code).toBe(1);
+      expect(stderr).toContain("invalid activity");
+      expect(requests).toBe(0);
+    } finally {
+      await stopServer(server);
+    }
+  }, 60_000);
+
   it("posts to /Presence with correct activity and task", async () => {
     const agentId = "test-agent-presence";
     writeAgentKey(keysDir, agentId);
