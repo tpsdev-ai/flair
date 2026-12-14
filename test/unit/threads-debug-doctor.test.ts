@@ -308,7 +308,7 @@ describe("fixThreadsDebug", () => {
 
   test.skipIf(process.platform === "win32")("atomic fix resolves symlinks rather than replacing the symlink itself (#3357)", () => {
     const dir = mkdtempSync(join(tmpdir(), "flair-3357-sym-"));
-    temps.push(dir);
+    dirs.push(dir);
     const target = join(dir, "real-config.yaml");
     const link = join(dir, "harper-config.yaml");
     writeFileSync(target, "threads:\n  debug: true\n", { mode: 0o600 });
