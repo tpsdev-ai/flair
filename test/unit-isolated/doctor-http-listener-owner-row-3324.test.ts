@@ -9,7 +9,7 @@
  */
 import { afterAll, afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DoctorCli } from "../../src/commands/doctor.ts";
@@ -525,6 +525,9 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     });
     expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (EISDIR) — skipping`);
     expect(r.output).not.toContain("PID file does not hold a process id");
+    expect(r.output).not.toContain("Harper is not running");
+    expect(r.output).toContain("PID state unknown");
+    expect(statSync(pidPath).isDirectory()).toBe(true);
     expect(r.output).toContain("HTTP listener owner:");
     expect(r.output).not.toContain(`HTTP listener owner: this instance's Harper`);
     expect(r.output).not.toContain("Stale PID file");
@@ -543,6 +546,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
       pidfileDirectory: true,
     });
     expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (EISDIR) — skipping`);
+    expect(statSync(pidPath).isDirectory()).toBe(true);
     expect(r.output).not.toContain(`PID file: ${pidPath} (process`);
     expect(r.output).not.toContain("Stale PID file");
   }, 120_000);
