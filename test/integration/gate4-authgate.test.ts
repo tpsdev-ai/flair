@@ -209,6 +209,14 @@ describe("flair#614 backstop follow-up: FederationInstance/FederationPeers/Healt
         records: [{
           id: "skill:using-flair-3051", agentId: authorId, content: "fixture content",
           createdAt: new Date().toISOString(), durability: "persistent",
+        }, {
+          id: "gate4-admin-memory-1", agentId: admin.id, content: "fixture content",
+          createdAt: new Date().toISOString(), durability: "permanent",
+          embeddingModel: "model-x", validTo: "2099-01-01T00:00:00Z", usageCount: 4,
+        }, {
+          id: "gate4-admin-memory-2", agentId: admin.id, content: "fixture content",
+          createdAt: new Date().toISOString(), durability: "standard",
+          embeddingModel: "hash-512d", usageCount: 1,
         }],
       });
       expect(memRes.status, `Memory insert returned ${memRes.status}: ${await memRes.text()}`).toBe(200);
@@ -222,6 +230,8 @@ describe("flair#614 backstop follow-up: FederationInstance/FederationPeers/Healt
       expect(adminBody.agents.count).toBe(2);
       expect(adminBody.agents.count).toBe(adminBody.agents.perAgent.length);
       expect(adminBody.agents.perAgent.map((r: any) => r.id).sort()).toEqual([admin.id, nonAdmin.id].sort());
+      const adminRow = adminBody.agents.perAgent.find((r: any) => r.id === admin.id);
+      expect(adminRow).toMatchObject({ memoryCount: 2, usageCount: 5, hashFallback: 1, writes24h: 2 });
       expect(adminBody.agents.unregisteredMemoryAuthors).toEqual([{ id: authorId, memoryCount: 1 }]);
 
       const nonAdminPath = "/HealthDetail";
@@ -231,7 +241,7 @@ describe("flair#614 backstop follow-up: FederationInstance/FederationPeers/Healt
       const nonAdminText = await nonAdminRes.text();
       expect(nonAdminRes.status, `non-admin GET ${nonAdminPath} returned ${nonAdminRes.status}`).toBe(200);
       const nonAdminBody = JSON.parse(nonAdminText);
-      expect(nonAdminBody.agents.perAgent.map((r: any) => r.id)).toEqual([nonAdmin.id]);
+      expect(nonAdminBody.agents.perAgent.map((r: any) => r.id)).toEqual([admin.id, nonAdmin.id]);
       expect(nonAdminBody.agents.unregisteredMemoryAuthors).toBeUndefined();
       expect(nonAdminText).not.toContain(authorId);
     }, 30_000);
