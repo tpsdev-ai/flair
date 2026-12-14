@@ -3,6 +3,7 @@
  * A preload replaces fetch inside the child, so the test exercises the
  * command boundary without requiring a loopback socket.
  */
+import { generateKeyPairSync } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -237,4 +238,39 @@ describe("flair export: failed reads never create a complete-looking file (#1970
       expect(existsSync(output)).toBe(false);
     }, 25_000);
   }
+
+  test("--include-key normalizes PEM and base64 PKCS8 DER key files to the 32-byte seed and refuses corrupt key files", async () => {
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const pkcs8Der = privateKey.export({ format: "der", type: "pkcs8" });
+    const expectedB64 = Buffer.from(pkcs8Der.subarray(pkcs8Der.length - 32)).toString("base64");
+    const pem = privateKey.export({ format: "pem", type: "pkcs8" });
+
+    for (const [label, contents] of [
+      ["pem", pem],
+      ["pkcs8-b64", pkcs8Der.toString("base64")],
+    ] as const) {
+      const keysDir = join(scratch, `keys-${label}-3138`);
+      mkdirSync(keysDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(keysDir, "agent-a.key"), contents, { mode: 0o600 });
+      const output = join(scratch, `out-${label}-3138.json`);
+      const { code, stderr } = await runCli(
+        ["export", "agent-a", "--url", URL, "--admin-pass", "test-pass-1970", "--output", output, "--include-key", "--keys-dir", keysDir],
+        { MOCK_AGENT_STATUS: "200", MOCK_AGENT_ID: "agent-a" }, scratch,
+      );
+      expect(code, stderr).toBe(0);
+      expect(JSON.parse(readFileSync(output, "utf8")).privateKey).toBe(expectedB64);
+    }
+
+    const badKeysDir = join(scratch, "keys-corrupt-3138");
+    mkdirSync(badKeysDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(badKeysDir, "agent-a.key"), "not-a-valid-key\n", { mode: 0o600 });
+    const badOutput = join(scratch, "out-corrupt-3138.json");
+    const badResult = await runCli(
+      ["export", "agent-a", "--url", URL, "--admin-pass", "test-pass-1970", "--output", badOutput, "--include-key", "--keys-dir", badKeysDir],
+      { MOCK_AGENT_STATUS: "200", MOCK_AGENT_ID: "agent-a" }, scratch,
+    );
+    expect(badResult.code).not.toBe(0);
+    expect(badResult.stderr).toContain("could not read key file");
+    expect(existsSync(badOutput)).toBe(false);
+  }, 45_000);
 });

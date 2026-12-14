@@ -1,6 +1,6 @@
 /**
  * flair#3138 — malformed private keys in an agent export are refused before
- * the import creates the keys directory or makes any network request.
+ * the import creates the keys directory or writes any file.
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
@@ -42,7 +42,7 @@ function runCli(home: string, exportPath: string) {
 
 describe("flair#3138 — malformed imported keys have no side effects", () => {
   test.each(["", 123, "***=", Buffer.alloc(31).toString("base64"), Buffer.alloc(33).toString("base64")])(
-    "rejects %j before creating keys or contacting the instance",
+    "rejects %j before any write",
     (privateKey) => {
       const home = tempDir("import-key-3138-");
       const exportPath = join(home, "export.json");
