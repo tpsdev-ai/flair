@@ -11,7 +11,7 @@
  * unchanged.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -283,6 +283,41 @@ describe("fixThreadsDebug", () => {
     const fix = fixThreadsDebug(dir);
     expect(fix.changed).toBe(false);
     expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+
+  test("CRLF config lines are accepted and CRLF endings are preserved (#3357)", () => {
+    const before = "http:\r\n  port: 9926\r\nthreads:\r\n  debug: true\r\n";
+    const { dir, file } = fixture(before);
+    expect(threadsDebugCheck(dir).status).toBe("fail");
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(true);
+    expect(readFileSync(file, "utf-8")).toBe("http:\r\n  port: 9926\r\nthreads:\r\n  debug: false\r\n");
+    expect(threadsDebugCheck(dir).status).toBe("ok");
+  });
+
+  test("a list value under threads.debug fails describing 'a list' (#3357)", () => {
+    const before = "threads:\n  debug:\n    - 9229\n";
+    const { dir, file } = fixture(before);
+    const check = threadsDebugCheck(dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain("a list");
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(false);
+    expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+
+  test.skipIf(process.platform === "win32")("atomic fix resolves symlinks rather than replacing the symlink itself (#3357)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "flair-3357-sym-"));
+    temps.push(dir);
+    const target = join(dir, "real-config.yaml");
+    const link = join(dir, "harper-config.yaml");
+    writeFileSync(target, "threads:\n  debug: true\n", { mode: 0o600 });
+    symlinkSync(target, link);
+
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(true);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, "utf-8")).toBe("threads:\n  debug: false\n");
   });
 });
 

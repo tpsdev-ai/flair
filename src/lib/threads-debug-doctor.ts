@@ -11,8 +11,9 @@
  * another letter case) with a value other than false or null fails with a manual
  * remedy, and `--fix` refuses.
  */
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { closeSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { load as parseYaml } from "js-yaml";
 
 /** The filename this check reads `threads.debug` from, under the instance data dir. */
@@ -61,7 +62,7 @@ function describeValue(value: unknown): string {
 
 type ParsedConfigRead =
   | { kind: "unreadable"; reason: string }
-  | { kind: "ok"; config: Record<string, unknown> };
+  | { kind: "ok"; config: Record<string, unknown>; text: string };
 
 /** Read and parse `dataDir`'s Harper configuration, keeping the raw mapping. */
 function parseThreadsDebugConfig(dataDir: string): ParsedConfigRead {
@@ -81,7 +82,7 @@ function parseThreadsDebugConfig(dataDir: string): ParsedConfigRead {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { kind: "unreadable", reason: `${path} did not parse to a configuration object` };
   }
-  return { kind: "ok", config: parsed as Record<string, unknown> };
+  return { kind: "ok", config: parsed as Record<string, unknown>, text };
 }
 
 /** Read the saved `threads.debug` from `dataDir`'s Harper configuration. */
@@ -219,13 +220,7 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   if (value.kind !== "boolean" || value.value !== true) {
     return { changed: false, path, message: `${path} does not set threads.debug to true` };
   }
-  let text: string;
-  try {
-    text = readFileSync(path, "utf-8");
-  } catch {
-    return { changed: false, path, message: `${path} could not be read`, error: "unreadable" };
-  }
-  const next = setThreadsDebugFalse(text);
+  const next = setThreadsDebugFalse(parsed.text);
   if (next === null) {
     return { changed: false, path, message: `could not locate threads.debug in ${path}`, error: "not-located" };
   }
@@ -247,7 +242,29 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
     return { changed: false, path, message: spellingDetail(path, reparsedSpelling), error: "not-located" };
   }
   try {
-    writeFileSync(path, next, "utf-8");
+    const targetPath = realpathSync(path);
+    const mode = statSync(targetPath).mode & 0o777;
+    const tempPath = join(dirname(targetPath), `.harper-config.yaml.tmp-${randomBytes(8).toString("hex")}`);
+    let fd: number | undefined;
+    let created = false;
+    try {
+      fd = openSync(tempPath, "wx", mode || 0o600);
+      created = true;
+      writeFileSync(fd, next, "utf-8");
+      fsyncSync(fd);
+      const openFd = fd;
+      fd = undefined;
+      closeSync(openFd);
+      renameSync(tempPath, targetPath);
+    } catch (writeErr) {
+      if (fd !== undefined) {
+        try { closeSync(fd); } catch { /* preserve write error */ }
+      }
+      if (created) {
+        try { unlinkSync(tempPath); } catch { /* best effort */ }
+      }
+      throw writeErr;
+    }
   } catch {
     return { changed: false, path, message: `${path} could not be written`, error: "write-failed" };
   }
@@ -283,7 +300,8 @@ function fixCanEdit(path: string): boolean {
  * place means the whole edit is refused.
  */
 function setThreadsDebugFalse(text: string): string | null {
-  const lines = text.split("\n");
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
   const threadsIndex = lines.findIndex((line) => /^threads\s*:/.test(line));
   if (threadsIndex === -1) return null;
 
@@ -326,7 +344,7 @@ function setThreadsDebugFalse(text: string): string | null {
     const match = /^(debug\s*:\s*)([^\s#]+)(.*)$/.exec(lines[i].slice(indent.length));
     if (match && /^true$/i.test(match[2])) {
       lines[i] = `${indent}${match[1]}false${match[3]}`;
-      return lines.join("\n");
+      return lines.join(eol);
     }
   }
 
