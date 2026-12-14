@@ -530,26 +530,49 @@ const team_directory: StdioHandler = async ({ id, name, cursor, limit }, { flair
   }
 };
 
-const presence_set: StdioHandler = async ({ activity, task }, { flair, presencePoster, rememberTask }) => {
+const presence_set: StdioHandler = async ({ activity, task }, { agentId, flair, presencePoster, rememberTask }) => {
   if (!isPresenceActivity(activity)) {
     return {
       content: [{ type: "text", text: `Error: invalid activity '${String(activity)}'. Must be one of: ${PRESENCE_ACTIVITIES.join(", ")}` }],
       isError: true,
     };
   }
-  if (task !== undefined && (typeof task !== "string" || task.length > PRESENCE_CURRENT_TASK_MAX_LENGTH)) {
-    const got = typeof task === "string" ? task.length : String(task).length;
+  if (task !== undefined && typeof task !== "string") {
     return {
-      content: [{ type: "text", text: `Error: task exceeds ${PRESENCE_CURRENT_TASK_MAX_LENGTH} character limit (got ${got}).` }],
+      content: [{ type: "text", text: "Error: task must be a string." }],
       isError: true,
     };
   }
-  try {
-    await presencePoster.request("POST", "/Presence", buildPresenceBody(activity, task));
-    if (task) rememberTask(task);
+  if (typeof task === "string" && task.length > PRESENCE_CURRENT_TASK_MAX_LENGTH) {
     return {
-      content: [{ type: "text", text: `Presence set to ${activity}${task ? `: ${task}` : ""}` }],
-      structuredContent: { activity, currentTask: task ?? null },
+      content: [{ type: "text", text: `Error: task exceeds ${PRESENCE_CURRENT_TASK_MAX_LENGTH} UTF-16 code units (got ${task.length}).` }],
+      isError: true,
+    };
+  }
+  const currentTask = typeof task === "string" && task.trim() !== "" ? task.trim() : undefined;
+  try {
+    const response = await presencePoster.request<{ ok?: unknown; agentId?: unknown }>(
+      "POST",
+      "/Presence",
+      buildPresenceBody(activity, currentTask),
+      { requireSigningKey: true },
+    );
+    if (response?.ok !== true) {
+      return {
+        content: [{ type: "text", text: "Error: the presence write was not acknowledged." }],
+        isError: true,
+      };
+    }
+    if (response.agentId !== agentId) {
+      return {
+        content: [{ type: "text", text: "Error: the presence write was acknowledged for a different agent." }],
+        isError: true,
+      };
+    }
+    rememberTask(currentTask);
+    return {
+      content: [{ type: "text", text: `Presence set to ${activity}${currentTask ? `: ${currentTask}` : ""}` }],
+      structuredContent: { activity, currentTask: currentTask ?? null },
     };
   } catch (err) {
     return errorResult(err, flair.url);

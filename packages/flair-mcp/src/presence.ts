@@ -187,7 +187,12 @@ export function buildPresenceBody(activity: PresenceActivity, currentTask?: stri
  *  with zero adapter code, and tests can inject a stub without a live server
  *  or a real FlairClient instance. */
 export interface PresencePoster {
-  request<T = unknown>(method: string, path: string, body?: unknown): Promise<T>;
+  request<T = unknown>(
+    method: string,
+    path: string,
+    body?: unknown,
+    opts?: { requireSigningKey?: boolean },
+  ): Promise<T>;
 }
 
 /**

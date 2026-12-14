@@ -209,20 +209,22 @@ describe("flair presence set", () => {
     const agentId = "test-agent-presence";
     writeAgentKey(keysDir, agentId);
     const exactTask = "w".repeat(120);
+    const requests: Array<{ method?: string; url?: string; body?: any }> = [];
 
     const { server, url } = await startMockServer((req, body, res) => {
-      const parsed = JSON.parse(body);
-      expect(parsed.activity).toBe("waiting");
-      expect(parsed.currentTask).toBe(exactTask);
+      requests.push({ method: req.method, url: req.url, body: JSON.parse(body) });
       jsonRes(res, 200, { ok: true, agentId, presenceStatus: "active" });
     });
 
     try {
       const { code } = await runCli(
-        ["presence", "set", "--activity", "waiting", "--task", exactTask],
-        { FLAIR_AGENT_ID: agentId, FLAIR_KEY_DIR: keysDir, FLAIR_URL: url },
+        ["presence", "set", "--activity", "waiting", "--task", exactTask, "--target", url],
+        { FLAIR_AGENT_ID: agentId, FLAIR_KEY_DIR: keysDir },
       );
       expect(code).toBe(0);
+      expect(requests).toEqual([
+        { method: "POST", url: "/Presence", body: { activity: "waiting", currentTask: exactTask } },
+      ]);
     } finally {
       await stopServer(server);
     }

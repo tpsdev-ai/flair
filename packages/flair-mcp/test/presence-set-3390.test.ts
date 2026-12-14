@@ -1,9 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { createServer, type Server } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { registerStdioTools, STDIO_TOOL_HANDLERS } from "../src/adapter-tools.ts";
-import { deriveActivity } from "../src/presence.ts";
+import { FlairClient } from "@tpsdev-ai/flair-client";
+import { registerStdioTools, STDIO_TOOL_HANDLERS, type AdapterContext } from "../src/adapter-tools.ts";
+import { deriveActivity, type PresencePoster } from "../src/presence.ts";
 import { NATIVE_TOOL_DESCRIPTORS, STDIO_TOOL_DESCRIPTORS, descriptorNames } from "../src/tool-descriptors/index.js";
 import { serverInfo } from "../src/version.ts";
 import { TOOLS } from "../../../resources/mcp-tools.ts";
@@ -19,11 +21,13 @@ interface Call {
   method: string;
   path: string;
   body?: Record<string, unknown>;
+  opts?: { requireSigningKey?: boolean };
 }
 
-function makeCtx() {
+function makeCtx(poster?: PresencePoster, initialTask?: string) {
   const presenceCalls: Call[] = [];
   const remembered: Array<string | undefined> = [];
+  let cachedTask = initialTask;
   const flair = {
     agentId: "agent-a",
     url: "http://flair.invalid",
@@ -32,21 +36,61 @@ function makeCtx() {
       throw new Error(`unexpected main-client call ${method} ${path} ${JSON.stringify(body)}`);
     },
   } as never;
-  const presencePoster = {
-    request: async (method: string, path: string, body?: unknown) => {
-      presenceCalls.push({ method, path, body: body as Record<string, unknown> });
-      return { ok: true };
+  const presencePoster: PresencePoster = poster ?? {
+    request: async (method, path, body, opts) => {
+      presenceCalls.push({ method, path, body: body as Record<string, unknown>, opts });
+      return { ok: true, agentId: "agent-a" };
     },
   };
   const ctx = {
     flair,
     agentId: "agent-a",
     heartbeat: () => {},
-    rememberTask: (task: string | undefined) => remembered.push(task),
+    rememberTask: (task: string | undefined) => {
+      remembered.push(task);
+      cachedTask = task;
+    },
     presencePoster,
-  } as unknown as Parameters<(typeof STDIO_TOOL_HANDLERS)[string]>[1];
-  return { ctx, presenceCalls, remembered };
+  } as unknown as AdapterContext;
+  return { ctx, presenceCalls, remembered, cachedTask: () => cachedTask };
 }
+
+function jsonRes(res: ServerResponse, status: number, data: unknown) {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(data));
+}
+
+function startMockServer(
+  handler: (req: { method?: string; url?: string }, body: string) => unknown,
+): Promise<{ server: Server; url: string; requests: Array<{ method?: string; url?: string; body: string }> }> {
+  const requests: Array<{ method?: string; url?: string; body: string }> = [];
+  return new Promise((resolve) => {
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        requests.push({ method: req.method, url: req.url, body });
+        const answer = handler(req, body);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(answer));
+      });
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      resolve({ server, url: `http://127.0.0.1:${port}`, requests });
+    });
+  });
+}
+
+function stopServer(server: Server): Promise<void> {
+  return new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+}
+
+const servers: Server[] = [];
+afterEach(async () => {
+  for (const server of servers.splice(0)) await stopServer(server);
+});
 
 describe("presence_set (flair#3390)", () => {
   test("presence_set {activity:'waiting', task} reaches the captured POST body exactly", async () => {
@@ -57,7 +101,12 @@ describe("presence_set (flair#3390)", () => {
     );
     expect(result.isError).toBeUndefined();
     expect(presenceCalls).toEqual([
-      { method: "POST", path: "/Presence", body: { activity: "waiting", currentTask: "waiting on the design review" } },
+      {
+        method: "POST",
+        path: "/Presence",
+        body: { activity: "waiting", currentTask: "waiting on the design review" },
+        opts: { requireSigningKey: true },
+      },
     ]);
     expect(remembered).toEqual(["waiting on the design review"]);
   });
@@ -92,5 +141,183 @@ describe("presence_set (flair#3390)", () => {
     expect(deriveActivity({ surface: "planning-session" })).toBe("planning");
     expect(deriveActivity({ surface: "incident-response" })).toBe("debugging");
     expect(deriveActivity({ surface: "waiting-room" })).toBe("coding");
+  });
+});
+
+describe("presence_set identity acknowledgement (flair#3390)", () => {
+  test("a client with only Basic credentials refuses before any request", async () => {
+    const { server, url, requests } = await startMockServer(() => ({ ok: true, agentId: "agent-a" }));
+    servers.push(server);
+    const poster = new FlairClient({
+      agentId: "agent-a",
+      url,
+      keyPath: "/nonexistent/flair-3390/agent-a.key",
+      adminUser: "admin",
+      adminPassword: "admin",
+    });
+    const { ctx, remembered } = makeCtx(poster);
+    const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "waiting", task: "hold" }, ctx);
+    expect(result.isError).toBe(true);
+    expect(requests).toHaveLength(0);
+    expect(remembered).toEqual([]);
+  });
+
+  test("a response for a different agent is an error and records no task", async () => {
+    const poster: PresencePoster = {
+      request: async () => ({ ok: true, agentId: "agent-b" }),
+    };
+    const { ctx, remembered, cachedTask } = makeCtx(poster, "previous");
+    const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "waiting", task: "hold" }, ctx);
+    expect(result.isError).toBe(true);
+    expect(remembered).toEqual([]);
+    expect(cachedTask()).toBe("previous");
+  });
+
+  test("an empty response is an error and records no task", async () => {
+    const poster: PresencePoster = { request: async () => ({}) };
+    const { ctx, remembered, cachedTask } = makeCtx(poster, "previous");
+    const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "waiting", task: "hold" }, ctx);
+    expect(result.isError).toBe(true);
+    expect(remembered).toEqual([]);
+    expect(cachedTask()).toBe("previous");
+  });
+
+  test("a rejected request is an error and records no task", async () => {
+    const poster: PresencePoster = {
+      request: async () => {
+        throw new Error("POST /Presence failed (500)");
+      },
+    };
+    const { ctx, remembered, cachedTask } = makeCtx(poster, "previous");
+    const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "waiting", task: "hold" }, ctx);
+    expect(result.isError).toBe(true);
+    expect(remembered).toEqual([]);
+    expect(cachedTask()).toBe("previous");
+  });
+});
+
+describe("presence_set argument validation (flair#3390)", () => {
+  for (const activity of ["coding", "reviewing", "planning", "debugging", "waiting", "idle"] as const) {
+    test(`accepts '${activity}' and sends exactly that activity and task`, async () => {
+      const { ctx, presenceCalls, remembered } = makeCtx();
+      const result = await STDIO_TOOL_HANDLERS.presence_set({ activity, task: "a task" }, ctx);
+      expect(result.isError).toBeUndefined();
+      expect(presenceCalls).toEqual([
+        { method: "POST", path: "/Presence", body: { activity, currentTask: "a task" }, opts: { requireSigningKey: true } },
+      ]);
+      expect(remembered).toEqual(["a task"]);
+    });
+  }
+
+  test("refuses an unknown activity with zero requests and no recorded task", async () => {
+    const { ctx, presenceCalls, remembered } = makeCtx();
+    const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "sleeping", task: "napping" }, ctx);
+    expect(result.isError).toBe(true);
+    expect(presenceCalls).toHaveLength(0);
+    expect(remembered).toEqual([]);
+  });
+
+  test("refuses a missing activity with zero requests and no recorded task", async () => {
+    const { ctx, presenceCalls, remembered } = makeCtx();
+    const result = await STDIO_TOOL_HANDLERS.presence_set({}, ctx);
+    expect(result.isError).toBe(true);
+    expect(presenceCalls).toHaveLength(0);
+    expect(remembered).toEqual([]);
+  });
+
+  test("refuses a non-string task and says the task must be a string", async () => {
+    const { ctx, presenceCalls, remembered } = makeCtx();
+    const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "coding", task: 42 }, ctx);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("task must be a string");
+    expect(presenceCalls).toHaveLength(0);
+    expect(remembered).toEqual([]);
+  });
+
+  test("accepts a 200-unit task and refuses a 201-unit task", async () => {
+    const accepted = makeCtx();
+    const ok = await STDIO_TOOL_HANDLERS.presence_set({ activity: "coding", task: "a".repeat(200) }, accepted.ctx);
+    expect(ok.isError).toBeUndefined();
+    expect(accepted.presenceCalls[0].body).toEqual({ activity: "coding", currentTask: "a".repeat(200) });
+
+    const refused = makeCtx();
+    const bad = await STDIO_TOOL_HANDLERS.presence_set({ activity: "coding", task: "a".repeat(201) }, refused.ctx);
+    expect(bad.isError).toBe(true);
+    expect(refused.presenceCalls).toHaveLength(0);
+    expect(refused.remembered).toEqual([]);
+  });
+
+  test("counts the limit in UTF-16 code units: 100 supplementary characters pass, 101 fail", async () => {
+    const hundred = "\u{1F600}".repeat(100);
+    const accepted = makeCtx();
+    const ok = await STDIO_TOOL_HANDLERS.presence_set({ activity: "waiting", task: hundred }, accepted.ctx);
+    expect(hundred.length).toBe(200);
+    expect(ok.isError).toBeUndefined();
+    expect(accepted.presenceCalls[0].body).toEqual({ activity: "waiting", currentTask: hundred });
+
+    const refused = makeCtx();
+    const bad = await STDIO_TOOL_HANDLERS.presence_set({ activity: "waiting", task: "\u{1F600}".repeat(101) }, refused.ctx);
+    expect(bad.isError).toBe(true);
+    expect(refused.presenceCalls).toHaveLength(0);
+    expect(refused.remembered).toEqual([]);
+  });
+
+  test("the real SDK refuses 'sleeping' and a 201-unit task with zero requests", async () => {
+    const server = new McpServer(serverInfo());
+    const { ctx, presenceCalls, remembered } = makeCtx();
+    registerStdioTools(server, ctx);
+    const client = new Client({ name: "flair-mcp-presence-set-sdk-test", version: "0.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const sleeping = await client.callTool({ name: "presence_set", arguments: { activity: "sleeping" } });
+      expect(sleeping.isError).toBe(true);
+      const tooLong = await client.callTool({
+        name: "presence_set",
+        arguments: { activity: "coding", task: "a".repeat(201) },
+      });
+      expect(tooLong.isError).toBe(true);
+      expect(presenceCalls).toHaveLength(0);
+      expect(remembered).toEqual([]);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});
+
+describe("presence_set acknowledgement and task retention (flair#3390)", () => {
+  test("acknowledges an ordinary task with the normalized text and structuredContent", async () => {
+    const { ctx } = makeCtx();
+    const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "coding", task: "write the fix" }, ctx);
+    expect(result.content[0].text).toBe("Presence set to coding: write the fix");
+    expect(result.structuredContent).toEqual({ activity: "coding", currentTask: "write the fix" });
+  });
+
+  test("acknowledges omitted, empty and whitespace-only tasks as no task", async () => {
+    for (const args of [{ activity: "idle" }, { activity: "idle", task: "" }, { activity: "idle", task: "   " }]) {
+      const { ctx, presenceCalls, remembered } = makeCtx();
+      const result = await STDIO_TOOL_HANDLERS.presence_set(args, ctx);
+      expect(result.content[0].text).toBe("Presence set to idle");
+      expect(result.structuredContent).toEqual({ activity: "idle", currentTask: null });
+      expect(presenceCalls[0].body).toEqual({ activity: "idle" });
+      expect(remembered).toEqual([undefined]);
+    }
+  });
+
+  test("trims a padded task once for the request, acknowledgement, structuredContent and cache", async () => {
+    const { ctx, presenceCalls, remembered } = makeCtx();
+    const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "waiting", task: "  hold the line  " }, ctx);
+    expect(presenceCalls[0].body).toEqual({ activity: "waiting", currentTask: "hold the line" });
+    expect(result.content[0].text).toBe("Presence set to waiting: hold the line");
+    expect(result.structuredContent).toEqual({ activity: "waiting", currentTask: "hold the line" });
+    expect(remembered).toEqual(["hold the line"]);
+  });
+
+  test("a taskless call clears the cached task", async () => {
+    const { ctx, cachedTask } = makeCtx(undefined, "old task");
+    const result = await STDIO_TOOL_HANDLERS.presence_set({ activity: "idle" }, ctx);
+    expect(result.isError).toBeUndefined();
+    expect(cachedTask()).toBeUndefined();
   });
 });

@@ -214,7 +214,7 @@ export async function runMcp(): Promise<void> {
     agentId,
     heartbeat,
     rememberTask: (task) => {
-      if (task) lastKnownTask = task;
+      lastKnownTask = task;
     },
     presencePoster: presenceFlair,
   });
