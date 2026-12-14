@@ -1,0 +1,1 @@
+- **Doctor handles unreachable `hdb.pid` and unknown process state without false-negative down reports.** `readDoctorPidFile` distinguishes `ENOENT` from dangling symlinks or permission errors, reuses step 1's read in step 5, probes listening TCP ports when `hdb.pid` is unreadable, and aligns remaining `hdb.pid` readers with `parsePidFileValue`.

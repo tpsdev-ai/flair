@@ -774,8 +774,8 @@ program
     // Find any listening Flair port by probing /Health across TCP listeners when PID is unknown.
     async function discoverPortFromAnyListener(excludePort: number): Promise<number | null> {
       try {
-        const { execSync } = await import("node:child_process");
-        const out = execSync("lsof -aPiTCP -sTCP:LISTEN -Fn 2>/dev/null || true", { encoding: "utf-8" });
+        const { execFileSync } = await import("node:child_process");
+        const out = execFileSync("lsof", ["-aPiTCP", "-sTCP:LISTEN", "-Fn"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
         const ports = [...new Set([...out.matchAll(/n(?:\S+):(\d+)/g)].map(m => Number(m[1])))];
         for (const candidate of ports) {
           if (candidate !== excludePort && await probePort(candidate)) return candidate;
