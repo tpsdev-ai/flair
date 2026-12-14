@@ -88,7 +88,7 @@ export async function resolveFlairInstance(opts: ResolveFlairInstanceOptions = {
   const testUrl = env.FLAIR_TEST_URL ?? "";
   if (testUrl === "") {
     throw new Error(
-      "FLAIR_TEST_URL is not set. Set it to the Flair instance to test, e.g. FLAIR_TEST_URL=http://127.0.0.1:<port>",
+      "FLAIR_TEST_URL must name the Flair instance to test, e.g. FLAIR_TEST_URL=http://127.0.0.1:<port>",
     );
   }
   const { opsPort } = resolvePorts(testUrl);
