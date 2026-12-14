@@ -339,4 +339,38 @@ describe("MCP manifest atomic replacement", () => {
     expect(readdirSync(keysDir).sort()).toEqual(earlier.flatMap(name => [`${name}.key`, `${name}.pub`]).sort());
     await revokeEarlier(ops.fetchImpl);
   }, 20_000);
+
+  test("concurrent grantMcpClient calls serialize manifest updates so neither entry is lost (#3329)", async () => {
+    const ops = operations();
+    await Promise.all([
+      grantMcpClient(params("client-one"), { fetchImpl: ops.fetchImpl }),
+      grantMcpClient(params("client-two"), { fetchImpl: ops.fetchImpl }),
+    ]);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Array<{ name: string }>;
+    expect(manifest.map((e) => e.name).sort()).toEqual(["client-one", "client-two"]);
+    expect(existsSync(`${manifestPath}.lock`)).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32")("refuses a symlinked manifest parent directory before writing (#3329)", async () => {
+    const ops = operations();
+    const realParent = join(root, "real-manifest-dir");
+    const linkParent = join(root, "link-manifest-dir");
+    mkdirSync(realParent, { recursive: true, mode: 0o700 });
+    symlinkSync(realParent, linkParent);
+    await expect(
+      grantMcpClient({ ...params("symlink-client"), manifestPath: join(linkParent, "mcp-clients.json") }, { fetchImpl: ops.fetchImpl }),
+    ).rejects.toThrow(/symlink/i);
+    expect(existsSync(join(realParent, "mcp-clients.json"))).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32")("enforces 0600 on the manifest even under a restrictive umask (#3329)", async () => {
+    const ops = operations();
+    const previousUmask = process.umask(0o177);
+    try {
+      await grantMcpClient(params("umask-client"), { fetchImpl: ops.fetchImpl });
+      expect(statSync(manifestPath).mode & 0o777).toBe(0o600);
+    } finally {
+      process.umask(previousUmask);
+    }
+  });
 });

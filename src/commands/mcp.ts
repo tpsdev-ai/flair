@@ -16,9 +16,10 @@ import { Command } from "commander";
 import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomBytes } from "node:crypto";
 
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import nacl from "tweetnacl";
 import * as render from "../render.js";
+import { ensureAgentKeysDir } from "../lib/agent-key-file.js";
 import { defaultKeysDir, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions } from "../lib/auth-resolve.js";
 import {
   resolveAgentKeyPath,
@@ -167,9 +168,56 @@ export function readMcpClientManifest(manifestPath: string): McpClientManifestEn
   }
 }
 
+const manifestQueue = new Map<string, Promise<unknown>>();
+
+/**
+ * Serialize read-modify-write updates to `manifestPath` across both concurrent
+ * in-process calls and separate processes, after verifying the parent directory
+ * ownership and symlink rules via `ensureAgentKeysDir`.
+ */
+async function withManifestLock<T>(manifestPath: string, fn: () => Promise<T>): Promise<T> {
+  ensureAgentKeysDir(dirname(manifestPath));
+  const key = resolve(manifestPath);
+  const lockPath = `${manifestPath}.lock`;
+
+  const previous = manifestQueue.get(key) ?? Promise.resolve();
+  let releaseQueue!: () => void;
+  const current = new Promise<void>((r) => { releaseQueue = r; });
+  manifestQueue.set(key, current);
+
+  await previous.catch(() => {});
+  try {
+    const deadline = Date.now() + 10_000;
+    let locked = false;
+    while (!locked) {
+      try {
+        const lockFd = openSync(lockPath, "wx", 0o600);
+        closeSync(lockFd);
+        locked = true;
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== "EEXIST" || Date.now() >= deadline) throw err;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      try { unlinkSync(lockPath); } catch { /* best effort */ }
+    }
+  } finally {
+    releaseQueue();
+    if (manifestQueue.get(key) === current) {
+      manifestQueue.delete(key);
+    }
+  }
+}
+
 /** Write the manifest, 0600 — it names every granted machine client's
  *  key-file path, which is operationally sensitive even though it carries
- *  no key material itself. */
+ *  no key material itself. Atomic `rename(temp, manifestPath)` intentionally
+ *  replaces any symlink at `manifestPath` with a regular 0600 file rather
+ *  than writing through the link. */
 function writeMcpClientManifest(
   manifestPath: string,
   entries: McpClientManifestEntry[],
@@ -460,6 +508,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     );
   }
 
+  return withManifestLock(manifestPath, async () => {
   const manifest = readMcpClientManifest(manifestPath);
   if (manifest.some((e) => e.name === name)) {
     throw new McpClientNameExistsError(name);
@@ -700,6 +749,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     }
     throw error;
   }
+  });
 }
 
 export interface McpRevokeParams {
@@ -731,6 +781,7 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   const { name, manifestPath, opsPortOrUrl, adminUser, adminPass, keepKeys } = params;
   const fetchImpl = deps.fetchImpl ?? fetch;
 
+  return withManifestLock(manifestPath, async () => {
   const manifest = readMcpClientManifest(manifestPath);
   const entry = manifest.find((e) => e.name === name);
   if (!entry) {
@@ -773,6 +824,7 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps);
 
   return entry;
+  });
 }
 
 // ─── flair mcp enable / disable / status ────────────────────────────────────
