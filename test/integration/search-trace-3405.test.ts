@@ -510,7 +510,7 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(line.returned).toEqual([]);
   }, 60_000);
 
-  test("the line file omits the query field; the query text is in the query file", async () => {
+  test("line files omit the query field and query files contain the query text", async () => {
     const lineText = lineFiles().map((f) => readFileSync(join(traceDir(), f), "utf8")).join("\n");
     for (const line of readLines()) {
       expect("text" in line).toBe(false);

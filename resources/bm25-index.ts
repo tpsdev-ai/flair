@@ -118,7 +118,7 @@ export const INDEX_SELECT: string[] = [
 const MAX_CACHED_BODIES = 1024;
 const MAX_CACHED_BODY_CHARS = 512 * 1024;
 
-const INDEX_META_ATTRS = [...SUPPORTED_SCOPE_ATTRS, ...TEMPORAL_ATTRS, ...OBSERVATION_ATTRS];
+const INDEX_META_ATTRS = [...SUPPORTED_SCOPE_ATTRS, ...TEMPORAL_ATTRS];
 
 const SUPPORTED_ATTR_SET: ReadonlySet<string> = new Set<string>(SUPPORTED_SCOPE_ATTRS);
 
@@ -344,8 +344,8 @@ export class Bm25Index {
 
   // ─── Maintenance ──────────────────────────────────────────────────────────
 
-  /** Ignore writes whose complete indexed projection is unchanged. Relevant
-   *  changes still replace the slot, preserving aggregate and expiry handling. */
+  /** Refresh observations in place when cached content, scope and temporal fields match.
+   *  Other writes replace the slot, preserving aggregate and expiry handling. */
   upsert(record: IndexRecord): void {
     const id = record?.id;
     if (typeof id !== "string" || id.length === 0) return;
@@ -355,6 +355,10 @@ export class Bm25Index {
     if (previous && this.cachedBodies.get(id) === content &&
         INDEX_META_ATTRS.every((attr) =>
           (attr in previous.meta) === (attr in record) && sameIndexValue(previous.meta[attr], record[attr]))) {
+      for (const attr of OBSERVATION_ATTRS) {
+        if (attr in record) previous.meta[attr] = record[attr];
+        else delete previous.meta[attr];
+      }
       this.rememberBody(id, content);
       return;
     }
