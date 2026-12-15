@@ -632,9 +632,9 @@ const remedyCases = [
   { id: "agent-\u0001-q'\\b", label: "control character with a quote and a backslash" },
   { id: "agent-'quote", label: "quote" },
   { id: "agent-\\back", label: "backslash" },
-  // APFS refuses a file name containing an unassigned code point (EILSEQ, errno 92), so no key file on macOS
-  // can carry one. The case runs where the filesystem stores the name's bytes as given (Linux CI). U+FDD0 is a
-  // noncharacter, so it stays unassigned in every Unicode version.
+  // The APFS volume tested on macOS rejected this filename with EILSEQ.
+  // Omit this case on Darwin. Linux CI exercises it.
+  // U+FDD0 is a noncharacter permanently reserved from assignment.
   ...(process.platform === "darwin" ? [] : [{ id: "agent-\ufdd0a-cn", label: "unassigned code point U+FDD0" }]),
 ];
 
