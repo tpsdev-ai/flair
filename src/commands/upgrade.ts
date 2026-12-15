@@ -36,6 +36,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, rea
 
 import { join, resolve, sep } from "node:path";
 import { createTar } from "../lib/tar-limits.js";
+import { SEARCH_TRACE_DIR, SEARCH_TRACE_MARKER } from "../lib/search-trace-names.js";
 
 // The status set is defined ONCE in src/lib/upgrade-status.ts and shared with
 // src/cli.ts (flair#1778) — this module never imports src/cli.ts, so the set
@@ -564,8 +565,19 @@ export async function createDataSnapshot(
   // of a symlink target genuinely INSIDE it, misclassifying every in-bounds
   // symlink as an escape.
   const resolvedDataDir = realpathSync(resolve(dataDir));
+  const reservedTraceRootNames = new Set([SEARCH_TRACE_DIR, SEARCH_TRACE_MARKER].map((name) => name.toUpperCase()));
 
   const filter = (entryPath: string): boolean => {
+    // The search trace is a separate directory plus its switch file at the data
+    // directory root; neither belongs in a restorable snapshot. A root entry with
+    // either name is left out whatever its type. The filter compares upper-cased
+    // first path segments, independently of filesystem case folding.
+    // Upper-casing maps "\u017f" (long s) to "S", where lower-casing leaves it
+    // unchanged; the case-insensitive macOS volume tested also resolves
+    // "\u017f" as "s". This check does not exclude matching names beneath other
+    // roots.
+    const relative = entryPath === "." ? "." : entryPath.replace(/^\.\//, "");
+    if (reservedTraceRootNames.has(relative.split("/")[0]!.toUpperCase())) return false;
     // entryPath is relative to `cwd` (dataDir) per tar's create() contract.
     const abs = resolve(resolvedDataDir, entryPath);
     let st;
