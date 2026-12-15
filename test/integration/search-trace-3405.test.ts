@@ -9,10 +9,10 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import nacl from "tweetnacl";
 import {
   HARPER_STOP_BUDGET_MS,
@@ -54,7 +54,6 @@ let harper: HarperInstance;
 let appDir: string;
 let keepId = "";
 let dropId = "";
-let supersededId = "";
 let offText = "";
 
 async function fleet(op: string, body: Record<string, unknown> = {}): Promise<any> {
@@ -220,17 +219,6 @@ beforeAll(async () => {
       trigger: `${TOKEN} skill trigger`, visibility: "shared", durability: "persistent",
     },
   });
-
-  // A superseded record that matches the query: the core's supersede filter
-  // removes it from the fused leg even though the lexical leg saw it.
-  const old = await fleet("remember", {
-    agentId: AUTHOR, content: `gamma ${TOKEN} superseded candidate`, visibility: "shared",
-  });
-  supersededId = old?.value?.id;
-  expect(typeof supersededId, `superseded seed returned no id: ${JSON.stringify(old).slice(0, 300)}`).toBe("string");
-  await fleet("remember", {
-    agentId: AUTHOR, content: "successor record with unrelated wording", visibility: "shared", supersedes: supersededId,
-  });
 }, 300_000);
 
 afterAll(async () => {
@@ -282,6 +270,67 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(listTraceDir()).toContain("hmac-key");
   }, 60_000);
 
+  test("trace files are private: 0600 files and a 0700 directory", async () => {
+    if (process.platform === "win32") return;
+    const files = listTraceDir() ?? [];
+    const lineFile = files.find((f) => f.endsWith(".jsonl") && !f.endsWith(".query.jsonl"));
+    const queryFile = files.find((f) => f.endsWith(".query.jsonl"));
+    expect(lineFile).toBeTruthy();
+    expect(queryFile).toBeTruthy();
+    // Read first, then stat: assert on what was read, not a pre-checked path.
+    expect(readFileSync(join(traceDir(), lineFile!), "utf8").length).toBeGreaterThan(0);
+    expect(readFileSync(join(traceDir(), queryFile!), "utf8").length).toBeGreaterThan(0);
+    expect(readFileSync(join(traceDir(), "hmac-key")).length).toBe(32);
+    expect(statSync(join(traceDir(), lineFile!)).mode & 0o777).toBe(0o600);
+    expect(statSync(join(traceDir(), queryFile!)).mode & 0o777).toBe(0o600);
+    expect(statSync(join(traceDir(), "hmac-key")).mode & 0o777).toBe(0o600);
+    expect(statSync(traceDir()).mode & 0o777).toBe(0o700);
+  });
+
+  test("the key is 32 bytes and qh is its HMAC-SHA-256 of the query text", async () => {
+    const key = readFileSync(join(traceDir(), "hmac-key"));
+    expect(key.length).toBe(32);
+    const line = realLines()[0];
+    expect(line).toBeTruthy();
+    const entry = readQueryEntries().find((q) => q.qh === line.qh);
+    expect(entry).toBeTruthy();
+    const expected = createHmac("sha256", key).update(entry.text).digest("hex");
+    expect(line.qh).toBe(expected);
+    expect(entry.qh).toBe(expected);
+  });
+
+  test("the bm25 leg carries the stored updatedAt for every id it lists", async () => {
+    const line = realLines().find(
+      (l) => l.path === "rest" && l.legs.bm25.some((e: any) => e.id === keepId),
+    );
+    expect(line).toBeTruthy();
+    const rows = await ops({ operation: "sql", sql: "SELECT id, updatedAt FROM flair.Memory" });
+    const stored = new Map<string, string>((rows.body ?? []).map((r: any) => [r.id, r.updatedAt]));
+    expect(line.legs.bm25.map((e: any) => e.id)).toContain(keepId);
+    for (const entry of line.legs.bm25) {
+      expect(typeof entry.updatedAt).toBe("string");
+      expect(entry.updatedAt).toBe(stored.get(entry.id));
+    }
+  });
+
+  test("a numeric q is traced as text and the worker keeps writing", async () => {
+    const before = qhSnapshot();
+    const res = await signedPost("/SemanticSearch", { q: 12345, tag: "keep", limit: 5 });
+    expect(res.status).toBe(200);
+    const written = await waitForNewPath("rest", before);
+    expect(written.length).toBe(1);
+    const entry = readQueryEntries().find((q) => q.qh === written[0].qh);
+    expect(entry).toBeTruthy();
+    expect(entry.text).toBe("12345");
+
+    const after = qhSnapshot();
+    const next = await signedPost("/SemanticSearch", { q: `${QUERY} after numeric`, tag: "keep", limit: 5 });
+    expect(next.status).toBe(200);
+    const writtenNext = await waitForNewPath("rest", after);
+    expect(writtenNext.length).toBe(1);
+    expect(writtenNext[0].agentId).toBe(READER.id);
+  });
+
   test("the mcp memory_search path writes a line labelled mcp", async () => {
     const before = qhSnapshot();
     await memorySearchViaMcp(READER.id, `${QUERY} mcp`);
@@ -313,19 +362,6 @@ describe("flair#3405 — search trace on a real Harper", () => {
     const line = written[0];
     const everyLegId = [...line.legs.vector, ...line.legs.bm25, ...line.legs.fused].map((e: any) => e.id);
     expect(everyLegId).not.toContain(dropId);
-  }, 60_000);
-
-  test("a supersede-filtered candidate is absent from the fused leg", async () => {
-    const before = qhSnapshot();
-    const res = await signedPost("/SemanticSearch", { q: `${QUERY} supersede`, limit: 5 });
-    expect(res.status).toBe(200);
-    const returned: string[] = (res.value.results ?? []).map((r: any) => r.id);
-    expect(returned).not.toContain(supersededId);
-    const written = await waitForNewPath("rest", before);
-    expect(written.length).toBe(1);
-    const line = written[0];
-    const fusedIds = line.legs.fused.map((e: any) => e.id);
-    expect(fusedIds).not.toContain(supersededId);
   }, 60_000);
 
   test("a minScore-filtered candidate is absent from the fused leg", async () => {

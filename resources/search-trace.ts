@@ -13,16 +13,19 @@
  *
  * Appends are asynchronous and bounded: `record()` performs only the marker
  * stat and never throws. A full buffer drops the line and the drop is recorded as a
- * marker line on the next flush. A per-file byte cap writes one final marker
- * line and stops that worker. A write error is counted and stops the worker.
+ * marker line on the next flush. A per-file byte cap attempts a final marker
+ * line in both files and stops that worker. A write error is counted and stops
+ * the worker.
  */
 import { createHmac, randomBytes } from "node:crypto";
 import {
   closeSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
   statSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -176,7 +179,8 @@ function ensureDir(w: TraceWriter): void {
 
 function ensureKey(w: TraceWriter): Buffer {
   if (w.key) return w.key;
-  const keyPath = join(searchTraceDataDir(), SEARCH_TRACE_DIR, SEARCH_TRACE_KEY_FILE);
+  const dir = join(searchTraceDataDir(), SEARCH_TRACE_DIR);
+  const keyPath = join(dir, SEARCH_TRACE_KEY_FILE);
   try {
     const existing = readFileSync(keyPath);
     if (existing.length > 0) {
@@ -184,25 +188,43 @@ function ensureKey(w: TraceWriter): Buffer {
       return existing;
     }
   } catch {
-    // fall through to create
+    // not published yet
   }
+
+  // Write a complete key to a worker-unique temp file, then publish it with an
+  // exclusive link. A reader can only see the published name after the key is
+  // complete, so a lost race never observes a zero-byte key.
   const key = randomBytes(32);
+  const tempPath = join(
+    dir,
+    `${SEARCH_TRACE_KEY_FILE}.${process.pid}.${threadId}.${randomBytes(6).toString("hex")}.tmp`,
+  );
   try {
-    const fd = openSync(keyPath, "wx", 0o600);
+    const fd = openSync(tempPath, "wx", 0o600);
     try {
       writeSync(fd, key);
     } finally {
       closeSync(fd);
     }
-  } catch (err: any) {
-    if (err?.code !== "EEXIST") throw err;
-    const existing = readFileSync(keyPath);
-    if (existing.length === 0) throw err;
-    w.key = existing;
-    return existing;
+    try {
+      linkSync(tempPath, keyPath);
+      w.key = key;
+      return key;
+    } catch (err: any) {
+      if (err?.code !== "EEXIST") throw err;
+      // Another worker published first; the published key is complete.
+      const existing = readFileSync(keyPath);
+      if (existing.length !== 32) throw err;
+      w.key = existing;
+      return existing;
+    }
+  } finally {
+    try {
+      unlinkSync(tempPath);
+    } catch {
+      // already removed (or never created)
+    }
   }
-  w.key = key;
-  return key;
 }
 
 function appendFile(w: TraceWriter, path: string, created: boolean, data: string): number {
@@ -219,17 +241,19 @@ function markerLine(kind: string, extra: Record<string, unknown> = {}): string {
   return `${JSON.stringify({ schemaVersion: 1, kind, ...extra })}\n`;
 }
 
-function writeCapMarker(w: TraceWriter, lineFile: boolean): void {
+function writeCapMarker(w: TraceWriter): void {
+  const data = markerLine("cap", { marker: "byte-cap-reached" });
   try {
     ensureDir(w);
-    const data = markerLine("cap", { marker: "byte-cap-reached" });
-    if (lineFile) {
-      w.lineBytes += appendFile(w, w.linePath, w.lineCreated, data);
-      w.lineCreated = true;
-    } else {
-      w.queryBytes += appendFile(w, w.queryPath, w.queryCreated, data);
-      w.queryCreated = true;
-    }
+    w.lineBytes += appendFile(w, w.linePath, w.lineCreated, data);
+    w.lineCreated = true;
+  } catch {
+    // best effort; the worker is stopping anyway
+  }
+  try {
+    ensureDir(w);
+    w.queryBytes += appendFile(w, w.queryPath, w.queryCreated, data);
+    w.queryCreated = true;
   } catch {
     // best effort; the worker is stopping anyway
   }
@@ -255,8 +279,8 @@ async function flush(w: TraceWriter): Promise<void> {
     const dropped = w.dropped;
     w.dropped = 0;
 
-    const queue: string[] = [];
-    if (dropped > 0) queue.push(markerLine("dropped", { dropped }));
+    const entries: { line: string; query: string | null }[] = [];
+    if (dropped > 0) entries.push({ line: markerLine("dropped", { dropped }), query: null });
 
     for (const item of batch) {
       const qh = createHmac("sha256", key).update(item.q).digest("hex");
@@ -277,32 +301,25 @@ async function flush(w: TraceWriter): Promise<void> {
       const truncated = item.q.length > SEARCH_TRACE_QUERY_MAX_CHARS;
       const text = truncated ? item.q.slice(0, SEARCH_TRACE_QUERY_MAX_CHARS) : item.q;
       const queryLine = `${JSON.stringify({ qh, text, queryTruncated: truncated })}\n`;
-      queue.push(line, `\u0000${queryLine}`);
+      entries.push({ line, query: queryLine });
     }
 
-    for (const entry of queue) {
+    for (const entry of entries) {
       if (w.stopped) break;
-      if (w.lineBytes >= cap || w.queryBytes >= cap) {
-        writeCapMarker(w, w.lineBytes >= cap);
+      const lineBytes = Buffer.byteLength(entry.line);
+      const queryBytes = entry.query === null ? 0 : Buffer.byteLength(entry.query);
+      // A line and its query entry are one unit: check BOTH files' room before
+      // writing either, so a row is not written just before its other half is
+      // refused.
+      if (w.lineBytes + lineBytes > cap || w.queryBytes + queryBytes > cap) {
+        writeCapMarker(w);
         break;
       }
-      if (entry.startsWith("\u0000")) {
-        const data = entry.slice(1);
-        const bytes = Buffer.byteLength(data);
-        if (w.queryBytes + bytes > cap) {
-          writeCapMarker(w, false);
-          break;
-        }
-        w.queryBytes += appendFile(w, w.queryPath, w.queryCreated, data);
+      w.lineBytes += appendFile(w, w.linePath, w.lineCreated, entry.line);
+      w.lineCreated = true;
+      if (entry.query !== null) {
+        w.queryBytes += appendFile(w, w.queryPath, w.queryCreated, entry.query);
         w.queryCreated = true;
-      } else {
-        const bytes = Buffer.byteLength(entry);
-        if (w.lineBytes + bytes > cap) {
-          writeCapMarker(w, true);
-          break;
-        }
-        w.lineBytes += appendFile(w, w.linePath, w.lineCreated, entry);
-        w.lineCreated = true;
       }
     }
   } catch {

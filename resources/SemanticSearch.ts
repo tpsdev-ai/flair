@@ -147,7 +147,9 @@ export class SemanticSearch extends Resource {
       ? startSearchTrace({
           path: tracePath,
           agentId: authenticatedAgent,
-          q,
+          // The request accepts a non-string q (see the String(q) uses below);
+          // the trace hashes the text, so hand it a string.
+          q: q == null ? "" : String(q),
           mode,
           filters: {
             limit,

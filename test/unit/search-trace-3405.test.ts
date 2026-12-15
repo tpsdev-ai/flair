@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import {
   _resetSearchTraceForTests,
   _searchTracePathsForTests,
@@ -25,8 +26,11 @@ import {
   SEARCH_TRACE_DIR,
   SEARCH_TRACE_KEY_FILE,
   SEARCH_TRACE_MARKER,
+  SEARCH_TRACE_QUERY_MAX_CHARS,
   startSearchTrace,
 } from "../../resources/search-trace";
+
+const KEY_WRITER = join(import.meta.dirname, "..", "helpers", "search-trace-key-writer-3405.ts");
 
 let root: string;
 
@@ -224,4 +228,110 @@ describe("flair#3405 — search trace writer", () => {
     session.record({ returned: [], abstained: false, guarded: false });
     expect(_searchTraceStatsForTests().errors).toBe(after.errors);
   });
+
+  test("a line that would exceed the cap first writes the cap marker to both files", async () => {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = "700";
+    _resetSearchTraceForTests();
+    marker();
+    const session = traceSession("cap line query")!;
+    for (let i = 0; i < 5; i++) {
+      session.record({ returned: [`line-${i}`], abstained: false, guarded: false });
+    }
+    const paths = _searchTracePathsForTests();
+    expect(await waitFor(() => (readOrNull(paths.linePath) ?? "").includes("\"cap\""))).toBe(true);
+    expect(await waitFor(() => (readOrNull(paths.queryPath) ?? "").includes("\"cap\""))).toBe(true);
+
+    const lineEntries = (readOrNull(paths.linePath) ?? "").trim().split("\n").map((l) => JSON.parse(l));
+    const queryEntries = (readOrNull(paths.queryPath) ?? "").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lineEntries[lineEntries.length - 1].kind).toBe("cap");
+    expect(queryEntries[queryEntries.length - 1].kind).toBe("cap");
+    // The lines written before the marker match the query entries written
+    // before it.
+    const realLinesWritten = lineEntries.filter((l) => l.kind === undefined);
+    const realQueriesWritten = queryEntries.filter((l) => l.kind === undefined);
+    expect(realLinesWritten.length).toBe(realQueriesWritten.length);
+    expect(realLinesWritten.map((l) => l.qh)).toEqual(realQueriesWritten.map((q) => q.qh));
+  });
+
+  test("a query entry that would exceed the cap first writes the cap marker to both files", async () => {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = "3000";
+    _resetSearchTraceForTests();
+    marker();
+    const session = traceSession("q".repeat(2000))!;
+    for (let i = 0; i < 3; i++) {
+      session.record({ returned: [`query-${i}`], abstained: false, guarded: false });
+    }
+    const paths = _searchTracePathsForTests();
+    expect(await waitFor(() => (readOrNull(paths.queryPath) ?? "").includes("\"cap\""))).toBe(true);
+    expect(await waitFor(() => (readOrNull(paths.linePath) ?? "").includes("\"cap\""))).toBe(true);
+
+    const lineEntries = (readOrNull(paths.linePath) ?? "").trim().split("\n").map((l) => JSON.parse(l));
+    const queryEntries = (readOrNull(paths.queryPath) ?? "").trim().split("\n").map((l) => JSON.parse(l));
+    expect(queryEntries[queryEntries.length - 1].kind).toBe("cap");
+    expect(lineEntries[lineEntries.length - 1].kind).toBe("cap");
+    // No line was written without its query entry.
+    expect(lineEntries.filter((l) => l.kind === undefined).length).toBe(
+      queryEntries.filter((q) => q.kind === undefined).length,
+    );
+  });
+
+  test("a query longer than the limit is stored truncated", async () => {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    _resetSearchTraceForTests();
+    marker();
+
+    const long = "L".repeat(SEARCH_TRACE_QUERY_MAX_CHARS + 1);
+    const longSession = traceSession(long)!;
+    longSession.record({ returned: [], abstained: false, guarded: false });
+    const longPaths = _searchTracePathsForTests();
+    expect(await waitFor(() => (readOrNull(longPaths.queryPath) ?? "").includes("\n"))).toBe(true);
+    const longEntry = JSON.parse((readOrNull(longPaths.queryPath) ?? "").trim().split("\n")[0]!);
+    expect(longEntry.text.length).toBe(SEARCH_TRACE_QUERY_MAX_CHARS);
+    expect(longEntry.queryTruncated).toBe(true);
+  });
+
+  test("a query within the limit is stored whole", async () => {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    _resetSearchTraceForTests();
+    marker();
+    const session = traceSession("short query text")!;
+    session.record({ returned: [], abstained: false, guarded: false });
+    const paths = _searchTracePathsForTests();
+    expect(await waitFor(() => (readOrNull(paths.queryPath) ?? "").includes("\n"))).toBe(true);
+    const entry = JSON.parse((readOrNull(paths.queryPath) ?? "").trim().split("\n")[0]!);
+    expect(entry.text).toBe("short query text");
+    expect(entry.queryTruncated).toBe(false);
+  });
+
+  test("two workers creating the key at once publish one complete key and both keep writing", async () => {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    _resetSearchTraceForTests();
+    marker();
+
+    for (let round = 0; round < 5; round++) {
+      const gate = new Int32Array(new SharedArrayBuffer(4));
+      const labels = ["a", "b"];
+      const workers = labels.map((label) => new Worker(new URL(KEY_WRITER, import.meta.url), {
+        workerData: { root, gate, label, deadlineMs: 20_000 },
+      }));
+      Atomics.store(gate, 0, 1);
+      Atomics.notify(gate, 0, workers.length);
+      const results = await Promise.all(workers.map((worker) => new Promise<any>((resolve, reject) => {
+        worker.on("message", (m) => { if (m?.kind === "done") resolve(m); });
+        worker.once("error", reject);
+      })));
+      for (const worker of workers) await worker.terminate();
+
+      for (const result of results) {
+        expect(result.keyLength, `${result.label} ended with a ${result.keyLength}-byte key`).toBe(32);
+        expect(result.stats.errors).toBe(0);
+        expect(result.stats.stopped).toBe(false);
+        expect(result.line.trim().split("\n").length).toBe(1);
+      }
+      expect(results[0].keyHex).toBe(results[1].keyHex);
+      expect(readdirSync(join(root, SEARCH_TRACE_DIR)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    }
+  }, 120_000);
 });
