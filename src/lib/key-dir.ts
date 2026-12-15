@@ -212,9 +212,9 @@ function ansiCQuotedPath(path: string): string {
 
 /** POSIX single-quoting for a path used in a command an operator will run. A
  *  relative path that starts with `-` is prefixed with `./`, so the command
- *  does not read it as an option. A path containing a character the terminal
- *  cannot show (a control or format code point) uses `$'...'` instead, so the
- *  printed command keeps naming that file. */
+ *  does not read it as an option. A path containing a code point that is unsafe
+ *  to print uses `$'...'` instead, so the printed command keeps naming that
+ *  file. */
 function shellQuotePath(path: string): string {
   const operand = path.startsWith("-") ? `./${path}` : path;
   if (TERMINAL_UNSAFE.test(operand)) return ansiCQuotedPath(operand);
