@@ -566,14 +566,33 @@ export async function createDataSnapshot(
   // symlink as an escape.
   const resolvedDataDir = realpathSync(resolve(dataDir));
 
+  // A symbolic link at the trace directory's path sends the trace writer's
+  // files wherever it points, which can be a directory this snapshot archives
+  // under its own name. Stop before any archive file exists.
+  const traceDirPath = join(resolvedDataDir, SEARCH_TRACE_DIR);
+  let traceDirStat: Stats | undefined;
+  try {
+    traceDirStat = lstatSync(traceDirPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  if (traceDirStat?.isSymbolicLink()) {
+    throw new Error(
+      `refusing to snapshot ${dataDir}: ${traceDirPath} is a symbolic link, so search trace files may sit under another name in the data directory; replace it with a directory (or remove it) and run the snapshot again`,
+    );
+  }
+  const reservedTraceRootNames = new Set([SEARCH_TRACE_DIR, SEARCH_TRACE_MARKER].map((name) => name.toUpperCase()));
+
   const filter = (entryPath: string): boolean => {
     // The search trace is a separate directory plus its switch file at the data
     // directory root; neither belongs in a restorable snapshot. Both root names
-    // are reserved in any letter case, so the result does not depend on whether
-    // the filesystem folds case; names below the root are not affected.
+    // are reserved in any letter case and whatever the entry type, so the result
+    // does not depend on whether the filesystem folds case. Names are compared
+    // upper-cased: macOS also treats "\u017f" (long s) as "s", and upper-casing
+    // maps it to "S" where lower-casing leaves it unchanged. Names below the
+    // root are not affected.
     const relative = entryPath === "." ? "." : entryPath.replace(/^\.\//, "");
-    const rootName = relative.split("/")[0]!.toLowerCase();
-    if (rootName === SEARCH_TRACE_MARKER || rootName === SEARCH_TRACE_DIR) return false;
+    if (reservedTraceRootNames.has(relative.split("/")[0]!.toUpperCase())) return false;
     // entryPath is relative to `cwd` (dataDir) per tar's create() contract.
     const abs = resolve(resolvedDataDir, entryPath);
     let st;
