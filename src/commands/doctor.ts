@@ -1172,11 +1172,11 @@ program
       for (const { dir, code } of modeScan.unreadable) {
         if (keysDirUnreadable && sameKeyDir(dir, keysDir)) continue;
         issues++;
-        console.log(`  ${render.icons.warn} agent key directory ${render.wrap(render.c.dim, dir)} could not be read (${code}) — key file modes not checked`);
+        console.log(`  ${render.icons.warn} agent key directory ${render.wrap(render.c.dim, escapeTerminalText(dir))} could not be read (${code}) — key file modes not checked`);
       }
       for (const finding of modeScan.findings) {
         issues++;
-        console.log(`  ${render.icons.warn} ${render.wrap(render.c.yellow, formatKeyModeFinding(finding))}`);
+        console.log(`  ${render.icons.warn} ${render.wrap(render.c.yellow, escapeTerminalText(formatKeyModeFinding(finding)))}`);
       }
     }
 

@@ -191,11 +191,33 @@ export function scanAgentKeyModes(
   return { findings, unreadable };
 }
 
+/** Code points `escapeTerminalText` renders as `\u{...}`: printing one raw lets
+ *  it act on the terminal, and single quotes do not make it printable. */
+const TERMINAL_UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\p{Cn}\p{Zl}\p{Zp}]/u;
+
+/** `$'...'` quoting for a path with such a code point. Each escape is printable
+ *  ASCII and the shell resolves it back to the same UTF-8 bytes, so the command
+ *  names the same file even after the whole message is terminal-escaped. */
+function ansiCQuotedPath(path: string): string {
+  let body = "";
+  for (const ch of path) {
+    if (ch === "\\") body += "\\\\";
+    else if (ch === "'") body += "\\'";
+    else if (TERMINAL_UNSAFE.test(ch)) {
+      for (const byte of new TextEncoder().encode(ch)) body += `\\x${byte.toString(16).padStart(2, "0")}`;
+    } else body += ch;
+  }
+  return `$'${body}'`;
+}
+
 /** POSIX single-quoting for a path used in a command an operator will run. A
  *  relative path that starts with `-` is prefixed with `./`, so the command
- *  does not read it as an option. */
+ *  does not read it as an option. A path containing a character the terminal
+ *  cannot show (a control or format code point) uses `$'...'` instead, so the
+ *  printed command keeps naming that file. */
 function shellQuotePath(path: string): string {
   const operand = path.startsWith("-") ? `./${path}` : path;
+  if (TERMINAL_UNSAFE.test(operand)) return ansiCQuotedPath(operand);
   if (/^[A-Za-z0-9._\-/]+$/.test(operand)) return operand;
   return `'${operand.replace(/'/g, `'\\''`)}'`;
 }

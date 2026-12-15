@@ -523,3 +523,75 @@ test.skipIf(POSIX_ONLY)("the printed chmod remedy runs for a relative key path t
   expect(remedy.status).toBe(0);
   expect(statSync(key).mode & 0o777).toBe(0o600);
 }, 60_000);
+
+test.skipIf(POSIX_ONLY)("status warns for every loopback address and for no other host", async () => {
+  const home = makeHome("loopback-range");
+  const key = writeKey(home, "agent-a", 0o644);
+  for (const base of ["http://127.0.0.2:19999", "http://[::ffff:127.0.0.1]:19999", "http://LOCALHOST.:19999"]) {
+    for (const tail of [[], ["deep"]]) {
+      const { output } = await runCli(["status", "--url", base, ...tail], home);
+      expect({ base, tail, warned: output.includes(`agent key file ${key} has mode 0644`) })
+        .toEqual({ base, tail, warned: true });
+    }
+  }
+  for (const base of ["http://10.0.0.1:19999", "http://127.0.0.1.example.com:19999"]) {
+    for (const tail of [[], ["deep"]]) {
+      const { output } = await runCli(["status", "--url", base, ...tail], home);
+      expect({ base, tail, warned: output.includes("agent key file") }).toEqual({ base, tail, warned: false });
+    }
+  }
+}, 180_000);
+
+test.skipIf(POSIX_ONLY)("a control character in a key name prints escaped in every human branch", async () => {
+  const rawName = "agent-\u001b-a.key";
+  const shownName = "agent-\\u{1b}-a.key";
+  const home = makeHome("escaped-key-name");
+  writeKey(home, "agent-\u001b-a", 0o644);
+
+  // Plain and deep status, unreachable-server branch.
+  for (const tail of [[], ["deep"]]) {
+    const { output } = await runCli(["status", "--url", "http://127.0.0.1:9", ...tail], home);
+    expect({ tail, escaped: output.includes(shownName), raw: output.includes(rawName) })
+      .toEqual({ tail, escaped: true, raw: false });
+  }
+
+  // Doctor's key-mode finding.
+  const doctor = await runCli(["doctor"], home);
+  expect({ branch: "doctor finding", escaped: doctor.output.includes(shownName), raw: doctor.output.includes(rawName) })
+    .toEqual({ branch: "doctor finding", escaped: true, raw: false });
+
+  // Doctor's unreadable key-directory finding, named through FLAIR_KEY_DIR.
+  const notADir = join(scratch, "keys-\u001b-dir");
+  writeFileSync(notADir, "not a directory");
+  const shownDir = "keys-\\u{1b}-dir";
+  const unreadable = await runCli(["doctor"], makeHome("escaped-dir-name"), false, { FLAIR_KEY_DIR: notADir });
+  expect({
+    branch: "doctor unreadable directory",
+    escaped: unreadable.output.includes(shownDir),
+    raw: unreadable.output.includes("keys-\u001b-dir"),
+  }).toEqual({ branch: "doctor unreadable directory", escaped: true, raw: false });
+}, 180_000);
+
+test.skipIf(POSIX_ONLY)("the printed chmod remedy runs for a key name with a control character", async () => {
+  const home = makeHome("escaped-chmod");
+  const key = writeKey(home, "agent-\u001b-a", 0o644);
+  const { output } = await runCli(["status", "--url", "http://127.0.0.1:9"], home);
+  const match = output.match(/chmod 600 [^\n]*/);
+  expect(match).not.toBeNull();
+  const command = match![0].replace(/\u001b\[[0-9;]*m/g, "").trim();
+  expect(command).toContain("$'");
+  expect(command).not.toContain("\u001b");
+  const remedy = spawnSync("bash", ["-c", 'eval "$FLAIR_KEY_MODE_REMEDY_3187"'], {
+    cwd: scratch,
+    encoding: "utf8",
+    timeout: 10_000,
+    env: {
+      ...process.env,
+      FLAIR_KEY_MODE_REMEDY_3187: command,
+      FLAIR_TEST_ALLOW_BUN_HARPER: "Exercise the printed key-mode chmod remedy for a control-character key name through bash",
+    },
+  });
+  expect(remedy.stderr).toBe("");
+  expect(remedy.status).toBe(0);
+  expect(statSync(key).mode & 0o777).toBe(0o600);
+}, 60_000);
