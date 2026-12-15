@@ -11,8 +11,8 @@
  * `<dataDir>/search-trace/`. The line file holds ids and metadata only; the
  * query text goes to the separate query file, keyed by the same `qh`.
  *
- * Appends are asynchronous and bounded: `record()` never performs file IO and
- * never throws. A full buffer drops the line and the drop is recorded as a
+ * Appends are asynchronous and bounded: `record()` performs only the marker
+ * stat and never throws. A full buffer drops the line and the drop is recorded as a
  * marker line on the next flush. A per-file byte cap writes one final marker
  * line and stops that worker. A write error is counted and stops the worker.
  */

@@ -246,7 +246,7 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(listTraceDir()).toBeNull();
   }, 60_000);
 
-  test("writing: results are byte-identical and one line carries every field", async () => {
+  test("writing: results are byte-identical and one line carries the documented fields", async () => {
     const ids: string[] = (JSON.parse(offText).results ?? []).map((r: any) => r.id);
     expect(ids.length).toBeGreaterThan(0);
     // Reset the hit-stat overlay so the second response is compared on the same
