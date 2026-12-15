@@ -395,7 +395,7 @@ describe("flair#3405 — search trace writer", () => {
     expect(queries.length).toBe(1);
   });
 
-  test("a line that would exceed the remaining capacity triggers the cap marker to both files", async () => {
+  test("a line that would exceed the remaining capacity writes the cap marker to both files", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = "700";
     _resetSearchTraceForTests();
@@ -425,7 +425,7 @@ describe("flair#3405 — search trace writer", () => {
     expect(nonMarkerBytes(readOrNull(paths.queryPath) ?? "")).toBeLessThanOrEqual(cap);
   });
 
-  test("a query entry that would exceed the remaining capacity triggers the cap marker to both files", async () => {
+  test("a query entry that would exceed the remaining capacity writes the cap marker to both files", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = "3000";
     _resetSearchTraceForTests();
@@ -585,49 +585,51 @@ describe("flair#3405 — search trace writer", () => {
     expect(_searchTraceStatsForTests().stopped).toBe(true);
   });
 
-  test.each([false, true])("a short second line (rollback fails = %s)", async (failRollback) => {
-    process.env.FLAIR_SEARCH_TRACE = "1";
-    _resetSearchTraceForTests();
-    marker();
-    let calls = 0;
-    _setSearchTraceWriteForTests((fd, buffer, offset, length) => {
-      calls += 1;
-      // key, line 1, query 1, then a short write on line 2.
-      if (calls === 4) {
-        const part = failRollback ? 1 : length - 17;
-        writeSync(fd, buffer as Uint8Array, offset, part);
-        return part;
+  for (const failRollback of [false, true]) {
+    test(`a short second line (rollback fails = ${failRollback})`, async () => {
+      process.env.FLAIR_SEARCH_TRACE = "1";
+      _resetSearchTraceForTests();
+      marker();
+      let calls = 0;
+      _setSearchTraceWriteForTests((fd, buffer, offset, length) => {
+        calls += 1;
+        // key, line 1, query 1, then a short write on line 2.
+        if (calls === 4) {
+          const part = failRollback ? 1 : length - 17;
+          writeSync(fd, buffer as Uint8Array, offset, part);
+          return part;
+        }
+        return writeSync(fd, buffer as Uint8Array, offset, length);
+      }, failRollback ? () => { throw new Error("truncate failed"); } : undefined);
+
+      const session = traceSession("partial pair query")!;
+      session.record({ returned: ["first"], abstained: false, guarded: false });
+      session.record({ returned: ["second"], abstained: false, guarded: false });
+      await _searchTraceFlushForTests();
+
+      const paths = _searchTracePathsForTests();
+      if (failRollback) {
+        const [first, ...tail] = readFileSync(paths.linePath, "utf8").split("\n");
+        expect(JSON.parse(first!).returned).toEqual(["first"]);
+        expect(tail).toEqual(["{"]);
+        expect(_searchTraceStatsForTests()).toMatchObject({
+          errors: 1, stopped: true, pending: 0,
+        });
+        return;
       }
-      return writeSync(fd, buffer as Uint8Array, offset, length);
-    }, failRollback ? () => { throw new Error("truncate failed"); } : undefined);
-
-    const session = traceSession("partial pair query")!;
-    session.record({ returned: ["first"], abstained: false, guarded: false });
-    session.record({ returned: ["second"], abstained: false, guarded: false });
-    await _searchTraceFlushForTests();
-
-    const paths = _searchTracePathsForTests();
-    if (failRollback) {
-      const [first, ...tail] = readFileSync(paths.linePath, "utf8").split("\n");
-      expect(JSON.parse(first!).returned).toEqual(["first"]);
-      expect(tail).toEqual(["{"]);
-      expect(_searchTraceStatsForTests()).toMatchObject({
-        errors: 1, stopped: true, pending: 0,
-      });
-      return;
-    }
-    // Every complete line parses: the first pair, then the error marker alone.
-    const lines = parseLines(paths.linePath);
-    expect(lines.length).toBe(2);
-    expect(lines[0].returned).toEqual(["first"]);
-    expect(lines[0].kind).toBeUndefined();
-    expect(lines[1].kind).toBe("error");
-    expect(lines[1].marker).toBe("write-error");
-    const queries = parseLines(paths.queryPath);
-    expect(queries.length).toBe(1);
-    expect(queries[0].qh).toBe(lines[0].qh);
-    expect(_searchTraceStatsForTests().errors).toBe(1);
-  });
+      // Every complete line parses: the first pair, then the error marker alone.
+      const lines = parseLines(paths.linePath);
+      expect(lines.length).toBe(2);
+      expect(lines[0].returned).toEqual(["first"]);
+      expect(lines[0].kind).toBeUndefined();
+      expect(lines[1].kind).toBe("error");
+      expect(lines[1].marker).toBe("write-error");
+      const queries = parseLines(paths.queryPath);
+      expect(queries.length).toBe(1);
+      expect(queries[0].qh).toBe(lines[0].qh);
+      expect(_searchTraceStatsForTests().errors).toBe(1);
+    });
+  }
 
   test("three overflows retain a full batch and report three drops", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
