@@ -565,32 +565,17 @@ export async function createDataSnapshot(
   // of a symlink target genuinely INSIDE it, misclassifying every in-bounds
   // symlink as an escape.
   const resolvedDataDir = realpathSync(resolve(dataDir));
-
-  // A symbolic link at the trace directory's path sends the trace writer's
-  // files wherever it points, which can be a directory this snapshot archives
-  // under its own name. Stop before any archive file exists.
-  const traceDirPath = join(resolvedDataDir, SEARCH_TRACE_DIR);
-  let traceDirStat: Stats | undefined;
-  try {
-    traceDirStat = lstatSync(traceDirPath);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-  }
-  if (traceDirStat?.isSymbolicLink()) {
-    throw new Error(
-      `refusing to snapshot ${dataDir}: ${traceDirPath} is a symbolic link, so search trace files may sit under another name in the data directory; replace it with a directory (or remove it) and run the snapshot again`,
-    );
-  }
   const reservedTraceRootNames = new Set([SEARCH_TRACE_DIR, SEARCH_TRACE_MARKER].map((name) => name.toUpperCase()));
 
   const filter = (entryPath: string): boolean => {
     // The search trace is a separate directory plus its switch file at the data
-    // directory root; neither belongs in a restorable snapshot. Both root names
-    // are reserved in any letter case and whatever the entry type, so the result
-    // does not depend on whether the filesystem folds case. Names are compared
-    // upper-cased: macOS also treats "\u017f" (long s) as "s", and upper-casing
-    // maps it to "S" where lower-casing leaves it unchanged. Names below the
-    // root are not affected.
+    // directory root; neither belongs in a restorable snapshot. A root entry with
+    // either name is left out whatever its type. The filter compares upper-cased
+    // first path segments, independently of filesystem case folding: on
+    // case-insensitive storage (macOS by default) "\u017f" (long s) also names
+    // "s", and upper-casing maps it to "S" where lower-casing leaves it
+    // unchanged. Matching names nested outside the reserved roots are not
+    // affected.
     const relative = entryPath === "." ? "." : entryPath.replace(/^\.\//, "");
     if (reservedTraceRootNames.has(relative.split("/")[0]!.toUpperCase())) return false;
     // entryPath is relative to `cwd` (dataDir) per tar's create() contract.

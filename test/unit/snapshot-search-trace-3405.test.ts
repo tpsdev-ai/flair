@@ -1,26 +1,20 @@
 // snapshot-search-trace-3405.test.ts — a data snapshot leaves the search
 // trace out (flair#3405 slice 2a). The trace directory and its operator
-// switch file sit at the data-directory root; neither name, in any letter
-// case (the long s that macOS treats as "s" included) and whatever the entry
-// type, may appear at the root of the archive, and a symbolic link at the
-// trace directory's path stops the snapshot before any archive exists, so a
-// restore carries no trace entries and no switch file. The trace exclusion
-// leaves otherwise eligible similar names and nested entries outside the
-// reserved roots unchanged.
+// switch file sit at the data-directory root. No root entry with either name,
+// compared upper-cased (any letter case, and the long s that case-insensitive
+// storage treats as "s") and of any entry type, is archived. Every case
+// extracts the archive with real tar and compares the exact list of root
+// names; matching names nested outside the reserved roots are kept.
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { extract as tarExtract } from "tar";
 import { createDataSnapshot } from "../../src/cli";
 import { SEARCH_TRACE_DIR, SEARCH_TRACE_MARKER } from "../../src/lib/search-trace-names";
 import {
-  _resetSearchTraceForTests,
-  _searchTraceFlushForTests,
   SEARCH_TRACE_DIR as RESOURCE_SEARCH_TRACE_DIR,
-  SEARCH_TRACE_KEY_FILE,
   SEARCH_TRACE_MARKER as RESOURCE_SEARCH_TRACE_MARKER,
-  startSearchTrace,
 } from "../../resources/search-trace";
 
 describe("search trace names", () => {
@@ -63,10 +57,8 @@ describe("createDataSnapshot and the search trace", () => {
     const { path: snapshotPath } = await createDataSnapshot(dataDir, snapshotRoot);
     await tarExtract({ file: snapshotPath, cwd: extractDir, preservePaths: true });
 
-    expect(existsSync(join(extractDir, SEARCH_TRACE_DIR))).toBe(false);
-    expect(existsSync(join(extractDir, SEARCH_TRACE_MARKER))).toBe(false);
-    expect(existsSync(join(extractDir, "harper-config.yaml"))).toBe(true);
-    expect(existsSync(join(extractDir, "keys", "agent.key"))).toBe(true);
+    expect(readdirSync(extractDir).sort()).toEqual(["harper-config.yaml", "keys"]);
+    expect(readFileSync(join(extractDir, "keys", "agent.key"), "utf8")).toBe("key-material");
   });
   test("the two root names are left out in any letter case; otherwise eligible similar and nested names are kept", async () => {
     const oddDir = join(dataDir, "Search-Trace");
@@ -106,8 +98,9 @@ describe("createDataSnapshot and the search trace", () => {
   });
 
   test("the long-s spellings of both root names are left out", async () => {
-    // macOS resolves "\u017fearch-trace" (long s) to the same directory as
-    // "search-trace"; on a filesystem that does not, the name is reserved anyway.
+    // On case-insensitive storage (macOS by default) "\u017fearch-trace" (long s)
+    // names the same directory as "search-trace"; elsewhere the name is
+    // reserved anyway.
     const longS = "\u017f";
     mkdirSync(join(dataDir, `${longS}earch-trace`), { recursive: true, mode: 0o700 });
     writeFileSync(join(dataDir, `${longS}earch-trace`, "1700000000000-1.jsonl"), '{"schemaVersion":1}\n', { mode: 0o600 });
@@ -120,31 +113,17 @@ describe("createDataSnapshot and the search trace", () => {
     expect(readdirSync(extractDir).sort()).toEqual(["harper-config.yaml"]);
   });
 
-  test("a symbolic link at the trace directory's path stops the snapshot and publishes no archive", async () => {
-    mkdirSync(join(dataDir, "stored"));
-    symlinkSync("stored", join(dataDir, SEARCH_TRACE_DIR));
-    writeFileSync(join(dataDir, SEARCH_TRACE_MARKER), "", { mode: 0o600 });
-    const savedRootPath = process.env.ROOTPATH;
-    const savedTrace = process.env.FLAIR_SEARCH_TRACE;
-    process.env.ROOTPATH = dataDir;
-    process.env.FLAIR_SEARCH_TRACE = "1";
-    _resetSearchTraceForTests();
-    try {
-      // The real writer follows the link, so its files sit under another root name.
-      const session = startSearchTrace({ path: "rest", agentId: "agent-a", q: "q", mode: "hybrid", filters: { limit: 5 } });
-      expect(session).not.toBeNull();
-      session!.record({ returned: ["mem-1"], abstained: false, guarded: false });
-      await _searchTraceFlushForTests();
-      expect(readdirSync(join(dataDir, "stored"))).toContain(SEARCH_TRACE_KEY_FILE);
+  test("a symbolic link named as the switch file is left out and its target is kept", async () => {
+    writeFileSync(join(dataDir, "notes.txt"), "ordinary notes\n");
+    symlinkSync("notes.txt", join(dataDir, SEARCH_TRACE_MARKER));
+    mkdirSync(join(dataDir, "keys"), { recursive: true });
+    symlinkSync("../notes.txt", join(dataDir, "keys", "search-trace.on"));
 
-      await expect(createDataSnapshot(dataDir, snapshotRoot)).rejects.toThrow(/is a symbolic link/);
-      expect(readdirSync(snapshotRoot)).toEqual([]);
-    } finally {
-      _resetSearchTraceForTests();
-      if (savedRootPath === undefined) delete process.env.ROOTPATH;
-      else process.env.ROOTPATH = savedRootPath;
-      if (savedTrace === undefined) delete process.env.FLAIR_SEARCH_TRACE;
-      else process.env.FLAIR_SEARCH_TRACE = savedTrace;
-    }
+    const { path: snapshotPath } = await createDataSnapshot(dataDir, snapshotRoot);
+    await tarExtract({ file: snapshotPath, cwd: extractDir, preservePaths: true });
+
+    expect(readdirSync(extractDir).sort()).toEqual(["keys", "notes.txt"]);
+    expect(readFileSync(join(extractDir, "notes.txt"), "utf8")).toBe("ordinary notes\n");
+    expect(readlinkSync(join(extractDir, "keys", "search-trace.on"))).toBe("../notes.txt");
   });
 });
