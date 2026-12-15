@@ -572,6 +572,14 @@ test.skipIf(POSIX_ONLY)("a control character in a key name prints escaped in the
   }).toEqual({ branch: "doctor unreadable directory", escaped: true, raw: false });
 }, 180_000);
 
+// The remedy subprocesses get the caller's environment without BASH_ENV, so a startup file
+// named there never runs before the remedy and cannot decide a case's result.
+function remedyEnv(extra: Record<string, string>): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env, ...extra };
+  delete env.BASH_ENV;
+  return env;
+}
+
 test.skipIf(POSIX_ONLY)("the printed chmod remedy runs for a key name with a control character", async () => {
   const home = makeHome("escaped-chmod");
   const key = writeKey(home, "agent-\u001b-a", 0o644);
@@ -585,11 +593,10 @@ test.skipIf(POSIX_ONLY)("the printed chmod remedy runs for a key name with a con
     cwd: scratch,
     encoding: "utf8",
     timeout: 10_000,
-    env: {
-      ...process.env,
+    env: remedyEnv({
       FLAIR_KEY_MODE_REMEDY_3187: command,
       FLAIR_TEST_ALLOW_BUN_HARPER: "Exercise the printed key-mode chmod remedy for a control-character key name through bash",
-    },
+    }),
   });
   expect(remedy.stderr).toBe("");
   expect(remedy.status).toBe(0);
@@ -651,11 +658,10 @@ async function checkRemedies(shell: "bash" | "zsh", cases: typeof remedyCases) {
       cwd: scratch,
       encoding: "utf8",
       timeout: 10_000,
-      env: {
-        ...process.env,
+      env: remedyEnv({
         FLAIR_KEY_MODE_REMEDY_3187: command,
         FLAIR_TEST_ALLOW_BUN_HARPER: `Exercise the printed key-mode chmod remedy through ${shell}`,
-      },
+      }),
     });
     expect({ label, status: remedy.status, stderr: remedy.stderr }).toEqual({ label, status: 0, stderr: "" });
     expect({ label, mode: statSync(key).mode & 0o777 }).toEqual({ label, mode: 0o600 });
