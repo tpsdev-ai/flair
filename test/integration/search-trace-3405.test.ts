@@ -622,7 +622,7 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(counts.comparedByPath.mcp).toBeGreaterThan(0);
     expect(counts.comparedByPath.rest).toBeGreaterThan(0);
   }, 120_000);
-  test("a linked trace directory is refused: bytes unchanged, one stderr line per worker, target untouched", async () => {
+  test("a linked trace directory is refused: bytes unchanged, one stderr line, target untouched", async () => {
     putMarker(true);
     const stored = join(harper.installDir, "stored-trace");
     await rm(stored, { recursive: true, force: true });
@@ -633,6 +633,7 @@ describe("flair#3405 — search trace on a real Harper", () => {
     const before = hashTree(stored);
     await rm(traceDir(), { recursive: true, force: true });
     await symlink(stored, traceDir(), "dir");
+    const parentBefore = readdirSync(harper.installDir).sort();
 
     await settle();
     await clearHitStats();
@@ -640,29 +641,30 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(res.status).toBe(200);
     expect(res.text).toBe(offText);
 
-    const prefix = `search-trace: refusing to trace ${traceDir()}`;
-    const refusalLines = () => (harper.getLog?.() ?? "").split("\n").filter((l) => l.startsWith(prefix));
-    expect(await waitFor(() => refusalLines().length >= 1)).toBe(true);
-    const first = refusalLines().length;
-    // One line per worker, never a duplicate for the same worker.
-    expect(new Set(refusalLines()).size).toBe(first);
+    const expected = `search-trace: refusing to trace ${traceDir()}: the trace directory must be a real directory`;
+    const refusalLines = () => (harper.getLog?.() ?? "").split("\n").filter((l) => l === expected);
+    expect(await waitFor(() => refusalLines().length === 1)).toBe(true);
+    expect(refusalLines()).toHaveLength(1);
 
-    // A second search on an already-refused worker adds no line. The overlay
-    // is reset so the response compares on the same pre-hit state as `offText`.
+    // A second search adds no line. The overlay is reset so the response
+    // compares on the same pre-hit state as `offText`.
     await settle();
     await clearHitStats();
     const second = await signedPost("/SemanticSearch", { q: QUERY, tag: "keep", limit: 5 });
     expect(second.text).toBe(offText);
+    await flushTrace();
     await settle();
-    expect(refusalLines().length).toBe(first);
+    expect(refusalLines()).toHaveLength(1);
 
-    // The path is still the link, no trace file exists beside it, and the target tree is unchanged.
+    // The path is still the link, the parent has the same entries, and the
+    // target tree is unchanged.
     expect(lstatSync(traceDir()).isSymbolicLink()).toBe(true);
     expect(hashTree(stored)).toBe(before);
+    expect(readdirSync(harper.installDir).sort()).toEqual(parentBefore);
   }, 90_000);
 });
 
-/** Names, sizes and bytes of a directory's files, read before any stat. */
+/** Sorted filenames, sizes and bytes of a directory's files; each body is read before its stat. */
 function hashTree(dir: string): string {
   const parts: string[] = [];
   for (const name of readdirSync(dir).sort()) {

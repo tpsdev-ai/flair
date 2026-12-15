@@ -18,7 +18,9 @@
  * deferred synchronous work can still occupy the worker. A full buffer counts
  * dropped entries. Reporting the count requires tracing to remain enabled,
  * sufficient space and a successful write.
- * A write error is counted and stops tracing in that worker only.
+ * A write error is counted and stops tracing in that worker only. A refusal
+ * stops further writes by that worker and appends no fallback error or cap
+ * marker; a key or entries written before the refusal can remain.
  */
 import { createHmac, randomBytes } from "node:crypto";
 import {
@@ -116,18 +118,24 @@ interface TraceWriter {
 /**
  * A path the writer will not follow or write through: a link where a regular
  * file belongs, a directory the wrong user or mode owns, an alias. Distinct
- * from an I/O failure: no error marker is written and no retry is attempted.
+ * from an I/O failure: no fallback error or cap marker is appended and no retry
+ * is attempted.
  */
 class SearchTraceRefusal extends Error {
   readonly path: string;
   readonly rule: string;
 
   constructor(path: string, rule: string) {
-    super(`search-trace: refusing to trace ${path}: ${rule}`);
+    super(`search-trace: refusing to trace ${escapePathForLine(path)}: ${rule}`);
     this.name = "SearchTraceRefusal";
     this.path = path;
     this.rule = rule;
   }
+}
+
+/** One diagnostic line: CR and LF in a path are escaped, never written raw. */
+function escapePathForLine(path: string): string {
+  return path.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
 }
 
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
@@ -142,6 +150,10 @@ let availableCache: boolean | undefined;
 let writer: TraceWriter | null = null;
 let writeTo: WriteFn = writeSync;
 let truncateFile = ftruncateSync;
+// Test-only: stand in for the directory creation (see the EEXIST race test).
+let makeTraceDir: (path: string) => void = (path) => {
+  mkdirSync(path, { mode: 0o700 });
+};
 // Test-only: a second worker's id without a second worker (see B6's basename
 // test). Null means the real `node:worker_threads` id.
 let workerIdOverride: number | null = null;
@@ -174,9 +186,11 @@ function traceDirPath(): string {
 }
 
 /**
- * The switch must itself be a regular file: a link is refused, never followed.
- * The check is repeated for every append, so removing the file still turns the
- * trace off without a restart.
+ * The switch must itself be a regular file: a link at the switch is refused,
+ * never followed, and a regular file with other hard links is accepted. The
+ * check is repeated at session start, on record and on flush, including before
+ * each logical entry, so removing the file still turns the trace off without a
+ * restart.
  */
 function markerPresent(): boolean {
   const path = markerPath();
@@ -215,6 +229,11 @@ function ownedByProcessUser(st: Stats): boolean {
   return uid === null || st.uid === uid;
 }
 
+/** The checks need O_NOFOLLOW and process.getuid; without them, refuse. */
+function linkAndOwnerChecksAvailable(): boolean {
+  return O_NOFOLLOW !== 0 && typeof process.getuid === "function";
+}
+
 function hasGroupOrOtherBits(st: Stats): boolean {
   return (st.mode & 0o077) !== 0;
 }
@@ -222,8 +241,8 @@ function hasGroupOrOtherBits(st: Stats): boolean {
 /**
  * A worker's first write needs a real trace directory: a directory, not a link
  * to one, owned by the process user, with no group or other permission bits.
- * It is created 0700 only when absent; ancestors of the data directory may be
- * links and are used as configured.
+ * It is created with requested mode 0700 when absent, subject to umask;
+ * ancestors of the configured data directory are followed.
  */
 function ensureTraceDir(): void {
   const dir = traceDirPath();
@@ -232,7 +251,12 @@ function ensureTraceDir(): void {
     st = lstatSync(dir);
   } catch (err: any) {
     if (err?.code !== "ENOENT") throw err;
-    mkdirSync(dir, { mode: 0o700 });
+    try {
+      makeTraceDir(dir);
+    } catch (mkErr: any) {
+      // Another worker may create the directory between the check and the mkdir.
+      if (mkErr?.code !== "EEXIST") throw mkErr;
+    }
     st = lstatSync(dir);
   }
   if (!st.isDirectory()) {
@@ -482,33 +506,34 @@ function openOutput(path: string, create: boolean): OpenOutput {
 }
 
 /**
- * Write one line and, when present, its query entry. Both descriptors are
- * opened and validated before either write, so a pair is admitted whole.
+ * Write one line and, when present, its query entry. An existing line output is
+ * validated before a missing query file is created, and both descriptors are
+ * validated before either write, so a pair is admitted whole.
  */
 function writePair(w: TraceWriter, line: string, query: string | null): void {
   const lineOut = openOutput(w.linePath, !w.lineCreated);
   let queryOut: OpenOutput | null = null;
-  if (query !== null) {
-    try {
+  let admitted = false;
+  try {
+    validateDescriptor(fstatSync(lineOut.fd), w.linePath, true);
+    if (query !== null) {
       queryOut = openOutput(w.queryPath, !w.queryCreated);
-    } catch (err) {
+      validateDescriptor(fstatSync(queryOut.fd), w.queryPath, true);
+    }
+    admitted = true;
+  } finally {
+    if (!admitted) {
       closeSync(lineOut.fd);
-      // A file this call created must not be left behind by a refusal.
-      if (lineOut.created) {
-        try {
-          unlinkSync(w.linePath);
-        } catch {
-          // A failed unlink does not change the refusal.
-        }
-      }
-      throw err;
+      if (queryOut) closeSync(queryOut.fd);
+      // Remove only an output this call created exclusively; a pre-existing
+      // file, the key and anything else is left alone.
+      if (lineOut.created) unlinkQuietly(w.linePath);
+      if (queryOut?.created) unlinkQuietly(w.queryPath);
     }
   }
   if (lineOut.created) w.lineCreated = true;
   if (queryOut?.created) w.queryCreated = true;
   try {
-    validateDescriptor(fstatSync(lineOut.fd), w.linePath, true);
-    if (queryOut) validateDescriptor(fstatSync(queryOut.fd), w.queryPath, true);
     writeWhole(lineOut.fd, line, w.linePath, true);
     w.lineBytes += Buffer.byteLength(line);
     if (queryOut && query !== null) {
@@ -537,13 +562,23 @@ function appendOutput(w: TraceWriter, kind: "line" | "query", data: string): num
   return Buffer.byteLength(data);
 }
 
-/** Size of an existing output file, opened without following a link. */
+/** Size of a validated existing output file, opened without following a link. */
 function traceFileSize(path: string): number {
   const fd = openSync(path, OPEN_READ_NOFOLLOW);
   try {
-    return fstatSync(fd).size;
+    const st = fstatSync(fd);
+    validateDescriptor(st, path, true);
+    return st.size;
   } finally {
     closeSync(fd);
+  }
+}
+
+function unlinkQuietly(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch {
+    // A failed unlink does not change the refusal.
   }
 }
 
@@ -551,21 +586,29 @@ function markerLine(kind: string, extra: Record<string, unknown> = {}): string {
   return `${JSON.stringify({ schemaVersion: 1, kind, ...extra })}\n`;
 }
 
-/** The one final marker line a capped worker may append to each file. */
+/**
+ * The one final marker line a capped worker may append to each file. Each file
+ * gets its own attempt, so a failed first marker does not skip the second. A
+ * cap refusal still stops the worker.
+ */
 function writeCapMarker(w: TraceWriter): void {
   const data = markerLine("cap", { marker: "byte-cap-reached" });
-  try {
-    writePair(w, data, data);
-  } catch (err) {
-    if (err instanceof SearchTraceRefusal) throw err;
-    w.errors += 1;
+  for (const kind of ["line", "query"] as const) {
+    try {
+      const written = appendOutput(w, kind, data);
+      if (kind === "line") w.lineBytes += written;
+      else w.queryBytes += written;
+    } catch (err) {
+      if (err instanceof SearchTraceRefusal) throw err;
+      w.errors += 1;
+    }
   }
   w.stopped = true;
 }
 
 /**
  * The refusal path runs outside failWrite's marker handling: a refusal writes
- * one stderr line, stops this worker and leaves every file alone.
+ * one stderr line and stops further writes by this worker.
  */
 async function flush(w: TraceWriter): Promise<void> {
   if (writer !== w || w.stopped) return;
@@ -577,6 +620,12 @@ async function flush(w: TraceWriter): Promise<void> {
       w.pending.length = 0;
       w.dropped = 0;
       return;
+    }
+    if (!linkAndOwnerChecksAvailable()) {
+      throw new SearchTraceRefusal(
+        traceDirPath(),
+        "link and owner checks unavailable on this platform",
+      );
     }
     if (w.pending.length === 0 && w.dropped === 0) return;
     ensureTraceDir();
@@ -663,7 +712,10 @@ function failWrite(w: TraceWriter): void {
   let marked: boolean;
   try {
     marked = markerPresent();
-  } catch {
+  } catch (err) {
+    // A refusal met during the fallback is reported as a refusal, not an I/O
+    // error marker.
+    if (err instanceof SearchTraceRefusal) refuseTrace(w, err);
     return;
   }
   if (!marked) return;
@@ -672,7 +724,11 @@ function failWrite(w: TraceWriter): void {
     ensureTraceDir();
     const data = markerLine("error", { marker: "write-error" });
     w.lineBytes += appendOutput(w, "line", data);
-  } catch {
+  } catch (err) {
+    if (err instanceof SearchTraceRefusal) {
+      refuseTrace(w, err);
+      return;
+    }
     // The failure path is already counted; a search is never failed by it.
   }
 }
@@ -742,6 +798,13 @@ export function _setSearchTraceWriteForTests(
 /** Test-only: stand in for a different worker id in the trace file basenames. */
 export function _setSearchTraceWorkerIdForTests(id: number | null): void {
   workerIdOverride = id;
+}
+
+/** Test-only: stand in for the trace directory creation. */
+export function _setSearchTraceMkdirForTests(fn: ((path: string) => void) | null): void {
+  makeTraceDir = fn ?? ((path) => {
+    mkdirSync(path, { mode: 0o700 });
+  });
 }
 
 /** Test-only: flush the current writer's pending entries and wait for it. */

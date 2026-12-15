@@ -1,13 +1,11 @@
 /**
- * flair#3405 slice 3 — a backup archive, an agent export and the migration
- * snapshot/export carry no trace path and no key bytes while tracing is on.
- * The trace files are written by the real writer into an isolated HOME; the
- * two CLI outputs come from the real CLI against recorded stand-in responses.
+ * flair#3405 — the CLI backup and export, run with local fixture responses, and
+ * the migration snapshot and export helpers, run with trace files present in the
+ * data directory, carry no trace path and no key bytes.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";

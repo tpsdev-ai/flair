@@ -1,6 +1,5 @@
-// Minimal REST + operations stand-in for `flair backup` (flair#3405): one row
-// per table, so the archive is produced from table rows only while a search
-// trace directory sits in the isolated HOME.
+// Local fixture responses for the CLI backup run (flair#3405): one row per
+// table.
 const fs = require("node:fs");
 
 const rows = {

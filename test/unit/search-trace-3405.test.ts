@@ -30,6 +30,7 @@ import {
   _searchTraceFlushForTests,
   _searchTracePathsForTests,
   _searchTraceStatsForTests,
+  _setSearchTraceMkdirForTests,
   _setSearchTraceWriteForTests,
   _setSearchTraceWorkerIdForTests,
   QUERY_TEXT_MAX_CHARS,
@@ -58,17 +59,31 @@ function listOrNull(path: string): string[] | null {
   }
 }
 
-/** Capture stderr writes made while `fn` runs. */
-async function collectStderr(fn: () => void | Promise<void>): Promise<string[]> {
-  const lines: string[] = [];
+/** Capture raw stderr text written while `fn` runs. */
+async function collectStderrText(fn: () => void | Promise<void>): Promise<string> {
+  let text = "";
   const original = process.stderr.write.bind(process.stderr);
-  process.stderr.write = ((chunk: any) => { lines.push(String(chunk)); return true; }) as any;
+  process.stderr.write = ((chunk: any) => { text += String(chunk); return true; }) as any;
   try {
     await fn();
   } finally {
     process.stderr.write = original;
   }
-  return lines;
+  return text;
+}
+
+/** Capture stderr as physical lines, not write calls. */
+async function collectStderr(fn: () => void | Promise<void>): Promise<string[]> {
+  const text = await collectStderrText(fn);
+  const parts = text.split("\n");
+  if (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
+  return parts;
+}
+
+/** Assert one refusal diagnostic, naming the checked path and the rule. */
+function expectRefusal(lines: string[], path: string, rule: string): void {
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toBe(`search-trace: refusing to trace ${path}: ${rule}`);
 }
 
 async function waitFor(fn: () => boolean, timeoutMs = 3000): Promise<boolean> {
@@ -126,6 +141,7 @@ beforeEach(() => {
 afterEach(() => {
   _setSearchTraceWriteForTests(null);
   _setSearchTraceWorkerIdForTests(null);
+  _setSearchTraceMkdirForTests(null);
   _resetSearchTraceForTests();
   delete process.env.ROOTPATH;
   delete process.env.FLAIR_SEARCH_TRACE;
@@ -310,7 +326,7 @@ describe("flair#3405 — search trace writer", () => {
       expect(await waitFor(() => _searchTraceStatsForTests().stopped)).toBe(true);
     });
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain(join(root, SEARCH_TRACE_DIR));
+    expectRefusal(lines, join(root, SEARCH_TRACE_DIR), "the trace directory must be a real directory");
     const after = _searchTraceStatsForTests();
     expect(after.refused).toBe(true);
     expect(after.errors).toBe(0);
@@ -336,7 +352,7 @@ describe("flair#3405 — search trace writer", () => {
       await _searchTraceFlushForTests();
     });
     expect(stderrLines).toHaveLength(1);
-    expect(stderrLines[0]).toContain(SEARCH_TRACE_KEY_FILE);
+    expectRefusal(stderrLines, join(dir, SEARCH_TRACE_KEY_FILE), "the key must be exactly 32 bytes (found 5)");
     const stats = _searchTraceStatsForTests();
     expect(stats.refused).toBe(true);
     expect(stats.errors).toBe(0);
@@ -528,8 +544,10 @@ describe("flair#3405 — search trace writer", () => {
 
     const session = traceSession("preexisting temp")!;
     session.record({ returned: ["x"], abstained: false, guarded: false });
-    await _searchTraceFlushForTests();
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
 
+    // A plain I/O failure keeps the error marker and writes no diagnostic.
+    expect(stderr).toEqual([]);
     expect(readFileSync(tempPath, "utf8")).toBe("owned by someone else");
     const lines = listOrNull(dir)!.filter((f) => f.endsWith(".jsonl")).flatMap((f) => parseLines(join(dir, f)));
     expect(lines.filter((l) => l.kind === undefined)).toEqual([]);
@@ -553,9 +571,10 @@ describe("flair#3405 — search trace writer", () => {
 
     const session = traceSession("unreadable key")!;
     session.record({ returned: ["x"], abstained: false, guarded: false });
-    await _searchTraceFlushForTests();
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
 
     // No key-creation attempt and no trace file of any kind.
+    expectRefusal(stderr, join(dir, SEARCH_TRACE_KEY_FILE), "the trace file must be a regular file");
     expect(keyWrites).toBe(0);
     expect(listOrNull(dir)!.filter((f) => f.endsWith(".tmp"))).toEqual([]);
     expect(listOrNull(dir)!.filter((f) => f.endsWith(".jsonl"))).toEqual([]);
@@ -820,9 +839,7 @@ describe("flair#3405 — the writer refuses links and aliases", () => {
     symlinkSync(target, join(root, SEARCH_TRACE_MARKER));
 
     const { stderr } = await runRefused();
-    expect(stderr).toHaveLength(1);
-    expect(stderr[0]).toContain(join(root, SEARCH_TRACE_MARKER));
-    expect(stderr[0]).toContain("switch file must be a regular file");
+    expectRefusal(stderr, join(root, SEARCH_TRACE_MARKER), "the switch file must be a regular file");
     expect(listOrNull(join(root, SEARCH_TRACE_DIR))).toBeNull();
   });
 
@@ -837,14 +854,12 @@ describe("flair#3405 — the writer refuses links and aliases", () => {
     symlinkSync(target, join(root, SEARCH_TRACE_DIR), "dir");
 
     const { stderr } = await runRefused();
-    expect(stderr).toHaveLength(1);
-    expect(stderr[0]).toContain(join(root, SEARCH_TRACE_DIR));
-    expect(stderr[0]).toContain("real directory");
+    expectRefusal(stderr, join(root, SEARCH_TRACE_DIR), "the trace directory must be a real directory");
     expect(treeHash(target)).toBe(before);
     expect(lsLink(join(root, SEARCH_TRACE_DIR))).toBe(true);
   });
 
-  test("a search-trace directory writable by group or others is refused", async () => {
+  test("a search-trace directory with group permission bits is refused", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();
@@ -853,9 +868,7 @@ describe("flair#3405 — the writer refuses links and aliases", () => {
     chmodSync(dir, 0o750);
 
     const { stderr } = await runRefused();
-    expect(stderr).toHaveLength(1);
-    expect(stderr[0]).toContain(dir);
-    expect(stderr[0]).toContain("group or other");
+    expectRefusal(stderr, dir, "the trace directory must not grant group or other access");
     expect(readdirSync(dir)).toEqual([SEARCH_TRACE_KEY_FILE]);
   });
 
@@ -870,9 +883,7 @@ describe("flair#3405 — the writer refuses links and aliases", () => {
     try {
       process.getuid = (() => self + 424242) as typeof process.getuid;
       const { stderr } = await runRefused();
-      expect(stderr).toHaveLength(1);
-      expect(stderr[0]).toContain(dir);
-      expect(stderr[0]).toContain("owned by the process user");
+      expectRefusal(stderr, dir, "the trace directory must be owned by the process user");
     } finally {
       process.getuid = realGetuid;
     }
@@ -891,9 +902,7 @@ describe("flair#3405 — the writer refuses links and aliases", () => {
     symlinkSync(target, paths.linePath);
 
     const { stderr } = await runRefused();
-    expect(stderr).toHaveLength(1);
-    expect(stderr[0]).toContain(paths.linePath);
-    expect(stderr[0]).toContain("symbolic link");
+    expectRefusal(stderr, paths.linePath, "the output file must not be a symbolic link");
     expect(readFileSync(target, "utf8")).toBe("unchanged\n");
     expect(existsSync(paths.queryPath)).toBe(false);
   });
@@ -914,9 +923,7 @@ describe("flair#3405 — the writer refuses links and aliases", () => {
     expect(lstatSync(paths.linePath).nlink).toBe(2);
 
     const { stderr } = await runRefused("second");
-    expect(stderr).toHaveLength(1);
-    expect(stderr[0]).toContain(paths.linePath);
-    expect(stderr[0]).toContain("exactly one link");
+    expectRefusal(stderr, paths.linePath, "the trace file must have exactly one link");
     expect(readFileSync(paths.linePath, "utf8")).toBe(before);
     expect(readFileSync(paths.queryPath, "utf8")).toBe(beforeQuery);
   });
@@ -937,9 +944,7 @@ describe("flair#3405 — the writer refuses links and aliases", () => {
     symlinkSync(target, paths.linePath);
 
     const { stderr } = await runRefused("second");
-    expect(stderr).toHaveLength(1);
-    expect(stderr[0]).toContain(paths.linePath);
-    expect(stderr[0]).toContain("symbolic link");
+    expectRefusal(stderr, paths.linePath, "the output file must not be a symbolic link");
     expect(readFileSync(target, "utf8")).toBe("unchanged\n");
   });
 
@@ -958,9 +963,7 @@ describe("flair#3405 — the writer refuses links and aliases", () => {
     linkSync(paths.queryPath, join(dir, "query-alias.jsonl"));
 
     const { stderr } = await runRefused("second");
-    expect(stderr).toHaveLength(1);
-    expect(stderr[0]).toContain(paths.queryPath);
-    expect(stderr[0]).toContain("exactly one link");
+    expectRefusal(stderr, paths.queryPath, "the trace file must have exactly one link");
     expect(readFileSync(paths.linePath, "utf8")).toBe(beforeLine);
     expect(readFileSync(paths.queryPath, "utf8")).toBe(beforeQuery);
   });
@@ -979,9 +982,7 @@ describe("flair#3405 — the writer refuses links and aliases", () => {
     rmSync(paths.linePath);
 
     const { stderr } = await runRefused("second");
-    expect(stderr).toHaveLength(1);
-    expect(stderr[0]).toContain(paths.linePath);
-    expect(stderr[0]).toContain("missing");
+    expectRefusal(stderr, paths.linePath, "the output file is missing and is not re-created");
     expect(existsSync(paths.linePath)).toBe(false);
     expect(readFileSync(paths.queryPath, "utf8")).toBe(beforeQuery);
   });
@@ -999,9 +1000,7 @@ describe("flair#3405 — the writer refuses links and aliases", () => {
     symlinkSync(target, join(dir, SEARCH_TRACE_KEY_FILE));
 
     const { stderr } = await runRefused();
-    expect(stderr).toHaveLength(1);
-    expect(stderr[0]).toContain(join(dir, SEARCH_TRACE_KEY_FILE));
-    expect(stderr[0]).toContain("symbolic link");
+    expectRefusal(stderr, join(dir, SEARCH_TRACE_KEY_FILE), "the key file must not be a symbolic link");
     expect(readFileSync(target)).toEqual(key);
     expect(readdirSync(dir)).toEqual([SEARCH_TRACE_KEY_FILE]);
   });
@@ -1016,9 +1015,7 @@ describe("flair#3405 — the writer refuses links and aliases", () => {
     writeFileSync(join(dir, SEARCH_TRACE_KEY_FILE), Buffer.from("short"), { mode: 0o600 });
 
     const { stderr } = await runRefused();
-    expect(stderr).toHaveLength(1);
-    expect(stderr[0]).toContain(join(dir, SEARCH_TRACE_KEY_FILE));
-    expect(stderr[0]).toContain("exactly 32 bytes");
+    expectRefusal(stderr, join(dir, SEARCH_TRACE_KEY_FILE), "the key must be exactly 32 bytes (found 5)");
     expect(readdirSync(dir)).toEqual([SEARCH_TRACE_KEY_FILE]);
   });
 });
@@ -1104,5 +1101,552 @@ describe("flair#3405 — refusals leave the key and output rules alone", () => {
     const lines = parseLines(_searchTracePathsForTests().linePath);
     expect(lines).toHaveLength(1);
     expect(lines[0].kind).toBe("error");
+  });
+});
+
+describe("flair#3405 — descriptors, diagnostics and the directory race", () => {
+  function enable(): void {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    _resetSearchTraceForTests();
+    marker();
+  }
+
+  function seedDir(): string {
+    const dir = join(root, SEARCH_TRACE_DIR);
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o700);
+    return dir;
+  }
+
+  function seedKey(dir: string, bytes = Buffer.alloc(32, 9), mode = 0o600): Buffer {
+    writeFileSync(join(dir, SEARCH_TRACE_KEY_FILE), bytes, { mode });
+    chmodSync(join(dir, SEARCH_TRACE_KEY_FILE), mode);
+    return bytes;
+  }
+
+  /** Return the real uid for the first `passingCalls` checks, then a foreign one. */
+  function stubGetuidAfter(passingCalls: number): () => void {
+    const real = process.getuid;
+    if (typeof real !== "function") throw new Error("process.getuid is unavailable");
+    const self = real.call(process);
+    let calls = 0;
+    process.getuid = (() => {
+      const seen = calls;
+      calls += 1;
+      return seen < passingCalls ? self : self + 424242;
+    }) as typeof process.getuid;
+    return () => {
+      process.getuid = real;
+    };
+  }
+
+  async function writeOne(q: string): Promise<string[]> {
+    const session = traceSession(q)!;
+    session.record({ returned: ["x"], abstained: false, guarded: false });
+    return collectStderr(() => _searchTraceFlushForTests());
+  }
+
+  test("T1 the directory refusal names the checked directory and the rule, with no key seeded", async () => {
+    enable();
+    const dir = seedDir();
+    const restore = stubGetuidAfter(0);
+    const stderr = await writeOne("directory owner query");
+    restore();
+
+    expectRefusal(stderr, dir, "the trace directory must be owned by the process user");
+    // No key was seeded, and the refusal stopped the flush before creating one.
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  test("T2 a key owned by another user is refused after the directory check passes", async () => {
+    enable();
+    const dir = seedDir();
+    seedKey(dir);
+    const restore = stubGetuidAfter(1);
+    const stderr = await writeOne("key owner query");
+    restore();
+
+    expectRefusal(stderr, join(dir, SEARCH_TRACE_KEY_FILE), "the trace file must be owned by the process user");
+    expect(readdirSync(dir)).toEqual([SEARCH_TRACE_KEY_FILE]);
+  });
+
+  for (const [label, mode] of [["group", 0o640], ["other", 0o604]] as const) {
+    test(`T2 a key with ${label} permission bits is refused`, async () => {
+      enable();
+      const dir = seedDir();
+      seedKey(dir, Buffer.alloc(32, 9), mode);
+      const stderr = await writeOne(`key ${label} query`);
+
+      expectRefusal(
+        stderr,
+        join(dir, SEARCH_TRACE_KEY_FILE),
+        "the trace file must not grant group or other access",
+      );
+      expect(readdirSync(dir)).toEqual([SEARCH_TRACE_KEY_FILE]);
+    });
+  }
+
+  test("T2 a key longer than 32 bytes is rejected without a trace file", async () => {
+    enable();
+    const dir = seedDir();
+    seedKey(dir, Buffer.alloc(64, 4));
+    const stderr = await writeOne("long key query");
+
+    expectRefusal(stderr, join(dir, SEARCH_TRACE_KEY_FILE), "the key must be exactly 32 bytes (found 64)");
+    expect(readdirSync(dir)).toEqual([SEARCH_TRACE_KEY_FILE]);
+  });
+
+  test("T2 a line output owned by another user is refused on the next flush", async () => {
+    enable();
+    const dir = seedDir();
+    seedKey(dir);
+    const first = traceSession("line owner first")!;
+    first.record({ returned: ["one"], abstained: false, guarded: false });
+    await _searchTraceFlushForTests();
+    const paths = _searchTracePathsForTests();
+    const before = readFileSync(paths.linePath, "utf8");
+
+    const restore = stubGetuidAfter(1);
+    const stderr = await writeOne("line owner second");
+    restore();
+
+    expectRefusal(stderr, paths.linePath, "the trace file must be owned by the process user");
+    expect(readFileSync(paths.linePath, "utf8")).toBe(before);
+  });
+
+  for (const [label, mode] of [["group", 0o640], ["other", 0o604]] as const) {
+    test(`T2 a line output with ${label} permission bits is refused on the next flush`, async () => {
+      enable();
+      const dir = seedDir();
+      seedKey(dir);
+      const first = traceSession(`line ${label} first`)!;
+      first.record({ returned: ["one"], abstained: false, guarded: false });
+      await _searchTraceFlushForTests();
+      const paths = _searchTracePathsForTests();
+      const before = readFileSync(paths.linePath, "utf8");
+      chmodSync(paths.linePath, mode);
+
+      const stderr = await writeOne(`line ${label} second`);
+      expectRefusal(stderr, paths.linePath, "the trace file must not grant group or other access");
+      expect(readFileSync(paths.linePath, "utf8")).toBe(before);
+    });
+  }
+
+  test("T2 a query output owned by another user is refused on the next flush", async () => {
+    enable();
+    const dir = seedDir();
+    seedKey(dir);
+    const first = traceSession("query owner first")!;
+    first.record({ returned: ["one"], abstained: false, guarded: false });
+    await _searchTraceFlushForTests();
+    const paths = _searchTracePathsForTests();
+    const before = readFileSync(paths.queryPath, "utf8");
+
+    const restore = stubGetuidAfter(2);
+    const stderr = await writeOne("query owner second");
+    restore();
+
+    expectRefusal(stderr, paths.queryPath, "the trace file must be owned by the process user");
+    expect(readFileSync(paths.queryPath, "utf8")).toBe(before);
+  });
+
+  for (const [label, mode] of [["group", 0o640], ["other", 0o604]] as const) {
+    test(`T2 a query output with ${label} permission bits is refused on the next flush`, async () => {
+      enable();
+      const dir = seedDir();
+      seedKey(dir);
+      const first = traceSession(`query ${label} first`)!;
+      first.record({ returned: ["one"], abstained: false, guarded: false });
+      await _searchTraceFlushForTests();
+      const paths = _searchTracePathsForTests();
+      const before = readFileSync(paths.queryPath, "utf8");
+      chmodSync(paths.queryPath, mode);
+
+      const stderr = await writeOne(`query ${label} second`);
+      expectRefusal(stderr, paths.queryPath, "the trace file must not grant group or other access");
+      expect(readFileSync(paths.queryPath, "utf8")).toBe(before);
+    });
+  }
+
+  test("T3 a pre-existing sentinel at the line path is refused and kept, with no query counterpart", async () => {
+    enable();
+    const dir = seedDir();
+    seedKey(dir);
+    const paths = _searchTracePathsForTests();
+    writeFileSync(paths.linePath, "sentinel-line-bytes", { mode: 0o600 });
+    chmodSync(paths.linePath, 0o600);
+
+    const stderr = await writeOne("sentinel line query");
+
+    expectRefusal(stderr, paths.linePath, "an output file already exists at this worker's path");
+    expect(readFileSync(paths.linePath, "utf8")).toBe("sentinel-line-bytes");
+    expect(existsSync(paths.queryPath)).toBe(false);
+  });
+
+  test("T3 a pre-existing sentinel at the query path leaves no newly created line counterpart", async () => {
+    enable();
+    const dir = seedDir();
+    seedKey(dir);
+    const paths = _searchTracePathsForTests();
+    writeFileSync(paths.queryPath, "sentinel-query-bytes", { mode: 0o600 });
+    chmodSync(paths.queryPath, 0o600);
+
+    const stderr = await writeOne("sentinel query query");
+
+    expectRefusal(stderr, paths.queryPath, "an output file already exists at this worker's path");
+    expect(readFileSync(paths.queryPath, "utf8")).toBe("sentinel-query-bytes");
+    expect(existsSync(paths.linePath)).toBe(false);
+  });
+
+  test("T4 a line output that exists before the first write is refused; the created key remains", async () => {
+    enable();
+    const dir = seedDir();
+    const paths = _searchTracePathsForTests();
+    writeFileSync(paths.linePath, "early-line", { mode: 0o600 });
+    chmodSync(paths.linePath, 0o600);
+
+    const stderr = await writeOne("state a query");
+
+    expectRefusal(stderr, paths.linePath, "an output file already exists at this worker's path");
+    expect(readFileSync(paths.linePath, "utf8")).toBe("early-line");
+    expect(existsSync(paths.queryPath)).toBe(false);
+    // The key written before the refusal remains.
+    expect(readFileSync(join(dir, SEARCH_TRACE_KEY_FILE)).length).toBe(32);
+  });
+
+  test("T4 a pre-existing query output with queued drops keeps the drop marker and the sentinel", async () => {
+    enable();
+    const dir = seedDir();
+    seedKey(dir);
+    const paths = _searchTracePathsForTests();
+    writeFileSync(paths.queryPath, "state-b-query", { mode: 0o600 });
+    chmodSync(paths.queryPath, 0o600);
+
+    const session = traceSession("state b query")!;
+    for (let i = 0; i < SEARCH_TRACE_BUFFER_MAX + 1; i++) {
+      session.record({ returned: [], abstained: false, guarded: false });
+    }
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    expectRefusal(stderr, paths.queryPath, "an output file already exists at this worker's path");
+    expect(readFileSync(paths.queryPath, "utf8")).toBe("state-b-query");
+    const lines = parseLines(paths.linePath);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].kind).toBe("dropped");
+  });
+
+  test("T4 a line left by an earlier flush whose mode then fails is not paired with a new query file", async () => {
+    enable();
+    const dir = seedDir();
+    seedKey(dir);
+    const session = traceSession("state c first")!;
+    session.record({ returned: ["one"], abstained: false, guarded: false });
+    await _searchTraceFlushForTests();
+    const paths = _searchTracePathsForTests();
+    const before = readFileSync(paths.linePath, "utf8");
+
+    // Remove and restore the switch, then let the line's mode fail.
+    rmSync(join(root, SEARCH_TRACE_MARKER));
+    session.record({ returned: ["off"], abstained: false, guarded: false });
+    marker();
+    rmSync(paths.queryPath);
+    chmodSync(paths.linePath, 0o644);
+
+    const stderr = await collectStderr(() => {
+      session.record({ returned: ["on"], abstained: false, guarded: false });
+      return _searchTraceFlushForTests();
+    });
+
+    expectRefusal(stderr, paths.linePath, "the trace file must not grant group or other access");
+    expect(readFileSync(paths.linePath, "utf8")).toBe(before);
+    expect(existsSync(paths.queryPath)).toBe(false);
+  });
+
+  test("T5 a path containing a newline yields one escaped diagnostic line", async () => {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    _resetSearchTraceForTests();
+    const nested = join(root, "data\nline");
+    mkdirSync(nested, { mode: 0o700 });
+    chmodSync(nested, 0o700);
+    writeFileSync(join(nested, SEARCH_TRACE_MARKER), "");
+    writeFileSync(join(nested, SEARCH_TRACE_DIR), "not a directory");
+    process.env.ROOTPATH = nested;
+
+    const session = traceSession("newline path query")!;
+    session.record({ returned: ["x"], abstained: false, guarded: false });
+    const text = await collectStderrText(() => _searchTraceFlushForTests());
+
+    const escaped = join(nested, SEARCH_TRACE_DIR).replace(/\n/g, "\\n");
+    expect(text).toBe(
+      `search-trace: refusing to trace ${escaped}: the trace directory must be a real directory\n`,
+    );
+    expect(text.split("\n")).toHaveLength(2);
+    expect(text).not.toContain("newline path query");
+  });
+
+  test("T5 the diagnostic carries no query text and no key bytes", async () => {
+    enable();
+    const dir = seedDir();
+    const keyBytes = Buffer.from("0123456789abcdef0123456789abcdef", "utf8");
+    seedKey(dir, keyBytes, 0o640);
+    const query = "diagnostic-query-token-3405";
+
+    const session = traceSession(query)!;
+    session.record({ returned: ["x"], abstained: false, guarded: false });
+    const text = await collectStderrText(() => _searchTraceFlushForTests());
+
+    expect(text).toBe(
+      `search-trace: refusing to trace ${join(dir, SEARCH_TRACE_KEY_FILE)}: ` +
+        "the trace file must not grant group or other access\n",
+    );
+    expect(text).not.toContain(query);
+    expect(text).not.toContain(keyBytes.toString("hex"));
+    expect(text).not.toContain(keyBytes.toString("base64"));
+  });
+
+  test("T5 a refusal met during the fallback is reported as a refusal", async () => {
+    enable();
+    const target = join(root, "switch-target");
+    writeFileSync(target, "", { mode: 0o600 });
+    let first = true;
+    _setSearchTraceWriteForTests((fd, buffer, offset, length) => {
+      if (first) {
+        first = false;
+        rmSync(join(root, SEARCH_TRACE_MARKER));
+        symlinkSync(target, join(root, SEARCH_TRACE_MARKER));
+        return 0; // a short key write: an I/O failure enters failWrite
+      }
+      return writeSync(fd, buffer as Uint8Array, offset, length);
+    });
+
+    const session = traceSession("fallback refusal")!;
+    session.record({ returned: ["x"], abstained: false, guarded: false });
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    expectRefusal(stderr, join(root, SEARCH_TRACE_MARKER), "the switch file must be a regular file");
+    expect(_searchTraceStatsForTests().refused).toBe(true);
+    expect(_searchTraceStatsForTests().stopped).toBe(true);
+  });
+
+  test("T7 a cap refusal during a marker append stops the worker and keeps the target bytes", async () => {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = "400";
+    _resetSearchTraceForTests();
+    marker();
+    const target = join(root, "query-target");
+    writeFileSync(target, "query-target-bytes", { mode: 0o600 });
+    const paths = _searchTracePathsForTests();
+    let swapped = false;
+    _setSearchTraceWriteForTests((fd, buffer, offset, length) => {
+      const n = writeSync(fd, buffer as Uint8Array, offset, length);
+      const text = Buffer.from(buffer as Uint8Array).toString();
+      if (!swapped && text.includes("\"text\"") && !text.includes("byte-cap-reached")) {
+        swapped = true;
+        rmSync(paths.queryPath);
+        symlinkSync(target, paths.queryPath);
+      }
+      return n;
+    });
+
+    const session = traceSession("cap refusal query")!;
+    for (let i = 0; i < 5; i++) {
+      session.record({ returned: [`r-${i}`], abstained: false, guarded: false });
+    }
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    expect(swapped).toBe(true);
+    expectRefusal(stderr, paths.queryPath, "the output file must not be a symbolic link");
+    expect(readFileSync(target, "utf8")).toBe("query-target-bytes");
+    const lines = parseLines(paths.linePath);
+    expect(lines[lines.length - 1].kind).toBe("cap");
+    expect(_searchTraceStatsForTests().refused).toBe(true);
+  });
+
+  test("T7 a failed first cap marker still lets the second marker land", async () => {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = "400";
+    _resetSearchTraceForTests();
+    marker();
+    let failed = false;
+    _setSearchTraceWriteForTests((fd, buffer, offset, length) => {
+      const text = Buffer.from(buffer as Uint8Array).toString();
+      if (!failed && text.includes("byte-cap-reached")) {
+        failed = true;
+        return 0;
+      }
+      return writeSync(fd, buffer as Uint8Array, offset, length);
+    });
+
+    const session = traceSession("cap first marker failure")!;
+    for (let i = 0; i < 5; i++) {
+      session.record({ returned: [`c-${i}`], abstained: false, guarded: false });
+    }
+    await _searchTraceFlushForTests();
+
+    const paths = _searchTracePathsForTests();
+    const lines = parseLines(paths.linePath);
+    const queries = parseLines(paths.queryPath);
+    expect(lines.some((l) => l.kind === "cap")).toBe(false);
+    expect(queries[queries.length - 1].kind).toBe("cap");
+    expect(_searchTraceStatsForTests().errors).toBe(1);
+    expect(_searchTraceStatsForTests().refused).toBe(false);
+  });
+
+  test("T7 a failed second cap marker leaves the first marker in place", async () => {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = "400";
+    _resetSearchTraceForTests();
+    marker();
+    let capWrites = 0;
+    _setSearchTraceWriteForTests((fd, buffer, offset, length) => {
+      const text = Buffer.from(buffer as Uint8Array).toString();
+      if (text.includes("byte-cap-reached")) {
+        capWrites += 1;
+        if (capWrites === 2) return 0;
+      }
+      return writeSync(fd, buffer as Uint8Array, offset, length);
+    });
+
+    const session = traceSession("cap second marker failure")!;
+    for (let i = 0; i < 5; i++) {
+      session.record({ returned: [`c-${i}`], abstained: false, guarded: false });
+    }
+    await _searchTraceFlushForTests();
+
+    const paths = _searchTracePathsForTests();
+    const lines = parseLines(paths.linePath);
+    const queries = parseLines(paths.queryPath);
+    expect(lines[lines.length - 1].kind).toBe("cap");
+    expect(queries.some((l) => l.kind === "cap")).toBe(false);
+    expect(_searchTraceStatsForTests().errors).toBe(1);
+  });
+
+  test("T8 a directory at the switch is refused", async () => {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    _resetSearchTraceForTests();
+    mkdirSync(join(root, SEARCH_TRACE_MARKER));
+
+    const session = traceSession("directory switch query")!;
+    session.record({ returned: ["x"], abstained: false, guarded: false });
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    expectRefusal(stderr, join(root, SEARCH_TRACE_MARKER), "the switch file must be a regular file");
+    expect(listOrNull(join(root, SEARCH_TRACE_DIR))).toBeNull();
+  });
+
+  test("T8 a switch replaced by a link between two entries stops the second entry", async () => {
+    enable();
+    const target = join(root, "switch-target");
+    writeFileSync(target, "", { mode: 0o600 });
+    let swapped = false;
+    _setSearchTraceWriteForTests((fd, buffer, offset, length) => {
+      const n = writeSync(fd, buffer as Uint8Array, offset, length);
+      const text = Buffer.from(buffer as Uint8Array).toString();
+      if (!swapped && text.includes("\"text\"")) {
+        swapped = true;
+        rmSync(join(root, SEARCH_TRACE_MARKER));
+        symlinkSync(target, join(root, SEARCH_TRACE_MARKER));
+      }
+      return n;
+    });
+
+    const session = traceSession("switch mid flush")!;
+    session.record({ returned: ["first"], abstained: false, guarded: false });
+    session.record({ returned: ["second"], abstained: false, guarded: false });
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    const paths = _searchTracePathsForTests();
+    expect(parseLines(paths.linePath)).toHaveLength(1);
+    expect(parseLines(paths.queryPath)).toHaveLength(1);
+    expectRefusal(stderr, join(root, SEARCH_TRACE_MARKER), "the switch file must be a regular file");
+  });
+
+  test("T9 a directory that appears before the mkdir lets the worker write normally", async () => {
+    enable();
+    _setSearchTraceMkdirForTests((path) => {
+      // A second worker creates the directory first; this worker's mkdir meets EEXIST.
+      mkdirSync(path, { mode: 0o700 });
+      mkdirSync(path, { mode: 0o700 });
+    });
+
+    const session = traceSession("race directory")!;
+    session.record({ returned: ["first"], abstained: false, guarded: false });
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    expect(stderr).toEqual([]);
+    const stats = _searchTraceStatsForTests();
+    expect(stats.refused).toBe(false);
+    expect(stats.errors).toBe(0);
+    const lines = parseLines(_searchTracePathsForTests().linePath);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].returned).toEqual(["first"]);
+  });
+
+  test("T9 a link that appears before the mkdir is refused and its target is untouched", async () => {
+    enable();
+    const target = join(root, "race-target");
+    mkdirSync(target, { mode: 0o700 });
+    chmodSync(target, 0o700);
+    _setSearchTraceMkdirForTests((path) => {
+      // Another worker's directory is a link; this worker's mkdir meets EEXIST.
+      symlinkSync(target, path, "dir");
+      mkdirSync(path, { mode: 0o700 });
+    });
+
+    const session = traceSession("race link")!;
+    session.record({ returned: ["first"], abstained: false, guarded: false });
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    expectRefusal(stderr, join(root, SEARCH_TRACE_DIR), "the trace directory must be a real directory");
+    expect(readdirSync(target)).toEqual([]);
+    expect(_searchTraceStatsForTests().refused).toBe(true);
+  });
+
+  test("C1 a fallback that reads a directory at the line path is a refusal, not a silent return", async () => {
+    enable();
+    const dir = seedDir();
+    seedKey(dir);
+    const first = traceSession("c1 first")!;
+    first.record({ returned: ["one"], abstained: false, guarded: false });
+    await _searchTraceFlushForTests();
+    const paths = _searchTracePathsForTests();
+    let failed = false;
+    _setSearchTraceWriteForTests((fd, buffer, offset, length) => {
+      if (!failed) {
+        failed = true;
+        // Enter failWrite with a directory where the created line file was.
+        rmSync(paths.linePath);
+        mkdirSync(paths.linePath, { mode: 0o700 });
+        return 0;
+      }
+      return writeSync(fd, buffer as Uint8Array, offset, length);
+    });
+
+    const session = traceSession("c1 second")!;
+    session.record({ returned: ["two"], abstained: false, guarded: false });
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    expectRefusal(stderr, paths.linePath, "the trace file must be a regular file");
+    expect(_searchTraceStatsForTests().refused).toBe(true);
+  });
+
+  test("C5 a platform without the owner check refuses the first flush", async () => {
+    enable();
+    const dir = seedDir();
+    seedKey(dir);
+    const real = process.getuid;
+    const session = traceSession("platform checks")!;
+    session.record({ returned: ["x"], abstained: false, guarded: false });
+    const stderr = await collectStderr(async () => {
+      process.getuid = undefined as unknown as typeof process.getuid;
+      try {
+        await _searchTraceFlushForTests();
+      } finally {
+        process.getuid = real;
+      }
+    });
+
+    expectRefusal(stderr, join(root, SEARCH_TRACE_DIR), "link and owner checks unavailable on this platform");
+    expect(_searchTraceStatsForTests().refused).toBe(true);
   });
 });
