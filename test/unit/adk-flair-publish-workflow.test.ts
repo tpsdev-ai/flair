@@ -243,6 +243,38 @@ printf "sleep %s\\n" "$1" >> "$TRACE"
     expect(text).toContain("after 20 lookups");
   });
 
+  test("PyPI verification: a lookup that succeeds but does not list a file yet waits 15 s before each retry", () => {
+    // The default-bound test above covers a failed lookup. Here PyPI answers and lists only the sdist, so the wheel is
+    // "not listed yet": that path must sleep the same 15 s between lookups.
+    const cwd = tempDir("flair-adk-pypi-unlisted-");
+    const dist = join(cwd, "packages/adk-flair/dist");
+    mkdirSync(dist, { recursive: true });
+    const names = ["adk_flair-0.59.0-py3-none-any.whl", "adk_flair-0.59.0.tar.gz"];
+    for (const name of names) writeFileSync(join(dist, name), `built ${name}`);
+    const sdist = { filename: names[1], digests: { sha256: createHash("sha256").update(`built ${names[1]}`).digest("hex") } };
+    writeFileSync(join(cwd, "body.json"), JSON.stringify({ urls: [sdist] }));
+    const trace = join(cwd, "trace");
+    writeFileSync(join(cwd, "curl"), `#!/bin/bash
+printf "lookup\\n" >> "$TRACE"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--output" ]; then cp "$BODY" "$2"; shift; fi
+  shift
+done
+exit 0
+`, { mode: 0o755 });
+    writeFileSync(join(cwd, "sleep"), `#!/bin/bash
+printf "sleep %s\\n" "$1" >> "$TRACE"
+`, { mode: 0o755 });
+    const env: Record<string, string | undefined> = { ...process.env, PATH: `${cwd}:${process.env.PATH}`, VERSION: "0.59.0", RUNNER_TEMP: cwd, TRACE: trace, BODY: join(cwd, "body.json") };
+    delete env.PYPI_VERIFY_ATTEMPTS;
+    delete env.PYPI_VERIFY_INTERVAL;
+    const result = spawnSync("bash", [shellScript(verify.run!)], { cwd, encoding: "utf8", env });
+    const text = result.stdout + result.stderr;
+    expect(result.status, text).toBe(1);
+    expect(readFileSync(trace, "utf8"), text).toBe("lookup\n" + "sleep 15\nlookup\n".repeat(19));
+    expect(text).toContain(`::error::Missing PyPI file: ${names[0]} after 20 lookups.`);
+  });
+
   // The step retries a lookup and a not-yet-listed file (PyPI's JSON API lags uploads); the tests run it with two
   // attempts and no sleep, and count lookups: a mismatch or a lookup body that is not JSON must fail on the first one.
   const expectedLookups = { "complete": 1, "listed on retry": 2, "missing wheel": 2, "missing sdist": 2, "wheel mismatch": 1, "sdist mismatch": 1, "sdist mismatch, wheel unlisted": 1, "lookup error": 2, "HTTP error": 2, "invalid JSON": 1, "two local wheels": 0 } as const;
