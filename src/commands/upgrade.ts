@@ -36,6 +36,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, rea
 
 import { join, resolve, sep } from "node:path";
 import { createTar } from "../lib/tar-limits.js";
+import { SEARCH_TRACE_DIR, SEARCH_TRACE_MARKER } from "../lib/search-trace-names.js";
 
 // The status set is defined ONCE in src/lib/upgrade-status.ts and shared with
 // src/cli.ts (flair#1778) — this module never imports src/cli.ts, so the set
@@ -566,6 +567,11 @@ export async function createDataSnapshot(
   const resolvedDataDir = realpathSync(resolve(dataDir));
 
   const filter = (entryPath: string): boolean => {
+    // The search trace is a separate directory plus its switch file at the data
+    // directory root; neither belongs in a restorable snapshot.
+    const relative = entryPath === "." ? "." : entryPath.replace(/^\.\//, "");
+    if (relative === SEARCH_TRACE_MARKER) return false;
+    if (relative === SEARCH_TRACE_DIR || relative.startsWith(`${SEARCH_TRACE_DIR}/`)) return false;
     // entryPath is relative to `cwd` (dataDir) per tar's create() contract.
     const abs = resolve(resolvedDataDir, entryPath);
     let st;
