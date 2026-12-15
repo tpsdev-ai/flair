@@ -608,33 +608,67 @@ test.skipIf(POSIX_ONLY)("status warns for a 127/8 host outside 127.0.0/24, its I
   }
 }, 180_000);
 
-test.skipIf(POSIX_ONLY)("the printed chmod remedy names the same file for format, separator, multibyte, quote and backslash key names", async () => {
-  const cases = [
-    { id: "agent-\u202e-rev", label: "format character U+202E" },
-    { id: "agent-\u2028-line", label: "multibyte line separator U+2028" },
-    { id: "agent-\u2029-para", label: "multibyte paragraph separator U+2029" },
-    { id: "agent-\u0001-q'\\b", label: "control character with a quote and a backslash" },
-    { id: "agent-'quote", label: "quote" },
-    { id: "agent-\\back", label: "backslash" },
-  ];
+test.skipIf(POSIX_ONLY)("plain and deep status warn for foo.localhost, 0.0.0.0, [::] and [::ffff:0:0]", async () => {
+  const home = makeHome("local-destinations");
+  const key = writeKey(home, "agent-a", 0o644);
+  for (const base of [
+    "http://foo.localhost:19999",
+    "http://0.0.0.0:19999",
+    "http://[::]:19999",
+    "http://[::ffff:0:0]:19999",
+  ]) {
+    for (const tail of [[], ["deep"]]) {
+      const { output } = await runCli(["status", "--url", base, ...tail], home);
+      expect({ base, tail, warned: output.includes(`agent key file ${key} has mode 0644`) })
+        .toEqual({ base, tail, warned: true });
+    }
+  }
+}, 300_000);
+
+const remedyCases = [
+  { id: "agent-\u202e-rev", label: "format character U+202E" },
+  { id: "agent-\u2028-line", label: "multibyte line separator U+2028" },
+  { id: "agent-\u2029-para", label: "multibyte paragraph separator U+2029" },
+  { id: "agent-\u0001-q'\\b", label: "control character with a quote and a backslash" },
+  { id: "agent-'quote", label: "quote" },
+  { id: "agent-\\back", label: "backslash" },
+  // APFS refuses a file name containing an unassigned code point (EILSEQ, errno 92), so no key file on macOS
+  // can carry one. The case runs where the filesystem stores the name's bytes as given (Linux CI). U+FDD0 is a
+  // noncharacter, so it stays unassigned in every Unicode version.
+  ...(process.platform === "darwin" ? [] : [{ id: "agent-\ufdd0a-cn", label: "unassigned code point U+FDD0" }]),
+];
+
+async function checkRemedies(shell: "bash" | "zsh", cases: typeof remedyCases) {
+  const [executable, ...flags] = shell === "zsh" ? ["/bin/zsh", "-f", "-c"] : ["bash", "-c"];
   for (const [index, { id, label }] of cases.entries()) {
-    const home = makeHome(`remedy-case-${index}`);
+    const home = makeHome(`remedy-${shell}-${index}`);
     const key = writeKey(home, id, 0o644);
     const { output } = await runCli(["status", "--url", "http://127.0.0.1:9"], home);
     const match = output.match(/chmod 600 [^\n]*/);
     expect({ label, found: match !== null }).toEqual({ label, found: true });
     const command = match![0].replace(/\u001b\[[0-9;]*m/g, "").trim();
-    const remedy = spawnSync("bash", ["-c", 'eval "$FLAIR_KEY_MODE_REMEDY_3187"'], {
+    const remedy = spawnSync(executable, [...flags, 'eval "$FLAIR_KEY_MODE_REMEDY_3187"'], {
       cwd: scratch,
       encoding: "utf8",
       timeout: 10_000,
       env: {
         ...process.env,
         FLAIR_KEY_MODE_REMEDY_3187: command,
-        FLAIR_TEST_ALLOW_BUN_HARPER: "Exercise the printed key-mode chmod remedy through bash",
+        FLAIR_TEST_ALLOW_BUN_HARPER: `Exercise the printed key-mode chmod remedy through ${shell}`,
       },
     });
     expect({ label, status: remedy.status, stderr: remedy.stderr }).toEqual({ label, status: 0, stderr: "" });
     expect({ label, mode: statSync(key).mode & 0o777 }).toEqual({ label, mode: 0o600 });
   }
-}, 180_000);
+}
+
+test.skipIf(POSIX_ONLY)("the printed chmod remedy names the same file for format, separator, unassigned, multibyte, quote and backslash key names", async () => {
+  await checkRemedies("bash", remedyCases);
+}, 300_000);
+
+test.skipIf(process.platform !== "darwin")("zsh applies the printed chmod remedy to the control-character key and the remedy matrix", async () => {
+  await checkRemedies("zsh", [
+    { id: "agent-\u001b-a", label: "control character U+001B" },
+    ...remedyCases,
+  ]);
+}, 360_000);
