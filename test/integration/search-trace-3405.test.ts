@@ -9,6 +9,7 @@
  * embedding provider for one, and boot registers it).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { closeSync, fstatSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -582,4 +583,43 @@ describe("flair#3405 — search trace on a real Harper", () => {
     await flushTrace();
     expect(traceSnapshot()).toEqual(before);
   }, 90_000);
+
+  test("the recompute script matches every mcp and rest line this suite wrote", async () => {
+    putMarker(true);
+    await flushTrace();
+    const result = spawnSync(
+      process.execPath,
+      [join(REPO_ROOT, "scripts", "search-trace-recompute.mjs"), traceDir()],
+      { encoding: "utf8", timeout: 60_000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: "" });
+    const raw = (result.stdout ?? "").split("\n").find((l) => l.startsWith("SUMMARY "));
+    expect(raw).toBeTruthy();
+    const counts = JSON.parse(raw!.slice("SUMMARY ".length));
+    expect(counts.mismatches).toBe(0);
+    // Recount the flushed line files the script read.
+    const records: any[] = [];
+    for (const file of lineFiles()) {
+      const text = readFileSync(join(traceDir(), file), "utf8");
+      for (const row of text.split("\n")) {
+        if (row.trim() === "") continue;
+        records.push(JSON.parse(row));
+      }
+    }
+    expect(counts.lines).toBe(records.length);
+    expect(counts.unparseable).toBe(0);
+    expect(counts.markers).toBe(records.filter((row) => typeof row.kind === "string").length);
+    expect(counts.skipped.skill).toBe(records.filter((row) => row.path === "skill").length);
+    expect(counts.compared).toBe(
+      records.filter(
+        (row) =>
+          (row.path === "mcp" || row.path === "rest") &&
+          row.abstained === false &&
+          row.guarded === false,
+      ).length,
+    );
+    expect(counts.comparedByPath.mcp).toBeGreaterThan(0);
+    expect(counts.comparedByPath.rest).toBeGreaterThan(0);
+  }, 120_000);
 });
