@@ -524,7 +524,7 @@ test.skipIf(POSIX_ONLY)("the printed chmod remedy runs for a relative key path t
   expect(statSync(key).mode & 0o777).toBe(0o600);
 }, 60_000);
 
-test.skipIf(POSIX_ONLY)("status warns for every loopback address and for no other host", async () => {
+test.skipIf(POSIX_ONLY)("status warns for 127.0.0.2, an IPv4-mapped loopback URL and localhost, and not for 10.0.0.1 or a 127-prefixed DNS name", async () => {
   const home = makeHome("loopback-range");
   const key = writeKey(home, "agent-a", 0o644);
   for (const base of ["http://127.0.0.2:19999", "http://[::ffff:127.0.0.1]:19999", "http://LOCALHOST.:19999"]) {
@@ -542,7 +542,7 @@ test.skipIf(POSIX_ONLY)("status warns for every loopback address and for no othe
   }
 }, 180_000);
 
-test.skipIf(POSIX_ONLY)("a control character in a key name prints escaped in every human branch", async () => {
+test.skipIf(POSIX_ONLY)("a control character in a key name prints escaped in the changed status and doctor branches", async () => {
   const rawName = "agent-\u001b-a.key";
   const shownName = "agent-\\u{1b}-a.key";
   const home = makeHome("escaped-key-name");

@@ -1,2 +1,2 @@
-- **The agent-key mode warning covers every loopback address, and every branch that prints a key path terminal-escapes it.**
+- **The agent-key mode warning covers every loopback address, and the status and doctor branches that print key paths terminal-escape them.**
   `flair status` (plain and deep) treats all of `127.0.0.0/8`, `::1` with its IPv4-mapped forms, and `localhost` as local, so a wide key file is reported for those targets as it is for `127.0.0.1`. The unreachable-server output of plain and deep status, and `flair doctor`'s key-directory and key-mode findings, escape key paths as the healthy output already did. The printed `chmod 600` remedy still names the same file, using `$'...'` quoting when a name contains a control character.
