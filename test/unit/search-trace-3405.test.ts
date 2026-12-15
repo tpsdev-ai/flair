@@ -1,11 +1,9 @@
 /**
  * flair#3405 slice 1 — the search trace writer's own contract.
  *
- * The writer is the piece that must never touch the search: `record()` is
- * synchronous, appends run in a deferred callback, the buffer is bounded, the
- * byte cap bounds trace entries, and a write error stops tracing in that worker
- * without throwing. The real-Harper identity/path tests live in
- * test/integration/search-trace-3405.
+ * These tests cover synchronous queueing, deferred appends, entry capacity and
+ * worker-local write failures. Real-Harper path coverage lives in
+ * test/integration/search-trace-3405.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
@@ -162,7 +160,7 @@ describe("flair#3405 — search trace availability", () => {
 });
 
 describe("flair#3405 — search trace writer", () => {
-  test("writes one line with the documented fields and the query text only in the query file", async () => {
+  test("writes the documented fields and stores this fixture's distinctive query token separately", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();
@@ -206,7 +204,7 @@ describe("flair#3405 — search trace writer", () => {
     expect(qEntry.queryTruncated).toBe(false);
   });
 
-  test("a full buffer drops a line and records the drop count in the file", async () => {
+  test("one overflow reports one drop in memory and on disk", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();
@@ -223,7 +221,7 @@ describe("flair#3405 — search trace writer", () => {
     expect(dropMarkers[0].dropped).toBe(1);
   });
 
-  test("the byte cap writes exactly one final marker line and stops writing", async () => {
+  test("after a fitting pair, overflow produces one terminal marker per file and stops writing", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = "400";
     _resetSearchTraceForTests();
@@ -291,6 +289,7 @@ describe("flair#3405 — search trace writer", () => {
     const after = _searchTraceStatsForTests();
     session.record({ returned: [], abstained: false, guarded: false });
     expect(_searchTraceStatsForTests().errors).toBe(after.errors);
+    expect(_searchTraceStatsForTests().pending).toBe(0);
   });
 
   test("an existing key that is not 32 bytes stops tracing and is left untouched", async () => {
@@ -329,7 +328,7 @@ describe("flair#3405 — search trace writer", () => {
     expect(lines.filter((l) => l.kind === undefined)).toEqual([]);
   });
 
-  test("a writer that loses the key race reads the published key and both writers use it", async () => {
+  test("a losing writer and a subsequent reader use the simulated publisher's key", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();
@@ -355,12 +354,12 @@ describe("flair#3405 — search trace writer", () => {
     const loserLine = parseLines(loserPaths.linePath)[0]!;
     expect(loserLine.qh).toBe(createHmac("sha256", published).update("loser query").digest("hex"));
 
-    // A writer that started first owns the same per-worker file names; move its
-    // files aside so the second writer below creates its own.
+    // Move the losing writer's files aside because the next writer's estimated
+    // start time may coincide.
     renameSync(loserPaths.linePath, join(root, SEARCH_TRACE_DIR, "loser.jsonl"));
     renameSync(loserPaths.queryPath, join(root, SEARCH_TRACE_DIR, "loser.query.jsonl"));
 
-    // The other writer reads the same published key and writes its own pair.
+    // A subsequent reader uses the published key.
     _setSearchTraceWriteForTests(null);
     _resetSearchTraceForTests();
     const winner = traceSession("winner query")!;
@@ -396,7 +395,7 @@ describe("flair#3405 — search trace writer", () => {
     expect(queries.length).toBe(1);
   });
 
-  test("a line that would exceed the cap first writes the cap marker to both files", async () => {
+  test("a line that would exceed the remaining capacity triggers the cap marker to both files", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = "700";
     _resetSearchTraceForTests();
@@ -426,7 +425,7 @@ describe("flair#3405 — search trace writer", () => {
     expect(nonMarkerBytes(readOrNull(paths.queryPath) ?? "")).toBeLessThanOrEqual(cap);
   });
 
-  test("a query entry that would exceed the cap first writes the cap marker to both files", async () => {
+  test("a query entry that would exceed the remaining capacity triggers the cap marker to both files", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = "3000";
     _resetSearchTraceForTests();
@@ -586,7 +585,7 @@ describe("flair#3405 — search trace writer", () => {
     expect(_searchTraceStatsForTests().stopped).toBe(true);
   });
 
-  test("a partial second pair leaves the first pair and the error marker as whole lines", async () => {
+  test.each([false, true])("a short second line (rollback fails = %s)", async (failRollback) => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();
@@ -595,12 +594,12 @@ describe("flair#3405 — search trace writer", () => {
       calls += 1;
       // key, line 1, query 1, then a short write on line 2.
       if (calls === 4) {
-        const part = length - 17;
+        const part = failRollback ? 1 : length - 17;
         writeSync(fd, buffer as Uint8Array, offset, part);
         return part;
       }
       return writeSync(fd, buffer as Uint8Array, offset, length);
-    });
+    }, failRollback ? () => { throw new Error("truncate failed"); } : undefined);
 
     const session = traceSession("partial pair query")!;
     session.record({ returned: ["first"], abstained: false, guarded: false });
@@ -608,6 +607,15 @@ describe("flair#3405 — search trace writer", () => {
     await _searchTraceFlushForTests();
 
     const paths = _searchTracePathsForTests();
+    if (failRollback) {
+      const [first, ...tail] = readFileSync(paths.linePath, "utf8").split("\n");
+      expect(JSON.parse(first!).returned).toEqual(["first"]);
+      expect(tail).toEqual(["{"]);
+      expect(_searchTraceStatsForTests()).toMatchObject({
+        errors: 1, stopped: true, pending: 0,
+      });
+      return;
+    }
     // Every complete line parses: the first pair, then the error marker alone.
     const lines = parseLines(paths.linePath);
     expect(lines.length).toBe(2);
@@ -621,7 +629,7 @@ describe("flair#3405 — search trace writer", () => {
     expect(_searchTraceStatsForTests().errors).toBe(1);
   });
 
-  test("a dropped batch records the number of entries dropped", async () => {
+  test("three overflows retain a full batch and report three drops", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();
@@ -632,12 +640,16 @@ describe("flair#3405 — search trace writer", () => {
     for (let i = 0; i < 3; i++) {
       session.record({ returned: [], abstained: false, guarded: false });
     }
+    expect(_searchTraceStatsForTests().pending).toBe(SEARCH_TRACE_BUFFER_MAX);
     expect(_searchTraceStatsForTests().dropped).toBe(3);
     await _searchTraceFlushForTests();
     const paths = _searchTracePathsForTests();
     const markerLine = parseLines(paths.linePath).find((l) => l.kind === "dropped");
     expect(markerLine).toBeTruthy();
     expect(markerLine.dropped).toBe(3);
+    expect(parseLines(paths.linePath).filter(l => l.kind === undefined))
+      .toHaveLength(SEARCH_TRACE_BUFFER_MAX);
+    expect(parseLines(paths.queryPath)).toHaveLength(SEARCH_TRACE_BUFFER_MAX);
   });
 
   test("a failed cap-marker line write is counted and leaves no pending work", async () => {
@@ -690,20 +702,23 @@ describe("flair#3405 — search trace writer", () => {
     expect(_searchTraceStatsForTests().pending).toBe(0);
   });
 
-  test("with the marker removed, record() queues nothing and no file or key is created", async () => {
+  test("marker removal blocks another record and discards queued work before file creation", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();
     const session = traceSession("queued then unmarked")!;
+    session.record({ returned: [], abstained: false, guarded: false });
+    expect(_searchTraceStatsForTests().pending).toBe(1);
     renameSync(join(root, SEARCH_TRACE_MARKER), join(root, "moved.on"));
     session.record({ returned: ["late"], abstained: false, guarded: false });
-    expect(_searchTraceStatsForTests().pending).toBe(0);
+    expect(_searchTraceStatsForTests().pending).toBe(1);
 
     await _searchTraceFlushForTests();
-    expect(listOrNull(join(root, SEARCH_TRACE_DIR))).toBeNull();
+    expect(_searchTraceStatsForTests().pending).toBe(0);
+    expect(readdirSync(root)).toEqual(["moved.on"]);
   });
 
-  test("two worker ids write distinct basenames that each carry their id", async () => {
+  test("two supplied worker IDs appear in distinct line and query basenames", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();

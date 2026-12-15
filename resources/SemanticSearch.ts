@@ -302,12 +302,9 @@ export class SemanticSearch extends Resource {
     // neither signal would return its unranked corpus listing.
     const emptySignal = Boolean(spaceGuardVerdict && !q);
 
-    // Opt-in search trace (flair#3405): only a non-admin, agent-scoped search
-    // with a non-empty query is traced. It is prepared here, after the explain
-    // and empty-signal decisions, and its query text is converted inside a try:
-    // an absent query (and 0/false, which retrieval also treats as absent) is
-    // not traced, and a value that cannot be converted to text is skipped
-    // rather than allowed to change the search.
+    // Trace setup follows the explain and empty-signal decisions. It requires a
+    // non-admin agent, a truthy query and nonempty text. A failed trace-only
+    // conversion skips tracing.
     const tracePath: "mcp" | "rest" | "skill" = (() => {
       const p = (this as any).getContext?.()?.request?.tpsTracePath;
       return p === "mcp" || p === "skill" ? p : "rest";

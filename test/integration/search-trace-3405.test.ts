@@ -96,9 +96,7 @@ function traceDir(): string {
 function listTraceDir(): string[] | null {
   try {
     return readdirSync(traceDir());
-  } catch {
-    return null;
-  }
+  } catch (err: any) { if (err?.code === "ENOENT") return null; throw err; }
 }
 
 function lineFiles(): string[] {
@@ -169,14 +167,12 @@ async function clearHitStats(): Promise<void> {
   const rows = Array.isArray(count.body) ? count.body : [];
   // A missing row is a failed read, not a zero.
   expect(rows.length).toBe(1);
-  expect(Number(rows[0]?.n)).toBe(0);
+  expect([0, "0"]).toContain(rows[0]?.n);
 }
 
 /**
- * Byte snapshot of every trace file present. Call it after `flushTrace()`: the
- * flush helper awaits the current writer's own flush, not every callback that
- * writer may still have scheduled. A file that cannot be read is a failed read,
- * not an unchanged one, so it throws.
+ * Snapshot the JSONL files after flushing the current writer. An absent directory
+ * gives an empty snapshot. Other enumeration and file-read errors propagate.
  */
 function traceSnapshot(): Record<string, string> {
   const out: Record<string, string> = {};
@@ -207,7 +203,7 @@ function putMarker(present: boolean): void {
   const path = join(harper.installDir, MARKER);
   if (present) writeFileSync(path, "");
   else {
-    try { rmSync(path); } catch { /* already absent */ }
+    rmSync(path, { force: true });
   }
 }
 
@@ -305,7 +301,7 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(listTraceDir()).toBeNull();
   }, 60_000);
 
-  test("writing: results are byte-identical and one line carries the documented fields", async () => {
+  test("this BM25-only REST response is byte-identical with the marker off and on", async () => {
     const ids: string[] = (JSON.parse(offText).results ?? []).map((r: any) => r.id);
     expect(ids.length).toBeGreaterThan(0);
     // Reset the hit-stat overlay so the second response is compared on the same
@@ -520,8 +516,8 @@ describe("flair#3405 — search trace on a real Harper", () => {
       expect("text" in line).toBe(false);
       expect("q" in line).toBe(false);
     }
-    // The line file never carries the query text. A caller's raw `filters`
-    // values can repeat text the caller passed, so this is about this request.
+    // The line omits the query field. Raw filters can repeat query text. This
+    // fixture's token is absent.
     expect(lineText).not.toContain(TOKEN);
     expect(lineText).not.toContain(CONTENT_A);
     expect(lineText).not.toContain(CONTENT_B);
@@ -548,7 +544,8 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(written.length).toBe(1);
   }, 60_000);
 
-  test("unscoped, admin and empty-query searches write nothing", async () => {
+  test("unscoped, admin and empty-query searches leave the JSONL snapshot unchanged", async () => {
+    putMarker(true);
     await flushTrace();
     const before = traceSnapshot();
 
@@ -569,7 +566,8 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(traceSnapshot()).toEqual(before);
   }, 90_000);
 
-  test("a bootstrap that retrieves a matching task writes nothing", async () => {
+  test("bootstrap returns the matching teammate finding and leaves the JSONL snapshot unchanged", async () => {
+    putMarker(true);
     await flushTrace();
     const before = traceSnapshot();
     const bootstrap = await fleet("bootstrapViaMcp", {
@@ -577,12 +575,9 @@ describe("flair#3405 — search trace on a real Harper", () => {
       args: { currentTask: `${TOKEN} release notes`, maxTokens: 4000 },
     });
     expect(bootstrap.ok, `bootstrap failed: ${JSON.stringify(bootstrap).slice(0, 300)}`).toBe(true);
-    // Retrieval happened: the matching teammate finding is in the payload.
-    const findings: any[] = Array.isArray(bootstrap.value?.teammateFindings) ? bootstrap.value.teammateFindings : [];
-    const relevant: any[] = Array.isArray(bootstrap.value?.sections?.relevant) ? bootstrap.value.sections.relevant : [];
-    const findingIds = [...findings, ...relevant].map((f: any) => f?.id);
-    expect(findingIds.length).toBeGreaterThan(0);
-    expect(findingIds).toContain(keepId);
+    // The matching teammate finding witnesses task retrieval.
+    expect(bootstrap.value.teammateFindings.map((f: any) => f.id))
+      .toContain(keepId);
 
     await flushTrace();
     expect(traceSnapshot()).toEqual(before);

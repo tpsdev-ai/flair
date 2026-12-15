@@ -11,12 +11,13 @@
  * omits the query field; the query text goes to the separate query file, keyed
  * by the same `qh`.
  *
- * The byte cap (read once per flush) bounds trace entries: entries stay within
- * the cap; one final marker line may follow. Appends run synchronously in a
+ * The writer checks both files against an entry-byte cap before admitting a
+ * pair. A terminal marker may exceed that cap. Appends run synchronously in a
  * deferred callback, and `record()` only checks the marker and queues the
  * entry: the initiating search does not await its own writes, though that
- * deferred synchronous work can still occupy the worker. A full buffer drops
- * the line and records the drop marker on the next flush that has room for it.
+ * deferred synchronous work can still occupy the worker. A full buffer counts
+ * dropped entries. Reporting the count requires tracing to remain enabled,
+ * sufficient space and a successful write.
  * A write error is counted and stops tracing in that worker only.
  */
 import { createHmac, randomBytes } from "node:crypto";
@@ -46,7 +47,7 @@ export const SEARCH_TRACE_MAX_BYTES_ENV = "FLAIR_SEARCH_TRACE_MAX_BYTES";
 export const QUERY_TEXT_MAX_CHARS = 8000;
 /** Bounded in-memory buffer, in lines, per worker. */
 export const SEARCH_TRACE_BUFFER_MAX = 1000;
-/** Per-file byte cap, read per flush; an env override exists for tests. */
+/** Default entry-byte cap per file. */
 export const SEARCH_TRACE_DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 
 export interface TraceLegEntry {
@@ -114,6 +115,7 @@ type WriteFn = (fd: number, buffer: Uint8Array, offset: number, length: number) 
 let availableCache: boolean | undefined;
 let writer: TraceWriter | null = null;
 let writeTo: WriteFn = writeSync;
+let truncateFile = ftruncateSync;
 // Test-only: a second worker's id without a second worker (see B6's basename
 // test). Null means the real `node:worker_threads` id.
 let workerIdOverride: number | null = null;
@@ -192,12 +194,12 @@ function ensureDir(w: TraceWriter): void {
   mkdirSync(join(searchTraceDataDir(), SEARCH_TRACE_DIR), { recursive: true, mode: 0o700 });
 }
 
-/** Restore a file to its pre-write size so a failed write leaves no fragment. */
+/** Attempt to restore the pre-write size after a failed write. */
 function truncateTo(fd: number, size: number): void {
   try {
-    ftruncateSync(fd, size);
+    truncateFile(fd, size);
   } catch {
-    // The write already failed; this recovery is counted by the caller.
+    // The caller counts the original write failure. Truncation is best-effort.
   }
 }
 
@@ -226,9 +228,8 @@ function ensureKey(w: TraceWriter): Buffer {
   try {
     existing = readFileSync(keyPath);
   } catch (err: any) {
-    // Only ENOENT proves the key absent and permits creating one. Any other
-    // read failure does not prove it is gone, so tracing stops rather than
-    // overwriting a key this writer cannot read.
+    // ENOENT permits an exclusive creation attempt. Other read failures stop
+    // tracing.
     if (err?.code !== "ENOENT") throw err;
   }
   if (existing) {
@@ -316,7 +317,7 @@ function writeCapMarker(w: TraceWriter): void {
 
 async function flush(w: TraceWriter): Promise<void> {
   if (writer !== w || w.stopped) return;
-  // Re-check on every append: deleting the marker stops writing with no restart.
+  // Check the marker before flushing and again before each logical pair.
   if (!markerPresent()) {
     w.pending.length = 0;
     w.dropped = 0;
@@ -390,6 +391,7 @@ async function flush(w: TraceWriter): Promise<void> {
     w.dropped = 0;
     if (!markerPresent()) return;
     try {
+      if (w.lineCreated && statSync(w.linePath).size !== w.lineBytes) return;
       ensureDir(w);
       const data = markerLine("error", { marker: "write-error" });
       w.lineBytes += appendFile(w, w.linePath, w.lineCreated, data);
@@ -452,8 +454,12 @@ export function _resetSearchTraceForTests(): void {
 }
 
 /** Test-only: replace the write primitive (inject short writes and failures). */
-export function _setSearchTraceWriteForTests(fn: WriteFn | null): void {
+export function _setSearchTraceWriteForTests(
+  fn: WriteFn | null,
+  truncate = ftruncateSync,
+): void {
   writeTo = fn ?? writeSync;
+  truncateFile = truncate;
 }
 
 /** Test-only: stand in for a different worker id in the trace file basenames. */
@@ -482,7 +488,7 @@ export function _searchTraceStatsForTests(): {
   };
 }
 
-/** Test-only: the exact paths the current worker will write. */
+/** Test-only: the current writer's configured output paths. */
 export function _searchTracePathsForTests(): { linePath: string; queryPath: string } {
   const w = getWriter();
   return { linePath: w.linePath, queryPath: w.queryPath };

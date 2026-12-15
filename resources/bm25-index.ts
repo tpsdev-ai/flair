@@ -97,9 +97,11 @@ export const SUPPORTED_SCOPE_ATTRS = [
 // filterable via `conditions[]` (they have their own parameters).
 export const TEMPORAL_ATTRS = ["createdAt", "expiresAt", "validFrom", "validTo"] as const;
 
-// Attributes stored for the trace's observation only: never filterable, never
-// scored. `updatedAt` is the version of the row the index admitted, so a
-// lexical observation reports the version that produced it.
+// The index retains `updatedAt` for observation. Supported `conditions` and the
+// scoring formula exclude it. An explicit `isAllowed` predicate receives the
+// metadata.
+// `updatedAt` is the version of the row the index admitted, so a lexical
+// observation reports the version that produced it.
 const OBSERVATION_ATTRS = ["updatedAt"] as const;
 
 /** The `select` a corpus scan needs in order to feed this index. */

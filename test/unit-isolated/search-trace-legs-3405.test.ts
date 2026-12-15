@@ -4,9 +4,9 @@
  *
  * unit-isolated because the `harper` module and the embeddings provider are
  * mocked process-wide (flair#691). The real-Harper path lives in
- * test/integration/search-trace-3405.test.ts; these tests own the branches that
- * a bm25-only instance cannot reach: the vector leg, abstention, and a
- * non-uniform embedding-space verdict.
+ * test/integration/search-trace-3405.test.ts; These fixtures exercise vector
+ * retrieval, a positive abstention verdict and a non-uniform embedding-space
+ * verdict.
  */
 import { afterEach, describe, expect, it, mock } from "bun:test";
 import { createHmac } from "node:crypto";
@@ -207,11 +207,11 @@ async function waitForTraceLine(timeoutMs = 3000): Promise<any> {
       const real = lines.filter((line) => line.kind === undefined);
       if (real.length > 0) return real[real.length - 1];
     } catch {
-      // not written yet
+      // No usable line was obtained on this attempt.
     }
     await new Promise((r) => setTimeout(r, 10));
   }
-  throw new Error("no trace line was written");
+  throw new Error("no usable trace line was read");
 }
 
 /** Complete trace lines and query entries in this worker's files. */
@@ -373,14 +373,14 @@ async function searchOutcome(enable: boolean, body: any, seed = true): Promise<M
   setupTrace(enable);
   try {
     const value = await makeSearch({ tpsAgent: AGENT }).post(body);
-    return { kind: "response", status: 200, body: value, pending: _searchTraceStatsForTests().pending };
+    return { kind: "response", status: 200 /* synthetic for every non-throwing call */, body: value, pending: _searchTraceStatsForTests().pending };
   } catch {
     return { kind: "threw", pending: _searchTraceStatsForTests().pending };
   }
 }
 
-describe("flair#3405 — tracing does not change a search response", () => {
-  it("returns what the search returns with tracing off and on, for absent, non-numeric and explain queries", async () => {
+describe("flair#3405 — trace-on and trace-off query fixture outcomes", () => {
+  it("compares zero, false, non-convertible and explain query outcomes", async () => {
     const weird: any = Object.create(null);
     const since = "2020-01-01T00:00:00.000Z";
 
@@ -397,8 +397,8 @@ describe("flair#3405 — tracing does not change a search response", () => {
       expect(listTraceDir()).toBeNull();
     }
 
-    // A non-convertible q with `since` fails retrieval on main too; tracing
-    // must neither change that nor convert the query on its own account.
+    // This hybrid fixture compares the outcome kind when conversion fails. Trace
+    // preparation catches its own conversion error.
     const plainOff = await searchOutcome(false, { q: weird, since, limit: 5 });
     const plainOn = await searchOutcome(true, { q: weird, since, limit: 5 });
     expect(plainOn.pending).toBe(0);
@@ -502,7 +502,7 @@ describe("flair#3405 — each leg reports its own updatedAt", () => {
     expect(legs.bm25.find((e: any) => e.id === "mem-same")).toEqual({ id: "mem-same", updatedAt: V2 });
   });
 
-  it("the indexed lexical leg records the version the index holds, not the vector leg's copy", async () => {
+  it("indexed hybrid retrieval reports the lexical version separately from the vector and fused versions", async () => {
     reset();
     const V1 = "2026-05-01T00:00:00.000Z";
     const V2 = "2026-05-02T00:00:00.000Z";
@@ -531,6 +531,7 @@ describe("flair#3405 — each leg reports its own updatedAt", () => {
 
     expect(legs.vector.find((e: any) => e.id === "mem-same")).toEqual({ id: "mem-same", updatedAt: V1 });
     expect(legs.bm25.find((e: any) => e.id === "mem-same")).toEqual({ id: "mem-same", updatedAt: V2 });
+    expect(legs.fused).toEqual([{ id: "mem-same", updatedAt: V1 }]);
   });
 
   it("a vector-only call records the vector leg from the stored row", async () => {

@@ -462,10 +462,8 @@ export function scheduleBm25BootWarm(): void {
 
 /**
  * The lexical leg, served from the index, with the indexed row's `updatedAt`.
- * Returns NULL when the index declines, in which case the caller MUST run the
- * legacy corpus scan + buildBM25(). Null is returned for: the kill switch, a
- * failed/disabled index, and any query whose conditions the index cannot
- * reproduce exactly (see ./bm25-index.ts's `planQuery`).
+ * A disabled index, a declined query plan or a caught build or ranking failure
+ * returns null, directing the caller to the corpus scan.
  */
 export async function indexedBm25Entries(
   params: RankParams & { ctx?: any },

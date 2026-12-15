@@ -231,8 +231,8 @@ export interface RetrieveCandidatesParams {
   /**
    * Opt-in observation for the search trace (flair#3405): the same legs as
    * `onLegs`, with each leg's own `updatedAt` for each id it accepted.
-   * Unset ⇒ byte-identical behaviour. `onLegs` and `includeLegs` are
-   * unaffected; this callback only observes.
+   * When supplied, this observer runs after `onLegs` and receives separate
+   * arrays.
    */
   onTraceLegs?: (legs: {
     vector: { id: string; updatedAt: string | null }[];

@@ -193,6 +193,7 @@ describe("flair#3405 — hybrid tracing on a real Harper", () => {
     expect(line.legs.vector.map((e: any) => e.id)).toEqual(res.value.legs.hnsw);
     expect(line.legs.bm25.map((e: any) => e.id)).toEqual(res.value.legs.bm25);
     expect(line.legs.fused.map((e: any) => e.id)).toEqual(res.value.legs.fused);
+    expect(res.value.results).toHaveLength(3);
     expect(line.returned).toEqual((res.value.results ?? []).map((r: any) => r.id));
 
     const rows = await ops({ operation: "sql", sql: "SELECT id, updatedAt FROM flair.Memory" });
