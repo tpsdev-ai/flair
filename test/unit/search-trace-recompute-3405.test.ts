@@ -402,7 +402,7 @@ describe("flair#3405 — recompute returned ids from the fused leg", () => {
     expect(refused.errors[0].endsWith(`${link}: symbolic link, name the file itself`)).toBe(true);
   });
 
-  test("a query file in the directory is never read or printed", () => {
+  test("a query file is not selected, from a directory or by name, and its text is not printed", () => {
     const marker = "DISTINCTIVE-QUERY-TEXT-3405";
     const dir = join(root, "with-query");
     mkdirSync(dir);

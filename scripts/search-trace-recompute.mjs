@@ -2,13 +2,13 @@
 /**
  * Recompute a search trace's returned ids (flair#3405 slice 2b).
  *
- * A line is compared when `abstained` and `guarded` are both false and it
- * carries a usable `limit`, a fused leg of string ids and a `returned` id
- * array; the ids returned to the caller are the fused leg's ids in order, cut
- * to the request's `limit`. This script derives that list from the line's own
- * fields and reports every compared line where it differs from `returned`. A
- * line is counted under the first skip reason that applies, never reported as
- * a mismatch.
+ * A line is compared when its `path` is `mcp` or `rest`, `abstained` and
+ * `guarded` are both false, and it carries a usable `limit`, a fused leg of
+ * string ids and a `returned` id array; the ids returned to the caller are the
+ * fused leg's ids in order, cut to the request's `limit`. This script derives
+ * that list from the line's own fields and reports every compared line where
+ * it differs from `returned`. A line is counted under the first skip reason
+ * that applies, never reported as a mismatch.
  *
  * It selects regular files whose names end in `.jsonl` and not `.query.jsonl`
  * (any letter case), from the files or trace directories named on the command
