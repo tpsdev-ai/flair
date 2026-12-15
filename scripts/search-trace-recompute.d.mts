@@ -4,6 +4,7 @@ export interface RecomputeSkipCounts {
   skill: number;
   abstained: number;
   guarded: number;
+  "unusable-flags": number;
   "unusable-limit": number;
   "unusable-fused": number;
   "unusable-returned": number;

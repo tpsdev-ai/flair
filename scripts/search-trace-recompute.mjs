@@ -2,24 +2,28 @@
 /**
  * Recompute a search trace's returned ids (flair#3405 slice 2b).
  *
- * For an `mcp` or `rest` line with `abstained` and `guarded` both false and a
- * usable `limit` and fused leg, the ids returned to the caller are the fused
- * leg's ids in order, cut to the request's `limit`. This script derives that
- * list from the line's own fields and reports every compared line where it
- * differs from `returned`. A line that lacks a usable limit, a fused leg of
- * string ids, or a `returned` id array is counted under its own skip reason,
- * never reported as a mismatch.
+ * A line is compared when `abstained` and `guarded` are both false and it
+ * carries a usable `limit`, a fused leg of string ids and a `returned` id
+ * array; the ids returned to the caller are the fused leg's ids in order, cut
+ * to the request's `limit`. This script derives that list from the line's own
+ * fields and reports every compared line where it differs from `returned`. A
+ * line is counted under the first skip reason that applies, never reported as
+ * a mismatch.
  *
- * It reads only line files (`*.jsonl` that are not `*.query.jsonl`), from the
- * files or trace directories named on the command line, and never opens or
- * prints a query file.
+ * It selects regular files whose names end in `.jsonl` and not `.query.jsonl`
+ * (any letter case), from the files or trace directories named on the command
+ * line, and does not follow symbolic links. Its output carries only each
+ * mismatched line's file, line number, `qh`, timestamp, path, and the expected
+ * and returned id lists.
  *
  * Usage: node scripts/search-trace-recompute.mjs <line-file-or-trace-dir> [...]
  *
- * Exit codes: 0 every compared line matches; 1 at least one mismatch;
- * 2 an input could not be read (or no line file was found).
+ * Exit codes: 0 every compared line matches; 1 at least one mismatch; 2 a
+ * usage error, a rejected or unreadable input, or input with no records (empty
+ * or whitespace-only files). An input error takes precedence over any
+ * comparison result.
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,6 +31,7 @@ const SKIP_REASONS = [
   "skill",
   "abstained",
   "guarded",
+  "unusable-flags",
   "unusable-limit",
   "unusable-fused",
   "unusable-returned",
@@ -34,17 +39,18 @@ const SKIP_REASONS = [
 ];
 
 function isQueryFile(path) {
-  return path.endsWith(".query.jsonl");
+  return path.toLowerCase().endsWith(".query.jsonl");
 }
 
 function isLineFile(path) {
-  return path.endsWith(".jsonl") && !isQueryFile(path);
+  return path.toLowerCase().endsWith(".jsonl") && !isQueryFile(path);
 }
 
 /**
  * Resolve the command-line arguments to line files. Directories contribute
- * their direct `*.jsonl` children that are not query files. A path that cannot
- * be read is returned in `errors`, never treated as absent.
+ * their direct regular-file children whose names are line files. Lookup and
+ * listing failures are returned in `errors`, never treated as absent; file
+ * read errors come from `recomputeFiles`.
  */
 export function collectLineFiles(args) {
   const files = [];
@@ -53,22 +59,27 @@ export function collectLineFiles(args) {
     const path = resolve(arg);
     let info;
     try {
-      info = statSync(path);
+      info = lstatSync(path);
     } catch (err) {
       errors.push(`${path}: ${err.code || "cannot read"}`);
       continue;
     }
+    if (info.isSymbolicLink()) {
+      errors.push(`${path}: symbolic link, name the file itself`);
+      continue;
+    }
     if (info.isDirectory()) {
-      let names;
+      let entries;
       try {
-        names = readdirSync(path);
+        entries = readdirSync(path, { withFileTypes: true });
       } catch (err) {
         errors.push(`${path}: ${err.code || "cannot read directory"}`);
         continue;
       }
-      for (const name of names.sort()) {
-        if (isLineFile(name)) files.push(join(path, name));
-      }
+      const names = entries
+        .filter((entry) => entry.isFile() && isLineFile(entry.name))
+        .map((entry) => entry.name);
+      for (const child of names.sort()) files.push(join(path, child));
       continue;
     }
     if (!info.isFile()) {
@@ -79,7 +90,7 @@ export function collectLineFiles(args) {
       errors.push(`${path}: refusing to read a query file`);
       continue;
     }
-    if (!path.endsWith(".jsonl")) {
+    if (!isLineFile(path)) {
       errors.push(`${path}: not a line file`);
       continue;
     }
@@ -131,6 +142,7 @@ export function classifyLine(line) {
   if (line.path !== "mcp" && line.path !== "rest") return { kind: "skip", reason: "unknown-path" };
   if (line.abstained === true) return { kind: "skip", reason: "abstained" };
   if (line.guarded === true) return { kind: "skip", reason: "guarded" };
+  if (line.abstained !== false || line.guarded !== false) return { kind: "skip", reason: "unusable-flags" };
   const limit = line.filters && typeof line.filters === "object" ? line.filters.limit : undefined;
   if (!Number.isInteger(limit) || limit < 0) return { kind: "skip", reason: "unusable-limit" };
   if (!isFusedLeg(line.legs)) return { kind: "skip", reason: "unusable-fused" };
@@ -144,8 +156,9 @@ function sameOrder(a, b) {
 }
 
 /**
- * Read and compare every complete line in the given line files.
- * Returns the counts, the mismatches, and any input error.
+ * Read and compare every nonblank line in the given line files, including a
+ * final line without a newline. Stops at the first file it cannot read and
+ * returns that error.
  */
 export function recomputeFiles(files) {
   const counts = emptyCounts();
@@ -249,5 +262,5 @@ export function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exit(main(process.argv.slice(2)));
+  process.exitCode = main(process.argv.slice(2));
 }

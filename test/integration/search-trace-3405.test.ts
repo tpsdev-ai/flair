@@ -598,19 +598,28 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(raw).toBeTruthy();
     const counts = JSON.parse(raw!.slice("SUMMARY ".length));
     expect(counts.mismatches).toBe(0);
+    // Recount the flushed line files the script read.
+    const records: any[] = [];
+    for (const file of lineFiles()) {
+      const text = readFileSync(join(traceDir(), file), "utf8");
+      for (const row of text.split("\n")) {
+        if (row.trim() === "") continue;
+        records.push(JSON.parse(row));
+      }
+    }
+    expect(counts.lines).toBe(records.length);
+    expect(counts.unparseable).toBe(0);
+    expect(counts.markers).toBe(records.filter((row) => typeof row.kind === "string").length);
+    expect(counts.skipped.skill).toBe(records.filter((row) => row.path === "skill").length);
+    expect(counts.compared).toBe(
+      records.filter(
+        (row) =>
+          (row.path === "mcp" || row.path === "rest") &&
+          row.abstained === false &&
+          row.guarded === false,
+      ).length,
+    );
     expect(counts.comparedByPath.mcp).toBeGreaterThan(0);
     expect(counts.comparedByPath.rest).toBeGreaterThan(0);
-    expect(counts.skipped.skill).toBeGreaterThan(0);
-    expect(counts.skipped["unknown-path"]).toBe(0);
-    // Every record this suite wrote is compared or carries a named skip reason.
-    const skippedTotal = Object.values(counts.skipped).reduce(
-      (total: number, value) => total + Number(value),
-      0,
-    );
-    expect(counts.lines).toBe(counts.markers + counts.unparseable + counts.compared + skippedTotal);
-    // Every real line outside the skill path was compared, not skipped.
-    expect(counts.compared).toBe(
-      counts.lines - counts.markers - counts.unparseable - counts.skipped.skill,
-    );
   }, 120_000);
 });
