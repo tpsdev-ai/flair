@@ -230,7 +230,7 @@ export interface RetrieveCandidatesParams {
   onLegs?: (legs: { hnsw: string[]; bm25: string[]; fused: string[] }) => void;
   /**
    * Opt-in observation for the search trace (flair#3405): the same legs as
-   * `onLegs`, with each id's `updatedAt` and the leg names the trace records.
+   * `onLegs`, with each leg's own `updatedAt` for each id it accepted.
    * Unset ⇒ byte-identical behaviour. `onLegs` and `includeLegs` are
    * unaffected; this callback only observes.
    */
@@ -266,10 +266,13 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
   const results: RetrievalRankedRow[] = [];
   const hnswLegIds: string[] = [];
   const bm25LegIds: string[] = [];
-  // updatedAt for each observed leg id, captured while the records are in hand.
-  const legUpdatedAt = new Map<string, string | null>();
-  const noteLegUpdatedAt = (id: string, record: any) => {
-    legUpdatedAt.set(id, typeof record?.updatedAt === "string" ? record.updatedAt : null);
+  // updatedAt per leg, captured as each leg accepts its own records. Two maps,
+  // never one shared by both legs: an id seen at one version by the vector leg
+  // and another by the lexical leg reports each leg's own observation.
+  const vectorUpdatedAt = new Map<string, string | null>();
+  const bm25UpdatedAt = new Map<string, string | null>();
+  const noteUpdatedAt = (map: Map<string, string | null>, id: string, record: any) => {
+    map.set(id, typeof record?.updatedAt === "string" ? record.updatedAt : null);
   };
 
   if (mode === "hybrid") {
@@ -335,7 +338,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
         }
         semRecords.push(record);
         semIds.push(record.id);
-        noteLegUpdatedAt(record.id, record);
+        noteUpdatedAt(vectorUpdatedAt, record.id, record);
         hnswLegIds.push(record.id);
       }
     }
@@ -440,7 +443,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
       bm25Ids = resolved;
     }
     if (q) bm25LegIds.push(...bm25Ids);
-    for (const id of bm25Ids) noteLegUpdatedAt(id, allowedById.get(id));
+    for (const id of bm25Ids) noteUpdatedAt(bm25UpdatedAt, id, allowedById.get(id));
 
     // ── (d) No retrieval signal at all → full scoped listing ────────────
     if (!q && !qEmb) {
@@ -584,7 +587,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
       bm25Ids = resolved;
     }
     bm25LegIds.push(...bm25Ids);
-    for (const id of bm25Ids) noteLegUpdatedAt(id, allowedById.get(id));
+    for (const id of bm25Ids) noteUpdatedAt(bm25UpdatedAt, id, allowedById.get(id));
 
     // Emit in BM25 order alone — rank 0 gets the highest `_rank`, so the final
     // descending sort keeps the lexical order. No fusion, no cosine.
@@ -672,7 +675,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
         _source: source,
         ...(withSemSimilarity ? { _semSimilarity: semanticScore } : {}),
       }, finalScore);
-      noteLegUpdatedAt(record.id, record);
+      noteUpdatedAt(vectorUpdatedAt, record.id, record);
       hnswLegIds.push(record.id);
     }
   } else {
@@ -761,13 +764,9 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
     fused: filteredResults.map((r: any) => r.id),
   });
   if (onTraceLegs) {
-    const leg = (id: string) => ({
-      id,
-      updatedAt: legUpdatedAt.get(id) ?? null,
-    });
     onTraceLegs({
-      vector: hnswLegIds.map(leg),
-      bm25: bm25LegIds.map(leg),
+      vector: hnswLegIds.map((id) => ({ id, updatedAt: vectorUpdatedAt.get(id) ?? null })),
+      bm25: bm25LegIds.map((id) => ({ id, updatedAt: bm25UpdatedAt.get(id) ?? null })),
       fused: filteredResults.map((r: any) => ({
         id: r.id,
         updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : null,

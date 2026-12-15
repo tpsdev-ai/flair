@@ -4,12 +4,13 @@
  * Drives the REST SemanticSearch resource with a signed agent request and the
  * MCP `memory_search` / `skill_search` wrappers through the inproc-app fixture,
  * so the traced paths are the shipped ones. Retrieval runs in `bm25-only` mode:
- * the assertions are about which calls write a line and what the line holds,
- * not about embedding ranking, and this keeps the suite free of the model.
+ * the assertions are about which calls write a line and what the line holds, and
+ * that arm never computes a QUERY embedding (stored writes still ask the
+ * embedding provider for one, and boot registers it).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
-import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHmac, randomUUID } from "node:crypto";
@@ -54,6 +55,8 @@ let harper: HarperInstance;
 let appDir: string;
 let keepId = "";
 let dropId = "";
+let privateId = "";
+let ownId = "";
 let offText = "";
 
 async function fleet(op: string, body: Record<string, unknown> = {}): Promise<any> {
@@ -103,15 +106,24 @@ function lineFiles(): string[] {
   return (listTraceDir() ?? []).filter((f) => f.endsWith(".jsonl") && !f.endsWith(".query.jsonl"));
 }
 
+/** Parse the complete lines of a file another worker may be appending to. */
+function completeLines(text: string): any[] {
+  const parts = text.split("\n");
+  if (!text.endsWith("\n")) parts.pop(); // a trailing partial line is not yet a record
+  const out: any[] = [];
+  for (const raw of parts) {
+    if (raw.trim() === "") continue;
+    out.push(JSON.parse(raw));
+  }
+  return out;
+}
+
 function readLines(): any[] {
   const out: any[] = [];
   for (const file of lineFiles()) {
     let text = "";
     try { text = readFileSync(join(traceDir(), file), "utf8"); } catch { continue; }
-    for (const raw of text.split("\n")) {
-      if (raw.trim() === "") continue;
-      out.push(JSON.parse(raw));
-    }
+    out.push(...completeLines(text));
   }
   return out;
 }
@@ -129,10 +141,7 @@ function readQueryEntries(): any[] {
   for (const file of queryFiles()) {
     let text = "";
     try { text = readFileSync(join(traceDir(), file), "utf8"); } catch { continue; }
-    for (const raw of text.split("\n")) {
-      if (raw.trim() === "") continue;
-      out.push(JSON.parse(raw));
-    }
+    out.push(...completeLines(text));
   }
   return out;
 }
@@ -152,10 +161,36 @@ async function settle(ms = 350): Promise<void> {
 
 /** Clear the search-hit overlay so two responses compare on the same state. */
 async function clearHitStats(): Promise<void> {
-  await ops({ operation: "sql", sql: "DELETE FROM flair.MemoryHitStat" });
+  const reset = await fleet("resetSearchHitStats");
+  expect(reset.ok, `resetSearchHitStats failed: ${JSON.stringify(reset).slice(0, 300)}`).toBe(true);
+  const deleted = await ops({ operation: "sql", sql: "DELETE FROM flair.MemoryHitStat" });
+  expect(deleted.status, `DELETE MemoryHitStat: ${JSON.stringify(deleted.body).slice(0, 300)}`).toBe(200);
   const count = await ops({ operation: "sql", sql: "SELECT COUNT(*) AS n FROM flair.MemoryHitStat" });
+  expect(count.status, `SELECT MemoryHitStat: ${JSON.stringify(count.body).slice(0, 300)}`).toBe(200);
   const rows = Array.isArray(count.body) ? count.body : [];
-  expect(Number(rows[0]?.n ?? 0)).toBe(0);
+  // A missing row is a failed read, not a zero.
+  expect(rows.length).toBe(1);
+  expect(Number(rows[0]?.n)).toBe(0);
+}
+
+/** Byte snapshot of every trace file, taken after a completed flush barrier. */
+function traceSnapshot(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const file of listTraceDir() ?? []) {
+    if (!file.endsWith(".jsonl")) continue;
+    try {
+      out[file] = readFileSync(join(traceDir(), file), "utf8");
+    } catch {
+      out[file] = "<unreadable>";
+    }
+  }
+  return out;
+}
+
+/** Wait until any flush scheduled in the server has completed. */
+async function flushTrace(): Promise<void> {
+  const res = await fleet("traceFlush");
+  expect(res.ok, `traceFlush failed: ${JSON.stringify(res).slice(0, 300)}`).toBe(true);
 }
 
 /** Snapshot the qh set so a test can identify lines written by its own search. */
@@ -176,9 +211,9 @@ function putMarker(present: boolean): void {
   }
 }
 
-async function memorySearchViaMcp(agentId: string, query: string, isAdmin = false): Promise<any> {
+async function memorySearchViaMcp(agentId: string, query: string, isAdmin = false, limit = 5): Promise<any> {
   const res = await fleet("mcpTool", {
-    agentId, tool: "memory_search", args: { query, limit: 5 }, isAdmin,
+    agentId, tool: "memory_search", args: { query, limit }, isAdmin,
   });
   expect(res.ok, `mcpTool memory_search failed: ${JSON.stringify(res).slice(0, 400)}`).toBe(true);
   return res.value;
@@ -205,6 +240,18 @@ beforeAll(async () => {
   keepId = a?.value?.id;
   expect(typeof keepId, `seed A returned no id: ${JSON.stringify(a).slice(0, 300)}`).toBe("string");
 
+  // More matching records than any limit these tests use, so a recorded
+  // `returned` list is the bounded slice, not the whole match set.
+  for (let i = 2; i <= 5; i++) {
+    await fleet("postMemory", {
+      agentId: AUTHOR,
+      record: {
+        agentId: AUTHOR, content: `alpha ${TOKEN} launch note ${i}`,
+        tags: ["keep"], visibility: "shared", durability: "standard",
+      },
+    });
+  }
+
   const b = await fleet("postMemory", {
     agentId: AUTHOR,
     record: { agentId: AUTHOR, content: CONTENT_B, tags: ["drop"], visibility: "shared", durability: "standard" },
@@ -212,13 +259,37 @@ beforeAll(async () => {
   dropId = b?.value?.id;
   expect(typeof dropId, `seed B returned no id: ${JSON.stringify(b).slice(0, 300)}`).toBe("string");
 
-  await fleet("postMemory", {
+  // Negative control: another agent's PRIVATE matching row.
+  const priv = await fleet("postMemory", {
     agentId: AUTHOR,
     record: {
-      agentId: AUTHOR, content: `skill ${TOKEN} procedure`, tags: [SKILL_TAG],
-      trigger: `${TOKEN} skill trigger`, visibility: "shared", durability: "persistent",
+      agentId: AUTHOR, content: `gamma ${TOKEN} private memo`,
+      tags: ["keep"], visibility: "private", durability: "standard",
     },
   });
+  privateId = priv?.value?.id;
+  expect(typeof privateId, `seed private returned no id: ${JSON.stringify(priv).slice(0, 300)}`).toBe("string");
+
+  // The bootstrap assertion needs an own memory for the reader.
+  const own = await fleet("postMemory", {
+    agentId: READER.id,
+    record: {
+      agentId: READER.id, content: `delta ${TOKEN} own note`,
+      tags: ["keep"], visibility: "shared", durability: "standard",
+    },
+  });
+  ownId = own?.value?.id;
+  expect(typeof ownId, `seed own returned no id: ${JSON.stringify(own).slice(0, 300)}`).toBe("string");
+
+  for (let i = 1; i <= 4; i++) {
+    await fleet("postMemory", {
+      agentId: AUTHOR,
+      record: {
+        agentId: AUTHOR, content: `skill ${TOKEN} procedure ${i}`, tags: [SKILL_TAG],
+        trigger: `${TOKEN} skill trigger ${i}`, visibility: "shared", durability: "persistent",
+      },
+    });
+  }
 }, 300_000);
 
 afterAll(async () => {
@@ -240,7 +311,6 @@ describe("flair#3405 — search trace on a real Harper", () => {
     // Reset the hit-stat overlay so the second response is compared on the same
     // observable pre-hit state as the first.
     await settle();
-    await fleet("resetSearchHitStats");
     await clearHitStats();
 
     putMarker(true);
@@ -262,13 +332,64 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(Array.isArray(line.legs.vector)).toBe(true);
     expect(Array.isArray(line.legs.bm25)).toBe(true);
     expect(Array.isArray(line.legs.fused)).toBe(true);
-    expect(line.legs.fused[0].id).toBe(keepId);
+    expect(line.legs.fused.map((e: any) => e.id)).toContain(keepId);
     expect(typeof line.legs.fused[0].updatedAt === "string" || line.legs.fused[0].updatedAt === null).toBe(true);
     expect(line.returned).toEqual(ids);
     expect(line.abstained).toBe(false);
     expect(line.guarded).toBe(false);
     expect(listTraceDir()).toContain("hmac-key");
   }, 60_000);
+
+  test("the recorded returned ids equal the REST results in order, with the same legs", async () => {
+    const before = qhSnapshot();
+    const res = await signedPost("/SemanticSearch", { q: `${QUERY} bounded`, tag: "keep", limit: 2, includeLegs: true });
+    expect(res.status).toBe(200);
+    const ids: string[] = (res.value.results ?? []).map((r: any) => r.id);
+    expect(ids.length).toBe(2);
+    const written = await waitForNewPath("rest", before);
+    expect(written.length).toBe(1);
+    const line = written[0];
+    expect(line.returned).toEqual(ids);
+    expect(line.legs.vector.map((e: any) => e.id)).toEqual(res.value.legs.hnsw);
+    expect(line.legs.bm25.map((e: any) => e.id)).toEqual(res.value.legs.bm25);
+    expect(line.legs.fused.map((e: any) => e.id)).toEqual(res.value.legs.fused);
+    // Another agent's private row is neither returned nor observed.
+    const everyId = [...line.legs.vector, ...line.legs.bm25, ...line.legs.fused].map((e: any) => e.id);
+    expect(everyId).not.toContain(privateId);
+    expect(ids).not.toContain(privateId);
+  }, 60_000);
+
+  test("the recorded filters object carries the request's discriminating values", async () => {
+    const before = qhSnapshot();
+    const since = "2020-01-01T00:00:00.000Z";
+    const asOf = "2030-01-01T00:00:00.000Z";
+    const res = await signedPost("/SemanticSearch", {
+      q: `${QUERY} filters`, tag: "keep", subjects: ["Launch", "MEMO"], since, asOf,
+      minScore: 0.1, includeSuperseded: true, limit: 3,
+    });
+    expect(res.status).toBe(200);
+    const written = await waitForNewPath("rest", before);
+    expect(written.length).toBe(1);
+    expect(written[0].filters).toEqual({
+      limit: 3,
+      tag: "keep",
+      subjects: ["launch", "memo"],
+      since,
+      asOf,
+      minScore: 0.1,
+      includeSuperseded: true,
+      mode: "bm25-only",
+    });
+  }, 60_000);
+
+  test("the line carries the running build's commit", async () => {
+    const info = JSON.parse(readFileSync(join(REPO_ROOT, "dist", "build-info.json"), "utf8"));
+    expect(typeof info.commit).toBe("string");
+    expect(info.commit).toMatch(/^[0-9a-f]{40}$/);
+    const line = realLines()[0];
+    expect(line).toBeTruthy();
+    expect(line.buildCommit).toBe(info.commit);
+  });
 
   test("trace files are private: 0600 files and a 0700 directory", async () => {
     if (process.platform === "win32") return;
@@ -277,14 +398,24 @@ describe("flair#3405 — search trace on a real Harper", () => {
     const queryFile = files.find((f) => f.endsWith(".query.jsonl"));
     expect(lineFile).toBeTruthy();
     expect(queryFile).toBeTruthy();
-    // Read first, then stat: assert on what was read, not a pre-checked path.
-    expect(readFileSync(join(traceDir(), lineFile!), "utf8").length).toBeGreaterThan(0);
-    expect(readFileSync(join(traceDir(), queryFile!), "utf8").length).toBeGreaterThan(0);
-    expect(readFileSync(join(traceDir(), "hmac-key")).length).toBe(32);
-    expect(statSync(join(traceDir(), lineFile!)).mode & 0o777).toBe(0o600);
-    expect(statSync(join(traceDir(), queryFile!)).mode & 0o777).toBe(0o600);
-    expect(statSync(join(traceDir(), "hmac-key")).mode & 0o777).toBe(0o600);
-    expect(statSync(traceDir()).mode & 0o777).toBe(0o700);
+    // Read and fstat the SAME descriptor, so the mode asserted is the file read.
+    for (const [name, exact] of [[lineFile!, null], [queryFile!, null], ["hmac-key", 32]] as const) {
+      const fd = openSync(join(traceDir(), name), "r");
+      try {
+        const text = readFileSync(fd);
+        if (exact === null) expect(text.length).toBeGreaterThan(0);
+        else expect(text.length).toBe(exact);
+        expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    const dirFd = openSync(traceDir(), "r");
+    try {
+      expect(fstatSync(dirFd).mode & 0o777).toBe(0o700);
+    } finally {
+      closeSync(dirFd);
+    }
   });
 
   test("the key is 32 bytes and qh is its HMAC-SHA-256 of the query text", async () => {
@@ -331,28 +462,34 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(writtenNext[0].agentId).toBe(READER.id);
   });
 
-  test("the mcp memory_search path writes a line labelled mcp", async () => {
+  test("the mcp memory_search path records the same bounded ids it returns", async () => {
     const before = qhSnapshot();
-    await memorySearchViaMcp(READER.id, `${QUERY} mcp`);
+    const value = await memorySearchViaMcp(READER.id, `${QUERY} mcp`, false, 2);
+    const ids: string[] = (value.results ?? []).map((r: any) => r.id);
+    expect(ids.length).toBe(2);
     const written = await waitForNewPath("mcp", before);
     expect(written.length).toBe(1);
     expect(written[0].agentId).toBe(READER.id);
+    expect(written[0].returned).toEqual(ids);
   }, 60_000);
 
-  test("the skill_search path writes a line labelled skill with the skill tag", async () => {
+  test("the skill_search path records the same bounded ids it returns", async () => {
     const before = qhSnapshot();
     const res = await fleet("mcpTool", {
-      agentId: READER.id, tool: "skill_search", args: { task: `${QUERY} skill`, limit: 5 },
+      agentId: READER.id, tool: "skill_search", args: { task: `${QUERY} skill`, limit: 2 },
     });
     expect(res.ok, `mcpTool skill_search failed: ${JSON.stringify(res).slice(0, 400)}`).toBe(true);
+    const ids: string[] = (res.value.results ?? []).map((card: any) => card.id);
+    expect(ids.length).toBe(2);
     const written = await waitForNewPath("skill", before);
     expect(written.length).toBe(1);
     expect(written[0].filters.tag).toBe(SKILL_TAG);
+    expect(written[0].returned).toEqual(ids);
   }, 60_000);
 
   test("a filtered-out candidate is absent from every leg list", async () => {
     const before = qhSnapshot();
-    const res = await signedPost("/SemanticSearch", { q: `${QUERY} filter`, tag: "keep", limit: 5 });
+    const res = await signedPost("/SemanticSearch", { q: `${QUERY} filter`, tag: "keep", limit: 10 });
     expect(res.status).toBe(200);
     const returned: string[] = (res.value.results ?? []).map((r: any) => r.id);
     expect(returned).toContain(keepId);
@@ -373,11 +510,16 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(written.length).toBe(1);
     const line = written[0];
     expect(line.legs.fused).toEqual([]);
+    expect(line.legs.bm25.map((e: any) => e.id)).toContain(keepId);
     expect(line.returned).toEqual([]);
   }, 60_000);
 
-  test("neither content nor query text appears in the line file; the query text is in the query file", async () => {
+  test("the line file omits the query field; the query text is in the query file", async () => {
     const lineText = lineFiles().map((f) => readFileSync(join(traceDir(), f), "utf8")).join("\n");
+    for (const line of readLines()) {
+      expect("text" in line).toBe(false);
+      expect("q" in line).toBe(false);
+    }
     expect(lineText).not.toContain(TOKEN);
     expect(lineText).not.toContain(CONTENT_A);
     expect(lineText).not.toContain(CONTENT_B);
@@ -404,22 +546,34 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(written.length).toBe(1);
   }, 60_000);
 
-  test("unscoped, admin, bootstrap and empty-query searches write nothing", async () => {
-    await settle();
-    const before = realLines().length;
+  test("unscoped, admin and empty-query searches write nothing", async () => {
+    const before = traceSnapshot();
 
     const unscoped = await fleet("semanticRecallUnscoped", { q: QUERY, limit: 5 });
     expect(unscoped.ok, `unscoped search failed: ${JSON.stringify(unscoped).slice(0, 300)}`).toBe(true);
 
     await memorySearchViaMcp(READER.id, QUERY, true);
 
-    const bootstrap = await fleet("bootstrapViaMcp", { agentId: READER.id, args: { maxTokens: 2000 } });
-    expect(bootstrap.ok, `bootstrap failed: ${JSON.stringify(bootstrap).slice(0, 300)}`).toBe(true);
-
     const empty = await signedPost("/SemanticSearch", { q: "", limit: 5 });
     expect(empty.status).toBe(200);
 
-    await new Promise((r) => setTimeout(r, 400));
-    expect(realLines().length).toBe(before);
+    await flushTrace();
+    expect(traceSnapshot()).toEqual(before);
+  }, 90_000);
+
+  test("a bootstrap that retrieves a matching task writes nothing", async () => {
+    const before = traceSnapshot();
+    const bootstrap = await fleet("bootstrapViaMcp", {
+      agentId: READER.id,
+      args: { currentTask: `${TOKEN} release notes`, maxTokens: 4000 },
+    });
+    expect(bootstrap.ok, `bootstrap failed: ${JSON.stringify(bootstrap).slice(0, 300)}`).toBe(true);
+    // Retrieval happened: the reader's own matching memory is in the payload.
+    const memories: any[] = Array.isArray(bootstrap.value?.memories) ? bootstrap.value.memories : [];
+    expect(memories.length).toBeGreaterThan(0);
+    expect(memories.map((m: any) => m.id)).toContain(ownId);
+
+    await flushTrace();
+    expect(traceSnapshot()).toEqual(before);
   }, 90_000);
 });

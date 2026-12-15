@@ -1,21 +1,23 @@
 /**
  * search-trace.ts — the opt-in search trace for recall evaluation (flair#3405).
  *
- * The trace is available only when the instance started with
- * `FLAIR_SEARCH_TRACE=1` (the value is read once, at first use) and it WRITES
- * only while a `search-trace.on` marker exists in the instance data directory.
- * The marker is re-checked on every append (one stat), so deleting it stops
- * writing at the next search without a restart.
+ * Availability: `FLAIR_SEARCH_TRACE=1`, read once at first use in a worker. The
+ * trace WRITES only while a `search-trace.on` marker exists in the instance
+ * data directory. The marker is checked when a session starts, on every
+ * `record()`, and before each line/query pair is appended, so removing it
+ * disables new records in that worker without a restart.
  *
  * One line file and one query-text file per worker thread live under
- * `<dataDir>/search-trace/`. The line file holds ids and metadata only; the
- * query text goes to the separate query file, keyed by the same `qh`.
+ * `<dataDir>/search-trace/`. The line file holds ids, filters and metadata and
+ * omits the query field; the query text goes to the separate query file, keyed
+ * by the same `qh`.
  *
- * Appends are asynchronous and bounded: `record()` performs only the marker
- * stat and never throws. A full buffer drops the line and the drop is recorded as a
- * marker line on the next flush. A per-file byte cap attempts a final marker
- * line in both files and stops that worker. A write error is counted and stops
- * the worker.
+ * The byte cap (read once per flush) bounds trace entries: when the next entry
+ * would exceed it, one final marker line may follow. Appends run synchronously
+ * in a deferred callback, and `record()` only checks the marker, so the search
+ * never waits for a trace write. A full buffer drops the line and records the
+ * drop marker on the next flush that has room for it. A write error is counted
+ * and stops tracing in that worker only.
  */
 import { createHmac, randomBytes } from "node:crypto";
 import {
@@ -39,10 +41,10 @@ export const SEARCH_TRACE_DIR = "search-trace";
 export const SEARCH_TRACE_KEY_FILE = "hmac-key";
 export const SEARCH_TRACE_MAX_BYTES_ENV = "FLAIR_SEARCH_TRACE_MAX_BYTES";
 /** Query text is truncated where the embedding input is truncated. */
-export const SEARCH_TRACE_QUERY_MAX_CHARS = 8000;
+export const QUERY_TEXT_MAX_CHARS = 8000;
 /** Bounded in-memory buffer, in lines, per worker. */
 export const SEARCH_TRACE_BUFFER_MAX = 1000;
-/** Per-file byte cap; a start-time override exists for tests and operators. */
+/** Per-file byte cap, read per flush; an env override exists for tests. */
 export const SEARCH_TRACE_DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 
 export interface TraceLegEntry {
@@ -105,8 +107,11 @@ interface TraceWriter {
   flushScheduled: boolean;
 }
 
+type WriteFn = (fd: number, buffer: Uint8Array, offset: number, length: number) => number;
+
 let availableCache: boolean | undefined;
 let writer: TraceWriter | null = null;
+let writeTo: WriteFn = writeSync;
 
 const EMPTY_LEGS: TraceLegs = { vector: [], bm25: [], fused: [] };
 
@@ -177,18 +182,33 @@ function ensureDir(w: TraceWriter): void {
   mkdirSync(join(searchTraceDataDir(), SEARCH_TRACE_DIR), { recursive: true, mode: 0o700 });
 }
 
+/** One write call; anything short of the whole buffer is a failed write. */
+function writeWhole(fd: number, data: Uint8Array | string): void {
+  const buffer = typeof data === "string" ? Buffer.from(data) : data;
+  const written = writeTo(fd, buffer, 0, buffer.length);
+  if (written !== buffer.length) {
+    throw new Error(`search-trace: write returned ${written} of ${buffer.length} bytes`);
+  }
+}
+
 function ensureKey(w: TraceWriter): Buffer {
   if (w.key) return w.key;
   const dir = join(searchTraceDataDir(), SEARCH_TRACE_DIR);
   const keyPath = join(dir, SEARCH_TRACE_KEY_FILE);
+  let existing: Buffer | null = null;
   try {
-    const existing = readFileSync(keyPath);
-    if (existing.length > 0) {
-      w.key = existing;
-      return existing;
+    existing = readFileSync(keyPath);
+  } catch (err: any) {
+    // Only an absent key permits creating one. Any other read failure stops
+    // tracing rather than overwriting a key this writer cannot read.
+    if (err?.code !== "ENOENT") throw err;
+  }
+  if (existing) {
+    if (existing.length !== 32) {
+      throw new Error(`search-trace: existing key is ${existing.length} bytes, not 32`);
     }
-  } catch {
-    // not published yet
+    w.key = existing;
+    return existing;
   }
 
   // Write a complete key to a worker-unique temp file, then publish it with an
@@ -202,22 +222,24 @@ function ensureKey(w: TraceWriter): Buffer {
   try {
     const fd = openSync(tempPath, "wx", 0o600);
     try {
-      writeSync(fd, key);
+      writeWhole(fd, key);
     } finally {
       closeSync(fd);
     }
     try {
       linkSync(tempPath, keyPath);
-      w.key = key;
-      return key;
     } catch (err: any) {
       if (err?.code !== "EEXIST") throw err;
-      // Another worker published first; the published key is complete.
-      const existing = readFileSync(keyPath);
-      if (existing.length !== 32) throw err;
-      w.key = existing;
-      return existing;
+      // Another writer published first; use the published key if it is whole.
+      const published = readFileSync(keyPath);
+      if (published.length !== 32) {
+        throw new Error(`search-trace: published key is ${published.length} bytes, not 32`);
+      }
+      w.key = published;
+      return published;
     }
+    w.key = key;
+    return key;
   } finally {
     try {
       unlinkSync(tempPath);
@@ -230,7 +252,7 @@ function ensureKey(w: TraceWriter): Buffer {
 function appendFile(w: TraceWriter, path: string, created: boolean, data: string): number {
   const fd = openSync(path, created ? "a" : "wx", 0o600);
   try {
-    writeSync(fd, data);
+    writeWhole(fd, data);
   } finally {
     closeSync(fd);
   }
@@ -241,6 +263,7 @@ function markerLine(kind: string, extra: Record<string, unknown> = {}): string {
   return `${JSON.stringify({ schemaVersion: 1, kind, ...extra })}\n`;
 }
 
+/** The one final marker line a capped worker may append to each file. */
 function writeCapMarker(w: TraceWriter): void {
   const data = markerLine("cap", { marker: "byte-cap-reached" });
   try {
@@ -248,14 +271,14 @@ function writeCapMarker(w: TraceWriter): void {
     w.lineBytes += appendFile(w, w.linePath, w.lineCreated, data);
     w.lineCreated = true;
   } catch {
-    // best effort; the worker is stopping anyway
+    w.errors += 1;
   }
   try {
     ensureDir(w);
     w.queryBytes += appendFile(w, w.queryPath, w.queryCreated, data);
     w.queryCreated = true;
   } catch {
-    // best effort; the worker is stopping anyway
+    w.errors += 1;
   }
   w.stopped = true;
 }
@@ -298,21 +321,27 @@ async function flush(w: TraceWriter): Promise<void> {
         abstained: item.abstained,
         guarded: item.guarded,
       })}\n`;
-      const truncated = item.q.length > SEARCH_TRACE_QUERY_MAX_CHARS;
-      const text = truncated ? item.q.slice(0, SEARCH_TRACE_QUERY_MAX_CHARS) : item.q;
+      const truncated = item.q.length > QUERY_TEXT_MAX_CHARS;
+      const text = truncated ? item.q.slice(0, QUERY_TEXT_MAX_CHARS) : item.q;
       const queryLine = `${JSON.stringify({ qh, text, queryTruncated: truncated })}\n`;
       entries.push({ line, query: queryLine });
     }
 
     for (const entry of entries) {
       if (w.stopped) break;
+      if (!markerPresent()) {
+        w.pending.length = 0;
+        w.dropped = 0;
+        break;
+      }
       const lineBytes = Buffer.byteLength(entry.line);
       const queryBytes = entry.query === null ? 0 : Buffer.byteLength(entry.query);
       // A line and its query entry are one unit: check BOTH files' room before
       // writing either, so a row is not written just before its other half is
-      // refused.
+      // refused. This admission covers capacity only.
       if (w.lineBytes + lineBytes > cap || w.queryBytes + queryBytes > cap) {
-        writeCapMarker(w);
+        if (markerPresent()) writeCapMarker(w);
+        w.stopped = true;
         break;
       }
       w.lineBytes += appendFile(w, w.linePath, w.lineCreated, entry.line);
@@ -325,13 +354,15 @@ async function flush(w: TraceWriter): Promise<void> {
   } catch {
     w.errors += 1;
     w.stopped = true;
+    w.pending.length = 0;
+    w.dropped = 0;
     try {
       ensureDir(w);
       const data = markerLine("error", { marker: "write-error" });
       w.lineBytes += appendFile(w, w.linePath, w.lineCreated, data);
       w.lineCreated = true;
     } catch {
-      // nothing more can be done without failing the search
+      // The failure path is already counted; a search is never failed by it.
     }
   }
 }
@@ -384,6 +415,16 @@ export function startSearchTrace(opts: SearchTraceStart): SearchTraceSession | n
 export function _resetSearchTraceForTests(): void {
   availableCache = undefined;
   writer = null;
+}
+
+/** Test-only: replace the write primitive (inject short writes and failures). */
+export function _setSearchTraceWriteForTests(fn: WriteFn | null): void {
+  writeTo = fn ?? writeSync;
+}
+
+/** Test-only: flush the current writer's pending entries and wait for it. */
+export async function _searchTraceFlushForTests(): Promise<void> {
+  if (writer) await flush(writer);
 }
 
 /** Test-only: current writer counters. */

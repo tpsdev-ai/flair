@@ -24,7 +24,7 @@ import { retrieveCandidates, DEFAULT_SELECT } from "./semantic-retrieval-core.js
 import { projectRowsThroughPointers } from "./memory-host-source.js";
 import { attachTrust } from "./trust-block.js";
 import { bestSemanticSimilarity, evaluateAbstention } from "./abstention.js";
-import { startSearchTrace } from "./search-trace.js";
+import { startSearchTrace, QUERY_TEXT_MAX_CHARS, type SearchTraceSession } from "./search-trace.js";
 
 // Candidate multiplier: fetch more candidates than needed from the HNSW index
 // so composite re-ranking has enough headroom to reorder results.
@@ -135,35 +135,6 @@ export class SemanticSearch extends Resource {
     // the legacy FLAIR_HYBRID_RETRIEVAL boolean exactly.
     const mode = retrievalMode();
 
-    // Opt-in search trace (flair#3405): only an agent-scoped, non-admin search
-    // with a non-empty query is traced. The trace's own availability and marker
-    // checks decide whether a line is written; these checks never change the
-    // response.
-    const tracePath: "mcp" | "rest" | "skill" = (() => {
-      const p = (this as any).getContext?.()?.request?.tpsTracePath;
-      return p === "mcp" || p === "skill" ? p : "rest";
-    })();
-    const trace = auth.kind === "agent" && !callerIsAdmin && authenticatedAgent
-      ? startSearchTrace({
-          path: tracePath,
-          agentId: authenticatedAgent,
-          // The request accepts a non-string q (see the String(q) uses below);
-          // the trace hashes the text, so hand it a string.
-          q: q == null ? "" : String(q),
-          mode,
-          filters: {
-            limit,
-            tag: tag ?? null,
-            subjects: subjectFilter ? [...subjectFilter] : [],
-            since: since ?? null,
-            asOf: asOf ?? null,
-            minScore,
-            includeSuperseded,
-            mode,
-          },
-        })
-      : null;
-
     // Generate query embedding
     // bm25-only ranks on the lexical leg alone and never uses a query embedding
     // (the core ignores one), so a supplied embedding is dropped here: no guard
@@ -176,7 +147,7 @@ export class SemanticSearch extends Resource {
       // flair#504 Phase 2: 'query' — this is a search query, not stored content.
       // bm25-only: skipped — that arm ranks on the lexical leg alone and must
       // perform NO embedding call (the core ignores any qEmb it is handed).
-      try { qEmb = await getEmbedding(String(q).slice(0, 8000), "query"); } catch {}
+      try { qEmb = await getEmbedding(String(q).slice(0, QUERY_TEXT_MAX_CHARS), "query"); } catch {}
     }
 
     // ─── Vector-space uniformity guard (embedding-space-guard slice 1) ────────
@@ -326,11 +297,47 @@ export class SemanticSearch extends Resource {
 
     const ctx = (this as any).getContext?.();
 
-    let legs: { hnsw: string[]; bm25: string[]; fused: string[] } | undefined;
     // flair#2530: when the refused query embedding was the request's only
     // ranking signal (no `q`), retrieve nothing. Calling retrieveCandidates with
     // neither signal would return its unranked corpus listing.
-    const filteredResults = spaceGuardVerdict && !q ? [] : await retrieveCandidates({
+    const emptySignal = Boolean(spaceGuardVerdict && !q);
+
+    // Opt-in search trace (flair#3405): only a non-admin, agent-scoped search
+    // with a non-empty query is traced. It is prepared here, after the explain
+    // and empty-signal decisions, and its query text is converted inside a try:
+    // an absent query (and 0/false, which retrieval also treats as absent) is
+    // not traced, and a value that cannot be converted to text is skipped
+    // rather than allowed to change the search.
+    const tracePath: "mcp" | "rest" | "skill" = (() => {
+      const p = (this as any).getContext?.()?.request?.tpsTracePath;
+      return p === "mcp" || p === "skill" ? p : "rest";
+    })();
+    let trace: SearchTraceSession | null = null;
+    if (q && auth.kind === "agent" && !callerIsAdmin && authenticatedAgent) {
+      let qText = "";
+      try { qText = String(q); } catch { qText = ""; }
+      if (qText !== "") {
+        trace = startSearchTrace({
+          path: tracePath,
+          agentId: authenticatedAgent,
+          q: qText,
+          mode,
+          filters: {
+            limit,
+            tag: tag ?? null,
+            subjects: subjectFilter ? [...subjectFilter] : [],
+            since: since ?? null,
+            asOf: asOf ?? null,
+            minScore,
+            includeSuperseded,
+            mode,
+          },
+        });
+      }
+    }
+
+    let legs: { hnsw: string[]; bm25: string[]; fused: string[] } | undefined;
+    const filteredResults = emptySignal ? [] : await retrieveCandidates({
       queryEmbedding: qEmb,
       q,
       conditions,
