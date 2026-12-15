@@ -131,7 +131,7 @@ function runWithFailingCall(call: "readFileSync" | "readdirSync", failPath: stri
 
 type SkipCase = { label: string; patch: Record<string, unknown>; reason: SkipKey };
 
-/** Each case's line is read, counted under exactly its reason and nothing else, and not compared. */
+/** Check the skip counts, comparison count and mismatch list for each case. */
 function expectSkippedOnlyAs(cases: SkipCase[]) {
   for (const [index, item] of cases.entries()) {
     const path = writeRaw(`only-${index}.jsonl`, JSON.stringify(edited(item.patch)) + "\n");
@@ -368,7 +368,7 @@ describe("flair#3405 — recompute returned ids from the fused leg", () => {
     expectSkippedOnlyAs(cases);
   });
 
-  test("a line meeting several skip conditions is counted only under the first that applies; a string kind comes first", () => {
+  test("overlapping skip conditions select the expected reasons and a dropped marker is counted", () => {
     const unusable = { filters: { limit: -1 }, legs: { fused: "fused-a" }, returned: null };
     expectSkippedOnlyAs([
       { label: "skill path, both flags true, every later field unusable", patch: { ...unusable, path: "skill", abstained: true, guarded: true }, reason: "skill" },
@@ -493,7 +493,7 @@ describe("flair#3405 — recompute returned ids from the fused leg", () => {
     }
   }, 120_000);
 
-  test("a file that cannot be read exits 2, names it, prints nothing and reads no later file", () => {
+  test("a file that cannot be read exits 2, names it, leaves standard output empty and reads no later file", () => {
     const dir = join(root, "read-failure");
     mkdirSync(dir);
     const first = join(dir, "a.jsonl");
@@ -512,7 +512,7 @@ describe("flair#3405 — recompute returned ids from the fused leg", () => {
     }
   }, 60_000);
 
-  test("a directory that cannot be listed exits 2, names it, prints nothing and reads no file", () => {
+  test("a directory that cannot be listed exits 2, names it, leaves standard output empty and reads no file", () => {
     const dir = join(root, "listing-failure");
     const listing = join(dir, "traces");
     mkdirSync(listing, { recursive: true });
@@ -650,6 +650,23 @@ describe("flair#3405 — recompute returned ids from the fused leg", () => {
       expect({ args, status: result.status }).toEqual({ args, status: 1 });
       expect(result.stderr).toBe("");
       expect(result.stdout).toBe(expected);
+    }
+  }, 60_000);
+
+  test("reports both files when opposite sides of the comparison are empty", () => {
+    const dir = join(root, "pair");
+    mkdirSync(dir);
+    const a = write("pair/a.jsonl", [edited({ filters: { limit: 0 }, returned: ["fused-a"] })]);
+    const b = write("pair/b.jsonl", [edited({ path: "mcp", returned: [] })]);
+    for (const args of [[dir], [a, b]]) {
+      const r = run(args);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toBe("");
+      expect(r.stdout.split("\n").filter(s => s.startsWith("MISMATCH "))).toEqual([
+        `MISMATCH ${a}:1 qh=${line.qh} timestamp=${line.timestamp} path=rest expected=[] returned=["fused-a"]`,
+        `MISMATCH ${b}:1 qh=${line.qh} timestamp=${line.timestamp} path=mcp expected=["fused-a","fused-b"] returned=[]`,
+      ]);
+      expect(summaryOf(r)).toMatchObject({ files: 2, lines: 2, compared: 2, mismatches: 2 });
     }
   }, 60_000);
 });

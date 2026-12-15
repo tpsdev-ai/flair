@@ -1,31 +1,22 @@
 #!/usr/bin/env node
 /**
- * Recompute a search trace's returned ids (flair#3405 slice 2b).
+ * Check returned ids in search traces offline.
  *
- * A line whose `kind` is a string is a marker and is never compared, whatever
- * its other fields. Any other JSON-object line is compared when its `path` is
- * `mcp` or `rest`, `abstained` and `guarded` are both false, and it carries a
- * usable `limit`, a fused leg of string ids and a `returned` id array; the ids
- * returned to the caller are the fused leg's ids in order, cut to the
- * request's `limit`. This script derives that list from the line's own fields
- * and, unless an input error (exit 2) occurs, reports every compared line
- * where that list differs from `returned`. A skipped line is counted under the
- * first skip reason that applies and cannot produce a mismatch.
+ * For each eligible `mcp` or `rest` line, take the first `filters.limit`
+ * entries of `legs.fused` and compare their `id` values, in order, with
+ * `returned`. Eligibility requires `abstained` and `guarded` to be false.
  *
- * It selects regular files whose names end in `.jsonl` and not `.query.jsonl`
- * (any letter case), from the files or trace directories named on the command
- * line. A symbolic link supplied as the final argument component is rejected.
- * Directory enumeration includes only direct regular-file children. Each
- * mismatch report carries only the line's file, physical line number, `qh`,
- * timestamp, path, and the expected and returned id lists; unless an input
- * error occurs, a final `SUMMARY` line carries the counts.
+ * Unless an input error occurs, report exactly the differing lines across
+ * all selected files and print a final `SUMMARY`. Skipped lines never
+ * produce mismatches.
  *
- * Usage: node scripts/search-trace-recompute.mjs <line-file-or-trace-dir> [...]
+ * The CLI excludes `.query.jsonl` filenames regardless of case and
+ * omits query text from output.
  *
- * Exit codes: 0 every compared line matches; 1 at least one mismatch; 2 a
- * usage error, a rejected or unreadable input, or input with no records (empty
- * or whitespace-only files). An input error takes precedence over any
- * comparison result.
+ * node scripts/search-trace-recompute.mjs <line-file-or-trace-dir> [...]
+ *
+ * Exit 0 for no mismatches, 1 for any mismatch, or 2 for an input or
+ * usage error. An input error takes precedence over a mismatch.
  */
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -50,12 +41,7 @@ function isLineFile(path) {
   return path.toLowerCase().endsWith(".jsonl") && !isQueryFile(path);
 }
 
-/**
- * Resolve the command-line arguments to line files. Directories contribute
- * their direct regular-file children whose names are line files. Lookup and
- * listing failures are returned in `errors`, never treated as absent; file
- * read errors come from `recomputeFiles`.
- */
+/** Collect line files and selection errors from the command-line arguments. */
 export function collectLineFiles(args) {
   const files = [];
   const errors = [];
@@ -133,12 +119,7 @@ function isReturned(value) {
   return Array.isArray(value) && value.every((id) => typeof id === "string");
 }
 
-/**
- * Recompute one parsed line. Returns either `{ kind: "marker" }`,
- * `{ kind: "skip", reason }`, `{ kind: "compare", expected }`, or
- * `{ kind: "unparseable" }` (handled by the caller). Never inspects anything
- * outside the line object.
- */
+/** Classify a parsed line and derive expected ids for eligible records. */
 export function classifyLine(line) {
   if (!line || typeof line !== "object" || Array.isArray(line)) return { kind: "unparseable" };
   if (typeof line.kind === "string") return { kind: "marker" };
