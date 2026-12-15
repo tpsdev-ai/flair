@@ -9,6 +9,7 @@
  * embedding provider for one, and boot registers it).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { closeSync, fstatSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -582,4 +583,34 @@ describe("flair#3405 — search trace on a real Harper", () => {
     await flushTrace();
     expect(traceSnapshot()).toEqual(before);
   }, 90_000);
+
+  test("the recompute script matches every mcp and rest line this suite wrote", async () => {
+    putMarker(true);
+    await flushTrace();
+    const result = spawnSync(
+      process.execPath,
+      [join(REPO_ROOT, "scripts", "search-trace-recompute.mjs"), traceDir()],
+      { encoding: "utf8", timeout: 60_000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: "" });
+    const raw = (result.stdout ?? "").split("\n").find((l) => l.startsWith("SUMMARY "));
+    expect(raw).toBeTruthy();
+    const counts = JSON.parse(raw!.slice("SUMMARY ".length));
+    expect(counts.mismatches).toBe(0);
+    expect(counts.comparedByPath.mcp).toBeGreaterThan(0);
+    expect(counts.comparedByPath.rest).toBeGreaterThan(0);
+    expect(counts.skipped.skill).toBeGreaterThan(0);
+    expect(counts.skipped["unknown-path"]).toBe(0);
+    // Every record this suite wrote is compared or carries a named skip reason.
+    const skippedTotal = Object.values(counts.skipped).reduce(
+      (total: number, value) => total + Number(value),
+      0,
+    );
+    expect(counts.lines).toBe(counts.markers + counts.unparseable + counts.compared + skippedTotal);
+    // Every real line outside the skill path was compared, not skipped.
+    expect(counts.compared).toBe(
+      counts.lines - counts.markers - counts.unparseable - counts.skipped.skill,
+    );
+  }, 120_000);
 });
