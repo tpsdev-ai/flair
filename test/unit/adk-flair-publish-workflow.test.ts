@@ -236,6 +236,8 @@ printf "sleep %s\\n" "$1" >> "$TRACE"
     const env: Record<string, string | undefined> = { ...process.env, PATH: `${cwd}:${process.env.PATH}`, VERSION: "0.59.0", RUNNER_TEMP: cwd, TRACE: trace };
     delete env.PYPI_VERIFY_ATTEMPTS;
     delete env.PYPI_VERIFY_INTERVAL;
+    // A startup file named by BASH_ENV would run before the step and could set the overrides again.
+    delete env.BASH_ENV;
     const result = spawnSync("bash", [shellScript(verify.run!)], { cwd, encoding: "utf8", env });
     const text = result.stdout + result.stderr;
     expect(result.status, text).toBe(1);
@@ -268,6 +270,8 @@ printf "sleep %s\\n" "$1" >> "$TRACE"
     const env: Record<string, string | undefined> = { ...process.env, PATH: `${cwd}:${process.env.PATH}`, VERSION: "0.59.0", RUNNER_TEMP: cwd, TRACE: trace, BODY: join(cwd, "body.json") };
     delete env.PYPI_VERIFY_ATTEMPTS;
     delete env.PYPI_VERIFY_INTERVAL;
+    // A startup file named by BASH_ENV would run before the step and could set the overrides again.
+    delete env.BASH_ENV;
     const result = spawnSync("bash", [shellScript(verify.run!)], { cwd, encoding: "utf8", env });
     const text = result.stdout + result.stderr;
     expect(result.status, text).toBe(1);
@@ -310,7 +314,8 @@ exit "$LOOKUP_EXIT"
 `, { mode: 0o755 });
       const result = spawnSync("bash", [shellScript(verify.run!)], {
         cwd, encoding: "utf8",
-        env: { ...process.env, PATH: `${cwd}:${process.env.PATH}`, VERSION: "0.59.0", RUNNER_TEMP: cwd, LOOKUP_ARGS: args,
+        // BASH_ENV is cleared: a startup file it names would run before the step and could reset these settings.
+        env: { ...process.env, BASH_ENV: undefined, PATH: `${cwd}:${process.env.PATH}`, VERSION: "0.59.0", RUNNER_TEMP: cwd, LOOKUP_ARGS: args,
           LOOKUP_COUNT: count, PYPI_VERIFY_ATTEMPTS: "2", PYPI_VERIFY_INTERVAL: "0",
           LOOKUP_BODY_FIRST: scenario === "listed on retry" ? JSON.stringify({ urls: files.slice(0, 1) }) : "",
           LOOKUP_BODY: scenario === "invalid JSON" ? "invalid" : JSON.stringify({ urls }),
