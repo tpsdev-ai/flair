@@ -228,6 +228,17 @@ export interface RetrieveCandidatesParams {
    * scope-filtered (conditions + isAllowed). The callback may only observe.
    */
   onLegs?: (legs: { hnsw: string[]; bm25: string[]; fused: string[] }) => void;
+  /**
+   * Opt-in observation for the search trace (flair#3405): the same legs as
+   * `onLegs`, with each id's `updatedAt` and the leg names the trace records.
+   * Unset ⇒ byte-identical behaviour. `onLegs` and `includeLegs` are
+   * unaffected; this callback only observes.
+   */
+  onTraceLegs?: (legs: {
+    vector: { id: string; updatedAt: string | null }[];
+    bm25: { id: string; updatedAt: string | null }[];
+    fused: { id: string; updatedAt: string | null }[];
+  }) => void;
 }
 
 export async function retrieveCandidates(params: RetrieveCandidatesParams): Promise<any[]> {
@@ -246,6 +257,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
     ctx,
     withSemSimilarity = false,
     onLegs,
+    onTraceLegs,
   } = params;
 
   const passesAllowed = (record: any) => !isAllowed || isAllowed(record);
@@ -254,6 +266,11 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
   const results: RetrievalRankedRow[] = [];
   const hnswLegIds: string[] = [];
   const bm25LegIds: string[] = [];
+  // updatedAt for each observed leg id, captured while the records are in hand.
+  const legUpdatedAt = new Map<string, string | null>();
+  const noteLegUpdatedAt = (id: string, record: any) => {
+    legUpdatedAt.set(id, typeof record?.updatedAt === "string" ? record.updatedAt : null);
+  };
 
   if (mode === "hybrid") {
     // ─── BM25 + union-RRF hybrid path ────────────────────────────────────
@@ -318,6 +335,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
         }
         semRecords.push(record);
         semIds.push(record.id);
+        noteLegUpdatedAt(record.id, record);
         hnswLegIds.push(record.id);
       }
     }
@@ -422,6 +440,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
       bm25Ids = resolved;
     }
     if (q) bm25LegIds.push(...bm25Ids);
+    for (const id of bm25Ids) noteLegUpdatedAt(id, allowedById.get(id));
 
     // ── (d) No retrieval signal at all → full scoped listing ────────────
     if (!q && !qEmb) {
@@ -565,6 +584,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
       bm25Ids = resolved;
     }
     bm25LegIds.push(...bm25Ids);
+    for (const id of bm25Ids) noteLegUpdatedAt(id, allowedById.get(id));
 
     // Emit in BM25 order alone — rank 0 gets the highest `_rank`, so the final
     // descending sort keeps the lexical order. No fusion, no cosine.
@@ -652,6 +672,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
         _source: source,
         ...(withSemSimilarity ? { _semSimilarity: semanticScore } : {}),
       }, finalScore);
+      noteLegUpdatedAt(record.id, record);
       hnswLegIds.push(record.id);
     }
   } else {
@@ -739,5 +760,19 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
     bm25: bm25LegIds,
     fused: filteredResults.map((r: any) => r.id),
   });
+  if (onTraceLegs) {
+    const leg = (id: string) => ({
+      id,
+      updatedAt: legUpdatedAt.get(id) ?? null,
+    });
+    onTraceLegs({
+      vector: hnswLegIds.map(leg),
+      bm25: bm25LegIds.map(leg),
+      fused: filteredResults.map((r: any) => ({
+        id: r.id,
+        updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : null,
+      })),
+    });
+  }
   return filteredResults;
 }

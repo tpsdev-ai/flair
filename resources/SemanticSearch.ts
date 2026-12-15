@@ -24,6 +24,7 @@ import { retrieveCandidates, DEFAULT_SELECT } from "./semantic-retrieval-core.js
 import { projectRowsThroughPointers } from "./memory-host-source.js";
 import { attachTrust } from "./trust-block.js";
 import { bestSemanticSimilarity, evaluateAbstention } from "./abstention.js";
+import { startSearchTrace } from "./search-trace.js";
 
 // Candidate multiplier: fetch more candidates than needed from the HNSW index
 // so composite re-ranking has enough headroom to reorder results.
@@ -133,6 +134,33 @@ export class SemanticSearch extends Resource {
     // the flag doc in ./bm25.ts). Default (FLAIR_RETRIEVAL_MODE unset) follows
     // the legacy FLAIR_HYBRID_RETRIEVAL boolean exactly.
     const mode = retrievalMode();
+
+    // Opt-in search trace (flair#3405): only an agent-scoped, non-admin search
+    // with a non-empty query is traced. The trace's own availability and marker
+    // checks decide whether a line is written; these checks never change the
+    // response.
+    const tracePath: "mcp" | "rest" | "skill" = (() => {
+      const p = (this as any).getContext?.()?.request?.tpsTracePath;
+      return p === "mcp" || p === "skill" ? p : "rest";
+    })();
+    const trace = auth.kind === "agent" && !callerIsAdmin && authenticatedAgent
+      ? startSearchTrace({
+          path: tracePath,
+          agentId: authenticatedAgent,
+          q,
+          mode,
+          filters: {
+            limit,
+            tag: tag ?? null,
+            subjects: subjectFilter ? [...subjectFilter] : [],
+            since: since ?? null,
+            asOf: asOf ?? null,
+            minScore,
+            includeSuperseded,
+            mode,
+          },
+        })
+      : null;
 
     // Generate query embedding
     // bm25-only ranks on the lexical leg alone and never uses a query embedding
@@ -316,6 +344,7 @@ export class SemanticSearch extends Resource {
       mode: spaceGuardVerdict && mode === "vector-only" ? "bm25-only" : mode,
       ctx,
       onLegs: includeLegs ? (l) => { legs = l; } : undefined,
+      onTraceLegs: trace ? (l) => { trace.captureLegs(l); } : undefined,
       // flair#744 slice 1: the trust block needs `provenance`, which the
       // default projection omits. Widen the select ONLY when the caller opts
       // in — passing undefined otherwise keeps the default (no `provenance`)
@@ -372,6 +401,7 @@ export class SemanticSearch extends Resource {
     if (abstain) {
       abstention = evaluateAbstention(bestSemanticSimilarity(filteredResults));
       if (abstention.abstained) {
+        trace?.record({ returned: [], abstained: true, guarded: spaceGuardVerdict !== null });
         return {
           abstained: true,
           reason: abstention.reason,
@@ -454,6 +484,14 @@ export class SemanticSearch extends Resource {
     // Default OFF ⇒ response is byte-identical (no `legs` key). The ranked
     // `results` slice is unchanged either way — this is observation only.
     if (includeLegs && legs) response.legs = legs;
+
+    // Record the returned ids where this path assembles its response, after
+    // abstention and projection. The call is synchronous and never throws.
+    trace?.record({
+      returned: results.map((r: any) => r.id),
+      abstained: abstention?.abstained === true,
+      guarded: spaceGuardVerdict !== null,
+    });
 
     return response;
   }

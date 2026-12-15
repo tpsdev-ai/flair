@@ -653,6 +653,11 @@ export class AgentFleet extends Resource {
         return run(() => semanticRecallUnscoped(body.q, body.limit));
       case "recallUnscoped":
         return run(() => recallUnscoped());
+      case "resetSearchHitStats":
+        return run(async () => {
+          const { resetLiveHitTracker } = await import("../node_modules/@tpsdev-ai/flair/dist/resources/hit-tracking.js");
+          resetLiveHitTracker();
+        });
       case "bootstrapViaMcp":
         return run(() => bootstrapViaMcp(body.agentId, body.args));
       case "mcpTool":
