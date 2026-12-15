@@ -568,10 +568,12 @@ export async function createDataSnapshot(
 
   const filter = (entryPath: string): boolean => {
     // The search trace is a separate directory plus its switch file at the data
-    // directory root; neither belongs in a restorable snapshot.
+    // directory root; neither belongs in a restorable snapshot. Both root names
+    // are reserved in any letter case, so the result does not depend on whether
+    // the filesystem folds case; names below the root are not affected.
     const relative = entryPath === "." ? "." : entryPath.replace(/^\.\//, "");
-    if (relative === SEARCH_TRACE_MARKER) return false;
-    if (relative === SEARCH_TRACE_DIR || relative.startsWith(`${SEARCH_TRACE_DIR}/`)) return false;
+    const rootName = relative.split("/")[0]!.toLowerCase();
+    if (rootName === SEARCH_TRACE_MARKER || rootName === SEARCH_TRACE_DIR) return false;
     // entryPath is relative to `cwd` (dataDir) per tar's create() contract.
     const abs = resolve(resolvedDataDir, entryPath);
     let st;
