@@ -10,7 +10,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
-import { closeSync, fstatSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHmac, randomUUID } from "node:crypto";
@@ -582,4 +582,54 @@ describe("flair#3405 — search trace on a real Harper", () => {
     await flushTrace();
     expect(traceSnapshot()).toEqual(before);
   }, 90_000);
+
+  test("a linked trace directory is refused: bytes unchanged, one stderr line per worker, target untouched", async () => {
+    putMarker(true);
+    const stored = join(harper.installDir, "stored-trace");
+    await rm(stored, { recursive: true, force: true });
+    await mkdir(stored, { recursive: true, mode: 0o700 });
+    const key = Buffer.alloc(32, 11);
+    writeFileSync(join(stored, "hmac-key"), key, { mode: 0o600 });
+    writeFileSync(join(stored, "sentinel.txt"), "keep me\n", { mode: 0o600 });
+    const before = hashTree(stored);
+    await rm(traceDir(), { recursive: true, force: true });
+    await symlink(stored, traceDir(), "dir");
+
+    await settle();
+    await clearHitStats();
+    const res = await signedPost("/SemanticSearch", { q: QUERY, tag: "keep", limit: 5 });
+    expect(res.status).toBe(200);
+    expect(res.text).toBe(offText);
+
+    const prefix = `search-trace: refusing to trace ${traceDir()}`;
+    const refusalLines = () => (harper.getLog?.() ?? "").split("\n").filter((l) => l.startsWith(prefix));
+    expect(await waitFor(() => refusalLines().length >= 1)).toBe(true);
+    const first = refusalLines().length;
+    // One line per worker, never a duplicate for the same worker.
+    expect(new Set(refusalLines()).size).toBe(first);
+
+    // A second search on an already-refused worker adds no line. The overlay
+    // is reset so the response compares on the same pre-hit state as `offText`.
+    await settle();
+    await clearHitStats();
+    const second = await signedPost("/SemanticSearch", { q: QUERY, tag: "keep", limit: 5 });
+    expect(second.text).toBe(offText);
+    await settle();
+    expect(refusalLines().length).toBe(first);
+
+    // The path is still the link, no trace file exists beside it, and the target tree is unchanged.
+    expect(lstatSync(traceDir()).isSymbolicLink()).toBe(true);
+    expect(hashTree(stored)).toBe(before);
+  }, 90_000);
 });
+
+/** Names, sizes and bytes of a directory's files, read before any stat. */
+function hashTree(dir: string): string {
+  const parts: string[] = [];
+  for (const name of readdirSync(dir).sort()) {
+    const body = readFileSync(join(dir, name));
+    const st = lstatSync(join(dir, name));
+    parts.push(`${name}:${st.size}:${body.toString("base64")}`);
+  }
+  return parts.join("|");
+}
