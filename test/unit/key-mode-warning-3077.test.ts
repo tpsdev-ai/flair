@@ -595,3 +595,46 @@ test.skipIf(POSIX_ONLY)("the printed chmod remedy runs for a key name with a con
   expect(remedy.status).toBe(0);
   expect(statSync(key).mode & 0o777).toBe(0o600);
 }, 60_000);
+
+test.skipIf(POSIX_ONLY)("status warns for a 127/8 host outside 127.0.0/24, its IPv4-mapped form, and [::1]", async () => {
+  const home = makeHome("loopback-127-8");
+  const key = writeKey(home, "agent-a", 0o644);
+  for (const base of ["http://127.1.2.3:19999", "http://[::ffff:127.1.2.3]:19999", "http://[::1]:19999"]) {
+    for (const tail of [[], ["deep"]]) {
+      const { output } = await runCli(["status", "--url", base, ...tail], home);
+      expect({ base, tail, warned: output.includes(`agent key file ${key} has mode 0644`) })
+        .toEqual({ base, tail, warned: true });
+    }
+  }
+}, 180_000);
+
+test.skipIf(POSIX_ONLY)("the printed chmod remedy names the same file for format, separator, multibyte, quote and backslash key names", async () => {
+  const cases = [
+    { id: "agent-\u202e-rev", label: "format character U+202E" },
+    { id: "agent-\u2028-line", label: "multibyte line separator U+2028" },
+    { id: "agent-\u2029-para", label: "multibyte paragraph separator U+2029" },
+    { id: "agent-\u0001-q'\\b", label: "control character with a quote and a backslash" },
+    { id: "agent-'quote", label: "quote" },
+    { id: "agent-\\back", label: "backslash" },
+  ];
+  for (const [index, { id, label }] of cases.entries()) {
+    const home = makeHome(`remedy-case-${index}`);
+    const key = writeKey(home, id, 0o644);
+    const { output } = await runCli(["status", "--url", "http://127.0.0.1:9"], home);
+    const match = output.match(/chmod 600 [^\n]*/);
+    expect({ label, found: match !== null }).toEqual({ label, found: true });
+    const command = match![0].replace(/\u001b\[[0-9;]*m/g, "").trim();
+    const remedy = spawnSync("bash", ["-c", 'eval "$FLAIR_KEY_MODE_REMEDY_3187"'], {
+      cwd: scratch,
+      encoding: "utf8",
+      timeout: 10_000,
+      env: {
+        ...process.env,
+        FLAIR_KEY_MODE_REMEDY_3187: command,
+        FLAIR_TEST_ALLOW_BUN_HARPER: "Exercise the printed key-mode chmod remedy through bash",
+      },
+    });
+    expect({ label, status: remedy.status, stderr: remedy.stderr }).toEqual({ label, status: 0, stderr: "" });
+    expect({ label, mode: statSync(key).mode & 0o777 }).toEqual({ label, mode: 0o600 });
+  }
+}, 180_000);

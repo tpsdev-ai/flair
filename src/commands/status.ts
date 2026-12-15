@@ -319,8 +319,10 @@ export function formatPortDriftGuidance(args: {
   return lines;
 }
 
-/** Whether `url` names a loopback address, using the shared `isLoopbackUrl`
- *  rule (127.0.0.0/8, `::1` and its IPv4-mapped forms, `localhost`). */
+/** Whether `url` names a local destination, using the shared `isLoopbackUrl`
+ *  rule: `localhost` and `.localhost` names, the unspecified addresses
+ *  `0.0.0.0`, `[::]` and `[::ffff:0:0]`, `::1`, and IPv4 `127.0.0.0/8`
+ *  including its IPv4-mapped IPv6 forms. */
 export function isLocalhostUrl(url: string): boolean {
   return isLoopbackUrl(url);
 }
