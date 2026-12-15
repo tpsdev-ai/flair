@@ -1,10 +1,12 @@
-// snapshot-search-trace-3405.test.ts — a data snapshot leaves the search
-// trace out (flair#3405 slice 2a). The trace directory and its operator
-// switch file sit at the data-directory root. No root entry with either name,
-// compared upper-cased (any letter case, and the long s that case-insensitive
-// storage treats as "s") and of any entry type, is archived. Every case
-// extracts the archive with real tar and compares the exact list of root
-// names; matching names nested outside the reserved roots are kept.
+// snapshot-search-trace-3405.test.ts — a data snapshot skips the root entries
+// `search-trace` and `search-trace.on` in any letter case (flair#3405 slice
+// 2a); the trace directory and its operator switch file sit at the
+// data-directory root. No root entry with either name, compared upper-cased
+// and of any entry type, is archived. Upper-casing maps "\u017f" (long s) to
+// "S"; the case-insensitive macOS volume tested also resolves "\u017f" as "s".
+// Every snapshot case extracts the archive with real tar and compares the
+// exact root list. The name filter leaves otherwise eligible matching entries
+// beneath other roots unchanged.
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -98,9 +100,9 @@ describe("createDataSnapshot and the search trace", () => {
   });
 
   test("the long-s spellings of both root names are left out", async () => {
-    // On case-insensitive storage (macOS by default) "\u017fearch-trace" (long s)
-    // names the same directory as "search-trace"; elsewhere the name is
-    // reserved anyway.
+    // Upper-casing maps "\u017f" (long s) to "S", so "\u017fearch-trace" is
+    // reserved; the case-insensitive macOS volume tested also resolves it to
+    // the same directory as "search-trace".
     const longS = "\u017f";
     mkdirSync(join(dataDir, `${longS}earch-trace`), { recursive: true, mode: 0o700 });
     writeFileSync(join(dataDir, `${longS}earch-trace`, "1700000000000-1.jsonl"), '{"schemaVersion":1}\n', { mode: 0o600 });
@@ -125,5 +127,46 @@ describe("createDataSnapshot and the search trace", () => {
     expect(readdirSync(extractDir).sort()).toEqual(["keys", "notes.txt"]);
     expect(readFileSync(join(extractDir, "notes.txt"), "utf8")).toBe("ordinary notes\n");
     expect(readlinkSync(join(extractDir, "keys", "search-trace.on"))).toBe("../notes.txt");
+  });
+
+  test("a symbolic link at the trace directory's path to an internal directory is left out and its target is kept", async () => {
+    mkdirSync(join(dataDir, "stored"));
+    writeFileSync(join(dataDir, "stored", "notes.txt"), "stored notes\n");
+    symlinkSync("stored", join(dataDir, SEARCH_TRACE_DIR));
+    writeFileSync(join(dataDir, "harper-config.yaml"), "some: config\n");
+
+    const { path: snapshotPath } = await createDataSnapshot(dataDir, snapshotRoot);
+    await tarExtract({ file: snapshotPath, cwd: extractDir, preservePaths: true });
+
+    expect(readdirSync(extractDir).sort()).toEqual(["harper-config.yaml", "stored"]);
+    expect(readFileSync(join(extractDir, "stored", "notes.txt"), "utf8")).toBe("stored notes\n");
+  });
+
+  test("a symbolic link at the trace directory's path to a directory outside the data directory is left out", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "flair3405-outside-"));
+    try {
+      writeFileSync(join(outside, "1700000000000-1.jsonl"), '{"schemaVersion":1}\n', { mode: 0o600 });
+      symlinkSync(outside, join(dataDir, SEARCH_TRACE_DIR));
+      writeFileSync(join(dataDir, "harper-config.yaml"), "some: config\n");
+
+      const { path: snapshotPath } = await createDataSnapshot(dataDir, snapshotRoot);
+      await tarExtract({ file: snapshotPath, cwd: extractDir, preservePaths: true });
+
+      expect(readdirSync(extractDir).sort()).toEqual(["harper-config.yaml"]);
+      expect(readFileSync(join(extractDir, "harper-config.yaml"), "utf8")).toBe("some: config\n");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("a symbolic link at the trace directory's path to a missing target is left out", async () => {
+    symlinkSync("missing", join(dataDir, SEARCH_TRACE_DIR));
+    writeFileSync(join(dataDir, "harper-config.yaml"), "some: config\n");
+
+    const { path: snapshotPath } = await createDataSnapshot(dataDir, snapshotRoot);
+    await tarExtract({ file: snapshotPath, cwd: extractDir, preservePaths: true });
+
+    expect(readdirSync(extractDir).sort()).toEqual(["harper-config.yaml"]);
+    expect(readFileSync(join(extractDir, "harper-config.yaml"), "utf8")).toBe("some: config\n");
   });
 });

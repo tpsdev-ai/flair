@@ -571,11 +571,11 @@ export async function createDataSnapshot(
     // The search trace is a separate directory plus its switch file at the data
     // directory root; neither belongs in a restorable snapshot. A root entry with
     // either name is left out whatever its type. The filter compares upper-cased
-    // first path segments, independently of filesystem case folding: on
-    // case-insensitive storage (macOS by default) "\u017f" (long s) also names
-    // "s", and upper-casing maps it to "S" where lower-casing leaves it
-    // unchanged. Matching names nested outside the reserved roots are not
-    // affected.
+    // first path segments, independently of filesystem case folding.
+    // Upper-casing maps "\u017f" (long s) to "S", where lower-casing leaves it
+    // unchanged; the case-insensitive macOS volume tested also resolves
+    // "\u017f" as "s". This check does not exclude matching names beneath other
+    // roots.
     const relative = entryPath === "." ? "." : entryPath.replace(/^\.\//, "");
     if (reservedTraceRootNames.has(relative.split("/")[0]!.toUpperCase())) return false;
     // entryPath is relative to `cwd` (dataDir) per tar's create() contract.
