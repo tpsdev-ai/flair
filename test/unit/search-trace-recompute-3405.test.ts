@@ -5,12 +5,14 @@
  * (`resources/search-trace.ts`); the marker, malformed and query-file fixtures,
  * and the hand-edited copies of that record, are written by the test. The
  * real-Harper seam lives in test/integration/search-trace-3405.test.ts.
+ * File-read and directory-listing failures run the CLI under Node with a
+ * preload that makes one `readFileSync` or `readdirSync` call fail with `EIO`.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { collectLineFiles, recomputeFiles } from "../../scripts/search-trace-recompute.mjs";
 import {
   _resetSearchTraceForTests,
@@ -19,6 +21,7 @@ import {
   SEARCH_TRACE_MARKER,
   startSearchTrace,
 } from "../../resources/search-trace";
+import { nodeBin } from "../helpers/node-runtime.ts";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "search-trace-recompute.mjs");
@@ -80,6 +83,67 @@ function writeRaw(name: string, text: string): string {
 
 function edited(overrides: Record<string, unknown>): any {
   return { ...line, ...overrides };
+}
+
+/**
+ * A Node preload: logs each `readFileSync`/`readdirSync` call for a path under
+ * FLAIR_TEST_FS_DIR to FLAIR_TEST_FS_LOG, and makes FLAIR_TEST_FS_CALL fail
+ * with `EIO` for FLAIR_TEST_FS_PATH.
+ */
+const FAILING_FS_PRELOAD = `const fs = require("node:fs");
+const { syncBuiltinESMExports } = require("node:module");
+const { FLAIR_TEST_FS_DIR: dir, FLAIR_TEST_FS_LOG: log, FLAIR_TEST_FS_CALL: failCall, FLAIR_TEST_FS_PATH: failPath } = process.env;
+for (const call of ["readFileSync", "readdirSync"]) {
+  const original = fs[call];
+  fs[call] = function (path, ...rest) {
+    if (typeof path === "string" && path.startsWith(dir)) fs.appendFileSync(log, call + " " + path + "\\n");
+    if (call === failCall && path === failPath) {
+      const error = new Error(call + " failed: " + path);
+      error.code = "EIO";
+      throw error;
+    }
+    return original.call(this, path, ...rest);
+  };
+}
+syncBuiltinESMExports();
+`;
+
+/** Run the CLI under Node with one fs call failing; `calls` lists the logged calls in order. */
+function runWithFailingCall(call: "readFileSync" | "readdirSync", failPath: string, dir: string, args: string[]) {
+  const preload = join(root, "failing-fs.cjs");
+  const log = join(root, "fs-calls.log");
+  writeFileSync(preload, FAILING_FS_PRELOAD);
+  writeFileSync(log, "");
+  const result = spawnSync(nodeBin(), ["--require", preload, SCRIPT, ...args], {
+    encoding: "utf8",
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      FLAIR_TEST_FS_DIR: dir + sep,
+      FLAIR_TEST_FS_LOG: log,
+      FLAIR_TEST_FS_CALL: call,
+      FLAIR_TEST_FS_PATH: failPath,
+    },
+  });
+  const calls = readFileSync(log, "utf8").split("\n").filter((row) => row.length > 0);
+  return { result, calls };
+}
+
+type SkipCase = { label: string; patch: Record<string, unknown>; reason: SkipKey };
+
+/** Each case's line is read, counted under exactly its reason and nothing else, and not compared. */
+function expectSkippedOnlyAs(cases: SkipCase[]) {
+  for (const [index, item] of cases.entries()) {
+    const path = writeRaw(`only-${index}.jsonl`, JSON.stringify(edited(item.patch)) + "\n");
+    const { counts, mismatches } = recomputeFiles([path]);
+    expect({ label: item.label, lines: counts.lines, compared: counts.compared, skipped: counts.skipped }).toEqual({
+      label: item.label,
+      lines: 1,
+      compared: 0,
+      skipped: skipCounts({ [item.reason]: 1 }),
+    });
+    expect(mismatches).toEqual([]);
+  }
 }
 
 beforeEach(async () => {
@@ -290,6 +354,47 @@ describe("flair#3405 — recompute returned ids from the fused leg", () => {
     }
   }, 60_000);
 
+  test("a line with one flag missing, null or a string and the other false is skipped as unusable-flags", () => {
+    const cases: SkipCase[] = [];
+    for (const [flag, other] of [["abstained", "guarded"], ["guarded", "abstained"]] as const) {
+      for (const [form, value] of [["missing", undefined], ["null", null], ['"true"', "true"], ['"false"', "false"]] as const) {
+        cases.push({
+          label: `${flag} ${form}, ${other} false`,
+          patch: { [flag]: value, [other]: false, returned: ["fused-b", "fused-a"] },
+          reason: "unusable-flags",
+        });
+      }
+    }
+    expectSkippedOnlyAs(cases);
+  });
+
+  test("a line meeting several skip conditions is counted only under the first that applies; a string kind comes first", () => {
+    const unusable = { filters: { limit: -1 }, legs: { fused: "fused-a" }, returned: null };
+    expectSkippedOnlyAs([
+      { label: "skill path, both flags true, every later field unusable", patch: { ...unusable, path: "skill", abstained: true, guarded: true }, reason: "skill" },
+      { label: "skill path, malformed flags", patch: { ...unusable, path: "skill", abstained: null, guarded: "true" }, reason: "skill" },
+      { label: "unknown path, both flags true, every later field unusable", patch: { ...unusable, path: "other", abstained: true, guarded: true }, reason: "unknown-path" },
+      { label: "unknown path, malformed flags", patch: { ...unusable, path: "other", abstained: null, guarded: "true" }, reason: "unknown-path" },
+      { label: "both flags true", patch: { ...unusable, abstained: true, guarded: true }, reason: "abstained" },
+      { label: "abstained true, guarded null", patch: { ...unusable, abstained: true, guarded: null }, reason: "abstained" },
+      { label: "guarded true, abstained null", patch: { ...unusable, abstained: null, guarded: true }, reason: "guarded" },
+      { label: "abstained a string, unusable limit", patch: { ...unusable, abstained: "false", guarded: false }, reason: "unusable-flags" },
+      { label: "guarded missing, unusable limit", patch: { ...unusable, abstained: false, guarded: undefined }, reason: "unusable-flags" },
+      { label: "limit fractional, fused not an array, returned null", patch: { ...unusable, filters: { limit: 1.5 } }, reason: "unusable-limit" },
+      { label: "fused entry without a string id, returned entry not a string", patch: { legs: { fused: [{ id: 3 }] }, returned: ["fused-a", 7] }, reason: "unusable-fused" },
+    ]);
+
+    const markerPath = write("kind.jsonl", [edited({ kind: "dropped", returned: ["fused-b", "fused-a"] })]);
+    const { counts, mismatches } = recomputeFiles([markerPath]);
+    expect({ lines: counts.lines, markers: counts.markers, compared: counts.compared, skipped: counts.skipped }).toEqual({
+      lines: 1,
+      markers: 1,
+      compared: 0,
+      skipped: skipCounts(),
+    });
+    expect(mismatches).toEqual([]);
+  });
+
   test("every line survives a pipe whose reader starts late", () => {
     const records = [];
     for (let index = 0; index < 20_000; index += 1) {
@@ -344,6 +449,14 @@ describe("flair#3405 — recompute returned ids from the fused leg", () => {
         stderr: "missing-3405.jsonl",
       },
       {
+        label: "a mismatching line file plus a path that does not exist",
+        args: () => [
+          write("mismatching.jsonl", [edited({ returned: ["fused-b", "fused-a"] })]),
+          join(root, "missing-after-mismatch.jsonl"),
+        ],
+        stderr: "missing-after-mismatch.jsonl",
+      },
+      {
         label: "a symbolic link argument",
         args: () => {
           const link = join(root, "linked.jsonl");
@@ -380,6 +493,55 @@ describe("flair#3405 — recompute returned ids from the fused leg", () => {
     }
   }, 120_000);
 
+  test("a file that cannot be read exits 2, names it, prints nothing and reads no later file", () => {
+    const dir = join(root, "read-failure");
+    mkdirSync(dir);
+    const first = join(dir, "a.jsonl");
+    const failing = join(dir, "b.jsonl");
+    const later = join(dir, "c.jsonl");
+    writeFileSync(first, JSON.stringify(edited({ returned: ["fused-b", "fused-a"] })) + "\n");
+    writeFileSync(failing, JSON.stringify(line) + "\n");
+    writeFileSync(later, JSON.stringify(line) + "\n");
+
+    for (const args of [[first, failing, later], [dir]]) {
+      const { result, calls } = runWithFailingCall("readFileSync", failing, dir, args);
+      expect({ args, status: result.status }).toEqual({ args, status: 2 });
+      expect(result.stderr).toBe(`search-trace-recompute: ${failing}: EIO\n`);
+      expect(result.stdout).toBe("");
+      expect(calls).toEqual([`readFileSync ${first}`, `readFileSync ${failing}`]);
+    }
+  }, 60_000);
+
+  test("a directory that cannot be listed exits 2, names it, prints nothing and reads no file", () => {
+    const dir = join(root, "listing-failure");
+    const listing = join(dir, "traces");
+    mkdirSync(listing, { recursive: true });
+    const first = join(dir, "a.jsonl");
+    const later = join(dir, "c.jsonl");
+    writeFileSync(first, JSON.stringify(edited({ returned: ["fused-b", "fused-a"] })) + "\n");
+    writeFileSync(join(listing, "b.jsonl"), JSON.stringify(line) + "\n");
+    writeFileSync(later, JSON.stringify(line) + "\n");
+
+    const { result, calls } = runWithFailingCall("readdirSync", listing, dir, [first, listing, later]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toBe(`search-trace-recompute: ${listing}: EIO\n`);
+    expect(result.stdout).toBe("");
+    expect(calls).toEqual([`readdirSync ${listing}`]);
+  }, 60_000);
+
+  test("recomputeFiles stops at the first file it cannot read and returns that error", () => {
+    const missing = join(root, "missing-read.jsonl");
+    const second = write("second.jsonl", [edited({ returned: ["fused-b", "fused-a"] })]);
+    const { counts, mismatches, error } = recomputeFiles([linePath, missing, second]);
+    expect(error).toBe(`${missing}: ENOENT`);
+    expect({ lines: counts.lines, compared: counts.compared, mismatches: counts.mismatches }).toEqual({
+      lines: 1,
+      compared: 1,
+      mismatches: 0,
+    });
+    expect(mismatches).toEqual([]);
+  });
+
   test("selection takes regular files by lower-cased name and refuses a link argument", () => {
     const dir = join(root, "selection");
     mkdirSync(dir);
@@ -402,6 +564,32 @@ describe("flair#3405 — recompute returned ids from the fused leg", () => {
     expect(refused.errors[0].endsWith(`${link}: symbolic link, name the file itself`)).toBe(true);
   });
 
+  test("explicit file arguments are matched by lower-cased name: F.JSONL is compared, C.QUERY.JSONL and C.QUERY.jsonl are refused", () => {
+    const upper = join(root, "upper");
+    const mixed = join(root, "mixed");
+    mkdirSync(upper);
+    mkdirSync(mixed);
+    const lineFile = join(upper, "F.JSONL");
+    writeFileSync(lineFile, JSON.stringify(line) + "\n");
+
+    const accepted = run([lineFile]);
+    expect(accepted.status).toBe(0);
+    const counts = summaryOf(accepted);
+    expect({ files: counts.files, lines: counts.lines, compared: counts.compared }).toEqual({
+      files: 1,
+      lines: 1,
+      compared: 1,
+    });
+
+    for (const queryFile of [join(upper, "C.QUERY.JSONL"), join(mixed, "C.QUERY.jsonl")]) {
+      writeFileSync(queryFile, JSON.stringify({ qh: "x", text: "query" }) + "\n");
+      const refused = run([queryFile]);
+      expect({ queryFile, status: refused.status }).toEqual({ queryFile, status: 2 });
+      expect(refused.stderr).toBe(`search-trace-recompute: ${queryFile}: refusing to read a query file\n`);
+      expect(refused.stdout).toBe("");
+    }
+  }, 60_000);
+
   test("a query file is not selected, from a directory or by name, and its text is not printed", () => {
     const marker = "DISTINCTIVE-QUERY-TEXT-3405";
     const dir = join(root, "with-query");
@@ -411,7 +599,12 @@ describe("flair#3405 — recompute returned ids from the fused leg", () => {
 
     const result = run([dir]);
     expect(result.status).toBe(0);
-    expect(summaryOf(result).compared).toBe(1);
+    const counts = summaryOf(result);
+    expect({ files: counts.files, lines: counts.lines, compared: counts.compared }).toEqual({
+      files: 1,
+      lines: 1,
+      compared: 1,
+    });
     expect(result.stdout).not.toContain(marker);
     expect(result.stderr).not.toContain(marker);
 
@@ -421,4 +614,42 @@ describe("flair#3405 — recompute returned ids from the fused leg", () => {
     expect(explicit.stdout).not.toContain(marker);
     expect(explicit.stderr).not.toContain(marker);
   });
+
+  test("a matching and a mismatching file together report every mismatch with its own file and line, from a directory or by name", () => {
+    const dir = join(root, "two-files");
+    mkdirSync(dir);
+    const at = "2026-02-01T00:00:00.000Z";
+    const first = join(dir, "a.jsonl");
+    const second = join(dir, "b.jsonl");
+    writeFileSync(
+      first,
+      [
+        JSON.stringify({ schemaVersion: 1, kind: "dropped", dropped: 1 }),
+        JSON.stringify(edited({ qh: "qh-a-mcp", timestamp: at, path: "mcp" })),
+        JSON.stringify(edited({ qh: "qh-a-rest", timestamp: at })),
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      second,
+      [
+        JSON.stringify(edited({ qh: "qh-b-match", timestamp: at })),
+        "",
+        JSON.stringify(edited({ qh: "qh-b-reorder", timestamp: at, path: "mcp", returned: ["fused-b", "fused-a"] })),
+        JSON.stringify(edited({ qh: "qh-b-sub", timestamp: at, returned: ["fused-a", "fused-x"] })),
+      ].join("\n") + "\n",
+    );
+    const expected = [
+      `MISMATCH ${second}:3 qh=qh-b-reorder timestamp=${at} path=mcp expected=["fused-a","fused-b"] returned=["fused-b","fused-a"]`,
+      `MISMATCH ${second}:4 qh=qh-b-sub timestamp=${at} path=rest expected=["fused-a","fused-b"] returned=["fused-a","fused-x"]`,
+      'SUMMARY {"files":2,"lines":6,"unparseable":0,"markers":1,"compared":5,"mismatches":2,"skipped":{"skill":0,"abstained":0,"guarded":0,"unusable-flags":0,"unusable-limit":0,"unusable-fused":0,"unusable-returned":0,"unknown-path":0},"comparedByPath":{"mcp":2,"rest":3}}',
+      "",
+    ].join("\n");
+
+    for (const args of [[dir], [first, second]]) {
+      const result = run(args);
+      expect({ args, status: result.status }).toEqual({ args, status: 1 });
+      expect(result.stderr).toBe("");
+      expect(result.stdout).toBe(expected);
+    }
+  }, 60_000);
 });

@@ -2,19 +2,23 @@
 /**
  * Recompute a search trace's returned ids (flair#3405 slice 2b).
  *
- * A line is compared when its `path` is `mcp` or `rest`, `abstained` and
- * `guarded` are both false, and it carries a usable `limit`, a fused leg of
- * string ids and a `returned` id array; the ids returned to the caller are the
- * fused leg's ids in order, cut to the request's `limit`. This script derives
- * that list from the line's own fields and reports every compared line where
- * it differs from `returned`. A line is counted under the first skip reason
- * that applies, never reported as a mismatch.
+ * A line whose `kind` is a string is a marker and is never compared, whatever
+ * its other fields. Any other JSON-object line is compared when its `path` is
+ * `mcp` or `rest`, `abstained` and `guarded` are both false, and it carries a
+ * usable `limit`, a fused leg of string ids and a `returned` id array; the ids
+ * returned to the caller are the fused leg's ids in order, cut to the
+ * request's `limit`. This script derives that list from the line's own fields
+ * and, unless an input error (exit 2) occurs, reports every compared line
+ * where that list differs from `returned`. A skipped line is counted under the
+ * first skip reason that applies and cannot produce a mismatch.
  *
  * It selects regular files whose names end in `.jsonl` and not `.query.jsonl`
  * (any letter case), from the files or trace directories named on the command
- * line, and does not follow symbolic links. Its output carries only each
- * mismatched line's file, line number, `qh`, timestamp, path, and the expected
- * and returned id lists.
+ * line. A symbolic link supplied as the final argument component is rejected.
+ * Directory enumeration includes only direct regular-file children. Each
+ * mismatch report carries only the line's file, physical line number, `qh`,
+ * timestamp, path, and the expected and returned id lists; unless an input
+ * error occurs, a final `SUMMARY` line carries the counts.
  *
  * Usage: node scripts/search-trace-recompute.mjs <line-file-or-trace-dir> [...]
  *
@@ -156,9 +160,9 @@ function sameOrder(a, b) {
 }
 
 /**
- * Read and compare every nonblank line in the given line files, including a
- * final line without a newline. Stops at the first file it cannot read and
- * returns that error.
+ * Read and classify every nonblank line in the given line files, including a
+ * final line without a newline, comparing eligible records. Stops at the first
+ * file it cannot read and returns that error.
  */
 export function recomputeFiles(files) {
   const counts = emptyCounts();
