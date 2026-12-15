@@ -56,7 +56,6 @@ let appDir: string;
 let keepId = "";
 let dropId = "";
 let privateId = "";
-let ownId = "";
 let offText = "";
 
 async function fleet(op: string, body: Record<string, unknown> = {}): Promise<any> {
@@ -173,21 +172,22 @@ async function clearHitStats(): Promise<void> {
   expect(Number(rows[0]?.n)).toBe(0);
 }
 
-/** Byte snapshot of every trace file, taken after a completed flush barrier. */
+/**
+ * Byte snapshot of every trace file present. Call it after `flushTrace()`: the
+ * flush helper awaits the current writer's own flush, not every callback that
+ * writer may still have scheduled. A file that cannot be read is a failed read,
+ * not an unchanged one, so it throws.
+ */
 function traceSnapshot(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const file of listTraceDir() ?? []) {
     if (!file.endsWith(".jsonl")) continue;
-    try {
-      out[file] = readFileSync(join(traceDir(), file), "utf8");
-    } catch {
-      out[file] = "<unreadable>";
-    }
+    out[file] = readFileSync(join(traceDir(), file), "utf8");
   }
   return out;
 }
 
-/** Wait until any flush scheduled in the server has completed. */
+/** Wait until the server's current writer has flushed its queue. */
 async function flushTrace(): Promise<void> {
   const res = await fleet("traceFlush");
   expect(res.ok, `traceFlush failed: ${JSON.stringify(res).slice(0, 300)}`).toBe(true);
@@ -240,8 +240,8 @@ beforeAll(async () => {
   keepId = a?.value?.id;
   expect(typeof keepId, `seed A returned no id: ${JSON.stringify(a).slice(0, 300)}`).toBe("string");
 
-  // More matching records than any limit these tests use, so a recorded
-  // `returned` list is the bounded slice, not the whole match set.
+  // More matching records than the bounded-slice cases request; the filtered
+  // case below requests ten, so its list is the whole match set.
   for (let i = 2; i <= 5; i++) {
     await fleet("postMemory", {
       agentId: AUTHOR,
@@ -270,7 +270,7 @@ beforeAll(async () => {
   privateId = priv?.value?.id;
   expect(typeof privateId, `seed private returned no id: ${JSON.stringify(priv).slice(0, 300)}`).toBe("string");
 
-  // The bootstrap assertion needs an own memory for the reader.
+  // An own memory for the reader, alongside the other seeded rows.
   const own = await fleet("postMemory", {
     agentId: READER.id,
     record: {
@@ -278,8 +278,7 @@ beforeAll(async () => {
       tags: ["keep"], visibility: "shared", durability: "standard",
     },
   });
-  ownId = own?.value?.id;
-  expect(typeof ownId, `seed own returned no id: ${JSON.stringify(own).slice(0, 300)}`).toBe("string");
+  expect(typeof own?.value?.id, `seed own returned no id: ${JSON.stringify(own).slice(0, 300)}`).toBe("string");
 
   for (let i = 1; i <= 4; i++) {
     await fleet("postMemory", {
@@ -298,7 +297,8 @@ afterAll(async () => {
 }, HARPER_STOP_BUDGET_MS);
 
 describe("flair#3405 — search trace on a real Harper", () => {
-  test("unavailable without the marker: no file and no directory", async () => {
+  test("available without the marker: no file and no directory", async () => {
+    // The instance is available and the search succeeds; only writing is off.
     const res = await signedPost("/SemanticSearch", { q: QUERY, tag: "keep", limit: 5 });
     expect(res.status).toBe(200);
     offText = res.text;
@@ -520,6 +520,8 @@ describe("flair#3405 — search trace on a real Harper", () => {
       expect("text" in line).toBe(false);
       expect("q" in line).toBe(false);
     }
+    // The line file never carries the query text. A caller's raw `filters`
+    // values can repeat text the caller passed, so this is about this request.
     expect(lineText).not.toContain(TOKEN);
     expect(lineText).not.toContain(CONTENT_A);
     expect(lineText).not.toContain(CONTENT_B);
@@ -547,12 +549,18 @@ describe("flair#3405 — search trace on a real Harper", () => {
   }, 60_000);
 
   test("unscoped, admin and empty-query searches write nothing", async () => {
+    await flushTrace();
     const before = traceSnapshot();
 
     const unscoped = await fleet("semanticRecallUnscoped", { q: QUERY, limit: 5 });
     expect(unscoped.ok, `unscoped search failed: ${JSON.stringify(unscoped).slice(0, 300)}`).toBe(true);
+    // The call succeeded and returned rows; writing nothing is the assertion.
+    expect(Array.isArray(unscoped.value)).toBe(true);
+    expect(unscoped.value.length).toBeGreaterThan(0);
 
-    await memorySearchViaMcp(READER.id, QUERY, true);
+    const admin = await memorySearchViaMcp(READER.id, QUERY, true);
+    expect(Array.isArray(admin.results)).toBe(true);
+    expect(admin.results.length).toBeGreaterThan(0);
 
     const empty = await signedPost("/SemanticSearch", { q: "", limit: 5 });
     expect(empty.status).toBe(200);
@@ -562,16 +570,19 @@ describe("flair#3405 — search trace on a real Harper", () => {
   }, 90_000);
 
   test("a bootstrap that retrieves a matching task writes nothing", async () => {
+    await flushTrace();
     const before = traceSnapshot();
     const bootstrap = await fleet("bootstrapViaMcp", {
       agentId: READER.id,
       args: { currentTask: `${TOKEN} release notes`, maxTokens: 4000 },
     });
     expect(bootstrap.ok, `bootstrap failed: ${JSON.stringify(bootstrap).slice(0, 300)}`).toBe(true);
-    // Retrieval happened: the reader's own matching memory is in the payload.
-    const memories: any[] = Array.isArray(bootstrap.value?.memories) ? bootstrap.value.memories : [];
-    expect(memories.length).toBeGreaterThan(0);
-    expect(memories.map((m: any) => m.id)).toContain(ownId);
+    // Retrieval happened: the matching teammate finding is in the payload.
+    const findings: any[] = Array.isArray(bootstrap.value?.teammateFindings) ? bootstrap.value.teammateFindings : [];
+    const relevant: any[] = Array.isArray(bootstrap.value?.sections?.relevant) ? bootstrap.value.sections.relevant : [];
+    const findingIds = [...findings, ...relevant].map((f: any) => f?.id);
+    expect(findingIds.length).toBeGreaterThan(0);
+    expect(findingIds).toContain(keepId);
 
     await flushTrace();
     expect(traceSnapshot()).toEqual(before);

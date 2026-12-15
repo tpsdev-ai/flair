@@ -3,3 +3,6 @@
   with query text. Trace lines contain IDs and filters. A separate file holds
   the query field, truncated at the embedding input limit. Removing the marker
   disables new records without a restart.
+
+  > **Heads-up:** the query file holds plaintext search text and stays on disk
+  > after the marker is removed. Both files live under `<dataDir>/search-trace/`.

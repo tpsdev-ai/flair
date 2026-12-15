@@ -97,15 +97,26 @@ export const SUPPORTED_SCOPE_ATTRS = [
 // filterable via `conditions[]` (they have their own parameters).
 export const TEMPORAL_ATTRS = ["createdAt", "expiresAt", "validFrom", "validTo"] as const;
 
+// Attributes stored for the trace's observation only: never filterable, never
+// scored. `updatedAt` is the version of the row the index admitted, so a
+// lexical observation reports the version that produced it.
+const OBSERVATION_ATTRS = ["updatedAt"] as const;
+
 /** The `select` a corpus scan needs in order to feed this index. */
-export const INDEX_SELECT: string[] = ["id", "content", ...SUPPORTED_SCOPE_ATTRS, ...TEMPORAL_ATTRS];
+export const INDEX_SELECT: string[] = [
+  "id",
+  "content",
+  ...SUPPORTED_SCOPE_ATTRS,
+  ...TEMPORAL_ATTRS,
+  ...OBSERVATION_ATTRS,
+];
 
 // Bound exact-body retention independently of corpus size. Oversized bodies
 // and evicted entries use the existing re-tokenization path, never a hash.
 const MAX_CACHED_BODIES = 1024;
 const MAX_CACHED_BODY_CHARS = 512 * 1024;
 
-const INDEX_META_ATTRS = [...SUPPORTED_SCOPE_ATTRS, ...TEMPORAL_ATTRS];
+const INDEX_META_ATTRS = [...SUPPORTED_SCOPE_ATTRS, ...TEMPORAL_ATTRS, ...OBSERVATION_ATTRS];
 
 const SUPPORTED_ATTR_SET: ReadonlySet<string> = new Set<string>(SUPPORTED_SCOPE_ATTRS);
 
@@ -354,6 +365,7 @@ export class Bm25Index {
     const meta: IndexRecord = { id };
     for (const attr of SUPPORTED_SCOPE_ATTRS) if (attr in record) meta[attr] = Array.isArray(record[attr]) ? record[attr].slice() : record[attr];
     for (const attr of TEMPORAL_ATTRS) if (attr in record) meta[attr] = Array.isArray(record[attr]) ? record[attr].slice() : record[attr];
+    for (const attr of OBSERVATION_ATTRS) if (attr in record) meta[attr] = record[attr];
 
     const slot = this.freeSlots.length > 0 ? this.freeSlots.pop()! : this.slots.length;
     const entry: Slot = {
@@ -572,6 +584,17 @@ export class Bm25Index {
    * guarantee the old single-pass corpus fetch gave.
    */
   rank(params: RankParams): string[] | null {
+    const entries = this.rankEntries(params);
+    return entries === null ? null : entries.map((entry) => entry.id);
+  }
+
+  /**
+   * `rank`, with the indexed row's own `updatedAt` alongside each id. The ids
+   * and their order are identical to `rank`'s; the timestamp is the version of
+   * the row this index admitted, so a caller can observe the lexical leg's own
+   * version rather than another leg's copy of the same id.
+   */
+  rankEntries(params: RankParams): { id: string; updatedAt: string | null }[] | null {
     const { q, conditions, limit } = params;
     const timeFilters: RecordTimeFilters = params.timeFilters ?? {};
     const isAllowed = params.isAllowed;
@@ -643,9 +666,16 @@ export class Bm25Index {
     // score>0 only — `buildBM25`'s caller drops zeroes, and a document can only
     // score 0 here by containing no query term at all (the +1 IDF variant is
     // strictly positive for every term, so a match always contributes).
-    const out: { id: string; score: number }[] = [];
+    const out: { id: string; score: number; updatedAt: string | null }[] = [];
     for (const [slot, score] of scores) {
-      if (score > 0) out.push({ id: this.slots[slot]!.id, score });
+      if (score > 0) {
+        const meta = this.slots[slot]!.meta;
+        out.push({
+          id: this.slots[slot]!.id,
+          score,
+          updatedAt: typeof meta.updatedAt === "string" ? meta.updatedAt : null,
+        });
+      }
     }
     // Score DESC, ties by ascending id — CHARACTER-FOR-CHARACTER the comparator
     // `buildBM25().rank()` uses (resources/bm25.ts). That shared comparator is
@@ -657,7 +687,7 @@ export class Bm25Index {
     // top-N equality between the two implementations.
     out.sort((a, b) => (b.score - a.score) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-    return out.slice(0, limit).map((r) => r.id);
+    return out.slice(0, limit).map((r) => ({ id: r.id, updatedAt: r.updatedAt }));
   }
 }
 

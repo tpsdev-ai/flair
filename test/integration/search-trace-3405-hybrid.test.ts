@@ -185,6 +185,11 @@ describe("flair#3405 — hybrid tracing on a real Harper", () => {
 
     const line = await waitForLine(before);
     expect(line.retrievalMode).toBe("hybrid");
+    // The traced request itself served all three legs, un-guarded.
+    expect(line.legs.vector.length).toBeGreaterThan(0);
+    expect(line.legs.bm25.length).toBeGreaterThan(0);
+    expect(line.legs.fused.length).toBeGreaterThan(0);
+    expect(line.guarded).toBe(false);
     expect(line.legs.vector.map((e: any) => e.id)).toEqual(res.value.legs.hnsw);
     expect(line.legs.bm25.map((e: any) => e.id)).toEqual(res.value.legs.bm25);
     expect(line.legs.fused.map((e: any) => e.id)).toEqual(res.value.legs.fused);
@@ -197,7 +202,7 @@ describe("flair#3405 — hybrid tracing on a real Harper", () => {
       expect(entry.updatedAt).toBe(stored.get(entry.id));
     }
 
-    // Clean up the marker and the seeded rows this file owns.
+    // Remove the marker; afterAll tears down this scratch instance.
     rmSync(join(harper.installDir, MARKER), { force: true });
   }, 120_000);
 });

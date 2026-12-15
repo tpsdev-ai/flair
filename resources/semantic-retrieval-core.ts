@@ -61,7 +61,7 @@ import { cosineSimilarity } from "./dedup.js";
 import { compositeScore } from "./scoring.js";
 import { buildBM25, fuseRrfNormalized, SEM_LIMIT, type RetrievalMode } from "./bm25.js";
 import { isAllowedBm25Candidate, type Condition } from "./bm25-filter.js";
-import { indexedBm25Ids } from "./bm25-index-service.js";
+import { indexedBm25Entries } from "./bm25-index-service.js";
 import { byRecencyThenId } from "./sort-comparators.js";
 import { isTrustedVectorStamp, trustedVectorCondition } from "./embedding-space-guard.js";
 import { applyPromotionBinding } from "./promotion-binding.js";
@@ -356,13 +356,18 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
     // there is no lexical leg to serve at all.
     const allowedById = new Map<string, any>();
     let bm25Ids: string[] = [];
+    // The indexed lexical leg's own row version per id (flair#3405): the index
+    // serves ids, so its observed `updatedAt` travels with them. An id the
+    // vector leg already resolved keeps the semantic row in `allowedById`; the
+    // lexical observation must not copy that version.
+    const bm25IndexUpdatedAt = new Map<string, string | null>();
     // Only the no-signal listing branch (d) still needs the full scoped
     // corpus materialised; every other branch resolves records by id.
     const needCorpusListing = !q && !qEmb;
     let servedFromIndex = false;
 
     if (q) {
-      const fromIndex = await indexedBm25Ids({
+      const fromIndex = await indexedBm25Entries({
         q: String(q),
         conditions: conditions as Condition[],
         timeFilters: { sinceDate, asOf },
@@ -371,7 +376,8 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
         ctx,
       });
       if (fromIndex) {
-        bm25Ids = fromIndex;
+        bm25Ids = fromIndex.map((entry) => entry.id);
+        for (const entry of fromIndex) bm25IndexUpdatedAt.set(entry.id, entry.updatedAt);
         servedFromIndex = true;
       }
     }
@@ -443,7 +449,10 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
       bm25Ids = resolved;
     }
     if (q) bm25LegIds.push(...bm25Ids);
-    for (const id of bm25Ids) noteUpdatedAt(bm25UpdatedAt, id, allowedById.get(id));
+    for (const id of bm25Ids) {
+      if (bm25IndexUpdatedAt.has(id)) bm25UpdatedAt.set(id, bm25IndexUpdatedAt.get(id) ?? null);
+      else noteUpdatedAt(bm25UpdatedAt, id, allowedById.get(id));
+    }
 
     // ── (d) No retrieval signal at all → full scoped listing ────────────
     if (!q && !qEmb) {
@@ -540,10 +549,11 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
     // the no-embedding fallback reports.
     const allowedById = new Map<string, any>();
     let bm25Ids: string[] = [];
+    const bm25IndexUpdatedAt = new Map<string, string | null>();
     let servedFromIndex = false;
 
     if (q) {
-      const fromIndex = await indexedBm25Ids({
+      const fromIndex = await indexedBm25Entries({
         q: String(q),
         conditions: conditions as Condition[],
         timeFilters: { sinceDate, asOf },
@@ -551,7 +561,11 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
         limit: SEM_LIMIT,
         ctx,
       });
-      if (fromIndex) { bm25Ids = fromIndex; servedFromIndex = true; }
+      if (fromIndex) {
+        bm25Ids = fromIndex.map((entry) => entry.id);
+        for (const entry of fromIndex) bm25IndexUpdatedAt.set(entry.id, entry.updatedAt);
+        servedFromIndex = true;
+      }
     }
 
     if (!servedFromIndex && q) {
@@ -587,7 +601,10 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
       bm25Ids = resolved;
     }
     bm25LegIds.push(...bm25Ids);
-    for (const id of bm25Ids) noteUpdatedAt(bm25UpdatedAt, id, allowedById.get(id));
+    for (const id of bm25Ids) {
+      if (bm25IndexUpdatedAt.has(id)) bm25UpdatedAt.set(id, bm25IndexUpdatedAt.get(id) ?? null);
+      else noteUpdatedAt(bm25UpdatedAt, id, allowedById.get(id));
+    }
 
     // Emit in BM25 order alone — rank 0 gets the highest `_rank`, so the final
     // descending sort keeps the lexical order. No fusion, no cosine.

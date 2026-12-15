@@ -1,27 +1,29 @@
 /**
  * search-trace.ts — the opt-in search trace for recall evaluation (flair#3405).
  *
- * Availability: `FLAIR_SEARCH_TRACE=1`, read once at first use in a worker. The
- * trace WRITES only while a `search-trace.on` marker exists in the instance
- * data directory. The marker is checked when a session starts, on every
- * `record()`, and before each line/query pair is appended, so removing it
- * disables new records in that worker without a restart.
+ * Availability: `FLAIR_SEARCH_TRACE=1` and a `search-trace.on` marker in the
+ * instance data directory. The marker is checked when a session starts, on
+ * every `record()`, and before each line/query pair is appended, so removing
+ * it disables new records in that worker without a restart.
  *
  * One line file and one query-text file per worker thread live under
  * `<dataDir>/search-trace/`. The line file holds ids, filters and metadata and
  * omits the query field; the query text goes to the separate query file, keyed
  * by the same `qh`.
  *
- * The byte cap (read once per flush) bounds trace entries: when the next entry
- * would exceed it, one final marker line may follow. Appends run synchronously
- * in a deferred callback, and `record()` only checks the marker and queues the
- * entry, so the search never waits for a trace write. A full buffer drops the line and records the
- * drop marker on the next flush that has room for it. A write error is counted
- * and stops tracing in that worker only.
+ * The byte cap (read once per flush) bounds trace entries: entries stay within
+ * the cap; one final marker line may follow. Appends run synchronously in a
+ * deferred callback, and `record()` only checks the marker and queues the
+ * entry: the initiating search does not await its own writes, though that
+ * deferred synchronous work can still occupy the worker. A full buffer drops
+ * the line and records the drop marker on the next flush that has room for it.
+ * A write error is counted and stops tracing in that worker only.
  */
 import { createHmac, randomBytes } from "node:crypto";
 import {
   closeSync,
+  fstatSync,
+  ftruncateSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -76,7 +78,7 @@ export interface SearchTraceRecord {
 
 export interface SearchTraceSession {
   captureLegs(legs: TraceLegs): void;
-  /** Synchronous by contract: the search never waits for a trace write. */
+  /** Synchronous by contract: the search does not await a trace write. */
   record(result: SearchTraceRecord): void;
 }
 
@@ -112,6 +114,13 @@ type WriteFn = (fd: number, buffer: Uint8Array, offset: number, length: number) 
 let availableCache: boolean | undefined;
 let writer: TraceWriter | null = null;
 let writeTo: WriteFn = writeSync;
+// Test-only: a second worker's id without a second worker (see B6's basename
+// test). Null means the real `node:worker_threads` id.
+let workerIdOverride: number | null = null;
+
+function currentWorkerId(): number {
+  return workerIdOverride ?? threadId;
+}
 
 const EMPTY_LEGS: TraceLegs = { vector: [], bm25: [], fused: [] };
 
@@ -147,11 +156,12 @@ function getWriter(): TraceWriter {
   if (writer) return writer;
   // Process start time, approximated once per worker module instance.
   const startMs = Date.now() - Math.round(process.uptime() * 1000);
-  const base = `${startMs}-${threadId}`;
+  const worker = currentWorkerId();
+  const base = `${startMs}-${worker}`;
   const dir = join(searchTraceDataDir(), SEARCH_TRACE_DIR);
   writer = {
     startMs,
-    threadId,
+    threadId: worker,
     linePath: join(dir, `${base}.jsonl`),
     queryPath: join(dir, `${base}.query.jsonl`),
     lineBytes: 0,
@@ -182,11 +192,28 @@ function ensureDir(w: TraceWriter): void {
   mkdirSync(join(searchTraceDataDir(), SEARCH_TRACE_DIR), { recursive: true, mode: 0o700 });
 }
 
+/** Restore a file to its pre-write size so a failed write leaves no fragment. */
+function truncateTo(fd: number, size: number): void {
+  try {
+    ftruncateSync(fd, size);
+  } catch {
+    // The write already failed; this recovery is counted by the caller.
+  }
+}
+
 /** One write call; anything short of the whole buffer is a failed write. */
 function writeWhole(fd: number, data: Uint8Array | string): void {
   const buffer = typeof data === "string" ? Buffer.from(data) : data;
-  const written = writeTo(fd, buffer, 0, buffer.length);
+  const startSize = fstatSync(fd).size;
+  let written: number;
+  try {
+    written = writeTo(fd, buffer, 0, buffer.length);
+  } catch (err) {
+    truncateTo(fd, startSize);
+    throw err;
+  }
   if (written !== buffer.length) {
+    truncateTo(fd, startSize);
     throw new Error(`search-trace: write returned ${written} of ${buffer.length} bytes`);
   }
 }
@@ -199,8 +226,9 @@ function ensureKey(w: TraceWriter): Buffer {
   try {
     existing = readFileSync(keyPath);
   } catch (err: any) {
-    // Only an absent key permits creating one. Any other read failure stops
-    // tracing rather than overwriting a key this writer cannot read.
+    // Only ENOENT proves the key absent and permits creating one. Any other
+    // read failure does not prove it is gone, so tracing stops rather than
+    // overwriting a key this writer cannot read.
     if (err?.code !== "ENOENT") throw err;
   }
   if (existing) {
@@ -211,16 +239,17 @@ function ensureKey(w: TraceWriter): Buffer {
     return existing;
   }
 
-  // Write a complete key to a worker-unique temp file, then publish it with an
-  // exclusive link. A reader can only see the published name after the key is
-  // complete, so a lost race never observes a zero-byte key.
+  // Write the complete key to a worker-unique temp file, then publish it with
+  // an exclusive link. Among cooperating writers the published name appears
+  // only after the whole key is there, so a lost race reads a complete key.
   const key = randomBytes(32);
-  const tempPath = join(
-    dir,
-    `${SEARCH_TRACE_KEY_FILE}.${process.pid}.${threadId}.${randomBytes(6).toString("hex")}.tmp`,
-  );
+  const tempPath = join(dir, `${SEARCH_TRACE_KEY_FILE}.${process.pid}.${currentWorkerId()}.tmp`);
+  // Only a temp file this worker created is removed; a pre-existing path is
+  // left alone even though this flush is about to fail.
+  let createdTemp = false;
   try {
     const fd = openSync(tempPath, "wx", 0o600);
+    createdTemp = true;
     try {
       writeWhole(fd, key);
     } finally {
@@ -241,10 +270,12 @@ function ensureKey(w: TraceWriter): Buffer {
     w.key = key;
     return key;
   } finally {
-    try {
-      unlinkSync(tempPath);
-    } catch {
-      // already removed (or never created)
+    if (createdTemp) {
+      try {
+        unlinkSync(tempPath);
+      } catch {
+        // Best-effort cleanup: a failed unlink does not prove the file is gone.
+      }
     }
   }
 }
@@ -352,10 +383,12 @@ async function flush(w: TraceWriter): Promise<void> {
       }
     }
   } catch {
+    // Counting and stopping are unconditional; the marker append below is not.
     w.errors += 1;
     w.stopped = true;
     w.pending.length = 0;
     w.dropped = 0;
+    if (!markerPresent()) return;
     try {
       ensureDir(w);
       const data = markerLine("error", { marker: "write-error" });
@@ -415,11 +448,17 @@ export function startSearchTrace(opts: SearchTraceStart): SearchTraceSession | n
 export function _resetSearchTraceForTests(): void {
   availableCache = undefined;
   writer = null;
+  workerIdOverride = null;
 }
 
 /** Test-only: replace the write primitive (inject short writes and failures). */
 export function _setSearchTraceWriteForTests(fn: WriteFn | null): void {
   writeTo = fn ?? writeSync;
+}
+
+/** Test-only: stand in for a different worker id in the trace file basenames. */
+export function _setSearchTraceWorkerIdForTests(id: number | null): void {
+  workerIdOverride = id;
 }
 
 /** Test-only: flush the current writer's pending entries and wait for it. */

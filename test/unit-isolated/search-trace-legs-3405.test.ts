@@ -9,13 +9,17 @@
  * non-uniform embedding-space verdict.
  */
 import { afterEach, describe, expect, it, mock } from "bun:test";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   _resetSearchTraceForTests,
   _searchTracePathsForTests,
+  _searchTraceStatsForTests,
+  QUERY_TEXT_MAX_CHARS,
   SEARCH_TRACE_DIR,
+  SEARCH_TRACE_KEY_FILE,
   SEARCH_TRACE_MARKER,
 } from "../../resources/search-trace";
 
@@ -25,8 +29,13 @@ delete process.env.FLAIR_HYBRID_RETRIEVAL;
 delete process.env.FLAIR_RETRIEVAL_MODE;
 delete process.env.FLAIR_SEARCH_TRACE;
 
+let embeddingInputs: string[] = [];
+
 mock.module("../../resources/embeddings-provider.ts", () => ({
-  getEmbedding: async () => null,
+  getEmbedding: async (text: string) => {
+    embeddingInputs.push(String(text));
+    return null;
+  },
   getMode: () => "none",
   getModelId: () => "mock-embedding-model",
   EMBEDDING_ENGINE: "gguf",
@@ -106,6 +115,12 @@ const databasesMock = {
         memoryStore.set(content.id, { ...content });
         return { ...content };
       },
+      // Keep the bm25 index's change feed open so its build completes.
+      subscribe: () => ({
+        [Symbol.asyncIterator]() {
+          return { next: () => new Promise<any>(() => {}) };
+        },
+      }),
     },
     MemoryGrant: {
       search: (query: any) => {
@@ -143,6 +158,7 @@ mock.module("harper", () => ({ databases: databasesMock, Resource: class {} }));
 
 const { retrieveCandidates } = await import("../../resources/semantic-retrieval-core.ts");
 const { SemanticSearch } = await import("../../resources/SemanticSearch.ts");
+const { __resetBm25IndexForTests } = await import("../../resources/bm25-index-service.ts");
 const { _resetGuardForTests, embeddingSpaceVerdict, spaceGuardState } = await import("../../resources/embedding-space-guard.ts");
 const { resetLiveHitTracker } = await import("../../resources/hit-tracking.ts");
 
@@ -198,15 +214,37 @@ async function waitForTraceLine(timeoutMs = 3000): Promise<any> {
   throw new Error("no trace line was written");
 }
 
+/** Complete trace lines and query entries in this worker's files. */
+function traceLines(): any[] {
+  try {
+    const text = readFileSync(_searchTracePathsForTests().linePath, "utf8");
+    return text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  } catch {
+    return [];
+  }
+}
+
+function queryEntries(): any[] {
+  try {
+    const text = readFileSync(_searchTracePathsForTests().queryPath, "utf8");
+    return text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  } catch {
+    return [];
+  }
+}
+
 function reset() {
   memoryStore = new Map();
   pointerStore = new Map();
   memoryGrants = [];
   vectorHidden = new Set();
   lexicalUpdatedAt = new Map();
+  embeddingInputs = [];
 }
 
 afterEach(() => {
+  process.env.FLAIR_BM25_INDEX = "false";
+  __resetBm25IndexForTests();
   _resetSearchTraceForTests();
   delete process.env.ROOTPATH;
   delete process.env.FLAIR_SEARCH_TRACE;
@@ -325,16 +363,19 @@ function setupTrace(enable: boolean): void {
 
 type Outcome = { kind: "response"; status: number; body: any } | { kind: "threw" };
 
-async function searchOutcome(enable: boolean, body: any): Promise<Outcome> {
+/** The on/off runs must agree; `pending` is read before either run is reset. */
+type MeasuredOutcome = Outcome & { pending: number };
+
+async function searchOutcome(enable: boolean, body: any, seed = true): Promise<MeasuredOutcome> {
   reset();
   resetLiveHitTracker();
-  memoryStore.set("mem-a", record("mem-a", "alpha shared launch memo", [1, 0, 0, 0], "2026-02-01T00:00:00.000Z"));
+  if (seed) memoryStore.set("mem-a", record("mem-a", "alpha shared launch memo", [1, 0, 0, 0], "2026-02-01T00:00:00.000Z"));
   setupTrace(enable);
   try {
     const value = await makeSearch({ tpsAgent: AGENT }).post(body);
-    return { kind: "response", status: 200, body: value };
+    return { kind: "response", status: 200, body: value, pending: _searchTraceStatsForTests().pending };
   } catch {
-    return { kind: "threw" };
+    return { kind: "threw", pending: _searchTraceStatsForTests().pending };
   }
 }
 
@@ -347,6 +388,9 @@ describe("flair#3405 — tracing does not change a search response", () => {
     for (const absent of [0, false]) {
       const off = await searchOutcome(false, { q: absent, limit: 5 });
       const on = await searchOutcome(true, { q: absent, limit: 5 });
+      // Read before the next run resets the writer: a queued entry means the
+      // trace accepted a query retrieval treats as absent.
+      expect(on.pending).toBe(0);
       expect(off.kind).toBe("response");
       expect(on).toEqual(off);
       expect(off.kind === "response" && off.body.results.map((r: any) => r.id)).toEqual(["mem-a"]);
@@ -357,6 +401,7 @@ describe("flair#3405 — tracing does not change a search response", () => {
     // must neither change that nor convert the query on its own account.
     const plainOff = await searchOutcome(false, { q: weird, since, limit: 5 });
     const plainOn = await searchOutcome(true, { q: weird, since, limit: 5 });
+    expect(plainOn.pending).toBe(0);
     expect(plainOff.kind).toBe(plainOn.kind);
     expect(listTraceDir()).toBeNull();
 
@@ -364,6 +409,7 @@ describe("flair#3405 — tracing does not change a search response", () => {
     // the query cannot be converted. Tracing must not throw first.
     const explainOff = await searchOutcome(false, { q: weird, since, explain: true, limit: 5 });
     const explainOn = await searchOutcome(true, { q: weird, since, explain: true, limit: 5 });
+    expect(explainOn.pending).toBe(0);
     expect(explainOff.kind).toBe("response");
     expect(explainOn.kind).toBe("response");
     if (explainOff.kind === "response" && explainOn.kind === "response") {
@@ -372,6 +418,31 @@ describe("flair#3405 — tracing does not change a search response", () => {
       expect(explainOff.body.explain).toBe(true);
     }
     expect(listTraceDir()).toBeNull();
+
+    // A non-convertible q on a vector-only request whose vector leg finds no
+    // rows: retrieval answers with an empty list without converting q, and the
+    // trace must neither throw nor change the response.
+    process.env.FLAIR_RETRIEVAL_MODE = "vector-only";
+    try {
+      reset();
+      _resetGuardForTests();
+      await embeddingSpaceVerdict();
+      const deadline = Date.now() + 2000;
+      while (spaceGuardState().state === "unverified" && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const vecOff = await searchOutcome(false, { q: weird, since, queryEmbedding: [1, 0, 0, 0], limit: 5 }, false);
+      const vecOn = await searchOutcome(true, { q: weird, since, queryEmbedding: [1, 0, 0, 0], limit: 5 }, false);
+      expect(vecOn.pending).toBe(0);
+      expect(vecOff).toEqual(vecOn);
+      expect(vecOff.kind).toBe("response");
+      expect(vecOff.kind === "response" && vecOff.body.results).toEqual([]);
+      // No guard warning: the supplied embedding stayed in the vector leg.
+      expect(vecOff.kind === "response" && vecOff.body._warning).toBeUndefined();
+      expect(listTraceDir()).toBeNull();
+    } finally {
+      delete process.env.FLAIR_RETRIEVAL_MODE;
+    }
   });
 });
 
@@ -429,5 +500,95 @@ describe("flair#3405 — each leg reports its own updatedAt", () => {
 
     expect(legs.vector.find((e: any) => e.id === "mem-same")).toEqual({ id: "mem-same", updatedAt: V1 });
     expect(legs.bm25.find((e: any) => e.id === "mem-same")).toEqual({ id: "mem-same", updatedAt: V2 });
+  });
+
+  it("the indexed lexical leg records the version the index holds, not the vector leg's copy", async () => {
+    reset();
+    const V1 = "2026-05-01T00:00:00.000Z";
+    const V2 = "2026-05-02T00:00:00.000Z";
+    // The table double serves the older version to the vector read and the
+    // newer one to the indexed scan, the case the semantic map already holds.
+    memoryStore.set("mem-same", record("mem-same", "alpha shared launch memo", [1, 0, 0, 0], V1));
+    lexicalUpdatedAt.set("mem-same", V2);
+    process.env.FLAIR_BM25_INDEX = "true";
+    __resetBm25IndexForTests();
+
+    let legs: any;
+    await retrieveCandidates({
+      queryEmbedding: [1, 0, 0, 0],
+      q: "alpha shared launch memo",
+      conditions: [
+        { attribute: "agentId", comparator: "equals", value: AGENT },
+        { attribute: "archived", comparator: "not_equal", value: true },
+      ],
+      limit: 10,
+      scoring: "raw",
+      minScore: 0,
+      agentId: AGENT,
+      mode: "hybrid",
+      onTraceLegs: (next: any) => { legs = next; },
+    } as any);
+
+    expect(legs.vector.find((e: any) => e.id === "mem-same")).toEqual({ id: "mem-same", updatedAt: V1 });
+    expect(legs.bm25.find((e: any) => e.id === "mem-same")).toEqual({ id: "mem-same", updatedAt: V2 });
+  });
+
+  it("a vector-only call records the vector leg from the stored row", async () => {
+    reset();
+    const V = "2026-06-01T00:00:00.000Z";
+    memoryStore.set("mem-vec", record("mem-vec", "alpha shared launch memo", [1, 0, 0, 0], V));
+
+    let legs: any;
+    await retrieveCandidates({
+      queryEmbedding: [1, 0, 0, 0],
+      q: "alpha shared launch memo",
+      conditions: [{ attribute: "agentId", comparator: "equals", value: AGENT }],
+      limit: 10,
+      scoring: "raw",
+      minScore: 0,
+      agentId: AGENT,
+      mode: "vector-only",
+      onTraceLegs: (next: any) => { legs = next; },
+    } as any);
+
+    expect(legs.vector).toEqual([{ id: "mem-vec", updatedAt: V }]);
+    expect(legs.bm25).toEqual([]);
+  });
+
+  it("stores the exact prefix the embedding provider received and keys qh on the whole query", async () => {
+    reset();
+    memoryStore.set("mem-a", record("mem-a", "unrelated wording", [1, 0, 0, 0], "2026-03-01T00:00:00.000Z"));
+    enableTrace();
+
+    const prefix = "distinctive-prefix-3405-";
+    const tail = "-tail-past-the-limit-3405";
+    const long = prefix + "p".repeat(QUERY_TEXT_MAX_CHARS - prefix.length) + tail;
+    expect(long.length).toBeGreaterThan(QUERY_TEXT_MAX_CHARS);
+    await makeSearch({ tpsAgent: AGENT }).post({ q: long, limit: 5 });
+    await new Promise((r) => setTimeout(r, 50));
+
+    const expectedPrefix = long.slice(0, QUERY_TEXT_MAX_CHARS);
+    expect(embeddingInputs[embeddingInputs.length - 1]).toBe(expectedPrefix);
+    const key = readFileSync(join(traceRoot!, SEARCH_TRACE_DIR, SEARCH_TRACE_KEY_FILE));
+    const longLine = traceLines().find((l) => l.qh === createHmac("sha256", key).update(long).digest("hex"));
+    expect(longLine).toBeTruthy();
+    const longEntry = queryEntries().find((e) => e.qh === longLine!.qh);
+    expect(longEntry).toBeTruthy();
+    expect(longEntry.text).toBe(expectedPrefix);
+    expect(longEntry.text.length).toBe(QUERY_TEXT_MAX_CHARS);
+    expect(longEntry.queryTruncated).toBe(true);
+    expect(longLine!.qh).toBe(createHmac("sha256", key).update(long).digest("hex"));
+    expect(longLine!.qh).not.toBe(createHmac("sha256", key).update(expectedPrefix).digest("hex"));
+
+    // The exact limit is stored whole, not truncated.
+    const exact = "e".repeat(QUERY_TEXT_MAX_CHARS);
+    await makeSearch({ tpsAgent: AGENT }).post({ q: exact, limit: 5 });
+    await new Promise((r) => setTimeout(r, 50));
+    const exactLine = traceLines().find((l) => l.qh === createHmac("sha256", key).update(exact).digest("hex"));
+    expect(exactLine).toBeTruthy();
+    const exactEntry = queryEntries().find((e) => e.qh === exactLine!.qh);
+    expect(exactEntry).toBeTruthy();
+    expect(exactEntry.text).toBe(exact);
+    expect(exactEntry.queryTruncated).toBe(false);
   });
 });
