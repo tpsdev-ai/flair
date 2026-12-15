@@ -14,8 +14,8 @@
  *
  * The byte cap (read once per flush) bounds trace entries: when the next entry
  * would exceed it, one final marker line may follow. Appends run synchronously
- * in a deferred callback, and `record()` only checks the marker, so the search
- * never waits for a trace write. A full buffer drops the line and records the
+ * in a deferred callback, and `record()` only checks the marker and queues the
+ * entry, so the search never waits for a trace write. A full buffer drops the line and records the
  * drop marker on the next flush that has room for it. A write error is counted
  * and stops tracing in that worker only.
  */
