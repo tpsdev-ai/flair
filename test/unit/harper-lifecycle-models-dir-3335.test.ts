@@ -54,8 +54,11 @@ describe("flair#3335 — startHarper serverEnv FLAIR_MODELS_DIR removal", () => 
   });
 
   test("FLAIR_MODELS_DIR set to undefined through env is not a removal", async () => {
+    // `env` is typed Record<string, string>; a caller that bypasses the type can
+    // still pass undefined, and that must not remove the default.
+    const envWithUndefined = { FLAIR_MODELS_DIR: undefined } as unknown as Record<string, string>;
     const capturedEnv = await withParentModelsDir(undefined, () =>
-      capturedChildEnv({ env: { FLAIR_MODELS_DIR: undefined } }),
+      capturedChildEnv({ env: envWithUndefined }),
     );
     expect(capturedEnv.FLAIR_MODELS_DIR).toBe(join(process.cwd(), "models"));
   });
