@@ -1232,6 +1232,48 @@ describe("wait-for-harper.mjs", () => {
     expect(smoke?.env?.HARPER_START_BUDGET_S).toBe("300");
   });
 
+  test("the image cache step runs between tag resolution and docker run in both workflows", () => {
+    interface Step {
+      id?: string;
+      if?: unknown;
+      uses?: string;
+      run?: string;
+      with?: Record<string, string>;
+    }
+    interface Workflow {
+      jobs: Record<string, { steps?: Step[] }>;
+    }
+    const read = (path: string) => loadYaml(readFileSync(join(REPO, ".github", "workflows", path), "utf8")) as Workflow;
+    const ACTION = "./.github/actions/harper-image";
+
+    for (const [file, job] of [
+      ["test.yml", "test-integration"],
+      ["smoke.yml", "smoke"],
+    ] as const) {
+      const steps = read(file).jobs[job]?.steps ?? [];
+      const actionAt = steps.flatMap((step, at) => (step.uses === ACTION ? [at] : []));
+      expect(actionAt.length).toBe(1);
+      const action = steps[actionAt[0] ?? -1];
+      expect(action?.if).toBeUndefined();
+      expect(action?.with?.tag).toBe("${{ steps.harper-image.outputs.tag }}");
+
+      const tagAt = steps.findIndex((step) => step.id === "harper-image");
+      const runAt = steps.findIndex((step) => step.run?.includes("docker run") === true);
+      expect(tagAt).toBeGreaterThanOrEqual(0);
+      expect(runAt).toBeGreaterThan(tagAt);
+      expect(actionAt[0] ?? -1).toBeGreaterThan(tagAt);
+      expect(actionAt[0] ?? -1).toBeLessThan(runAt);
+    }
+
+    const action = loadYaml(
+      readFileSync(join(REPO, ".github", "actions", "harper-image", "action.yml"), "utf8"),
+    ) as { runs: { steps: Step[] } };
+    const cache = action.runs.steps.find((step) => step.id === "cache");
+    expect(cache?.with?.key).toBe("harper-image-${{ inputs.tag }}");
+    expect(cache?.with?.path).toBe("${{ runner.temp }}/harper-image-${{ inputs.tag }}.tar");
+    expect(cache?.with?.["restore-keys"]).toBeUndefined();
+  });
+
   test("(i) a commented-out or echoed waiter line is not a call", () => {
     const call = `node ${WAITER} \\\n  --container harper-flair \\\n  --url http://localhost:9926/Health`;
     expect(waiterCalls(call).length).toBe(1);
