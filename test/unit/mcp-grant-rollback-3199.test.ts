@@ -1,5 +1,5 @@
-// flair#3199 item 3: the rollback after an acknowledged insert is bound to the
-// row this grant wrote (id AND public key), not to the id alone.
+// flair#3199 item 3: the rollback delete's predicate selects a row carrying this
+// grant's id and public key when Harper evaluates it, not the id alone.
 import { test, expect } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -82,7 +82,7 @@ async function failingGrant(
 const insertedKey = (calls: Array<Record<string, any>>) =>
   calls.find((c) => c.operation === "insert")?.records?.[0]?.publicKey;
 
-test("a row replaced after the insert is not deleted; the keys stay and the error asks for reconciliation", async () => {
+test("a row whose public key changed before the delete is not selected; the keys stay and the error asks for reconciliation", async () => {
   const dir = tempDir("mcp-rollback-3199-");
   const { rows, calls, keysDir, message } = await failingGrant(dir, { replaceAfterInsert: true });
   expect(rows.get("client-race")?.publicKey).toBe("OTHER-PRINCIPAL-KEY");
@@ -109,7 +109,7 @@ test("control: an unchanged row is deleted by the rollback", async () => {
   expect(message).toContain("was deleted");
 });
 
-test("a public key that is not base64url refuses before any delete is sent and keeps both key files", async () => {
+test("a public key with an outside-alphabet character refuses before any delete is sent and keeps both key files", async () => {
   const dir = tempDir("mcp-rollback-key-3199-");
   const { calls, keysDir, message } = await failingGrant(dir, {
     b64url: () => "x' OR '1'='1",
@@ -117,7 +117,7 @@ test("a public key that is not base64url refuses before any delete is sent and k
   // The original manifest failure, the refusal, the retained paths and the
   // conditional removal instructions are all in one message.
   expect(message).toContain(join(dir, "manifest-parent"));
-  expect(message).toContain("the public key is not base64url");
+  expect(message).toContain("outside the unpadded base64url alphabet");
   expect(message).toContain("no delete was sent");
   expect(message).toContain(join(keysDir, "client-race.key"));
   expect(message).toContain(join(keysDir, "client-race.pub"));
@@ -138,7 +138,7 @@ test("a public key with an outside-alphabet character and no quote is refused th
     b64url: () => "AAAA+BBB",
   });
   expect(message).toContain(join(dir, "manifest-parent"));
-  expect(message).toContain("the public key is not base64url");
+  expect(message).toContain("outside the unpadded base64url alphabet");
   expect(message).toContain("no delete was sent");
   expect(message).toContain(join(keysDir, "client-race.key"));
   expect(message).toContain(join(keysDir, "client-race.pub"));

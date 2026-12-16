@@ -1,5 +1,6 @@
-// flair#3199 item 4: `keys prune --apply` refuses a keys directory (or an
-// ancestor of it) that another user could replace, before anything moves.
+// flair#3199 item 4: `keys prune --apply` refuses a keys directory, or an
+// ancestor on its real path, that another user could replace, before anything
+// moves. A run with nothing eligible to move does not perform the check.
 import { test, expect } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
 import { join } from "node:path";
@@ -150,8 +151,8 @@ test.skipIf(process.platform === "win32")("a keys directory written through a sy
   expect(resolvePruneKeysDir(written)).toBe(canonical);
 
   const renames: Array<[string, string]> = [];
-  const recorder = (from: string, to: string) => {
-    renames.push([from, to]);
+  const recorder = (from: Parameters<typeof renameSync>[0], to: Parameters<typeof renameSync>[1]) => {
+    renames.push([String(from), String(to)]);
     renameSync(from, to);
   };
   const { moved } = applyKeyPrune(canonical, ENTRIES, STAMP, recorder);
@@ -353,7 +354,7 @@ test.skipIf(process.platform === "win32")("an other-writable ancestor is refused
   }
   expect(modesOf(tracked)).toEqual(before);
   expect(message).toContain(ancestor);
-  expect(message).toContain("a group or other user can write to it without the sticky bit");
+  expect(message).toContain("has a group or other write bit (mode 0703) and has no sticky bit");
   expect(existsSync(join(keysDir, NAME))).toBe(true);
   expect(existsSync(join(keysDir, PRUNED_DIR_NAME))).toBe(false);
 });

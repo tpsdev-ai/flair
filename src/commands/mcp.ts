@@ -415,20 +415,22 @@ function preflightMcpGrantKeyPaths(name: string, keysDir: string): { privPath: s
 }
 
 /**
- * The rollback delete after an acknowledged insert is bound to what this grant
- * wrote: one statement names the agent id AND the public key, so a row replaced
- * since the insert is not removed.
+ * The rollback delete after an acknowledged insert. The statement names this
+ * grant's agent id AND public key, and its predicate selects a row carrying
+ * both when Harper evaluates it. Harper checks that condition when it selects
+ * the row and then removes the row by primary key; a change to the row between
+ * that selection and its removal is not covered.
  */
 export function grantRollbackDeleteSql(name: string, publicKey: string): string {
   // Refuse, never escape: both values are interpolated, so each is checked
   // immediately before use. An accepted agent id contains no character that
   // can end the quoted SQL literals, and the key check refuses every character
-  // outside the base64url alphabet, so that check is sufficient.
+  // outside the unpadded base64url alphabet, so that check is sufficient.
   if (!isValidAgentId(name)) {
     throw new Error(`Refusing to build the rollback delete: invalid agent id '${String(name)}'.`);
   }
   if (!/^[A-Za-z0-9_-]+$/.test(publicKey)) {
-    throw new Error(`Refusing to build the rollback delete for Agent '${name}': the public key is not base64url.`);
+    throw new Error(`Refusing to build the rollback delete for Agent '${name}': the public key has a character outside the unpadded base64url alphabet.`);
   }
   return `DELETE FROM flair.Agent WHERE id = '${name}' AND publicKey = '${publicKey}'`;
 }

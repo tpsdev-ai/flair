@@ -369,10 +369,13 @@ export function resolvePruneKeysDir(written: string): string {
 }
 
 /** Refuse a keys directory another user could replace before `prune --apply`
- *  moves anything into it: a symlink, a non-directory, another owner's
- *  directory, or one with a group or other WRITE bit; and likewise any
- *  ancestor on its real path that another user could replace, allowing root
- *  owners and a sticky bit. Read-only: no mode is changed here. */
+ *  moves anything into it. Called with the resolved path from
+ *  resolvePruneKeysDir: a symlink, a non-directory, a directory the current
+ *  user does not own, or one with a group or other WRITE bit is refused, and
+ *  so is every ancestor on that real path that neither the current user nor
+ *  root owns, or that has a group or other write bit without the sticky bit.
+ *  Read-only for the keys directory and its ancestors: no mode is changed
+ *  here. Only these policy refusals carry a remedy; a failed check has none. */
 function assertKeysDirWritable(keysDir: string, lstat: (path: string) => Stats): void {
   const uid = currentUid();
   if (uid === undefined) {
@@ -399,7 +402,7 @@ function assertKeysDirWritable(keysDir: string, lstat: (path: string) => Stats):
     refuse(keysDir, "is not owned by the current user", "point --keys-dir at a directory this user owns");
   }
   if ((stats.mode & 0o022) !== 0) {
-    refuse(keysDir, `is mode ${modeText(stats)} and a group or other user can write to it`, `run \`chmod go-w ${shellWord(keysDir)}\``);
+    refuse(keysDir, `has a group or other write bit (mode ${modeText(stats)})`, `run \`chmod go-w ${shellWord(keysDir)}\``);
   }
   let ancestor: string;
   try {
@@ -420,7 +423,7 @@ function assertKeysDirWritable(keysDir: string, lstat: (path: string) => Stats):
     if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
       refuse(
         ancestor,
-        `is an ancestor of the keys directory, is mode ${modeText(st)}, and a group or other user can write to it without the sticky bit`,
+        `is an ancestor of the keys directory, has a group or other write bit (mode ${modeText(st)}) and has no sticky bit`,
         `run \`chmod go-w ${shellWord(ancestor)}\` or choose a keys directory under an owner-only parent`,
       );
     }
@@ -430,6 +433,9 @@ function assertKeysDirWritable(keysDir: string, lstat: (path: string) => Stats):
 }
 
 /** Archive prunable agent keys; node-shaped files without .pub stay in place.
+ *  Every check and every move uses the resolved keys directory from
+ *  resolvePruneKeysDir, so a directory written through a symlinked parent is
+ *  archived under its real path.
  *  The post-move check tests the archive path's type, not object identity.
  *  The source path can change after pre-move/absence checks; the archive path
  *  can change between move and check or after the check, before the key moves. */
