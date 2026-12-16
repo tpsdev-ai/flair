@@ -1,6 +1,6 @@
 import { Command } from "commander";
-import { existsSync, chmodSync, lstatSync, mkdirSync, renameSync, readdirSync, type Stats } from "node:fs";
-import { join } from "node:path";
+import { existsSync, chmodSync, lstatSync, mkdirSync, realpathSync, renameSync, readdirSync, type Stats } from "node:fs";
+import { dirname, join } from "node:path";
 import * as render from "../render.js";
 import { scanKeyDir } from "../lib/key-dir.js";
 import { loadEd25519PrivateKeyFromFile } from "../mcp-client-assertion.js";
@@ -335,6 +335,67 @@ function tightenArchivedKey(
   }
 }
 
+/** Refuse a keys directory another user could replace before `prune --apply`
+ *  moves anything into it: a symlink, a non-directory, another owner's
+ *  directory, or one with a group or other WRITE bit; and likewise any
+ *  ancestor on its real path that another user could replace, allowing root
+ *  owners and a sticky bit. Read-only: no mode is changed here. */
+function assertKeysDirWritable(keysDir: string, lstat: (path: string) => Stats): void {
+  const uid = currentUid();
+  if (uid === undefined) {
+    throw new Error(
+      `${keysDir}: cannot establish that the keys directory is owned by the current user because process.getuid is unavailable on this platform; nothing was moved — re-run without --apply to report stale keys without archiving them`,
+    );
+  }
+  const refuse = (dir: string, rule: string, remedy: string): never => {
+    throw new Error(`${dir} ${rule}; ${remedy}, so nothing was moved`);
+  };
+  let stats: Stats;
+  try {
+    stats = lstat(keysDir);
+  } catch (error) {
+    throw new Error(`${keysDir} could not be checked (${(error as Error).message}); nothing was moved`, { cause: error });
+  }
+  if (stats.isSymbolicLink()) {
+    refuse(keysDir, "is a symlink and prune --apply will not write through it", "pass the real directory with --keys-dir");
+  }
+  if (!stats.isDirectory()) {
+    refuse(keysDir, "is not a directory", "point --keys-dir at a real directory");
+  }
+  if (stats.uid !== uid) {
+    refuse(keysDir, "is not owned by the current user", "point --keys-dir at a directory this user owns");
+  }
+  if ((stats.mode & 0o022) !== 0) {
+    refuse(keysDir, `is mode ${modeText(stats)} and a group or other user can write to it`, `run \`chmod go-w ${shellWord(keysDir)}\``);
+  }
+  let ancestor: string;
+  try {
+    ancestor = realpathSync(dirname(keysDir));
+  } catch (error) {
+    throw new Error(`${keysDir}: could not resolve the real path of its parent (${(error as Error).message}); nothing was moved`, { cause: error });
+  }
+  for (;;) {
+    let st: Stats;
+    try {
+      st = lstat(ancestor);
+    } catch (error) {
+      throw new Error(`${ancestor} could not be checked (${(error as Error).message}); nothing was moved`, { cause: error });
+    }
+    if (st.uid !== uid && st.uid !== 0) {
+      refuse(ancestor, "is an ancestor of the keys directory and is not owned by the current user or root", "choose a keys directory under a parent this user owns");
+    }
+    if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+      refuse(
+        ancestor,
+        `is an ancestor of the keys directory, is mode ${modeText(st)}, and a group or other user can write to it without the sticky bit`,
+        `run \`chmod go-w ${shellWord(ancestor)}\` or choose a keys directory under an owner-only parent`,
+      );
+    }
+    if (ancestor === "/") break;
+    ancestor = dirname(ancestor);
+  }
+}
+
 /** Archive prunable agent keys; node-shaped files without .pub stay in place.
  *  The post-move check tests the archive path's type, not object identity.
  *  The source path can change after pre-move/absence checks; the archive path
@@ -356,39 +417,17 @@ export function applyKeyPrune(
   if (prunable.length === 0) return { moved, skipped };
 
   const destDir = join(keysDir, PRUNED_DIR_NAME, dateStamp);
-  // Checked and created before the first attempted move, owner-only. The
-  // identity (dev, ino) of each real directory is recorded as it is checked;
-  // every move is verified against it afterwards.
+  // The keys directory is checked once, before the first move; the archive
+  // components are checked and created before the first attempted move.
   let existing: Set<string> | undefined;
-  let checkedArchive: Array<{ path: string; dev: number; ino: number }> = [];
   const archiveNames = (): Set<string> => {
     if (!existing) {
-      const prunedDir = join(keysDir, PRUNED_DIR_NAME);
-      ensureArchiveComponent(prunedDir, chmod);
+      assertKeysDirWritable(keysDir, lstat);
+      ensureArchiveComponent(join(keysDir, PRUNED_DIR_NAME), chmod);
       ensureArchiveComponent(destDir, chmod);
-      checkedArchive = [prunedDir, destDir].map((path) => {
-        const st = lstatSync(path);
-        if (st.isSymbolicLink() || !st.isDirectory()) {
-          throw new Error(`${path} is not a directory; the archive path must be a real directory, so nothing was moved`);
-        }
-        return { path, dev: st.dev, ino: st.ino };
-      });
       existing = new Set(readdirSync(destDir));
     }
     return existing;
-  };
-  // The path must still reach the same real directory it did when checked.
-  const changedArchivePath = (): string | undefined => {
-    for (const { path, dev, ino } of checkedArchive) {
-      let st: Stats;
-      try {
-        st = lstatSync(path);
-      } catch {
-        return path;
-      }
-      if (st.isSymbolicLink() || !st.isDirectory() || st.dev !== dev || st.ino !== ino) return path;
-    }
-    return undefined;
   };
 
   for (const e of prunable) {
@@ -446,41 +485,12 @@ export function applyKeyPrune(
         });
         continue;
       }
-      const ownerArchive = changedArchivePath();
-      if (ownerArchive) {
-        move(toOwner, fromOwner);
-        names.delete(destOwnerName);
-        throw new Error(`${ownerArchive} changed after it was checked; the owner file was moved back to ${fromOwner}`);
-      }
     }
     try {
       move(from, to);
     } catch (err) {
       if (ownerMoved) move(toOwner, fromOwner);
       throw err;
-    }
-    const changed = changedArchivePath();
-    if (changed) {
-      try {
-        move(to, from);
-      } catch (moveBackError) {
-        throw new Error(
-          `${changed} changed after it was checked; the key could not be moved back and is now at ${to}` +
-            `${ownerMoved ? `, with its owner file at ${toOwner}` : ""}`,
-          { cause: moveBackError },
-        );
-      }
-      if (ownerMoved) {
-        try {
-          move(toOwner, fromOwner);
-        } catch (ownerBackError) {
-          throw new Error(
-            `${changed} changed after it was checked; the key was moved back to ${from}, but its owner file could not be moved back and is now at ${toOwner}`,
-            { cause: ownerBackError },
-          );
-        }
-      }
-      throw new Error(`${changed} changed after it was checked; the key was moved back to ${from} and nothing stays archived`);
     }
     tightenArchivedKey(to, chmod, lstat);
     moved.push({ name: e.name, movedTo: to });
