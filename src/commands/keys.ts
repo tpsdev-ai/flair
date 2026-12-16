@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { existsSync, chmodSync, lstatSync, mkdirSync, realpathSync, renameSync, readdirSync, type Stats } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import * as render from "../render.js";
 import { scanKeyDir } from "../lib/key-dir.js";
 import { loadEd25519PrivateKeyFromFile } from "../mcp-client-assertion.js";
@@ -335,6 +335,39 @@ function tightenArchivedKey(
   }
 }
 
+/** Resolve the keys directory `prune --apply` scans and moves from.
+ *  Strips trailing separators and a terminal `/.` from the written path, then
+ *  resolves the parent: the result keeps the directory's own name (so a
+ *  symlinked keys directory stays visible as one) but has no symlinked
+ *  parent. A `.` or a `..` terminal component is refused rather than resolved. */
+export function resolvePruneKeysDir(written: string): string {
+  let writtenPath = written;
+  for (;;) {
+    if (writtenPath.length > 1 && writtenPath.endsWith(sep)) {
+      writtenPath = writtenPath.slice(0, -1);
+      continue;
+    }
+    if (writtenPath.length >= 2 && writtenPath.endsWith(`${sep}.`)) {
+      writtenPath = writtenPath.slice(0, -2) || sep;
+      continue;
+    }
+    break;
+  }
+  if (writtenPath === "" || writtenPath === ".") {
+    throw new Error(`${written} is the working directory, not a keys directory; pass the keys directory's path; nothing was moved`);
+  }
+  if (basename(writtenPath) === "..") {
+    throw new Error(`${written} ends in .., which this command will not resolve; pass the keys directory's path; nothing was moved`);
+  }
+  let realParent: string;
+  try {
+    realParent = realpathSync(dirname(writtenPath));
+  } catch (error) {
+    throw new Error(`${written}: could not resolve the real path of its parent (${(error as Error).message}); nothing was moved`, { cause: error });
+  }
+  return join(realParent, basename(writtenPath));
+}
+
 /** Refuse a keys directory another user could replace before `prune --apply`
  *  moves anything into it: a symlink, a non-directory, another owner's
  *  directory, or one with a group or other WRITE bit; and likewise any
@@ -408,22 +441,26 @@ export function applyKeyPrune(
   chmod: (path: string, mode: number) => void = chmodSync,
   lstat: (path: string) => Stats = lstatSync,
 ): KeysPruneOutcome {
+  const canonical = resolvePruneKeysDir(keysDir);
+  if (canonical !== keysDir) {
+    throw new Error(`the keys directory resolves to ${canonical}, not ${keysDir}; nothing was moved`);
+  }
   const prunable = entries.filter((e) => {
-    const nodeShaped = isNodeKeyId(e.name.replace(/\.key$/, ""), keysDir);
+    const nodeShaped = isNodeKeyId(e.name.replace(/\.key$/, ""), canonical);
     return !nodeShaped && (e.class === "stale" || e.class === "invalid");
   });
   const moved: KeysPruneMove[] = [];
   const skipped: KeysPruneSkip[] = [];
   if (prunable.length === 0) return { moved, skipped };
 
-  const destDir = join(keysDir, PRUNED_DIR_NAME, dateStamp);
+  const destDir = join(canonical, PRUNED_DIR_NAME, dateStamp);
   // The keys directory is checked once, before the first move; the archive
   // components are checked and created before the first attempted move.
   let existing: Set<string> | undefined;
   const archiveNames = (): Set<string> => {
     if (!existing) {
-      assertKeysDirWritable(keysDir, lstat);
-      ensureArchiveComponent(join(keysDir, PRUNED_DIR_NAME), chmod);
+      assertKeysDirWritable(canonical, lstat);
+      ensureArchiveComponent(join(canonical, PRUNED_DIR_NAME), chmod);
       ensureArchiveComponent(destDir, chmod);
       existing = new Set(readdirSync(destDir));
     }
@@ -431,7 +468,7 @@ export function applyKeyPrune(
   };
 
   for (const e of prunable) {
-    const fromOwner = join(keysDir, `${e.name}${SEED_OWNER_SUFFIX}`);
+    const fromOwner = join(canonical, `${e.name}${SEED_OWNER_SUFFIX}`);
     const ownerKind = sidecarPathKind(fromOwner);
     if (ownerKind.kind === "refused" || ownerKind.kind === "unreadable") {
       const why = ownerKind.kind === "refused"
@@ -448,7 +485,7 @@ export function applyKeyPrune(
     const names = archiveNames();
     const destName = resolveCollisionSafeName(names, e.name);
     names.add(destName);
-    const from = join(keysDir, e.name);
+    const from = join(canonical, e.name);
     const to = join(destDir, destName);
     const destOwnerName = resolveCollisionSafeName(names, `${destName}${SEED_OWNER_SUFFIX}`);
     const toOwner = join(destDir, destOwnerName);
@@ -620,8 +657,17 @@ export function register(program: Command): void {
     .option("--instance <url>", "Flair instance to check registration against (else FLAIR_TARGET/FLAIR_URL/config)")
     .option("--port <port>", "Harper HTTP port (used when --instance/FLAIR_URL/FLAIR_TARGET are not set)")
     .action(async (opts) => {
-      const keysDir: string = opts.keysDir ?? process.env.FLAIR_KEY_DIR ?? defaultKeysDir();
+      let keysDir: string = opts.keysDir ?? process.env.FLAIR_KEY_DIR ?? defaultKeysDir();
       const apply = !!opts.apply;
+      if (apply) {
+        try {
+          keysDir = resolvePruneKeysDir(keysDir);
+        } catch (err) {
+          console.error(`  ${render.icons.error} ${(err as Error).message}`);
+          console.log("");
+          process.exit(1);
+        }
+      }
       const baseUrl = resolveBaseUrl({ target: opts.instance, port: opts.port });
       const readInstanceIds = makeReadInstanceIds({
         baseUrl, port: opts.port, resolveHttpPort, resolveOpsPort,
