@@ -380,6 +380,20 @@ async function main() {
     process.exit(2);
   }
 
+  // Every validated, unexpired exemption is unused when nothing is checked.
+  function printUnusedExemptions(entries) {
+    if (entries.length === 0) return;
+    console.log(
+      "Unused bake-time exemption(s) in .github/dep-age-allowlist.json (version has aged past the window or is no longer checked):",
+    );
+    for (const e of entries) {
+      console.log(
+        `    ${e.package}@${e.version}    — exempt until ${e.expires} (${e.ghsa.join(", ")})`,
+      );
+    }
+    console.log("");
+  }
+
   if (toCheck.size === 0) {
     console.log("✓ No external dependency versions to check.");
     if (KEEP_CURRENT.size > 0) {
@@ -387,6 +401,7 @@ async function main() {
         `(${KEEP_CURRENT.size} packages on the keep-current allow-list: ${[...KEEP_CURRENT].sort().join(", ")})`,
       );
     }
+    printUnusedExemptions(allowlist.entries);
     process.exit(0);
   }
 
@@ -550,17 +565,7 @@ async function main() {
   const unusedExemptions = allowlist.entries.filter(
     (e) => !exempted.some((f) => f.name === e.package && f.version === e.version),
   );
-  if (unusedExemptions.length > 0) {
-    console.log(
-      "Unused bake-time exemption(s) in .github/dep-age-allowlist.json (version has aged past the window or is no longer checked):",
-    );
-    for (const e of unusedExemptions) {
-      console.log(
-        `    ${e.package}@${e.version}    — exempt until ${e.expires} (${e.ghsa.join(", ")})`,
-      );
-    }
-    console.log("");
-  }
+  printUnusedExemptions(unusedExemptions);
 
   if (exempted.length === 0) {
     console.log(

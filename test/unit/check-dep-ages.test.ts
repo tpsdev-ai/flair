@@ -486,6 +486,18 @@ function exemption(added: string, expires: string): Record<string, unknown> {
   };
 }
 
+/** One well-formed dated exemption for a package the fixture does not pin. */
+function ghostExemption(version: string): Record<string, unknown> {
+  return {
+    package: "ghost-dep",
+    version,
+    ghsa: ["GHSA-1234-5678-9abc"],
+    added: "2026-01-01",
+    expires: "2099-01-01",
+    reason: "fixture: names a package the gate does not check",
+  };
+}
+
 /**
  * Run the gate as its own process. Async on purpose: the too-fresh cases serve
  * the child's registry request from this same process, and a synchronous spawn
@@ -1401,6 +1413,28 @@ describe("CLI — a pin through overrides and the dated exemption", () => {
       expect(output).toContain(`package.json dependencies["${FIXTURE_DEP}"] "^1.0.0": bun.lock has no entry for ${FIXTURE_DEP}`);
       expect(registry.requests).toEqual([]);
       expect(exitCode).toBe(2);
+    } finally {
+      registry.stop();
+    }
+  }, 30_000);
+});
+
+describe("CLI — unused exemptions are reported only after every fail-closed exit", () => {
+  it("names an unused exemption when no dependency is checked, and asks no registry", async () => {
+    const root = writeOverrideFixtureRepo(join(scratch, "unused-empty-scan"), {});
+    writeAllowlist(root, [ghostExemption("9.9.9")]);
+    // A live registry: the discriminating assertion is that nothing asked it.
+    const registry = freshRegistry();
+    try {
+      const { exitCode, output } = await runGate(CLI_SCRIPT, {
+        FLAIR_CHECK_DEP_AGES_ROOT: root,
+        FLAIR_NPM_REGISTRY: registry.url,
+      });
+      expect(output).toContain("No external dependency versions to check");
+      expect(output).toContain("Unused bake-time exemption(s)");
+      expect(output).toContain("ghost-dep@9.9.9");
+      expect(registry.requests).toEqual([]);
+      expect(exitCode).toBe(0);
     } finally {
       registry.stop();
     }

@@ -1,0 +1,1 @@
+- **The bake-time dependency gate reports unused dated exemptions when it has no dependency to check.** Previously the empty-scan path exited before the unused-exemption report, so an allowlist entry for a package the gate no longer checks went unreported.
