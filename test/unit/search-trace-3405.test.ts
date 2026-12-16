@@ -2028,10 +2028,14 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
         },
       });
       row.apply();
-      const stderr = await collectStderr(() => _searchTraceFlushForTests());
-      row.undo();
-      _setSearchTraceFsForTests(null);
-      _setSearchTraceMkdirForTests(null);
+      let stderr: string[];
+      try {
+        stderr = await collectStderr(() => _searchTraceFlushForTests());
+      } finally {
+        row.undo();
+        _setSearchTraceFsForTests(null);
+        _setSearchTraceMkdirForTests(null);
+      }
 
       expectRefusal(stderr, dir, "link and owner checks unavailable on this platform");
       expect(_searchTraceStatsForTests().refused).toBe(true);
