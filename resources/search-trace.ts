@@ -239,10 +239,11 @@ function hasGroupOrOtherBits(st: Stats): boolean {
 }
 
 /**
- * A worker's first write needs a real trace directory: a directory, not a link
- * to one, owned by the process user, with no group or other permission bits.
- * It is created with requested mode 0700 when absent, subject to umask;
- * ancestors of the configured data directory are followed.
+ * The trace directory must be a real directory: a directory, not a link to one,
+ * owned by the process user, with no group or other permission bits. The check
+ * runs with the switch check before every non-empty flush; it is a check, not a
+ * write. The directory is created with requested mode 0700 when absent, subject
+ * to umask; ancestors of the configured data directory are followed.
  */
 function ensureTraceDir(): void {
   const dir = traceDirPath();
@@ -564,7 +565,18 @@ function appendOutput(w: TraceWriter, kind: "line" | "query", data: string): num
 
 /** Size of a validated existing output file, opened without following a link. */
 function traceFileSize(path: string): number {
-  const fd = openSync(path, OPEN_READ_NOFOLLOW);
+  let fd: number;
+  try {
+    fd = openSync(path, OPEN_READ_NOFOLLOW);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") {
+      throw new SearchTraceRefusal(path, "the output file is missing and is not re-created");
+    }
+    if (err?.code === "ELOOP") {
+      throw new SearchTraceRefusal(path, "the output file must not be a symbolic link");
+    }
+    throw err;
+  }
   try {
     const st = fstatSync(fd);
     validateDescriptor(st, path, true);
@@ -612,9 +624,9 @@ function writeCapMarker(w: TraceWriter): void {
  */
 async function flush(w: TraceWriter): Promise<void> {
   if (writer !== w || w.stopped) return;
-  // The switch and directory checks are the worker's first write. They run
-  // before the I/O catch, so a refusal is reported as a refusal and never
-  // reaches the fallback error marker.
+  // The switch and directory checks run before every non-empty flush. They are
+  // checks, not writes, and they run before the I/O catch, so a refusal is
+  // reported as a refusal and never reaches the fallback error marker.
   try {
     if (!markerPresent()) {
       w.pending.length = 0;
@@ -720,8 +732,10 @@ function failWrite(w: TraceWriter): void {
   }
   if (!marked) return;
   try {
-    if (w.lineCreated && traceFileSize(w.linePath) !== w.lineBytes) return;
+    // The directory is checked before the size probe, so a linked or replaced
+    // trace directory is refused before any output path under it is opened.
     ensureTraceDir();
+    if (w.lineCreated && traceFileSize(w.linePath) !== w.lineBytes) return;
     const data = markerLine("error", { marker: "write-error" });
     w.lineBytes += appendOutput(w, "line", data);
   } catch (err) {
