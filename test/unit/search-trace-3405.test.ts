@@ -36,6 +36,7 @@ import {
   _resetSearchTraceForTests,
   _searchTraceFlushForTests,
   _searchTracePathsForTests,
+  _searchTraceSettingsForTests,
   _searchTraceStatsForTests,
   _setSearchTraceFsForTests,
   _setSearchTraceMkdirForTests,
@@ -2132,6 +2133,8 @@ describe("flair#3405 — the switch window", () => {
     setSwitchTime(Date.now() - 8 * 24 * HOUR);
     const before = switchStat();
     session.record({ returned: ["expired"], abstained: false, guarded: false });
+    // The switch was already outside its window at record(), so nothing queued.
+    expect(_searchTraceStatsForTests().pending).toBe(0);
     const stderr = await collectStderr(() => _searchTraceFlushForTests());
 
     expect(stderr).toEqual([]);
@@ -2151,6 +2154,21 @@ describe("flair#3405 — the switch window", () => {
     const lines = parseLines(paths.linePath).filter((l) => l.kind === undefined);
     expect(lines.length).toBe(1);
     expect(lines[0].returned).toEqual(["reopened"]);
+    expect(_searchTraceStatsForTests().stopped).toBe(false);
+  });
+
+  test("T1 entries queued while the switch is live are not written when it expires before the flush", async () => {
+    enableAt("1");
+    const session = traceSession("queued then expired query")!;
+    session.record({ returned: ["queued"], abstained: false, guarded: false });
+    expect(_searchTraceStatsForTests().pending).toBe(1);
+    // The window closes after the record and before the deferred flush runs.
+    setSwitchTime(Date.now() - 2 * HOUR);
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    expect(stderr).toEqual([]);
+    expect(listOrNull(join(root, SEARCH_TRACE_DIR))).toBeNull();
+    expect(_searchTraceStatsForTests().pending).toBe(0);
     expect(_searchTraceStatsForTests().stopped).toBe(false);
   });
 
@@ -2284,7 +2302,7 @@ describe("flair#3405 — the total threshold", () => {
     expectRefusal(second, join(dir, "subdir"), "every entry in the trace directory must be a regular file");
   });
 
-  test("T3 a worker whose files are already open keeps writing past a threshold another file crossed, up to its per-file cap", async () => {
+  test("T3 a worker admitted before another file crossed the threshold keeps writing up to its per-file cap", async () => {
     const dir = setup();
     const cap = 2000;
     process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = String(cap);
@@ -2294,6 +2312,8 @@ describe("flair#3405 — the total threshold", () => {
     const paths = _searchTracePathsForTests();
     expect(parseLines(paths.linePath).length).toBe(1);
 
+    // Descriptors close after each pair. The total threshold is lowered here,
+    // after admission, so the worker keeps writing to its per-file cap.
     // Another worker's files push the directory over a much lower threshold.
     seedFile(dir, "other-worker.jsonl", 5000);
     process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV] = "1";
@@ -2343,7 +2363,7 @@ describe("flair#3405 — admission and expiry", () => {
     return files;
   }
 
-  test("T1 a pre-admission listing, child lstat or switch failure stops the worker with one line, no marker and no change", async () => {
+  test("T1 a pre-admission listing, child lstat or switch failure stops the worker with one stderr line and no marker", async () => {
     const dir = atThreshold();
     const before = snapshot(dir);
     const cases: Array<[string, any]> = [
@@ -2400,7 +2420,7 @@ describe("flair#3405 — admission and expiry", () => {
     }
   });
 
-  test("T1 expiry during the directory scan creates no key, and a later touch still writes", async () => {
+  test("T1 expiry during directory enumeration creates no key, and a later touch still writes", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();
@@ -2485,7 +2505,8 @@ describe("flair#3405 — admission and expiry", () => {
     const stopped = _searchTraceStatsForTests().stopped;
     expect(stopped).toBe(false);
 
-    // Touching the switch lets the same worker write again.
+    // This test touches the switch and raises the per-file cap; the same worker
+    // writes again.
     setSwitchTime(Date.now());
     process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = String(probeLine * 10);
     session.record({ returned: ["three"], abstained: false, guarded: false });
@@ -2499,6 +2520,41 @@ describe("flair#3405 — admission and expiry", () => {
     expect(SEARCH_TRACE_DEFAULT_WINDOW_HOURS).toBe(168);
     expect(SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES).toBe(2 * 1024 * 1024 * 1024);
     expect(SEARCH_TRACE_DEFAULT_MAX_BYTES).toBe(64 * 1024 * 1024);
+  });
+
+  test("T2 the effective settings are numbers: absent, valid and each invalid value", () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const DEFAULT_WINDOW_MS = SEARCH_TRACE_DEFAULT_WINDOW_HOURS * HOUR_MS;
+    type Case = { window?: string; perFile?: string; total?: string; windowMs: number; maxBytes: number; maxTotalBytes: number };
+    const defaults = {
+      windowMs: DEFAULT_WINDOW_MS,
+      maxBytes: SEARCH_TRACE_DEFAULT_MAX_BYTES,
+      maxTotalBytes: SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES,
+    };
+    const cases: Case[] = [
+      { ...defaults },
+      { window: "400", ...defaults, windowMs: 400 * HOUR_MS },
+      { perFile: "2000", ...defaults, maxBytes: 2000 },
+      { total: "1024", ...defaults, maxTotalBytes: 1024 },
+    ];
+    for (const value of ["1e308", "9007199254740993", "0.5", "0", "-1", "abc"]) {
+      cases.push({ window: value, ...defaults });
+      cases.push({ perFile: value, ...defaults });
+      cases.push({ total: value, ...defaults });
+    }
+    for (const c of cases) {
+      delete process.env[SEARCH_TRACE_WINDOW_HOURS_ENV];
+      delete process.env.FLAIR_SEARCH_TRACE_MAX_BYTES;
+      delete process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV];
+      if (c.window !== undefined) process.env[SEARCH_TRACE_WINDOW_HOURS_ENV] = c.window;
+      if (c.perFile !== undefined) process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = c.perFile;
+      if (c.total !== undefined) process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV] = c.total;
+      expect(_searchTraceSettingsForTests()).toEqual({
+        windowMs: c.windowMs,
+        maxBytes: c.maxBytes,
+        maxTotalBytes: c.maxTotalBytes,
+      });
+    }
   });
 
   test("T2 invalid window, total and per-file values each behave as the default", async () => {

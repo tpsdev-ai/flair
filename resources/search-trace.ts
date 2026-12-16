@@ -2,19 +2,21 @@
  * search-trace.ts — the opt-in search trace for recall evaluation (flair#3405).
  *
  * Availability: `FLAIR_SEARCH_TRACE=1` and a `search-trace.on` marker in the
- * instance data directory. The marker is checked when a session starts, on
- * every `record()`, and before each line/query pair is appended, so removing
+ * instance data directory. The marker is checked when a session starts, when a
+ * search is recorded, and before each line/query pair is appended, so removing
  * it disables new records in that worker without a restart. The marker opens a
  * window: it counts as absent when its modification time is more than
- * `FLAIR_SEARCH_TRACE_WINDOW_HOURS` old, or later than the current time by
- * more than five minutes. Touching the file re-opens the window for workers
- * that are still running, and the writer never modifies it.
+ * `FLAIR_SEARCH_TRACE_WINDOW_HOURS` hours old, or more than five minutes ahead
+ * of the clock. Touching the file re-opens the window for workers that are
+ * still running, and the writer never modifies it.
  *
- * A worker that has not created an output yet sums the sizes of the regular
- * files in the trace directory before its first write. It refuses when the sum
- * is at or over `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` or when a direct child is
- * not a regular file; a refusal creates no key and no output, and a failure
- * before admission writes no marker.
+ * A worker awaiting admission sums the sizes of the regular files in the trace
+ * directory before its first write. It is admitted when the sum is below
+ * `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` and the window check after the sum
+ * succeeds; a direct child that is not a regular file is refused. A refusal at
+ * admission creates no key and no output. An I/O failure during a pre-admission
+ * flush stops the worker with one stderr line and no marker. An interrupted
+ * admission can retry; after admission the total is not checked again.
  *
  * One line file and one query-text file per worker thread live under
  * `<dataDir>/search-trace/`. The line file holds ids, filters and metadata and
@@ -67,16 +69,13 @@ export const SEARCH_TRACE_DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 /** Default lifetime of the switch, in hours. The window is checked when a pair is admitted; an admitted pair may finish. */
 export const SEARCH_TRACE_DEFAULT_WINDOW_HOURS = 168;
 /**
- * Default total of the files in the trace directory below which a new worker is
- * admitted: 2 GiB. The total is checked once per worker, before its first
- * output; a worker that has created an output keeps writing until its per-file
- * caps. With fixed settings and no other writer, the directory stays within
- * max(the total when tracing starts, the threshold) plus, for each admitted
- * worker, 2 x (per-file cap + one marker line), plus key files. Several
- * workers can be admitted at the same moment.
+ * Default total of the files in the trace directory below which a worker
+ * awaiting admission is admitted: 2 GiB. The per-file limit caps each output
+ * file and the total threshold stops new workers; a directory can exceed the
+ * threshold by the output of workers already admitted.
  */
 export const SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
-/** A switch whose time is this far ahead of the clock counts as absent. */
+/** A switch whose modification time is more than this far ahead of the clock counts as absent. */
 const FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 export interface TraceLegEntry {
@@ -267,7 +266,11 @@ function windowMs(): number {
   return Number.isFinite(ms) ? ms : SEARCH_TRACE_DEFAULT_WINDOW_HOURS * 60 * 60 * 1000;
 }
 
-/** An expired or future-dated switch reads as absent, before any write. */
+/**
+ * Two comparisons on the switch's modification time: it counts as absent when
+ * the time is more than five minutes ahead of the clock, or when its age
+ * exceeds the window.
+ */
 function switchInWindow(st: Stats): boolean {
   const now = Date.now();
   if (st.mtimeMs > now + FUTURE_SKEW_MS) return false;
@@ -367,8 +370,7 @@ function maxTotalBytes(): number {
  * Total size of the regular files directly in the trace directory. Any
  * non-regular direct child is refused, including at this worker's own output
  * and key paths: the sum cannot be trusted, and a path the writer does not
- * understand is never counted as zero. The refusal happens before anything is
- * created; the later descriptor checks still apply.
+ * understand is never counted as zero. The later descriptor checks still apply.
  */
 function traceDirTotalBytes(w: TraceWriter): number {
   const dir = traceDirPath();
@@ -807,10 +809,10 @@ async function flush(w: TraceWriter): Promise<void> {
 
 async function flushOnce(w: TraceWriter): Promise<void> {
   const cap = maxBytes();
-  // A worker that has not created an output yet is admitted only while the
-  // directory is under the total threshold. The sum and the window re-check run
-  // before the key is created, so a refusal or an absent switch leaves no file
-  // behind. Once admitted, neither check is repeated.
+  // A worker awaiting admission is admitted only while the directory is under
+  // the total threshold. The sum and the window check run before the key is
+  // created, so a refusal or an absent switch creates no key and no output.
+  // Once admitted, neither check is repeated.
   if (!w.admitted) {
     if (traceDirTotalBytes(w) >= maxTotalBytes()) {
       throw new SearchTraceRefusal(traceDirPath(), "the trace total byte threshold is reached");
@@ -885,8 +887,9 @@ function failWrite(w: TraceWriter): void {
   w.stopped = true;
   w.pending.length = 0;
   w.dropped = 0;
-  // Before admission nothing has been created, so a failure stops the worker
-  // with one stderr line and no marker fallback, like a threshold refusal.
+  // A failure before admission stops the worker with one stderr line and no
+  // marker, like a threshold refusal. The directory may already exist because
+  // this flush created it.
   if (!w.admitted) {
     const dir = traceDirPath();
     process.stderr.write(
@@ -1020,6 +1023,15 @@ export function _searchTraceStatsForTests(): {
     dropped: w?.dropped ?? 0,
     pending: w?.pending.length ?? 0,
   };
+}
+
+/** Test-only: the three effective settings, parsed the writer's own way. */
+export function _searchTraceSettingsForTests(): {
+  windowMs: number;
+  maxBytes: number;
+  maxTotalBytes: number;
+} {
+  return { windowMs: windowMs(), maxBytes: maxBytes(), maxTotalBytes: maxTotalBytes() };
 }
 
 /** Test-only: the current writer's configured output paths. */

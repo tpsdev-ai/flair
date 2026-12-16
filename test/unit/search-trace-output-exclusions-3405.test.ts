@@ -3,9 +3,6 @@
  * the migration snapshot and export helpers, run with the trace active in the
  * data directory, carry no trace path, no key bytes, no query text and no
  * transient key bytes.
- *
- * Each case also asserts that its own output carries the ordinary records it
- * should, so an empty or unreadable output cannot pass the exclusion checks.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -33,12 +30,13 @@ const BACKUP_PRELOAD = pathToFileURL(join(ROOT, "test", "fixtures", "backup-fetc
 const AGENT = "agent-a";
 /** Query text seeded through the real writer; it may exist only in the query file. */
 const QUERY_SENTINEL = "trace-query-text-sentinel-3405-do-not-copy";
-/** Bytes of a transient `hmac-key.<pid>.<tid>.tmp` another worker left behind. */
+/** Synthetic bytes written beside the key in `beforeAll`; not a real key. */
 const TEMP_KEY_BYTES = Buffer.from("3405-TEMP-KEY-SENTINEL-32BYTES!!", "utf8");
 
 let home: string;
 let dataDir: string;
 let key: Buffer;
+let seededQh: string;
 const priorRootPath = process.env.ROOTPATH;
 const priorTrace = process.env.FLAIR_SEARCH_TRACE;
 
@@ -76,8 +74,8 @@ function runCli(args: string[], preload: string, env: Record<string, string>): P
 
 /**
  * Run the real writer once, so the query file holds the sentinel and the key
- * holds a value this suite can look for, then leave a transient temp key from
- * a made-up worker beside them.
+ * holds a value this suite can look for. The transient temp key is synthetic
+ * and is written in `beforeAll`.
  */
 async function seedTraceWithRealWriter(): Promise<void> {
   rmSync(dataDir, { recursive: true, force: true });
@@ -110,6 +108,20 @@ function seededQueryTexts(): string[] {
   return out;
 }
 
+/** The one seeded ordinary line, read back from the trace's own line file. */
+function seededLine(): any {
+  const dir = join(dataDir, SEARCH_TRACE_DIR);
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".jsonl") || name.endsWith(".query.jsonl")) continue;
+    for (const raw of readFileSync(join(dir, name), "utf8").split("\n")) {
+      if (raw.trim() === "") continue;
+      const entry = JSON.parse(raw);
+      if (entry.kind === undefined) return entry;
+    }
+  }
+  throw new Error("the seeded trace holds no ordinary line");
+}
+
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "flair-trace-out-3405-"));
   dataDir = join(home, ".flair", "data");
@@ -125,6 +137,13 @@ beforeAll(async () => {
     TEMP_KEY_BYTES,
     { mode: 0o600 },
   );
+  // The synthetic transient file really holds these bytes.
+  expect(
+    readFileSync(join(dataDir, SEARCH_TRACE_DIR, `${SEARCH_TRACE_KEY_FILE}.${process.pid}.999999.tmp`)).equals(TEMP_KEY_BYTES),
+  ).toBe(true);
+  // The seeded ordinary line's keyed query hash, read back from the line file.
+  seededQh = seededLine().qh;
+  expect(seededQh).toMatch(/^[0-9a-f]{64}$/);
   ensureCliBuild();
 }, 120_000);
 
@@ -165,6 +184,7 @@ function expectNoRawKeyMaterial(buffer: Buffer): void {
   expect(buffer.indexOf(key)).toBe(-1);
   expect(buffer.indexOf(TEMP_KEY_BYTES)).toBe(-1);
   expect(buffer.indexOf(Buffer.from(QUERY_SENTINEL))).toBe(-1);
+  expect(buffer.indexOf(Buffer.from(seededQh))).toBe(-1);
 }
 
 describe("flair#3405 — other outputs carry no trace material", () => {
