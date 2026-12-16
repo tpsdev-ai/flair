@@ -2646,7 +2646,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> semver",
-      "reason": "Added 2026-12-16. harper declares semver exactly 7.8.5 (not a range) in harper 5.3.6, the version flair pins, and in every later release on npm through 5.4.5 (2026-12-13), including 5.3.7. In an npm install of flair, npm therefore places semver 7.8.5 at node_modules/harper/node_modules/semver, beside flair's own semver 7.8.6 at node_modules/semver; flair's root override does not apply when flair is installed as a dependency. A fixed release (7.8.6) exists and flair's own copy and bun.lock take it; only harper's exact pin keeps 7.8.5 in npm installs.",
+      "reason": "Added 2026-12-16. harper declares semver exactly 7.8.5 (not a range) in harper 5.3.6, the version flair pins, and in every later release on npm through 5.4.5 (2026-12-13), including 5.3.7, and harper 5.3.6 lists semver in its bundleDependencies. npm and Bun installs of flair therefore carry semver 7.8.5 at node_modules/harper/node_modules/semver, beside flair's own semver 7.8.6 at node_modules/semver; flair's root override cannot move a bundled copy, and bun audit does not report it (npm does). A fixed release (7.8.6) exists and flair's own copy and bun.lock take it; only harper's bundled pin keeps 7.8.5.",
       "added": "2026-12-16",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose dependency on semver resolves 7.8.6 or later in an npm install of flair; or flair stops depending on harper."
