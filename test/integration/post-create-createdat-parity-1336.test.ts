@@ -71,7 +71,9 @@ const agent = mkAgent("parity-owner-1336");
 // A timestamp unambiguously in the past — a re-stamp to "now" can never
 // collide with it, so the assertion cannot pass by accident.
 const BACKDATED = "2020-01-05T00:00:00.000Z";
-const EPHEMERAL_TTL_HOURS = 24;
+// Deliberately not the server default (24): with 24 the override could be
+// deleted and the expiry assertion would still pass.
+const EPHEMERAL_TTL_HOURS = 6;
 
 beforeAll(async () => {
   harper = await startHarper({

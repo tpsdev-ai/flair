@@ -1368,9 +1368,10 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
   delete parentEnv.GITHUB_TOKEN;
   delete parentEnv.NPM_TOKEN;
 
-  const modelsDirRemoved = opts.serverEnv
-    ? "FLAIR_MODELS_DIR" in opts.serverEnv && opts.serverEnv.FLAIR_MODELS_DIR === undefined
-    : opts.env !== undefined && "FLAIR_MODELS_DIR" in opts.env && opts.env.FLAIR_MODELS_DIR === undefined;
+  const modelsDirRemoved =
+    opts.serverEnv !== undefined &&
+    Object.prototype.hasOwnProperty.call(opts.serverEnv, "FLAIR_MODELS_DIR") &&
+    opts.serverEnv.FLAIR_MODELS_DIR === undefined;
 
   const baseEnv: Record<string, string> = {
     ...parentEnv,
@@ -1382,7 +1383,7 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
     // new default — <ROOTPATH>/models, i.e. the fresh temp installDir — would
     // re-download the ~80MB model on every startHarper (HuggingFace 429-prone,
     // #463/#465). A pre-existing parent FLAIR_MODELS_DIR still wins, unless
-    // the suite explicitly removed FLAIR_MODELS_DIR via undefined.
+    // the suite's `serverEnv` removed FLAIR_MODELS_DIR via `undefined`.
     ...(modelsDirRemoved ? {} : { FLAIR_MODELS_DIR: parentEnv.FLAIR_MODELS_DIR ?? join(process.cwd(), "models") }),
     DEFAULTS_MODE: "dev",
     HDB_ADMIN_USERNAME: "admin",
