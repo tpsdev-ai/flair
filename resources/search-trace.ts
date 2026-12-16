@@ -14,9 +14,9 @@
  * directory before its first write. It is admitted when the sum is below
  * `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` and the window check after the sum
  * succeeds; a direct child that is not a regular file is refused. A refusal at
- * admission creates no key and no output. A non-absence failure during a
- * pre-admission flush stops the worker with one stderr line and no marker. An
- * interrupted
+ * admission creates no key and no output. A listing or child lstat failure
+ * during the pre-admission scan, or a switch lookup failure when that flush
+ * starts, stops the worker with one stderr line and no marker. An interrupted
  * admission can retry; after admission the total is not checked again.
  *
  * One line file and one query-text file per worker thread live under
@@ -891,9 +891,10 @@ function failWrite(w: TraceWriter): void {
   w.stopped = true;
   w.pending.length = 0;
   w.dropped = 0;
-  // A non-absence failure during a pre-admission flush stops the worker with
-  // one stderr line and no marker, like a threshold refusal. The directory may
-  // already exist because this flush created it.
+  // A listing or child lstat failure during the pre-admission scan, or a switch
+  // lookup failure when the flush starts, stops the worker with one stderr line
+  // and no marker, like a threshold refusal. The directory may already exist
+  // because this flush created it.
   if (!w.admitted) {
     const dir = traceDirPath();
     process.stderr.write(

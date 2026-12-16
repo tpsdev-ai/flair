@@ -2439,7 +2439,7 @@ describe("flair#3405 — admission and expiry", () => {
     return files;
   }
 
-  test("T1 a non-absence failure during a pre-admission flush stops the worker with one stderr line and no marker", async () => {
+  test("T1 a listing, child lstat or flush-start switch failure before admission stops the worker with one stderr line and no marker", async () => {
     const dir = atThreshold();
     const before = snapshot(dir);
     const cases: Array<[string, any]> = [
