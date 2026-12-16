@@ -244,7 +244,7 @@ test.skipIf(process.platform === "win32")("`keys prune --apply` scans the canoni
   globalThis.fetch = (async () => new Response(JSON.stringify({ error: "unknown_agent" }), {
     status: 404,
     headers: { "Content-Type": "application/json" },
-  })) as typeof fetch;
+  })) as unknown as typeof fetch;
   const realLog = console.log;
   console.log = () => {};
   try {
