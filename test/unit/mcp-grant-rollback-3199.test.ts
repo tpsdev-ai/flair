@@ -6,13 +6,14 @@ import { join } from "node:path";
 import { grantMcpClient } from "../../src/cli.ts";
 import { grantRollbackDeleteSql } from "../../src/commands/mcp.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
+import { deleteCalls, deleteTargetId, deleteTargetPublicKey, sqlDeleteCalls } from "../helpers/mcp-rollback-deletes.ts";
 
 type Row = { id: string; publicKey: string };
 
 /** Ops mock: tracks the Agent row and honours the conditional SQL delete. With
  *  `replaceAfterInsert`, a different principal replaces the row before the
  *  rollback delete reaches the server (same id, its own key). */
-function opsMock(opts: { replaceAfterInsert?: boolean } = {}) {
+function opsMock(opts: { replaceAfterInsert?: boolean; deleteFails?: "transport" | "not-ok" } = {}) {
   const rows = new Map<string, Row>();
   const calls: Array<Record<string, any>> = [];
   let replaced = false;
@@ -29,6 +30,8 @@ function opsMock(opts: { replaceAfterInsert?: boolean } = {}) {
       return json({ inserted_hashes: [record.id], skipped_hashes: [] });
     }
     if (body.operation === "sql" && /^\s*DELETE\s/i.test(String(body.sql ?? ""))) {
+      if (opts.deleteFails === "transport") throw new TypeError("fetch failed");
+      if (opts.deleteFails === "not-ok") return new Response("delete failed", { status: 500 });
       if (opts.replaceAfterInsert && !replaced) {
         replaced = true;
         rows.set("client-race", { id: "client-race", publicKey: "OTHER-PRINCIPAL-KEY" });
@@ -50,7 +53,7 @@ function opsMock(opts: { replaceAfterInsert?: boolean } = {}) {
  *  a regular file, so writing the manifest throws. */
 async function failingGrant(
   dir: string,
-  opts: { replaceAfterInsert?: boolean; b64url?: (bytes: Uint8Array) => string } = {},
+  opts: { replaceAfterInsert?: boolean; deleteFails?: "transport" | "not-ok"; b64url?: (bytes: Uint8Array) => string } = {},
 ) {
   const keysDir = join(dir, "keys");
   const occupied = join(dir, "manifest-parent");
@@ -76,11 +79,6 @@ async function failingGrant(
   return { ...mock, keysDir, message };
 }
 
-/** The rollback delete in either form the ops API accepts: an `operation:
- *  "delete"` request or a SQL `DELETE` statement. */
-const deletes = (calls: Array<Record<string, any>>) =>
-  calls.filter((c) => c.operation === "delete" || (c.operation === "sql" && /^\s*DELETE\s/i.test(String(c.sql ?? ""))));
-
 const insertedKey = (calls: Array<Record<string, any>>) =>
   calls.find((c) => c.operation === "insert")?.records?.[0]?.publicKey;
 
@@ -90,9 +88,10 @@ test("a row replaced after the insert is not deleted; the keys stay and the erro
   expect(rows.get("client-race")?.publicKey).toBe("OTHER-PRINCIPAL-KEY");
   expect(existsSync(join(keysDir, "client-race.key"))).toBe(true);
   expect(existsSync(join(keysDir, "client-race.pub"))).toBe(true);
-  expect(deletes(calls)).toHaveLength(1);
-  expect(String(deletes(calls)[0].sql)).toContain("id = 'client-race'");
-  expect(String(deletes(calls)[0].sql)).toContain(`publicKey = '${insertedKey(calls)}'`);
+  expect(deleteCalls(calls)).toHaveLength(1);
+  expect(sqlDeleteCalls(calls)).toHaveLength(1);
+  expect(deleteTargetId(sqlDeleteCalls(calls)[0])).toBe("client-race");
+  expect(deleteTargetPublicKey(sqlDeleteCalls(calls)[0])).toBe(insertedKey(calls));
   expect(message).toContain("reconciliation is needed");
   expect(message).toContain("may exist");
 });
@@ -103,9 +102,10 @@ test("control: an unchanged row is deleted by the rollback", async () => {
   expect(rows.has("client-race")).toBe(false);
   expect(existsSync(join(keysDir, "client-race.key"))).toBe(false);
   expect(existsSync(join(keysDir, "client-race.pub"))).toBe(false);
-  expect(deletes(calls)).toHaveLength(1);
-  expect(String(deletes(calls)[0].sql)).toContain("id = 'client-race'");
-  expect(String(deletes(calls)[0].sql)).toContain(`publicKey = '${insertedKey(calls)}'`);
+  expect(deleteCalls(calls)).toHaveLength(1);
+  expect(sqlDeleteCalls(calls)).toHaveLength(1);
+  expect(deleteTargetId(sqlDeleteCalls(calls)[0])).toBe("client-race");
+  expect(deleteTargetPublicKey(sqlDeleteCalls(calls)[0])).toBe(insertedKey(calls));
   expect(message).toContain("was deleted");
 });
 
@@ -114,12 +114,40 @@ test("a public key that is not base64url refuses before any delete is sent and k
   const { calls, keysDir, message } = await failingGrant(dir, {
     b64url: () => "x' OR '1'='1",
   });
-  expect(message).toContain("not base64url");
+  // The original manifest failure, the refusal, the retained paths and the
+  // conditional removal instructions are all in one message.
+  expect(message).toContain(join(dir, "manifest-parent"));
+  expect(message).toContain("the public key is not base64url");
   expect(message).toContain("no delete was sent");
   expect(message).toContain(join(keysDir, "client-race.key"));
   expect(message).toContain(join(keysDir, "client-race.pub"));
+  expect(message).toContain("id 'client-race'");
+  expect(message).toContain(`its publicKey is 'x' OR '1'='1'`);
+  expect(message).toContain("only if the row's id is 'client-race'");
+  expect(message).toContain(`and its publicKey is 'x' OR '1'='1'`);
+  expect(message).toContain("--keep-keys");
   expect(message).toContain("read the Agent row through this grant's operations endpoint");
-  expect(deletes(calls)).toHaveLength(0);
+  expect(deleteCalls(calls)).toEqual([]);
+  expect(existsSync(join(keysDir, "client-race.key"))).toBe(true);
+  expect(existsSync(join(keysDir, "client-race.pub"))).toBe(true);
+});
+
+test("a public key with an outside-alphabet character and no quote is refused the same way", async () => {
+  const dir = tempDir("mcp-rollback-key-plus-3199-");
+  const { calls, keysDir, message } = await failingGrant(dir, {
+    b64url: () => "AAAA+BBB",
+  });
+  expect(message).toContain(join(dir, "manifest-parent"));
+  expect(message).toContain("the public key is not base64url");
+  expect(message).toContain("no delete was sent");
+  expect(message).toContain(join(keysDir, "client-race.key"));
+  expect(message).toContain(join(keysDir, "client-race.pub"));
+  expect(message).toContain("id 'client-race'");
+  expect(message).toContain("its publicKey is 'AAAA+BBB'");
+  expect(message).toContain("only if the row's id is 'client-race'");
+  expect(message).toContain("and its publicKey is 'AAAA+BBB'");
+  expect(message).toContain("--keep-keys");
+  expect(deleteCalls(calls)).toEqual([]);
   expect(existsSync(join(keysDir, "client-race.key"))).toBe(true);
   expect(existsSync(join(keysDir, "client-race.pub"))).toBe(true);
 });
@@ -127,4 +155,34 @@ test("a public key that is not base64url refuses before any delete is sent and k
 test("the delete SQL builder refuses an id that fails the agent-id rule", () => {
   expect(() => grantRollbackDeleteSql("bad'id", "AAAA")).toThrow("invalid agent id");
   expect(grantRollbackDeleteSql("agent-a", "AAAA")).toContain("id = 'agent-a' AND publicKey = 'AAAA'");
+});
+
+test("a delete that fails in transport sends exactly one conditional delete and keeps the keys", async () => {
+  const dir = tempDir("mcp-rollback-transport-3199-");
+  const { calls, keysDir, message } = await failingGrant(dir, { deleteFails: "transport" });
+  const sqls = sqlDeleteCalls(calls);
+  expect(sqls).toHaveLength(1);
+  expect(deleteTargetId(sqls[0])).toBe("client-race");
+  expect(deleteTargetPublicKey(sqls[0])).toBe(insertedKey(calls));
+  expect(deleteCalls(calls)).toHaveLength(1);
+  expect(message).toContain("deletion was not acknowledged");
+  expect(existsSync(join(keysDir, "client-race.key"))).toBe(true);
+  expect(existsSync(join(keysDir, "client-race.pub"))).toBe(true);
+});
+
+test("an unsuccessful delete response sends exactly one conditional delete and keeps the keys", async () => {
+  const dir = tempDir("mcp-rollback-not-ok-3199-");
+  const { calls, keysDir, message } = await failingGrant(dir, { deleteFails: "not-ok" });
+  const sqls = sqlDeleteCalls(calls);
+  expect(sqls).toHaveLength(1);
+  expect(deleteTargetId(sqls[0])).toBe("client-race");
+  expect(deleteTargetPublicKey(sqls[0])).toBe(insertedKey(calls));
+  expect(deleteCalls(calls)).toHaveLength(1);
+  expect(message).toContain("deletion was not acknowledged");
+  expect(existsSync(join(keysDir, "client-race.key"))).toBe(true);
+  expect(existsSync(join(keysDir, "client-race.pub"))).toBe(true);
+});
+
+test("the delete SQL builder refuses an id outside the agent-id rule that carries no quote", () => {
+  expect(() => grantRollbackDeleteSql("client..race", "AAAA")).toThrow("invalid agent id");
 });
