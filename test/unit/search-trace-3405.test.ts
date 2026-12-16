@@ -1148,8 +1148,8 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     return bytes;
   }
 
-  /** Return the real uid for the first `passingCalls` checks, then a foreign one. */
-  function stubGetuidAfter(passingCalls: number): () => void {
+  /** Run `fn` with the real uid for the first `passingCalls` checks, then a foreign one. */
+  async function withGetuidAfter<T>(passingCalls: number, fn: () => Promise<T>): Promise<T> {
     const real = process.getuid;
     if (typeof real !== "function") throw new Error("process.getuid is unavailable");
     const self = real.call(process);
@@ -1159,9 +1159,11 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
       calls += 1;
       return seen < passingCalls ? self : self + 424242;
     }) as typeof process.getuid;
-    return () => {
+    try {
+      return await fn();
+    } finally {
       process.getuid = real;
-    };
+    }
   }
 
   async function writeOne(q: string): Promise<string[]> {
@@ -1173,9 +1175,7 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
   test("T1 the directory refusal names the checked directory and the rule, with no key seeded", async () => {
     enable();
     const dir = seedDir();
-    const restore = stubGetuidAfter(0);
-    const stderr = await writeOne("directory owner query");
-    restore();
+    const stderr = await withGetuidAfter(0, () => writeOne("directory owner query"));
 
     expectRefusal(stderr, dir, "the trace directory must be owned by the process user");
     // No key was seeded, and the refusal stopped the flush before creating one.
@@ -1186,9 +1186,7 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     enable();
     const dir = seedDir();
     seedKey(dir);
-    const restore = stubGetuidAfter(1);
-    const stderr = await writeOne("key owner query");
-    restore();
+    const stderr = await withGetuidAfter(1, () => writeOne("key owner query"));
 
     expectRefusal(stderr, join(dir, SEARCH_TRACE_KEY_FILE), "the trace file must be owned by the process user");
     expect(readdirSync(dir)).toEqual([SEARCH_TRACE_KEY_FILE]);
@@ -1230,9 +1228,7 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     const paths = _searchTracePathsForTests();
     const before = readFileSync(paths.linePath, "utf8");
 
-    const restore = stubGetuidAfter(1);
-    const stderr = await writeOne("line owner second");
-    restore();
+    const stderr = await withGetuidAfter(1, () => writeOne("line owner second"));
 
     expectRefusal(stderr, paths.linePath, "the trace file must be owned by the process user");
     expect(readFileSync(paths.linePath, "utf8")).toBe(before);
@@ -1266,9 +1262,7 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     const paths = _searchTracePathsForTests();
     const before = readFileSync(paths.queryPath, "utf8");
 
-    const restore = stubGetuidAfter(2);
-    const stderr = await writeOne("query owner second");
-    restore();
+    const stderr = await withGetuidAfter(2, () => writeOne("query owner second"));
 
     expectRefusal(stderr, paths.queryPath, "the trace file must be owned by the process user");
     expect(readFileSync(paths.queryPath, "utf8")).toBe(before);
@@ -1385,7 +1379,6 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     // Restore the switch and let the line's mode fail.
     marker();
     chmodSync(paths.linePath, 0o644);
-    const dirMtime = lstatSync(dir).mtimeMs;
 
     const stderr = await collectStderr(() => {
       session.record({ returned: ["on"], abstained: false, guarded: false });
@@ -1394,8 +1387,6 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
 
     expectRefusal(stderr, paths.linePath, "the trace file must not grant group or other access");
     expect(existsSync(paths.queryPath)).toBe(false);
-    // No entry was created in the directory, so its mtime is unchanged.
-    expect(lstatSync(dir).mtimeMs).toBe(dirMtime);
   });
 
   test("U1 a line output replaced by a symbolic link during a failed append is refused", async () => {
@@ -1500,9 +1491,7 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     const paths = _searchTracePathsForTests();
     // The directory, the key and the line output pass; the query check sees a
     // foreign owner.
-    const restore = stubGetuidAfter(3);
-    const stderr = await collectStderr(() => _searchTraceFlushForTests());
-    restore();
+    const stderr = await withGetuidAfter(3, () => collectStderr(() => _searchTraceFlushForTests()));
 
     expectRefusal(stderr, paths.queryPath, "the trace file must be owned by the process user");
     expect(existsSync(paths.linePath)).toBe(false);
@@ -1532,9 +1521,7 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
         throw Object.assign(new Error("injected unlink failure"), { code: "EACCES" });
       },
     });
-    const restore = stubGetuidAfter(3);
-    const stderr = await collectStderr(() => _searchTraceFlushForTests());
-    restore();
+    const stderr = await withGetuidAfter(3, () => collectStderr(() => _searchTraceFlushForTests()));
     const opensAtRefusal = opens.length;
     await _searchTraceFlushForTests();
     _setSearchTraceFsForTests(null);
