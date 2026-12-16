@@ -15,6 +15,15 @@ type EmbedCall = { text: string; opts: any };
 let embedCalls: EmbedCall[] = [];
 let embedImpl: (text: string) => Promise<Array<number[]>> = async () => [[0.25, 0.5, 0.75]];
 
+// Records every row handed to the lexical index's read-your-write hook.
+let lexicalUpserts: any[] = [];
+mock.module("../../resources/bm25-index-service.ts", () => ({
+  noteMemoryDelete: () => {},
+  noteMemoryUpsert: (row: any) => {
+    lexicalUpserts.push(row);
+  },
+}));
+
 (globalThis as any).transaction = mockTransaction;
 mock.module("harper", () => ({
   server: { http: () => {}, getUser: async () => null },
@@ -58,6 +67,7 @@ const documentEmbeds = () => embedCalls.filter((c) => c.opts?.inputType === "doc
 beforeEach(() => {
   resetHarnessState();
   embedCalls = [];
+  lexicalUpserts = [];
   embedImpl = async () => [[0.25, 0.5, 0.75]];
 });
 
@@ -73,6 +83,14 @@ test("the owner's request writes embedding, embeddingModel and updatedAt and lea
   // flair#2465: the re-embed also records the hash of the text it embedded.
   expect(after).toEqual({ ...before, embedding: [0.25, 0.5, 0.75], embeddingModel: getModelId(), updatedAt: body.updatedAt, embeddedContentHash: computeContentHash("agent-a", "content of m1") });
   expect(documentEmbeds().map((c) => c.text)).toEqual(["content of m1"]);
+}, 10_000);
+
+test("a re-embed PATCH passes the stored row to the lexical index hook exactly once", async () => {
+  harnessState.memoryStore.set("m1", row("m1"));
+  const res = await resource("m1", agent("agent-a")).patch({ ...REEMBED });
+  expect(res.status).toBe(200);
+  expect(lexicalUpserts.length).toBe(1);
+  expect(lexicalUpserts[0].id).toBe("m1");
 }, 10_000);
 
 test("a skill row is re-embedded from its trigger, not refused as a skill patch", async () => {

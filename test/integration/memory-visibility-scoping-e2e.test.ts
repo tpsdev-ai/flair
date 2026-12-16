@@ -90,7 +90,7 @@ const idPrivate = "vis-owner-explicit-private";   // visibility: "private"
 
 describe("within-org-read-open — private/shared visibility + centralized read-scoping (real Harper)", () => {
   beforeAll(async () => {
-    harper = await startHarper();
+    harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
     await seedAgent(harper, owner);
     await seedAgent(harper, grantee);
     await seedAgent(harper, stranger);

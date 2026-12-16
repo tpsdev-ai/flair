@@ -1,0 +1,1 @@
+- **A Memory `PATCH` that creates a row with no visibility stores the durability-keyed default.** `permanent`/`persistent` durability stores `shared`; `standard`/`ephemeral`, or no durability, stores `private`.

@@ -1,0 +1,7 @@
+import { describe, expect, test } from "bun:test";
+
+describe("sentinel string in report", () => {
+  test("passes", () => {
+    expect(1).toBe(1);
+  });
+});

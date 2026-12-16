@@ -239,6 +239,45 @@ describe("launcher script — non-interactive start", () => {
     expect(out).toContain("ARGS=/opt/flair/harper.js run .");
   });
 
+  test("starts Harper with THREADS_DEBUG=false and no DEV_MODE, dropping inherited values", () => {
+    const fakeNode = join(tmp, "fake-node-env");
+    writeFileSync(fakeNode, '#!/bin/sh\necho "THREADS_DEBUG=${THREADS_DEBUG-unset}"\necho "DEV_MODE=${DEV_MODE-unset}"\n');
+    chmodSync(fakeNode, 0o755);
+
+    const adminPassFile = join(tmp, "admin-pass-env");
+    writeFileSync(adminPassFile, "PLACEHOLDER-password\n");
+    chmodSync(adminPassFile, 0o600);
+
+    const out = execFileSync("sh", [LAUNCHER, adminPassFile, fakeNode, "/opt/flair/harper.js"], {
+      env: {
+        ...process.env,
+        THREADS_DEBUG: "true",
+        DEV_MODE: "true",
+        FLAIR_TEST_ALLOW_BUN_HARPER: "exercise launchd-plist-pass-file process fixture arguments",
+      },
+      encoding: "utf-8",
+      timeout: 10_000,
+    });
+    expect(out).toContain("THREADS_DEBUG=false");
+    expect(out).toContain("DEV_MODE=unset");
+
+    // The launcher must export its own value, not only override an inherited
+    // one: with THREADS_DEBUG absent from its environment, the child still
+    // sees false.
+    const outUnset = execFileSync("sh", [LAUNCHER, adminPassFile, fakeNode, "/opt/flair/harper.js"], {
+      env: {
+        ...process.env,
+        THREADS_DEBUG: undefined,
+        DEV_MODE: "true",
+        FLAIR_TEST_ALLOW_BUN_HARPER: "exercise launchd-plist-pass-file process fixture arguments",
+      },
+      encoding: "utf-8",
+      timeout: 10_000,
+    });
+    expect(outUnset).toContain("THREADS_DEBUG=false");
+    expect(outUnset).toContain("DEV_MODE=unset");
+  });
+
   test("fails loud when the admin-pass file is missing", () => {
     const fakeNode = join(tmp, "fake-node");
     writeFileSync(fakeNode, "#!/bin/sh\nexit 0\n");

@@ -1,0 +1,14 @@
+import { describe, expect, test } from "bun:test";
+import { add } from "../../src/math.ts";
+
+describe("math (fast)", () => {
+  test("adds numbers", () => {
+    expect(add(2, 3)).toBe(5);
+  });
+});
+
+describe("math fast", () => {
+  test("adds numbers", () => {
+    expect(add(2, 3)).toBe(5);
+  });
+});

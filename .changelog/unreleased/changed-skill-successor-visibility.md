@@ -1,0 +1,1 @@
+- **A skill successor stores the body's visibility, else the predecessor's valid (private or shared) stored visibility, else the durability-keyed default.** A `null` visibility counts as none named, and the `PUT /Memory`, `POST /Memory` and `POST /FeedMemories` skill paths all store this value.

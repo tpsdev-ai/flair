@@ -431,8 +431,11 @@ export class MockRequestTarget extends URLSearchParams {
 }
 
 /** Register the shared harper mock and import the resource classes. Call ONCE
- *  at a test file's top level (mock.module must precede the resource import). */
-export async function installMemoryHarperMock() {
+ *  at a test file's top level (mock.module must precede the resource import).
+ *  `logger` lets a file observe the resource's warn output (default: no-op). */
+export async function installMemoryHarperMock(
+  opts: { logger?: { warn?: (message: string) => void } } = {},
+) {
   // Robust to the shared-process mock race: request-transaction.ts reads the
   // helper off the global (as Harper itself assigns it), not the mock namespace.
   (globalThis as any).transaction = mockTransaction;
@@ -442,6 +445,7 @@ export async function installMemoryHarperMock() {
     Resource: class {},
     transaction: mockTransaction,
     RequestTarget: MockRequestTarget,
+    logger: opts.logger ?? { warn: () => {} },
   }));
   const { Memory } = await import("../../resources/Memory.ts");
   const { MemoryHostSource } = await import("../../resources/MemoryHostSource.ts");

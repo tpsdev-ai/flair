@@ -1,0 +1,1 @@
+- The lockfile resolves css-what 8.1.0, which fixes GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff.

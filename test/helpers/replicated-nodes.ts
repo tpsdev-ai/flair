@@ -32,7 +32,7 @@
  * Fixtures use neutral names (node-a/node-b, host-a/host-b) — never a real
  * fleet host or agent.
  */
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, readFileSync, writeFileSync, copyFileSync, cpSync } from "node:fs";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -72,6 +72,10 @@ export function makeNodeWorkDir(
     symlinkSync(join(REPO_ROOT, "node_modules"), join(dir, "node_modules"));
   }
   symlinkSync(join(REPO_ROOT, "dist"), join(dir, "dist"));
+  // config.yaml loads schemas/*.graphql; without them the node never creates the
+  // flair database and startHarper's Flair readiness wait times out. Copied, not
+  // linked: Harper does not load the schema files through a symlinked directory.
+  cpSync(join(REPO_ROOT, "schemas"), join(dir, "schemas"), { recursive: true });
   if (mutate) writeFileSync(join(dir, "config.yaml"), mutate(readFileSync(SHIPPED_CONFIG, "utf-8")), "utf-8");
   else copyFileSync(SHIPPED_CONFIG, join(dir, "config.yaml"));
   return dir;
@@ -174,8 +178,9 @@ async function getFreePortOn(host: string): Promise<number> {
  * Boot two ephemeral Harper Pro nodes with distinct node identities and a
  * replication listener on the same port on different loopback addresses.
  *
- * Both nodes carry this worktree's flair (via makeNodeWorkDir) and inherit the
- * caller's FLAIR_MCP_* environment, so both can run MCP on with no pinned key.
+ * Both nodes carry this worktree's flair (via makeNodeWorkDir); MCP settings
+ * reach both nodes through the caller's `serverEnv`, so they can run MCP on
+ * with no pinned key.
  * `connect()` performs the cluster handshake. Callers MUST call `stop()`.
  */
 /** Why a replicated pair cannot run on this host, or null when it can: the

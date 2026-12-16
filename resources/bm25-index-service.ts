@@ -85,6 +85,7 @@ import { subscribeInProcess } from "./table-subscription-policy.js";
 import { Bm25Index, INDEX_SELECT, type IndexRecord, type RankParams } from "./bm25-index.js";
 import { BM25_BOOT_WARM_SKIPPED_PREFIX, formatBm25IndexSummary, readThreadsCount, type Bm25IndexState } from "./bm25-status.js";
 import { retrievalMode } from "./bm25.js";
+import { txnPausePoint } from "./txn-pause-point.js";
 
 /** Kill switch. Default ON; set FLAIR_BM25_INDEX=false/0/off to force every
  *  query back onto the legacy per-query corpus scan + buildBM25(). Read
@@ -291,6 +292,10 @@ async function startFeed(ctx: any): Promise<void> {
   (async () => {
     try {
       for await (const ev of subscription as any) {
+        // Test-only: inert unless the fault-injection opt-in is set and armed.
+        // Holds this consumer before it applies an event.
+        const holdApply = txnPausePoint("lexical-feed-apply");
+        if (holdApply) await holdApply;
         const type = ev?.type;
         if (type === "delete") {
           record({ kind: "delete", id: String(ev.id) });
@@ -456,19 +461,24 @@ export function scheduleBm25BootWarm(): void {
 }
 
 /**
- * The lexical leg, served from the index. Returns the BM25 candidate ids
- * (score>0, best-first, sliced to `limit`) — or NULL when the index declines,
- * in which case the caller MUST run the legacy corpus scan + buildBM25(). Null
- * is returned for: the kill switch, a failed/disabled index, and any query
- * whose conditions the index cannot reproduce exactly (see
- * ./bm25-index.ts's `planQuery`).
+ * The lexical leg, served from the index, with the indexed row's `updatedAt`.
+ * A disabled index, a declined query plan or a caught build or ranking failure
+ * returns null, directing the caller to the corpus scan.
  */
-export async function indexedBm25Ids(params: RankParams & { ctx?: any }): Promise<string[] | null> {
+export async function indexedBm25Entries(
+  params: RankParams & { ctx?: any },
+): Promise<{ id: string; updatedAt: string | null }[] | null> {
   if (!(await ensureReady(params.ctx))) return null;
   try {
-    return index.rank(params);
+    return index.rankEntries(params);
   } catch (err: any) {
     disable("rank failed: " + String(err?.message ?? err));
     return null;
   }
+}
+
+/** `indexedBm25Entries`' ids alone, in rank order. */
+export async function indexedBm25Ids(params: RankParams & { ctx?: any }): Promise<string[] | null> {
+  const entries = await indexedBm25Entries(params);
+  return entries === null ? null : entries.map((entry) => entry.id);
 }

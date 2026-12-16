@@ -5,7 +5,7 @@
 // test Harper's readiness wait, which then ran out. The log lines below are ggml's own
 // (as harper-fabric-embeddings 0.5.0's addon prints them). The parser cases need
 // no Harper; the startHarper cases boot a stub `harper.js` that installs, logs
-// those lines and never answers /health, so the real readiness wait times out.
+// those lines and leaves its ports closed, so the real readiness wait times out.
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,7 +45,7 @@ async function readinessFailure(lines: string[]): Promise<string> {
   } catch (err) {
     return (err as Error).message;
   }
-  throw new Error("startHarper resolved against a stub that never answers /health");
+  throw new Error("startHarper resolved against a stub that leaves its ports closed");
 }
 
 describe("flair#2824: the Metal library load note", () => {
@@ -82,7 +82,7 @@ describe("flair#2824: the Metal library load note", () => {
 describe("flair#2824: the readiness timeout carries the note", () => {
   test("an unfinished load is named after the process state, before the Harper log", async () => {
     const message = await readinessFailure([STARTED]);
-    expect(message).toMatch(/^Harper at http:\/\/127\.0\.0\.1:\d+ did not respond within 1000ms \(/);
+    expect(message).toMatch(/^Harper at http:\/\/127\.0\.0\.1:\d+ did not become ready within 1000ms \(/);
     expect(message).toContain(
       `Process still alive. Captured log: the embedding engine's Metal library load (ggml_metal_library_init) started and logged no "loaded in" line. Harper log:\n`,
     );

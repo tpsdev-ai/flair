@@ -1,0 +1,8 @@
+{
+  "name": "mutation-env-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.mjs"
+  }
+}

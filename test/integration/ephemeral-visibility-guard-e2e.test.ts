@@ -259,9 +259,8 @@ describe("ephemeral memories are private-only (flair#1257)", () => {
   }, 30_000);
 
   test("(feed) ephemeral with visibility OMITTED lands STORED private — the omission leak is closed", async () => {
-    // This endpoint stamps no durability-keyed visibility default, so before
-    // the fix an ephemeral feed write with visibility omitted stored a row
-    // with NO visibility field — which the read side resolves to NON-private.
+    // With visibility omitted, the feed stores the durability-keyed default:
+    // `private` for an ephemeral row.
     const id = `feed-eph-default-${randomUUID()}`;
     const res = await authFetch(harper, agent, "POST", "/FeedMemories", {
       id, agentId: agent.id,
@@ -274,11 +273,9 @@ describe("ephemeral memories are private-only (flair#1257)", () => {
     expect(stored?.visibility).toBe("private");
   }, 30_000);
 
-  test("(feed) no over-fire: a plain feed write still works, and its visibility handling is UNCHANGED", async () => {
-    // Default (standard) feed write with no visibility: succeeds, and — pinned
-    // deliberately — still stores NO visibility field. Only the ephemeral tier
-    // gets the omission stamp; flipping every feed caller's default to private
-    // would be a behavioural change this fix must not smuggle in.
+  test("(feed) a plain feed create stores the durability-keyed default", async () => {
+    // Default (standard) feed create with no visibility stores `private`, the
+    // same default Memory.post applies.
     const id = `feed-plain-${randomUUID()}`;
     const res = await authFetch(harper, agent, "POST", "/FeedMemories", {
       id, agentId: agent.id,
@@ -287,7 +284,7 @@ describe("ephemeral memories are private-only (flair#1257)", () => {
     expect(res.status).toBe(200);
     const stored = await readStored(harper, id);
     expect(stored?.durability).toBe("standard");
-    expect(stored?.visibility ?? null).toBeNull();
+    expect(stored?.visibility).toBe("private");
 
     // And an explicit persistent+shared feed write passes the tier guard.
     const id2 = `feed-shared-${randomUUID()}`;

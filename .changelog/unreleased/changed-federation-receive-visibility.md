@@ -1,0 +1,1 @@
+- **A received Memory record that creates a row stores its valid visibility, else the durability default.** Records with an invalid explicit visibility, or a receive that would store ephemeral and shared, are skipped. A receiver without this change stores no default visibility on a created row.

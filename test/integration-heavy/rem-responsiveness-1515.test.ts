@@ -22,7 +22,7 @@ test("nightly dedup includes live rows and serves reads during its vector sweep"
   }});
   let harper: Awaited<ReturnType<typeof startHarper>> | undefined;
   try {
-    harper = await startHarper({ appendRootConfigYaml: `models:\n  generative:\n    default:\n      backend: ollama\n      host: http://127.0.0.1:${ollama.port}\n      model: fixture\n` });
+    harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" }, appendRootConfigYaml: `models:\n  generative:\n    default:\n      backend: ollama\n      host: http://127.0.0.1:${ollama.port}\n      model: fixture\n` });
     const headers = { "Content-Type": "application/json", Authorization: `Basic ${btoa(`${harper.admin.username}:${harper.admin.password}`)}` };
     const op = async (body: unknown) => {
       const res = await fetch(harper!.opsURL, { method: "POST", headers, body: JSON.stringify(body) });

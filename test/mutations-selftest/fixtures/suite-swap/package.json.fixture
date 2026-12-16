@@ -1,0 +1,8 @@
+{
+  "name": "mutation-suite-swap-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.mjs"
+  }
+}

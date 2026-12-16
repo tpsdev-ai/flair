@@ -1,0 +1,8 @@
+{
+  "name": "mutation-skip-worktree-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.mjs"
+  }
+}

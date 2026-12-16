@@ -81,6 +81,11 @@ export type SkipReason =
   // missing or is not the envelope's id, so the record is not applied.
   | "id_mismatch"
   | "invalid_expiry"
+  // #3302 slice 3: a received Memory record whose explicit visibility is not
+  // private or shared, or a receive that would store ephemeral and shared, is
+  // not merged.
+  | "invalid_visibility"
+  | "ephemeral_shared_not_federated"
   // Emitted by FederationSync.post when row confirmation fails for a planned
   // merge write.
   // The initial check compares the whole stored row for every synced table;
@@ -153,6 +158,8 @@ export const SKIP_REASON_CLASS = {
   agent_admin_id_not_federated: "non_retryable",
   id_mismatch: "non_retryable",
   invalid_expiry: "non_retryable",
+  invalid_visibility: "non_retryable",
+  ephemeral_shared_not_federated: "non_retryable",
   merge_target_changed: "retryable",
   merge_target_busy: "retryable",
   merge_error: "retryable",

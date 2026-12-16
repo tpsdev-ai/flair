@@ -653,6 +653,19 @@ export class AgentFleet extends Resource {
         return run(() => semanticRecallUnscoped(body.q, body.limit));
       case "recallUnscoped":
         return run(() => recallUnscoped());
+      case "resetSearchHitStats":
+        return run(async () => {
+          const { liveHitTracker, resetLiveHitTracker } = await import("../node_modules/@tpsdev-ai/flair/dist/resources/hit-tracking.js");
+          // Drain the old tracker's pending writes before dropping it, so a
+          // late flush cannot recreate a row after the caller deletes them.
+          await liveHitTracker().whenIdle();
+          resetLiveHitTracker();
+        });
+      case "traceFlush":
+        return run(async () => {
+          const { _searchTraceFlushForTests } = await import("../node_modules/@tpsdev-ai/flair/dist/resources/search-trace.js");
+          await _searchTraceFlushForTests();
+        });
       case "bootstrapViaMcp":
         return run(() => bootstrapViaMcp(body.agentId, body.args));
       case "mcpTool":

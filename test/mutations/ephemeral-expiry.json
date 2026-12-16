@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "agentseed-default-expiry",
+      "file": "resources/AgentSeed.ts",
+      "old": "stampEphemeralExpiry(record);",
+      "new": ";",
+      "profile": "integration",
+      "suite": "test/integration/feed-ephemeral-expiry-e2e.test.ts",
+      "test": "stored expiry updates AgentSeed ignores supplied expiry and stores a default for an ephemeral starter memory",
+      "expect": "Received: NaN"
+    },
+    {
+      "id": "federation-receiver-clock-expiry",
+      "file": "resources/Federation.ts",
+      "old": "stampEphemeralExpiry(incoming, local, { incoming: true })",
+      "new": "null",
+      "profile": "integration",
+      "suite": "test/integration/feed-ephemeral-expiry-e2e.test.ts",
+      "test": "signed federation expiry signed receive stores receiver-clock expiry when the incoming row wins last-write-wins without expiry",
+      "expect": "Received: 1577836800000"
+    }
+  ]
+}

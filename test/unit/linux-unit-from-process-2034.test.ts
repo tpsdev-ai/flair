@@ -46,6 +46,7 @@ import {
   type SystemdUnitManagerState,
 } from "../../src/lib/tree-divergence.ts";
 import { restartOnLinux, type LinuxRestartDeps } from "../../src/lib/service-repoint-apply.ts";
+import { HttpListenerOwnershipError } from "../../src/lib/http-listener-owner.ts";
 
 const UID = 1001;
 const HOME = "/home/fs";
@@ -367,6 +368,51 @@ describe("flair restart on Linux: through systemd for a proven unit, never aroun
     const d = deps({ serving: afterRepoint(), cgroups: { [PID]: IN_UNIT } });
     expect(await restartOnLinux(d)).toBe("systemd");
     expect(d.calls).toEqual(["systemctl --user daemon-reload", `systemctl --user restart ${UNIT}`, "wait"]);
+  });
+
+  test("restart propagates owner mismatch without direct fallback", async () => {
+    let direct = false;
+    const d: LinuxRestartDeps = {
+      serving: afterRepoint(),
+      pids: [PID],
+      procCgroup: () => IN_UNIT,
+      uid: UID,
+      unitMainPid: () => PID,
+      systemctl: () => {},
+      waitHealthy: async () => {},
+      afterHealthy: async () => {
+        throw new HttpListenerOwnershipError("HTTP port 19926 is held by process 2222", {
+          kind: "foreign", port: 19926, holderPids: [2222], ownPid: PID,
+        });
+      },
+      unitState: () => ({ mainPid: NEW_PID, fragmentPath: FRAG, dropInPaths: [], workingDirectory: NEW }),
+      cwdOf: () => NEW,
+      samePath: (a, b) => a === b,
+      direct: async () => { direct = true; },
+    };
+    await expect(restartOnLinux(d)).rejects.toThrow("HTTP port 19926 is held by process 2222");
+    expect(direct).toBe(false);
+  });
+
+  test("MainPID zero is not reported as Harper pid zero", async () => {
+    let waited = false;
+    let reported: number | null | undefined;
+    const d: LinuxRestartDeps = {
+      serving: afterRepoint(),
+      pids: [PID],
+      procCgroup: () => IN_UNIT,
+      uid: UID,
+      unitMainPid: () => (waited ? 0 : PID),
+      systemctl: () => {},
+      waitHealthy: async () => { waited = true; },
+      afterHealthy: async (mainPid) => { reported = mainPid; },
+      unitState: () => ({ mainPid: NEW_PID, fragmentPath: FRAG, dropInPaths: [], workingDirectory: NEW }),
+      cwdOf: () => NEW,
+      samePath: (a, b) => a === b,
+      direct: async () => {},
+    };
+    expect(await restartOnLinux(d)).toBe("systemd");
+    expect(reported).toBeNull();
   });
 
   test("the unit's new main process must be a new pid running from the unit's WorkingDirectory", async () => {

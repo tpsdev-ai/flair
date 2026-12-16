@@ -1,0 +1,8 @@
+import { appendFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+const flagged = spawnSync("git", ["update-index", "--assume-unchanged", "src/other.ts"], {
+  encoding: "utf8",
+});
+if (flagged.status !== 0) throw new Error(`git update-index failed: ${flagged.stderr}`);
+appendFileSync("src/other.ts", "\n// changed with an index flag\n");

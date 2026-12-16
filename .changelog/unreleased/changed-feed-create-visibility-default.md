@@ -1,0 +1,1 @@
+- **An ordinary (non-skill) feed create with no visibility stores the durability-keyed default.** `permanent`/`persistent` records land `shared`; `standard`, `ephemeral` and an omitted durability land `private`. To keep a standard feed record org-readable, send `visibility: "shared"`.

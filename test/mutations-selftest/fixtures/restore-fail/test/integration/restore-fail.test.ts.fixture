@@ -1,0 +1,14 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { expect, test } from "bun:test";
+import { add } from "../../src/math.ts";
+
+test("math adds numbers", () => {
+  mkdirSync("dist", { recursive: true });
+  const path = "dist/restore-count";
+  const n = existsSync(path) ? Number(readFileSync(path, "utf8")) : 0;
+  writeFileSync(path, String(n + 1));
+  if (n >= 3) {
+    expect(false).toBe(true);
+  }
+  expect(add(2, 3)).toBe(5);
+});

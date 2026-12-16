@@ -4,7 +4,7 @@
  * Uses mock HTTP servers. No real Harper instance required.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { spawn } from "node:child_process";
 import { mkdirSync, rmSync, existsSync, readFileSync, writeFileSync, chmodSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { createServer, IncomingMessage, ServerResponse, Server } from "node:http";
 import nacl from "tweetnacl";
 import { childOverranDeadline } from "./helpers/child-deadline.js";
+import { localPortState } from "../src/lib/init-tcp-probe.js";
 
 // flair#1807: the child's OWN deadline, and the per-case budget above it. A
 // full `flair init --skip-start --skip-soul` run on this host measures ~0.2 s,
@@ -90,6 +91,28 @@ function startMockServer(handler: Handler): Promise<{ server: Server; url: strin
 
 function stopServer(server: Server): Promise<void> {
   return new Promise((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+}
+
+async function listenDefaultPortMock(
+  requestedPort: number,
+  requests: { port: number; method: string; url: string }[],
+  connections: number[],
+): Promise<Server> {
+  let port = requestedPort;
+  const server = createServer((req, res) => {
+    requests.push({ port, method: req.method ?? "GET", url: req.url ?? "/" });
+    res.writeHead(500, { "Content-Type": "text/plain" });
+    res.end("unexpected request to default port");
+  });
+  server.on("connection", () => connections.push(port));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(requestedPort, "127.0.0.1", () => {
+      port = (server.address() as any).port;
+      resolve();
+    });
+  });
+  return server;
 }
 
 function jsonRes(res: ServerResponse, status: number, data: unknown) {
@@ -365,15 +388,91 @@ describe("flair status", () => {
   });
 });
 
+/**
+ * Reserve two ephemeral ports by binding to port 0, capturing assigned ports, and closing.
+ * The ports are returned unbound.
+ */
+async function reserveUnboundPortPair(): Promise<{ httpPort: number; opsPort: number }> {
+  let httpServer: Server | undefined;
+  let opsServer: Server | undefined;
+  try {
+    httpServer = createServer();
+    await new Promise<void>((resolve, reject) => {
+      httpServer!.once("error", reject);
+      httpServer!.listen(0, "127.0.0.1", resolve);
+    });
+    const httpPort = (httpServer.address() as any).port;
+
+    let opsPort: number;
+    do {
+      opsServer = createServer();
+      await new Promise<void>((resolve, reject) => {
+        opsServer!.once("error", reject);
+        opsServer!.listen(0, "127.0.0.1", resolve);
+      });
+      opsPort = (opsServer.address() as any).port;
+      await stopServer(opsServer);
+      opsServer = undefined;
+    } while (opsPort === httpPort - 1);
+
+    return { httpPort, opsPort };
+  } finally {
+    if (opsServer?.listening) await stopServer(opsServer);
+    if (httpServer?.listening) await stopServer(httpServer);
+  }
+}
+
+async function assertPortsFree(httpPort: number, opsPort: number): Promise<void> {
+  const httpState = await localPortState(httpPort, "127.0.0.1");
+  const opsState = await localPortState(opsPort, "127.0.0.1");
+  expect(httpState).toBe("free");
+  expect(opsState).toBe("free");
+}
+
+function assertInitConfigPorts(homeDir: string, expectedHttpPort: number, expectedOpsPort: number): void {
+  const config = readFileSync(join(homeDir, ".flair", "config.yaml"), "utf8");
+  expect(config).toMatch(new RegExp(`^port:\\s*${expectedHttpPort}$`, "m"));
+  expect(config).toMatch(new RegExp(`^opsPort:\\s*${expectedOpsPort}$`, "m"));
+}
+
 describe("local init admin password handling", () => {
   let tmpDir: string;
   let oldEnv: NodeJS.ProcessEnv;
+  let httpPort: number;
+  let opsPort: number;
 
-  beforeEach(() => {
+  const DEFAULT_PORTS = [19926, 19925, 9926, 9925];
+  const defaultServers: Server[] = [];
+  const defaultPortRequests: { port: number; method: string; url: string }[] = [];
+  const defaultPortConnections: number[] = [];
+
+  beforeAll(async () => {
+    for (const port of DEFAULT_PORTS) {
+      try {
+        const srv = await listenDefaultPortMock(port, defaultPortRequests, defaultPortConnections);
+        defaultServers.push(srv);
+      } catch {
+        // Port may already be in use; skip binding mock
+      }
+    }
+  });
+
+  afterAll(async () => {
+    for (const s of defaultServers) {
+      await stopServer(s);
+    }
+    defaultServers.length = 0;
+  });
+
+  beforeEach(async () => {
     tmpDir = makeTmpDir();
     oldEnv = { ...process.env };
     // Set HOME to temp dir so that .flair directory is isolated
     process.env.HOME = tmpDir;
+    process.env.USERPROFILE = tmpDir;
+    if (!process.env.FLAIR_MODELS_DIR) {
+      process.env.FLAIR_MODELS_DIR = join(process.cwd(), "models");
+    }
     // Unset any Flair-related env vars that might affect the test
     delete process.env.FLAIR_ADMIN_PASS;
     delete process.env.HDB_ADMIN_PASSWORD;
@@ -381,20 +480,58 @@ describe("local init admin password handling", () => {
     delete process.env.FLAIR_OPS_TARGET;
     delete process.env.FLAIR_CLUSTER_ADMIN_USER;
     delete process.env.FLAIR_CLUSTER_ADMIN_PASS;
+
+    // Fixture so --skip-start knows Harper is already installed and skips install
+    const dataDir = join(tmpDir, ".flair", "data");
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, "harper-config.yaml"), `rootPath: ${dataDir}\n`);
+
+    const ports = await reserveUnboundPortPair();
+    httpPort = ports.httpPort;
+    opsPort = ports.opsPort;
+    await assertPortsFree(httpPort, opsPort);
+    defaultPortRequests.length = 0;
+    defaultPortConnections.length = 0;
   });
 
   afterEach(() => {
-    for (const key of Object.keys(process.env)) if (!(key in oldEnv)) delete process.env[key];
-    for (const [key, value] of Object.entries(oldEnv)) process.env[key] = value;
-    rmSync(tmpDir, { recursive: true, force: true });
+    try {
+      // Only connections to default-port mocks bound by this suite are observed;
+      // occupied default ports are not covered.
+      expect(defaultPortRequests).toHaveLength(0);
+      expect(defaultPortConnections).toHaveLength(0);
+    } finally {
+      for (const key of Object.keys(process.env)) if (!(key in oldEnv)) delete process.env[key];
+      for (const [key, value] of Object.entries(oldEnv)) process.env[key] = value;
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("records a raw TCP connection to a default-port mock without an HTTP request", async () => {
+    const requests: { port: number; method: string; url: string }[] = [];
+    const connections: number[] = [];
+    const server = await listenDefaultPortMock(0, requests, connections);
+    const port = (server.address() as any).port;
+    const connectionObserved = new Promise<void>((resolve) => server.once("connection", resolve));
+    try {
+      expect(await localPortState(port, "127.0.0.1")).toBe("listening");
+      await connectionObserved;
+      expect(connections).toEqual([port]);
+      expect(requests).toEqual([]);
+    } finally {
+      await stopServer(server);
+    }
   });
 
   it("does not print generated admin password to stdout", async () => {
     // Run flair init with --skip-start and --skip-soul to avoid Harper startup and soul wizard
     const { stdout, stderr } = await runCli(
-      ["init", "--skip-start", "--skip-soul"],
+      ["init", "--skip-start", "--skip-soul", "--port", String(httpPort), "--ops-port", String(opsPort)],
       "init: generated password not printed",
     );
+
+    expect(defaultPortRequests).toHaveLength(0);
+    assertInitConfigPorts(tmpDir, httpPort, opsPort);
 
     // Read the generated admin password file
     const adminPassPath = join(tmpDir, ".flair", "admin-pass");
@@ -403,7 +540,9 @@ describe("local init admin password handling", () => {
     expect(adminPass.length).toBeGreaterThan(0);
     // Ensure the file is not world-readable (mode 0o600)
     const stats = statSync(adminPassPath);
-    expect(stats.mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(stats.mode & 0o777).toBe(0o600);
+    }
 
     // Assert that the admin password is not in stdout
     expect(stdout).not.toContain(adminPass);
@@ -416,15 +555,20 @@ describe("local init admin password handling", () => {
     process.env.FLAIR_ADMIN_PASS = testPass;
 
     const { stdout } = await runCli(
-      ["init", "--skip-start", "--skip-soul"],
+      ["init", "--skip-start", "--skip-soul", "--port", String(httpPort), "--ops-port", String(opsPort)],
       "init: admin password from environment",
     );
+
+    expect(defaultPortRequests).toHaveLength(0);
+    assertInitConfigPorts(tmpDir, httpPort, opsPort);
 
     const adminPassPath = join(tmpDir, ".flair", "admin-pass");
     // flair#2210: init persists the explicit credential on every platform (0600, exactly as given).
     expect(existsSync(adminPassPath)).toBe(true);
     expect(readFileSync(adminPassPath, "utf8")).toBe(testPass + "\n");
-    expect(statSync(adminPassPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(adminPassPath).mode & 0o777).toBe(0o600);
+    }
     // The admin password should not be printed
     expect(stdout).not.toContain(testPass);
     // flair#1807: measured, a full `flair init --skip-start --skip-soul` run on
@@ -435,15 +579,20 @@ describe("local init admin password handling", () => {
   it("respects admin password from deprecated --admin-pass option (with warning)", async () => {
     const testPass = "testinlinepass123";
     const { stdout, stderr } = await runCli(
-      ["init", "--skip-start", "--skip-soul", "--admin-pass", testPass],
+      ["init", "--skip-start", "--skip-soul", "--admin-pass", testPass, "--port", String(httpPort), "--ops-port", String(opsPort)],
       "init: deprecated --admin-pass option",
     );
+
+    expect(defaultPortRequests).toHaveLength(0);
+    assertInitConfigPorts(tmpDir, httpPort, opsPort);
 
     const adminPassPath = join(tmpDir, ".flair", "admin-pass");
     // flair#2210: init persists the explicit credential on every platform (0600, exactly as given).
     expect(existsSync(adminPassPath)).toBe(true);
     expect(readFileSync(adminPassPath, "utf8")).toBe(testPass + "\n");
-    expect(statSync(adminPassPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(adminPassPath).mode & 0o777).toBe(0o600);
+    }
     // The password should not be in stdout
     expect(stdout).not.toContain(testPass);
     // But a warning should be in stderr about inline admin pass

@@ -231,7 +231,7 @@ describe("Node matrices and their aggregate gates on merge_group", () => {
 
   test.each([
     ["Unit Tests", ["custody-denial-root", "test-darwin-gated", "test-unit"]],
-    ["Integration Tests", ["test-integration"]],
+    ["Integration Tests", ["test-integration", "test-mutations"]],
     ["Type Check", ["typecheck"]],
     ["Install-from-tarball smoke", ["pack-smoke"]],
   ])("the %s gate still runs, and fails, when any job it needs did not succeed", (gateName, expectedNeeds) => {

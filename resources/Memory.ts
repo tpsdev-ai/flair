@@ -1,6 +1,7 @@
 import { isEmptyEmbedding, normalizeEmptyEmbedding } from "./memory-embedding-value.js";
 import { discardSuppliedVector, suppliedVectorFlags } from "./memory-supplied-vector.js";
 import { databases } from "harper";
+import * as harper from "harper";
 import { randomUUID } from "node:crypto";
 import { isOperatorSeedPut, redactMemoryWrite, redactSkillWrite, storedMemoryText, suppliedMemoryTextFields, suppliedStoredTextFields, type StoredMemoryText, type StoredTextField } from "./memory-redaction.js";
 import { REDACTION_RULES, buildFromAllowlist, storageResult, withheldWriteResult, writeResultResponse, type FieldRules } from "./memory-write-response.js";
@@ -19,7 +20,7 @@ import { invalidEntitiesResponse } from "./entity-vocab.js";
 import { checkRateLimit, rateLimitResponse } from "./rate-limiter.js";
 import { resolveAllowedOwners } from "./memory-read-scope.js";
 import { isOpenLiveRow } from "../src/lib/open-live-row.js";
-import { assertValidVisibility, assertVisibilityAllowedForDurability, defaultVisibilityForDurability, PRIVATE_VISIBILITY, SHARED_VISIBILITY, stampEphemeralPrivate } from "./memory-visibility.js";
+import { assertValidVisibility, assertVisibilityAllowedForDurability, stampCreateVisibility, PRIVATE_VISIBILITY, SHARED_VISIBILITY, stampEphemeralPrivate } from "./memory-visibility.js";
 import { validateHostSource } from "./host-source.js";
 import {
   buildPointerRow,
@@ -473,7 +474,7 @@ async function verifyWrittenRow(
   identity: { expectedToken: unknown },
   fields: readonly string[] = POSTCOMMIT_VERIFY_FIELDS,
   checked?: { readonly exactFields: readonly string[] },
-): Promise<{ mismatch?: boolean; unknown?: boolean }> {
+): Promise<{ mismatch?: boolean; unknown?: boolean; row?: any }> {
   const id = declared?.id ?? fallbackId;
   if (id === undefined || id === null) return { unknown: true };
   let row: any;
@@ -500,7 +501,7 @@ async function verifyWrittenRow(
       if (staged !== undefined && !sameDeclaredField(row[field], staged)) return { mismatch: true };
     }
   }
-  return {};
+  return { row };
 }
 
 /** Attempts of an ordinary, non-skill Memory DELETE whose removal did not land. */
@@ -527,6 +528,38 @@ function deleteCompensationFailure(message: string): Response {
     JSON.stringify({ error: "delete_compensation_failed", message }),
     { status: 500, headers: { "content-type": "application/json" } },
   );
+}
+
+/**
+ * Attempts to log the diagnostic evidence a dropped removal carries for the next occurrence:
+ * the attempt transaction's timestamp, the stored entry's version and whether
+ * an uncached read of the id still finds the row. Diagnostics only — it decides
+ * nothing and a failed read must not change the delete's outcome.
+ */
+async function logDroppedRemoval(id: string, attempt: number, txnTime: number | null): Promise<void> {
+  let storedVersion: number | null = null;
+  let uncached = "unreadable";
+  const store = (databases as any).flair?.Memory?.primaryStore;
+  if (typeof store?.getEntry === "function") {
+    try {
+      // PrimaryRocksDatabase.getEntry with uncachedRead reads the store directly;
+      // Memory.get(id, {}) is a fresh CONTEXT and can still answer from the cache.
+      const entry = await store.getEntry(id, { uncachedRead: true });
+      const version = entry?.version;
+      storedVersion = typeof version === "number" && Number.isFinite(version) ? version : null;
+      uncached = entry ? "present" : "absent";
+    } catch {
+      // keep the unknown values; the deletion proceeds as it would without this line.
+    }
+  }
+  const logger = (harper as { logger?: { warn?: (message: string) => void } }).logger;
+  const line = `Memory delete not applied: id=${id} attempt=${attempt}/${DELETE_APPLY_ATTEMPTS} ` +
+    `txnTime=${txnTime ?? "unknown"} storedVersion=${storedVersion ?? "unknown"} uncached=${uncached}`;
+  try {
+    logger?.warn?.(line);
+  } catch {
+    // a throwing logger must not stop the delete.
+  }
 }
 
 function sameDeleteTarget(
@@ -1554,6 +1587,12 @@ async function writeSkillCreateOrUpdate(
      *  fields equal the live head writes no row. Absent when the PUT's
      *  redaction replaced a value: that PUT always writes its redacted row. */
     requestedPayload?: Record<string, any>;
+    /** The visibility the request body named, before any default fills it. */
+    requestedVisibility?: unknown;
+    /** True when the request opted the host pointer into record scope
+     *  (`hostSourceScope: "record"`): its scopeAtWrite is the successor's
+     *  stored visibility. */
+    pointerScopeRecord?: boolean;
     /** flair#2467: receives the post-redaction text fields of the successor
      *  row this write staged (none when it wrote no row).
      *  flair#2561: only the `supplied` fields, the string-valued text fields
@@ -1568,7 +1607,7 @@ async function writeSkillCreateOrUpdate(
     held?: { ids: readonly string[] };
   },
 ): Promise<any> {
-  const { ctx, auth, content, storedRow, explicitPredecessor, method, pointer, inPlaceId, reembedding, requestedPayload } = args;
+  const { ctx, auth, content, storedRow, explicitPredecessor, method, pointer, inPlaceId, reembedding, requestedPayload, requestedVisibility, pointerScopeRecord } = args;
   const now = new Date().toISOString();
   const explicitSuccessor = !!explicitPredecessor && (!storedRow || content.supersedes !== storedRow.supersedes);
   let successorId = inPlaceId
@@ -1646,7 +1685,11 @@ async function writeSkillCreateOrUpdate(
         // An in-place (reserved seed) write keeps the same physical id, so it
         // sets no `supersedes` and closes no row.
         supersedes: reembedInPlace ? head.supersedes ?? null : inPlaceId || !liveHead ? null : String(liveHead.id), now,
+        requestedVisibility,
       });
+      if (pointerScopeRecord && pointer?.row) {
+        pointer.row.scopeAtWrite = typeof successor.visibility === "string" ? successor.visibility : null;
+      }
       if (reembedInPlace) {
         successor.instanceToken = typeof head.instanceToken === "string" && head.instanceToken.length > 0
           ? head.instanceToken : content.instanceToken;
@@ -2745,9 +2788,7 @@ export class Memory extends (databases as any).flair.Memory {
         }
       }
 
-    if (content.visibility === undefined || content.visibility === null) {
-      content.visibility = defaultVisibilityForDurability(content.durability);
-    }
+    stampCreateVisibility(content);
 
     // supersedes: optional reference to the ID of the memory this one
     // replaces. Validates shape + cross-agent-write authorization (shared
@@ -2925,7 +2966,8 @@ export class Memory extends (databases as any).flair.Memory {
       const skillStaged: { supplied: readonly StoredTextField[]; text: StoredMemoryText | null; row?: Record<string, any>; joined?: boolean } = { supplied: suppliedText, text: null };
       const skillResult = await writeSkillCreateOrUpdate({
         ctx, auth, content, storedRow: postStored, explicitPredecessor: preparedSkill.predecessor, method: "post", pointer,
-        inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held,
+        inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held, requestedVisibility,
+        pointerScopeRecord: pointerInputs.hostSourceScope === "record",
       });
       if (skillResult instanceof SkillLockExtension) return skillResult;
       if (skillResult instanceof Response) return skillWriteResponse(skillResult, redactedValues, skillStaged.text);
@@ -3077,6 +3119,11 @@ export class Memory extends (databases as any).flair.Memory {
     // flair#2478 part 3a: a checked write (patchMemoryWithLock) joins its locked
     // transaction; the ordinary verb passes no entry.
     const locked = takeCheckedEntry(checked);
+    // flair#3299: a PATCH body that is not a single JSON object is refused here
+    // with a named 400, before patchLocked's remaining checks read the body
+    // and before patchLocked reads or writes a row.
+    const bodyDenial = guardObjectBody(content);
+    if (bodyDenial) return bodyDenial;
     const entry = txnPausePoint("memory-patch-entry");
     if (entry) await entry;
     // flair#2296: decided on the body as sent; the guards below add fields to it.
@@ -3167,7 +3214,9 @@ export class Memory extends (databases as any).flair.Memory {
       if (denial) return denial;
       // Preserve stored visibility on updates before applying write policy: a
       // null is no change (PATCH merges), and a present value goes through the
-      // same validator and ephemeral-tier guard as put().
+      // same validator and ephemeral-tier guard as put(). A PATCH that creates
+      // a row stores the durability-keyed default when the body names none
+      // (below, before stampEphemeralPrivate).
       if (content && "visibility" in content && content.visibility == null) delete content.visibility;
       if (content && (content.visibility !== undefined || content.durability !== undefined)) {
         const durabilityError = assertValidDurability(content.durability);
@@ -3307,6 +3356,12 @@ export class Memory extends (databases as any).flair.Memory {
       dropClientFederationBookkeeping(content);
       const expiryError = stampEphemeralExpiry(content, existingForSkill);
       if (expiryError) return Response.json({ error: "invalid_expiry", message: expiryError }, { status: 400 });
+      // A PATCH that creates a row and names no visibility has no stored
+      // visibility to keep, so it stores the durability-keyed default, as
+      // post() and a row-creating put() do.
+      if (existingForSkill == null) {
+        stampCreateVisibility(content, existingForSkill);
+      }
       stampEphemeralPrivate(content, existingForSkill?.visibility);
       // flair#2466: this non-re-embed branch refreshes the embedding when the
       // body's `content` changes the compared row's text and `embedding` is absent
@@ -3436,6 +3491,9 @@ export class Memory extends (databases as any).flair.Memory {
     const verified = await verifyWrittenRow((databases as any).flair.Memory, staged, (this as any).getId?.(), patched.identity, reembedRequest ? [] : declaredFields, locked ? { exactFields: locked.confirmFields } : undefined);
     if (verified.unknown) return writeOutcomeUnknownFor(content?.id ?? (this as any).getId?.());
     if (verified.mismatch) return storedRowChangedRefusal("Memory");
+    // A verified PATCH passes the stored row to the lexical index hook before it
+    // returns; a ready index applies it at once (as in post() and put()).
+    noteMemoryUpsert(verified.row);
     // A verified re-embed answers with its own response (it declares no text
     // fields, so its check is the row's identity).
     if ((patched as any).reembed) return (patched as any).reembed;
@@ -3856,8 +3914,8 @@ export class Memory extends (databases as any).flair.Memory {
             }
           }
 
-        if (!preExisting && (content.visibility === undefined || content.visibility === null)) {
-          content.visibility = defaultVisibilityForDurability(content.durability);
+        if (!preExisting) {
+          stampCreateVisibility(content, preExisting);
         }
 
         const expiryError = stampEphemeralExpiry(content, preExisting);
@@ -4062,7 +4120,8 @@ export class Memory extends (databases as any).flair.Memory {
           const skillResult = await writeSkillCreateOrUpdate({
             ctx, auth, content, storedRow: preExisting, explicitPredecessor: preparedSkill.predecessor, method: "put", pointer,
             reembedding, requestedPayload: redactedValues > 0 ? undefined : requestedPayload,
-            inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held,
+            inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held, requestedVisibility,
+            pointerScopeRecord: pointerInputs.hostSourceScope === "record",
           });
           if (skillResult instanceof SkillLockExtension) return skillResult;
           if (skillResult?.confirm) {
@@ -4317,6 +4376,7 @@ export class Memory extends (databases as any).flair.Memory {
     for (let attempt = 1; attempt <= DELETE_APPLY_ATTEMPTS; attempt++) {
       let historyId: string | null = null;
       let pointerBefore: any = null;
+      let attemptTxnTime: number | null = null;
       const outcome = await withOwnedTransaction<DeleteAttempt>(ctx, async (c): Promise<DeleteAttempt> => {
         const deletedId = typeof id === "string" ? id : record?.id;
         if (typeof deletedId !== "string" || !deletedId) return { kind: "absent" };
@@ -4348,6 +4408,10 @@ export class Memory extends (databases as any).flair.Memory {
         pointerBefore = await loadStoredPointer(deletedId, c);
         const d = await (databases as any).flair.Memory.delete(deletedId, c);
         if (d !== true) throw new Error("Memory row delete was not confirmed");
+        // This attempt's transaction timestamp, fixed when its native
+        // transaction was created; the staged delete already read it.
+        const stagedTime = (c as any)?.transaction?.timestamp;
+        attemptTxnTime = typeof stagedTime === "number" && Number.isFinite(stagedTime) && stagedTime > 0 ? stagedTime : null;
         const pointerDenial = await deletePointerRow(deletedId, c);
         if (pointerDenial) return { kind: "response", response: pointerDenial };
         historyId = await recordMemoryDeletion({
@@ -4370,7 +4434,9 @@ export class Memory extends (databases as any).flair.Memory {
         break;
       }
       // Still stored: the removal was dropped while this attempt's history and
-      // pointer writes landed. Undo them before the next attempt.
+      // pointer writes landed. Record diagnostic evidence before undoing them,
+      // then undo.
+      await logDroppedRemoval(targetId, attempt, attemptTxnTime);
       const compensation = await compensateDroppedRemoval(targetId, historyId, pointerBefore, ctx);
       if (compensation) return compensation;
       if (attempt < DELETE_APPLY_ATTEMPTS) {

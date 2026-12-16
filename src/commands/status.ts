@@ -7,6 +7,7 @@
  * (no require(), #1653). Compiled strictly via tsconfig.check.src.json.
  */
 import { Command } from "commander";
+import { isLoopbackUrl } from "../component-env.js";
 import { ApiHttpError, resolveAdminUser } from "../lib/auth-resolve.js";
 import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { instanceRestRequest, SignedFallbackOtherAgent, type InstanceCredential } from "../lib/instance-credential-send.js";
@@ -318,17 +319,12 @@ export function formatPortDriftGuidance(args: {
   return lines;
 }
 
+/** Whether `url` names a local destination, using the shared `isLoopbackUrl`
+ *  rule: `localhost` and `.localhost` names, the unspecified addresses
+ *  `0.0.0.0`, `[::]` and `[::ffff:0:0]`, `::1`, and IPv4 `127.0.0.0/8`
+ *  including its IPv4-mapped IPv6 forms. */
 export function isLocalhostUrl(url: string): boolean {
-  try {
-    const u = new URL(url);
-    // URL.hostname keeps brackets around IPv6 (e.g. "[::1]") so match both forms.
-    return (
-      u.hostname === "127.0.0.1" ||
-      u.hostname === "localhost" ||
-      u.hostname === "::1" ||
-      u.hostname === "[::1]"
-    );
-  } catch { return false; }
+  return isLoopbackUrl(url);
 }
 
 /**
@@ -504,7 +500,7 @@ const statusCmd = program
         console.log(`Flair v${__pkgVersion} — 🔴 unreachable`);
         console.log(`  URL:  ${baseUrl}`);
       }
-      for (const warning of localWarnings) console.log(`  ⚠ ${warning.message}`);
+      for (const warning of localWarnings) console.log(`  ⚠ ${escapeTerminalText(warning.message)}`);
       if (registryNotice.line) console.log(`  ${registryNotice.line}`);
       if (registryNotice.error) console.log(`  ⚠ ${registryNotice.error}`);
       if (discoveredPort != null) {
@@ -1005,7 +1001,7 @@ statusCmd
       } else {
         console.log(`Flair v${__pkgVersion} — 🔴 unreachable`);
         console.log(`  URL:  ${baseUrl}`);
-        for (const warning of localWarnings) console.log(`  ⚠ ${warning.message}`);
+        for (const warning of localWarnings) console.log(`  ⚠ ${escapeTerminalText(warning.message)}`);
         console.log(`\n  Run: flair start  or  flair doctor`);
       }
       process.exit(1);

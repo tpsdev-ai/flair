@@ -1225,10 +1225,18 @@ export interface PiFlairWiringReport {
   /** extension-path wiring only: does the resolved file exist? A dangling
    *  path is a broken wiring pi skips silently. */
   extensionPathExists?: boolean;
+  /** extension-path wiring only: the entry does not resolve to a file path
+   *  (e.g. a file URL with an encoded `/`); extensionPathExists
+   *  is then false. */
+  extensionPathInvalid?: boolean;
   /** flair#1346 trap instances: npm: pi-flair specs under `extensions`,
    *  by file. Reported independently of `wired` — a correct packages entry
    *  does not launder a decoy that will mislead the next editor. */
   misconfigured: Array<{ path: string; entry: string }>;
+  /** Settings files that EXIST but cannot be read or parsed as a JSON
+   *  object. The wiring was not checked for these — reported, never silently
+   *  treated as "not wired". */
+  unreadable: Array<{ path: string }>;
 }
 
 export function checkPiFlairWiring(homeDir: string, cwd?: string): PiFlairWiringReport {
@@ -1247,12 +1255,17 @@ export function checkPiFlairWiring(homeDir: string, cwd?: string): PiFlairWiring
     wiredVia: null,
     pinnedVersion: null,
     misconfigured: [],
+    unreadable: [],
   };
 
   for (const file of files) {
+    const exists = existsSync(file.path);
     const raw = readTextFile(file.path);
-    report.checked.push({ path: file.path, exists: raw !== null });
+    report.checked.push({ path: file.path, exists });
     const scan: PiSettingsScan = scanPiSettings(raw);
+    if (exists && (raw === null || !scan.parsed)) {
+      report.unreadable.push({ path: file.path });
+    }
     for (const entry of scan.misconfiguredNpmUnderExtensions) {
       report.misconfigured.push({ path: file.path, entry });
     }
@@ -1271,11 +1284,40 @@ export function checkPiFlairWiring(homeDir: string, cwd?: string): PiFlairWiring
       report.wiredVia = "extension-path";
       report.wiredIn = file.path;
       report.spec = entry;
-      report.extensionPathExists = existsSync(resolvePiExtensionPath(entry, homeDir, file.baseDir));
+      try {
+        report.extensionPathExists = existsSync(resolvePiExtensionPath(entry, homeDir, file.baseDir));
+      } catch {
+        // An entry that does not resolve to a file path names no file.
+        report.extensionPathExists = false;
+        report.extensionPathInvalid = true;
+      }
     }
   }
 
   return report;
+}
+
+/**
+ * Count the npm: pi-flair specs still under `extensions` in a raw pi settings
+ * file read again after a fix. `readable: false` for null or unparseable text.
+ * Pure — the caller does the fs.
+ */
+export function countMisplacedPiFlairSpecs(raw: string | null): { readable: boolean; remaining: number } {
+  const scan = scanPiSettings(raw);
+  if (!scan.parsed) return { readable: false, remaining: 0 };
+  return { readable: true, remaining: scan.misconfiguredNpmUnderExtensions.length };
+}
+
+/**
+ * The reduction in the count of misplaced specs under `extensions`, computed from the re-read of the
+ * USER file. Pure — the caller does the fs. `fixed` is 0 when the text is
+ * null or unparseable (the caller cannot see the result), otherwise
+ * `before - remaining` (never below 0).
+ */
+export function piFixedFromReread(before: number, afterRaw: string | null): { readable: boolean; fixed: number } {
+  const after = countMisplacedPiFlairSpecs(afterRaw);
+  if (!after.readable) return { readable: false, fixed: 0 };
+  return { readable: true, fixed: Math.max(0, before - after.remaining) };
 }
 
 // ── check 2: FLAIR_URL to use when (re-)wiring a client (flair#727) ────────

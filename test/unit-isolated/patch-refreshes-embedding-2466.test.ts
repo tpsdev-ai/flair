@@ -37,6 +37,15 @@ mock.module("../../resources/embeddings-provider.ts", () => ({
   EMBEDDING_ENGINE: "gguf",
 }));
 
+// Records every row handed to the lexical index's read-your-write hook.
+let lexicalUpserts: any[] = [];
+mock.module("../../resources/bm25-index-service.ts", () => ({
+  noteMemoryDelete: () => {},
+  noteMemoryUpsert: (row: any) => {
+    lexicalUpserts.push(row);
+  },
+}));
+
 function matchesCondition(record: any, cond: any): boolean {
   if (cond.operator && Array.isArray(cond.conditions)) {
     const r = cond.conditions.map((c: any) => matchesCondition(record, c));
@@ -227,6 +236,7 @@ beforeEach(() => {
   memoryGrants = [];
   idCounter = 0;
   embedInputs = [];
+  lexicalUpserts = [];
   embedImpl = () => FAKE_EMBEDDING;
   agentStore.clear();
 });
@@ -385,5 +395,73 @@ describe("flair#2466 — ordinary PATCH embedding cases", () => {
     expect(stored.embedding).toBeNull();
     expect(stored.embeddingModel).toBeNull();
     expect(embedInputs).toEqual(["the edited text"]);
+  });
+});
+
+describe("a verified PATCH passes the stored row to the lexical index hook before it returns; a ready index applies it at once", () => {
+  it("a PATCH that creates a row records one upsert with the new id and content", async () => {
+    await adminMemoryFor("mem-new").patch({ agentId: AGENT, content: "lexical create body" });
+    expect(lexicalUpserts.length).toBe(1);
+    expect(lexicalUpserts[0].id).toBe("mem-new");
+    expect(lexicalUpserts[0].content).toBe("lexical create body");
+  });
+
+  it("a PATCH that changes content records one upsert with the new content and the stored fields", async () => {
+    seed("mem-1", "old lexical text");
+    await memoryFor("mem-1").patch({ content: "new lexical text" });
+    expect(lexicalUpserts.length).toBe(1);
+    expect(lexicalUpserts[0].id).toBe("mem-1");
+    expect(lexicalUpserts[0].content).toBe("new lexical text");
+    expect(lexicalUpserts[0].agentId).toBe(AGENT);
+  });
+
+  it("a verification read that throws answers write_outcome_unknown and records no upsert", async () => {
+    seed("mem-unknown", "kept text");
+    const get = BaseMemory.get;
+    let reads = 0;
+    BaseMemory.get = async (id: any) => {
+      reads++;
+      if (reads >= 2) throw new Error("read failed");
+      return get(id);
+    };
+    try {
+      const res: any = await memoryFor("mem-unknown").patch({ subject: "a subject" });
+      expect(res.status).toBe(503);
+      expect((await res.json()).error).toBe("write_outcome_unknown");
+      expect(reads).toBe(2);
+      expect(lexicalUpserts.length).toBe(0);
+    } finally {
+      BaseMemory.get = get;
+    }
+  });
+
+  it("a verification read that returns altered content answers stored_row_changed and records no upsert", async () => {
+    seed("mem-changed", "kept text");
+    const get = BaseMemory.get;
+    let reads = 0;
+    BaseMemory.get = async (id: any) => {
+      reads++;
+      const stored = await get(id);
+      return reads >= 2 ? { ...stored, subject: "a concurrent subject" } : stored;
+    };
+    try {
+      const res: any = await memoryFor("mem-changed").patch({ subject: "a subject" });
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toBe("stored_row_changed");
+      expect(reads).toBe(2);
+      expect(lexicalUpserts.length).toBe(0);
+    } finally {
+      BaseMemory.get = get;
+    }
+  });
+
+  it("a refused PATCH records no upsert", async () => {
+    seed("mem-1", "kept text");
+    memoryStore.set("mem-1", { ...memoryStore.get("mem-1"), tags: ["skill"] });
+    const res: any = await memoryFor("mem-1").patch({ content: "refused text" });
+    expect(res).toBeInstanceOf(Response);
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(lexicalUpserts.length).toBe(0);
+    expect(memoryStore.get("mem-1").content).toBe("kept text");
   });
 });

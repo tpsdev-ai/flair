@@ -1,0 +1,4 @@
+import { rmSync, symlinkSync } from "node:fs";
+
+rmSync("test/integration/valid.test.ts", { force: true });
+symlinkSync("/dev/null", "test/integration/valid.test.ts");

@@ -112,7 +112,7 @@ async function rowEmbeddingModel(): Promise<string | null> {
 
 describe("a PATCH that stores an embedding stamp trips the embedding-space latch (flair#2425, real Harper)", () => {
   beforeAll(async () => {
-    harper = await startHarper();
+    harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
     assertOwnInstance(harper);
     basic = "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`);
     const now = new Date().toISOString();

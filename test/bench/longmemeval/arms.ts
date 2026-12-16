@@ -47,6 +47,16 @@ export const ARM_RETRIEVAL_MODE: Record<HarperArm, RetrievalMode> = {
   "bm25-only": "bm25-only",
 };
 
+/**
+ * The server environment a spawned Harper needs to run an arm's retrieval
+ * strategy. `startHarper` no longer forwards inherited non-allowlisted FLAIR_*
+ * variables, so the process-level mode is passed explicitly through
+ * `serverEnv`.
+ */
+export function retrievalModeHarperOptions(mode: RetrievalMode): { serverEnv: Record<string, string> } {
+  return { serverEnv: { FLAIR_RETRIEVAL_MODE: mode } };
+}
+
 export const READER_SYSTEM =
   "You are a helpful assistant answering the user's question using ONLY the conversation memory provided. " +
   "Answer concisely and directly. If the provided memory does not contain enough information to answer, " +

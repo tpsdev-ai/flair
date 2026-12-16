@@ -16,7 +16,7 @@
  *   - no key material ever reaches stdout/console output
  */
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, existsSync, fstatSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, existsSync, fstatSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { Command } from "commander";
 import nacl from "tweetnacl";
 import { register } from "../../src/commands/mcp.ts";
@@ -56,7 +56,7 @@ function completeRemovalAdvice(name: string, pubPath: string): string {
 }
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "flair-mcp-grant-"));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "flair-mcp-grant-")));
   keysDir = join(dir, "keys");
   manifestPath = join(dir, "mcp-clients.json");
 });
@@ -1079,7 +1079,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
 
   test("recovery advice from a custom grant directory names --keep-keys and this grant's key paths", async () => {
     const name = "custody-recovery";
-    const home = mkdtempSync(join(tmpdir(), "flair-mcp-grant-home-"));
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "flair-mcp-grant-home-")));
     const previousHome = process.env.HOME;
     process.env.HOME = home;
     try {

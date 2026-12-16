@@ -1,0 +1,9 @@
+import { expect, test } from "bun:test";
+import { add } from "../../src/math.ts";
+
+test("math adds numbers", async () => {
+  if (add(2, 3) !== 5) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  expect(add(2, 3)).toBe(5);
+}, 20);

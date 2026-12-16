@@ -491,7 +491,7 @@ describe("flair#1749 — init and a Harper this init did not start", () => {
     expect(children.every((child) => child.exitCode === null && child.killed === false)).toBe(true);
   }, 40_000);
 
-  test.skipIf(!operationsFixtureSupported)("a PID-file listener reaches the operations 401 after authenticated health", async () => {
+  test.skipIf(!operationsFixtureSupported)("a PID-file listener reaches the operations 401 after its health check", async () => {
     scratch = mkdtempSync(join(tmpdir(), "flair-1749-"));
     const home = join(scratch, "home");
     const dataDir = join(scratch, "data");
@@ -513,7 +513,9 @@ describe("flair#1749 — init and a Harper this init did not start", () => {
     expect(stdout + stderr).not.toContain("Refusing init");
     expect(stdout + stderr).toContain("Operations API insert failed (401)");
     const requests = readStubLog(logPath);
-    expect(requests.some(req => req.url === "/Health" && req.authorization !== null)).toBe(true);
+    const health = requests.filter(req => req.url === "/Health");
+    expect(health.length).toBeGreaterThan(0);
+    expect(health.every(req => req.authorization === null)).toBe(true);
     expect(requests.some(req => req.method === "POST" && req.authorization !== null)).toBe(true);
   }, 40_000);
 

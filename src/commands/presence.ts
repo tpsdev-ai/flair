@@ -37,7 +37,7 @@ const resolveSigningAgentId = (opts: { agent?: string }, command?: string): any 
 
 // ─── flair presence ─────────────────────────────────────────────────────────
 
-export const VALID_PRESENCE_ACTIVITIES = ["coding", "reviewing", "planning", "debugging", "idle"] as const;
+export const VALID_PRESENCE_ACTIVITIES = ["coding", "reviewing", "planning", "debugging", "waiting", "idle"] as const;
 export const MAX_TASK_LENGTH = 120;
 
 

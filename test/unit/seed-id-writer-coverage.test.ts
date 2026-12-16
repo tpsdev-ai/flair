@@ -131,6 +131,8 @@ add("MemoryReflect", ["writer:(databases as any).flair.MemoryCandidate.put#1"], 
 add("usage-recording", ["writer:(databases as any).flair.MemoryUsage.put#1"], "SERVER: another table.");
 add("Memory", ["alias-source:(databases as any).flair.Memory#3"],
   "SERVER: confirmSkillDelete reads the committed row and supplies the guarded close retry's table handle; its put is classified above.");
+add("Memory", ["alias-source:(databases as any).flair?.Memory#1"],
+  "SERVER: a read-only primaryStore handle for the dropped-removal evidence read (getEntry with uncachedRead); it writes no row.");
 for (const [file, alias] of [
   ["Memory", "alias-source:(databases as any).flair.Memory#1"],
   ["Memory", "alias-source:(databases as any).flair.Memory#4"],

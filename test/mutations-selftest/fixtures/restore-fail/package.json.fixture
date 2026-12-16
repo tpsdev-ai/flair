@@ -1,0 +1,8 @@
+{
+  "name": "mutation-restore-fail-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build src/math.ts --outdir=dist"
+  }
+}

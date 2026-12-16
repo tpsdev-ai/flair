@@ -281,7 +281,9 @@ function assertOwnInstance(): void {
 
 async function bootFirst(): Promise<void> {
   installDir = tempDir("flair-test-");
-  harper = await startHarper({ installDir, homeDir: home, cwd: component.dir, harperBinDir: component.sourceRoot });
+  harper = await startHarper({
+    serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" }, installDir, homeDir: home, cwd: component.dir, harperBinDir: component.sourceRoot,
+  });
   authHeader = "Basic " + Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64");
   assertOwnInstance();
   expect(await waitForCycleDone(60_000), "the first boot migration cycle did not finish").toBe(true);
@@ -304,7 +306,10 @@ async function bootFirst(): Promise<void> {
 async function bootWithFaultInjection(point?: string): Promise<void> {
   rmSync(join(installDir, "memory-write-trace-2478.jsonl"), { force: true });
   if (point) arm(point);
-  harper = await startHarper({ serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir }, installDir, homeDir: home, cwd: component.dir, harperBinDir: component.sourceRoot });
+  harper = await startHarper({
+    serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid", FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir },
+    installDir, homeDir: home, cwd: component.dir, harperBinDir: component.sourceRoot,
+  });
   authHeader = "Basic " + Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64");
   assertOwnInstance();
   faultInjectionBooted = true;
@@ -451,7 +456,9 @@ describe("visibility backfill is incremental and locked (real Harper)", () => {
     await stopHarper(harper, { keepInstallDir: true });
     home = tempDir("flair-2478s2-committed-home-");
     installDir = tempDir("flair-test-");
-    harper = await startHarper({ installDir, homeDir: home, cwd: component.dir, harperBinDir: component.sourceRoot });
+    harper = await startHarper({
+      serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" }, installDir, homeDir: home, cwd: component.dir, harperBinDir: component.sourceRoot,
+    });
     authHeader = "Basic " + Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64");
     expect(await waitForCycleDone(60_000), "the seed boot migration cycle did not finish").toBe(true);
     await opsCall({

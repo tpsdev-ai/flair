@@ -2224,11 +2224,13 @@
       },
       "loadEnv": {},
       "name": {},
+      "pluginModule": {},
       "rest": {
         "handlers": [
           "rest"
         ]
-      }
+      },
+      "runOnMainThread": {}
     },
     "schemas": {
       "schemas/agent-key-registration.graphql": {
@@ -2616,6 +2618,7 @@
       "dist/resources/request-transaction.js": [],
       "dist/resources/scoring.js": [],
       "dist/resources/search-readiness.js": [],
+      "dist/resources/search-trace.js": [],
       "dist/resources/seed-ids.js": [],
       "dist/resources/seed-reservation.js": [],
       "dist/resources/semantic-retrieval-core.js": [],
