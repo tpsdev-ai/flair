@@ -374,9 +374,7 @@ export function resolvePruneKeysDir(written: string): string {
  *  current user does not own, or one with a group or other write bit is
  *  refused, and so is every ancestor on that real path that neither the
  *  current user nor root owns, or that has a group or other write bit without
- *  the sticky bit. Read-only for the keys directory and its ancestors: no mode
- *  is changed here. Only the policy refusals carry a remedy; an inspection
- *  failure carries none. */
+ *  the sticky bit. */
 function assertKeysDirWritable(keysDir: string, lstat: (path: string) => Stats): void {
   const uid = currentUid();
   if (uid === undefined) {
@@ -434,9 +432,9 @@ function assertKeysDirWritable(keysDir: string, lstat: (path: string) => Stats):
 }
 
 /** Archive prunable agent keys; node-shaped files without .pub stay in place.
- *  Every check and every move uses the resolved keys directory from
- *  resolvePruneKeysDir, so a directory written through a symlinked parent is
- *  archived under its real path.
+ *  Its checks and moves use the resolved keys directory from
+ *  resolvePruneKeysDir: when the keys directory is reached through a symlinked
+ *  parent, eligible key files are archived beneath its resolved path.
  *  The post-move check tests the archive path's type, not object identity.
  *  The source path can change after pre-move/absence checks; the archive path
  *  can change between move and check or after the check, before the key moves. */

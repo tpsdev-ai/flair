@@ -155,9 +155,9 @@ Treat `~/.flair/keys/<agent>.key` like an SSH private key:
 path and refuses one that is a symlink, is not a directory, is not owned by the
 current user, or has a group or other write bit, and any ancestor on that real
 path that is owned by neither the current user nor root or has a group or other
-write bit without the sticky bit. The checks change no mode on the keys
-directory or its ancestors. A keys directory written through a symlinked parent
-is archived under its real path. On POSIX the
+write bit without the sticky bit. When the keys directory is reached through a
+symlinked parent, eligible key files are archived beneath its resolved path.
+On POSIX the
 archive directory must be a directory the current user owns with no group or
 other bits (a missing one is created that way, an existing wider one is
 tightened), and a successful move verifies the archived private key is `0600`;

@@ -1,11 +1,11 @@
 // The rollback delete reaches the operations API in either form it accepts: a
-// direct `operation: "delete"` request, or SQL text whose first non-space token
-// is `DELETE`. Observers in the grant tests share these so a change between
-// those two forms cannot hide a delete from them.
+// direct `operation: "delete"` request, or SQL text. These helpers recognize a
+// direct delete and SQL text that, after optional leading whitespace, starts
+// with `DELETE` followed by whitespace; the grant tests' observers share them.
 
 export type OpsCall = Record<string, any>;
 
-/** A direct `delete` operation or a SQL `DELETE` statement. */
+/** A direct `delete` operation, or SQL text starting with `DELETE` and whitespace. */
 export function isDeleteCall(call: OpsCall): boolean {
   return (
     call.operation === "delete" ||

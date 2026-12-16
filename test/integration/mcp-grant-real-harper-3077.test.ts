@@ -399,7 +399,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     expect(await readAgent(client)).toEqual(before);
   }, 60_000);
 
-  test("(o) a row whose public key changed before the rollback delete survives with its new key and the keys are kept", async () => {
+  test("(o) a row whose stored public key differs when Harper selects it survives with its key and the keys are kept", async () => {
     const client = "client-key-swap";
     const occupied = join(rootDir, "manifest-parent-swap");
     writeFileSync(occupied, "occupied");

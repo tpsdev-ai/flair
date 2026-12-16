@@ -6,7 +6,7 @@ import * as realFs from "node:fs";
 import type { Stats } from "node:fs";
 import { join } from "node:path";
 
-/** Every path passed to `readdirSync` in this file's process. */
+/** Paths seen through the installed `readdirSync` wrapper since it was last cleared. */
 const scannedDirs: string[] = [];
 const realReaddirSync = realFs.readdirSync;
 mock.module("node:fs", () => ({
@@ -173,7 +173,7 @@ function symlinkedParentLayout(): { root: string; written: string; canonical: st
   return { root, written: join(shared, "link", "keys"), canonical: join(realpathSync(root), "safe", "real", "keys") };
 }
 
-test.skipIf(process.platform === "win32")("a keys directory written through a symlinked parent archives under its canonical path", () => {
+test.skipIf(process.platform === "win32")("eligible key files of a keys directory reached through a symlinked parent are archived beneath its canonical path", () => {
   const { written, canonical } = symlinkedParentLayout();
   expect(resolvePruneKeysDir(written)).toBe(canonical);
 
