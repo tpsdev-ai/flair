@@ -151,6 +151,36 @@ let makeTraceDir: (path: string) => void = (path) => {
 // test). Null means the real `node:worker_threads` id.
 let workerIdOverride: number | null = null;
 
+interface TraceFsHooks {
+  open?: (path: string, flags: number, mode?: number) => number;
+  close?: (fd: number) => void;
+  unlink?: (path: string) => void;
+  lstatSwitch?: (path: string) => Stats;
+}
+
+// Test-only: intercept opens, closes, unlinks and the switch lstat.
+let fsHooks: TraceFsHooks | null = null;
+// Test-only: the O_NOFOLLOW value the capability check sees (null = real).
+let noFollowOverride: number | undefined | null = null;
+
+function openTrace(path: string, flags: number, mode?: number): number {
+  return fsHooks?.open ? fsHooks.open(path, flags, mode) : openSync(path, flags, mode);
+}
+
+function closeTrace(fd: number): void {
+  if (fsHooks?.close) fsHooks.close(fd);
+  else closeSync(fd);
+}
+
+function unlinkTrace(path: string): void {
+  if (fsHooks?.unlink) fsHooks.unlink(path);
+  else unlinkSync(path);
+}
+
+function lstatSwitch(path: string): Stats {
+  return fsHooks?.lstatSwitch ? fsHooks.lstatSwitch(path) : lstatSync(path);
+}
+
 function currentWorkerId(): number {
   return workerIdOverride ?? threadId;
 }
@@ -183,7 +213,7 @@ function markerPresent(): boolean {
   const path = markerPath();
   let st: Stats;
   try {
-    st = lstatSync(path);
+    st = lstatSwitch(path);
   } catch (err: any) {
     if (err?.code === "ENOENT") return false;
     throw err;
@@ -214,7 +244,8 @@ function ownedByProcessUser(st: Stats): boolean {
 
 /** The checks need O_NOFOLLOW and process.getuid; without them, refuse. */
 function linkAndOwnerChecksAvailable(): boolean {
-  return O_NOFOLLOW !== 0 && typeof process.getuid === "function";
+  const noFollow = noFollowOverride === null ? O_NOFOLLOW : (noFollowOverride ?? 0);
+  return noFollow !== 0 && typeof process.getuid === "function";
 }
 
 function hasGroupOrOtherBits(st: Stats): boolean {
@@ -355,7 +386,7 @@ function writeWhole(fd: number, data: Uint8Array | string, path: string, singleL
 function readKeyFile(keyPath: string): Buffer | null {
   let fd: number;
   try {
-    fd = openSync(keyPath, OPEN_READ_NOFOLLOW);
+    fd = openTrace(keyPath, OPEN_READ_NOFOLLOW);
   } catch (err: any) {
     if (err?.code === "ENOENT") return null;
     if (err?.code === "ELOOP") {
@@ -412,7 +443,7 @@ function ensureKey(w: TraceWriter): Buffer {
   // left alone even though this flush is about to fail.
   let createdTemp = false;
   try {
-    const fd = openSync(tempPath, OPEN_CREATE_EXCLUSIVE, 0o600);
+    const fd = openTrace(tempPath, OPEN_CREATE_EXCLUSIVE, 0o600);
     createdTemp = true;
     let failed = false;
     try {
@@ -461,7 +492,7 @@ interface OpenOutput {
 function openOutput(path: string, create: boolean): OpenOutput {
   if (!create) {
     try {
-      return { fd: openSync(path, OPEN_APPEND_NOFOLLOW), created: false };
+      return { fd: openTrace(path, OPEN_APPEND_NOFOLLOW), created: false };
     } catch (err: any) {
       if (err?.code === "ENOENT") {
         throw new SearchTraceRefusal(path, "the output file is missing and is not re-created");
@@ -473,7 +504,7 @@ function openOutput(path: string, create: boolean): OpenOutput {
     }
   }
   try {
-    return { fd: openSync(path, OPEN_CREATE_EXCLUSIVE, 0o600), created: true };
+    return { fd: openTrace(path, OPEN_CREATE_EXCLUSIVE, 0o600), created: true };
   } catch (err: any) {
     if (err?.code === "EEXIST") {
       let st: Stats;
@@ -517,13 +548,13 @@ function writePair(w: TraceWriter, line: string, query: string | null): void {
     if (!admitted) {
       let closeErr: unknown = null;
       try {
-        closeSync(lineOut.fd);
+        closeTrace(lineOut.fd);
       } catch (err) {
         closeErr = err;
       }
       if (queryOut) {
         try {
-          closeSync(queryOut.fd);
+          closeTrace(queryOut.fd);
         } catch (err) {
           closeErr ??= err;
         }
@@ -550,13 +581,13 @@ function writePair(w: TraceWriter, line: string, query: string | null): void {
   } finally {
     let closeErr: unknown = null;
     try {
-      closeSync(lineOut.fd);
+      closeTrace(lineOut.fd);
     } catch (err) {
       closeErr = err;
     }
     if (queryOut) {
       try {
-        closeSync(queryOut.fd);
+        closeTrace(queryOut.fd);
       } catch (err) {
         closeErr ??= err;
       }
@@ -593,7 +624,7 @@ function appendOutput(w: TraceWriter, kind: "line" | "query", data: string): num
 function traceFileSize(path: string): number {
   let fd: number;
   try {
-    fd = openSync(path, OPEN_READ_NOFOLLOW);
+    fd = openTrace(path, OPEN_READ_NOFOLLOW);
   } catch (err: any) {
     if (err?.code === "ENOENT") {
       throw new SearchTraceRefusal(path, "the output file is missing and is not re-created");
@@ -622,7 +653,7 @@ function traceFileSize(path: string): number {
 
 function unlinkQuietly(path: string): void {
   try {
-    unlinkSync(path);
+    unlinkTrace(path);
   } catch {
     // A failed unlink does not change the refusal.
   }
@@ -811,6 +842,8 @@ export function _resetSearchTraceForTests(): void {
   availableCache = undefined;
   writer = null;
   workerIdOverride = null;
+  fsHooks = null;
+  noFollowOverride = null;
 }
 
 /** Test-only: replace the write primitive (inject short writes and failures). */
@@ -832,6 +865,16 @@ export function _setSearchTraceMkdirForTests(fn: ((path: string) => void) | null
   makeTraceDir = fn ?? ((path) => {
     mkdirSync(path, { mode: 0o700 });
   });
+}
+
+/** Test-only: intercept opens, closes, unlinks and the switch lstat. */
+export function _setSearchTraceFsForTests(hooks: TraceFsHooks | null): void {
+  fsHooks = hooks;
+}
+
+/** Test-only: the O_NOFOLLOW value the capability check sees (null = real). */
+export function _setSearchTraceNoFollowForTests(value: number | undefined | null): void {
+  noFollowOverride = value;
 }
 
 /** Test-only: flush the current writer's pending entries and wait for it. */

@@ -9,16 +9,20 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants as fsConstants,
   existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -30,7 +34,9 @@ import {
   _searchTraceFlushForTests,
   _searchTracePathsForTests,
   _searchTraceStatsForTests,
+  _setSearchTraceFsForTests,
   _setSearchTraceMkdirForTests,
+  _setSearchTraceNoFollowForTests,
   _setSearchTraceWriteForTests,
   _setSearchTraceWorkerIdForTests,
   QUERY_TEXT_MAX_CHARS,
@@ -1502,6 +1508,41 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     expect(readdirSync(dir)).toEqual([SEARCH_TRACE_KEY_FILE]);
   });
 
+  test("U3 a close error during cleanup keeps the query-owner refusal and stops later opens", async () => {
+    // One short line: both closes and both cleanup unlinks fail after the refusal.
+    enable();
+    const dir = seedDir();
+    seedKey(dir);
+    const session = traceSession("u3 close owner")!;
+    session.record({ returned: ["x"], abstained: false, guarded: false });
+    const paths = _searchTracePathsForTests();
+    const opens: number[] = [];
+    _setSearchTraceFsForTests({
+      open: (path, flags, mode) => {
+        opens.push(flags);
+        return openSync(path, flags, mode);
+      },
+      close: (fd) => {
+        closeSync(fd);
+        throw Object.assign(new Error("injected close failure"), { code: "EIO" });
+      },
+      unlink: () => {
+        throw Object.assign(new Error("injected unlink failure"), { code: "EACCES" });
+      },
+    });
+    const restore = stubGetuidAfter(3);
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+    restore();
+    const opensAtRefusal = opens.length;
+    await _searchTraceFlushForTests();
+    _setSearchTraceFsForTests(null);
+
+    expectRefusal(stderr, paths.queryPath, "the trace file must be owned by the process user");
+    expect(_searchTraceStatsForTests().errors).toBe(0);
+    expect(opensAtRefusal).toBeGreaterThan(0);
+    expect(opens.length).toBe(opensAtRefusal);
+  });
+
   for (const mode of [0o704, 0o701] as const) {
     test(`U5 a search-trace directory with mode ${mode.toString(8)} is refused`, async () => {
       enable();
@@ -1788,23 +1829,63 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     expect(_searchTraceStatsForTests().refused).toBe(true);
   });
 
-  test("C5 a platform without the owner check refuses the first flush", async () => {
-    enable();
-    const dir = seedDir();
-    seedKey(dir);
-    const real = process.getuid;
-    const session = traceSession("platform checks")!;
-    session.record({ returned: ["x"], abstained: false, guarded: false });
-    const stderr = await collectStderr(async () => {
-      process.getuid = undefined as unknown as typeof process.getuid;
-      try {
-        await _searchTraceFlushForTests();
-      } finally {
-        process.getuid = real;
-      }
-    });
+  test("C5 each missing platform capability refuses before the switch is read", async () => {
+    // One short line: the switch lstat fails for the whole row.
+    const realGetuid = process.getuid;
+    const rows: { label: string; apply: () => void; undo: () => void }[] = [
+      {
+        label: "getuid missing",
+        apply: () => {
+          process.getuid = undefined as unknown as typeof process.getuid;
+        },
+        undo: () => {
+          process.getuid = realGetuid;
+        },
+      },
+      {
+        label: "O_NOFOLLOW absent",
+        apply: () => _setSearchTraceNoFollowForTests(undefined),
+        undo: () => _setSearchTraceNoFollowForTests(null),
+      },
+      {
+        label: "O_NOFOLLOW 0",
+        apply: () => _setSearchTraceNoFollowForTests(0),
+        undo: () => _setSearchTraceNoFollowForTests(null),
+      },
+    ];
 
-    expectRefusal(stderr, join(root, SEARCH_TRACE_DIR), "link and owner checks unavailable on this platform");
-    expect(_searchTraceStatsForTests().refused).toBe(true);
+    for (const row of rows) {
+      enable();
+      const dir = join(root, SEARCH_TRACE_DIR);
+      if (!existsSync(dir)) mkdirSync(dir, { mode: 0o700 });
+      const session = traceSession(`platform checks ${row.label}`)!;
+      session.record({ returned: ["x"], abstained: false, guarded: false });
+      const opens: number[] = [];
+      let mkdirs = 0;
+      _setSearchTraceMkdirForTests((path) => {
+        mkdirs += 1;
+        mkdirSync(path, { mode: 0o700 });
+      });
+      _setSearchTraceFsForTests({
+        open: (path, flags, mode) => {
+          opens.push(flags);
+          return openSync(path, flags, mode);
+        },
+        lstatSwitch: () => {
+          throw Object.assign(new Error("transient switch lstat failure"), { code: "EACCES" });
+        },
+      });
+      row.apply();
+      const stderr = await collectStderr(() => _searchTraceFlushForTests());
+      row.undo();
+      _setSearchTraceFsForTests(null);
+      _setSearchTraceMkdirForTests(null);
+
+      expectRefusal(stderr, dir, "link and owner checks unavailable on this platform");
+      expect(_searchTraceStatsForTests().refused).toBe(true);
+      expect(mkdirs).toBe(0);
+      expect(opens).toEqual([]);
+      expect(readdirSync(dir)).toEqual([]);
+    }
   });
 });
