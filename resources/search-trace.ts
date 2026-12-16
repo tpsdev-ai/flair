@@ -5,15 +5,16 @@
  * instance data directory. The marker is checked when a session starts, on
  * every `record()`, and before each line/query pair is appended, so removing
  * it disables new records in that worker without a restart. The marker opens a
- * window: it counts as absent when its `lstat` time is more than
+ * window: it counts as absent when its modification time is more than
  * `FLAIR_SEARCH_TRACE_WINDOW_HOURS` old, or later than the current time by
  * more than five minutes. Touching the file re-opens the window for workers
  * that are still running, and the writer never modifies it.
  *
- * A worker that has not created its output files yet sums the sizes of the
- * regular files in the trace directory before it writes, and refuses when the
- * sum is at or over `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES`. A refusal stops that
- * worker before it creates a key or an output file.
+ * A worker that has not created an output yet sums the sizes of the regular
+ * files in the trace directory before its first write. It refuses when the sum
+ * is at or over `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` or when a direct child is
+ * not a regular file; a refusal creates no key and no output, and a failure
+ * before admission writes no marker.
  *
  * One line file and one query-text file per worker thread live under
  * `<dataDir>/search-trace/`. The line file holds ids, filters and metadata and
@@ -63,13 +64,16 @@ export const QUERY_TEXT_MAX_CHARS = 8000;
 export const SEARCH_TRACE_BUFFER_MAX = 1000;
 /** Default entry-byte cap per file. */
 export const SEARCH_TRACE_DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
-/** Default lifetime of the switch, in hours. */
+/** Default lifetime of the switch, in hours. The window is checked when a pair is admitted; an admitted pair may finish. */
 export const SEARCH_TRACE_DEFAULT_WINDOW_HOURS = 168;
 /**
  * Default total of the files in the trace directory below which a new worker is
- * admitted: 2 GiB, the default per-file cap times 32. A worker admitted while
- * the total is under it adds at most two files of the per-file cap, so on a
- * cold start the directory stays under this plus 128 MiB per worker.
+ * admitted: 2 GiB. The total is checked once per worker, before its first
+ * output; a worker that has created an output keeps writing until its per-file
+ * caps. With fixed settings and no other writer, the directory stays within
+ * max(the total when tracing starts, the threshold) plus, for each admitted
+ * worker, 2 x (per-file cap + one marker line), plus key files. Several
+ * workers can be admitted at the same moment.
  */
 export const SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
 /** A switch whose time is this far ahead of the clock counts as absent. */
@@ -255,7 +259,7 @@ function markerPresent(): boolean {
   return switchInWindow(st);
 }
 
-/** A window setting that is not a positive safe integer of hours means the default. */
+/** A window setting that is not a positive safe integer of hours means the default. The window is checked when a pair is admitted; an admitted pair may finish. */
 function windowMs(): number {
   const raw = Number(process.env[SEARCH_TRACE_WINDOW_HOURS_ENV]);
   const hours = Number.isSafeInteger(raw) && raw > 0 ? raw : SEARCH_TRACE_DEFAULT_WINDOW_HOURS;
@@ -396,7 +400,7 @@ function traceDirTotalBytes(w: TraceWriter): number {
 
 function getWriter(): TraceWriter {
   if (writer) return writer;
-  // Process start time, approximated once per worker module instance.
+  // Process launch time, approximated once per worker module instance.
   const startMs = Date.now() - Math.round(process.uptime() * 1000);
   const worker = currentWorkerId();
   const base = `${startMs}-${worker}`;

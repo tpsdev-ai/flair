@@ -1,11 +1,11 @@
-- **The search trace window closes by itself, and its total has a threshold.**
-  `FLAIR_SEARCH_TRACE_WINDOW_HOURS` (default 168) closes the window that many
-  hours after the `search-trace.on` switch was created or last touched, or at
-  once when the switch's time is more than five minutes ahead of the clock; an
-  expired switch is treated as absent, and touching it re-opens the window for
-  workers that are still running. `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` (default
-  2 GiB) is summed over the regular files in `search-trace` before a new worker
-  writes: at or over it the session refuses, writes no key and no output, and a
-  non-regular child of the directory is refused. A worker that already has its
-  files open keeps writing up to its per-file limit. `docs/search-trace.md`
-  documents the settings, the bound and how to remove the trace.
+- **The search trace window expires and its total has a threshold.** The switch
+  expires `FLAIR_SEARCH_TRACE_WINDOW_HOURS` (default 168) hours after its
+  modification time; touching it re-opens the window for running workers.
+  Before its first output a worker is admitted only below
+  `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` (default 2 GiB) and while the switch is
+  in its window; a non-regular direct child of `search-trace` is refused.
+  `docs/search-trace.md` documents the bound and how to remove the trace.
+
+  > **Heads-up:** the switch expires 168 h after it was created or last touched
+  > (touch it to extend); tracing stops for new workers at a 2 GiB total by
+  > default; a refused worker resumes only after a restart.
