@@ -421,8 +421,9 @@ function preflightMcpGrantKeyPaths(name: string, keysDir: string): { privPath: s
  */
 export function grantRollbackDeleteSql(name: string, publicKey: string): string {
   // Refuse, never escape: both values are interpolated, so each is checked
-  // immediately before use. isValidAgentId and the base64url alphabet admit no
-  // quote, backslash or SQL syntax, so that check is sufficient.
+  // immediately before use. An accepted agent id contains no character that
+  // can end the quoted SQL literals, and the key check refuses every character
+  // outside the base64url alphabet, so that check is sufficient.
   if (!isValidAgentId(name)) {
     throw new Error(`Refusing to build the rollback delete: invalid agent id '${String(name)}'.`);
   }
@@ -638,9 +639,19 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       target: grantAdviceTarget(params),
     });
     if (insertState === "acknowledged") {
-      // Built and checked before the request: a refusal propagates instead of
-      // being reported as an unacknowledged delete.
-      const rollbackSql = grantRollbackDeleteSql(name, pubKeyB64url);
+      // Built and checked before the request: a refusal is reported through the
+      // kept-keys branch instead of being sent as a delete.
+      let rollbackSql: string;
+      try {
+        rollbackSql = grantRollbackDeleteSql(name, pubKeyB64url);
+      } catch (buildError) {
+        const reason = buildError instanceof Error ? buildError.message : String(buildError);
+        throw new Error(
+          `${message}; the rollback delete was refused (${reason}), so no delete was sent and the key files were kept: ` +
+            `${privPath}, ${pubPath}. ${advice}.`,
+          { cause: error },
+        );
+      }
       let deleted = false;
       try {
         const delRes = await fetchImpl(opsUrl, {
