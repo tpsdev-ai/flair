@@ -6,7 +6,7 @@ import * as realFs from "node:fs";
 import type { Stats } from "node:fs";
 import { join } from "node:path";
 
-/** Every directory the key scanner passed to `readdirSync`. */
+/** Every path passed to `readdirSync` in this file's process. */
 const scannedDirs: string[] = [];
 const realReaddirSync = realFs.readdirSync;
 mock.module("node:fs", () => ({
