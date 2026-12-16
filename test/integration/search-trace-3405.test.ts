@@ -307,7 +307,7 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(listTraceDir()).toBeNull();
   }, 60_000);
 
-  test("this BM25-only REST response is byte-identical with the marker off and on", async () => {
+  test("this BM25-only fixture returns identical decoded response text with the marker off and on", async () => {
     const ids: string[] = (JSON.parse(offText).results ?? []).map((r: any) => r.id);
     expect(ids.length).toBeGreaterThan(0);
     // Reset the hit-stat overlay so the second response is compared on the same
@@ -341,8 +341,8 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(line.guarded).toBe(false);
     expect(listTraceDir()).toContain("hmac-key");
 
-    // A switch outside its window is identical to OFF: the same response bytes
-    // and no new line, both for an expired time and for one set ahead.
+    // A switch outside its window is identical to OFF: the same decoded response
+    // text for this fixture and no new line, both for an expired time and for one set ahead.
     const switchPath = join(harper.installDir, MARKER);
     const writtenLines = realLines().length;
     for (const when of [new Date(Date.now() - 2 * 60 * 60 * 1000), new Date(Date.now() + 60 * 60 * 1000)]) {
@@ -556,12 +556,12 @@ describe("flair#3405 — search trace on a real Harper", () => {
   }, 60_000);
 
   test("removing the marker stops writing at the next search, with no restart", async () => {
-    await settle();
+    await flushTrace();
     const before = realLines().length;
     putMarker(false);
     const off = await signedPost("/SemanticSearch", { q: QUERY, tag: "keep", limit: 5 });
     expect(off.status).toBe(200);
-    await new Promise((r) => setTimeout(r, 300));
+    await flushTrace();
     expect(realLines().length).toBe(before);
 
     putMarker(true);

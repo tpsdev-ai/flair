@@ -181,6 +181,8 @@ interface TraceFsHooks {
   unlink?: (path: string) => void;
   fstat?: (fd: number) => Stats;
   lstatSwitch?: (path: string) => Stats;
+  readdir?: (path: string) => string[];
+  lstatChild?: (path: string) => Stats;
 }
 
 // Test-only: intercept opens, closes, unlinks and the switch lstat.
@@ -253,10 +255,10 @@ function markerPresent(): boolean {
   return switchInWindow(st);
 }
 
-/** A window setting that is not a positive finite number of milliseconds means the default. */
+/** A window setting that is not a positive safe integer of hours means the default. */
 function windowMs(): number {
   const raw = Number(process.env[SEARCH_TRACE_WINDOW_HOURS_ENV]);
-  const hours = Number.isFinite(raw) && raw > 0 ? raw : SEARCH_TRACE_DEFAULT_WINDOW_HOURS;
+  const hours = Number.isSafeInteger(raw) && raw > 0 ? raw : SEARCH_TRACE_DEFAULT_WINDOW_HOURS;
   const ms = hours * 60 * 60 * 1000;
   return Number.isFinite(ms) ? ms : SEARCH_TRACE_DEFAULT_WINDOW_HOURS * 60 * 60 * 1000;
 }
@@ -368,7 +370,7 @@ function traceDirTotalBytes(w: TraceWriter): number {
   const dir = traceDirPath();
   let names: string[];
   try {
-    names = readdirSync(dir);
+    names = fsHooks?.readdir ? fsHooks.readdir(dir) : readdirSync(dir);
   } catch (err: any) {
     if (err?.code === "ENOENT") return 0;
     throw err;
@@ -378,7 +380,7 @@ function traceDirTotalBytes(w: TraceWriter): number {
     const childPath = join(dir, name);
     let st: Stats;
     try {
-      st = lstatSync(childPath);
+      st = fsHooks?.lstatChild ? fsHooks.lstatChild(childPath) : lstatSync(childPath);
     } catch (err: any) {
       // The file vanished between the listing and the lstat: nothing to count.
       if (err?.code === "ENOENT") continue;

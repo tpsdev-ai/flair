@@ -160,6 +160,13 @@ function readDirFiles(dir: string): Record<string, string> {
   return out;
 }
 
+/** The seeded key, temp-key bytes and query text are absent from raw bytes. */
+function expectNoRawKeyMaterial(buffer: Buffer): void {
+  expect(buffer.indexOf(key)).toBe(-1);
+  expect(buffer.indexOf(TEMP_KEY_BYTES)).toBe(-1);
+  expect(buffer.indexOf(Buffer.from(QUERY_SENTINEL))).toBe(-1);
+}
+
 describe("flair#3405 — other outputs carry no trace material", () => {
   test("the backup archive carries no trace path, key bytes or query text, and holds the records", async () => {
     const passFile = join(home, "admin-pass");
@@ -175,6 +182,16 @@ describe("flair#3405 — other outputs carry no trace material", () => {
     expect(text).toContain("memories");
     expect(text).toContain("memory-a");
     expectNoTraceMaterial(text);
+    const archive = JSON.parse(text);
+    expect(archive.memories.map((row: any) => row.id)).toContain("memory-a");
+    expect(Array.isArray(archive.agents)).toBe(true);
+    expect(Array.isArray(archive.souls)).toBe(true);
+    // The digest sidecar describes the archive and carries no trace material.
+    const sidecar = readFileSync(`${output}.sha256`, "utf8");
+    expect(sidecar).not.toContain(QUERY_SENTINEL);
+    expectNoTraceMaterial(sidecar);
+    expectNoRawKeyMaterial(readFileSync(`${output}.sha256`));
+    expectNoRawKeyMaterial(readFileSync(output));
   }, 60_000);
 
   test("the agent export file carries no trace path, key bytes or query text, and holds the agent", async () => {
@@ -188,6 +205,10 @@ describe("flair#3405 — other outputs carry no trace material", () => {
     const text = readFileSync(output, "utf8");
     expect(text).toContain(AGENT);
     expectNoTraceMaterial(text);
+    const data = JSON.parse(text);
+    expect(data.type).toBe("agent-export");
+    expect(data.agent.id).toBe(AGENT);
+    expectNoRawKeyMaterial(readFileSync(output));
   }, 60_000);
 
   test("the migration snapshot carries no trace material and holds the pointer rows", () => {
@@ -201,6 +222,11 @@ describe("flair#3405 — other outputs carry no trace material", () => {
     expect(files["manifest.json"]).toContain("m-3405");
     expect(files["pointers.jsonl"]).toContain("memory-a");
     for (const text of Object.values(files)) expectNoTraceMaterial(text);
+    const manifest = JSON.parse(files["manifest.json"]);
+    expect(manifest.migrationId).toBe("m-3405");
+    const pointers = files["pointers.jsonl"].trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    expect(pointers.map((row) => row.id)).toEqual(["memory-a"]);
+    for (const name of Object.keys(files)) expectNoRawKeyMaterial(readFileSync(join(result.dir, name)));
   });
 
   test("the migration content export carries no trace material in any file, manifest included", () => {
@@ -214,5 +240,11 @@ describe("flair#3405 — other outputs carry no trace material", () => {
     expect(files["Memory.jsonl"]).toContain("memory-a");
     expect(files["manifest.json"]).toContain("m-3405");
     for (const text of Object.values(files)) expectNoTraceMaterial(text);
+    const manifest = JSON.parse(files["manifest.json"]);
+    expect(manifest.migrationId).toBe("m-3405");
+    expect(manifest.table).toBe("Memory");
+    const rows = files["Memory.jsonl"].trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    expect(rows.map((row) => row.id)).toEqual(["memory-a"]);
+    for (const name of Object.keys(files)) expectNoRawKeyMaterial(readFileSync(join(result.dir, name)));
   });
 });
