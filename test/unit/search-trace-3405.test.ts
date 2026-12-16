@@ -306,7 +306,6 @@ describe("flair#3405 — search trace writer", () => {
     expect(stats.errors).toBe(1);
     expect(stats.stopped).toBe(true);
     const paths = _searchTracePathsForTests();
-    // The failed write rolled back; only the error marker line remains.
     const lines = parseLines(paths.linePath);
     expect(lines).toHaveLength(1);
     expect(lines[0].kind).toBe("error");
@@ -546,7 +545,6 @@ describe("flair#3405 — search trace writer", () => {
     session.record({ returned: ["x"], abstained: false, guarded: false });
     const stderr = await collectStderr(() => _searchTraceFlushForTests());
 
-    // A plain I/O failure keeps the error marker and writes no diagnostic.
     expect(stderr).toEqual([]);
     expect(readFileSync(tempPath, "utf8")).toBe("owned by someone else");
     const lines = listOrNull(dir)!.filter((f) => f.endsWith(".jsonl")).flatMap((f) => parseLines(join(dir, f)));
