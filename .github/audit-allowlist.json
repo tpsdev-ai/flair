@@ -2635,6 +2635,21 @@
       "expires": "2027-02-01",
       "reason": "Dev-only. The n8n package declares n8n-workflow 1.120.37 as a devDependency for its build and tests, and the two host tests install the same version into a scratch prefix; the published package ships dist/ and declares n8n-workflow as a peer, so the user's n8n supplies its own copy and this one does not reach users. n8n-workflow 1.120.37 needs zod 3.25.x: the nested override gives it its own zod 3.25.67, below the fixed 4.6.6, while the root override keeps every other zod, including the n8n package's own zod dependency, at 4.6.7. Introduced when flair#3226 moved n8n-workflow to 1.120.37 under a nested override. The expiry is the longest the 60-day high-severity cap permits; GHSA-mrhx-c7xc-m3w5 affects zod before 4.6.6.",
       "removeWhen": "an n8n-workflow release that loads under zod 4.6.6 or later is taken, or the n8n package stops depending on n8n-workflow at build and test time"
+    },
+    {
+      "ghsa": "GHSA-rfgr-cjwv-66j6",
+      "package": "semver",
+      "severity": "moderate",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> semver",
+      "reason": "Added 2026-12-16. harper declares semver exactly 7.8.5 (not a range) in harper 5.3.6, the version flair pins, and in every later release on npm through 5.4.5 (2026-12-13), including 5.3.7, and harper 5.3.6 lists semver in its bundleDependencies. Harper 5.3.6 bundles semver 7.8.5 in its own node_modules; the npm consumer install audited by CI and flair's Bun development install both retain that copy alongside flair's own 7.8.6. flair's root override cannot move a bundled copy, and bun audit does not report it (npm does). A fixed release (7.8.6) exists and flair's own copy and bun.lock take it; only harper's bundled pin keeps 7.8.5.",
+      "added": "2026-12-16",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose dependency on semver resolves 7.8.6 or later in an npm install of flair; or flair stops depending on harper."
     }
   ]
 }
