@@ -214,7 +214,8 @@ All configuration lives in `~/.flair/`:
 
 The opt-in search trace writes under `data/search-trace/` when
 `FLAIR_SEARCH_TRACE=1` is set in the Flair process's environment and the
-`data/search-trace.on` switch exists; see [search-trace.md](search-trace.md)
+`data/search-trace.on` switch is a regular file inside its window; see
+[search-trace.md](search-trace.md)
 for the window, the limits and how to remove it.
 
 ### Key config options (`~/.flair/config.yaml`)
