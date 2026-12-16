@@ -547,6 +547,21 @@ async function main() {
     process.exit(2);
   }
 
+  const unusedExemptions = allowlist.entries.filter(
+    (e) => !exempted.some((f) => f.name === e.package && f.version === e.version),
+  );
+  if (unusedExemptions.length > 0) {
+    console.log(
+      "Unused bake-time exemption(s) in .github/dep-age-allowlist.json (version has aged past the window or is no longer checked):",
+    );
+    for (const e of unusedExemptions) {
+      console.log(
+        `    ${e.package}@${e.version}    — exempt until ${e.expires} (${e.ghsa.join(", ")})`,
+      );
+    }
+    console.log("");
+  }
+
   if (exempted.length === 0) {
     console.log(
       `All ${toCheck.size} external dependency versions are at least ${MIN_AGE_DAYS} days old.`,
