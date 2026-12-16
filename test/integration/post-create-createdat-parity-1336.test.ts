@@ -71,9 +71,12 @@ const agent = mkAgent("parity-owner-1336");
 // A timestamp unambiguously in the past — a re-stamp to "now" can never
 // collide with it, so the assertion cannot pass by accident.
 const BACKDATED = "2020-01-05T00:00:00.000Z";
+const EPHEMERAL_TTL_HOURS = 24;
 
 beforeAll(async () => {
-  harper = await startHarper();
+  harper = await startHarper({
+    serverEnv: { FLAIR_EPHEMERAL_TTL_HOURS: String(EPHEMERAL_TTL_HOURS) },
+  });
   await seedAgent(harper, agent);
 }, HARPER_START_BUDGET_MS);
 
@@ -125,7 +128,7 @@ describe("flair#1336 — POST /Memory createdAt parity with PUT", () => {
 
     const row = await getRecord(harper, agent, id);
     expect(row.createdAt).toBe(BACKDATED);
-    const ttlHours = Number(process.env.FLAIR_EPHEMERAL_TTL_HOURS || 24);
+    const ttlHours = EPHEMERAL_TTL_HOURS;
     const expires = Date.parse(row.expiresAt);
     expect(expires).toBeGreaterThanOrEqual(before + ttlHours * 3600_000 - 60_000);
     expect(expires).toBeLessThanOrEqual(Date.now() + ttlHours * 3600_000 + 60_000);
