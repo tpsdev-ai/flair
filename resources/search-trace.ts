@@ -246,6 +246,9 @@ function ensureTraceDir(): void {
   if (hasGroupOrOtherBits(st)) {
     throw new SearchTraceRefusal(dir, "the trace directory must not grant group or other access");
   }
+  if ((st.mode & 0o7777) !== 0o700) {
+    throw new SearchTraceRefusal(dir, "the trace directory must have mode 0700");
+  }
 }
 
 /** Check type, owner and mode. Only outputs require a single link. */
@@ -258,6 +261,9 @@ function validateDescriptor(st: Stats, path: string, singleLink: boolean): void 
   }
   if (hasGroupOrOtherBits(st)) {
     throw new SearchTraceRefusal(path, "the trace file must not grant group or other access");
+  }
+  if ((st.mode & 0o7777) !== 0o600) {
+    throw new SearchTraceRefusal(path, "the trace file must have mode 0600");
   }
   if (singleLink && st.nlink !== 1) {
     throw new SearchTraceRefusal(path, "the trace file must have exactly one link");
@@ -357,6 +363,7 @@ function readKeyFile(keyPath: string): Buffer | null {
     }
     throw err;
   }
+  let failed = false;
   try {
     const st = fstatSync(fd);
     validateDescriptor(st, keyPath, false);
@@ -374,8 +381,15 @@ function readKeyFile(keyPath: string): Buffer | null {
       throw new SearchTraceRefusal(keyPath, `the key must be exactly 32 bytes (found ${bytes.length})`);
     }
     return bytes;
+  } catch (err) {
+    failed = true;
+    throw err;
   } finally {
-    closeSync(fd);
+    try {
+      closeSync(fd);
+    } catch (err) {
+      if (!failed) throw err;
+    }
   }
 }
 
@@ -400,10 +414,18 @@ function ensureKey(w: TraceWriter): Buffer {
   try {
     const fd = openSync(tempPath, OPEN_CREATE_EXCLUSIVE, 0o600);
     createdTemp = true;
+    let failed = false;
     try {
       writeWhole(fd, key, tempPath, false);
+    } catch (err) {
+      failed = true;
+      throw err;
     } finally {
-      closeSync(fd);
+      try {
+        closeSync(fd);
+      } catch (err) {
+        if (!failed) throw err;
+      }
     }
     try {
       linkSync(tempPath, keyPath);
@@ -480,6 +502,7 @@ function writePair(w: TraceWriter, line: string, query: string | null): void {
   const lineOut = openOutput(w.linePath, !w.lineCreated);
   let queryOut: OpenOutput | null = null;
   let admitted = false;
+  let primaryFailed = false;
   try {
     validateDescriptor(fstatSync(lineOut.fd), w.linePath, true);
     if (query !== null) {
@@ -487,17 +510,33 @@ function writePair(w: TraceWriter, line: string, query: string | null): void {
       validateDescriptor(fstatSync(queryOut.fd), w.queryPath, true);
     }
     admitted = true;
+  } catch (err) {
+    primaryFailed = true;
+    throw err;
   } finally {
     if (!admitted) {
-      closeSync(lineOut.fd);
-      if (queryOut) closeSync(queryOut.fd);
+      let closeErr: unknown = null;
+      try {
+        closeSync(lineOut.fd);
+      } catch (err) {
+        closeErr = err;
+      }
+      if (queryOut) {
+        try {
+          closeSync(queryOut.fd);
+        } catch (err) {
+          closeErr ??= err;
+        }
+      }
       // Try to remove only the outputs created by this call.
       if (lineOut.created) unlinkQuietly(w.linePath);
       if (queryOut?.created) unlinkQuietly(w.queryPath);
+      if (!primaryFailed && closeErr) throw closeErr;
     }
   }
   if (lineOut.created) w.lineCreated = true;
   if (queryOut?.created) w.queryCreated = true;
+  primaryFailed = false;
   try {
     writeWhole(lineOut.fd, line, w.linePath, true);
     w.lineBytes += Buffer.byteLength(line);
@@ -505,9 +544,24 @@ function writePair(w: TraceWriter, line: string, query: string | null): void {
       writeWhole(queryOut.fd, query, w.queryPath, true);
       w.queryBytes += Buffer.byteLength(query);
     }
+  } catch (err) {
+    primaryFailed = true;
+    throw err;
   } finally {
-    closeSync(lineOut.fd);
-    if (queryOut) closeSync(queryOut.fd);
+    let closeErr: unknown = null;
+    try {
+      closeSync(lineOut.fd);
+    } catch (err) {
+      closeErr = err;
+    }
+    if (queryOut) {
+      try {
+        closeSync(queryOut.fd);
+      } catch (err) {
+        closeErr ??= err;
+      }
+    }
+    if (!primaryFailed && closeErr) throw closeErr;
   }
 }
 
@@ -519,10 +573,18 @@ function appendOutput(w: TraceWriter, kind: "line" | "query", data: string): num
     if (kind === "line") w.lineCreated = true;
     else w.queryCreated = true;
   }
+  let primaryFailed = false;
   try {
     writeWhole(out.fd, data, path, true);
+  } catch (err) {
+    primaryFailed = true;
+    throw err;
   } finally {
-    closeSync(out.fd);
+    try {
+      closeSync(out.fd);
+    } catch (err) {
+      if (!primaryFailed) throw err;
+    }
   }
   return Buffer.byteLength(data);
 }
@@ -541,12 +603,20 @@ function traceFileSize(path: string): number {
     }
     throw err;
   }
+  let primaryFailed = false;
   try {
     const st = fstatSync(fd);
     validateDescriptor(st, path, true);
     return st.size;
+  } catch (err) {
+    primaryFailed = true;
+    throw err;
   } finally {
-    closeSync(fd);
+    try {
+      closeSync(fd);
+    } catch (err) {
+      if (!primaryFailed) throw err;
+    }
   }
 }
 
@@ -581,16 +651,16 @@ function writeCapMarker(w: TraceWriter): void {
 async function flush(w: TraceWriter): Promise<void> {
   if (writer !== w || w.stopped) return;
   try {
-    if (!markerPresent()) {
-      w.pending.length = 0;
-      w.dropped = 0;
-      return;
-    }
     if (!linkAndOwnerChecksAvailable()) {
       throw new SearchTraceRefusal(
         traceDirPath(),
         "link and owner checks unavailable on this platform",
       );
+    }
+    if (!markerPresent()) {
+      w.pending.length = 0;
+      w.dropped = 0;
+      return;
     }
     if (w.pending.length === 0 && w.dropped === 0) return;
     ensureTraceDir();
