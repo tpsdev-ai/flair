@@ -456,10 +456,10 @@ export function applyKeyPrune(
   const destDir = join(canonical, PRUNED_DIR_NAME, dateStamp);
   // The keys directory is checked once, before the first move; the archive
   // components are checked and created before the first attempted move.
+  assertKeysDirWritable(canonical, lstat);
   let existing: Set<string> | undefined;
   const archiveNames = (): Set<string> => {
     if (!existing) {
-      assertKeysDirWritable(canonical, lstat);
       ensureArchiveComponent(join(canonical, PRUNED_DIR_NAME), chmod);
       ensureArchiveComponent(destDir, chmod);
       existing = new Set(readdirSync(destDir));
