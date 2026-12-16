@@ -356,15 +356,39 @@ export function applyKeyPrune(
   if (prunable.length === 0) return { moved, skipped };
 
   const destDir = join(keysDir, PRUNED_DIR_NAME, dateStamp);
-  // Checked and created before the first attempted move, owner-only.
+  // Checked and created before the first attempted move, owner-only. The
+  // identity (dev, ino) of each real directory is recorded as it is checked;
+  // every move is verified against it afterwards.
   let existing: Set<string> | undefined;
+  let checkedArchive: Array<{ path: string; dev: number; ino: number }> = [];
   const archiveNames = (): Set<string> => {
     if (!existing) {
-      ensureArchiveComponent(join(keysDir, PRUNED_DIR_NAME), chmod);
+      const prunedDir = join(keysDir, PRUNED_DIR_NAME);
+      ensureArchiveComponent(prunedDir, chmod);
       ensureArchiveComponent(destDir, chmod);
+      checkedArchive = [prunedDir, destDir].map((path) => {
+        const st = lstatSync(path);
+        if (st.isSymbolicLink() || !st.isDirectory()) {
+          throw new Error(`${path} is not a directory; the archive path must be a real directory, so nothing was moved`);
+        }
+        return { path, dev: st.dev, ino: st.ino };
+      });
       existing = new Set(readdirSync(destDir));
     }
     return existing;
+  };
+  // The path must still reach the same real directory it did when checked.
+  const changedArchivePath = (): string | undefined => {
+    for (const { path, dev, ino } of checkedArchive) {
+      let st: Stats;
+      try {
+        st = lstatSync(path);
+      } catch {
+        return path;
+      }
+      if (st.isSymbolicLink() || !st.isDirectory() || st.dev !== dev || st.ino !== ino) return path;
+    }
+    return undefined;
   };
 
   for (const e of prunable) {
@@ -422,12 +446,41 @@ export function applyKeyPrune(
         });
         continue;
       }
+      const ownerArchive = changedArchivePath();
+      if (ownerArchive) {
+        move(toOwner, fromOwner);
+        names.delete(destOwnerName);
+        throw new Error(`${ownerArchive} changed after it was checked; the owner file was moved back to ${fromOwner}`);
+      }
     }
     try {
       move(from, to);
     } catch (err) {
       if (ownerMoved) move(toOwner, fromOwner);
       throw err;
+    }
+    const changed = changedArchivePath();
+    if (changed) {
+      try {
+        move(to, from);
+      } catch (moveBackError) {
+        throw new Error(
+          `${changed} changed after it was checked; the key could not be moved back and is now at ${to}` +
+            `${ownerMoved ? `, with its owner file at ${toOwner}` : ""}`,
+          { cause: moveBackError },
+        );
+      }
+      if (ownerMoved) {
+        try {
+          move(toOwner, fromOwner);
+        } catch (ownerBackError) {
+          throw new Error(
+            `${changed} changed after it was checked; the key was moved back to ${from}, but its owner file could not be moved back and is now at ${toOwner}`,
+            { cause: ownerBackError },
+          );
+        }
+      }
+      throw new Error(`${changed} changed after it was checked; the key was moved back to ${from} and nothing stays archived`);
     }
     tightenArchivedKey(to, chmod, lstat);
     moved.push({ name: e.name, movedTo: to });

@@ -201,11 +201,11 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     writeFileSync(occupied, "occupied");
     const failingManifest = join(occupied, "mcp-clients.json");
 
-    const seen: Array<{ operation: string; status: number }> = [];
+    const seen: Array<{ operation: string; status: number; sql?: string }> = [];
     const recordingFetch = (async (url: any, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? "{}"));
       const res = await fetch(url, init);
-      seen.push({ operation: body.operation, status: res.status });
+      seen.push({ operation: body.operation, status: res.status, sql: body.sql });
       return res;
     }) as typeof fetch;
 
@@ -228,8 +228,8 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     }
 
     expect(thrown).toBeDefined();
-    expect(seen.find((s) => s.operation === "insert")).toEqual({ operation: "insert", status: 200 });
-    expect(seen.find((s) => s.operation === "delete")).toEqual({ operation: "delete", status: 200 });
+    expect(seen.find((s) => s.operation === "insert")).toMatchObject({ operation: "insert", status: 200 });
+    expect(seen.find((s) => s.operation === "sql" && /^\s*DELETE\s/i.test(String(s.sql ?? "")))?.status).toBe(200);
     expect(thrown!.message).toContain("was deleted");
     expect(thrown!.message).toContain("its key files were removed");
     expect(existsSync(join(keysDir, `${client}.key`))).toBe(false);

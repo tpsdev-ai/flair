@@ -321,6 +321,8 @@ export interface McpGrantDeps extends McpManifestFileDeps {
   unlinkKeyFile?: (path: string) => void;
   /** Injectable lstat for the pre-removal identity check (tests only). */
   lstatKeyFile?: (path: string) => Stats;
+  /** Injectable public-key encoder (tests only). */
+  b64url?: (bytes: Uint8Array) => string;
 }
 
 export interface McpGrantResult {
@@ -413,6 +415,24 @@ function preflightMcpGrantKeyPaths(name: string, keysDir: string): { privPath: s
 }
 
 /**
+ * The rollback delete after an acknowledged insert is bound to what this grant
+ * wrote: one statement names the agent id AND the public key, so a row replaced
+ * since the insert is not removed.
+ */
+export function grantRollbackDeleteSql(name: string, publicKey: string): string {
+  // Refuse, never escape: both values are interpolated, so each is checked
+  // immediately before use. isValidAgentId and the base64url alphabet admit no
+  // quote, backslash or SQL syntax, so that check is sufficient.
+  if (!isValidAgentId(name)) {
+    throw new Error(`Refusing to build the rollback delete: invalid agent id '${String(name)}'.`);
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(publicKey)) {
+    throw new Error(`Refusing to build the rollback delete for Agent '${name}': the public key is not base64url.`);
+  }
+  return `DELETE FROM flair.Agent WHERE id = '${name}' AND publicKey = '${publicKey}'`;
+}
+
+/**
  * Core, testable `flair mcp grant` orchestration — no process.exit, no
  * console output, so it's directly unit-testable with a mocked fetch and a
  * temp dir (same split as classifyKeysDir/applyKeyPrune above). Throws
@@ -498,7 +518,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
   ensureAgentKeysDir(keysDir);
   const kp = generateKeyPair();
   const seed = kp.secretKey.slice(0, 32);
-  const pubKeyB64url = b64url(kp.publicKey);
+  const pubKeyB64url = (deps.b64url ?? b64url)(kp.publicKey);
 
   const createdKeyFiles: Array<{ path: string; dev: number; ino: number }> = [];
   const trackKeyFile = (path: string, identity: KeyFileIdentity) => {
@@ -618,12 +638,15 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       target: grantAdviceTarget(params),
     });
     if (insertState === "acknowledged") {
+      // Built and checked before the request: a refusal propagates instead of
+      // being reported as an unacknowledged delete.
+      const rollbackSql = grantRollbackDeleteSql(name, pubKeyB64url);
       let deleted = false;
       try {
         const delRes = await fetchImpl(opsUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: authHeader },
-          body: JSON.stringify({ operation: "delete", database: "flair", table: "Agent", ids: [name] }),
+          body: JSON.stringify({ operation: "sql", sql: rollbackSql }),
         });
         if (delRes.ok) {
           const delBody = await delRes.json().catch(() => null);
@@ -635,7 +658,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       if (!deleted) {
         throw new Error(
           `${message}; Agent '${name}' may exist on the server and its deletion was not acknowledged, ` +
-          `so the key files were kept. ${advice}.`,
+          `so the key files were kept and reconciliation is needed. ${advice}.`,
           { cause: error },
         );
       }

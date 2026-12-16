@@ -122,6 +122,19 @@ function mockOpsFetch(opts: {
       return new Response(JSON.stringify({ inserted_hashes: ids, skipped_hashes: [] }), { status: 200 });
     }
     if (body.operation === "sql") {
+      const sqlText = String(body.sql ?? "");
+      if (/^\s*DELETE\s/i.test(sqlText)) {
+        if (opts.networkErrorOnDelete) throw new TypeError("fetch failed: connection refused");
+        if (opts.failDelete) return new Response("delete failed", { status: 500 });
+        if (opts.deleteResultBody !== undefined) {
+          return new Response(JSON.stringify(opts.deleteResultBody), { status: opts.deleteResultStatus ?? 200 });
+        }
+        const id = /id = '([^']*)' AND publicKey = '([^']*)'/i.exec(sqlText)?.[1] ?? "";
+        if (opts.skipDelete) {
+          return new Response(JSON.stringify({ deleted_hashes: [], skipped_hashes: [id] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ deleted_hashes: [id], skipped_hashes: [] }), { status: 200 });
+      }
       // flair#2433 — the create path resolves the instance's own id from the
       // Instance table before it inserts the Agent row.
       return new Response(JSON.stringify([{ id: "inst-local-2433" }]), { status: 200 });
@@ -141,6 +154,13 @@ function mockOpsFetch(opts: {
   }) as typeof fetch;
   return { fetchImpl, calls, committed };
 }
+
+/** The rollback delete is now one conditional SQL statement bound to the id and
+ *  the grant's public key. */
+const isRollbackDelete = (call: any): boolean =>
+  call.operation === "sql" && /^\s*DELETE\s/i.test(String(call.sql ?? ""));
+const rollbackDeleteId = (call: any): string | undefined =>
+  /id = '([^']*)'/.exec(String(call.sql ?? ""))?.[1];
 
 // ─── grant: happy path ───────────────────────────────────────────────────────
 
@@ -298,7 +318,7 @@ describe("grantMcpClient — duplicate-name rejection", () => {
     expect(existsSync(pubPath)).toBe(true);
     expect(statSync(privPath).mode & 0o777).toBe(0o600);
     expect(calls.some((c) => c.operation === "insert" && c.records?.[0]?.id === "insert-uncertain")).toBe(true);
-    expect(calls.some((c) => c.operation === "delete")).toBe(false);
+    expect(calls.some((c) => isRollbackDelete(c))).toBe(false);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 });
@@ -514,7 +534,7 @@ describe("grantMcpClient — key files", () => {
     } catch (error) { message = (error as Error).message; }
     expect(message).not.toBe("");
     expect(calls.some(call => call.operation === "insert")).toBe(true);
-    expect(calls.some(call => call.operation === "delete")).toBe(true);
+    expect(calls.some(call => isRollbackDelete(call))).toBe(true);
     for (const extension of ["key", "pub"]) {
       const path = join(keysDir, `manifest-fail.${extension}`);
       expect(existsSync(path)).toBe(failUnlink);
@@ -592,7 +612,7 @@ describe("grantMcpClient — key custody after the Agent insert (flair#3077 slic
     expect(thrown!.message).toContain(privPath);
     expect(thrown!.message).toContain(pubPath);
     expect(calls.some((c) => c.operation === "insert" && c.records?.[0]?.id === "client-kept")).toBe(true);
-    expect(calls.some((c) => c.operation === "delete" && c.ids?.[0] === "client-kept")).toBe(true);
+    expect(calls.some((c) => isRollbackDelete(c) && rollbackDeleteId(c) === "client-kept")).toBe(true);
     expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
   });
 
@@ -616,7 +636,7 @@ describe("grantMcpClient — key custody after the Agent insert (flair#3077 slic
     expect(existsSync(join(keysDir, "client-pre-insert.key"))).toBe(false);
     expect(existsSync(pubPath)).toBe(false);
     expect(calls.some((c) => c.operation === "insert")).toBe(false);
-    expect(calls.some((c) => c.operation === "delete")).toBe(false);
+    expect(calls.some((c) => isRollbackDelete(c))).toBe(false);
   });
 });
 
@@ -720,7 +740,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
     expect(calls.some((c) => c.operation === "insert")).toBe(true);
-    expect(calls.some((c) => c.operation === "delete")).toBe(false);
+    expect(calls.some((c) => isRollbackDelete(c))).toBe(false);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 
@@ -754,7 +774,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
     expect(calls.some((c) => c.operation === "insert" && c.records?.[0]?.id === name)).toBe(true);
-    expect(calls.some((c) => c.operation === "delete" && c.ids?.[0] === name)).toBe(true);
+    expect(calls.some((c) => isRollbackDelete(c) && rollbackDeleteId(c) === name)).toBe(true);
     expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
   });
 
@@ -786,7 +806,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
     expect(calls.some((c) => c.operation === "insert" && c.records?.[0]?.id === name)).toBe(true);
-    expect(calls.some((c) => c.operation === "delete")).toBe(false);
+    expect(calls.some((c) => isRollbackDelete(c))).toBe(false);
     expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
   });
 
@@ -812,7 +832,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).not.toContain("was deleted");
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
-    expect(calls.some((c) => c.operation === "delete" && c.ids?.[0] === name)).toBe(true);
+    expect(calls.some((c) => isRollbackDelete(c) && rollbackDeleteId(c) === name)).toBe(true);
     expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
   });
 
@@ -842,7 +862,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
     expect(calls.some((c) => c.operation === "insert")).toBe(true);
-    expect(calls.some((c) => c.operation === "delete")).toBe(false);
+    expect(calls.some((c) => isRollbackDelete(c))).toBe(false);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 
@@ -864,7 +884,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
     expect(calls.some((c) => c.operation === "insert")).toBe(true);
-    expect(calls.some((c) => c.operation === "delete")).toBe(false);
+    expect(calls.some((c) => isRollbackDelete(c))).toBe(false);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 
@@ -888,7 +908,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
     expect(calls.some((c) => c.operation === "insert")).toBe(true);
-    expect(calls.some((c) => c.operation === "delete")).toBe(false);
+    expect(calls.some((c) => isRollbackDelete(c))).toBe(false);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 
@@ -915,7 +935,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).not.toContain("was deleted");
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
-    expect(calls.some((c) => c.operation === "delete" && c.ids?.[0] === name)).toBe(true);
+    expect(calls.some((c) => isRollbackDelete(c) && rollbackDeleteId(c) === name)).toBe(true);
     expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
   });
 
@@ -943,7 +963,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).not.toContain("was deleted");
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
-    expect(calls.some((c) => c.operation === "delete" && c.ids?.[0] === name)).toBe(true);
+    expect(calls.some((c) => isRollbackDelete(c) && rollbackDeleteId(c) === name)).toBe(true);
     expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
   });
   test("with no --port, the advice reads the Agent row through the grant's operations endpoint and removes with --ops-port only (target omitted)", async () => {
@@ -1039,7 +1059,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).not.toContain("remove only this grant's key files");
     expect(thrown!.message).not.toContain("127.0.0.1");
     expect(thrown!.message).not.toContain("agent remove");
-    expect(calls.some((c) => c.operation === "delete" && c.ids?.[0] === name)).toBe(true);
+    expect(calls.some((c) => isRollbackDelete(c) && rollbackDeleteId(c) === name)).toBe(true);
     expect(existsSync(join(keysDir, `${name}.key`))).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
   });
