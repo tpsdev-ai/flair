@@ -12,6 +12,7 @@ import {
   closeSync,
   constants as fsConstants,
   existsSync,
+  fstatSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -22,6 +23,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   unlinkSync,
   writeFileSync,
   writeSync,
@@ -1558,6 +1560,169 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
       expect(readdirSync(dir)).toEqual([SEARCH_TRACE_KEY_FILE]);
     });
   }
+
+  test("T4 a trace directory or key file is refused for every mode away from 0700 and 0600", async () => {
+    // One short line: each row moves one permission or special bit off the exact mode.
+    const rows: { target: "dir" | "key"; mode: number }[] = [
+      { target: "dir", mode: 0o300 },
+      { target: "dir", mode: 0o500 },
+      { target: "dir", mode: 0o600 },
+      { target: "dir", mode: 0o1700 },
+      { target: "dir", mode: 0o2700 },
+      { target: "dir", mode: 0o4700 },
+      { target: "key", mode: 0o200 },
+      { target: "key", mode: 0o400 },
+      { target: "key", mode: 0o1600 },
+      { target: "key", mode: 0o2600 },
+      { target: "key", mode: 0o4600 },
+    ];
+
+    for (const row of rows) {
+      const rowRoot = join(root, `t4-${row.target}-${row.mode.toString(8)}`);
+      mkdirSync(rowRoot, { mode: 0o700 });
+      process.env.ROOTPATH = rowRoot;
+      process.env.FLAIR_SEARCH_TRACE = "1";
+      delete process.env.FLAIR_SEARCH_TRACE_MAX_BYTES;
+      _resetSearchTraceForTests();
+      writeFileSync(join(rowRoot, SEARCH_TRACE_MARKER), "");
+      const dir = join(rowRoot, SEARCH_TRACE_DIR);
+      mkdirSync(dir, { mode: 0o700 });
+      seedKey(dir);
+      const keyPath = join(dir, SEARCH_TRACE_KEY_FILE);
+
+      if (row.target === "dir") {
+        chmodSync(dir, row.mode);
+      } else {
+        let calls = 0;
+        _setSearchTraceFsForTests({
+          fstat: (fd) => {
+            calls += 1;
+            const st = fstatSync(fd);
+            if (calls !== 1) return st;
+            return { isFile: () => true, uid: st.uid, mode: row.mode, nlink: 1, size: st.size } as unknown as typeof st;
+          },
+        });
+      }
+
+      const target = row.target === "dir" ? dir : keyPath;
+      const rule =
+        row.target === "dir"
+          ? "the trace directory must have mode 0700"
+          : "the trace file must have mode 0600";
+      const stderr = await writeOne(`t4 ${row.target} ${row.mode.toString(8)} query`);
+      _setSearchTraceFsForTests(null);
+      if (row.target === "dir") chmodSync(dir, 0o700);
+
+      expectRefusal(stderr, target, rule);
+    }
+  });
+
+  test("T3 a multiply linked line output is refused on the cap path and on the fallback probe", async () => {
+    // One short line: each row links the existing line output before one more flush.
+    const rows = [
+      {
+        label: "cap decision",
+        prepare: (paths: { linePath: string; queryPath: string }, link: () => void) => {
+          const current = readFileSync(paths.linePath, "utf8");
+          process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = String(nonMarkerBytes(current) + 10);
+          link();
+        },
+      },
+      {
+        label: "fallback size probe",
+        prepare: (paths: { linePath: string; queryPath: string }, link: () => void) => {
+          const size = lstatSync(paths.linePath).size;
+          truncateSync(paths.linePath, size - 10);
+          _setSearchTraceWriteForTests(() => {
+            link();
+            return 0;
+          });
+        },
+      },
+    ];
+
+    for (const [index, row] of rows.entries()) {
+      const rowRoot = join(root, `t3-${index}`);
+      mkdirSync(rowRoot, { mode: 0o700 });
+      process.env.ROOTPATH = rowRoot;
+      process.env.FLAIR_SEARCH_TRACE = "1";
+      delete process.env.FLAIR_SEARCH_TRACE_MAX_BYTES;
+      _resetSearchTraceForTests();
+      writeFileSync(join(rowRoot, SEARCH_TRACE_MARKER), "");
+      const dir = join(rowRoot, SEARCH_TRACE_DIR);
+      mkdirSync(dir, { mode: 0o700 });
+      seedKey(dir);
+
+      const first = traceSession(`t3 ${row.label} first`)!;
+      first.record({ returned: ["one"], abstained: false, guarded: false });
+      await _searchTraceFlushForTests();
+      const paths = _searchTracePathsForTests();
+
+      const link = () => linkSync(paths.linePath, join(rowRoot, "extra-link"));
+      row.prepare(paths, link);
+      const before = readFileSync(paths.linePath);
+
+      const opens: number[] = [];
+      _setSearchTraceFsForTests({
+        open: (path, flags, mode) => {
+          opens.push(flags);
+          return openSync(path, flags, mode);
+        },
+      });
+      const second = traceSession(`t3 ${row.label} second`)!;
+      second.record({ returned: ["two"], abstained: false, guarded: false });
+      const stderr = await collectStderr(() => _searchTraceFlushForTests());
+      const opensAtRefusal = opens.length;
+      await _searchTraceFlushForTests();
+      _setSearchTraceFsForTests(null);
+      _setSearchTraceWriteForTests(null);
+
+      expectRefusal(stderr, paths.linePath, "the trace file must have exactly one link");
+      expect(readFileSync(paths.linePath).equals(before)).toBe(true);
+      expect(opensAtRefusal).toBeGreaterThan(0);
+      expect(opens.length).toBe(opensAtRefusal);
+    }
+  });
+
+  test("T5 every writer open carries O_NOFOLLOW", async () => {
+    // One short line: the spy records create, append, probe and key-read opens.
+    const opens: number[] = [];
+    const spy = {
+      open: (path: string, flags: number, mode?: number) => {
+        opens.push(flags);
+        return openSync(path, flags, mode);
+      },
+    };
+    enable();
+    seedDir();
+    _setSearchTraceFsForTests(spy);
+    await writeOne("t5 create query");
+    await writeOne("t5 append query");
+    _setSearchTraceWriteForTests(() => 0);
+    await writeOne("t5 probe query");
+    _setSearchTraceWriteForTests(null);
+
+    const rowRoot = join(root, "t5-key-read");
+    mkdirSync(rowRoot, { mode: 0o700 });
+    process.env.ROOTPATH = rowRoot;
+    delete process.env.FLAIR_SEARCH_TRACE_MAX_BYTES;
+    _resetSearchTraceForTests();
+    _setSearchTraceFsForTests(spy);
+    writeFileSync(join(rowRoot, SEARCH_TRACE_MARKER), "");
+    const keyDir = join(rowRoot, SEARCH_TRACE_DIR);
+    mkdirSync(keyDir, { mode: 0o700 });
+    seedKey(keyDir);
+    await writeOne("t5 key read query");
+    _setSearchTraceFsForTests(null);
+
+    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+    const accessModeMask = 0o3;
+    expect(opens.length).toBeGreaterThanOrEqual(6);
+    expect(opens.filter((flags) => (flags & noFollow) !== noFollow)).toEqual([]);
+    expect(opens.some((flags) => (flags & fsConstants.O_CREAT) !== 0)).toBe(true);
+    expect(opens.some((flags) => (flags & fsConstants.O_APPEND) !== 0)).toBe(true);
+    expect(opens.some((flags) => (flags & accessModeMask) === fsConstants.O_RDONLY)).toBe(true);
+  });
 
   test("T5 a path containing a carriage return and a newline yields one escaped diagnostic line", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";

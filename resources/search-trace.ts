@@ -155,6 +155,7 @@ interface TraceFsHooks {
   open?: (path: string, flags: number, mode?: number) => number;
   close?: (fd: number) => void;
   unlink?: (path: string) => void;
+  fstat?: (fd: number) => Stats;
   lstatSwitch?: (path: string) => Stats;
 }
 
@@ -179,6 +180,10 @@ function unlinkTrace(path: string): void {
 
 function lstatSwitch(path: string): Stats {
   return fsHooks?.lstatSwitch ? fsHooks.lstatSwitch(path) : lstatSync(path);
+}
+
+function fstatTrace(fd: number): Stats {
+  return fsHooks?.fstat ? fsHooks.fstat(fd) : fstatSync(fd);
 }
 
 function currentWorkerId(): number {
@@ -366,7 +371,7 @@ function truncateTo(fd: number, size: number): void {
 /** One write call; anything short of the whole buffer is a failed write. */
 function writeWhole(fd: number, data: Uint8Array | string, path: string, singleLink: boolean): void {
   const buffer = typeof data === "string" ? Buffer.from(data) : data;
-  const before = fstatSync(fd);
+  const before = fstatTrace(fd);
   validateDescriptor(before, path, singleLink);
   const startSize = before.size;
   let written: number;
@@ -396,7 +401,7 @@ function readKeyFile(keyPath: string): Buffer | null {
   }
   let failed = false;
   try {
-    const st = fstatSync(fd);
+    const st = fstatTrace(fd);
     validateDescriptor(st, keyPath, false);
     const bytes = Buffer.alloc(st.size);
     let read = 0;
@@ -535,10 +540,10 @@ function writePair(w: TraceWriter, line: string, query: string | null): void {
   let admitted = false;
   let primaryFailed = false;
   try {
-    validateDescriptor(fstatSync(lineOut.fd), w.linePath, true);
+    validateDescriptor(fstatTrace(lineOut.fd), w.linePath, true);
     if (query !== null) {
       queryOut = openOutput(w.queryPath, !w.queryCreated);
-      validateDescriptor(fstatSync(queryOut.fd), w.queryPath, true);
+      validateDescriptor(fstatTrace(queryOut.fd), w.queryPath, true);
     }
     admitted = true;
   } catch (err) {
@@ -636,7 +641,7 @@ function traceFileSize(path: string): number {
   }
   let primaryFailed = false;
   try {
-    const st = fstatSync(fd);
+    const st = fstatTrace(fd);
     validateDescriptor(st, path, true);
     return st.size;
   } catch (err) {
