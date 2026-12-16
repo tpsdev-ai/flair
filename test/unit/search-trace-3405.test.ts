@@ -1507,29 +1507,49 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     const session = traceSession("u3 close owner")!;
     session.record({ returned: ["x"], abstained: false, guarded: false });
     const paths = _searchTracePathsForTests();
-    const opens: number[] = [];
-    _setSearchTraceFsForTests({
-      open: (path, flags, mode) => {
-        opens.push(flags);
-        return openSync(path, flags, mode);
-      },
-      close: (fd) => {
-        closeSync(fd);
-        throw Object.assign(new Error("injected close failure"), { code: "EIO" });
-      },
-      unlink: () => {
-        throw Object.assign(new Error("injected unlink failure"), { code: "EACCES" });
-      },
-    });
-    const stderr = await withGetuidAfter(3, () => collectStderr(() => _searchTraceFlushForTests()));
-    const opensAtRefusal = opens.length;
-    await _searchTraceFlushForTests();
-    _setSearchTraceFsForTests(null);
+    const keyPath = join(dir, SEARCH_TRACE_KEY_FILE);
+    const opens: string[] = [];
+    const openedFds = new Map<number, string>();
+    const closes: (string | undefined)[] = [];
+    const unlinks: string[] = [];
+    let stderr: string[];
+    let opensAtRefusal: string[];
+    let laterStderr: string[];
+    try {
+      _setSearchTraceFsForTests({
+        open: (path, flags, mode) => {
+          opens.push(path);
+          const fd = openSync(path, flags, mode);
+          openedFds.set(fd, path);
+          return fd;
+        },
+        close: (fd) => {
+          closes.push(openedFds.get(fd));
+          closeSync(fd);
+          throw Object.assign(new Error("injected close failure"), { code: "EIO" });
+        },
+        unlink: (path) => {
+          unlinks.push(path);
+          throw Object.assign(new Error("injected unlink failure"), { code: "EACCES" });
+        },
+      });
+      stderr = await withGetuidAfter(3, () => collectStderr(() => _searchTraceFlushForTests()));
+      opensAtRefusal = [...opens];
+      const later = traceSession("u3 close owner later")!;
+      later.record({ returned: ["y"], abstained: false, guarded: false });
+      laterStderr = await collectStderr(() => _searchTraceFlushForTests());
+    } finally {
+      _setSearchTraceFsForTests(null);
+    }
 
     expectRefusal(stderr, paths.queryPath, "the trace file must be owned by the process user");
     expect(_searchTraceStatsForTests().errors).toBe(0);
-    expect(opensAtRefusal).toBeGreaterThan(0);
-    expect(opens.length).toBe(opensAtRefusal);
+    expect(opensAtRefusal).toEqual([keyPath, paths.linePath, paths.queryPath]);
+    expect(opens).toEqual([keyPath, paths.linePath, paths.queryPath]);
+    // Cleanup went through the injected close and unlink for both outputs.
+    expect(closes).toEqual([paths.linePath, paths.queryPath]);
+    expect(unlinks).toEqual([paths.linePath, paths.queryPath]);
+    expect(laterStderr).toEqual([]);
   });
 
   for (const mode of [0o704, 0o701] as const) {
@@ -1548,21 +1568,13 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     });
   }
 
-  test("T4 a trace directory or key file is refused for every mode away from 0700 and 0600", async () => {
+  test("T4 rejects single-bit deviations from 0700 on the directory and 0600 on an opened key descriptor", async () => {
     // One short line: each row moves one permission or special bit off the exact mode.
-    const rows: { target: "dir" | "key"; mode: number }[] = [
-      { target: "dir", mode: 0o300 },
-      { target: "dir", mode: 0o500 },
-      { target: "dir", mode: 0o600 },
-      { target: "dir", mode: 0o1700 },
-      { target: "dir", mode: 0o2700 },
-      { target: "dir", mode: 0o4700 },
-      { target: "key", mode: 0o200 },
-      { target: "key", mode: 0o400 },
-      { target: "key", mode: 0o1600 },
-      { target: "key", mode: 0o2600 },
-      { target: "key", mode: 0o4600 },
-    ];
+    const rows: { target: "dir" | "key"; mode: number }[] = [];
+    for (const [target, baseMode] of [["dir", 0o700], ["key", 0o600]] as const) {
+      for (let bit = 0; bit < 12; bit += 1) rows.push({ target, mode: baseMode ^ (1 << bit) });
+    }
+    expect(rows).toHaveLength(24);
 
     for (const row of rows) {
       const rowRoot = join(root, `t4-${row.target}-${row.mode.toString(8)}`);
@@ -1577,38 +1589,58 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
       seedKey(dir);
       const keyPath = join(dir, SEARCH_TRACE_KEY_FILE);
 
-      if (row.target === "dir") {
-        chmodSync(dir, row.mode);
-      } else {
-        let calls = 0;
-        _setSearchTraceFsForTests({
-          fstat: (fd) => {
-            calls += 1;
-            const st = fstatSync(fd);
-            if (calls !== 1) return st;
-            return { isFile: () => true, uid: st.uid, mode: row.mode, nlink: 1, size: st.size } as unknown as typeof st;
-          },
-        });
+      const target = row.target === "dir" ? dir : keyPath;
+      const noun = row.target === "dir" ? "the trace directory" : "the trace file";
+      const exact = row.target === "dir" ? "0700" : "0600";
+      const rule =
+        (row.mode & 0o077) !== 0
+          ? `${noun} must not grant group or other access`
+          : `${noun} must have mode ${exact}`;
+      let fakedKeyStats = 0;
+      let stderr: string[];
+      try {
+        if (row.target === "dir") {
+          // The host sets every directory row; the check reads the real mode.
+          chmodSync(dir, row.mode);
+          expect(lstatSync(dir).mode & 0o7777).toBe(row.mode);
+        } else {
+          // The key stays 0600 so the open succeeds; only its descriptor stat moves.
+          const keyFds = new Set<number>();
+          _setSearchTraceFsForTests({
+            open: (path, flags, mode) => {
+              const fd = openSync(path, flags, mode);
+              if (path === keyPath) keyFds.add(fd);
+              return fd;
+            },
+            fstat: (fd) => {
+              const st = fstatSync(fd);
+              if (!keyFds.delete(fd)) return st;
+              fakedKeyStats += 1;
+              const mode = (st.mode & ~0o7777) | row.mode;
+              return { isFile: () => true, uid: st.uid, mode, nlink: 1, size: st.size } as unknown as typeof st;
+            },
+          });
+        }
+        stderr = await writeOne(`t4 ${row.target} ${row.mode.toString(8)} query`);
+      } finally {
+        _setSearchTraceFsForTests(null);
+        if (row.target === "dir") chmodSync(dir, 0o700);
       }
 
-      const target = row.target === "dir" ? dir : keyPath;
-      const rule =
-        row.target === "dir"
-          ? "the trace directory must have mode 0700"
-          : "the trace file must have mode 0600";
-      const stderr = await writeOne(`t4 ${row.target} ${row.mode.toString(8)} query`);
-      _setSearchTraceFsForTests(null);
-      if (row.target === "dir") chmodSync(dir, 0o700);
-
       expectRefusal(stderr, target, rule);
+      if (row.target === "key") {
+        expect(fakedKeyStats).toBe(1);
+        expect(lstatSync(keyPath).mode & 0o7777).toBe(0o600);
+      }
     }
   });
 
   test("T3 a multiply linked line output is refused on the cap path and on the fallback probe", async () => {
-    // One short line: each row links the existing line output before one more flush.
+    type Paths = { linePath: string; queryPath: string };
     const rows = [
       {
         label: "cap decision",
+        expectedOpens: (paths: Paths) => [paths.linePath],
         prepare: (paths: { linePath: string; queryPath: string }, link: () => void) => {
           const current = readFileSync(paths.linePath, "utf8");
           process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = String(nonMarkerBytes(current) + 10);
@@ -1617,6 +1649,7 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
       },
       {
         label: "fallback size probe",
+        expectedOpens: (paths: Paths) => [paths.linePath, paths.queryPath, paths.linePath],
         prepare: (paths: { linePath: string; queryPath: string }, link: () => void) => {
           const size = lstatSync(paths.linePath).size;
           truncateSync(paths.linePath, size - 10);
@@ -1646,28 +1679,40 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
       const paths = _searchTracePathsForTests();
 
       const link = () => linkSync(paths.linePath, join(rowRoot, "extra-link"));
-      row.prepare(paths, link);
-      const before = readFileSync(paths.linePath);
-
-      const opens: number[] = [];
-      _setSearchTraceFsForTests({
-        open: (path, flags, mode) => {
-          opens.push(flags);
-          return openSync(path, flags, mode);
-        },
-      });
-      const second = traceSession(`t3 ${row.label} second`)!;
-      second.record({ returned: ["two"], abstained: false, guarded: false });
-      const stderr = await collectStderr(() => _searchTraceFlushForTests());
-      const opensAtRefusal = opens.length;
-      await _searchTraceFlushForTests();
-      _setSearchTraceFsForTests(null);
-      _setSearchTraceWriteForTests(null);
+      const opens: string[] = [];
+      let lineBefore: Buffer;
+      let queryBefore: Buffer;
+      let stderr: string[];
+      let opensAtRefusal: string[];
+      let laterStderr: string[];
+      try {
+        row.prepare(paths, link);
+        lineBefore = readFileSync(paths.linePath);
+        queryBefore = readFileSync(paths.queryPath);
+        _setSearchTraceFsForTests({
+          open: (path, flags, mode) => {
+            opens.push(path);
+            return openSync(path, flags, mode);
+          },
+        });
+        const second = traceSession(`t3 ${row.label} second`)!;
+        second.record({ returned: ["two"], abstained: false, guarded: false });
+        stderr = await collectStderr(() => _searchTraceFlushForTests());
+        opensAtRefusal = [...opens];
+        const later = traceSession(`t3 ${row.label} later`)!;
+        later.record({ returned: ["three"], abstained: false, guarded: false });
+        laterStderr = await collectStderr(() => _searchTraceFlushForTests());
+      } finally {
+        _setSearchTraceFsForTests(null);
+        _setSearchTraceWriteForTests(null);
+      }
 
       expectRefusal(stderr, paths.linePath, "the trace file must have exactly one link");
-      expect(readFileSync(paths.linePath).equals(before)).toBe(true);
-      expect(opensAtRefusal).toBeGreaterThan(0);
-      expect(opens.length).toBe(opensAtRefusal);
+      expect(opensAtRefusal).toEqual(row.expectedOpens(paths));
+      expect(opens).toEqual(row.expectedOpens(paths));
+      expect(laterStderr).toEqual([]);
+      expect(readFileSync(paths.linePath).equals(lineBefore)).toBe(true);
+      expect(readFileSync(paths.queryPath).equals(queryBefore)).toBe(true);
     }
   });
 
@@ -1981,8 +2026,7 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     expect(_searchTraceStatsForTests().refused).toBe(true);
   });
 
-  test("C5 each missing platform capability refuses before the switch is read", async () => {
-    // One short line: the switch lstat fails for the whole row.
+  test("C5 flush refuses missing capabilities before rechecking the switch", async () => {
     const realGetuid = process.getuid;
     const rows: { label: string; apply: () => void; undo: () => void }[] = [
       {
@@ -2009,27 +2053,32 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
     for (const row of rows) {
       enable();
       const dir = join(root, SEARCH_TRACE_DIR);
-      if (!existsSync(dir)) mkdirSync(dir, { mode: 0o700 });
+      expect(existsSync(dir)).toBe(false);
       const session = traceSession(`platform checks ${row.label}`)!;
       session.record({ returned: ["x"], abstained: false, guarded: false });
-      const opens: number[] = [];
+      const opens: string[] = [];
       let mkdirs = 0;
-      _setSearchTraceMkdirForTests((path) => {
-        mkdirs += 1;
-        mkdirSync(path, { mode: 0o700 });
-      });
-      _setSearchTraceFsForTests({
-        open: (path, flags, mode) => {
-          opens.push(flags);
-          return openSync(path, flags, mode);
-        },
-        lstatSwitch: () => {
-          throw Object.assign(new Error("transient switch lstat failure"), { code: "EACCES" });
-        },
-      });
-      row.apply();
+      let switchLookups = 0;
       let stderr: string[];
       try {
+        _setSearchTraceMkdirForTests((path) => {
+          mkdirs += 1;
+          mkdirSync(path, { mode: 0o700 });
+        });
+        _setSearchTraceFsForTests({
+          open: (path, flags, mode) => {
+            opens.push(path);
+            return openSync(path, flags, mode);
+          },
+          lstatSwitch: (path) => {
+            switchLookups += 1;
+            if (switchLookups === 1) {
+              throw Object.assign(new Error("transient switch lstat failure"), { code: "EACCES" });
+            }
+            return lstatSync(path);
+          },
+        });
+        row.apply();
         stderr = await collectStderr(() => _searchTraceFlushForTests());
       } finally {
         row.undo();
@@ -2039,9 +2088,10 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
 
       expectRefusal(stderr, dir, "link and owner checks unavailable on this platform");
       expect(_searchTraceStatsForTests().refused).toBe(true);
+      expect(switchLookups).toBe(0);
       expect(mkdirs).toBe(0);
       expect(opens).toEqual([]);
-      expect(readdirSync(dir)).toEqual([]);
+      expect(existsSync(dir)).toBe(false);
     }
   });
 });
