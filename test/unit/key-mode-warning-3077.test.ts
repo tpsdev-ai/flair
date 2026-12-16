@@ -572,9 +572,8 @@ test.skipIf(POSIX_ONLY)("a control character in a key name prints escaped in the
   }).toEqual({ branch: "doctor unreadable directory", escaped: true, raw: false });
 }, 180_000);
 
-// The remedy subprocesses start from the caller's environment without BASH_ENV, so a startup file
-// named there never runs before the remedy and cannot decide a case's result. Each spawn keeps its env
-// an object literal so the shell-spawn guard can read FLAIR_TEST_ALLOW_BUN_HARPER from it.
+// Keep each remedy spawn's env an object literal. The repository scan reads the standalone Bash
+// spawn's allow reason; the runtime guard checks both remedy spawn sites.
 function remedyBaseEnv(): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env };
   delete env.BASH_ENV;
