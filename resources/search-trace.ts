@@ -131,6 +131,7 @@ interface TraceWriter {
   pending: QueuedTrace[];
   dropped: number;
   errors: number;
+  admitted: boolean;
   refused: boolean;
   stopped: boolean;
   flushScheduled: boolean;
@@ -252,11 +253,12 @@ function markerPresent(): boolean {
   return switchInWindow(st);
 }
 
-/** A window setting that is not a positive number means the default. */
+/** A window setting that is not a positive finite number of milliseconds means the default. */
 function windowMs(): number {
   const raw = Number(process.env[SEARCH_TRACE_WINDOW_HOURS_ENV]);
   const hours = Number.isFinite(raw) && raw > 0 ? raw : SEARCH_TRACE_DEFAULT_WINDOW_HOURS;
-  return hours * 60 * 60 * 1000;
+  const ms = hours * 60 * 60 * 1000;
+  return Number.isFinite(ms) ? ms : SEARCH_TRACE_DEFAULT_WINDOW_HOURS * 60 * 60 * 1000;
 }
 
 /** An expired or future-dated switch reads as absent, before any write. */
@@ -343,26 +345,24 @@ function validateDescriptor(st: Stats, path: string, singleLink: boolean): void 
   }
 }
 
+/** A per-file cap that is not a positive safe integer means the default. */
 function maxBytes(): number {
   const raw = Number(process.env[SEARCH_TRACE_MAX_BYTES_ENV]);
-  return Number.isFinite(raw) && raw > 0
-    ? Math.floor(raw)
-    : SEARCH_TRACE_DEFAULT_MAX_BYTES;
+  return Number.isSafeInteger(raw) && raw > 0 ? raw : SEARCH_TRACE_DEFAULT_MAX_BYTES;
 }
 
+/** A total cap that is not a positive safe integer means the default. */
 function maxTotalBytes(): number {
   const raw = Number(process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV]);
-  return Number.isFinite(raw) && raw > 0
-    ? Math.floor(raw)
-    : SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES;
+  return Number.isSafeInteger(raw) && raw > 0 ? raw : SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES;
 }
 
 /**
- * Total size of the regular files directly in the trace directory. A link, a
- * directory or any other child is refused: the sum cannot be trusted, and a
- * path the writer does not understand is never counted as zero. The worker's
- * own output and key paths are left to the checks that open them, so their
- * refusal names the rule that applies.
+ * Total size of the regular files directly in the trace directory. Any
+ * non-regular direct child is refused, including at this worker's own output
+ * and key paths: the sum cannot be trusted, and a path the writer does not
+ * understand is never counted as zero. The refusal happens before anything is
+ * created; the later descriptor checks still apply.
  */
 function traceDirTotalBytes(w: TraceWriter): number {
   const dir = traceDirPath();
@@ -373,7 +373,6 @@ function traceDirTotalBytes(w: TraceWriter): number {
     if (err?.code === "ENOENT") return 0;
     throw err;
   }
-  const ownPaths = new Set([w.linePath, w.queryPath, join(dir, SEARCH_TRACE_KEY_FILE)]);
   let total = 0;
   for (const name of names) {
     const childPath = join(dir, name);
@@ -386,7 +385,6 @@ function traceDirTotalBytes(w: TraceWriter): number {
       throw err;
     }
     if (!st.isFile()) {
-      if (ownPaths.has(childPath)) continue;
       throw new SearchTraceRefusal(childPath, "every entry in the trace directory must be a regular file");
     }
     total += st.size;
@@ -414,6 +412,7 @@ function getWriter(): TraceWriter {
     pending: [],
     dropped: 0,
     errors: 0,
+    admitted: false,
     refused: false,
     stopped: false,
     flushScheduled: false,
@@ -802,12 +801,20 @@ async function flush(w: TraceWriter): Promise<void> {
 
 async function flushOnce(w: TraceWriter): Promise<void> {
   const cap = maxBytes();
-  // A worker that has not opened its outputs yet is admitted only while the
-  // directory is under the total threshold. The check runs before the key is
-  // created, so a refusal leaves no file behind, and it is not repeated for a
-  // worker that already has files open.
-  if (!w.lineCreated && !w.queryCreated && traceDirTotalBytes(w) >= maxTotalBytes()) {
-    throw new SearchTraceRefusal(traceDirPath(), "the trace total byte threshold is reached");
+  // A worker that has not created an output yet is admitted only while the
+  // directory is under the total threshold. The sum and the window re-check run
+  // before the key is created, so a refusal or an absent switch leaves no file
+  // behind. Once admitted, neither check is repeated.
+  if (!w.admitted) {
+    if (traceDirTotalBytes(w) >= maxTotalBytes()) {
+      throw new SearchTraceRefusal(traceDirPath(), "the trace total byte threshold is reached");
+    }
+    if (!markerPresent()) {
+      w.pending.length = 0;
+      w.dropped = 0;
+      return;
+    }
+    w.admitted = true;
   }
   const key = ensureKey(w);
 
@@ -851,7 +858,14 @@ async function flushOnce(w: TraceWriter): Promise<void> {
     const queryBytes = entry.query === null ? 0 : Buffer.byteLength(entry.query);
     // Check both byte limits before writing the entry.
     if (w.lineBytes + lineBytes > cap || w.queryBytes + queryBytes > cap) {
-      if (markerPresent()) writeCapMarker(w);
+      // An absent switch here (expired during the flush) is not a refusal:
+      // write nothing and leave the worker unlatched, so a later touch resumes.
+      if (!markerPresent()) {
+        w.pending.length = 0;
+        w.dropped = 0;
+        break;
+      }
+      writeCapMarker(w);
       w.stopped = true;
       break;
     }
@@ -865,6 +879,15 @@ function failWrite(w: TraceWriter): void {
   w.stopped = true;
   w.pending.length = 0;
   w.dropped = 0;
+  // Before admission nothing has been created, so a failure stops the worker
+  // with one stderr line and no marker fallback, like a threshold refusal.
+  if (!w.admitted) {
+    const dir = traceDirPath();
+    process.stderr.write(
+      `search-trace: refusing to trace ${escapePathForLine(dir)}: the trace directory could not be checked before admission\n`,
+    );
+    return;
+  }
   let marked: boolean;
   try {
     marked = markerPresent();
