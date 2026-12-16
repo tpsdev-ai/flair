@@ -872,6 +872,11 @@ jobs:
           echo "Harper Docker image tracks the npm dep: harperfast/harper:$TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+      - name: Cache Harper image
+        uses: ./.github/actions/harper-image
+        with:
+          tag: ${{ steps.harper-image.outputs.tag }}
+
       - name: Start Harper with Flair component (for E2E / Playwright)
         env:
           HARPER_START_BUDGET_S: "300"
