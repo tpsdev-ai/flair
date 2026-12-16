@@ -336,10 +336,10 @@ function tightenArchivedKey(
 }
 
 /** Resolve the keys directory `prune --apply` scans and moves from.
- *  Strips trailing separators and a terminal `/.` from the written path, then
+ *  Strips trailing separators and `/.` components from the written path, then
  *  resolves the parent: the result keeps the directory's own name (so a
  *  symlinked keys directory stays visible as one) but has no symlinked
- *  parent. A `.` or a `..` terminal component is refused rather than resolved. */
+ *  parent. A remaining `.` or a terminal `..` is refused rather than resolved. */
 export function resolvePruneKeysDir(written: string): string {
   let writtenPath = written;
   for (;;) {
@@ -368,14 +368,15 @@ export function resolvePruneKeysDir(written: string): string {
   return join(realParent, basename(writtenPath));
 }
 
-/** Refuse a keys directory another user could replace before `prune --apply`
- *  moves anything into it. Called with the resolved path from
- *  resolvePruneKeysDir: a symlink, a non-directory, a directory the current
- *  user does not own, or one with a group or other WRITE bit is refused, and
- *  so is every ancestor on that real path that neither the current user nor
- *  root owns, or that has a group or other write bit without the sticky bit.
- *  Read-only for the keys directory and its ancestors: no mode is changed
- *  here. Only these policy refusals carry a remedy; a failed check has none. */
+/** Refuse a keys directory before `prune --apply` moves anything into it.
+ *  Called with the resolved path from resolvePruneKeysDir. These are POSIX
+ *  ownership and mode-bit checks: a symlink, a non-directory, a directory the
+ *  current user does not own, or one with a group or other write bit is
+ *  refused, and so is every ancestor on that real path that neither the
+ *  current user nor root owns, or that has a group or other write bit without
+ *  the sticky bit. Read-only for the keys directory and its ancestors: no mode
+ *  is changed here. Only the policy refusals carry a remedy; an inspection
+ *  failure carries none. */
 function assertKeysDirWritable(keysDir: string, lstat: (path: string) => Stats): void {
   const uid = currentUid();
   if (uid === undefined) {

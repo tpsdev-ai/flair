@@ -82,7 +82,7 @@ async function failingGrant(
 const insertedKey = (calls: Array<Record<string, any>>) =>
   calls.find((c) => c.operation === "insert")?.records?.[0]?.publicKey;
 
-test("a row whose public key changed before the delete is not selected; the keys stay and the error asks for reconciliation", async () => {
+test("a row whose stored key differs when Harper selects the row is not selected; the keys stay and the error asks for reconciliation", async () => {
   const dir = tempDir("mcp-rollback-3199-");
   const { rows, calls, keysDir, message } = await failingGrant(dir, { replaceAfterInsert: true });
   expect(rows.get("client-race")?.publicKey).toBe("OTHER-PRINCIPAL-KEY");

@@ -424,10 +424,13 @@ function preflightMcpGrantKeyPaths(name: string, keysDir: string): { privPath: s
 export function grantRollbackDeleteSql(name: string, publicKey: string): string {
   // Refuse, never escape: both values are interpolated, so each is checked
   // immediately before use. An accepted agent id contains no character that
-  // can end the quoted SQL literals, and the key check refuses every character
-  // outside the unpadded base64url alphabet, so that check is sufficient.
+  // can end the quoted SQL literals; the public key must be nonempty and hold
+  // only unpadded base64url characters, so that check is sufficient.
   if (!isValidAgentId(name)) {
     throw new Error(`Refusing to build the rollback delete: invalid agent id '${String(name)}'.`);
+  }
+  if (publicKey === "") {
+    throw new Error(`Refusing to build the rollback delete for Agent '${name}': the public key is empty.`);
   }
   if (!/^[A-Za-z0-9_-]+$/.test(publicKey)) {
     throw new Error(`Refusing to build the rollback delete for Agent '${name}': the public key has a character outside the unpadded base64url alphabet.`);

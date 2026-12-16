@@ -1,6 +1,6 @@
 // flair#3199 item 4: `keys prune --apply` refuses a keys directory, or an
-// ancestor on its real path, that another user could replace, before anything
-// moves. A run with nothing eligible to move does not perform the check.
+// ancestor on its real path, that the POSIX ownership and mode-bit checks
+// reject, before anything moves.
 import { mock, test, expect } from "bun:test";
 import * as realFs from "node:fs";
 import type { Stats } from "node:fs";

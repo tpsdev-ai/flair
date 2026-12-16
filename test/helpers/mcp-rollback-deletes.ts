@@ -1,6 +1,7 @@
 // The rollback delete reaches the operations API in either form it accepts: a
-// direct `operation: "delete"` request or a SQL `DELETE` statement. Observers
-// in the grant tests share these so a change of form cannot hide a delete.
+// direct `operation: "delete"` request, or SQL text whose first non-space token
+// is `DELETE`. Observers in the grant tests share these so a change between
+// those two forms cannot hide a delete from them.
 
 export type OpsCall = Record<string, any>;
 
@@ -12,12 +13,12 @@ export function isDeleteCall(call: OpsCall): boolean {
   );
 }
 
-/** Every delete call, in either form. */
+/** The calls the observer recognizes, in either form. */
 export function deleteCalls(calls: OpsCall[]): OpsCall[] {
   return calls.filter(isDeleteCall);
 }
 
-/** Every SQL delete statement. */
+/** The calls whose SQL text starts with `DELETE` plus whitespace. */
 export function sqlDeleteCalls(calls: OpsCall[]): OpsCall[] {
   return calls.filter((call) => call.operation === "sql" && /^\s*DELETE\s/i.test(String(call.sql ?? "")));
 }
