@@ -77,7 +77,7 @@ const COLLECTIONS = [
 ] as const;
 
 /** A column's declared GraphQL type, as the JSON value a row holds for it. */
-export type RestoreColumnType = "ID" | "String" | "Int" | "Float" | "Boolean" | "String[]" | "Float[]";
+export type RestoreColumnType = "ID" | "String" | "Int" | "Float" | "Boolean" | "String[]" | "Float[]" | "Any";
 
 export interface RestoreColumn {
   readonly type: RestoreColumnType;
@@ -135,6 +135,9 @@ export const RESTORE_TABLE_FIELDS: Readonly<Record<"Agent" | "Soul" | "Memory", 
     provenance: { type: "String", required: false }, originatorInstanceId: { type: "String", required: false },
     metadata: { type: "String", required: false }, entities: { type: "String[]", required: false },
     skillSubjectId: { type: "String", required: false },
+    meta: { type: "Any", required: false }, kind: { type: "String", required: false },
+    _originatorInstanceId: { type: "String", required: false }, _syncedFrom: { type: "String", required: false },
+    _syncedAt: { type: "String", required: false },
   } as const),
 });
 
@@ -635,6 +638,7 @@ function expectedValue(type: RestoreColumnType): string {
     case "Boolean": return "a boolean";
     case "String[]": return "an array of strings";
     case "Float[]": return "an array of numbers";
+    case "Any": return "any JSON value";
   }
 }
 
@@ -648,6 +652,7 @@ function holdsColumnType(value: unknown, type: RestoreColumnType): boolean {
     case "Boolean": return typeof value === "boolean";
     case "String[]": return Array.isArray(value) && value.every((item) => typeof item === "string");
     case "Float[]": return Array.isArray(value) && value.every((item) => typeof item === "number" && Number.isFinite(item));
+    case "Any": return true;
   }
 }
 

@@ -50,20 +50,20 @@ export const DECLARED_MEMORY_ATTRIBUTES = Object.freeze([
   "metadata",
   "entities",
   "skillSubjectId",
+  "meta",
+  "kind",
+  "_originatorInstanceId",
+  "_syncedFrom",
+  "_syncedAt",
 ] as const);
 
-/** Pre-existing UNDECLARED attributes the codebase deliberately stores on a
- *  Memory row and must keep (the guard's job is the POINTER, not these).
- *  This is an EXPLICIT, NAMED list measured against a live store (A1'' item 1)
- *  — never derived from the schema, because the schema is not the source of
- *  truth for what is on disk:
+/** Fields the codebase stores on a Memory row and keeps on a full-row write.
+ *  Declared in `schemas/memory.graphql` (flair#3040) and still listed here
+ *  because the federation projection wraps `meta`'s object value and the
+ *  inbound/outbound whitelists name them explicitly:
  *    - `meta`   — the continuity-journal payload {seq, processUUID, sessionId,
  *                 hook} written by the capture path (PUT /Memory/<id>,
- *                 flair#1257 slice 3); Kern's slice-2 ruling settled that it
- *                 round-trips as an undeclared field, and
- *                 test/integration/continuity-rem-promotion-1257.test.ts pins
- *                 that. It is not a flat String, so declaring it would change
- *                 the stored shape.
+ *                 flair#1257 slice 3); declared as `Any`.
  *    - `kind`   — carried on a couple of older rows.
  *    - `_originatorInstanceId`, `_syncedFrom`, `_syncedAt` — federation
  *                 bookkeeping stamped by the RECEIVER at merge time
@@ -77,8 +77,9 @@ export const UNDECLARED_ALLOWED = Object.freeze([
   "_syncedAt",
 ] as const);
 
-/** Every field retained by Memory writers and the inbound federation guard. */
+/** Every field retained by Memory writers and the inbound federation guard.
+ *  The named list repeats fields that are now declared, so the union is
+ *  deduplicated while keeping schema order. */
 export const MEMORY_ATTRIBUTES = Object.freeze([
-  ...DECLARED_MEMORY_ATTRIBUTES,
-  ...UNDECLARED_ALLOWED,
+  ...new Set<string>([...DECLARED_MEMORY_ATTRIBUTES, ...UNDECLARED_ALLOWED]),
 ] as const);
