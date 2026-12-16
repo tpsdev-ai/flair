@@ -18,13 +18,14 @@ import { generateKeyPairSync, randomUUID, sign as edSign } from "node:crypto";
 import { agentStore, middlewareCapture } from "../helpers/harper-mock.js";
 import { createFakeReplayNonceTable, ensureGlobalHarperTransaction } from "../helpers/fake-replay-store.ts";
 import { HarperRequestTarget, memoryRouteRegistry } from "../helpers/memory-route-registry.ts";
+import { provisionedAgentAccountFor } from "../helpers/flair-agent-account.ts";
 
 let memoryGetCalls = 0;
 
 // The mocked `server`, shared by every registration of the mock below, so a
 // test can give it a live-route registry (`resources`) for its duration.
 const harperServer: any = {
-  getUser: async (_user: string, _pass: string | null, _request: any) => null,
+  getUser: async (user: string, _pass: string | null, _request: any) => provisionedAgentAccountFor(user),
   http: (fn: any, _opts?: any) => {
     middlewareCapture.value = fn;
   },
