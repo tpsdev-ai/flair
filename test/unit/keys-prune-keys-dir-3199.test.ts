@@ -125,7 +125,7 @@ test.skipIf(process.platform === "win32")("a symlinked keys directory refuses an
   expect(existsSync(join(real, PRUNED_DIR_NAME))).toBe(false);
 });
 
-// ─── C1: a symlinked keys directory written through any spelling (P1) ────────
+// ─── C1: a symlinked keys directory written through the enumerated spellings (P1) ───
 
 test.skipIf(process.platform === "win32")("a symlinked keys directory written as link, link/, link//, link/. or link/./ is refused and moves nothing (covers the enumerated spellings)", () => {
   for (const spelling of ["", "/", "//", "/.", "/./"]) {
