@@ -72,10 +72,12 @@ export const SEARCH_TRACE_DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 /** Default lifetime of the switch, in hours. The window is checked when a pair is admitted; an admitted pair may finish. */
 export const SEARCH_TRACE_DEFAULT_WINDOW_HOURS = 168;
 /**
- * Default total of the files in the trace directory below which a worker
- * awaiting admission is admitted: 2 GiB. The per-file limit caps each output
- * file and the total threshold stops new workers; a directory can exceed the
- * threshold by the output of workers already admitted.
+ * Default total threshold for admitting a worker awaiting admission: 2 GiB.
+ * A worker is admitted when its scan of the regular files directly in the
+ * trace directory reports a total below this threshold and the following
+ * window check succeeds. The per-file limit applies to entry bytes and the
+ * total threshold stops new workers; a directory can exceed the threshold by
+ * the output of workers already admitted.
  */
 export const SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
 /** A switch whose modification time is more than this far ahead of the clock counts as absent. */

@@ -448,11 +448,12 @@ describe("flair#3405 — search trace writer", () => {
       calls += 1;
       // key, line 1, query 1 → age the switch past the window after the first
       // query append.
+      const written = writeSync(fd, buffer as Uint8Array, offset, length);
       if (calls === 3) {
         const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
         utimesSync(join(root, SEARCH_TRACE_MARKER), old, old);
       }
-      return writeSync(fd, buffer as Uint8Array, offset, length);
+      return written;
     });
     const session = traceSession("pair query")!;
     session.record({ returned: ["first"], abstained: false, guarded: false });
@@ -2253,7 +2254,7 @@ describe("flair#3405 — the switch window", () => {
       await _searchTraceFlushForTests();
       expect(listOrNull(join(root, SEARCH_TRACE_DIR))).toBeNull();
     }
-    // The same switch age under a wider window admits the same record.
+    // The same switch age under a wider window admits a record.
     delMarkerFiles();
     enableAt("400");
     const session = traceSession("wide window query")!;
@@ -2391,6 +2392,7 @@ describe("flair#3405 — the total threshold", () => {
     // Descriptors close after each pair. The threshold set before admission
     // stays in place; another worker's files push the directory over it and the
     // admitted worker keeps writing to its per-file cap.
+    seedFile(dir, "other-worker.jsonl", 5000);
 
     let writes = 0;
     while (!_searchTraceStatsForTests().stopped && writes < 20) {
@@ -2619,7 +2621,7 @@ describe("flair#3405 — admission and expiry", () => {
     expect(_searchTraceStatsForTests().stopped).toBe(true);
   });
 
-  test("T1 expiry at the final cap check writes nothing and a later touch resumes the same worker", async () => {
+  test("T1 expiry at the final cap check skips the second pair and cap markers; touching the switch and raising the cap lets the same worker write again", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();
@@ -2846,7 +2848,7 @@ describe("flair#3405 — admission and expiry", () => {
     }
   });
 
-  test("T4 a transient temp key is counted and the worker establishes paired output with a temporary key present", async () => {
+  test("T4 a worker establishes paired output with a transient temp key present", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();
