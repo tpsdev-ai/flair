@@ -2253,7 +2253,7 @@ describe("flair#3405 — the switch window", () => {
       await _searchTraceFlushForTests();
       expect(listOrNull(join(root, SEARCH_TRACE_DIR))).toBeNull();
     }
-    // A window wider than the age of the switch admits the same record.
+    // The same switch age under a wider window admits the same record.
     delMarkerFiles();
     enableAt("400");
     const session = traceSession("wide window query")!;
@@ -2292,7 +2292,7 @@ describe("flair#3405 — the total threshold", () => {
     return collectStderr(() => _searchTraceFlushForTests());
   }
 
-  test("T2 a total at or over the threshold refuses a new session with one line, no key, no output and no marker", async () => {
+  test("T2 a total at or over the threshold refuses a worker awaiting admission with one line, no key, no output and no marker", async () => {
     const dir = setup();
     seedFile(dir, "other-worker.jsonl", 200);
     process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV] = "200";
@@ -2331,7 +2331,7 @@ describe("flair#3405 — the total threshold", () => {
     expect(readdirSync(dir)).toContain(SEARCH_TRACE_KEY_FILE);
   });
 
-  test("T2 under the threshold a session writes as today", async () => {
+  test("T2 under the threshold a worker awaiting admission writes as today", async () => {
     const dir = setup();
     seedFile(dir, "other-worker.jsonl", 100);
     process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV] = "1000";
@@ -2437,7 +2437,7 @@ describe("flair#3405 — admission and expiry", () => {
     return files;
   }
 
-  test("T1 a pre-admission listing, child lstat or switch failure stops the worker with one stderr line and no marker", async () => {
+  test("T1 a non-absence failure during a pre-admission flush stops the worker with one stderr line and no marker", async () => {
     const dir = atThreshold();
     const before = snapshot(dir);
     const cases: Array<[string, any]> = [
@@ -2550,7 +2550,8 @@ describe("flair#3405 — admission and expiry", () => {
       _setSearchTraceFsForTests({
         readdir: (path) => {
           const names = readdirSync(path);
-          // The switch expires after the sum, before the post-scan window check.
+          // The switch expires during directory enumeration, before the
+          // post-scan window check.
           nowMs += 200 * HOUR;
           return names;
         },
@@ -2625,7 +2626,7 @@ describe("flair#3405 — admission and expiry", () => {
     const dir = join(root, SEARCH_TRACE_DIR);
 
     // Measure one entry with a roomy cap, then start over with a cap between one
-    // and two entries so the second entry reaches the cap check.
+    // and two entries so the second pair and the cap markers are skipped.
     const probe = traceSession("probe query")!;
     probe.record({ returned: ["probe"], abstained: false, guarded: false });
     await _searchTraceFlushForTests();
@@ -2845,7 +2846,7 @@ describe("flair#3405 — admission and expiry", () => {
     }
   });
 
-  test("T4 a transient temp key is counted and the worker still writes both files of a pair", async () => {
+  test("T4 a transient temp key is counted and the worker establishes paired output with a temporary key present", async () => {
     process.env.FLAIR_SEARCH_TRACE = "1";
     _resetSearchTraceForTests();
     marker();

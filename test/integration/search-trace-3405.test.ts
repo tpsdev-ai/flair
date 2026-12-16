@@ -227,7 +227,8 @@ beforeAll(async () => {
     serverEnv: {
       FLAIR_SEARCH_TRACE: "1",
       FLAIR_RETRIEVAL_MODE: "bm25-only",
-      // Short enough for the window cases below to expire or future-date the switch.
+      // The one-hour setting controls age expiry; the future tolerance is
+      // independent.
       FLAIR_SEARCH_TRACE_WINDOW_HOURS: "1",
     },
   });
@@ -342,7 +343,8 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(listTraceDir()).toContain("hmac-key");
 
     // A switch outside its window is identical to OFF: the same decoded response
-    // text for this fixture and no new line, both for an expired time and for one set ahead.
+    // text for this fixture and no additional complete ordinary line, both for
+    // an expired time and for one set ahead.
     const switchPath = join(harper.installDir, MARKER);
     await flushTrace();
     const writtenLines = realLines().length;

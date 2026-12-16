@@ -6,8 +6,8 @@ ids the caller received. It is a recall-evaluation aid, off by default. Only
 non-admin, agent-scoped searches with non-empty query text are traced; buffered
 entries can be dropped.
 
-A line holds ids, filters and a keyed hash of the query. The query text goes to
-a separate file, truncated at the embedding input limit.
+An ordinary line entry holds ids, filters and a keyed hash of the query. The
+query text goes to a separate file, truncated at the embedding input limit.
 
 ## Enabling
 
@@ -22,8 +22,7 @@ recorded, and when entries are flushed. Removing it stops records without a
 restart; a session that is still running records again if the switch comes back
 inside the window. The writer never creates, changes or removes the switch.
 
-`<dataDir>` is the instance data directory: `$ROOTPATH`, trimmed, when the
-result is not empty, otherwise `~/.flair/data`.
+`<dataDir>` is the instance data directory.
 
 ## What is written, and where
 
@@ -32,8 +31,9 @@ Under `<dataDir>/search-trace/`:
 - up to one line file per worker thread, holding ids, filters and metadata;
   ordinary line records omit the query field, and filters can repeat query
   text;
-- up to one query file per worker thread; an entry holds a possibly truncated
-  prefix of the query text and the keyed hash of the full query;
+- up to one query file per worker thread; an ordinary query entry holds a
+  possibly truncated prefix of the query text and the keyed hash of the full
+  query;
 - the key file, `hmac-key`, 32 bytes, shared by all workers.
 
 Files are created owner-only (0600, directory 0700, subject to umask). Output
@@ -50,7 +50,7 @@ modification time, or as soon as that time is more than five minutes ahead of
 the clock. A value that is not a positive safe integer of hours means the
 default.
 
-A switch exactly 168 hours old is still inside the window, and so is one
+A switch exactly the configured age is still inside the window, and so is one
 exactly five minutes ahead; past either endpoint it is absent. The window is
 checked when a pair is admitted; a pair already admitted may finish.
 
@@ -61,11 +61,12 @@ running the trace, so a touch is all it takes to extend a capture.
 
 ## The limits
 
-Two settings, read from the Flair process's environment, bound the trace:
+The per-file limit applies to entry bytes. If the next entry would exceed
+either limit and the switch remains active, the worker stops. Terminal markers
+are best effort and may exceed the limit. A refusal can interrupt marker
+writing.
 
-- `FLAIR_SEARCH_TRACE_MAX_BYTES` — the per-file limit, default 64 MiB. A worker
-  stops when the next entry would exceed a limit and attempts a terminal marker
-  in each output (best effort).
+- `FLAIR_SEARCH_TRACE_MAX_BYTES` — the per-file limit, default 64 MiB.
 - `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` — the total threshold for admitting a
   worker awaiting admission, default 2 GiB.
 

@@ -14,8 +14,9 @@
  * directory before its first write. It is admitted when the sum is below
  * `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` and the window check after the sum
  * succeeds; a direct child that is not a regular file is refused. A refusal at
- * admission creates no key and no output. An I/O failure during a pre-admission
- * flush stops the worker with one stderr line and no marker. An interrupted
+ * admission creates no key and no output. A non-absence failure during a
+ * pre-admission flush stops the worker with one stderr line and no marker. An
+ * interrupted
  * admission can retry; after admission the total is not checked again.
  *
  * One line file and one query-text file per worker thread live under
@@ -23,11 +24,13 @@
  * omits the query field; the query text goes to the separate query file, keyed
  * by the same `qh`.
  *
- * The writer checks both files against an entry-byte cap before admitting a
- * pair. A terminal marker may exceed that cap. Appends run synchronously in a
- * deferred callback, and `record()` only checks the marker and queues the
- * entry: the initiating search does not await its own writes, though that
- * deferred synchronous work can still occupy the worker. A full buffer counts
+ * The per-file limit applies to entry bytes. If the next entry would exceed
+ * either limit and the switch remains active, the worker stops. Terminal
+ * markers are best effort and may exceed the limit. A refusal can interrupt
+ * marker writing. Appends run synchronously in a deferred callback, and
+ * `record()` only checks the marker and queues the entry: the initiating search
+ * does not await its own writes, though that deferred synchronous work can
+ * still occupy the worker. A full buffer counts
  * dropped entries. Reporting the count requires tracing to remain enabled,
  * sufficient space and a successful write.
  * A refusal stops this writer. The key and earlier entries can remain.
@@ -809,10 +812,9 @@ async function flush(w: TraceWriter): Promise<void> {
 
 async function flushOnce(w: TraceWriter): Promise<void> {
   const cap = maxBytes();
-  // A worker awaiting admission is admitted only while the directory is under
-  // the total threshold. The sum and the window check run before the key is
-  // created, so a refusal or an absent switch creates no key and no output.
-  // Once admitted, neither check is repeated.
+  // A worker is admitted when its scan reports a total below the threshold and
+  // the following window check succeeds. Admission refusal creates no key or
+  // output. Successful admission ends total checks. Window checks continue.
   if (!w.admitted) {
     if (traceDirTotalBytes(w) >= maxTotalBytes()) {
       throw new SearchTraceRefusal(traceDirPath(), "the trace total byte threshold is reached");
@@ -887,9 +889,9 @@ function failWrite(w: TraceWriter): void {
   w.stopped = true;
   w.pending.length = 0;
   w.dropped = 0;
-  // A failure before admission stops the worker with one stderr line and no
-  // marker, like a threshold refusal. The directory may already exist because
-  // this flush created it.
+  // A non-absence failure during a pre-admission flush stops the worker with
+  // one stderr line and no marker, like a threshold refusal. The directory may
+  // already exist because this flush created it.
   if (!w.admitted) {
     const dir = traceDirPath();
     process.stderr.write(

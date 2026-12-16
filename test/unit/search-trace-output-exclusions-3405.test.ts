@@ -188,7 +188,7 @@ function expectNoRawKeyMaterial(buffer: Buffer): void {
 }
 
 describe("flair#3405 — other outputs carry no trace material", () => {
-  test("the backup archive carries no trace path, key bytes or query text, and holds the records", async () => {
+  test("the backup archive carries no trace path, key bytes or query text, and holds the memory record and the agents and souls arrays", async () => {
     const passFile = join(home, "admin-pass");
     writeFileSync(passFile, "test-pass", { mode: 0o600 });
     const output = join(home, "backup-trace.json");
