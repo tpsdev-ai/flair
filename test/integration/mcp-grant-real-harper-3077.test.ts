@@ -407,7 +407,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     const NEW_KEY = "replacement-public-key";
     // Recorded after the request completes: the forwarded delete's actual HTTP
     // status and a parsed clone of its body.
-    const deletes: Array<{ sql: string; status: number; deleted: string[]; skipped: string[] }> = [];
+    const deletes: Array<{ sql: string; status: number; body: unknown }> = [];
     const swapThenForward = (async (url: any, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? "{}"));
       if (body.operation === "sql" && isDeleteCall(body)) {
@@ -420,13 +420,9 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
       }
       const res = await fetch(url, init);
       if (isDeleteCall(body)) {
-        const parsed = await res.clone().json().catch(() => null);
-        deletes.push({
-          sql: String(body.sql ?? ""),
-          status: res.status,
-          deleted: parsed?.deleted_hashes ?? [],
-          skipped: parsed?.skipped_hashes ?? [],
-        });
+        // A parse failure stays a failure: this observer substitutes nothing.
+        const parsed: unknown = await res.clone().json();
+        deletes.push({ sql: String(body.sql ?? ""), status: res.status, body: parsed });
       }
       return res;
     }) as typeof fetch;
@@ -457,8 +453,13 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     expect(existsSync(join(keysDir, `${client}.pub`))).toBe(true);
     expect(deletes).toHaveLength(1);
     expect(deletes[0].status).toBe(200);
-    expect(deletes[0].deleted).toEqual([]);
-    expect(deletes[0].skipped).toEqual([]);
+    const deleteBody = deletes[0].body as Record<string, unknown> | null;
+    expect(deleteBody).not.toBeNull();
+    expect(Array.isArray(deleteBody!.deleted_hashes)).toBe(true);
+    expect(deleteBody!.deleted_hashes).toEqual([]);
+    expect(Array.isArray(deleteBody!.skipped_hashes)).toBe(true);
+    expect(deleteBody!.skipped_hashes).toEqual([]);
+    expect(Object.keys(deleteBody!)).not.toContain("error");
     const insertedKey = readFileSync(join(keysDir, `${client}.pub`)).toString("base64url");
     expect(deletes[0].sql).toContain(`id = '${client}'`);
     expect(deletes[0].sql).toContain(`publicKey = '${insertedKey}'`);

@@ -1,12 +1,35 @@
 // flair#3199 item 4: `keys prune --apply` refuses a keys directory, or an
 // ancestor on its real path, that another user could replace, before anything
 // moves. A run with nothing eligible to move does not perform the check.
-import { test, expect } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
+import { mock, test, expect } from "bun:test";
+import * as realFs from "node:fs";
+import type { Stats } from "node:fs";
 import { join } from "node:path";
-import { applyKeyPrune, resolvePruneKeysDir, program } from "../../src/cli.ts";
-import { PRUNED_DIR_NAME } from "../../src/doctor-client.ts";
-import { tempDir } from "../helpers/temp-dir.ts";
+
+/** Every directory the key scanner passed to `readdirSync`. */
+const scannedDirs: string[] = [];
+const realReaddirSync = realFs.readdirSync;
+mock.module("node:fs", () => ({
+  ...realFs,
+  readdirSync: ((...args: Parameters<typeof realFs.readdirSync>) => {
+    scannedDirs.push(String(args[0]));
+    return realReaddirSync(...args);
+  }) as typeof realFs.readdirSync,
+}));
+
+const { applyKeyPrune, resolvePruneKeysDir, program } = await import("../../src/cli.ts");
+const { PRUNED_DIR_NAME } = await import("../../src/doctor-client.ts");
+const {
+  chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync,
+} = realFs;
+import { tempDir as scratchDir } from "../helpers/temp-dir.ts";
+
+/** A scratch directory with its real path resolved, so a test host whose temp
+ *  directory is reached through a symlink (macOS `/var` -> `/private/var`)
+ *  builds fixture paths the code under test can compare by string. */
+function tempDir(prefix: string): string {
+  return realpathSync(scratchDir(prefix));
+}
 
 const NAME = "stale-agent.key";
 const ENTRIES = [{ name: NAME, class: "stale" as const, reason: "fixture" }];
@@ -48,12 +71,14 @@ test.skipIf(process.platform === "win32")("a group-writable keys directory refus
   const root = tempDir("keys-prune-dir-group-");
   const keysDir = keysDirIn(root);
   chmodSync(keysDir, 0o770);
+  const before = modesOf([keysDir, root]);
   let message = "";
   try {
     applyKeyPrune(keysDir, ENTRIES, STAMP);
   } catch (error) {
     message = (error as Error).message;
   }
+  expect(modesOf([keysDir, root])).toEqual(before);
   expect(message).toContain(keysDir);
   expect(message).toContain("chmod go-w");
   expect(message).toContain("nothing was moved");
@@ -65,12 +90,14 @@ test.skipIf(process.platform === "win32")("an other-writable keys directory refu
   const root = tempDir("keys-prune-dir-other-");
   const keysDir = keysDirIn(root);
   chmodSync(keysDir, 0o703);
+  const before = modesOf([keysDir, root]);
   let message = "";
   try {
     applyKeyPrune(keysDir, ENTRIES, STAMP);
   } catch (error) {
     message = (error as Error).message;
   }
+  expect(modesOf([keysDir, root])).toEqual(before);
   expect(message).toContain(keysDir);
   expect(message).toContain("chmod go-w");
   expect(existsSync(join(keysDir, NAME))).toBe(true);
@@ -100,8 +127,8 @@ test.skipIf(process.platform === "win32")("a symlinked keys directory refuses an
 
 // ─── C1: a symlinked keys directory written through any spelling (P1) ────────
 
-test.skipIf(process.platform === "win32")("a symlinked keys directory written as link/, link//, link/. or link/./ is refused and moves nothing", () => {
-  for (const spelling of ["", "/", "/.", "/./"]) {
+test.skipIf(process.platform === "win32")("a symlinked keys directory written as link, link/, link//, link/. or link/./ is refused and moves nothing (covers the enumerated spellings)", () => {
+  for (const spelling of ["", "/", "//", "/.", "/./"]) {
     const root = tempDir("keys-prune-link-spelling-");
     const real = join(root, "real");
     mkdirSync(real, { mode: 0o700 });
@@ -210,6 +237,26 @@ test.skipIf(process.platform === "win32")("`keys prune --apply` prints the canon
   expect(readdirSync(join(canonical, PRUNED_DIR_NAME, archived[0]))).toContain(NAME);
 });
 
+test.skipIf(process.platform === "win32")("`keys prune --apply` scans the canonical directory when the written path has a symlinked parent", async () => {
+  const { written, canonical } = symlinkedParentLayout();
+  scannedDirs.length = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ error: "unknown_agent" }), {
+    status: 404,
+    headers: { "Content-Type": "application/json" },
+  })) as typeof fetch;
+  const realLog = console.log;
+  console.log = () => {};
+  try {
+    await program.parseAsync(["keys", "prune", "--apply", "--keys-dir", written, "--instance", "http://127.0.0.1:19926"], { from: "user" });
+  } finally {
+    console.log = realLog;
+    globalThis.fetch = realFetch;
+  }
+  expect(scannedDirs).not.toContain(written);
+  expect(scannedDirs.filter((dir) => dir === canonical).length).toBeGreaterThan(0);
+});
+
 test.skipIf(process.platform === "win32")("a keys directory written as . or ending in .. is refused and nothing moves", () => {
   const root = tempDir("keys-prune-dot-");
   writeFileSync(join(root, NAME), Buffer.alloc(32, 3), { mode: 0o600 });
@@ -300,6 +347,7 @@ test.skipIf(process.platform === "win32")("a non-root foreign-owned ancestor is 
   }
   expect(message).toContain(`${ancestor} is an ancestor of the keys directory and is not owned`);
   expect(message).toContain("not owned by the current user or root");
+  expect(message).toContain("choose a keys directory under a parent this user owns");
   expect(message).toContain("nothing was moved");
   expect(existsSync(join(keysDir, NAME))).toBe(true);
   expect(existsSync(join(keysDir, PRUNED_DIR_NAME))).toBe(false);

@@ -125,6 +125,9 @@ test("a public key with an outside-alphabet character refuses before any delete 
   expect(message).toContain(`its publicKey is 'x' OR '1'='1'`);
   expect(message).toContain("only if the row's id is 'client-race'");
   expect(message).toContain(`and its publicKey is 'x' OR '1'='1'`);
+  expect(message).toContain("`flair agent remove client-race --ops-port 19925 --keep-keys`");
+  expect(message).toContain("http://127.0.0.1:19925/");
+  expect(message).toContain(`once the Agent row is gone, remove only this grant's key files at ${join(keysDir, "client-race.key")} and ${join(keysDir, "client-race.pub")}`);
   expect(message).toContain("--keep-keys");
   expect(message).toContain("read the Agent row through this grant's operations endpoint");
   expect(deleteCalls(calls)).toEqual([]);
@@ -146,6 +149,9 @@ test("a public key with an outside-alphabet character and no quote is refused th
   expect(message).toContain("its publicKey is 'AAAA+BBB'");
   expect(message).toContain("only if the row's id is 'client-race'");
   expect(message).toContain("and its publicKey is 'AAAA+BBB'");
+  expect(message).toContain("`flair agent remove client-race --ops-port 19925 --keep-keys`");
+  expect(message).toContain("http://127.0.0.1:19925/");
+  expect(message).toContain(`once the Agent row is gone, remove only this grant's key files at ${join(keysDir, "client-race.key")} and ${join(keysDir, "client-race.pub")}`);
   expect(message).toContain("--keep-keys");
   expect(deleteCalls(calls)).toEqual([]);
   expect(existsSync(join(keysDir, "client-race.key"))).toBe(true);
