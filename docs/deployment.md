@@ -212,6 +212,10 @@ All configuration lives in `~/.flair/`:
 └── backups/             # flair backup output
 ```
 
+The opt-in search trace writes under `data/search-trace/` and is switched on by
+`data/search-trace.on`; see [search-trace.md](search-trace.md) for the window,
+the limits and how to remove it.
+
 ### Key config options (`~/.flair/config.yaml`)
 
 Flair reads four top-level keys from this file: `port`, `opsPort`, `opsBind`, and `httpBind`. `flair init` rewrites the file with those keys and drops anything else, including a `clustering:` or `logging:` block and any embedding-model key. Embedding threads, GPU layers, and the model directory are environment variables in the table below, not keys in this file.

@@ -19,6 +19,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -38,6 +39,8 @@ import {
   SEARCH_TRACE_DIR,
   SEARCH_TRACE_KEY_FILE,
   SEARCH_TRACE_MARKER,
+  SEARCH_TRACE_MAX_TOTAL_BYTES_ENV,
+  SEARCH_TRACE_WINDOW_HOURS_ENV,
   startSearchTrace,
 } from "../../resources/search-trace";
 
@@ -134,6 +137,8 @@ beforeEach(() => {
   process.env.ROOTPATH = root;
   delete process.env.FLAIR_SEARCH_TRACE;
   delete process.env.FLAIR_SEARCH_TRACE_MAX_BYTES;
+  delete process.env[SEARCH_TRACE_WINDOW_HOURS_ENV];
+  delete process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV];
   _setSearchTraceWriteForTests(null);
   _resetSearchTraceForTests();
 });
@@ -146,6 +151,8 @@ afterEach(() => {
   delete process.env.ROOTPATH;
   delete process.env.FLAIR_SEARCH_TRACE;
   delete process.env.FLAIR_SEARCH_TRACE_MAX_BYTES;
+  delete process.env[SEARCH_TRACE_WINDOW_HOURS_ENV];
+  delete process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV];
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -1648,5 +1655,215 @@ describe("flair#3405 — descriptors, diagnostics and the directory race", () =>
 
     expectRefusal(stderr, join(root, SEARCH_TRACE_DIR), "link and owner checks unavailable on this platform");
     expect(_searchTraceStatsForTests().refused).toBe(true);
+  });
+});
+
+describe("flair#3405 — the switch window", () => {
+  const HOUR = 60 * 60 * 1000;
+
+  function enableAt(hours?: string): void {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    if (hours !== undefined) process.env[SEARCH_TRACE_WINDOW_HOURS_ENV] = hours;
+    _resetSearchTraceForTests();
+    marker();
+  }
+
+  function setSwitchTime(ms: number): void {
+    const when = new Date(ms);
+    utimesSync(join(root, SEARCH_TRACE_MARKER), when, when);
+  }
+
+  function switchStat() {
+    return lstatSync(join(root, SEARCH_TRACE_MARKER));
+  }
+
+  test("T1 an expired switch writes nothing, keeps the worker running and leaves the switch alone; touching it re-opens the window", async () => {
+    enableAt("168");
+    const session = traceSession("expired window query")!;
+    // The session existed while the window was open; the window then closes.
+    setSwitchTime(Date.now() - 8 * 24 * HOUR);
+    const before = switchStat();
+    session.record({ returned: ["expired"], abstained: false, guarded: false });
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    expect(stderr).toEqual([]);
+    expect(listOrNull(join(root, SEARCH_TRACE_DIR))).toBeNull();
+    const stats = _searchTraceStatsForTests();
+    expect(stats.stopped).toBe(false);
+    expect(stats.refused).toBe(false);
+    expect(stats.pending).toBe(0);
+    // The writer never modifies or removes the switch.
+    expect(switchStat().mtimeMs).toBe(before.mtimeMs);
+
+    // Touching the switch re-opens the window for the same running worker.
+    setSwitchTime(Date.now());
+    session.record({ returned: ["reopened"], abstained: false, guarded: false });
+    await _searchTraceFlushForTests();
+    const paths = _searchTracePathsForTests();
+    const lines = parseLines(paths.linePath).filter((l) => l.kind === undefined);
+    expect(lines.length).toBe(1);
+    expect(lines[0].returned).toEqual(["reopened"]);
+    expect(_searchTraceStatsForTests().stopped).toBe(false);
+  });
+
+  test("T1 a switch one hour in the future writes nothing", async () => {
+    enableAt();
+    const session = traceSession("future window query")!;
+    setSwitchTime(Date.now() + HOUR);
+    session.record({ returned: ["future"], abstained: false, guarded: false });
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    expect(stderr).toEqual([]);
+    expect(listOrNull(join(root, SEARCH_TRACE_DIR))).toBeNull();
+    expect(_searchTraceStatsForTests().stopped).toBe(false);
+    expect(_searchTraceStatsForTests().pending).toBe(0);
+  });
+
+  test("T1 a non-positive or non-numeric window value means the default", async () => {
+    for (const value of ["0", "-4", "soon"]) {
+      delMarkerFiles();
+      enableAt(value);
+      const session = traceSession(`default window ${value}`)!;
+      setSwitchTime(Date.now() - 8 * 24 * HOUR);
+      session.record({ returned: ["default"], abstained: false, guarded: false });
+      await _searchTraceFlushForTests();
+      expect(listOrNull(join(root, SEARCH_TRACE_DIR))).toBeNull();
+    }
+    // A window wider than the age of the switch admits the same record.
+    delMarkerFiles();
+    enableAt("400");
+    const session = traceSession("wide window query")!;
+    setSwitchTime(Date.now() - 8 * 24 * HOUR);
+    session.record({ returned: ["wide"], abstained: false, guarded: false });
+    await _searchTraceFlushForTests();
+    expect(parseLines(_searchTracePathsForTests().linePath).length).toBe(1);
+  });
+
+  /** Reset the writer and remove this iteration's trace files. */
+  function delMarkerFiles(): void {
+    _resetSearchTraceForTests();
+    rmSync(join(root, SEARCH_TRACE_DIR), { recursive: true, force: true });
+    rmSync(join(root, SEARCH_TRACE_MARKER), { force: true });
+  }
+});
+
+describe("flair#3405 — the total threshold", () => {
+  function setup(): string {
+    process.env.FLAIR_SEARCH_TRACE = "1";
+    _resetSearchTraceForTests();
+    marker();
+    const dir = join(root, SEARCH_TRACE_DIR);
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o700);
+    return dir;
+  }
+
+  function seedFile(dir: string, name: string, bytes: number): void {
+    writeFileSync(join(dir, name), Buffer.alloc(bytes, "s"), { mode: 0o600 });
+  }
+
+  async function writeOne(q: string): Promise<string[]> {
+    const session = traceSession(q)!;
+    session.record({ returned: ["x"], abstained: false, guarded: false });
+    return collectStderr(() => _searchTraceFlushForTests());
+  }
+
+  test("T2 a total at or over the threshold refuses a new session with one line, no key, no output and no marker", async () => {
+    const dir = setup();
+    seedFile(dir, "other-worker.jsonl", 200);
+    process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV] = "200";
+    const session = traceSession("total threshold query")!;
+    session.record({ returned: ["a"], abstained: false, guarded: false });
+    const stderr = await collectStderr(() => _searchTraceFlushForTests());
+
+    expectRefusal(stderr, dir, "the trace total byte threshold is reached");
+    expect(stderr.join("\n")).not.toContain("total threshold query");
+    expect(readdirSync(dir)).toEqual(["other-worker.jsonl"]);
+    const stats = _searchTraceStatsForTests();
+    expect(stats.refused).toBe(true);
+    expect(stats.stopped).toBe(true);
+
+    // Latched: a later record in this worker writes nothing at all.
+    session.record({ returned: ["b"], abstained: false, guarded: false });
+    const later = await collectStderr(() => _searchTraceFlushForTests());
+    expect(later).toEqual([]);
+    expect(readdirSync(dir)).toEqual(["other-worker.jsonl"]);
+  });
+
+  test("T2 under the threshold a session writes as today", async () => {
+    const dir = setup();
+    seedFile(dir, "other-worker.jsonl", 100);
+    process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV] = "1000";
+    const stderr = await writeOne("under threshold query");
+
+    expect(stderr).toEqual([]);
+    expect(readdirSync(dir)).toContain(SEARCH_TRACE_KEY_FILE);
+    expect(parseLines(_searchTracePathsForTests().linePath).length).toBe(1);
+  });
+
+  test("T2 a transient temp key counts toward the sum and is not refused as a file", async () => {
+    const dir = setup();
+    const tempName = `${SEARCH_TRACE_KEY_FILE}.${process.pid}.999999.tmp`;
+    seedFile(dir, tempName, 120);
+    seedFile(dir, "other-worker.jsonl", 100);
+    process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV] = "200";
+    const stderr = await writeOne("temp key counted query");
+
+    expectRefusal(stderr, dir, "the trace total byte threshold is reached");
+    expect(readdirSync(dir).sort()).toEqual([tempName, "other-worker.jsonl"].sort());
+
+    // The same file under a threshold that leaves room is accepted.
+    _resetSearchTraceForTests();
+    process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV] = "1000";
+    const accepted = await writeOne("temp key accepted query");
+    expect(accepted).toEqual([]);
+    expect(readdirSync(dir)).toContain(tempName);
+  });
+
+  test("T2 a non-regular child of the trace directory is refused", async () => {
+    const dir = setup();
+    writeFileSync(join(root, "outside.txt"), "outside\n");
+    symlinkSync(join(root, "outside.txt"), join(dir, "linked.jsonl"));
+    const stderr = await writeOne("symlink child query");
+
+    expectRefusal(stderr, join(dir, "linked.jsonl"), "every entry in the trace directory must be a regular file");
+    expect(_searchTraceStatsForTests().refused).toBe(true);
+
+    rmSync(join(dir, "linked.jsonl"));
+    mkdirSync(join(dir, "subdir"), { mode: 0o700 });
+    _resetSearchTraceForTests();
+    const second = await writeOne("subdir child query");
+    expectRefusal(second, join(dir, "subdir"), "every entry in the trace directory must be a regular file");
+  });
+
+  test("T3 a worker whose files are already open keeps writing past a threshold another file crossed, up to its per-file cap", async () => {
+    const dir = setup();
+    const cap = 2000;
+    process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = String(cap);
+    const session = traceSession("open output query")!;
+    session.record({ returned: ["first"], abstained: false, guarded: false });
+    await _searchTraceFlushForTests();
+    const paths = _searchTracePathsForTests();
+    expect(parseLines(paths.linePath).length).toBe(1);
+
+    // Another worker's files push the directory over a much lower threshold.
+    seedFile(dir, "other-worker.jsonl", 5000);
+    process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV] = "1";
+
+    let writes = 0;
+    while (!_searchTraceStatsForTests().stopped && writes < 20) {
+      session.record({ returned: [`more-${writes}`], abstained: false, guarded: false });
+      const stderr = await collectStderr(() => _searchTraceFlushForTests());
+      expect(stderr).toEqual([]);
+      writes += 1;
+    }
+
+    const lines = parseLines(paths.linePath);
+    const real = lines.filter((l) => l.kind === undefined);
+    expect(real.length).toBeGreaterThan(1);
+    // It stopped at the per-file cap, with one marker line, not at the total.
+    expect(_searchTraceStatsForTests().stopped).toBe(true);
+    expect(lines.some((l) => l.kind === "cap")).toBe(true);
+    expect(Buffer.byteLength(readOrNull(paths.linePath) ?? "")).toBeLessThan(cap + 200);
   });
 });

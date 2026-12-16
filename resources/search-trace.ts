@@ -4,7 +4,16 @@
  * Availability: `FLAIR_SEARCH_TRACE=1` and a `search-trace.on` marker in the
  * instance data directory. The marker is checked when a session starts, on
  * every `record()`, and before each line/query pair is appended, so removing
- * it disables new records in that worker without a restart.
+ * it disables new records in that worker without a restart. The marker opens a
+ * window: it counts as absent when its `lstat` time is more than
+ * `FLAIR_SEARCH_TRACE_WINDOW_HOURS` old, or later than the current time by
+ * more than five minutes. Touching the file re-opens the window for workers
+ * that are still running, and the writer never modifies it.
+ *
+ * A worker that has not created its output files yet sums the sizes of the
+ * regular files in the trace directory before it writes, and refuses when the
+ * sum is at or over `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES`. A refusal stops that
+ * worker before it creates a key or an output file.
  *
  * One line file and one query-text file per worker thread live under
  * `<dataDir>/search-trace/`. The line file holds ids, filters and metadata and
@@ -32,6 +41,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readSync,
   unlinkSync,
   writeSync,
@@ -47,12 +57,25 @@ export const SEARCH_TRACE_MARKER = "search-trace.on";
 export const SEARCH_TRACE_DIR = "search-trace";
 export const SEARCH_TRACE_KEY_FILE = "hmac-key";
 export const SEARCH_TRACE_MAX_BYTES_ENV = "FLAIR_SEARCH_TRACE_MAX_BYTES";
+export const SEARCH_TRACE_WINDOW_HOURS_ENV = "FLAIR_SEARCH_TRACE_WINDOW_HOURS";
+export const SEARCH_TRACE_MAX_TOTAL_BYTES_ENV = "FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES";
 /** Query text is truncated where the embedding input is truncated. */
 export const QUERY_TEXT_MAX_CHARS = 8000;
 /** Bounded in-memory buffer, in lines, per worker. */
 export const SEARCH_TRACE_BUFFER_MAX = 1000;
 /** Default entry-byte cap per file. */
 export const SEARCH_TRACE_DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
+/** Default lifetime of the switch, in hours. */
+export const SEARCH_TRACE_DEFAULT_WINDOW_HOURS = 168;
+/**
+ * Default total of the files in the trace directory below which a new worker is
+ * admitted: 2 GiB, the default per-file cap times 32. A worker admitted while
+ * the total is under it adds at most two files of the per-file cap, so on a
+ * cold start the directory stays under this plus 128 MiB per worker.
+ */
+export const SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
+/** A switch whose time is this far ahead of the clock counts as absent. */
+const FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 export interface TraceLegEntry {
   id: string;
@@ -204,7 +227,21 @@ function markerPresent(): boolean {
   if (!st.isFile()) {
     throw new SearchTraceRefusal(path, "the switch file must be a regular file");
   }
-  return true;
+  return switchInWindow(st);
+}
+
+/** A window setting that is not a positive number means the default. */
+function windowMs(): number {
+  const raw = Number(process.env[SEARCH_TRACE_WINDOW_HOURS_ENV]);
+  const hours = Number.isFinite(raw) && raw > 0 ? raw : SEARCH_TRACE_DEFAULT_WINDOW_HOURS;
+  return hours * 60 * 60 * 1000;
+}
+
+/** An expired or future-dated switch reads as absent, before any write. */
+function switchInWindow(st: Stats): boolean {
+  const now = Date.now();
+  if (st.mtimeMs > now + FUTURE_SKEW_MS) return false;
+  return now - st.mtimeMs <= windowMs();
 }
 
 /**
@@ -296,6 +333,50 @@ function maxBytes(): number {
   return Number.isFinite(raw) && raw > 0
     ? Math.floor(raw)
     : SEARCH_TRACE_DEFAULT_MAX_BYTES;
+}
+
+function maxTotalBytes(): number {
+  const raw = Number(process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV]);
+  return Number.isFinite(raw) && raw > 0
+    ? Math.floor(raw)
+    : SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES;
+}
+
+/**
+ * Total size of the regular files directly in the trace directory. A link, a
+ * directory or any other child is refused: the sum cannot be trusted, and a
+ * path the writer does not understand is never counted as zero. The worker's
+ * own output and key paths are left to the checks that open them, so their
+ * refusal names the rule that applies.
+ */
+function traceDirTotalBytes(w: TraceWriter): number {
+  const dir = traceDirPath();
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return 0;
+    throw err;
+  }
+  const ownPaths = new Set([w.linePath, w.queryPath, join(dir, SEARCH_TRACE_KEY_FILE)]);
+  let total = 0;
+  for (const name of names) {
+    const childPath = join(dir, name);
+    let st: Stats;
+    try {
+      st = lstatSync(childPath);
+    } catch (err: any) {
+      // The file vanished between the listing and the lstat: nothing to count.
+      if (err?.code === "ENOENT") continue;
+      throw err;
+    }
+    if (!st.isFile()) {
+      if (ownPaths.has(childPath)) continue;
+      throw new SearchTraceRefusal(childPath, "every entry in the trace directory must be a regular file");
+    }
+    total += st.size;
+  }
+  return total;
 }
 
 function getWriter(): TraceWriter {
@@ -650,6 +731,13 @@ async function flush(w: TraceWriter): Promise<void> {
 
 async function flushOnce(w: TraceWriter): Promise<void> {
   const cap = maxBytes();
+  // A worker that has not opened its outputs yet is admitted only while the
+  // directory is under the total threshold. The check runs before the key is
+  // created, so a refusal leaves no file behind, and it is not repeated for a
+  // worker that already has files open.
+  if (!w.lineCreated && !w.queryCreated && traceDirTotalBytes(w) >= maxTotalBytes()) {
+    throw new SearchTraceRefusal(traceDirPath(), "the trace total byte threshold is reached");
+  }
   const key = ensureKey(w);
 
   const batch = w.pending.splice(0, w.pending.length);

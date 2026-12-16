@@ -1,7 +1,11 @@
 /**
  * flair#3405 — the CLI backup and export, run with local fixture responses, and
- * the migration snapshot and export helpers, run with trace files present in the
- * data directory, carry no trace path and no key bytes.
+ * the migration snapshot and export helpers, run with the trace active in the
+ * data directory, carry no trace path, no key bytes, no query text and no
+ * transient key bytes.
+ *
+ * Each case also asserts that its own output carries the ordinary records it
+ * should, so an empty or unreadable output cannot pass the exclusion checks.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -17,6 +21,7 @@ import {
   _resetSearchTraceForTests,
   _searchTraceFlushForTests,
   SEARCH_TRACE_DIR,
+  SEARCH_TRACE_KEY_FILE,
   SEARCH_TRACE_MARKER,
   startSearchTrace,
 } from "../../resources/search-trace";
@@ -26,10 +31,16 @@ const CLI_PATH = join(ROOT, "dist", "cli.js");
 const EXPORT_PRELOAD = pathToFileURL(join(ROOT, "test", "fixtures", "export-fetch-1970.cjs")).href;
 const BACKUP_PRELOAD = pathToFileURL(join(ROOT, "test", "fixtures", "backup-fetch-trace-3405.cjs")).href;
 const AGENT = "agent-a";
+/** Query text seeded through the real writer; it may exist only in the query file. */
+const QUERY_SENTINEL = "trace-query-text-sentinel-3405-do-not-copy";
+/** Bytes of a transient `hmac-key.<pid>.<tid>.tmp` another worker left behind. */
+const TEMP_KEY_BYTES = Buffer.from("3405-TEMP-KEY-SENTINEL-32BYTES!!", "utf8");
 
 let home: string;
 let dataDir: string;
 let key: Buffer;
+const priorRootPath = process.env.ROOTPATH;
+const priorTrace = process.env.FLAIR_SEARCH_TRACE;
 
 interface RunResult { code: number | null; stdout: string; stderr: string }
 
@@ -63,7 +74,12 @@ function runCli(args: string[], preload: string, env: Record<string, string>): P
   });
 }
 
-function seedTraceWithRealWriter(): void {
+/**
+ * Run the real writer once, so the query file holds the sentinel and the key
+ * holds a value this suite can look for, then leave a transient temp key from
+ * a made-up worker beside them.
+ */
+async function seedTraceWithRealWriter(): Promise<void> {
   rmSync(dataDir, { recursive: true, force: true });
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   writeFileSync(join(dataDir, SEARCH_TRACE_MARKER), "", { mode: 0o600 });
@@ -71,39 +87,81 @@ function seedTraceWithRealWriter(): void {
   process.env.FLAIR_SEARCH_TRACE = "1";
   _resetSearchTraceForTests();
   const session = startSearchTrace({
-    path: "rest", agentId: AGENT, q: "trace-only query text", mode: "hybrid", filters: { limit: 5 },
+    path: "rest", agentId: AGENT, q: QUERY_SENTINEL, mode: "hybrid", filters: { limit: 5 },
   });
   expect(session).not.toBeNull();
   session!.record({ returned: ["memory-a"], abstained: false, guarded: false });
+  await _searchTraceFlushForTests();
+  _resetSearchTraceForTests();
+}
+
+/** The one seeded query entry, read back from the trace's own file. */
+function seededQueryTexts(): string[] {
+  const dir = join(dataDir, SEARCH_TRACE_DIR);
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".query.jsonl")) continue;
+    for (const raw of readFileSync(join(dir, name), "utf8").split("\n")) {
+      if (raw.trim() === "") continue;
+      const entry = JSON.parse(raw);
+      if (typeof entry.text === "string") out.push(entry.text);
+    }
+  }
+  return out;
 }
 
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "flair-trace-out-3405-"));
   dataDir = join(home, ".flair", "data");
-  seedTraceWithRealWriter();
-  await _searchTraceFlushForTests();
-  _resetSearchTraceForTests();
-  delete process.env.ROOTPATH;
-  delete process.env.FLAIR_SEARCH_TRACE;
-  key = readFileSync(join(dataDir, SEARCH_TRACE_DIR, "hmac-key"));
+  await seedTraceWithRealWriter();
+  // The trace stays active for the migration cases: the environment that turns
+  // it on is not cleared while they run.
+  key = readFileSync(join(dataDir, SEARCH_TRACE_DIR, SEARCH_TRACE_KEY_FILE));
   expect(key.length).toBe(32);
+  // The seeded trace really holds the sentinel query text.
+  expect(seededQueryTexts()).toContain(QUERY_SENTINEL);
+  writeFileSync(
+    join(dataDir, SEARCH_TRACE_DIR, `${SEARCH_TRACE_KEY_FILE}.${process.pid}.999999.tmp`),
+    TEMP_KEY_BYTES,
+    { mode: 0o600 },
+  );
   ensureCliBuild();
 }, 120_000);
 
 afterAll(() => {
   _resetSearchTraceForTests();
+  if (priorRootPath === undefined) delete process.env.ROOTPATH;
+  else process.env.ROOTPATH = priorRootPath;
+  if (priorTrace === undefined) delete process.env.FLAIR_SEARCH_TRACE;
+  else process.env.FLAIR_SEARCH_TRACE = priorTrace;
   rmSync(home, { recursive: true, force: true });
 });
 
-/** The trace path, the key in base64 and in hex must be absent from an output. */
+/**
+ * The trace directory name, the key in base64 and in hex, the seeded query
+ * text and the transient key bytes must be absent from an output.
+ */
 function expectNoTraceMaterial(text: string): void {
   expect(text).not.toContain(SEARCH_TRACE_DIR);
   expect(text).not.toContain(key.toString("base64"));
   expect(text).not.toContain(key.toString("hex"));
+  expect(text).not.toContain(QUERY_SENTINEL);
+  expect(text).not.toContain(TEMP_KEY_BYTES.toString("utf8"));
+  expect(text).not.toContain(TEMP_KEY_BYTES.toString("base64"));
+  expect(text).not.toContain(TEMP_KEY_BYTES.toString("hex"));
+}
+
+/** Every file directly in a produced directory, read as text. */
+function readDirFiles(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of readdirSync(dir)) {
+    out[name] = readFileSync(join(dir, name), "utf8");
+  }
+  return out;
 }
 
 describe("flair#3405 — other outputs carry no trace material", () => {
-  test("the backup archive carries no trace path or key bytes", async () => {
+  test("the backup archive carries no trace path, key bytes or query text, and holds the records", async () => {
     const passFile = join(home, "admin-pass");
     writeFileSync(passFile, "test-pass", { mode: 0o600 });
     const output = join(home, "backup-trace.json");
@@ -113,10 +171,13 @@ describe("flair#3405 — other outputs carry no trace material", () => {
     ], BACKUP_PRELOAD, { FLAIR_SEARCH_TRACE: "1" });
     expect(res.code).toBe(0);
     expect(readFileSync(join(home, "requests.log"), "utf8")).not.toBe("");
-    expectNoTraceMaterial(readFileSync(output, "utf8"));
+    const text = readFileSync(output, "utf8");
+    expect(text).toContain("memories");
+    expect(text).toContain("memory-a");
+    expectNoTraceMaterial(text);
   }, 60_000);
 
-  test("the agent export file carries no trace path or key bytes", async () => {
+  test("the agent export file carries no trace path, key bytes or query text, and holds the agent", async () => {
     const output = join(home, "export-trace.json");
     const res = await runCli([
       "export", AGENT, "--url", "https://example.test", "--admin-pass", "test-pass-3405",
@@ -124,26 +185,34 @@ describe("flair#3405 — other outputs carry no trace material", () => {
     ], EXPORT_PRELOAD, { FLAIR_SEARCH_TRACE: "1" });
     expect(res.code).toBe(0);
     expect(readFileSync(join(home, "requests.log"), "utf8")).not.toBe("");
-    expectNoTraceMaterial(readFileSync(output, "utf8"));
+    const text = readFileSync(output, "utf8");
+    expect(text).toContain(AGENT);
+    expectNoTraceMaterial(text);
   }, 60_000);
 
-  test("the migration snapshot carries no trace path or key bytes", () => {
+  test("the migration snapshot carries no trace material and holds the pointer rows", () => {
     const snapshotRoot = join(home, "migration-snapshots");
     const result = createMigrationSnapshot({
       migrationId: "m-3405", scope: "pointers+metadata", rowCounts: { Memory: 1 },
       fromVersion: "0.63.0", toVersion: "0.64.0", pointers: [{ id: "memory-a" }],
     }, { snapshotRoot, now: () => new Date("2026-12-15T00:00:00.000Z") });
-    for (const name of readdirSync(result.dir)) {
-      expectNoTraceMaterial(readFileSync(join(result.dir, name), "utf8"));
-    }
+    const files = readDirFiles(result.dir);
+    expect(Object.keys(files)).toContain("manifest.json");
+    expect(files["manifest.json"]).toContain("m-3405");
+    expect(files["pointers.jsonl"]).toContain("memory-a");
+    for (const text of Object.values(files)) expectNoTraceMaterial(text);
   });
 
-  test("the migration content export carries no trace path or key bytes", () => {
+  test("the migration content export carries no trace material in any file, manifest included", () => {
     const exportRoot = join(home, "migration-export");
     const result = createContentOnlyExport(
       { migrationId: "m-3405", table: "Memory", rows: [{ id: "memory-a", agentId: AGENT, content: "hello" }], fromVersion: "0.63.0" },
       { exportRoot, now: () => new Date("2026-12-15T00:00:00.000Z") },
     );
-    expectNoTraceMaterial(readFileSync(result.path, "utf8"));
+    const files = readDirFiles(result.dir);
+    expect(Object.keys(files).sort()).toEqual(["Memory.jsonl", "manifest.json"]);
+    expect(files["Memory.jsonl"]).toContain("memory-a");
+    expect(files["manifest.json"]).toContain("m-3405");
+    for (const text of Object.values(files)) expectNoTraceMaterial(text);
   });
 });
