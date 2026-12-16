@@ -18,20 +18,22 @@
  * deferred synchronous work can still occupy the worker. A full buffer counts
  * dropped entries. Reporting the count requires tracing to remain enabled,
  * sufficient space and a successful write.
- * A write error is counted and stops tracing in that worker only.
+ * A refusal stops this writer. The key and earlier entries can remain.
  */
 import { createHmac, randomBytes } from "node:crypto";
 import {
   closeSync,
+  constants as fsConstants,
   fstatSync,
   ftruncateSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
-  statSync,
+  readSync,
   unlinkSync,
   writeSync,
+  type Stats,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -106,9 +108,34 @@ interface TraceWriter {
   pending: QueuedTrace[];
   dropped: number;
   errors: number;
+  refused: boolean;
   stopped: boolean;
   flushScheduled: boolean;
 }
+
+/** A failed trace check. */
+class SearchTraceRefusal extends Error {
+  readonly path: string;
+  readonly rule: string;
+
+  constructor(path: string, rule: string) {
+    super(`search-trace: refusing to trace ${escapePathForLine(path)}: ${rule}`);
+    this.name = "SearchTraceRefusal";
+    this.path = path;
+    this.rule = rule;
+  }
+}
+
+/** One diagnostic line: CR and LF in a path are escaped, never written raw. */
+function escapePathForLine(path: string): string {
+  return path.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
+}
+
+const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+const OPEN_READ_NOFOLLOW = fsConstants.O_RDONLY | O_NOFOLLOW;
+const OPEN_APPEND_NOFOLLOW = fsConstants.O_WRONLY | fsConstants.O_APPEND | O_NOFOLLOW;
+const OPEN_CREATE_EXCLUSIVE =
+  fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW;
 
 type WriteFn = (fd: number, buffer: Uint8Array, offset: number, length: number) => number;
 
@@ -116,9 +143,48 @@ let availableCache: boolean | undefined;
 let writer: TraceWriter | null = null;
 let writeTo: WriteFn = writeSync;
 let truncateFile = ftruncateSync;
+// Test-only: stand in for the directory creation (see the EEXIST race test).
+let makeTraceDir: (path: string) => void = (path) => {
+  mkdirSync(path, { mode: 0o700 });
+};
 // Test-only: a second worker's id without a second worker (see B6's basename
 // test). Null means the real `node:worker_threads` id.
 let workerIdOverride: number | null = null;
+
+interface TraceFsHooks {
+  open?: (path: string, flags: number, mode?: number) => number;
+  close?: (fd: number) => void;
+  unlink?: (path: string) => void;
+  fstat?: (fd: number) => Stats;
+  lstatSwitch?: (path: string) => Stats;
+}
+
+// Test-only: intercept opens, closes, unlinks and the switch lstat.
+let fsHooks: TraceFsHooks | null = null;
+// Test-only: the O_NOFOLLOW value the capability check sees (null = real).
+let noFollowOverride: number | undefined | null = null;
+
+function openTrace(path: string, flags: number, mode?: number): number {
+  return fsHooks?.open ? fsHooks.open(path, flags, mode) : openSync(path, flags, mode);
+}
+
+function closeTrace(fd: number): void {
+  if (fsHooks?.close) fsHooks.close(fd);
+  else closeSync(fd);
+}
+
+function unlinkTrace(path: string): void {
+  if (fsHooks?.unlink) fsHooks.unlink(path);
+  else unlinkSync(path);
+}
+
+function lstatSwitch(path: string): Stats {
+  return fsHooks?.lstatSwitch ? fsHooks.lstatSwitch(path) : lstatSync(path);
+}
+
+function fstatTrace(fd: number): Stats {
+  return fsHooks?.fstat ? fsHooks.fstat(fd) : fstatSync(fd);
+}
 
 function currentWorkerId(): number {
   return workerIdOverride ?? threadId;
@@ -139,11 +205,104 @@ export function searchTraceDataDir(): string {
   return root !== "" ? root : join(homedir(), ".flair", "data");
 }
 
+function markerPath(): string {
+  return join(searchTraceDataDir(), SEARCH_TRACE_MARKER);
+}
+
+function traceDirPath(): string {
+  return join(searchTraceDataDir(), SEARCH_TRACE_DIR);
+}
+
+/** Check the switch with lstat. A regular switch may have other hard links. */
 function markerPresent(): boolean {
+  const path = markerPath();
+  let st: Stats;
   try {
-    return statSync(join(searchTraceDataDir(), SEARCH_TRACE_MARKER)).isFile();
-  } catch {
-    return false;
+    st = lstatSwitch(path);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return false;
+    throw err;
+  }
+  if (!st.isFile()) {
+    throw new SearchTraceRefusal(path, "the switch file must be a regular file");
+  }
+  return true;
+}
+
+/** The search path catches switch errors. The writer rechecks the switch. */
+function markerSeen(): boolean {
+  try {
+    return markerPresent();
+  } catch (err) {
+    return err instanceof SearchTraceRefusal;
+  }
+}
+
+function processUid(): number | null {
+  return typeof process.getuid === "function" ? process.getuid() : null;
+}
+
+function ownedByProcessUser(st: Stats): boolean {
+  const uid = processUid();
+  return uid === null || st.uid === uid;
+}
+
+/** The checks need O_NOFOLLOW and process.getuid; without them, refuse. */
+function linkAndOwnerChecksAvailable(): boolean {
+  const noFollow = noFollowOverride === null ? O_NOFOLLOW : (noFollowOverride ?? 0);
+  return noFollow !== 0 && typeof process.getuid === "function";
+}
+
+function hasGroupOrOtherBits(st: Stats): boolean {
+  return (st.mode & 0o077) !== 0;
+}
+
+/** Create the directory if absent and check it before opening trace files. */
+function ensureTraceDir(): void {
+  const dir = traceDirPath();
+  let st: Stats;
+  try {
+    st = lstatSync(dir);
+  } catch (err: any) {
+    if (err?.code !== "ENOENT") throw err;
+    try {
+      makeTraceDir(dir);
+    } catch (mkErr: any) {
+      // Another worker may create the directory between the check and the mkdir.
+      if (mkErr?.code !== "EEXIST") throw mkErr;
+    }
+    st = lstatSync(dir);
+  }
+  if (!st.isDirectory()) {
+    throw new SearchTraceRefusal(dir, "the trace directory must be a real directory");
+  }
+  if (!ownedByProcessUser(st)) {
+    throw new SearchTraceRefusal(dir, "the trace directory must be owned by the process user");
+  }
+  if (hasGroupOrOtherBits(st)) {
+    throw new SearchTraceRefusal(dir, "the trace directory must not grant group or other access");
+  }
+  if ((st.mode & 0o7777) !== 0o700) {
+    throw new SearchTraceRefusal(dir, "the trace directory must have mode 0700");
+  }
+}
+
+/** Check type, owner and mode. Only outputs require a single link. */
+function validateDescriptor(st: Stats, path: string, singleLink: boolean): void {
+  if (!st.isFile()) {
+    throw new SearchTraceRefusal(path, "the trace file must be a regular file");
+  }
+  if (!ownedByProcessUser(st)) {
+    throw new SearchTraceRefusal(path, "the trace file must be owned by the process user");
+  }
+  if (hasGroupOrOtherBits(st)) {
+    throw new SearchTraceRefusal(path, "the trace file must not grant group or other access");
+  }
+  if ((st.mode & 0o7777) !== 0o600) {
+    throw new SearchTraceRefusal(path, "the trace file must have mode 0600");
+  }
+  if (singleLink && st.nlink !== 1) {
+    throw new SearchTraceRefusal(path, "the trace file must have exactly one link");
   }
 }
 
@@ -160,7 +319,7 @@ function getWriter(): TraceWriter {
   const startMs = Date.now() - Math.round(process.uptime() * 1000);
   const worker = currentWorkerId();
   const base = `${startMs}-${worker}`;
-  const dir = join(searchTraceDataDir(), SEARCH_TRACE_DIR);
+  const dir = traceDirPath();
   writer = {
     startMs,
     threadId: worker,
@@ -174,6 +333,7 @@ function getWriter(): TraceWriter {
     pending: [],
     dropped: 0,
     errors: 0,
+    refused: false,
     stopped: false,
     flushScheduled: false,
   };
@@ -190,8 +350,13 @@ function scheduleFlush(w: TraceWriter): void {
   });
 }
 
-function ensureDir(w: TraceWriter): void {
-  mkdirSync(join(searchTraceDataDir(), SEARCH_TRACE_DIR), { recursive: true, mode: 0o700 });
+/** Report the checked path and rule on stderr. */
+function refuseTrace(w: TraceWriter, refusal: SearchTraceRefusal): void {
+  w.refused = true;
+  w.stopped = true;
+  w.pending.length = 0;
+  w.dropped = 0;
+  process.stderr.write(`${refusal.message}\n`);
 }
 
 /** Attempt to restore the pre-write size after a failed write. */
@@ -199,14 +364,16 @@ function truncateTo(fd: number, size: number): void {
   try {
     truncateFile(fd, size);
   } catch {
-    // The caller counts the original write failure. Truncation is best-effort.
+    // Truncation is best effort.
   }
 }
 
 /** One write call; anything short of the whole buffer is a failed write. */
-function writeWhole(fd: number, data: Uint8Array | string): void {
+function writeWhole(fd: number, data: Uint8Array | string, path: string, singleLink: boolean): void {
   const buffer = typeof data === "string" ? Buffer.from(data) : data;
-  const startSize = fstatSync(fd).size;
+  const before = fstatTrace(fd);
+  validateDescriptor(before, path, singleLink);
+  const startSize = before.size;
   let written: number;
   try {
     written = writeTo(fd, buffer, 0, buffer.length);
@@ -220,22 +387,54 @@ function writeWhole(fd: number, data: Uint8Array | string): void {
   }
 }
 
+/** Open the key with O_NOFOLLOW and validate the descriptor. */
+function readKeyFile(keyPath: string): Buffer | null {
+  let fd: number;
+  try {
+    fd = openTrace(keyPath, OPEN_READ_NOFOLLOW);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return null;
+    if (err?.code === "ELOOP") {
+      throw new SearchTraceRefusal(keyPath, "the key file must not be a symbolic link");
+    }
+    throw err;
+  }
+  let failed = false;
+  try {
+    const st = fstatTrace(fd);
+    validateDescriptor(st, keyPath, false);
+    const bytes = Buffer.alloc(st.size);
+    let read = 0;
+    while (read < st.size) {
+      const n = readSync(fd, bytes, read, st.size - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    if (read !== st.size) {
+      throw new Error(`search-trace: key read returned ${read} of ${st.size} bytes`);
+    }
+    if (bytes.length !== 32) {
+      throw new SearchTraceRefusal(keyPath, `the key must be exactly 32 bytes (found ${bytes.length})`);
+    }
+    return bytes;
+  } catch (err) {
+    failed = true;
+    throw err;
+  } finally {
+    try {
+      closeSync(fd);
+    } catch (err) {
+      if (!failed) throw err;
+    }
+  }
+}
+
 function ensureKey(w: TraceWriter): Buffer {
   if (w.key) return w.key;
-  const dir = join(searchTraceDataDir(), SEARCH_TRACE_DIR);
+  const dir = traceDirPath();
   const keyPath = join(dir, SEARCH_TRACE_KEY_FILE);
-  let existing: Buffer | null = null;
-  try {
-    existing = readFileSync(keyPath);
-  } catch (err: any) {
-    // ENOENT permits an exclusive creation attempt. Other read failures stop
-    // tracing.
-    if (err?.code !== "ENOENT") throw err;
-  }
+  const existing = readKeyFile(keyPath);
   if (existing) {
-    if (existing.length !== 32) {
-      throw new Error(`search-trace: existing key is ${existing.length} bytes, not 32`);
-    }
     w.key = existing;
     return existing;
   }
@@ -249,21 +448,29 @@ function ensureKey(w: TraceWriter): Buffer {
   // left alone even though this flush is about to fail.
   let createdTemp = false;
   try {
-    const fd = openSync(tempPath, "wx", 0o600);
+    const fd = openTrace(tempPath, OPEN_CREATE_EXCLUSIVE, 0o600);
     createdTemp = true;
+    let failed = false;
     try {
-      writeWhole(fd, key);
+      writeWhole(fd, key, tempPath, false);
+    } catch (err) {
+      failed = true;
+      throw err;
     } finally {
-      closeSync(fd);
+      try {
+        closeSync(fd);
+      } catch (err) {
+        if (!failed) throw err;
+      }
     }
     try {
       linkSync(tempPath, keyPath);
     } catch (err: any) {
       if (err?.code !== "EEXIST") throw err;
       // Another writer published first; use the published key if it is whole.
-      const published = readFileSync(keyPath);
-      if (published.length !== 32) {
-        throw new Error(`search-trace: published key is ${published.length} bytes, not 32`);
+      const published = readKeyFile(keyPath);
+      if (!published) {
+        throw new Error("search-trace: the published key vanished before it could be read");
       }
       w.key = published;
       return published;
@@ -281,123 +488,312 @@ function ensureKey(w: TraceWriter): Buffer {
   }
 }
 
-function appendFile(w: TraceWriter, path: string, created: boolean, data: string): number {
-  const fd = openSync(path, created ? "a" : "wx", 0o600);
+interface OpenOutput {
+  fd: number;
+  created: boolean;
+}
+
+/** Create exclusively or append without O_CREAT. */
+function openOutput(path: string, create: boolean): OpenOutput {
+  if (!create) {
+    try {
+      return { fd: openTrace(path, OPEN_APPEND_NOFOLLOW), created: false };
+    } catch (err: any) {
+      if (err?.code === "ENOENT") {
+        throw new SearchTraceRefusal(path, "the output file is missing and is not re-created");
+      }
+      if (err?.code === "ELOOP") {
+        throw new SearchTraceRefusal(path, "the output file must not be a symbolic link");
+      }
+      throw err;
+    }
+  }
   try {
-    writeWhole(fd, data);
+    return { fd: openTrace(path, OPEN_CREATE_EXCLUSIVE, 0o600), created: true };
+  } catch (err: any) {
+    if (err?.code === "EEXIST") {
+      let st: Stats;
+      try {
+        st = lstatSync(path);
+      } catch {
+        throw err;
+      }
+      if (st.isSymbolicLink()) {
+        throw new SearchTraceRefusal(path, "the output file must not be a symbolic link");
+      }
+      if (st.isFile() && st.nlink !== 1) {
+        throw new SearchTraceRefusal(path, "the output file must have exactly one link");
+      }
+      throw new SearchTraceRefusal(path, "an output file already exists at this worker's path");
+    }
+    if (err?.code === "ELOOP") {
+      throw new SearchTraceRefusal(path, "the output file must not be a symbolic link");
+    }
+    throw err;
+  }
+}
+
+/** Check the descriptors for this entry before writing it. */
+function writePair(w: TraceWriter, line: string, query: string | null): void {
+  const lineOut = openOutput(w.linePath, !w.lineCreated);
+  let queryOut: OpenOutput | null = null;
+  let admitted = false;
+  let primaryFailed = false;
+  try {
+    validateDescriptor(fstatTrace(lineOut.fd), w.linePath, true);
+    if (query !== null) {
+      queryOut = openOutput(w.queryPath, !w.queryCreated);
+      validateDescriptor(fstatTrace(queryOut.fd), w.queryPath, true);
+    }
+    admitted = true;
+  } catch (err) {
+    primaryFailed = true;
+    throw err;
   } finally {
-    closeSync(fd);
+    if (!admitted) {
+      let closeErr: unknown = null;
+      try {
+        closeTrace(lineOut.fd);
+      } catch (err) {
+        closeErr = err;
+      }
+      if (queryOut) {
+        try {
+          closeTrace(queryOut.fd);
+        } catch (err) {
+          closeErr ??= err;
+        }
+      }
+      // Try to remove only the outputs created by this call.
+      if (lineOut.created) unlinkQuietly(w.linePath);
+      if (queryOut?.created) unlinkQuietly(w.queryPath);
+      if (!primaryFailed && closeErr) throw closeErr;
+    }
+  }
+  if (lineOut.created) w.lineCreated = true;
+  if (queryOut?.created) w.queryCreated = true;
+  primaryFailed = false;
+  try {
+    writeWhole(lineOut.fd, line, w.linePath, true);
+    w.lineBytes += Buffer.byteLength(line);
+    if (queryOut && query !== null) {
+      writeWhole(queryOut.fd, query, w.queryPath, true);
+      w.queryBytes += Buffer.byteLength(query);
+    }
+  } catch (err) {
+    primaryFailed = true;
+    throw err;
+  } finally {
+    let closeErr: unknown = null;
+    try {
+      closeTrace(lineOut.fd);
+    } catch (err) {
+      closeErr = err;
+    }
+    if (queryOut) {
+      try {
+        closeTrace(queryOut.fd);
+      } catch (err) {
+        closeErr ??= err;
+      }
+    }
+    if (!primaryFailed && closeErr) throw closeErr;
+  }
+}
+
+function appendOutput(w: TraceWriter, kind: "line" | "query", data: string): number {
+  const path = kind === "line" ? w.linePath : w.queryPath;
+  const create = kind === "line" ? !w.lineCreated : !w.queryCreated;
+  const out = openOutput(path, create);
+  if (out.created) {
+    if (kind === "line") w.lineCreated = true;
+    else w.queryCreated = true;
+  }
+  let primaryFailed = false;
+  try {
+    writeWhole(out.fd, data, path, true);
+  } catch (err) {
+    primaryFailed = true;
+    throw err;
+  } finally {
+    try {
+      closeSync(out.fd);
+    } catch (err) {
+      if (!primaryFailed) throw err;
+    }
   }
   return Buffer.byteLength(data);
+}
+
+/** Validate the open output descriptor before returning its size. */
+function traceFileSize(path: string): number {
+  let fd: number;
+  try {
+    fd = openTrace(path, OPEN_READ_NOFOLLOW);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") {
+      throw new SearchTraceRefusal(path, "the output file is missing and is not re-created");
+    }
+    if (err?.code === "ELOOP") {
+      throw new SearchTraceRefusal(path, "the output file must not be a symbolic link");
+    }
+    throw err;
+  }
+  let primaryFailed = false;
+  try {
+    const st = fstatTrace(fd);
+    validateDescriptor(st, path, true);
+    return st.size;
+  } catch (err) {
+    primaryFailed = true;
+    throw err;
+  } finally {
+    try {
+      closeSync(fd);
+    } catch (err) {
+      if (!primaryFailed) throw err;
+    }
+  }
+}
+
+function unlinkQuietly(path: string): void {
+  try {
+    unlinkTrace(path);
+  } catch {
+    // A failed unlink does not change the refusal.
+  }
 }
 
 function markerLine(kind: string, extra: Record<string, unknown> = {}): string {
   return `${JSON.stringify({ schemaVersion: 1, kind, ...extra })}\n`;
 }
 
-/** The one final marker line a capped worker may append to each file. */
+/** Cap markers are best effort. */
 function writeCapMarker(w: TraceWriter): void {
   const data = markerLine("cap", { marker: "byte-cap-reached" });
-  try {
-    ensureDir(w);
-    w.lineBytes += appendFile(w, w.linePath, w.lineCreated, data);
-    w.lineCreated = true;
-  } catch {
-    w.errors += 1;
-  }
-  try {
-    ensureDir(w);
-    w.queryBytes += appendFile(w, w.queryPath, w.queryCreated, data);
-    w.queryCreated = true;
-  } catch {
-    w.errors += 1;
+  for (const kind of ["line", "query"] as const) {
+    try {
+      const written = appendOutput(w, kind, data);
+      if (kind === "line") w.lineBytes += written;
+      else w.queryBytes += written;
+    } catch (err) {
+      if (err instanceof SearchTraceRefusal) throw err;
+      w.errors += 1;
+    }
   }
   w.stopped = true;
 }
 
 async function flush(w: TraceWriter): Promise<void> {
   if (writer !== w || w.stopped) return;
-  // Check the marker before flushing and again before each logical pair.
-  if (!markerPresent()) {
-    w.pending.length = 0;
-    w.dropped = 0;
+  try {
+    if (!linkAndOwnerChecksAvailable()) {
+      throw new SearchTraceRefusal(
+        traceDirPath(),
+        "link and owner checks unavailable on this platform",
+      );
+    }
+    if (!markerPresent()) {
+      w.pending.length = 0;
+      w.dropped = 0;
+      return;
+    }
+    if (w.pending.length === 0 && w.dropped === 0) return;
+    ensureTraceDir();
+  } catch (err) {
+    if (err instanceof SearchTraceRefusal) {
+      refuseTrace(w, err);
+      return;
+    }
+    failWrite(w);
     return;
   }
-  if (w.pending.length === 0 && w.dropped === 0) return;
-
-  const cap = maxBytes();
   try {
-    ensureDir(w);
-    const key = ensureKey(w);
-
-    const batch = w.pending.splice(0, w.pending.length);
-    const dropped = w.dropped;
-    w.dropped = 0;
-
-    const entries: { line: string; query: string | null }[] = [];
-    if (dropped > 0) entries.push({ line: markerLine("dropped", { dropped }), query: null });
-
-    for (const item of batch) {
-      const qh = createHmac("sha256", key).update(item.q).digest("hex");
-      const line = `${JSON.stringify({
-        schemaVersion: 1,
-        buildCommit: resolveBuildInfo()?.commit ?? null,
-        retrievalMode: item.mode,
-        timestamp: item.timestamp,
-        path: item.path,
-        agentId: item.agentId,
-        filters: item.filters,
-        qh,
-        legs: item.legs,
-        returned: item.returned,
-        abstained: item.abstained,
-        guarded: item.guarded,
-      })}\n`;
-      const truncated = item.q.length > QUERY_TEXT_MAX_CHARS;
-      const text = truncated ? item.q.slice(0, QUERY_TEXT_MAX_CHARS) : item.q;
-      const queryLine = `${JSON.stringify({ qh, text, queryTruncated: truncated })}\n`;
-      entries.push({ line, query: queryLine });
+    await flushOnce(w);
+  } catch (err) {
+    if (err instanceof SearchTraceRefusal) {
+      refuseTrace(w, err);
+      return;
     }
+    failWrite(w);
+  }
+}
 
-    for (const entry of entries) {
-      if (w.stopped) break;
-      if (!markerPresent()) {
-        w.pending.length = 0;
-        w.dropped = 0;
-        break;
-      }
-      const lineBytes = Buffer.byteLength(entry.line);
-      const queryBytes = entry.query === null ? 0 : Buffer.byteLength(entry.query);
-      // A line and its query entry are one unit: check BOTH files' room before
-      // writing either, so a row is not written just before its other half is
-      // refused. This admission covers capacity only.
-      if (w.lineBytes + lineBytes > cap || w.queryBytes + queryBytes > cap) {
-        if (markerPresent()) writeCapMarker(w);
-        w.stopped = true;
-        break;
-      }
-      w.lineBytes += appendFile(w, w.linePath, w.lineCreated, entry.line);
-      w.lineCreated = true;
-      if (entry.query !== null) {
-        w.queryBytes += appendFile(w, w.queryPath, w.queryCreated, entry.query);
-        w.queryCreated = true;
-      }
+async function flushOnce(w: TraceWriter): Promise<void> {
+  const cap = maxBytes();
+  const key = ensureKey(w);
+
+  const batch = w.pending.splice(0, w.pending.length);
+  const dropped = w.dropped;
+  w.dropped = 0;
+
+  const entries: { line: string; query: string | null }[] = [];
+  if (dropped > 0) entries.push({ line: markerLine("dropped", { dropped }), query: null });
+
+  for (const item of batch) {
+    const qh = createHmac("sha256", key).update(item.q).digest("hex");
+    const line = `${JSON.stringify({
+      schemaVersion: 1,
+      buildCommit: resolveBuildInfo()?.commit ?? null,
+      retrievalMode: item.mode,
+      timestamp: item.timestamp,
+      path: item.path,
+      agentId: item.agentId,
+      filters: item.filters,
+      qh,
+      legs: item.legs,
+      returned: item.returned,
+      abstained: item.abstained,
+      guarded: item.guarded,
+    })}\n`;
+    const truncated = item.q.length > QUERY_TEXT_MAX_CHARS;
+    const text = truncated ? item.q.slice(0, QUERY_TEXT_MAX_CHARS) : item.q;
+    const queryLine = `${JSON.stringify({ qh, text, queryTruncated: truncated })}\n`;
+    entries.push({ line, query: queryLine });
+  }
+
+  for (const entry of entries) {
+    if (w.stopped) break;
+    if (!markerPresent()) {
+      w.pending.length = 0;
+      w.dropped = 0;
+      break;
     }
-  } catch {
-    // Counting and stopping are unconditional; the marker append below is not.
-    w.errors += 1;
-    w.stopped = true;
-    w.pending.length = 0;
-    w.dropped = 0;
-    if (!markerPresent()) return;
-    try {
-      if (w.lineCreated && statSync(w.linePath).size !== w.lineBytes) return;
-      ensureDir(w);
-      const data = markerLine("error", { marker: "write-error" });
-      w.lineBytes += appendFile(w, w.linePath, w.lineCreated, data);
-      w.lineCreated = true;
-    } catch {
-      // The failure path is already counted; a search is never failed by it.
+    const lineBytes = Buffer.byteLength(entry.line);
+    const queryBytes = entry.query === null ? 0 : Buffer.byteLength(entry.query);
+    // Check both byte limits before writing the entry.
+    if (w.lineBytes + lineBytes > cap || w.queryBytes + queryBytes > cap) {
+      if (markerPresent()) writeCapMarker(w);
+      w.stopped = true;
+      break;
+    }
+    writePair(w, entry.line, entry.query);
+  }
+}
+
+/** The error marker is best effort. */
+function failWrite(w: TraceWriter): void {
+  w.errors += 1;
+  w.stopped = true;
+  w.pending.length = 0;
+  w.dropped = 0;
+  let marked: boolean;
+  try {
+    marked = markerPresent();
+  } catch (err) {
+    if (err instanceof SearchTraceRefusal) refuseTrace(w, err);
+    return;
+  }
+  if (!marked) return;
+  try {
+    ensureTraceDir();
+    if (w.lineCreated && traceFileSize(w.linePath) !== w.lineBytes) return;
+    const data = markerLine("error", { marker: "write-error" });
+    w.lineBytes += appendOutput(w, "line", data);
+  } catch (err) {
+    if (err instanceof SearchTraceRefusal) {
+      refuseTrace(w, err);
+      return;
     }
   }
 }
@@ -409,7 +805,7 @@ async function flush(w: TraceWriter): Promise<void> {
  */
 export function startSearchTrace(opts: SearchTraceStart): SearchTraceSession | null {
   if (!traceAvailable()) return null;
-  if (!markerPresent()) return null;
+  if (!markerSeen()) return null;
   if (!opts.q) return null;
 
   let legs: TraceLegs = EMPTY_LEGS;
@@ -424,7 +820,7 @@ export function startSearchTrace(opts: SearchTraceStart): SearchTraceSession | n
       };
     },
     record(result: SearchTraceRecord): void {
-      if (!markerPresent()) return;
+      if (!markerSeen()) return;
       const w = getWriter();
       if (w.stopped) return;
       if (w.pending.length >= SEARCH_TRACE_BUFFER_MAX) {
@@ -451,6 +847,8 @@ export function _resetSearchTraceForTests(): void {
   availableCache = undefined;
   writer = null;
   workerIdOverride = null;
+  fsHooks = null;
+  noFollowOverride = null;
 }
 
 /** Test-only: replace the write primitive (inject short writes and failures). */
@@ -467,6 +865,23 @@ export function _setSearchTraceWorkerIdForTests(id: number | null): void {
   workerIdOverride = id;
 }
 
+/** Test-only: stand in for the trace directory creation. */
+export function _setSearchTraceMkdirForTests(fn: ((path: string) => void) | null): void {
+  makeTraceDir = fn ?? ((path) => {
+    mkdirSync(path, { mode: 0o700 });
+  });
+}
+
+/** Test-only: intercept opens, closes, unlinks and the switch lstat. */
+export function _setSearchTraceFsForTests(hooks: TraceFsHooks | null): void {
+  fsHooks = hooks;
+}
+
+/** Test-only: the O_NOFOLLOW value the capability check sees (null = real). */
+export function _setSearchTraceNoFollowForTests(value: number | undefined | null): void {
+  noFollowOverride = value;
+}
+
 /** Test-only: flush the current writer's pending entries and wait for it. */
 export async function _searchTraceFlushForTests(): Promise<void> {
   if (writer) await flush(writer);
@@ -475,6 +890,7 @@ export async function _searchTraceFlushForTests(): Promise<void> {
 /** Test-only: current writer counters. */
 export function _searchTraceStatsForTests(): {
   errors: number;
+  refused: boolean;
   stopped: boolean;
   dropped: number;
   pending: number;
@@ -482,6 +898,7 @@ export function _searchTraceStatsForTests(): {
   const w = writer;
   return {
     errors: w?.errors ?? 0,
+    refused: w?.refused ?? false,
     stopped: w?.stopped ?? false,
     dropped: w?.dropped ?? 0,
     pending: w?.pending.length ?? 0,
