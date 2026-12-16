@@ -3612,7 +3612,7 @@ export class Memory extends (databases as any).flair.Memory {
       const actorId = request?.tpsAgent;
       const reindexAdmin = actorId ? await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)) : true;
       if (reindexAdmin instanceof Response) return reindexAdmin;
-      if (!reindexAdmin) {
+      if (reindexAdmin !== true) {
         return new Response(JSON.stringify({ error: "reindex_admin_only" }), {
           status: 403,
           headers: { "Content-Type": "application/json" },

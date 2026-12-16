@@ -46,10 +46,10 @@ export class ConsolidateMemories extends Resource {
     if (!bodyAgentId && !actorId) {
       return new Response(JSON.stringify({ error: "agentId required" }), { status: 400 });
     }
-    if (actorId && !callerIsAdmin && bodyAgentId && bodyAgentId !== actorId) {
+    if (actorId && callerIsAdmin !== true && bodyAgentId && bodyAgentId !== actorId) {
       return new Response(JSON.stringify({ error: "forbidden: can only consolidate own memories" }), { status: 403 });
     }
-    const agentId: string = (actorId && !callerIsAdmin) ? actorId : bodyAgentId;
+    const agentId: string = (actorId && callerIsAdmin !== true) ? actorId : bodyAgentId;
 
     const olderThanMs = parseDuration(olderThan);
     const now = Date.now();

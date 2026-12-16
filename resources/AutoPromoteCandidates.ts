@@ -281,7 +281,7 @@ export class AutoPromoteCandidates extends Resource {
       request?.tpsAgentIsAdmin === true || (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)));
     if (callerIsAdmin instanceof Response) return callerIsAdmin;
 
-    const actorResolution = resolveReflectActor({ bodyAgentId, actorId, callerIsAdmin });
+    const actorResolution = resolveReflectActor({ bodyAgentId, actorId, callerIsAdmin: callerIsAdmin === true });
     if (actorResolution.error) {
       return new Response(JSON.stringify(actorResolution.error.body), { status: actorResolution.error.status });
     }

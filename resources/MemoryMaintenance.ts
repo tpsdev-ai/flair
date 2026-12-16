@@ -137,17 +137,17 @@ export class MemoryMaintenance extends Resource {
     //   - Non-admin agents are scoped to their own memories — a body agentId
     //     either matches the authenticated agent or is ignored.
     const requestedAgent = parseRequestedAgent(body);
-    if (callerIsAdmin && requestedAgent.kind === "invalid") {
+    if (callerIsAdmin === true && requestedAgent.kind === "invalid") {
       return new Response(JSON.stringify({ error: INVALID_AGENT_ID_ERROR, remedy: INVALID_AGENT_ID_REMEDY }), {
         status: 400,
         headers: { "content-type": "application/json" },
       });
     }
-    const targetAgent: string | undefined = callerIsAdmin
+    const targetAgent: string | undefined = callerIsAdmin === true
       ? (requestedAgent.kind === "named" ? requestedAgent.agentId : undefined)
       : actorId;
 
-    if (!targetAgent && !callerIsAdmin) {
+    if (!targetAgent && callerIsAdmin !== true) {
       return new Response(JSON.stringify({ error: "agentId required" }), {
         status: 400,
         headers: { "content-type": "application/json" },
@@ -221,7 +221,7 @@ export class MemoryMaintenance extends Resource {
                     memoryInstanceToken: stored.instanceToken ?? null,
                     durability: stored.durability ?? null,
                     actor: actorId ?? null,
-                    sourceClass: callerIsAdmin ? "admin" : "agent",
+                    sourceClass: callerIsAdmin === true ? "admin" : "agent",
                   }, c);
                   // Test-only: the delete is staged and the lock is still held.
                   const staged = txnPausePoint("maintenance-expiry-staged");

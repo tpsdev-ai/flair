@@ -78,7 +78,7 @@ export class MemoryReindex extends Resource {
 
     const callerIsAdmin = isBasicAdmin || (isEd25519Admin && (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request))));
     if (callerIsAdmin instanceof Response) return callerIsAdmin;
-    if (!callerIsAdmin) {
+    if (callerIsAdmin !== true) {
       return new Response(
         JSON.stringify({ error: "forbidden: admin required" }),
         { status: 403, headers: { "Content-Type": "application/json" } },

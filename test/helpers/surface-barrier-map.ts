@@ -228,6 +228,7 @@ export const BRANCHES: Record<string, Branch> = {
     tests: [
       u("policy:surface-never-admin"), u("fault:admin-classification — a failed read is the retryable refusal, configured ids included"),
       r("fault:rest:admin-classification answers the retryable refusal, not the ordinary 403"),
+      r("fault:rest:admin-classification is never treated as admin: no reindex report of another agent's memories"),
     ],
   },
   "write-boundaries": {

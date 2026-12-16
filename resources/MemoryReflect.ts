@@ -127,7 +127,7 @@ export class ReflectMemories extends Resource {
 
     // Same actor rules for both modes (spec §3A item 9) — resolved once via
     // the shared, tested helper before either branch runs.
-    const actorResolution = resolveReflectActor({ bodyAgentId, actorId, callerIsAdmin });
+    const actorResolution = resolveReflectActor({ bodyAgentId, actorId, callerIsAdmin: callerIsAdmin === true });
     if (actorResolution.error) {
       return new Response(JSON.stringify(actorResolution.error.body), { status: actorResolution.error.status });
     }

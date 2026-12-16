@@ -22,6 +22,7 @@ const UNAVAILABLE_MESSAGE =
   "the principal record could not be read, so the request was refused; retry. If this persists, an operator should check that the flair Agent table is readable and look for 'principal policy refused' lines with reason=lookup-failed in the flair server log.";
 const UNAVAILABLE_BODY = JSON.stringify({ error: "principal_policy_unavailable", message: UNAVAILABLE_MESSAGE });
 const RETRY_AFTER = "5";
+const ADMIN_REQUIRED_BODY = JSON.stringify({ error: "forbidden: admin required" });
 
 // Fault parties: legacy principals whose policy read fails at exactly one layer.
 const FAULTS = [
@@ -396,6 +397,23 @@ describe("availability: a failed policy read is a retryable refusal at each bran
     const a = await rest(p, "basic", "POST", "/MemoryReindex", { dryRun: true });
     expect(a.text).toBe(UNAVAILABLE_BODY);
     await expectUnavailable(a, p.id, before, "admin-classification");
+  });
+
+  test("fault:rest:admin-classification is never treated as admin: no reindex report of another agent's memories", async () => {
+    // The failed admin-classification read on a request that names another agent's memories.
+    const x = fx();
+    const role = `barrier_su_never_admin_${x.sfx}`;
+    await x.ops({ operation: "add_role", role, permission: { super_user: true } });
+    const p = x.faults.admin;
+    await x.ops({ operation: "alter_user", username: p.id, role });
+    const before = x.layers(p.id).length;
+    const a = await rest(p, "basic", "POST", "/MemoryReindex", { agentId: x.legacy.id, dryRun: true });
+    expect(await x.settledLayers(p.id, before)).toEqual(["admin-classification"]);
+    // The answer is a refusal, never the reindex report an administrator gets.
+    expect({
+      refused: (a.status === 503 && a.text === UNAVAILABLE_BODY) || (a.status === 403 && a.text === ADMIN_REQUIRED_BODY),
+      reindexReport: a.text.includes('"scanned"'),
+    }).toEqual({ refused: true, reindexReport: false });
   });
 
   test("fault:ws:post-auth-harper-token closes with the retryable refusal, not the dormant close", async () => {
