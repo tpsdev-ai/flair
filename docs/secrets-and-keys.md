@@ -149,7 +149,9 @@ Treat `~/.flair/keys/<agent>.key` like an SSH private key:
 ## Key cleanup
 
 `flair keys prune` classifies every `.key` file in the key directory and, with
-`--apply`, moves prunable keys into `<keysDir>/.pruned/<date>/`; on POSIX the
+`--apply`, moves prunable keys into `<keysDir>/.pruned/<date>/`; on POSIX
+`--apply` refuses a keys directory that a group or other user can write to, or
+that is a symlink; on POSIX the
 archive directory must be a directory the current user owns with no group or
 other bits (a missing one is created that way, an existing wider one is
 tightened), and a successful move verifies the archived private key is `0600`;

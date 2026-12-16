@@ -38,7 +38,8 @@ function opsMock(opts: { replaceAfterInsert?: boolean } = {}) {
       const row = idMatch ? rows.get(idMatch[1]) : undefined;
       const hit = !!row && (!keyMatch || row.publicKey === keyMatch[1]);
       if (hit) rows.delete(idMatch![1]);
-      return json({ deleted_hashes: hit ? [idMatch![1]] : [], skipped_hashes: hit ? [] : [idMatch?.[1]] });
+      // Harper reports a predicate miss as empty deleted AND skipped arrays.
+      return json({ deleted_hashes: hit ? [idMatch![1]] : [], skipped_hashes: [] });
     }
     return json([{ id: "inst-rollback" }]);
   }) as typeof fetch;
@@ -75,34 +76,49 @@ async function failingGrant(
   return { ...mock, keysDir, message };
 }
 
+/** The rollback delete in either form the ops API accepts: an `operation:
+ *  "delete"` request or a SQL `DELETE` statement. */
 const deletes = (calls: Array<Record<string, any>>) =>
-  calls.filter((c) => c.operation === "sql" && /^\s*DELETE\s/i.test(String(c.sql ?? "")));
+  calls.filter((c) => c.operation === "delete" || (c.operation === "sql" && /^\s*DELETE\s/i.test(String(c.sql ?? ""))));
+
+const insertedKey = (calls: Array<Record<string, any>>) =>
+  calls.find((c) => c.operation === "insert")?.records?.[0]?.publicKey;
 
 test("a row replaced after the insert is not deleted; the keys stay and the error asks for reconciliation", async () => {
   const dir = tempDir("mcp-rollback-3199-");
-  const { rows, keysDir, message } = await failingGrant(dir, { replaceAfterInsert: true });
+  const { rows, calls, keysDir, message } = await failingGrant(dir, { replaceAfterInsert: true });
   expect(rows.get("client-race")?.publicKey).toBe("OTHER-PRINCIPAL-KEY");
   expect(existsSync(join(keysDir, "client-race.key"))).toBe(true);
   expect(existsSync(join(keysDir, "client-race.pub"))).toBe(true);
+  expect(deletes(calls)).toHaveLength(1);
+  expect(String(deletes(calls)[0].sql)).toContain("id = 'client-race'");
+  expect(String(deletes(calls)[0].sql)).toContain(`publicKey = '${insertedKey(calls)}'`);
   expect(message).toContain("reconciliation is needed");
   expect(message).toContain("may exist");
 });
 
 test("control: an unchanged row is deleted by the rollback", async () => {
   const dir = tempDir("mcp-rollback-control-3199-");
-  const { rows, keysDir, message } = await failingGrant(dir);
+  const { rows, calls, keysDir, message } = await failingGrant(dir);
   expect(rows.has("client-race")).toBe(false);
   expect(existsSync(join(keysDir, "client-race.key"))).toBe(false);
   expect(existsSync(join(keysDir, "client-race.pub"))).toBe(false);
+  expect(deletes(calls)).toHaveLength(1);
+  expect(String(deletes(calls)[0].sql)).toContain("id = 'client-race'");
+  expect(String(deletes(calls)[0].sql)).toContain(`publicKey = '${insertedKey(calls)}'`);
   expect(message).toContain("was deleted");
 });
 
-test("a public key that is not base64url refuses before any delete is sent", async () => {
+test("a public key that is not base64url refuses before any delete is sent and keeps both key files", async () => {
   const dir = tempDir("mcp-rollback-key-3199-");
   const { calls, keysDir, message } = await failingGrant(dir, {
     b64url: () => "x' OR '1'='1",
   });
   expect(message).toContain("not base64url");
+  expect(message).toContain("no delete was sent");
+  expect(message).toContain(join(keysDir, "client-race.key"));
+  expect(message).toContain(join(keysDir, "client-race.pub"));
+  expect(message).toContain("read the Agent row through this grant's operations endpoint");
   expect(deletes(calls)).toHaveLength(0);
   expect(existsSync(join(keysDir, "client-race.key"))).toBe(true);
   expect(existsSync(join(keysDir, "client-race.pub"))).toBe(true);

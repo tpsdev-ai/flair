@@ -91,6 +91,7 @@ test.skipIf(process.platform === "win32")("a symlinked keys directory refuses an
     message = (error as Error).message;
   }
   expect(message).toContain(link);
+  expect(message).toContain("is a symlink");
   expect(message).toContain("--keys-dir");
   expect(existsSync(join(real, NAME))).toBe(true);
   expect(existsSync(join(real, PRUNED_DIR_NAME))).toBe(false);

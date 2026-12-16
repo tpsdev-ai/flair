@@ -131,7 +131,8 @@ function mockOpsFetch(opts: {
         }
         const id = /id = '([^']*)' AND publicKey = '([^']*)'/i.exec(sqlText)?.[1] ?? "";
         if (opts.skipDelete) {
-          return new Response(JSON.stringify({ deleted_hashes: [], skipped_hashes: [id] }), { status: 200 });
+          // Harper reports a predicate miss as empty deleted AND skipped arrays.
+          return new Response(JSON.stringify({ deleted_hashes: [], skipped_hashes: [] }), { status: 200 });
         }
         return new Response(JSON.stringify({ deleted_hashes: [id], skipped_hashes: [] }), { status: 200 });
       }
