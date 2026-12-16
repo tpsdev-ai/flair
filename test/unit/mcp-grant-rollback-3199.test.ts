@@ -192,3 +192,7 @@ test("an unsuccessful delete response sends exactly one conditional delete and k
 test("the delete SQL builder refuses an id outside the agent-id rule that carries no quote", () => {
   expect(() => grantRollbackDeleteSql("client..race", "AAAA")).toThrow("invalid agent id");
 });
+
+test("the delete SQL builder reports an empty public key as empty", () => {
+  expect(() => grantRollbackDeleteSql("agent-a", "")).toThrow("the public key is empty");
+});
