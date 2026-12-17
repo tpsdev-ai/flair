@@ -2697,7 +2697,10 @@ describe("flair#3405 — admission and expiry", () => {
       { perFile: "2000", ...defaults, maxBytes: 2000 },
       { total: "1024", ...defaults, maxTotalBytes: 1024 },
     ];
-    for (const value of ["1e308", "9007199254740993", "0.5", "0", "-1", "abc"]) {
+    for (const value of [
+      "1e308", "9007199254740993", "0.5", "0", "-1", "abc",
+      " 1", "1 ", "1e0", "+1", "0x1", "4096.5", "1GiB", "1.0",
+    ]) {
       cases.push({ window: value, ...defaults });
       cases.push({ perFile: value, ...defaults });
       cases.push({ total: value, ...defaults });
