@@ -496,6 +496,7 @@ describe("doctor — pi wiring check", () => {
     const deadPort = await freePort();
     const { out } = await runDoctor(home, deadPort);
     const line = lineContaining(out, piSettingsPath(home));
+    expect(line).toContain("✗ pi:");
     expect(line).toContain("could not be read (EISDIR); pi wiring in this file was not checked");
     expect(line).not.toContain("could not be read as a JSON object");
     expect(out).not.toContain("could not be read as a JSON object");
