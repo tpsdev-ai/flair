@@ -249,19 +249,34 @@ test("declared schema defaults to refusal", async () => {
   }
 });
 
-test("a same-values object meta re-PUT succeeds; a changed meta.seq is refused", async () => {
-  const stored = { ...plain(), meta: { seq: 1, sessionId: "s" } };
-  memoryStore.set("pm", stored);
-  expect(status(await reindex(JSON.parse(JSON.stringify(stored))))).toBe(200);
-  const changed = JSON.parse(JSON.stringify(stored));
-  changed.meta.seq = 2;
-  const result = await reindex(changed);
-  expect(status(result)).toBe(409);
-  expect(await result.json()).toEqual({
-    error: "reindex_would_change_row",
-    message: "the _reindex re-PUT may not change 'meta'",
+describe("_reindex object meta", () => {
+  const storedMeta = () => ({ seq: 1, sessionId: "s", origin: { host: "host-a", pid: 7 } });
+
+  test("an object meta with reordered keys at both levels succeeds", async () => {
+    const stored = { ...plain(), meta: storedMeta() };
+    memoryStore.set("pm", stored);
+    const reordered = { ...plain(), meta: { origin: { pid: 7, host: "host-a" }, sessionId: "s", seq: 1 } };
+    expect(JSON.stringify(reordered.meta)).not.toBe(JSON.stringify(stored.meta));
+    expect(status(await reindex(reordered))).toBe(200);
   });
-  expect(memoryStore.get("pm")).toMatchObject(stored);
+
+  for (const [name, meta] of [
+    ["a changed value", { ...storedMeta(), seq: 2 }],
+    ["an omitted value", { seq: 1, origin: { host: "host-a", pid: 7 } }],
+    ["a changed nested value", { ...storedMeta(), origin: { host: "host-a", pid: 8 } }],
+  ] as const) {
+    test(`an object meta with ${name} is refused and storage is unchanged`, async () => {
+      const stored = { ...plain(), meta: storedMeta() };
+      memoryStore.set("pm", stored);
+      const result = await reindex({ ...plain(), meta });
+      expect(status(result)).toBe(409);
+      expect(await result.json()).toEqual({
+        error: "reindex_would_change_row",
+        message: "the _reindex re-PUT may not change 'meta'",
+      });
+      expect(memoryStore.get("pm")).toEqual({ ...plain(), meta: storedMeta() });
+    });
+  }
 });
 
 test("partial reindex retains omitted declared fields", async () => {
