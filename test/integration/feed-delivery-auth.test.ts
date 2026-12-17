@@ -131,7 +131,7 @@ interface Stream {
   received: () => string;
   /** How and when the server ended the stream, or null while it is open. */
   serverEnd: () => ServerEnd | null;
-  /** A client-side or transport failure (a refused open, a reader error, a transport error, an abnormal close); never a server end. */
+  /** A client-side or transport failure (a refused open, a reader error, a transport error, a close the case does not expect); never a server end. */
   clientFailure: () => string | null;
   /** Stop reading. A stop never sets serverEnd. */
   stop: () => Promise<void>;
@@ -208,13 +208,28 @@ interface WsEvents {
   close(): void;
 }
 
+/** The refusal a case expects to end its stream: Flair's 401, its 403, or its 503 agent account refusal. */
+type Refusal = 401 | 403 | 503;
+
 /**
- * Close codes a server sends when it ends a stream: 1000, 1005 (a close frame
- * without a status), 1011 (an internal error), and 3000-4999 (Harper sends
- * 3000 for a 401 and 3003 for a 403).
+ * The WebSocket close reason Harper sends with Flair's 503 agent account
+ * refusal: the error's class and message (Harper closes with 1011 for any
+ * status it does not map, and builds the reason from the error).
  */
-function isServerCloseCode(code: number): boolean {
-  return code === 1000 || code === 1005 || code === 1011 || (code >= 3000 && code <= 4999);
+const ACCOUNT_REFUSAL_REASON = "Error: the flair-agent account is unavailable, so the feed was ended";
+
+/**
+ * The client reports 1005 for a close frame without a status. Check other
+ * close results against the expected outcome.
+ */
+function isExpectedClose(code: number, reason: string, expected: Refusal | null): boolean {
+  if (code === 1000 || code === 1005) return true;
+  switch (expected) {
+    case 401: return code === 3000;
+    case 403: return code === 3003;
+    case 503: return code === 1011 && reason === ACCOUNT_REFUSAL_REASON;
+    default: return false;
+  }
 }
 
 interface WsStream extends Stream {
@@ -224,12 +239,11 @@ interface WsStream extends Stream {
 }
 
 /**
- * Record what `ws` receives and how it ends. A close with a server close code,
- * after it opened and with no transport error, is the server's end. A
- * transport error, an abnormal close (1006) or any other code is a client-side
- * failure.
+ * Record what `ws` receives and how it ends. A close `expected` allows, after
+ * the stream opened and with no transport error, is the server's end. A
+ * transport error or any other close is a client-side failure.
  */
-function readWs(ws: WsEvents): WsStream {
+function readWs(ws: WsEvents, expected: Refusal | null): WsStream {
   let raw = "";
   let end: ServerEnd | null = null;
   let failure: string | null = null;
@@ -248,8 +262,8 @@ function readWs(ws: WsEvents): WsStream {
     closed = true;
     if (stopping) return;
     if (!opened) fail(`the WebSocket closed before it opened: ${e.code} ${e.reason}`);
-    else if (failure === null && isServerCloseCode(e.code)) end = { how: `ws close ${e.code} ${e.reason}`, at: Date.now() };
-    else fail(`the WebSocket closed abnormally: ${e.code} ${e.reason}`);
+    else if (failure === null && isExpectedClose(e.code, e.reason, expected)) end = { how: `ws close ${e.code} ${e.reason}`, at: Date.now() };
+    else fail(`the WebSocket closed with ${e.code} ${e.reason}, not a close this case expects (${expected ?? "none"})`);
   };
   return {
     received: () => raw,
@@ -265,18 +279,19 @@ function readWs(ws: WsEvents): WsStream {
   };
 }
 
-/** Open a passive WebSocket stream; resolves once it is open or has failed. */
-async function openWs(agent: TestAgent, path: FeedPath): Promise<Stream> {
+/** Open a passive WebSocket stream that expects `expected`; resolves once it is open or has failed. */
+async function openWs(agent: TestAgent, path: FeedPath, expected: Refusal | null): Promise<Stream> {
   const ws = new WebSocket(harper.httpURL.replace(/^http/, "ws") + path, {
     headers: { Authorization: ed25519Header(agent, "GET", path) },
   } as any);
-  const stream = readWs(ws as unknown as WsEvents);
+  const stream = readWs(ws as unknown as WsEvents, expected);
   if (!(await until(() => stream.opened() || stream.clientFailure() !== null, DELIVERY_WAIT_MS))) stream.fail("the WebSocket did not open");
   return stream;
 }
 
-function openStream(transport: Transport, agent: TestAgent, path: FeedPath): Promise<Stream> {
-  return transport === "sse" ? Promise.resolve(openSse(agent, path)) : openWs(agent, path);
+/** Open a stream; `expected` is the refusal the case expects to end it, or null when it must stay open. */
+function openStream(transport: Transport, agent: TestAgent, path: FeedPath, expected: Refusal | null): Promise<Stream> {
+  return transport === "sse" ? Promise.resolve(openSse(agent, path)) : openWs(agent, path, expected);
 }
 
 /** Returns once one of the subscriber's own control events is delivered on the open stream. */
@@ -301,6 +316,10 @@ async function commitAfterChange(feed: FeedPath, agent: TestAgent, admin: boolea
 }
 
 interface Transition {
+  /** The case's name in its test title. */
+  name: string;
+  /** The refusal the case expects to end the stream. */
+  refusal: Refusal;
   /** Change the subscriber's authority. */
   change: (agent: TestAgent) => Promise<void>;
   /** The fresh signed request that confirms the change, and its expected answer. */
@@ -312,7 +331,7 @@ interface Transition {
 }
 
 async function expectStreamEnds(transport: Transport, feed: FeedPath, agent: TestAgent, t: Transition): Promise<void> {
-  const stream = await openStream(transport, agent, feed);
+  const stream = await openStream(transport, agent, feed, t.refusal);
   try {
     await deliverControl(stream, feed, agent);
     await t.change(agent);
@@ -322,6 +341,8 @@ async function expectStreamEnds(transport: Transport, feed: FeedPath, agent: Tes
     const confirmed = Date.now();
     const after = await commitAfterChange(feed, agent, t.admin === true);
     const problem = await serverEndProblem(stream, confirmed, STREAM_END_BUDGET_MS);
+    const seen = stream.serverEnd()?.how ?? stream.clientFailure() ?? "no end";
+    console.log(`[feed-delivery-auth] feeds.${transport}.${t.name} ${feed} expects ${t.refusal}: ${seen}`);
     expect(problem, `the server ends the stream; received: ${stream.received().slice(-400)}`).toBeNull();
     await wait(300);
     for (const marker of after) expect(stream.received().includes(marker), `${marker} is not delivered`).toBe(false);
@@ -335,7 +356,7 @@ async function expectStreamEnds(transport: Transport, feed: FeedPath, agent: Tes
 }
 
 async function expectStreamContinues(transport: Transport, feed: FeedPath, agent: TestAgent): Promise<void> {
-  const stream = await openStream(transport, agent, feed);
+  const stream = await openStream(transport, agent, feed, null);
   try {
     await deliverControl(stream, feed, agent);
     const foreignPrivate = feed === "/FeedMemories" ? await commitMemory(writer.id, "private", "foreign-private") : null;
@@ -389,6 +410,8 @@ describe("a signed feed ends when the subscriber's checks fail during delivery",
       test(`feeds.${transport}.disabled ${feed}`, async () => {
         const agent = await freshAgent(`${transport}-disabled`);
         await expectStreamEnds(transport, feed, agent, {
+          name: "disabled",
+          refusal: 401,
           change: (a) => updateAgent(a, { status: "deactivated" }),
           confirm: { path: PROBE_PATH, status: 401, error: "principal_deactivated" },
         });
@@ -397,6 +420,8 @@ describe("a signed feed ends when the subscriber's checks fail during delivery",
       test(`feeds.${transport}.surface ${feed}`, async () => {
         const agent = await freshAgent(`${transport}-surface`);
         await expectStreamEnds(transport, feed, agent, {
+          name: "surface",
+          refusal: 403,
           change: (a) => updateAgent(a, { kind: "surface" }),
           confirm: { path: PROBE_PATH, status: 403, error: "surface_principal_dormant" },
         });
@@ -405,6 +430,8 @@ describe("a signed feed ends when the subscriber's checks fail during delivery",
       test(`feeds.${transport}.account-inactive ${feed}`, async () => {
         const agent = await freshAgent(`${transport}-account`);
         await expectStreamEnds(transport, feed, agent, {
+          name: "account-inactive",
+          refusal: 503,
           change: () => ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: FLAIR_AGENT_ROLE_NAME, active: false }),
           confirm: { path: PROBE_PATH, status: 503, error: "agent_account_unavailable" },
           restore: restoreAccount,
@@ -422,6 +449,8 @@ describe("a signed feed ends when the subscriber's checks fail during delivery",
     test(`feeds.sse.account-wrong-role ${feed}`, async () => {
       const agent = await freshAgent("sse-wrong-role");
       await expectStreamEnds("sse", feed, agent, {
+        name: "account-wrong-role",
+        refusal: 503,
         change: async () => {
           await ops({ operation: "add_role", role: OTHER_ROLE, permission: FLAIR_AGENT_PERMISSION });
           await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: OTHER_ROLE, active: true });
@@ -446,6 +475,8 @@ describe("a signed feed ends when the subscriber's checks fail during delivery",
         const before = await signedGet(agent, "/AdminPrincipals");
         expect(before.status, `an admin-only read before the change: ${before.text.slice(0, 200)}`).toBe(200);
         await expectStreamEnds(transport, feed, agent, {
+          name: "admin-demoted",
+          refusal: 403,
           change: (a) => updateAgent(a, { role: "agent" }),
           confirm: { path: () => "/AdminPrincipals", status: 403 },
           admin: true,
@@ -460,6 +491,18 @@ function standInWs(): WsEvents {
   return { onopen: null, onmessage: null, onerror: null, onclose: null, close() {} };
 }
 
+/** Read a stand-in WebSocket that expects `expected`, open it, run `fire`, and return what the end check concludes. */
+async function standInEnd(expected: Refusal | null, fire: (ws: WsEvents) => void): Promise<{ serverEnd: ServerEnd | null; problem: string | null }> {
+  const ws = standInWs();
+  const stream = readWs(ws, expected);
+  ws.onopen?.({});
+  fire(ws);
+  const problem = await serverEndProblem(stream, Date.now(), 1_000);
+  return { serverEnd: stream.serverEnd(), problem };
+}
+
+const REFUSALS: readonly Refusal[] = [401, 403, 503];
+
 describe("the stream end check", () => {
   test("a transport error or an abnormal close is not the server ending the stream", async () => {
     const cases: [string, (ws: WsEvents) => void][] = [
@@ -467,29 +510,51 @@ describe("the stream end check", () => {
       ["1006 alone", (ws) => ws.onclose?.({ code: 1006, reason: "" })],
       ["transport error, then 1000", (ws) => { ws.onerror?.({}); ws.onclose?.({ code: 1000, reason: "" }); }],
     ];
-    for (const [label, fire] of cases) {
-      const ws = standInWs();
-      const stream = readWs(ws);
-      ws.onopen?.({});
-      fire(ws);
-      const problem = await serverEndProblem(stream, Date.now(), 1_000);
-      expect({ label, serverEnd: stream.serverEnd(), refused: problem !== null }).toEqual({ label, serverEnd: null, refused: true });
+    for (const expected of REFUSALS) {
+      for (const [label, fire] of cases) {
+        const { serverEnd, problem } = await standInEnd(expected, fire);
+        expect({ expected, label, serverEnd, refused: problem !== null }).toEqual({ expected, label, serverEnd: null, refused: true });
+      }
     }
   });
 
-  test("a server close, with or without a status, is the server ending the stream", async () => {
-    for (const code of [1005, 1000, 1011, 3000, 3003]) {
-      const ws = standInWs();
-      const stream = readWs(ws);
-      ws.onopen?.({});
-      ws.onclose?.({ code, reason: "" });
-      expect({ code, problem: await serverEndProblem(stream, Date.now(), 1_000) }).toEqual({ code, problem: null });
+  test("a close the case expects is the server ending the stream", async () => {
+    const accepted: [Refusal, number, string][] = [
+      [401, 1000, ""], [401, 1005, ""], [401, 3000, "Error: the subscriber's principal is deactivated, so the feed was ended"],
+      [403, 1000, ""], [403, 1005, ""], [403, 3003, "Error: surface principals are dormant; use a human or agent principal."],
+      [503, 1000, ""], [503, 1005, ""], [503, 1011, ACCOUNT_REFUSAL_REASON],
+    ];
+    for (const [expected, code, reason] of accepted) {
+      const { problem } = await standInEnd(expected, (ws) => ws.onclose?.({ code, reason }));
+      expect({ expected, code, reason, problem }).toEqual({ expected, code, reason, problem: null });
+    }
+  });
+
+  test("a close the case does not expect fails the check", async () => {
+    const rejected: [Refusal | null, number, string][] = [
+      [503, 1011, ""],
+      [503, 1011, "TypeError: an unrelated server fault"],
+      [401, 1011, ACCOUNT_REFUSAL_REASON],
+      [403, 1011, ACCOUNT_REFUSAL_REASON],
+      [401, 3003, ""],
+      [403, 3000, ""],
+      [503, 3000, ""],
+      [401, 3999, ""],
+      [403, 3999, ""],
+      [503, 3999, ""],
+      [503, 4999, ""],
+      [null, 3000, ""],
+      [null, 1011, ACCOUNT_REFUSAL_REASON],
+    ];
+    for (const [expected, code, reason] of rejected) {
+      const { serverEnd, problem } = await standInEnd(expected, (ws) => ws.onclose?.({ code, reason }));
+      expect({ expected, code, reason, serverEnd, refused: problem !== null }).toEqual({ expected, code, reason, serverEnd: null, refused: true });
     }
   });
 
   test("an end seen after the budget fails the check", async () => {
     const late = standInWs();
-    const lateStream = readWs(late);
+    const lateStream = readWs(late, 401);
     late.onopen?.({});
     const since = Date.now() - 2_000;
     late.onclose?.({ code: 1005, reason: "" });
