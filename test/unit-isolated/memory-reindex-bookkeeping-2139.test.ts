@@ -249,6 +249,21 @@ test("declared schema defaults to refusal", async () => {
   }
 });
 
+test("a same-values object meta re-PUT succeeds; a changed meta.seq is refused", async () => {
+  const stored = { ...plain(), meta: { seq: 1, sessionId: "s" } };
+  memoryStore.set("pm", stored);
+  expect(status(await reindex(JSON.parse(JSON.stringify(stored))))).toBe(200);
+  const changed = JSON.parse(JSON.stringify(stored));
+  changed.meta.seq = 2;
+  const result = await reindex(changed);
+  expect(status(result)).toBe(409);
+  expect(await result.json()).toEqual({
+    error: "reindex_would_change_row",
+    message: "the _reindex re-PUT may not change 'meta'",
+  });
+  expect(memoryStore.get("pm")).toMatchObject(stored);
+});
+
 test("partial reindex retains omitted declared fields", async () => {
   const stored = { ...plain(), summary: "summary", subject: "subject", entities: ["entity"], derivedFrom: ["source"], _safetyFlags: ["flag"], createdAt: PAST, updatedAt: PAST };
   memoryStore.set("pm", stored);

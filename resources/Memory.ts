@@ -1059,7 +1059,7 @@ function reindexDrift(content: any, existing: Record<string, any>): string | nul
     const submitted = content[field];
     const stored = existing[field];
     if (submitted === stored) continue;
-    if ((field === "metadata" || Array.isArray(submitted)) && JSON.stringify(submitted ?? null) === JSON.stringify(stored ?? null)) continue;
+    if ((field === "metadata" || field === "meta" || Array.isArray(submitted)) && JSON.stringify(submitted ?? null) === JSON.stringify(stored ?? null)) continue;
     return field;
   }
   return null;
