@@ -1232,12 +1232,14 @@ describe("wait-for-harper.mjs", () => {
     expect(smoke?.env?.HARPER_START_BUDGET_S).toBe("300");
   });
 
-  test("the image cache step runs between tag resolution and docker run in both workflows", () => {
+  test("the image cache step runs between tag resolution and docker run in both workflows, and the action's steps match", () => {
     interface Step {
       id?: string;
       if?: unknown;
       uses?: string;
       run?: string;
+      shell?: string;
+      env?: Record<string, string>;
       with?: Record<string, string>;
     }
     interface Workflow {
@@ -1265,13 +1267,35 @@ describe("wait-for-harper.mjs", () => {
       expect(actionAt[0] ?? -1).toBeLessThan(runAt);
     }
 
+    // The action's steps, names aside, exactly: the pinned cache step, then the
+    // load step on a hit and the single pull-and-save step on a miss, both run by
+    // bash with the tag from env.
     const action = loadYaml(
       readFileSync(join(REPO, ".github", "actions", "harper-image", "action.yml"), "utf8"),
-    ) as { runs: { steps: Step[] } };
-    const cache = action.runs.steps.find((step) => step.id === "cache");
-    expect(cache?.with?.key).toBe("harper-image-${{ inputs.tag }}");
-    expect(cache?.with?.path).toBe("${{ runner.temp }}/harper-image-${{ inputs.tag }}.tar");
-    expect(cache?.with?.["restore-keys"]).toBeUndefined();
+    ) as { runs: { using: string; steps: Array<Step & { name?: string }> } };
+    expect(action.runs.using).toBe("composite");
+    expect(action.runs.steps.map(({ name: _name, ...step }) => step)).toEqual([
+      {
+        id: "cache",
+        uses: "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
+        with: {
+          path: "${{ runner.temp }}/harper-image-${{ inputs.tag }}.tar",
+          key: "harper-image-${{ inputs.tag }}",
+        },
+      },
+      {
+        if: "steps.cache.outputs.cache-hit == 'true'",
+        shell: "bash",
+        env: { TAG: "${{ inputs.tag }}" },
+        run: 'docker load -i "$RUNNER_TEMP/harper-image-$TAG.tar"',
+      },
+      {
+        if: "steps.cache.outputs.cache-hit != 'true'",
+        shell: "bash",
+        env: { TAG: "${{ inputs.tag }}" },
+        run: 'image="harperfast/harper:$TAG"\ndocker pull "$image"\ndocker save -o "$RUNNER_TEMP/harper-image-$TAG.tar" "$image"\n',
+      },
+    ]);
   });
 
   test("(i) a commented-out or echoed waiter line is not a call", () => {
