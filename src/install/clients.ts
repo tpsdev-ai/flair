@@ -1461,11 +1461,11 @@ function repinPinOnly(
   }
 }
 
-/** The pre-migration pi manual-wiring line (kept byte-identical). */
 function escapePathNewlines(value: string): string {
   return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
 }
 
+/** The pre-migration pi manual-wiring line (kept byte-identical). */
 function piManualMessage(display: string, reason: string, envHint: string): string {
   const safeDisplay = escapePathNewlines(display);
   const safeReason = escapePathNewlines(reason);

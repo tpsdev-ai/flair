@@ -1210,8 +1210,10 @@ export interface PiFlairWiringReport {
   /** User-scope settings path (~/.pi/agent/settings.json or the
    *  PI_CODING_AGENT_DIR override) — reported even when absent. */
   settingsPath: string;
-  /** Every settings file consulted, with existence — user scope always,
-   *  project scope (<cwd>/.pi/settings.json) when a cwd was given. */
+  /** Every settings file consulted that could be read (or is absent), with
+   *  existence — user scope always, project scope (<cwd>/.pi/settings.json)
+   *  when a cwd was given. A file that failed to read appears only in
+   *  `unreadable`, never here as missing. */
   checked: Array<{ path: string; exists: boolean }>;
   wired: boolean;
   /** How it is wired: a `packages` npm source (canonical) or a file-path
@@ -1267,7 +1269,6 @@ export function checkPiFlairWiring(homeDir: string, cwd?: string): PiFlairWiring
       const code = (err as NodeJS.ErrnoException)?.code ?? "UNKNOWN";
       if (code !== "ENOENT") {
         report.unreadable.push({ path: file.path, code });
-        report.checked.push({ path: file.path, exists: false });
         continue;
       }
     }

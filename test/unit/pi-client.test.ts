@@ -375,11 +375,12 @@ describe("checkPiFlairWiring — what doctor reports for pi (flair#1342)", () =>
     expect(report.misconfigured).toEqual([]);
   });
 
-  it("no settings anywhere: not wired, and the checked paths are named", () => {
+  it("no settings anywhere: not wired, no unreadable entry, and the checked paths are named", () => {
     const report = checkPiFlairWiring(isoHome);
     expect(report.wired).toBe(false);
     expect(report.settingsPath).toBe(userSettingsPath());
     expect(report.checked).toEqual([{ path: userSettingsPath(), exists: false }]);
+    expect(report.unreadable).toEqual([]);
   });
 
   it("flags the flair#1346 trap with file and entry — and does NOT report it as wired", () => {
@@ -453,16 +454,29 @@ describe("checkPiFlairWiring — what doctor reports for pi (flair#1342)", () =>
     expect(report.checked[0]!.exists).toBe(true);
   });
 
-  it("a settings file under a directory without traverse permission is reported in unreadable", () => {
+  it("a directory at settings.json fails for every user and is recorded as unreadable, never as checked", () => {
+    const settingsPath = userSettingsPath();
+    mkdirSync(settingsPath, { recursive: true });
+    const report = checkPiFlairWiring(isoHome);
+    expect(report.unreadable).toEqual([{ path: settingsPath, code: "EISDIR" }]);
+    expect(report.checked.some((c) => c.path === settingsPath)).toBe(false);
+  });
+
+  it("a settings file under a directory without traverse permission records EACCES or EPERM", () => {
     if (process.platform === "win32") return;
+    // root ignores chmod 000, so this construction cannot make the read fail there.
+    if (process.getuid?.() === 0) return;
     const lockedDir = join(isoHome, ".pi", "agent");
     mkdirSync(lockedDir, { recursive: true });
     writeFileSync(join(lockedDir, "settings.json"), JSON.stringify({ packages: ["npm:@tpsdev-ai/pi-flair"] }));
     chmodSync(lockedDir, 0o000);
     try {
       const report = checkPiFlairWiring(isoHome);
-      expect(report.unreadable.length).toBeGreaterThan(0);
-      expect(report.unreadable[0]!.path).toBe(join(lockedDir, "settings.json"));
+      expect(report.unreadable.length).toBe(1);
+      const entry = report.unreadable[0]!;
+      expect(entry.path).toBe(join(lockedDir, "settings.json"));
+      expect(entry.code === "EACCES" || entry.code === "EPERM").toBe(true);
+      expect(report.checked.some((c) => c.path === join(lockedDir, "settings.json"))).toBe(false);
     } finally {
       chmodSync(lockedDir, 0o755);
     }
@@ -470,28 +484,52 @@ describe("checkPiFlairWiring — what doctor reports for pi (flair#1342)", () =>
 });
 
 describe("flair#3365 — wirePi repair messages escape line breaks in paths", () => {
-  it("PI_CODING_AGENT_DIR containing a newline produces a repair message with the same line count as an ordinary path", () => {
-    const prevDir = process.env.PI_CODING_AGENT_DIR;
-    try {
-      const normalDir = join(isoHome, "pi-normal");
-      mkdirSync(normalDir, { recursive: true });
-      writeFileSync(join(normalDir, "settings.json"), "{invalid json");
-      process.env.PI_CODING_AGENT_DIR = normalDir;
-      const normalRes = wirePi({ FLAIR_URL: "http://127.0.0.1:9926", FLAIR_AGENT_ID: "a" });
-      expect(normalRes.ok).toBe(false);
+  function ordinaryMessage(): string {
+    const dir = join(isoHome, "pi-normal");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "settings.json"), "{invalid json");
+    process.env.PI_CODING_AGENT_DIR = dir;
+    const res = wirePi(ENV);
+    expect(res.ok).toBe(false);
+    return res.message;
+  }
 
-      const newlineDir = join(isoHome, "pi-line\nbreak");
-      if (process.platform !== "win32") {
-        mkdirSync(newlineDir, { recursive: true });
-        writeFileSync(join(newlineDir, "settings.json"), "{invalid json");
-      }
-      process.env.PI_CODING_AGENT_DIR = newlineDir;
-      const newlineRes = wirePi({ FLAIR_URL: "http://127.0.0.1:9926", FLAIR_AGENT_ID: "a" });
-      expect(newlineRes.ok).toBe(false);
-      expect(newlineRes.message.split("\n").length).toBe(normalRes.message.split("\n").length);
-    } finally {
-      if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-      else process.env.PI_CODING_AGENT_DIR = prevDir;
-    }
+  it("PI_CODING_AGENT_DIR containing a newline produces a repair message with the same line count as an ordinary path", () => {
+    const normal = ordinaryMessage();
+    const newlineDir = join(isoHome, "pi-line\nbreak");
+    mkdirSync(newlineDir, { recursive: true });
+    writeFileSync(join(newlineDir, "settings.json"), "{invalid json");
+    process.env.PI_CODING_AGENT_DIR = newlineDir;
+    const res = wirePi(ENV);
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain("pi-line\\nbreak");
+    expect(res.message).not.toContain("\r");
+    expect(res.message.split("\n").length).toBe(normal.split("\n").length);
+  });
+
+  it("PI_CODING_AGENT_DIR containing a carriage return keeps the ordinary line count", () => {
+    const normal = ordinaryMessage();
+    const crDir = join(isoHome, "pi-cr\rbreak");
+    mkdirSync(crDir, { recursive: true });
+    writeFileSync(join(crDir, "settings.json"), "{invalid json");
+    process.env.PI_CODING_AGENT_DIR = crDir;
+    const res = wirePi(ENV);
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain("pi-cr\\rbreak");
+    expect(res.message).not.toContain("\r");
+    expect(res.message.split("\n").length).toBe(normal.split("\n").length);
+  });
+
+  it("a failure reason naming a path with a newline keeps the ordinary line count", () => {
+    const normal = ordinaryMessage();
+    const dir = join(isoHome, "pi-reason\nbreak");
+    mkdirSync(join(dir, "settings.json"), { recursive: true });
+    process.env.PI_CODING_AGENT_DIR = dir;
+    const res = wirePi(ENV);
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain("pi-reason\\nbreak");
+    expect(res.message).toContain("not a regular file");
+    expect(res.message).not.toContain("\r");
+    expect(res.message.split("\n").length).toBe(normal.split("\n").length);
   });
 });
