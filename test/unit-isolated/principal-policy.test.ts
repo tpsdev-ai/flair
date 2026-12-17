@@ -3,7 +3,7 @@
  * calls to it, decided directly: the classification and its refusals
  * (`policy:*`), and boundary tests that drive the real entry code (the HTTP
  * gate, the resource resolver, Presence) with a surface principal, some with
- * a legacy principal of the same shape as a control (`boundary:*`).
+ * an agent principal of the same shape as a control (`boundary:*`).
  *
  * `harper` is mocked the way test/unit/principal-deactivation.test.ts mocks
  * it; the Agent reads come from the shared agentStore.

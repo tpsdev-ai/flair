@@ -8,9 +8,9 @@
  * apply. `surface` is the host-surface kind: a surface principal is dormant,
  * whatever admin fields it carries. A call to this policy refuses it; on a
  * public operation the HTTP gate may instead answer such a principal as an
- * anonymous request (resources/auth-middleware.ts). The HTTP gate refuses a
- * deactivated principal's Ed25519-signed request as `principal_deactivated`
- * (401) before it reads this policy. Any other stored
+ * anonymous request (resources/auth-middleware.ts). On an Ed25519-signed
+ * request, the HTTP gate's deactivation check (401 `principal_deactivated`)
+ * runs before it reads this policy. Any other stored
  * value (an explicit null, a non-string, an unknown string) is a policy error
  * and is refused.
  *
