@@ -13,7 +13,7 @@
  * is a temp overlay of the worktree whose only change is that the five
  * declarations are removed. Boot 2 is the worktree itself. On boot 1 a signed
  * PUT creates the row and an operations-API update adds the five fields. Each
- * boot then resets the row's hit fields (resetRow) before capturing.
+ * boot then runs resetRow before capturing.
  *
  * The feed surface is captured with a sentinel: after the sentinel's event
  * arrives, one operations-API update resubmits the stored JSON value of the
