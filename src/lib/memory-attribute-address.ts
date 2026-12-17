@@ -1,6 +1,7 @@
 /**
  * memory-attribute-address.ts — the Memory record-id rule for a reference that
- * addresses a declared attribute (flair#3435). PURE: data-only imports.
+ * addresses a declared attribute (flair#3435). PURE: imports nothing, because
+ * resources import this compiled helper statically (flair#1775).
  *
  * Harper splits a by-id path at the FIRST dot and binds the base id when the
  * remainder exactly names a declared attribute of the table, so `/Memory/x.meta`
@@ -11,16 +12,77 @@
  * every single decode while decoding still changes it, bounded at four layers.
  */
 
-import { DECLARED_MEMORY_ATTRIBUTES } from "./memory-attributes.js";
-import { decodeMemoryIdSegment } from "./memory-id-policy.js";
-
-const DECLARED = new Set<string>(DECLARED_MEMORY_ATTRIBUTES as readonly string[]);
-
 /** The named error for an id or reference that addresses a declared attribute. */
 export const MEMORY_ATTRIBUTE_SUFFIX_ERROR = "memory_id_attribute_suffix";
 
+/** Every DECLARED attribute of `type Memory`, as `memory-attributes.ts` lists
+ *  them. A hand table: this module must load nothing, so it cannot import that
+ *  contract; test/unit/memory-attribute-address.test.ts pins each name against
+ *  the contract list, so a newly declared attribute fails there until it is
+ *  added here. */
+const DECLARED: ReadonlySet<string> = new Set([
+  "id",
+  "agentId",
+  "content",
+  "contentHash",
+  "trigger",
+  "visibility",
+  "embedding",
+  "embeddingModel",
+  "embeddedContentHash",
+  "tags",
+  "durability",
+  "source",
+  "type",
+  "createdAt",
+  "updatedAt",
+  "instanceToken",
+  "expiresAt",
+  "retrievalCount",
+  "lastRetrieved",
+  "usageCount",
+  "writeBackWriteId",
+  "promotionStatus",
+  "promotedAt",
+  "promotedBy",
+  "promotionContentHash",
+  "archived",
+  "archivedAt",
+  "archivedBy",
+  "parentId",
+  "derivedFrom",
+  "sessionId",
+  "lastReflected",
+  "supersedes",
+  "subject",
+  "summary",
+  "validFrom",
+  "validTo",
+  "_safetyFlags",
+  "provenance",
+  "originatorInstanceId",
+  "metadata",
+  "entities",
+  "skillSubjectId",
+  "meta",
+  "kind",
+  "_originatorInstanceId",
+  "_syncedFrom",
+  "_syncedAt",
+]);
+
 /** The most decode layers the rule inspects, including the string as sent. */
 const MAX_DECODE_LAYERS = 4;
+
+/** One decode layer, the same decode `memory-id-policy.ts` shares with the
+ *  auth middleware: the raw segment when it is not valid percent-encoding. */
+function decodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
 
 /**
  * True when `value` is a string whose part after its FIRST `.` exactly
@@ -35,7 +97,7 @@ export function addressesDeclaredMemoryAttribute(value: unknown): boolean {
   for (let layer = 0; layer <= MAX_DECODE_LAYERS; layer++) {
     const dot = current.indexOf(".");
     if (dot > -1 && DECLARED.has(current.slice(dot + 1))) return true;
-    const decoded = decodeMemoryIdSegment(current);
+    const decoded = decodeSegment(current);
     if (decoded === current) return false;
     current = decoded;
   }
