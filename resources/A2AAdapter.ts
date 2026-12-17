@@ -567,3 +567,8 @@ export class a2a extends A2AAdapter {}
   }
   return (Resource as any).connect.call(this, target, _data, request);
 };
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+// `a2a` inherits this static from A2AAdapter, so the alias keeps no statics of its own.
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(A2AAdapter);

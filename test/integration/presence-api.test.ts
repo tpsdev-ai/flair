@@ -101,6 +101,8 @@ describe("Presence API integration", () => {
 
   const agent1 = { id: "presence-test-agent-1", ...makeKeypair() };
   const agent2 = { id: "presence-test-agent-2", ...makeKeypair() };
+  const agent3 = { id: "presence-test-agent-3", ...makeKeypair() };
+  const agent4 = { id: "presence-test-agent-4", ...makeKeypair() };
 
   // flair#1880: GET /Presence requires a verified reader by default, so the
   // roster assertions in this suite sign as a registered agent (agent1) — the
@@ -114,6 +116,8 @@ describe("Presence API integration", () => {
   beforeAll(async () => {
     await seedAgent(harper.opsURL, adminAuth(), agent1.id, agent1.publicKey, "Agent One");
     await seedAgent(harper.opsURL, adminAuth(), agent2.id, agent2.publicKey, "Agent Two");
+    await seedAgent(harper.opsURL, adminAuth(), agent3.id, agent3.publicKey, "Agent Three");
+    await seedAgent(harper.opsURL, adminAuth(), agent4.id, agent4.publicKey, "Agent Four");
   });
 
   // ── 1. Ed25519-authed write succeeds ───────────────────────────────────────
@@ -625,6 +629,98 @@ describe("Presence API integration", () => {
     const roster = await getRes.json();
     const row = roster.find((r: any) => r.id === agent1.id);
     expect(row.activity).toBe("debugging");
+  });
+
+  test("signed POST with activity 'waiting' and an exact task returns 200; a signed GET returns activity waiting, activityFresh true and the exact task", async () => {
+    const task = "waiting on the design review from the maintainer";
+    const auth = buildAuthHeader(agent3.id, "POST", "/Presence", agent3.privateKey);
+    const res = await fetch(`${harper.httpURL}/Presence`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: auth },
+      body: JSON.stringify({ activity: "waiting", currentTask: task }),
+    });
+    expect(res.status).toBe(200);
+
+    const getAuth = buildAuthHeader(agent3.id, "GET", "/Presence", agent3.privateKey);
+    const getRes = await fetch(`${harper.httpURL}/Presence`, { headers: { Authorization: getAuth } });
+    const roster = await getRes.json();
+    const row = roster.find((r: any) => r.id === agent3.id);
+    expect(row.activity).toBe("waiting");
+    expect(row.activityFresh).toBe(true);
+    expect(row.currentTask).toBe(task);
+    expect(row.presenceStatus).toBe("active");
+  });
+
+  test("an unknown activity returns 400 invalid_activity and the roster's activity and task are unchanged", async () => {
+    const priorTask = "still waiting on the design review";
+    const auth = buildAuthHeader(agent3.id, "POST", "/Presence", agent3.privateKey);
+    await fetch(`${harper.httpURL}/Presence`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: auth },
+      body: JSON.stringify({ activity: "waiting", currentTask: priorTask }),
+    });
+
+    const badAuth = buildAuthHeader(agent3.id, "POST", "/Presence", agent3.privateKey);
+    const bad = await fetch(`${harper.httpURL}/Presence`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: badAuth },
+      body: JSON.stringify({ activity: "sleeping", currentTask: "must not be stored" }),
+    });
+    expect(bad.status).toBe(400);
+    const badBody = await bad.json();
+    expect(badBody.error).toBe("invalid_activity");
+
+    const getAuth = buildAuthHeader(agent3.id, "GET", "/Presence", agent3.privateKey);
+    const getRes = await fetch(`${harper.httpURL}/Presence`, { headers: { Authorization: getAuth } });
+    const roster = await getRes.json();
+    const row = roster.find((r: any) => r.id === agent3.id);
+    expect(row.activity).toBe("waiting");
+    expect(row.currentTask).toBe(priorTask);
+  });
+
+  test("a stale wait reads back idle with lastActivity waiting, activityFresh false and a null task; an explicit idle POST clears it", async () => {
+    const staleAt = Date.now() - STALE_MS;
+    await fetch(harper.opsURL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: adminAuth() },
+      body: JSON.stringify({
+        operation: "insert",
+        database: "flair",
+        table: "Presence",
+        records: [{
+          agentId: agent4.id,
+          lastHeartbeatAt: staleAt,
+          activityUpdatedAt: staleAt,
+          activity: "waiting",
+          currentTask: "waiting on a person",
+        }],
+      }),
+    });
+
+    const getAuth = buildAuthHeader(agent4.id, "GET", "/Presence", agent4.privateKey);
+    const staleRes = await fetch(`${harper.httpURL}/Presence`, { headers: { Authorization: getAuth } });
+    const staleRoster = await staleRes.json();
+    const stale = staleRoster.find((r: any) => r.id === agent4.id);
+    expect(stale.activity).toBe("idle");
+    expect(stale.lastActivity).toBe("waiting");
+    expect(stale.activityFresh).toBe(false);
+    expect(stale.currentTask).toBeNull();
+
+    const idleAuth = buildAuthHeader(agent4.id, "POST", "/Presence", agent4.privateKey);
+    const idleRes = await fetch(`${harper.httpURL}/Presence`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: idleAuth },
+      body: JSON.stringify({ activity: "idle" }),
+    });
+    expect(idleRes.status).toBe(200);
+
+    const afterAuth = buildAuthHeader(agent4.id, "GET", "/Presence", agent4.privateKey);
+    const afterRes = await fetch(`${harper.httpURL}/Presence`, { headers: { Authorization: afterAuth } });
+    const afterRoster = await afterRes.json();
+    const after = afterRoster.find((r: any) => r.id === agent4.id);
+    expect(after.activity).toBe("idle");
+    expect(after.lastActivity).toBe("idle");
+    expect(after.currentTask).toBeNull();
   });
 
   // ── 7. Missing auth rejected (401) ────────────────────────────────────────
