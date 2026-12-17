@@ -550,6 +550,7 @@ export async function applySnapshot(opts: RestoreOpts): Promise<RestoreResult> {
   // not restore the row.
   const refusedAddress = [
     ...currentMem.map((m) => m?.id),
+    ...currentMem.map((m) => m?.supersedes),
     ...memories.map((m) => m?.id),
     ...memories.map((m) => m?.supersedes),
   ].find((value) => addressesDeclaredMemoryAttribute(value));

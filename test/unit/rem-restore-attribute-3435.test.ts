@@ -86,6 +86,38 @@ describe("flair#3435 — rem restore preflights before the first delete", () => 
     expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
   }, 60_000);
 
+  test("a snapshot row whose id addresses an attribute sends no delete", async () => {
+    const root = home();
+    const path = await snapshotWith([
+      { id: "keep-a", agentId: AGENT, content: "restored" },
+      { id: "keep-b.meta", agentId: AGENT, content: "restored too" },
+    ], root);
+    const { calls, apiCall } = run(path, root, [{ id: "live-plain", agentId: AGENT, content: "x" }]);
+    const result = await applySnapshot({
+      agentId: AGENT, snapshotPath: path, flairVersion: "0.0.0-test", apiCall,
+      tmpRootOverride: root, preRestoreSnapshotRoot: join(root, "pre"),
+    });
+    expect(result.status).toBe("failed");
+    expect(result.errors.join(" ")).toContain("memory-attribute-preflight");
+    expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
+  }, 60_000);
+
+  test("a live row whose supersedes reference addresses an attribute sends no delete", async () => {
+    const root = home();
+    const path = await snapshotWith([{ id: "keep-a", agentId: AGENT, content: "restored" }], root);
+    const { calls, apiCall } = run(path, root, [
+      { id: "live-plain", agentId: AGENT, content: "x" },
+      { id: "live-successor", agentId: AGENT, content: "y", supersedes: "live-plain.meta" },
+    ]);
+    const result = await applySnapshot({
+      agentId: AGENT, snapshotPath: path, flairVersion: "0.0.0-test", apiCall,
+      tmpRootOverride: root, preRestoreSnapshotRoot: join(root, "pre"),
+    });
+    expect(result.status).toBe("failed");
+    expect(result.errors.join(" ")).toContain("memory-attribute-preflight");
+    expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
+  }, 60_000);
+
   test("plain live and incoming rows pass admission and the restore proceeds", async () => {
     const root = home();
     const path = await snapshotWith([{ id: "keep-a", agentId: AGENT, content: "restored" }], root);

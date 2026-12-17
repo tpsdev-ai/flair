@@ -71,18 +71,23 @@ const DECLARED: ReadonlySet<string> = new Set([
   "_syncedAt",
 ]);
 
-/** The most decode layers the rule inspects, including the string as sent. */
+/** The most single decodes the rule applies on top of the string as sent; the
+ *  loop also checks the string as sent, so it inspects at most five strings. */
 const MAX_DECODE_LAYERS = 4;
 
 /** One decode layer, the same decode `memory-id-policy.ts` shares with the
- *  auth middleware: the raw segment when it is not valid percent-encoding. */
-function decodeSegment(raw: string): string {
+ *  auth middleware: the raw segment when it is not valid percent-encoding.
+ *  Exported so a test can pin parity with `decodeMemoryIdSegment`. */
+export function decodeAddressSegment(raw: string): string {
   try {
     return decodeURIComponent(raw);
   } catch {
     return raw;
   }
 }
+
+/** The names in the hand table above, for the contract-parity test. */
+export const DECLARED_ATTRIBUTE_NAMES: readonly string[] = Object.freeze([...DECLARED]);
 
 /**
  * True when `value` is a string whose part after its FIRST `.` exactly
@@ -94,10 +99,11 @@ function decodeSegment(raw: string): string {
 export function addressesDeclaredMemoryAttribute(value: unknown): boolean {
   if (typeof value !== "string") return false;
   let current = value;
+  // Inspect the string as sent, then each single decode, up to MAX_DECODE_LAYERS.
   for (let layer = 0; layer <= MAX_DECODE_LAYERS; layer++) {
     const dot = current.indexOf(".");
     if (dot > -1 && DECLARED.has(current.slice(dot + 1))) return true;
-    const decoded = decodeSegment(current);
+    const decoded = decodeAddressSegment(current);
     if (decoded === current) return false;
     current = decoded;
   }

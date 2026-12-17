@@ -791,9 +791,14 @@ describe("validateRestoreSelection is all-or-nothing", () => {
 // ─── flair#3435: references that address a declared attribute ───────────────
 
 describe("a restored successor's supersedes reference that addresses a declared attribute is refused", () => {
-  test("a declared-attribute reference fails the row with attribute-suffix-reference", () => {
+  test("a declared-attribute reference fails the row as invalid-row on supersedes", () => {
     expectOnlyFailure(memory("m-1", { supersedes: "m-2.meta" }), "invalid-row", "supersedes");
     expectOnlyFailure(memory("m-1", { supersedes: "m-2%252Emeta" }), "invalid-row", "supersedes");
+  });
+
+  test("an encoded attribute suffix in the row id fails admission as invalid-row on id", () => {
+    expectOnlyFailure(memory("m-2%2Emeta"), "invalid-row", "id");
+    expectOnlyFailure(memory("m-2%252Emeta"), "invalid-row", "id");
   });
 
   test("an undeclared dotted reference stays admissible (control)", () => {

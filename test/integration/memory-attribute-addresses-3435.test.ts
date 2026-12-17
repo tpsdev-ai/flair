@@ -2,10 +2,11 @@
  * memory-attribute-addresses-3435.test.ts — flair#3435, real Harper.
  *
  * A Memory id or `supersedes` reference that addresses a declared Memory
- * attribute (`x.meta`, at any decode layer) acts on the base row `x` through
- * Harper's by-id path, so Memory's write and delete paths refuse it with
- * `memory_id_attribute_suffix`. Each refusal has a plain-id control that
- * succeeds, and every case reads the committed rows back.
+ * attribute (`x.meta`, at the string as sent or any of up to four single
+ * decodes) acts on the base row `x` through Harper's by-id path, so Memory's
+ * write and delete paths refuse it with `memory_id_attribute_suffix`. Most
+ * refusals here read the committed rows back; a plain-id control is present
+ * only where a case states one.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -106,6 +107,9 @@ describe("flair#3435 — ids that address a declared attribute are refused", () 
     const bad = await refusal(await signed(owner, "POST", "/Memory", { id: "maa-post-bad.meta", agentId: owner.id, content: "dotted collection body long enough for the gate" }));
     expect(bad.status).toBe(400);
     expect(bad.body.error).toBe("memory_id_attribute_suffix");
+    // The message names the field and never the submitted value.
+    expect(bad.body.message).toContain("id");
+    expect(bad.body.message).not.toContain("maa-post-bad.meta");
     expect((await readRows(["maa-post-bad.meta", "maa-post-bad"])).size).toBe(0);
 
     const good = await signed(owner, "POST", "/Memory", { id: "maa-post-good", agentId: owner.id, content: "plain control body long enough for the gate" });
@@ -155,6 +159,17 @@ describe("flair#3435 — ids that address a declared attribute are refused", () 
     expect(body.error).toBe("memory_id_attribute_suffix");
     expect((await readRows(["maa-batch-good", "maa-batch-bad.meta"])).size).toBe(0);
   }, 30_000);
+
+  it("a batch whose late element id ends in .content gets the content-suffix code and writes no element", async () => {
+    const res = await adminHttp("PUT", "/Memory", [
+      { id: "maa-batch-content-good", agentId: owner.id, content: "batch first element long enough for the gate" },
+      { id: "maa-batch-content.content", agentId: owner.id, content: "batch late element long enough for the gate" },
+    ]);
+    const { status, body } = await refusal(res);
+    expect(status).toBe(400);
+    expect(body.error).toBe("memory_id_content_suffix");
+    expect((await readRows(["maa-batch-content-good", "maa-batch-content.content"])).size).toBe(0);
+  }, 30_000);
 });
 
 describe("flair#3435 — delete refuses an addressed attribute for owner and Basic admin", () => {
@@ -193,6 +208,8 @@ describe("flair#3435 — supersession references that address an attribute creat
       }));
       expect(status, reference).toBe(400);
       expect(body.error, reference).toBe("memory_id_attribute_suffix");
+      expect(body.message, reference).toContain("supersedes");
+      expect(body.message, reference).not.toContain(reference);
     }
     const after = await readRows(["maa-sup-base", "maa-literal-pct", "maa-literal-pct%2Emeta"]);
     for (const id of before.keys()) {
@@ -242,6 +259,21 @@ describe("flair#3435 — supersession references that address an attribute creat
     expect(feed.status).toBe(400);
     expect(feed.body.error).toBe("memory_id_attribute_suffix");
     expect((await readRows(["maa-feed-sup"])).size).toBe(0);
+  }, 30_000);
+
+  it("a FeedMemories body id that addresses an attribute is refused, and a plain id is written (control)", async () => {
+    const bad = await refusal(await signed(owner, "POST", "/FeedMemories", {
+      id: "maa-feed-body.meta", agentId: owner.id, content: "feed body id long enough for the gate",
+    }));
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toBe("memory_id_attribute_suffix");
+    expect((await readRows(["maa-feed-body.meta", "maa-feed-body"])).size).toBe(0);
+
+    const good = await signed(owner, "POST", "/FeedMemories", {
+      id: "maa-feed-body-good", agentId: owner.id, content: "feed plain body long enough for the gate",
+    });
+    expect([200, 201]).toContain(good.status);
+    expect((await readRows(["maa-feed-body-good"])).get("maa-feed-body-good")?.id).toBe("maa-feed-body-good");
   }, 30_000);
 });
 
@@ -295,6 +327,23 @@ describe("flair#3435 — federation skips an ambiguous row and merges its siblin
     expect(rows.has("maa-fed-row")).toBe(false);
     expect(rows.get("maa-fed-control")?.content).toBe("fed maa-fed-control");
   }, 60_000);
+
+  it("a record whose supersedes reference addresses an attribute is skipped, and its plain sibling merges", async () => {
+    const signedBody = signBodyFresh({
+      instanceId: PEER,
+      records: [fedRow("maa-fed-sup", "maa-fed-sup.meta"), fedRow("maa-fed-sup-control")],
+      lamportClock: Date.now(),
+    }, peerKeys.secretKey);
+    const res = await fetch(`${harper.httpURL}/FederationSync`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(signedBody), signal: AbortSignal.timeout(30_000),
+    });
+    const body = await res.json();
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    expect(body.skippedReasons).toEqual({ memory_attribute_suffix_not_federated: 1 });
+    const rows = await readRows(["maa-fed-sup", "maa-fed-sup-control"]);
+    expect(rows.has("maa-fed-sup")).toBe(false);
+    expect(rows.get("maa-fed-sup-control")?.supersedes).toBeUndefined();
+  }, 60_000);
 });
 
 describe("flair#3435 — operator recovery stays on the raw table by exact key", () => {
@@ -309,5 +358,15 @@ describe("flair#3435 — operator recovery stays on the raw table by exact key",
     const after = await readRows(["maa-recover", "maa-recover.meta"]);
     expect(after.has("maa-recover.meta")).toBe(false);
     expect(after.get("maa-recover")?.id).toBe("maa-recover");
+  }, 30_000);
+
+  it("the AdminMemory detail view reads the literal dotted row, not its base", async () => {
+    await rawRow("maa-adm", owner.id, { content: "BASE-ROW-CONTENT" });
+    await rawRow("maa-adm.meta", owner.id, { content: "LITERAL-ROW-CONTENT" });
+    const res = await adminHttp("GET", `/AdminMemory?id=${encodeURIComponent("maa-adm.meta")}`);
+    const html = await res.text();
+    expect(res.status).toBe(200);
+    expect(html).toContain("LITERAL-ROW-CONTENT");
+    expect(html).not.toContain("BASE-ROW-CONTENT");
   }, 30_000);
 });

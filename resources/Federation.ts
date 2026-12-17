@@ -1523,7 +1523,8 @@ export class FederationSync extends Resource {
         }
 
         // flair#3435: a federated Memory id or `supersedes` reference that
-        // addresses a declared attribute at any decode layer is ambiguous
+        // addresses a declared attribute at the string as sent or any of up to
+        // four single decodes is ambiguous
         // (Harper would act on the base row), so this record is skipped before
         // write-back; siblings in the batch still merge.
         if (record.table === "Memory" &&

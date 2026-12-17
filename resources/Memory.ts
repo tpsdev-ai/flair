@@ -1408,8 +1408,9 @@ interface SupersedeClose {
  * on the body. Every later use — the skill body's predecessor read, the
  * reserved-id check, the authorization read, the stored reference and the
  * close — then names the same row. A non-string is left for the shape check.
- * flair#3435: a reference that addresses a declared Memory attribute at any
- * decode layer is refused with `memory_id_attribute_suffix` and nothing is
+ * flair#3435: a reference that addresses a declared Memory attribute at the
+ * string as sent or any of up to four single decodes is refused with
+ * `memory_id_attribute_suffix` and nothing is
  * written (the resolver returns undefined for it).
  */
 function canonicalizeSupersedes(content: any): Response | null {
@@ -2352,9 +2353,10 @@ export class Memory extends (databases as any).flair.Memory {
     return Promise.resolve(admitted).then(async (resource: any) => {
       const body = await request?.data;
       if (Array.isArray(body)) {
-        const denial = refuseMemoryAttributeAddress(
-          body.map((record) => (record && typeof record === "object" ? (record as { id?: unknown }).id : undefined)),
-        );
+        // flair#3435: the ids are computed once; the `.content` reservation
+        // answers first with its own code, as in post() and put().
+        const ids = body.map((record) => (record && typeof record === "object" ? (record as { id?: unknown }).id : undefined));
+        const denial = refuseContentSuffixId(ids) ?? refuseMemoryAttributeAddress(ids);
         if (denial) throw denial;
       }
       return resource;
@@ -4375,8 +4377,10 @@ export class Memory extends (databases as any).flair.Memory {
     );
     if (contentSuffixDenial) return contentSuffixDenial;
     // flair#3435: an id that addresses a declared Memory attribute is refused
-    // for every caller, Basic administrators included, before any head or
-    // ownership read. A non-owner on a plain id keeps its 403.
+    // for every caller, Basic administrators included, before Memory.delete's
+    // own head or ownership reads. Over HTTP the auth middleware reads
+    // ownership first for a signed non-owner. A non-owner on a plain id keeps
+    // its 403.
     const attributeAddressDenial = refuseMemoryAttributeAddress(
       [id, ...writeTargetIds(this, id && typeof id === "object" ? id : undefined)], id,
     );

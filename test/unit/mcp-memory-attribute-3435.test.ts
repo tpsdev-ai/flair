@@ -21,7 +21,12 @@ class FakeMemory {
     return String(id).includes(".meta") ? refusal() : { deleted: true };
   }
   static async get(id: unknown): Promise<unknown> {
+    calls.push(`get:${String(id)}`);
     return { id: String(id), agentId: "agent-a", content: "stored", createdAt: "2026-01-01T00:00:00.000Z" };
+  }
+  static async put(record: Record<string, unknown>): Promise<unknown> {
+    calls.push(`put:${String(record.id)}`);
+    return { ...record, written: true };
   }
   static async getResource(): Promise<unknown> {
     return {
@@ -55,6 +60,55 @@ describe("flair#3435 — MCP in-process Memory writes surface the attribute refu
       { id: "m-1.meta", content: "new text", preserveHistory: true },
     );
     expect(result?.error).toBe("memory_id_attribute_suffix");
-    expect(calls[0]).toBe("post:m-1.meta");
+    expect(calls).toEqual(["get:m-1.meta", "post:m-1.meta"]);
+  });
+
+  test("memory_update without preserveHistory refuses before any read or PUT", async () => {
+    restore = __setHandlers({ Memory: FakeMemory });
+    const result: any = await TOOLS.memory_update.impl(
+      { agentId: "agent-a", isAdmin: false },
+      { id: "m-1.meta", content: "new text" },
+    );
+    expect(result?.error).toBe("memory_id_attribute_suffix");
+    expect(calls).toEqual([]);
+  });
+
+  test("memory_update with an ordinary id still reads then PUTs the same row (control)", async () => {
+    restore = __setHandlers({ Memory: FakeMemory });
+    const result: any = await TOOLS.memory_update.impl(
+      { agentId: "agent-a", isAdmin: false },
+      { id: "m-1", content: "new text" },
+    );
+    expect(result?.error).toBeUndefined();
+    expect(result?.written).toBe(true);
+    expect(calls).toEqual(["get:m-1", "put:m-1"]);
+  });
+
+  test("memory_basement refuses before any read or PUT", async () => {
+    restore = __setHandlers({ Memory: FakeMemory });
+    const result: any = await TOOLS.memory_basement.impl({ agentId: "agent-a", isAdmin: false }, { id: "m-1.meta" });
+    expect(result?.error).toBe("memory_id_attribute_suffix");
+    expect(calls).toEqual([]);
+  });
+
+  test("memory_basement with an ordinary id still reads then PUTs (control)", async () => {
+    restore = __setHandlers({ Memory: FakeMemory });
+    const result: any = await TOOLS.memory_basement.impl({ agentId: "agent-a", isAdmin: false }, { id: "m-1" });
+    expect(result?.error).toBeUndefined();
+    expect(calls).toEqual(["get:m-1", "put:m-1"]);
+  });
+
+  test("memory_restore refuses before any read or PUT", async () => {
+    restore = __setHandlers({ Memory: FakeMemory });
+    const result: any = await TOOLS.memory_restore.impl({ agentId: "agent-a", isAdmin: false }, { id: "m-1.meta" });
+    expect(result?.error).toBe("memory_id_attribute_suffix");
+    expect(calls).toEqual([]);
+  });
+
+  test("memory_restore with an ordinary id still reads then PUTs (control)", async () => {
+    restore = __setHandlers({ Memory: FakeMemory });
+    const result: any = await TOOLS.memory_restore.impl({ agentId: "agent-a", isAdmin: false }, { id: "m-1" });
+    expect(result?.error).toBeUndefined();
+    expect(calls).toEqual(["get:m-1", "put:m-1"]);
   });
 });

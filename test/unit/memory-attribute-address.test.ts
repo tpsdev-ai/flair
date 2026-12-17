@@ -3,14 +3,20 @@
  *
  * The pure predicate: a Memory id or reference is ambiguous when the part
  * after its FIRST `.` exactly (case-sensitive) names a declared Memory
- * attribute, at the string as sent or at any decode layer (bounded at four).
+ * attribute (`x.meta`), at the string as sent or any of up to four single
+ * decodes.
  */
 import { describe, expect, test } from "bun:test";
-import { addressesDeclaredMemoryAttribute } from "../../src/lib/memory-attribute-address.js";
+import { addressesDeclaredMemoryAttribute, DECLARED_ATTRIBUTE_NAMES, decodeAddressSegment } from "../../src/lib/memory-attribute-address.js";
+import { decodeMemoryIdSegment } from "../../src/lib/memory-id-policy.js";
 import { DECLARED_MEMORY_ATTRIBUTES } from "../../src/lib/memory-attributes.js";
 import { SKIP_REASON_CLASS } from "../../resources/federation-classify.js";
 
 describe("addressesDeclaredMemoryAttribute — every declared attribute is ambiguous", () => {
+  test("the leaf table is exactly the schema-backed contract list", () => {
+    expect([...DECLARED_ATTRIBUTE_NAMES].sort()).toEqual([...DECLARED_MEMORY_ATTRIBUTES].sort());
+  });
+
   for (const attribute of DECLARED_MEMORY_ATTRIBUTES) {
     test(`x.${attribute} is ambiguous`, () => {
       expect(addressesDeclaredMemoryAttribute(`x.${attribute}`)).toBe(true);
@@ -67,6 +73,14 @@ describe("addressesDeclaredMemoryAttribute — every decode layer counts, bounde
   test("the bound stops the walk at four decodes", () => {
     // Four decodes leave `x%2Emeta`, whose remainder is not declared.
     expect(addressesDeclaredMemoryAttribute("x%252525252Emeta")).toBe(false);
+  });
+
+  test("the private decoder agrees with decodeMemoryIdSegment on well-formed, malformed and mixed-case escapes", () => {
+    const cases = [
+      "x%2Emeta", "x%2emeta", "x%252Emeta", "x%252emeta", "x%ZZ.meta", "x.meta", "plain", "x%2",
+      "x%E0%A4%A", "x%20y", "x%252525252Emeta",
+    ];
+    for (const raw of cases) expect(decodeAddressSegment(raw), raw).toBe(decodeMemoryIdSegment(raw));
   });
 
   test("the federation skip reason is non-retryable", () => {
