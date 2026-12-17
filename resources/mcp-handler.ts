@@ -607,13 +607,14 @@ export async function mcpHandler(request: any): Promise<any> {
 
   const { id, method: rpcMethod, params } = msg;
 
-  // The principal policy, before any method is dispatched. tools/call takes
+  // The principal policy, read before the method is dispatched. tools/call takes
   // it after its scope check (handleToolCall), so a scope refusal still reads
-  // no credential (flair#3076). A notification (no id) is not read for: it is
-  // never answered with an error it did not ask for.
-  if (rpcMethod !== "tools/call" && id !== undefined) {
+  // no credential (flair#3076). For a request with no id, the policy is read
+  // only when it names initialize or ping; a refusal of one gets the empty
+  // acknowledgement, not an error, and nothing is dispatched.
+  if (rpcMethod !== "tools/call" && (id !== undefined || rpcMethod === "initialize" || rpcMethod === "ping")) {
     const refusal = await preDispatchRefusal(request, id);
-    if (refusal) return refusal;
+    if (refusal) return id === undefined ? { status: 200, headers: JSON_HEADERS, body: "" } : refusal;
   }
 
   switch (rpcMethod) {
@@ -644,8 +645,8 @@ export async function mcpHandler(request: any): Promise<any> {
 }
 
 /**
- * The principal policy before dispatch, for every method (tools/call after its
- * scope check): when an active IdP
+ * The principal policy before dispatch (tools/call takes it after its scope
+ * check): when an active IdP
  * credential maps the token subject to a stored principal the policy refuses,
  * the JSON-RPC refusal, and nothing is dispatched. Read-only: it never
  * provisions. A subject no credential maps, and a mapped principal that is

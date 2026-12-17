@@ -21,7 +21,7 @@ export const REGISTRATION_CENSUS = "test/integration/registration-census.test.ts
 export interface Anchor { file: string; text: string; count?: number }
 export interface TestRef { file: string; name: string }
 export interface Branch {
-  /** The claim entry (claim.md E1-E8, or the step-4 pins). */
+  /** The claim entry (E1-E8, or the step-4 pins). */
   claim: string;
   /** The refusal line's layer, when the branch logs one. */
   layers: string[];
@@ -155,11 +155,11 @@ export const BRANCHES: Record<string, Branch> = {
     claim: "E7",
     layers: ["native-pre-dispatch"],
     anchors: [
-      { file: MCP, text: 'if (rpcMethod !== "tools/call" && id !== undefined)' },
+      { file: MCP, text: 'if (rpcMethod !== "tools/call" && (id !== undefined || rpcMethod === "initialize" || rpcMethod === "ping"))' },
       { file: MCP, text: 'layer: "native-pre-dispatch"' },
       { file: MCP, text: "function preDispatchUnavailable(" },
     ],
-    tests: [r("barrier:mcp:pre-dispatch"), r("fault:mcp:pre-dispatch answers 503 with Retry-After")],
+    tests: [r("barrier:mcp:pre-dispatch"), r("barrier:mcp:no-id-initialize"), r("barrier:mcp:no-id-ping"), r("fault:mcp:pre-dispatch answers 503 with Retry-After")],
   },
   "mcp-tools-call": {
     claim: "E7",
@@ -177,7 +177,7 @@ export const BRANCHES: Record<string, Branch> = {
   "mcp-notification": {
     claim: "E7 (availability)",
     layers: [],
-    anchors: [{ file: MCP, text: 'if (rpcMethod !== "tools/call" && id !== undefined)' }],
+    anchors: [{ file: MCP, text: 'if (rpcMethod !== "tools/call" && (id !== undefined || rpcMethod === "initialize" || rpcMethod === "ping"))' }],
     tests: [r("availability:mcp-notification-gets-no-unsolicited-error")],
   },
   "subscribe-admission": {
@@ -277,7 +277,7 @@ export const BRANCHES: Record<string, Branch> = {
 
 /** What the barrier does not claim, by name: an identity mapped here is outside A0. */
 export const EXCLUSIONS: Record<string, string> = {
-  "oauth-issuance": "OAuth issuance is a non-claim (claim.md): the authorization flow that issues tokens is not covered",
+  "oauth-issuance": "OAuth issuance is a non-claim: the authorization flow that issues tokens is not covered",
   "public-document-mount": "a mount that serves a public document and reads no principal (no flair middleware is on it)",
   "mcp-off": "the native MCP endpoint is not mounted in this state",
 };

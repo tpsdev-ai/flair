@@ -298,6 +298,27 @@ describe("native MCP", () => {
     });
   }
 
+  for (const [name, method, params] of [
+    ["barrier:mcp:no-id-initialize", "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "barrier", version: "1" } }],
+    ["barrier:mcp:no-id-ping", "ping", undefined],
+  ] as const) {
+    test(name, async () => {
+      // A request with no id: the surface principal gets no result and no error.
+      const x = fx();
+      const before = x.layers(x.surface.id).length;
+      const s = await rpc(x.surface.subject, method, params, true);
+      expect({ status: s.a.status, body: s.a.text }).toEqual({ status: 200, body: "" });
+      expect(await x.settledLayers(x.surface.id, before)).toEqual(["native-pre-dispatch"]);
+      // Control: the legacy principal's same request is answered with a result.
+      const lBefore = x.layers(x.legacy.id).length;
+      const l = await rpc(x.legacy.subject, method, params, true);
+      expect(l.a.status).toBe(200);
+      expect(JSON.parse(l.a.text).result).toBeDefined();
+      await wait(300);
+      expect(x.layers(x.legacy.id).slice(lBefore)).toEqual([]);
+    });
+  }
+
   test("availability:mcp-notification-gets-no-unsolicited-error", async () => {
     const x = fx();
     const before = x.layers(x.surface.id).length;
