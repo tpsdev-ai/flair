@@ -526,6 +526,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (EISDIR) — skipping`);
     expect(r.output).not.toContain("PID file does not hold a process id");
     expect(r.output).not.toContain("Harper is not running");
+    expect(r.output).not.toContain("Attempting restart");
     expect(r.output).toContain("PID state unknown");
     expect(statSync(pidPath).isDirectory()).toBe(true);
     expect(r.output).toContain("HTTP listener owner:");

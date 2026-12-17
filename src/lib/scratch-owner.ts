@@ -21,7 +21,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isStartTimeMatch } from "./daemon-liveness.js";
-import { parsePidFileValue } from "./pidfile-value.js";
 import { readProcessStartTimeMs } from "./process-start-time.js";
 
 export const SCRATCH_OWNER_FILE = ".flair-scratch-owner";
@@ -64,7 +63,8 @@ export function isPidAlive(pid: number): boolean {
 
 function readPidFile(path: string): number | null {
   try {
-    return parsePidFileValue(readFileSync(path, "utf-8").trim());
+    const pid = Number(readFileSync(path, "utf-8").trim());
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
   } catch {
     return null;
   }
@@ -91,8 +91,8 @@ function parseScratchOwnerStamp(content: string): ScratchOwnerStamp | null {
     }
   }
   // Legacy pid-only stamp. No started-at → cannot verify identity.
-  const pid = parsePidFileValue(trimmed);
-  if (pid !== null) return { ownerPid: pid };
+  const pid = Number(trimmed);
+  if (Number.isInteger(pid) && pid > 0) return { ownerPid: pid };
   return null;
 }
 

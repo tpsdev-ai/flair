@@ -3630,7 +3630,8 @@ function readHarperPid(dataDir: string): number | null {
   const pidFile = join(dataDir, "hdb.pid");
   if (!existsSync(pidFile)) return null;
   try {
-    return parsePidFileValue(readFileSync(pidFile, "utf-8").trim());
+    const n = Number(readFileSync(pidFile, "utf-8").trim());
+    return Number.isInteger(n) && n > 0 ? n : null;
   } catch {
     return null;
   }

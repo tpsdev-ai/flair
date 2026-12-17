@@ -771,20 +771,6 @@ program
       return null;
     }
 
-    // Find any listening Flair port by probing /Health across TCP listeners when PID is unknown.
-    async function discoverPortFromAnyListener(excludePort: number): Promise<number | null> {
-      try {
-        const { execFileSync } = await import("node:child_process");
-        const out = execFileSync("lsof", ["-aPiTCP", "-sTCP:LISTEN", "-Fn"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
-        const ports = [...new Set([...out.matchAll(/n(?:\S+):(\d+)/g)].map(m => Number(m[1])))];
-        for (const candidate of ports) {
-          if (candidate !== excludePort && await probePort(candidate)) return candidate;
-        }
-        return null;
-      } catch { /* ignore */ }
-      return null;
-    }
-
     type DoctorPidRead =
       | { kind: "missing" }
       | { kind: "unreadable"; code: string }
@@ -851,15 +837,12 @@ program
       console.log(`  ${render.icons.ok} Harper responding on port ${render.wrap(render.c.bold, String(port))}`);
       harperResponding = true;
     } else {
-      // Port didn't respond — if PID is alive or unreadable (state unknown), try to find the real port
+      // Port didn't respond — if PID is alive, try to find the real port
       let discoveredPort: number | null = null;
-      if (pidAlive || pidStateUnknown) {
-        discoveredPort = pidAlive
-          ? await discoverPortFromPid(pidValue)
-          : await discoverPortFromAnyListener(port);
+      if (pidAlive) {
+        discoveredPort = await discoverPortFromPid(pidValue);
         if (discoveredPort && discoveredPort !== port && await probePort(discoveredPort)) {
-          const pidLabel = pidAlive ? `(PID ${pidValue})` : "(PID unknown)";
-          console.log(`  ${render.icons.warn} Harper not on expected port ${port}, but responding on port ${render.wrap(render.c.bold, String(discoveredPort))} ${render.wrap(render.c.dim, pidLabel)}`);
+          console.log(`  ${render.icons.warn} Harper not on expected port ${port}, but responding on port ${render.wrap(render.c.bold, String(discoveredPort))} ${render.wrap(render.c.dim, `(PID ${pidValue})`)}`);
           console.log(`     ${render.wrap(render.c.dim, `Your config says port ${port} but Harper is actually running on ${discoveredPort}`)}`);
           if (autoFix) {
             if (dryRun) {
@@ -879,27 +862,29 @@ program
           baseUrl = `http://127.0.0.1:${discoveredPort}`;
           harperResponding = true;
           issues++;
-        } else if (pidAlive) {
+        } else {
           console.log(`  ${render.icons.error} Harper process alive (PID ${pidValue}) but not responding on any detected port`);
           console.log(`     ${render.wrap(render.c.dim, "Fix:")} flair restart`);
           issues++;
-        } else {
-          // PID unreadable and no listening port answered as Harper: report what probes found.
-          let occupiedBy: string | null = null;
-          try {
-            const { execSync } = await import("node:child_process");
-            const pids = listeningPidsOnPort(port, (cmd: string) => execSync(cmd, { encoding: "utf-8" }));
-            if (pids.length > 0) occupiedBy = pids.join(" ");
-          } catch { /* ignore */ }
-          if (occupiedBy) {
-            console.log(`  ${render.icons.error} Nothing responding on port ${port} ${render.wrap(render.c.dim, `(port occupied by PID ${occupiedBy})`)}`);
-            console.log(`     ${render.wrap(render.c.dim, "Fix:")} kill ${occupiedBy} && flair restart`);
-          } else {
-            console.log(`  ${render.icons.error} Nothing responded as Harper on port ${port} (PID state unknown — PID file could not be read)`);
-            console.log(`     ${render.wrap(render.c.dim, "Fix:")} inspect running processes or run flair restart`);
-          }
-          issues++;
         }
+      } else if (pidStateUnknown) {
+        // PID unreadable: process state is unknown, so report what probing the
+        // configured port found without claiming Harper is not running or
+        // running `flair restart` under --fix.
+        let occupiedBy: string | null = null;
+        try {
+          const { execSync } = await import("node:child_process");
+          const pids = listeningPidsOnPort(port, (cmd: string) => execSync(cmd, { encoding: "utf-8" }));
+          if (pids.length > 0) occupiedBy = pids.join(" ");
+        } catch { /* ignore */ }
+        if (occupiedBy) {
+          console.log(`  ${render.icons.error} Nothing responding on port ${port} ${render.wrap(render.c.dim, `(PID state unknown; port occupied by PID ${occupiedBy})`)}`);
+          console.log(`     ${render.wrap(render.c.dim, "Fix:")} kill ${occupiedBy} && flair restart`);
+        } else {
+          console.log(`  ${render.icons.error} PID state unknown; nothing answered on port ${port}`);
+          console.log(`     ${render.wrap(render.c.dim, "Fix:")} inspect running processes or run flair restart`);
+        }
+        issues++;
       } else {
         // No live PID — Harper genuinely isn't running
         // Check if something else grabbed the port

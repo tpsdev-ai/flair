@@ -21,7 +21,6 @@ import {
 } from "../lib/launchd-domain-preflight.js";
 import { mapRepairThrow } from "../lib/launchd-repair.js";
 import { HttpListenerOwnershipError } from "../lib/http-listener-owner.js";
-import { parsePidFileValue } from "../lib/pidfile-value.js";
 import { opsSocketPathRefusal } from "../lib/socket-path-limit.js";
 import { formatServingTreeLine, formatTreeAssessmentLines, type TreeAssessment } from "../lib/tree-divergence.js";
 import { execSync, spawn } from "node:child_process";
@@ -404,8 +403,8 @@ program
         }
         let pid: number | null = null;
         try {
-          const n = parsePidFileValue(readFileSync(join(dataDir, "hdb.pid"), "utf-8").trim());
-          if (n === null) throw new Error("recorded pid is invalid");
+          const n = Number(readFileSync(join(dataDir, "hdb.pid"), "utf-8").trim());
+          if (!Number.isSafeInteger(n) || n <= 0) throw new Error("recorded pid is invalid");
           pid = n;
           const { execSync } = await import("node:child_process");
           execSync(`launchctl unload "${plistPath}"`, { stdio: "pipe" });
