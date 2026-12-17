@@ -1,11 +1,20 @@
 /** Attempts of an ordinary, non-skill Memory DELETE whose removal did not land. */
 export const DELETE_APPLY_ATTEMPTS = 3;
 
-/** Maximum time to wait for the diagnostic uncached store read after a dropped removal. */
+/** Per-attempt wait budget for the diagnostic uncached store read after a dropped removal (a stalled underlying read keeps running after the race times out). */
 export const DELETE_DIAGNOSTIC_READ_TIMEOUT_MS = 1_000;
 
+export interface DiagnosticStoreEntry {
+  version?: unknown;
+}
+
 export interface DroppedRemovalDiagnosticsDeps {
-  primaryStore?: { getEntry?: (id: string, opts: { uncachedRead: boolean }) => Promise<any> };
+  primaryStore?: {
+    getEntry?: (
+      id: string,
+      opts: { uncachedRead: boolean; async: boolean },
+    ) => DiagnosticStoreEntry | undefined | null | Promise<DiagnosticStoreEntry | undefined | null>;
+  };
   logger?: { warn?: (message: string) => void };
   readTimeoutMs?: number;
 }
@@ -30,9 +39,10 @@ export async function logDroppedRemoval(
     const READ_TIMEOUT = Symbol("readTimeout");
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      // PrimaryRocksDatabase.getEntry with uncachedRead reads the store directly;
-      // Memory.get(id, {}) is a fresh CONTEXT and can still answer from the cache.
-      const readPromise = Promise.resolve(store.getEntry(id, { uncachedRead: true }));
+      // PrimaryRocksDatabase.getEntry with uncachedRead + async reads the store
+      // asynchronously instead of taking getEntry's synchronous getSync path;
+      // Memory.get(id, {}) is a fresh CONTEXT and can still answer from cache.
+      const readPromise = Promise.resolve(store.getEntry(id, { uncachedRead: true, async: true }));
       readPromise.catch(() => {});
       const timeoutPromise = new Promise<typeof READ_TIMEOUT>((resolve) => {
         timer = setTimeout(() => resolve(READ_TIMEOUT), readTimeoutMs);

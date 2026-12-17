@@ -4403,7 +4403,9 @@ export class Memory extends (databases as any).flair.Memory {
       }
       // Still stored: the removal was dropped while this attempt's history and
       // pointer writes landed. Undo them before recording diagnostic evidence so
-      // neither cleanup nor compensation-failure refusal waits on diagnostics.
+      // this attempt's cleanup and any `delete_compensation_failed` refusal do
+      // not wait on diagnostics (the final `409 delete_not_applied` still runs
+      // after the last attempt's diagnostics).
       const compensation = await compensateDroppedRemoval(targetId, historyId, pointerBefore, ctx);
       if (compensation) return compensation;
       await logDroppedRemoval(targetId, attempt, attemptTxnTime, {

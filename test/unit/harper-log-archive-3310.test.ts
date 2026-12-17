@@ -137,7 +137,7 @@ describe("flair#3310 — stopHarper log archive", () => {
     expect(mkdirAt, "copy runs before the destination is created").toBeLessThan(cpAt);
   });
 
-  test("flair#3334 — slow log archive is bounded and reserves time to remove installDir", async () => {
+  test("flair#3334 — stopHarper bounds the wait on a slow log archive and reserves time to remove a removable installDir", async () => {
     const root = mkdtempSync(join(tmpdir(), "flair-archive-budget-3334-"));
     roots.push(root);
     const installDir = join(root, "install");

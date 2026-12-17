@@ -1603,17 +1603,21 @@ export interface StopHarperOptions {
 }
 
 /**
- * Time reserved out of `stopHarper`'s budget for removing `installDir` so a
- * slow log-archive copy cannot exhaust the stop deadline before cleanup runs.
+ * Maximum time reserved out of `stopHarper`'s budget for removing a removable
+ * `installDir` (capped at half the stop budget; kept directories get no
+ * reserve), so a slow log-archive copy does not exhaust the whole wait before
+ * cleanup starts.
  */
 export const HARPER_STOP_REMOVE_RESERVE_MS = 5_000;
 
 /**
- * Run a best-effort async diagnostic step within `timeoutMs`. Never rejects.
+ * Wait up to `timeoutMs` for a best-effort async diagnostic step. A step that
+ * overruns the wait can keep running in the background; any rejection from
+ * `work` is swallowed.
  */
 async function runWithinBudget(work: Promise<void>, timeoutMs: number): Promise<void> {
-  if (timeoutMs <= 0) return;
   work.catch(() => {});
+  if (timeoutMs <= 0) return;
   let timer: NodeJS.Timeout | undefined;
   try {
     await Promise.race([
