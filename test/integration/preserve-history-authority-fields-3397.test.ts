@@ -56,8 +56,67 @@ function seededValues(agentId: string, storedContent: unknown): Record<string, s
 let harper: HarperInstance;
 let keyDir: string;
 
+/** Registers a signing agent, writes `content` with `tags` through the SDK,
+ *  seeds every guarded field, and checks that the read the client builds the
+ *  successor from returns the seeded values. */
+async function seededMemory(content: string, tags: string[]) {
+  const kp = nacl.sign.keyPair();
+  const agentId = `agent-a-${randomUUID()}`;
+  const reg = await adminOp(harper, {
+    operation: "insert", database: "flair", table: "Agent",
+    records: [{ id: agentId, name: agentId, role: "agent", publicKey: Buffer.from(kp.publicKey).toString("base64"), createdAt: new Date().toISOString() }],
+  });
+  expect(reg.status, `Agent insert → ${reg.status}`).toBe(200);
+  // A 32-byte key file is read as a raw Ed25519 seed (flair-client auth.ts).
+  const keyPath = join(keyDir, `${agentId}.key`);
+  await writeFile(keyPath, Buffer.from(kp.secretKey.slice(0, 32)));
+  const client = new FlairClient({ agentId, url: harper.httpURL, keyPath });
+
+  const original: any = await client.memory.write(content, { durability: "persistent", tags });
+  const originalId: string = original.id;
+  expect(typeof originalId, `write must return an id: ${JSON.stringify(original)}`).toBe("string");
+
+  const seeded = seededValues(agentId, (await rawMemory(harper, originalId)).content);
+  const seed = await adminOp(harper, {
+    operation: "update", database: "flair", table: "Memory", records: [{ id: originalId, ...seeded }],
+  });
+  expect(seed.status, `seed update → ${seed.status}: ${await seed.text()}`).toBe(200);
+
+  // Precondition: the read the client builds the successor from returns the
+  // guarded fields, so the spread would copy them.
+  const read: any = await client.memory.get(originalId);
+  for (const field of AUTHORITY_FIELDS.Memory) {
+    expect(read?.[field], `precondition: GET /Memory returns ${field}`).toBe(seeded[field]);
+  }
+  return { client, keyPath, originalId, before: await rawMemory(harper, originalId) };
+}
+
+/** preserveHistory-updates `originalId` to `content`; checks the stored
+ *  successor has `supersedes` and no guarded property, and that the old
+ *  record's content and guarded fields are unchanged. */
+async function updateAndCheck(client: FlairClient, originalId: string, before: Record<string, unknown>, content: string) {
+  const successor: any = await client.memory.update(originalId, content, { preserveHistory: true });
+  const successorId: string = successor.id;
+  expect(successorId, "preserveHistory writes a new id").not.toBe(originalId);
+
+  const stored = await rawMemory(harper, successorId);
+  expect(stored.supersedes).toBe(originalId);
+  expect(stored.content).toBe(content);
+  for (const field of AUTHORITY_FIELDS.Memory) {
+    expect(Object.hasOwn(stored, field), `successor must not have ${field}: ${JSON.stringify(stored[field])}`).toBe(false);
+  }
+
+  const after = await rawMemory(harper, originalId);
+  expect(after.content).toBe(before.content);
+  for (const field of AUTHORITY_FIELDS.Memory) {
+    expect(after[field], `the old record keeps ${field}`).toBe(before[field]);
+  }
+  return stored;
+}
+
 describe("flair#3397 — preserveHistory successor omits the server's authority fields", () => {
   beforeAll(async () => {
+    if (process.env.HARPER_HTTP_URL) throw new Error("requires isolated Harper; unset HARPER_HTTP_URL");
     harper = await startHarper();
     keyDir = await mkdtemp(join(tmpdir(), "flair-3397-keys-"));
   }, HARPER_STARTUP_BUDGET_MS);
@@ -67,52 +126,20 @@ describe("flair#3397 — preserveHistory successor omits the server's authority 
     if (keyDir) await rm(keyDir, { recursive: true, force: true, maxRetries: 4 });
   }, HARPER_STOP_BUDGET_MS);
 
-  test("the successor is written with supersedes set and no guarded field; the old record keeps its fields", async () => {
-    const kp = nacl.sign.keyPair();
-    const agentId = `agent-a-${randomUUID()}`;
-    const reg = await adminOp(harper, {
-      operation: "insert", database: "flair", table: "Agent",
-      records: [{ id: agentId, name: agentId, role: "agent", publicKey: Buffer.from(kp.publicKey).toString("base64"), createdAt: new Date().toISOString() }],
-    });
-    expect(reg.status, `Agent insert → ${reg.status}`).toBe(200);
-    // A 32-byte key file is read as a raw Ed25519 seed (flair-client auth.ts).
-    const keyPath = join(keyDir, `${agentId}.key`);
-    await writeFile(keyPath, Buffer.from(kp.secretKey.slice(0, 32)));
-    const client = new FlairClient({ agentId, url: harper.httpURL, keyPath });
+  test("the stored successor has supersedes set and no guarded property; the old record keeps its fields", async () => {
+    const { client, originalId, before } = await seededMemory("The release checklist requires a signed tag.", []);
+    await updateAndCheck(client, originalId, before, "The release checklist requires a signed tag and a green CI run.");
+  }, 60_000);
 
-    const original: any = await client.memory.write("The release checklist requires a signed tag.", { durability: "persistent" });
-    const originalId: string = original.id;
-    expect(typeof originalId, `write must return an id: ${JSON.stringify(original)}`).toBe("string");
+  test("a skill successor with changed content is stored with no guarded property; the old version keeps its fields", async () => {
+    const { client, originalId, before } = await seededMemory("Run the release checklist before tagging.", ["skill"]);
+    const stored = await updateAndCheck(client, originalId, before, "Run the release checklist and wait for CI before tagging.");
+    expect(stored.tags).toContain("skill");
+  }, 60_000);
 
-    const seeded = seededValues(agentId, (await rawMemory(harper, originalId)).content);
-    const seed = await adminOp(harper, {
-      operation: "update", database: "flair", table: "Memory", records: [{ id: originalId, ...seeded }],
-    });
-    expect(seed.status, `seed update → ${seed.status}: ${await seed.text()}`).toBe(200);
-
-    // Precondition: the read the client builds the successor from returns the
-    // guarded fields, so the spread would copy them.
-    const read: any = await client.memory.get(originalId);
-    for (const field of AUTHORITY_FIELDS.Memory) {
-      expect(read?.[field], `precondition: GET /Memory returns ${field}`).toBe(seeded[field]);
-    }
-    const before = await rawMemory(harper, originalId);
-
-    const successor: any = await client.memory.update(originalId, "The release checklist requires a signed tag and a green CI run.", { preserveHistory: true });
-    const successorId: string = successor.id;
-    expect(successorId, "preserveHistory writes a new id").not.toBe(originalId);
-
-    const stored = await rawMemory(harper, successorId);
-    expect(stored.supersedes).toBe(originalId);
-    expect(stored.content).toBe("The release checklist requires a signed tag and a green CI run.");
-    for (const field of AUTHORITY_FIELDS.Memory) {
-      expect(stored[field] ?? null, `successor must not carry ${field}`).toBeNull();
-    }
-
-    const after = await rawMemory(harper, originalId);
-    expect(after.content).toBe(before.content);
-    for (const field of AUTHORITY_FIELDS.Memory) {
-      expect(after[field], `the old record keeps ${field}`).toBe(before[field]);
-    }
+  test("a skill successor with identical content is stored with no guarded property; the old version keeps its fields", async () => {
+    const { client, originalId, before } = await seededMemory("Rebase on main before opening a pull request.", ["skill"]);
+    const stored = await updateAndCheck(client, originalId, before, "Rebase on main before opening a pull request.");
+    expect(stored.tags).toContain("skill");
   }, 60_000);
 });
