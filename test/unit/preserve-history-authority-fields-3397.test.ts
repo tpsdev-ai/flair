@@ -35,7 +35,9 @@ describe("flair#3397 — one authority list for the server guard and the client"
       return new Response(JSON.stringify({ written: true }), { status: 200 });
     }) as typeof fetch;
 
-    const client = new FlairClient({ agentId: "agent-a", url: "http://127.0.0.1:1" });
+    // authMode "basic" does no key-file lookup, so a key file in the real home
+    // cannot decide this case.
+    const client = new FlairClient({ agentId: "agent-a", url: "http://127.0.0.1:1", authMode: "basic" });
     await client.memory.update("mem-1", "new content", { preserveHistory: true });
 
     expect(puts.length).toBe(1);
@@ -49,18 +51,53 @@ describe("flair#3397 — one authority list for the server guard and the client"
   });
 });
 
+/** Every refusal the guard emits: table, field and the literal 403 body. */
+const GUARD_REFUSALS: ["Memory" | "MemoryCandidate", string, string][] = [
+  ["Memory", "promotionStatus", '{"error":"forbidden: promotionStatus is set by the promotion workflow"}'],
+  ["Memory", "promotedAt", '{"error":"forbidden: promotedAt is set by the promotion workflow"}'],
+  ["Memory", "promotedBy", '{"error":"forbidden: promotedBy is set by the promotion workflow"}'],
+  ["Memory", "promotionContentHash", '{"error":"forbidden: promotionContentHash is set by the promotion workflow"}'],
+  ["Memory", "writeBackWriteId", '{"error":"forbidden: writeBackWriteId is set by write-back"}'],
+  ["MemoryCandidate", "promotedRowId", '{"error":"forbidden: promotedRowId is set by the promotion workflow"}'],
+  ["MemoryCandidate", "promotedRowInstanceToken", '{"error":"forbidden: promotedRowInstanceToken is set by the promotion workflow"}'],
+];
+
 describe("flair#3397 — the client reads the field out of the real guard's refusal", () => {
-  test("each guarded field's 403 body yields that field", async () => {
-    for (const field of AUTHORITY_FIELDS.Memory) {
-      const refusal = await guardAuthorityFields(() => undefined, { [field]: "forged" }, "Memory");
-      expect(refusal?.status).toBe(403);
-      expect(authorityFieldRefused(await refusal!.text())).toBe(field);
+  test("the real guard's 403 body for each field of both tables is the pinned literal", async () => {
+    expect(GUARD_REFUSALS.map(([table, field]) => `${table}.${field}`)).toEqual([
+      ...AUTHORITY_FIELDS.Memory.map((field) => `Memory.${field}`),
+      ...AUTHORITY_FIELDS.MemoryCandidate.map((field) => `MemoryCandidate.${field}`),
+    ]);
+    for (const [table, field, body] of GUARD_REFUSALS) {
+      const refusal = await guardAuthorityFields(() => undefined, { [field]: "forged" }, table);
+      expect(refusal?.status, `${table}.${field}`).toBe(403);
+      expect(await refusal!.text(), `${table}.${field}`).toBe(body);
     }
   });
 
-  test("other 403 bodies yield no field", () => {
-    for (const body of ['{"error":"forbidden"}', "forbidden", "", "null", '{"error":"forbidden: visibility is set by the owner or an admin"}']) {
-      expect(authorityFieldRefused(body), body).toBeNull();
+  test("each guard refusal yields its field at 403 and nothing at 401", () => {
+    for (const [table, field, body] of GUARD_REFUSALS) {
+      expect(authorityFieldRefused(403, body), `${table}.${field}`).toBe(field);
+      expect(authorityFieldRefused(401, body), `${table}.${field} at 401`).toBeNull();
+    }
+  });
+
+  test("a 403 body the guard does not emit yields no field", () => {
+    for (const body of [
+      '{"error":"forbidden"}', "forbidden", "", "null",
+      '{"error":"forbidden: visibility is set by the owner or an admin"}',
+      // An unrelated field name.
+      '{"error":"forbidden: visibility is set by the promotion workflow"}',
+      // A field with the other field's workflow.
+      '{"error":"forbidden: promotedAt is set by write-back"}',
+      '{"error":"forbidden: writeBackWriteId is set by the promotion workflow"}',
+      // The guard's text in a different body shape.
+      '{"message":"forbidden: promotionStatus is set by the promotion workflow"}',
+      '{"error":"forbidden: promotionStatus is set by the promotion workflow","field":"promotionStatus"}',
+      '["forbidden: promotionStatus is set by the promotion workflow"]',
+      "forbidden: promotionStatus is set by the promotion workflow",
+    ]) {
+      expect(authorityFieldRefused(403, body), body).toBeNull();
     }
   });
 });

@@ -6,9 +6,9 @@ export function classifyError(err: unknown, flairUrl: string): string {
     const { status, body } = err;
     if (status === 400) return `validation_error: ${body}`;
     // flair#3397: a refusal from the server's authority guard names the field.
-    const refusedField = status === 403 ? authorityFieldRefused(body) : null;
+    const refusedField = authorityFieldRefused(status, body);
     if (refusedField !== null) {
-      return `field_refused: ${body}\nThe request set '${refusedField}', which the server sets itself; send the write without it.`;
+      return `field_refused: ${body}\nThe server refused a write involving the server-managed field '${refusedField}'.`;
     }
     if (status === 401 || status === 403) {
       // flair#1271: name the agent, the paths that were looked in, and the

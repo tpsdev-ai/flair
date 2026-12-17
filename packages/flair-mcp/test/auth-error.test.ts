@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { FlairError, MEMORY_AUTHORITY_FIELDS, formatKeyLookup } from "@tpsdev-ai/flair-client";
+import { FlairError, formatKeyLookup } from "@tpsdev-ai/flair-client";
 import { classifyError } from "../src/index.ts";
 
 /**
@@ -76,15 +76,55 @@ describe("classifyError reports an authority-guard refusal as a refused field (f
     authMethod: "ed25519" as const,
   };
 
-  test("each guarded field's refusal names the field and says nothing about keys or signatures", () => {
-    for (const field of MEMORY_AUTHORITY_FIELDS) {
-      const owner = field === "writeBackWriteId" ? "write-back" : "the promotion workflow";
-      const body = JSON.stringify({ error: `forbidden: ${field} is set by ${owner}` });
-      const text = classifyError(new FlairError("PUT", "/Memory/mem-2", 403, body, signed), "http://127.0.0.1:1");
-      expect(text).toStartWith(`field_refused: ${body}\n`);
-      expect(text).toContain(`'${field}'`);
-      for (const word of ["key", "signature", "signed", "registered", "flair agent add"]) {
-        expect(text.toLowerCase(), `${field} refusal mentions "${word}"`).not.toContain(word);
+  const basic = {
+    agentId: "agent-a",
+    home: "",
+    candidates: [] as { path: string; exists: boolean }[],
+    resolvedPath: null,
+    signed: false,
+    authMethod: "basic" as const,
+  };
+  /** Every refusal body the server's authority guard emits (Memory, then MemoryCandidate). */
+  const refusals: [string, string][] = [
+    ["promotionStatus", '{"error":"forbidden: promotionStatus is set by the promotion workflow"}'],
+    ["promotedAt", '{"error":"forbidden: promotedAt is set by the promotion workflow"}'],
+    ["promotedBy", '{"error":"forbidden: promotedBy is set by the promotion workflow"}'],
+    ["promotionContentHash", '{"error":"forbidden: promotionContentHash is set by the promotion workflow"}'],
+    ["writeBackWriteId", '{"error":"forbidden: writeBackWriteId is set by write-back"}'],
+    ["promotedRowId", '{"error":"forbidden: promotedRowId is set by the promotion workflow"}'],
+    ["promotedRowInstanceToken", '{"error":"forbidden: promotedRowInstanceToken is set by the promotion workflow"}'],
+  ];
+
+  test("each guard refusal at 403, signed, Basic or with no lookup, is reported as exactly the refused field", () => {
+    for (const [field, body] of refusals) {
+      for (const lookup of [signed, basic, undefined]) {
+        const text = classifyError(new FlairError("PUT", "/Memory/mem-2", 403, body, lookup), "http://127.0.0.1:1");
+        expect(text, `${field} (${lookup?.authMethod ?? "no lookup"})`).toBe(
+          `field_refused: ${body}\nThe server refused a write involving the server-managed field '${field}'.`,
+        );
+      }
+    }
+  });
+
+  test("the same bodies at 401 keep their auth_error text", () => {
+    for (const [field, body] of refusals) {
+      for (const lookup of [signed, basic]) {
+        const text = classifyError(new FlairError("PUT", "/Memory/mem-2", 401, body, lookup), "http://127.0.0.1:1");
+        expect(text, `${field} (${lookup.authMethod})`).toBe(`auth_error: ${body}\n${formatKeyLookup(lookup)}`);
+      }
+    }
+  });
+
+  test("a 403 body the guard does not emit keeps its auth_error text", () => {
+    for (const body of [
+      '{"error":"forbidden: visibility is set by the promotion workflow"}',
+      '{"error":"forbidden: promotedAt is set by write-back"}',
+      '{"message":"forbidden: promotionStatus is set by the promotion workflow"}',
+      "forbidden: promotionStatus is set by the promotion workflow",
+    ]) {
+      for (const lookup of [signed, basic]) {
+        const text = classifyError(new FlairError("PUT", "/Memory/mem-2", 403, body, lookup), "http://127.0.0.1:1");
+        expect(text, `${body} (${lookup.authMethod})`).toBe(`auth_error: ${body}\n${formatKeyLookup(lookup)}`);
       }
     }
   });
