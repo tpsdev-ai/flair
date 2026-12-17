@@ -89,7 +89,7 @@ describe("the census-to-branch map", () => {
     expect(wrong).toEqual([]);
   });
 
-  test("map:every-branch-is-reached-by-some-identity", () => {
+  test("map:every-branch-except-policy-core-and-admin-classification-is-reached-by-some-identity", () => {
     const reached = new Set<string>();
     for (const i of censusIdentities(registration, surface)) {
       const b = branchesFor(i);
