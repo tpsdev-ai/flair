@@ -3,10 +3,10 @@
  * FeedMemories.connect() (resources/MemoryFeed.ts) and FeedSouls.connect()
  * (resources/SoulFeed.ts).
  *
- * A feed request is admitted once, when it opens. For a subscriber admitted
- * through a TPS-Ed25519 signature, checkFeedSubscriber() decides again, before
- * each event is delivered, whether that subscriber may still receive it; a
- * refusal ends the stream. Nothing is cached between checks.
+ * Flair checks signed subscribers before each delivery. For a subscriber
+ * admitted through a TPS-Ed25519 signature, checkFeedSubscriber() decides
+ * whether that subscriber may receive the event; a refusal ends the stream.
+ * Nothing is cached between checks.
  *
  * Not a resource: this module exports only functions, so Harper registers no
  * endpoint from it.
@@ -134,10 +134,9 @@ function endSubscription(subscription: any): void {
  * end() is idempotent: it stops delivery and ends the tracked table
  * subscription, which wakes a pending read; `closed` is true from then on.
  * return() and throw() call it, as does the request's abort signal when the
- * context carries one (a signal already aborted ends the stream before it is
- * returned, so it is returned closed). When the
- * stream finishes for any reason it calls its own current end(), so a wrapper
- * installed on end() runs.
+ * context carries one (an abort signal ends the stream and marks it closed).
+ * When the stream finishes for any reason it calls its own current end(), so a
+ * wrapper installed on end() runs.
  */
 export function feedStream<T>(context: unknown, source: (feed: FeedHandle) => AsyncIterable<T>): FeedStream<T> {
   let stopped = false;

@@ -2,12 +2,11 @@
  * A signed subscriber's /FeedMemories and /FeedSouls streams, over SSE and
  * WebSocket, end when a check on the subscriber fails: the principal's status,
  * its stored kind, the shared `flair-agent` account a non-admin agent runs as,
- * and, for a signed administrator, its admin designation. A stream that ends
- * delivers none of the events committed after the change. The `unchanged`
- * controls keep receiving events on the same connection.
+ * and, for a signed administrator, its admin designation. The refusal cases
+ * verify that the stream ends without delivering the events under test. The
+ * `unchanged` controls keep receiving events on the same connection.
  *
- * Only the server ending a stream counts: an SSE body that ends cleanly, or a
- * WebSocket close with a server close code, within the case's budget.
+ * The reader checks for SSE completion or an expected WebSocket close.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import nacl from "tweetnacl";
@@ -137,11 +136,7 @@ interface Stream {
   stop: () => Promise<void>;
 }
 
-/**
- * Null when the server ended `stream` by `since + budgetMs`; otherwise what
- * happened instead: a client-side failure, a stream still open at the
- * deadline, or an end the client saw after it.
- */
+/** Returns null when the stream-end assertion passes, otherwise a diagnostic. */
 async function serverEndProblem(stream: Stream, since: number, budgetMs: number): Promise<string | null> {
   const deadline = since + budgetMs;
   while (Date.now() < deadline && stream.serverEnd() === null && stream.clientFailure() === null) await wait(25);
@@ -239,9 +234,9 @@ interface WsStream extends Stream {
 }
 
 /**
- * Record what `ws` receives and how it ends. A close `expected` allows, after
- * the stream opened and with no transport error, is the server's end. A
- * transport error or any other close is a client-side failure.
+ * Record what `ws` receives and how it ends. On an opened stream with no
+ * transport error, a close `expected` allows is the server's end. A transport
+ * error or any other close is a client-side failure.
  */
 function readWs(ws: WsEvents, expected: Refusal | null): WsStream {
   let raw = "";
@@ -388,7 +383,7 @@ beforeAll(async () => {
     serverEnv: {
       // An ambient admin designation would make the fixture agents admins.
       FLAIR_ADMIN_AGENTS: undefined,
-      // Harper's periodic re-authorization does not run during the cases, so each case shows Flair's check.
+      // Harper's user-change notifications remain active on this test instance.
       HARPER_SUBSCRIPTION_REAUTH_INTERVAL_MS: String(60 * 60 * 1000),
     },
   });

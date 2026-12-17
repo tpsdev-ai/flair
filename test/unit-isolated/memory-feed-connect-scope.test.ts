@@ -497,7 +497,7 @@ describe("feed-delivery.lookup-failure-and-cleanup: the stream's lifecycle", () 
     expect(sub.closed).toBe(true);
   });
 
-  test("a stream whose request is already aborted is returned closed, and Harper does not register it", async () => {
+  test("a closed stream is absent from Harper's registry", async () => {
     const aborter = new AbortController();
     aborter.abort();
     const context = signedContext();
@@ -515,7 +515,7 @@ describe("feed-delivery.lookup-failure-and-cleanup: the stream's lifecycle", () 
     expect(await stream.next()).toEqual({ value: undefined, done: true });
   });
 
-  test("an abort after registration and before the first event unregisters the stream", async () => {
+  test("abort removes an active stream from Harper's registry", async () => {
     for (const reading of [false, true]) {
       const sub = drivenSubscription();
       subscribeImpl = () => sub;
@@ -541,7 +541,7 @@ describe("feed-delivery.lookup-failure-and-cleanup: the stream's lifecycle", () 
     }
   });
 
-  test("an end() while the account lookup is pending delivers nothing, even when the account then resolves as provisioned", async () => {
+  test("end prevents delivery from a canceled account check", async () => {
     const sub = drivenSubscription();
     subscribeImpl = () => sub;
     let release!: () => void;
