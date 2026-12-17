@@ -144,7 +144,7 @@ export function classifyError(err: unknown, flairUrl: string): string {
     const { status, body } = err;
     if (status === 400) return `validation_error: ${body}`;
     // flair#3397: a refusal from the server's authority guard names the field,
-    // as the MCP and SDK paths report it.
+    // matching the stdio MCP classifier in @tpsdev-ai/flair-mcp.
     const refusedField = authorityFieldRefused(status, body);
     if (refusedField !== null) {
       return `field_refused: ${body}\nThe server refused a write involving the server-managed field '${refusedField}'.`;
