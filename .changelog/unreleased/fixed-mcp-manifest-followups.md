@@ -1,3 +1,3 @@
-- **Atomic MCP manifest writes now serialize concurrent updates and validate the manifest parent directory.**
+- **Atomic MCP manifest writes now serialize updates and validate the manifest parent directory.**
 
-  `grantMcpClient` and `revokeMcpClient` in `src/commands/mcp.ts` serialize updates with `withManifestLock` and check the manifest directory with `ensureAgentKeysDir`, while `writeMcpClientManifest` documents symlink replacement and `test/unit/mcp-manifest-atomic-3211.test.ts` adds concurrency, symlinked-parent, and restrictive-umask coverage.
+  `grantMcpClient` and `revokeMcpClient` in `src/commands/mcp.ts` validate the manifest parent directory upfront and inside `withManifestLockSync` via `checkManifestDir` (refusing non-directories everywhere and, on POSIX, symlinks and foreign-owned directories/ancestors without changing permissions or printing to stdout), serialize updates with `withManifestLockSync`, strictly re-read the manifest inside the lock so unreadable or malformed manifests are never overwritten, document symlink replacement in `writeMcpClientManifest`, and expand `test/unit/mcp-manifest-atomic-3211.test.ts` coverage.

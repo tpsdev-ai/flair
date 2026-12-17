@@ -13,10 +13,10 @@
  * non-strict entry into the strict check.
  */
 import { Command } from "commander";
-import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomBytes } from "node:crypto";
 
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import nacl from "tweetnacl";
 import * as render from "../render.js";
 import { defaultKeysDir, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions } from "../lib/auth-resolve.js";
@@ -167,15 +167,142 @@ export function readMcpClientManifest(manifestPath: string): McpClientManifestEn
   }
 }
 
+/** Strict manifest read for locked read-modify-write paths: a missing file
+ *  (`ENOENT`) is an empty list, while any other read error, malformed JSON, or
+ *  non-array top-level value throws so the existing manifest is never
+ *  overwritten. */
+function readMcpClientManifestStrict(manifestPath: string): McpClientManifestEntry[] {
+  let raw: string;
+  try {
+    raw = readFileSync(manifestPath, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) {
+    throw new Error(`MCP client manifest at ${manifestPath} is not a JSON array.`);
+  }
+  return parsed as McpClientManifestEntry[];
+}
+
+function writtenDirPrefixesBeforeLast(dirPath: string): string[] {
+  const written = dirPath.startsWith(sep) ? dirPath : process.cwd() + sep + dirPath;
+  const parts = written.split(sep).filter((part) => part.length > 0);
+  const prefixes: string[] = [];
+  let current: string = sep;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    current = current === sep ? sep + parts[i] : current + sep + parts[i];
+    prefixes.push(current);
+  }
+  return prefixes;
+}
+
 /**
- * Serialize synchronous read-modify-write updates to `manifestPath` via a
- * lockfile (`${manifestPath}.lock`) after verifying the parent directory
- * ownership and symlink rules via `ensureAgentKeysDir`.
+ * Validate `manifestDir` without modifying permissions or printing to stdout:
+ * refuses non-directories everywhere and, on POSIX, refuses symlinks and
+ * directory/ancestor ownership by another user (ancestors owned by root or the
+ * current user are accepted; group/world-writable resolved ancestors require
+ * the sticky bit).
  */
-function withManifestLockSync<T>(manifestPath: string, fn: () => T): T {
-  ensureAgentKeysDir(dirname(manifestPath));
+function checkManifestDir(manifestDir: string): void {
+  if (process.platform === "win32") {
+    try {
+      const st = lstatSync(manifestDir);
+      if (!st.isDirectory()) {
+        throw new Error(`manifest directory ${manifestDir} is not a directory`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    }
+    return;
+  }
+
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const final = manifestDir.replace(/\/+$/, "") || sep;
+  let finalStat: Stats | undefined;
+  try {
+    finalStat = lstatSync(final);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+
+  if (finalStat !== undefined) {
+    if (finalStat.isSymbolicLink()) {
+      throw new Error(`manifest directory ${manifestDir} is a symlink; replace it with a real directory`);
+    }
+    if (!finalStat.isDirectory()) {
+      throw new Error(`manifest directory ${manifestDir} is not a directory`);
+    }
+    if (uid !== undefined && finalStat.uid !== uid) {
+      throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
+    }
+    const resolved = realpathSync.native(final);
+    const parts = resolved.split(sep).filter((part) => part.length > 0);
+    let current: string = sep;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      current = current === sep ? sep + parts[i] : current + sep + parts[i];
+      const st = lstatSync(current);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new Error(`manifest directory ${manifestDir}: ancestor ${current} is not a directory`);
+      }
+      if (uid !== undefined && st.uid !== 0 && st.uid !== uid) {
+        throw new Error(`manifest directory ${manifestDir} has ancestor ${current} owned by uid ${st.uid}`);
+      }
+      if (uid !== undefined && (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+        throw new Error(
+          `manifest directory ${manifestDir} has group- or world-writable ancestor ${current} without sticky bit`,
+        );
+      }
+    }
+    const resolvedStat = lstatSync(resolved);
+    if (resolvedStat.isSymbolicLink() || !resolvedStat.isDirectory()) {
+      throw new Error(`manifest directory ${manifestDir} is not a directory`);
+    }
+    if (uid !== undefined && resolvedStat.uid !== uid) {
+      throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
+    }
+    return;
+  }
+
+  for (const prefix of writtenDirPrefixesBeforeLast(manifestDir)) {
+    let st: Stats;
+    try {
+      st = lstatSync(prefix);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      if (uid !== undefined && st.uid !== 0 && st.uid !== uid) {
+        throw new Error(
+          `manifest directory ${manifestDir} has symbolic-link component ${prefix} owned by uid ${st.uid}`,
+        );
+      }
+      continue;
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`manifest directory ${manifestDir} is not a directory (${prefix})`);
+    }
+    if (uid !== undefined && st.uid !== 0 && st.uid !== uid) {
+      throw new Error(`manifest directory ${manifestDir} has ancestor ${prefix} owned by uid ${st.uid}`);
+    }
+  }
+}
+
+/**
+ * Serialize synchronous read-modify-write updates to `manifestPath` via an
+ * exclusive lockfile (`${manifestPath}.lock`) after checking `manifestPath`'s
+ * parent directory (refusing non-directories and, on POSIX, symlinks and
+ * foreign-owned directories/ancestors without modifying permissions).
+ */
+function withManifestLockSync<T>(manifestPath: string, fn: () => T, timeoutMs = 5_000): T {
+  const manifestDir = dirname(manifestPath);
+  checkManifestDir(manifestDir);
+  if (!existsSync(manifestDir)) mkdirSync(manifestDir, { recursive: true });
+  checkManifestDir(manifestDir);
   const lockPath = `${manifestPath}.lock`;
-  const deadline = Date.now() + 5_000;
+  const deadline = Date.now() + timeoutMs;
   let locked = false;
   while (!locked) {
     try {
@@ -191,7 +318,7 @@ function withManifestLockSync<T>(manifestPath: string, fn: () => T): T {
       }
       if (code === "EEXIST") {
         throw new Error(
-          `Timed out waiting for manifest lock ${lockPath}; if no other 'flair mcp' process is running, remove the stale lock file and retry.`,
+          `Timed out waiting for manifest lock ${lockPath}; remove it only after confirming no other 'flair mcp' process is running.`,
           { cause: err },
         );
       }
@@ -220,7 +347,7 @@ function writeMcpClientManifest(
   const close = deps.manifestFileOps?.closeSync ?? closeSync;
   const rename = deps.manifestFileOps?.renameSync ?? renameSync;
   const directory = dirname(manifestPath);
-  mkdirSync(directory, { recursive: true });
+  if (!existsSync(directory)) mkdirSync(directory, { recursive: true });
   const temp = `${manifestPath}.tmp-${deps.manifestTempSuffix?.() ?? randomBytes(16).toString("hex")}`;
   let fd: number | undefined;
   let created = false;
@@ -349,6 +476,8 @@ interface McpManifestFileDeps {
   manifestFileOps?: Partial<Pick<typeof import("node:fs"), "fsyncSync" | "closeSync" | "renameSync">>;
   /** Temp suffix generator (tests only). */
   manifestTempSuffix?: () => string;
+  /** Lock wait budget in ms (tests only). */
+  manifestLockTimeoutMs?: number;
 }
 
 export interface McpGrantDeps extends McpManifestFileDeps {
@@ -500,6 +629,8 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     );
   }
 
+  checkManifestDir(dirname(manifestPath));
+
   const manifest = readMcpClientManifest(manifestPath);
   if (manifest.some((e) => e.name === name)) {
     throw new McpClientNameExistsError(name);
@@ -636,12 +767,12 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       status: "active",
     };
     withManifestLockSync(manifestPath, () => {
-      const latestManifest = readMcpClientManifest(manifestPath);
+      const latestManifest = readMcpClientManifestStrict(manifestPath);
       if (latestManifest.some((e) => e.name === name)) {
         throw new McpClientNameExistsError(name);
       }
       writeMcpClientManifest(manifestPath, [...latestManifest, entry], deps);
-    });
+    }, deps.manifestLockTimeoutMs);
 
     const resource = `${issuer.replace(/\/+$/, "")}/mcp`;
     const config = buildMcpGrantConfig({ name, resource, keyFile: privPath });
@@ -777,6 +908,8 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   const { name, manifestPath, opsPortOrUrl, adminUser, adminPass, keepKeys } = params;
   const fetchImpl = deps.fetchImpl ?? fetch;
 
+  checkManifestDir(dirname(manifestPath));
+
   const manifest = readMcpClientManifest(manifestPath);
   const entry = manifest.find((e) => e.name === name);
   if (!entry) {
@@ -817,9 +950,9 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
     }
   }
   withManifestLockSync(manifestPath, () => {
-    const latestManifest = readMcpClientManifest(manifestPath);
+    const latestManifest = readMcpClientManifestStrict(manifestPath);
     writeMcpClientManifest(manifestPath, latestManifest.filter((e) => e.name !== name), deps);
-  });
+  }, deps.manifestLockTimeoutMs);
 
   return entry;
 }

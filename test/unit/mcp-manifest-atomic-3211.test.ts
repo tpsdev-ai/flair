@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, fsyncSync, fstatSync, lstatSync, mkdtempSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, fstatSync, lstatSync, mkdtempSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { Command } from "commander";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { grantMcpClient, readMcpClientManifest, revokeMcpClient } from "../../src/cli.ts";
+import { register } from "../../src/commands/mcp.ts";
 import { nodeBin } from "../helpers/node-runtime.ts";
 import type { McpClientManifestEntry } from "../../src/commands/mcp.ts";
 
@@ -340,38 +342,165 @@ describe("MCP manifest atomic replacement", () => {
     await revokeEarlier(ops.fetchImpl);
   }, 20_000);
 
-  test("concurrent grantMcpClient calls serialize manifest updates so neither entry is lost (#3329)", async () => {
-    const ops = operations();
-    await Promise.all([
-      grantMcpClient(params("client-one"), { fetchImpl: ops.fetchImpl }),
-      grantMcpClient(params("client-two"), { fetchImpl: ops.fetchImpl }),
-    ]);
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Array<{ name: string }>;
-    expect(manifest.map((e) => e.name).sort()).toEqual(["client-one", "client-two"]);
-    expect(existsSync(`${manifestPath}.lock`)).toBe(false);
+  test("held manifest lockfile times out without deleting the lock or changing the manifest (#3329)", async () => {
+    const ops = await seed();
+    const lockPath = `${manifestPath}.lock`;
+    writeFileSync(lockPath, "held-by-another", { mode: 0o600 });
+    await expect(
+      grantMcpClient(params("next-client"), { fetchImpl: ops.fetchImpl, manifestLockTimeoutMs: 50 }),
+    ).rejects.toThrow(/remove it only after confirming no other 'flair mcp' process is running/);
+    expect(existsSync(lockPath)).toBe(true);
+    expect(readFileSync(manifestPath)).toEqual(ops.bytes);
+    expect(ops.deleted).toEqual(["next-client"]);
+    expect([...ops.committed]).toEqual(earlier);
   });
 
-  test.skipIf(process.platform === "win32")("refuses a symlinked manifest parent directory before writing (#3329)", async () => {
+  test("strict re-read inside the lock fails grant without overwriting invalid JSON or a directory (#3329)", async () => {
     const ops = operations();
+    const corrupt = "{ not valid json";
+    writeFileSync(manifestPath, corrupt, { mode: 0o600 });
+    await expect(
+      grantMcpClient(params("corrupt-grant"), { fetchImpl: ops.fetchImpl }),
+    ).rejects.toThrow();
+    expect(readFileSync(manifestPath, "utf8")).toBe(corrupt);
+    expect([...ops.committed]).toEqual([]);
+
+    const dirManifest = join(root, "dir-manifest.json");
+    mkdirSync(dirManifest);
+    writeFileSync(join(dirManifest, "sentinel"), "keep");
+    await expect(
+      grantMcpClient({ ...params("dir-grant"), manifestPath: dirManifest }, { fetchImpl: ops.fetchImpl }),
+    ).rejects.toThrow();
+    expect(readFileSync(join(dirManifest, "sentinel"), "utf8")).toBe("keep");
+  });
+
+  test("strict re-read inside the lock fails revoke without overwriting corrupted or directory manifest (#3329)", async () => {
+    const ops = await seed();
+    const corrupt = "{ not valid json";
+    const corruptAfterDeleteFetch = (async (url: unknown, init?: RequestInit) => {
+      const res = await ops.fetchImpl(url as RequestInfo | URL, init);
+      writeFileSync(manifestPath, corrupt, { mode: 0o600 });
+      return res;
+    }) as typeof fetch;
+
+    await expect(
+      revokeMcpClient(params(earlier[0]), { fetchImpl: corruptAfterDeleteFetch }),
+    ).rejects.toThrow();
+    expect(readFileSync(manifestPath, "utf8")).toBe(corrupt);
+
+    const dirManifest = join(root, "dir-revoke.json");
+    const seededEntries = JSON.parse(ops.bytes.toString());
+    writeFileSync(dirManifest, JSON.stringify(seededEntries), { mode: 0o600 });
+    const dirAfterDeleteFetch = (async (url: unknown, init?: RequestInit) => {
+      const res = await ops.fetchImpl(url as RequestInfo | URL, init);
+      rmSync(dirManifest);
+      mkdirSync(dirManifest);
+      writeFileSync(join(dirManifest, "sentinel"), "keep");
+      return res;
+    }) as typeof fetch;
+
+    await expect(
+      revokeMcpClient({ ...params(earlier[1]), manifestPath: dirManifest }, { fetchImpl: dirAfterDeleteFetch }),
+    ).rejects.toThrow();
+    expect(readFileSync(join(dirManifest, "sentinel"), "utf8")).toBe("keep");
+  });
+
+  test.skipIf(process.platform === "win32")("POSIX: refuses a symlinked manifest parent directory before key creation or ops calls on grant (#3329)", async () => {
+    let calls = 0;
+    const fetchImpl = (async () => { calls++; return new Response("[]"); }) as typeof fetch;
     const realParent = join(root, "real-manifest-dir");
     const linkParent = join(root, "link-manifest-dir");
     mkdirSync(realParent, { recursive: true, mode: 0o700 });
     symlinkSync(realParent, linkParent);
     await expect(
-      grantMcpClient({ ...params("symlink-client"), manifestPath: join(linkParent, "mcp-clients.json") }, { fetchImpl: ops.fetchImpl }),
-    ).rejects.toThrow(/symlink/i);
+      grantMcpClient({ ...params("symlink-client"), manifestPath: join(linkParent, "mcp-clients.json") }, { fetchImpl }),
+    ).rejects.toThrow(/manifest directory .* is a symlink/);
+    expect(calls).toBe(0);
+    expect(existsSync(keysDir)).toBe(false);
     expect(existsSync(join(realParent, "mcp-clients.json"))).toBe(false);
   });
 
-  test.skipIf(process.platform === "win32")("enforces 0600 on the manifest even under a restrictive umask (#3329)", async () => {
+  test.skipIf(process.platform === "win32")("POSIX: refuses a symlinked manifest parent directory before ops calls on revoke (#3329)", async () => {
+    const ops = await seed();
+    const realParent = join(root, "real-revoke-dir");
+    const linkParent = join(root, "link-revoke-dir");
+    mkdirSync(realParent, { recursive: true, mode: 0o700 });
+    const seededManifest = join(realParent, "mcp-clients.json");
+    writeFileSync(seededManifest, ops.bytes, { mode: 0o600 });
+    symlinkSync(realParent, linkParent);
+    let calls = 0;
+    const fetchImpl = (async () => { calls++; return new Response("{}"); }) as typeof fetch;
+
+    await expect(
+      revokeMcpClient({ ...params(earlier[0]), manifestPath: join(linkParent, "mcp-clients.json") }, { fetchImpl }),
+    ).rejects.toThrow(/manifest directory .* is a symlink/);
+    expect(calls).toBe(0);
+    expect(readFileSync(seededManifest)).toEqual(ops.bytes);
+    expect(existsSync(join(keysDir, `${earlier[0]}.key`))).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32")("POSIX: enforces 0600 on the manifest even under umask 0377 (#3329)", async () => {
     const ops = operations();
     mkdirSync(keysDir, { recursive: true, mode: 0o700 });
-    const previousUmask = process.umask(0o177);
+    const previousUmask = process.umask(0o377);
     try {
       await grantMcpClient(params("umask-client"), { fetchImpl: ops.fetchImpl });
       expect(statSync(manifestPath).mode & 0o777).toBe(0o600);
     } finally {
       process.umask(previousUmask);
+    }
+  });
+
+  test("relative --manifest in a 0755 directory keeps 0755 and emits clean --json stdout (#3329)", async () => {
+    const relDir = join(root, "rel-cwd");
+    mkdirSync(relDir, { mode: 0o755 });
+    if (process.platform !== "win32") chmodSync(relDir, 0o755);
+
+    const ops = operations();
+    const prevCwd = process.cwd();
+    const prevFetch = globalThis.fetch;
+    const prevLog = console.log;
+    const prevExit = process.exit;
+    const stdoutLines: string[] = [];
+
+    try {
+      process.chdir(relDir);
+      globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+        if (String(url).includes("/.well-known/oauth-authorization-server")) {
+          return Response.json({
+            issuer: "https://flair.example.test",
+            token_endpoint: "https://flair.example.test/oauth/mcp/token",
+            client_id_metadata_document_supported: true,
+            token_endpoint_auth_methods_supported: ["none"],
+          });
+        }
+        return ops.fetchImpl(url as RequestInfo | URL, init);
+      }) as typeof fetch;
+      console.log = (...args: unknown[]) => { stdoutLines.push(args.map(String).join(" ")); };
+      process.exit = ((code: number) => { throw new Error(`unexpected exit ${code}`); }) as typeof process.exit;
+
+      const program = new Command();
+      register(program);
+      await program.parseAsync([
+        "node", "flair", "mcp", "grant", "rel-client",
+        "--issuer", "https://flair.example.test",
+        "--keys-dir", keysDir,
+        "--manifest", "mcp-clients.json",
+        "--admin-pass", "test-pass",
+        "--ops-port", "19925",
+        "--json",
+      ]);
+
+      if (process.platform !== "win32") {
+        expect(statSync(relDir).mode & 0o777).toBe(0o755);
+      }
+      const parsed = JSON.parse(stdoutLines.join("\n"));
+      expect(parsed.entry.name).toBe("rel-client");
+    } finally {
+      process.chdir(prevCwd);
+      globalThis.fetch = prevFetch;
+      console.log = prevLog;
+      process.exit = prevExit;
     }
   });
 });
