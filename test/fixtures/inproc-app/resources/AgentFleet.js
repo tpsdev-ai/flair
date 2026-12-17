@@ -531,6 +531,15 @@ async function maintainAsAdmin(agentId, body, undefinedKeys) {
   return { sent, reply: await run(() => h.post(request)) };
 }
 
+// flair#2084: one of these handlers' post, called in-process as
+// `adminContext(id)` (asAdmin true) or `agentContext(id)`.
+const IN_PROCESS_POST_HANDLERS = new Set(["ReflectMemories", "AutoPromoteCandidates", "ConsolidateMemories"]);
+async function postInProcess(handler, agentId, asAdmin, body) {
+  if (!IN_PROCESS_POST_HANDLERS.has(handler)) throw new Error(`no such in-process handler '${handler}'`);
+  const h = await collectionResource(flair(handler), actingAs(agentId, asAdmin));
+  return h.post(body ?? {});
+}
+
 // ─── flair#2837 — the admin-only gate through Harper's resource lifecycle ────
 //
 // A static get() whose target sets `checkPermission` makes Harper call the
@@ -680,6 +689,8 @@ export class AgentFleet extends Resource {
         return run(() => recallWithRawMissingId());
       case "maintainAsAdmin":
         return run(() => maintainAsAdmin(body.agentId, body.body, body.undefinedKeys));
+      case "postInProcess":
+        return run(() => postInProcess(body.handler, body.agentId, body.asAdmin, body.body));
       case "adminGate":
         return run(() => adminGate(body.context));
       case "facadeRecall":

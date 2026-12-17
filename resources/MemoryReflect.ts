@@ -52,7 +52,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
 import { setImmediate as yieldToRequests } from "node:timers/promises";
-import { annotatedCallerIsAdmin, allowVerified } from "./agent-auth.js";
+import { annotatedCallerIsAdmin, allowVerified, resolveAgentAuth } from "./agent-auth.js";
 import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { patchRecord } from "./table-helpers.js";
 import { withMemoryWriteLockOnce } from "./memory-write-lock.js";
@@ -120,6 +120,10 @@ export class ReflectMemories extends Resource {
     // mutate alice's records through the lastReflected stamp below.
     const ctx = (this as any).getContext?.();
     const request = ctx?.request ?? ctx;
+    // The caller's principal policy, before its admin flag is taken: a direct
+    // in-process call reaches post without allowCreate.
+    const verdict = await policyDecisionOrAnswer(resolveAgentAuth(ctx));
+    if (verdict instanceof Response) return verdict;
     const actorId: string | undefined = request?.tpsAgent;
     const callerIsAdmin = request?.tpsAgentIsAdmin === true
       || (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)));

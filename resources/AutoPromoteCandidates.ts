@@ -65,7 +65,7 @@ import { txnPausePoint } from "./txn-pause-point.js";
 
 import { randomUUID } from "node:crypto";
 import { Resource, databases, logger } from "harper";
-import { annotatedCallerIsAdmin, allowVerified } from "./agent-auth.js";
+import { annotatedCallerIsAdmin, allowVerified, resolveAgentAuth } from "./agent-auth.js";
 import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { resolveReflectActor } from "./memory-reflect-lib.js";
 import { agentContext } from "./in-process.js";
@@ -276,6 +276,10 @@ export class AutoPromoteCandidates extends Resource {
     // ── Identity / actor resolution (own candidates only, unless admin) ────────
     const ctx = (this as any).getContext?.();
     const request = ctx?.request ?? ctx;
+    // The caller's principal policy, before its admin flag is taken: a direct
+    // in-process call reaches post without allowCreate.
+    const verdict = await policyDecisionOrAnswer(resolveAgentAuth(ctx));
+    if (verdict instanceof Response) return verdict;
     const actorId: string | undefined = request?.tpsAgent;
     const callerIsAdmin =
       request?.tpsAgentIsAdmin === true || (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)));

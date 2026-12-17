@@ -17,7 +17,7 @@
  */
 
 import { Resource, databases } from "harper";
-import { annotatedCallerIsAdmin, allowVerified } from "./agent-auth.js";
+import { annotatedCallerIsAdmin, allowVerified, resolveAgentAuth } from "./agent-auth.js";
 import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { evaluate, parseDuration, type Suggestion, type Candidate } from "./memory-consolidate-lib.js";
 import { applyHitStats } from "./hit-tracking.js";
@@ -38,6 +38,10 @@ export class ConsolidateMemories extends Resource {
     // and bob could enumerate alice's consolidation candidates (her memory records).
     const ctx = (this as any).getContext?.();
     const request = ctx?.request ?? ctx;
+    // The caller's principal policy, before its admin flag is taken: a direct
+    // in-process call reaches post without allowCreate.
+    const verdict = await policyDecisionOrAnswer(resolveAgentAuth(ctx));
+    if (verdict instanceof Response) return verdict;
     const actorId: string | undefined = request?.tpsAgent;
     const callerIsAdmin = request?.tpsAgentIsAdmin === true
       || (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)));
