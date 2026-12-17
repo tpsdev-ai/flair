@@ -1,12 +1,14 @@
 // flair#3397 — memory.update(..., { preserveHistory: true }) on a memory that
-// carries the fields the server's authority guard reserves (promotion verdict,
-// write-back marker). The successor must be written, linked by `supersedes`,
-// and carry none of those fields; the superseded record keeps its own.
+// carries the five Memory fields protected by the authority guard. The stored
+// successor, of a plain memory or of a skill, has `supersedes` set and none of
+// those properties; the superseded record keeps its content and their values.
+// A signed SDK PUT carrying one of them is refused, and classifyError names it.
 //
-// Drives the flair-client SDK (the entry point the MCP memory_update tool
-// calls) against a real, HOME-isolated ephemeral Harper. The guarded fields
-// are seeded with Harper's admin `update` operation, which writes the table
-// directly (the promotion workflow's own path is not under test here).
+// Drives the flair-client SDK (the entry point of the SDK-backed stdio MCP
+// server's memory_update tool) against a real ephemeral Harper; the file
+// refuses HARPER_HTTP_URL before setup. The guarded fields are seeded with
+// Harper's admin `update` operation, which writes the table directly (the
+// promotion workflow's own path is not under test here).
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import nacl from "tweetnacl";
 import { randomUUID } from "node:crypto";
@@ -41,9 +43,9 @@ async function rawMemory(harper: HarperInstance, id: string): Promise<Record<str
   return rows[0];
 }
 
-/** A value for each guarded field, as the promotion workflow and write-back
- *  would leave it: the verdict is bound to the stored content's hash, so the
- *  read returns it. */
+/** Synthetic values for each guarded field: the verdict is bound to the stored
+ *  content's hash, so the read returns it; the write-back marker is a
+ *  placeholder. */
 function seededValues(agentId: string, storedContent: unknown): Record<string, string> {
   const values: Record<string, string> = {};
   for (const field of AUTHORITY_FIELDS.Memory) values[field] = `${field}-seeded`;

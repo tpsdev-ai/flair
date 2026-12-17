@@ -1,11 +1,12 @@
 /**
- * flair#3397 — memory.update(..., { preserveHistory: true }) copied the
- * server's authority fields onto the new record, the server refused the
- * write, and the MCP error text blamed the signing key.
+ * flair#3397 — memory.update(..., { preserveHistory: true }) copied the five
+ * Memory fields protected by the authority guard onto the new record, the
+ * server refused the write, and for a signed request the SDK-backed stdio MCP
+ * server's error text blamed the signing key.
  *
- * The client's strip list and the server guard must be the same list, the
- * new record the client sends must pass the real guard, and the client must
- * read the refused field out of the guard's 403 body.
+ * The client's strip list is the guard's Memory list, the new record the
+ * client sends (captured from a stubbed fetch) passes the real guard, and the
+ * client reads the refused field out of the guard's own 403 bodies only.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { AUTHORITY_FIELDS, guardAuthorityFields } from "../../resources/authority-field-guard";
