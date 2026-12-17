@@ -277,8 +277,9 @@ this message is not guaranteed non-deprecated.
 
 ### Pre-upgrade snapshot (opt-in for same-engine, unconditional on engine change)
 
-flair#637 added a **physical**, byte-exact snapshot of `~/.flair/data` — the whole
-directory (RocksDB files, keys, config, `admin-pass`), not just the logical records a
+flair#637 added a **physical**, byte-exact snapshot of `~/.flair/data` — eligible
+data-directory entries, excluding the root names `search-trace` and
+`search-trace.on` in any letter case — not just the logical records a
 `flair backup` JSON export covers. As of 2026-07-08 this is **opt-in** for same-engine
 upgrades: pass `--snapshot` to `flair upgrade` to take one before the package swap.
 It's off by default — matching how Harper's own upgrade CLI behaves (it recommends a
@@ -361,7 +362,7 @@ same thing:**
 | | `flair snapshot` | `flair backup` / `flair restore` |
 |---|---|---|
 | What | Byte-exact tar.gz of `~/.flair/data` | JSON export of Agent/Memory/Soul records |
-| Scope | Everything — RocksDB files, keys, config, `admin-pass` | Just the records, over the HTTP API |
+| Scope | Eligible data-directory entries, excluding the root names `search-trace` and `search-trace.on` in any letter case — RocksDB files, keys, config, `admin-pass` | Just the records, over the HTTP API |
 | Portability | Same host, same Flair/Harper version | Portable across hosts and versions |
 | Use for | Undoing an upgrade that wrote data the old version can't read | Migrating data, or a lightweight logical restore |
 

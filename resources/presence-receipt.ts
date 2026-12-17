@@ -48,6 +48,7 @@ export const PRESENCE_ACTIVITIES: ReadonlySet<string> = new Set([
   "reviewing",
   "planning",
   "debugging",
+  "waiting",
   "idle",
 ]);
 

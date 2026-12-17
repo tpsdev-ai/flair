@@ -9828,7 +9828,7 @@ if (import.meta.main) {
 }
 
 // ─── Exported for testing ─────────────────────────────────────────────────────
-export { classifyKeysDir, applyKeyPrune } from "./commands/keys.js";
+export { classifyKeysDir, applyKeyPrune, resolvePruneKeysDir } from "./commands/keys.js";
 export type { KeysPruneEntry, KeysPruneResult } from "./commands/keys.js";
 
 export {

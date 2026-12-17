@@ -461,19 +461,24 @@ export function scheduleBm25BootWarm(): void {
 }
 
 /**
- * The lexical leg, served from the index. Returns the BM25 candidate ids
- * (score>0, best-first, sliced to `limit`) — or NULL when the index declines,
- * in which case the caller MUST run the legacy corpus scan + buildBM25(). Null
- * is returned for: the kill switch, a failed/disabled index, and any query
- * whose conditions the index cannot reproduce exactly (see
- * ./bm25-index.ts's `planQuery`).
+ * The lexical leg, served from the index, with the indexed row's `updatedAt`.
+ * A disabled index, a declined query plan or a caught build or ranking failure
+ * returns null, directing the caller to the corpus scan.
  */
-export async function indexedBm25Ids(params: RankParams & { ctx?: any }): Promise<string[] | null> {
+export async function indexedBm25Entries(
+  params: RankParams & { ctx?: any },
+): Promise<{ id: string; updatedAt: string | null }[] | null> {
   if (!(await ensureReady(params.ctx))) return null;
   try {
-    return index.rank(params);
+    return index.rankEntries(params);
   } catch (err: any) {
     disable("rank failed: " + String(err?.message ?? err));
     return null;
   }
+}
+
+/** `indexedBm25Entries`' ids alone, in rank order. */
+export async function indexedBm25Ids(params: RankParams & { ctx?: any }): Promise<string[] | null> {
+  const entries = await indexedBm25Entries(params);
+  return entries === null ? null : entries.map((entry) => entry.id);
 }

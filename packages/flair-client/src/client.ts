@@ -12,6 +12,7 @@ import type { KeyObject } from "node:crypto";
 import { createHash, createPrivateKey } from "node:crypto";
 import { inspectKeyLookup, loadPrivateKeyBounded, signRequest, type KeyLookupState } from "./auth.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./agent-id-rule.js";
+import { MEMORY_AUTHORITY_FIELDS } from "./authority-fields.js";
 import { readEnvOrUnset } from "./env-guard.js";
 import { FLAIR_CLIENT_VERSION_HEADER, flairClientVersionToken } from "./version.js";
 import type {
@@ -692,6 +693,9 @@ class MemoryApi {
       delete record.validTo;
       delete record.archivedAt;
       delete record.deduped;
+      // flair#3397 — the server sets these on its own paths and refuses a new
+      // record that carries them.
+      for (const field of MEMORY_AUTHORITY_FIELDS) delete record[field];
       // flair#1189 — retrievalCount and lastRetrieved are RECORD-scoped, not
       // lineage-scoped: a brand-new successor record has no retrieval history of
       // its OWN, so it must start with none. Inheriting them from the superseded

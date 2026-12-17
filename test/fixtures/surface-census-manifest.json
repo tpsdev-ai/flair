@@ -537,6 +537,18 @@
         }
       }
     },
+    "stdio-tool:presence_set": {
+      "surface": "stdio-tool",
+      "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",
+      "selector": "stdio tools/call params.name (MCP SDK)",
+      "selected": "invalid arguments refused",
+      "forms": {
+        "stdio-text": {
+          "disposition": "deferred",
+          "reason": "selection observed (the tool is found and its scope or argument check answers before it runs); execution of this output form per credential kind is not exercised here and is left to the output-form coverage checks"
+        }
+      }
+    },
     "stdio-tool:record_usage": {
       "surface": "stdio-tool",
       "registration": "packages/flair-mcp/src/adapter-tools.ts registrar (server.tool for each STDIO_TOOL_DESCRIPTORS entry)",

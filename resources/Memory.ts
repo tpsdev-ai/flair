@@ -8,6 +8,7 @@ import { REDACTION_RULES, buildFromAllowlist, storageResult, withheldWriteResult
 import { isDeepStrictEqual } from "node:util";
 import { patchRecord, withDetachedTxn } from "./table-helpers.js";
 import { annotatedCallerIsAdmin, resolveAgentAuth, type AgentAuthVerdict } from "./agent-auth.js";
+import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { guardAuthorityFields } from "./authority-field-guard.js";
 import { isForbiddenOwnerMutation } from "./record-owner-guard.js";
 import { guardOwnerFieldImmutable } from "./owner-field-guard.js";
@@ -1059,6 +1060,10 @@ function reindexDrift(content: any, existing: Record<string, any>): string | nul
     const submitted = content[field];
     const stored = existing[field];
     if (submitted === stored) continue;
+    if (field === "meta") {
+      if (sameDeclaredField(stored ?? null, submitted ?? null)) continue;
+      return field;
+    }
     if ((field === "metadata" || Array.isArray(submitted)) && JSON.stringify(submitted ?? null) === JSON.stringify(stored ?? null)) continue;
     return field;
   }
@@ -3609,7 +3614,9 @@ export class Memory extends (databases as any).flair.Memory {
       const ctx = (this as any).getContext?.();
       const request = ctx?.request ?? ctx;
       const actorId = request?.tpsAgent;
-      if (actorId && !(await annotatedCallerIsAdmin(request))) {
+      const reindexAdmin = actorId ? await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)) : true;
+      if (reindexAdmin instanceof Response) return reindexAdmin;
+      if (reindexAdmin !== true) {
         return new Response(JSON.stringify({ error: "reindex_admin_only" }), {
           status: 403,
           headers: { "Content-Type": "application/json" },

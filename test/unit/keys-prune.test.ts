@@ -524,8 +524,9 @@ describe("applyKeyPrune — the archive path is a directory this user owns (flai
     chmodSync(join(keysDir, PRUNED_DIR_NAME), 0o700);
     mkdirSync(archiveDir);
     const uid = process.getuid();
-    // The .pruned component passes; only the date directory reads as foreign.
-    const spy = spyOn(process, "getuid").mockReturnValueOnce(uid).mockReturnValue(uid + 1);
+    // The keys directory and .pruned components pass; only the date directory
+    // reads as foreign.
+    const spy = spyOn(process, "getuid").mockReturnValueOnce(uid).mockReturnValueOnce(uid).mockReturnValue(uid + 1);
     let message = "";
     try {
       applyKeyPrune(keysDir, entries, "2026-07-19");

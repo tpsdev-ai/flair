@@ -141,6 +141,24 @@ describe("validatePresenceReceipt (P5)", () => {
     expect(validatePresenceReceipt("agent-a", wireRow({ activity: 7 }), NOW, "spoke-a")).toEqual({ ok: false, reason: "presence_invalid_shape" });
   });
 
+  it("accepts the waiting activity and refuses an unknown activity with presence_invalid_shape", () => {
+    const accepted = validatePresenceReceipt(
+      "agent-a",
+      wireRow({ activity: "waiting", currentTask: "waiting on a person" }),
+      NOW,
+      "spoke-a",
+    );
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok) {
+      expect(accepted.row.activity).toBe("waiting");
+      expect(accepted.row.currentTask).toBe("waiting on a person");
+    }
+    expect(validatePresenceReceipt("agent-a", wireRow({ activity: "sleeping" }), NOW, "spoke-a")).toEqual({
+      ok: false,
+      reason: "presence_invalid_shape",
+    });
+  });
+
   it("leaves an absent activity off the stripped row (so the merge can keep the stored label)", () => {
     const row = wireRow();
     delete row.activity;

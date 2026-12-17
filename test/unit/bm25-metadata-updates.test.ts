@@ -18,6 +18,25 @@ describe("BM25 metadata-only updates", () => {
     expect(index.postingCount).toBe(3);
   });
 
+  test("changing updatedAt refreshes the reported version without replacing the slot", () => {
+    const index = new Bm25Index();
+    index.upsert({ ...base(), updatedAt: "2026-01-02T00:00:00Z" });
+    const remove = spyOn(index, "remove");
+    const updatedAt = "2026-01-03T00:00:00Z";
+    index.upsert({ ...base(), updatedAt });
+    expect(remove).not.toHaveBeenCalled();
+    expect(index.rankEntries({ q: "quokka", conditions: [], limit: 1 })).toEqual([{ id: "m", updatedAt }]);
+  });
+
+  test("omitting updatedAt clears the reported version without replacing the slot", () => {
+    const index = new Bm25Index();
+    index.upsert({ ...base(), updatedAt: "2026-01-02T00:00:00Z" });
+    const remove = spyOn(index, "remove");
+    index.upsert(base());
+    expect(remove).not.toHaveBeenCalled();
+    expect(index.rankEntries({ q: "quokka", conditions: [], limit: 1 })).toEqual([{ id: "m", updatedAt: null }]);
+  });
+
   for (const attr of [...SUPPORTED_SCOPE_ATTRS, ...TEMPORAL_ATTRS]) {
     test(`${attr} changes and deletions still replace the indexed projection`, () => {
       const index = new Bm25Index();
@@ -35,7 +54,9 @@ describe("BM25 metadata-only updates", () => {
   test("retains exact content, not a hash, and reindexes edits even with a stale contentHash", () => {
     const index = new Bm25Index();
     index.upsert({ ...base(), contentHash: "unchanged" });
+    const remove = spyOn(index, "remove");
     index.upsert({ ...base(), content: "wombat release checklist", contentHash: "unchanged" });
+    expect(remove).toHaveBeenCalledTimes(1);
     expect(rank(index)).toEqual([]);
     expect(index.rank({ q: "wombat", conditions: [], limit: 10 })).toEqual(["m"]);
   });
