@@ -33,9 +33,10 @@ import { tmpdir } from "node:os";
 import { startHarper, stopHarper, HarperInstance } from "../helpers/harper-lifecycle";
 import { commitMarkerRow, flairTableShapes } from "../helpers/table-markers";
 import { McpSession } from "../helpers/native-mcp";
+import { componentWithReplayProbe, type ProbeComponent } from "../helpers/component-with-replay-probe";
 
 const MCP_PATH = "/native-mcp";
-const POLICY_REFUSAL = "table subscriptions need an administrator credential";
+const POLICY_REFUSAL = "[mcp-probe] table subscriptions need an administrator credential";
 const NON_ADMIN = { username: "mcp-reader", password: "mcp-reader-test-only", role: "mcp-reader" };
 
 // Paths another resource serves instead of the table (see
@@ -64,6 +65,7 @@ function assertOwnInstance(harper: HarperInstance): void {
 
 describe("Harper's native MCP resources/subscribe on flair tables", () => {
   let harper: HarperInstance;
+  let component: ProbeComponent;
   const sessions: McpSession[] = [];
   const basic = () => "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`);
 
@@ -82,7 +84,12 @@ describe("Harper's native MCP resources/subscribe on flair tables", () => {
   }
 
   beforeAll(async () => {
-    harper = await startHarper({ appendRootConfigYaml: `mcp:\n  application:\n    mountPath: ${MCP_PATH}\n` });
+    component = componentWithReplayProbe({ probe: {
+      source: "test/fixtures/table-subscription-mcp/probe.js",
+      target: "dist/resources/zz-table-subscription-mcp.js", out: "table-subscription-mcp",
+    } });
+    harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot,
+      appendRootConfigYaml: `mcp:\n  application:\n    mountPath: ${MCP_PATH}\n` });
     assertOwnInstance(harper);
     expect(typeof harper.getLog, "the harness captures Harper's log").toBe("function");
     const role = await adminOp({
@@ -97,7 +104,8 @@ describe("Harper's native MCP resources/subscribe on flair tables", () => {
 
   afterAll(async () => {
     for (const s of sessions) await s.close();
-    if (harper) await stopHarper(harper);
+    try { if (harper) await stopHarper(harper); }
+    finally { component?.cleanup(); }
   }, 60_000);
 
   test("refuses an administrator and a non-admin on every advertised table-owned route, with no row data on the response or the stream", async () => {
