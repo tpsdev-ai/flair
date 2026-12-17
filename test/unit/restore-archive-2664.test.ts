@@ -478,6 +478,19 @@ describe("the archive shape matches what flair backup writes", () => {
     expect(refusal(bare).ok).toBe(true);
     expect(refusal(backup(undefined, { note: "extra" })).ok).toBe(true);
   });
+
+  test("a Memory row's meta accepts an object and a string, and each round-trips unchanged", () => {
+    const restored = (meta: unknown): unknown => {
+      const result = parseRestoreArchive(bytes(backup([memory("m-1", { meta })])));
+      if (!result.ok) throw new Error(`expected the archive to parse: ${result.code} ${result.reason}`);
+      const selection = validateRestoreSelection(result.archive);
+      expect(selection.ok).toBe(true);
+      return (result.archive.memories[0] as Row).meta;
+    };
+    const objectMeta = { seq: 1, processUUID: "00000000-0000-4000-8000-000000003040" };
+    expect(restored(objectMeta)).toEqual(objectMeta);
+    expect(restored("a string, not an object")).toBe("a string, not an object");
+  });
 });
 
 // ─── Selection ───────────────────────────────────────────────────────────────

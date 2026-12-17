@@ -77,7 +77,7 @@ const COLLECTIONS = [
 ] as const;
 
 /** A column's declared GraphQL type, as the JSON value a row holds for it. */
-export type RestoreColumnType = "ID" | "String" | "Int" | "Float" | "Boolean" | "String[]" | "Float[]";
+export type RestoreColumnType = "ID" | "String" | "Int" | "Float" | "Boolean" | "String[]" | "Float[]" | "Any";
 
 export interface RestoreColumn {
   readonly type: RestoreColumnType;
@@ -135,6 +135,10 @@ export const RESTORE_TABLE_FIELDS: Readonly<Record<"Agent" | "Soul" | "Memory", 
     provenance: { type: "String", required: false }, originatorInstanceId: { type: "String", required: false },
     metadata: { type: "String", required: false }, entities: { type: "String[]", required: false },
     skillSubjectId: { type: "String", required: false },
+    meta: { type: "Any", required: false }, kind: { type: "String", required: false },
+    // Restore validates these three optional strings. Memory drops submitted receiver stamps on creation and preserves the target's stored stamps on update. The federation merge assigns the stamps.
+    _originatorInstanceId: { type: "String", required: false }, _syncedFrom: { type: "String", required: false },
+    _syncedAt: { type: "String", required: false },
   } as const),
 });
 
@@ -625,8 +629,8 @@ function rowShapeProblem(row: unknown, owned: boolean): { reason: string; field?
   return undefined;
 }
 
-/** What a column of this type must hold, in words. */
-function expectedValue(type: RestoreColumnType): string {
+/** What a column of this type must hold, in words; `Any` refuses nothing, so it never asks. */
+function expectedValue(type: RestoreColumnType): string | undefined {
   switch (type) {
     case "ID": return "a string";
     case "String": return "a string";
@@ -648,6 +652,7 @@ function holdsColumnType(value: unknown, type: RestoreColumnType): boolean {
     case "Boolean": return typeof value === "boolean";
     case "String[]": return Array.isArray(value) && value.every((item) => typeof item === "string");
     case "Float[]": return Array.isArray(value) && value.every((item) => typeof item === "number" && Number.isFinite(item));
+    case "Any": return true;
   }
 }
 
