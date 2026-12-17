@@ -7,11 +7,15 @@
 // test/unit-isolated/principal-policy.test.ts.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
+import { PassThrough } from "node:stream";
 import { signBodyFresh } from "../../resources/federation-crypto";
 import { HARPER_STARTUP_BUDGET_MS, HARPER_STOP_BUDGET_MS, stopHarper } from "../helpers/harper-lifecycle";
 import { assertOwnInstance, basicAuthOf } from "../helpers/own-harper-instance";
 import { MqttClient, MQTT_REASON } from "../helpers/mqtt-client";
-import { ALL_SCOPES, DORMANT_BODY, DORMANT_MESSAGE, ISSUER, sessionCookieName, startBarrierFixture, type Answer, type BarrierFixture, type Party } from "../helpers/surface-barrier-fixture";
+import {
+  ALL_SCOPES, DORMANT_BODY, DORMANT_MESSAGE, ISSUER, observeUpgradedSocket, sessionCookieName, startBarrierFixture,
+  type Answer, type BarrierFixture, type Party, type UpgradeAnswer,
+} from "../helpers/surface-barrier-fixture";
 
 const UNAVAILABLE_MESSAGE =
   "the principal record could not be read, so the request was refused; retry. If this persists, an operator should check that the flair Agent table is readable and look for 'principal policy refused' lines with reason=lookup-failed in the flair server log.";
@@ -93,6 +97,29 @@ function expectClientMetadata(a: Answer, p: Party): void {
     crv: doc.jwks.keys[0].crv,
     x: Buffer.from(String(doc.jwks.keys[0].x), "base64url").toString("base64"),
   }).toEqual({ kty: "OKP", crv: "Ed25519", x: p.publicKey });
+}
+
+/**
+ * A WebSocket table subscription's success: the upgrade stayed open through
+ * the window with no close frame, and the subscription delivered `row`, which
+ * was written once the upgrade was answered. An upgrade that ended or errored
+ * early, closed, or delivered no such row fails here.
+ */
+function expectSubscribed(u: UpgradeAnswer, row: { id: string; content: string }): void {
+  expect({ status: u.status, close: u.close, ended: u.ended }).toEqual({ status: 101, close: null, ended: "open-through-window" });
+  const delivered = u.messages
+    .flatMap((m): any[] => { try { return [JSON.parse(m)]; } catch { return []; } })
+    .filter((e) => e?.id === row.id)
+    .map((e) => ({ type: e.type, content: e.value?.content }));
+  expect(delivered).toContainEqual({ type: "put", content: row.content });
+}
+
+/** memory_search's success for `p`: the tool result carries `p`'s seeded row, its content included. */
+function expectSearchRow(body: any, id: number, p: Pick<Party, "id">): void {
+  expect(body.id).toBe(id);
+  expect(body.result.isError).toBe(false);
+  expect(body.result.structuredContent.results[0]).toMatchObject({ id: `mem-${p.id}`, agentId: p.id, content: `barrier ${p.id}` });
+  expect(body.result.content[0].type).toBe("text");
 }
 
 /** A failed policy read's 503 and Retry-After, and one retryable log line at `layer`; callers check the body. */
@@ -252,7 +279,7 @@ describe("WebSocket: a refused principal's upgrade closes before any resource", 
   const dormantClose = { code: 3003, reason: `Error: ${DORMANT_MESSAGE}` };
 
   for (const [name, credential, layer, eligible] of [
-    ["barrier:ws:ed25519", "ed25519", "ed25519", { status: 101, close: null }],
+    ["barrier:ws:ed25519", "ed25519", "ed25519", "subscribed"],
     ["barrier:ws:post-auth-harper-token", "harper-token", "harper-token", { status: 101, close: { code: 3000, reason: "Error: table subscriptions need an administrator credential" } }],
     ["barrier:ws:post-auth-harper-session", "session", "harper-session", { status: 101, close: { code: 3000, reason: "Error: table subscriptions need an administrator credential" } }],
   ] as const) {
@@ -268,12 +295,22 @@ describe("WebSocket: a refused principal's upgrade closes before any resource", 
       const su = await x.upgrade(path, x.headers(s, credential, "GET", path));
       expect({ status: su.status, close: su.close }).toEqual({ status: 101, close: dormantClose });
       expect(await x.settledLayers(s.id, sBefore)).toEqual([layer]);
-      // The eligible principal's own answer: the ed25519 subscription is admitted and
-      // no close frame arrives; a token or a session is answered by the admission
-      // layer's own administrator-credential close, never by the barrier's.
+      // The eligible principal's own answer: the ed25519 subscription stays open and
+      // delivers a row written once the upgrade is answered; a token or a session is
+      // answered by the admission layer's own administrator-credential close, not by
+      // the barrier's.
       const lBefore = x.layers(l.id).length;
-      const lu = await x.upgrade(path, x.headers(l, credential, "GET", path));
-      expect({ status: lu.status, close: lu.close }).toEqual(eligible);
+      if (eligible === "subscribed") {
+        const row = { id: `mem-ws-${l.id}`, content: `barrier ws ${l.id}` };
+        const write = () => x.ops({
+          operation: "upsert", database: "flair", table: "Memory",
+          records: [{ id: row.id, agentId: l.id, content: row.content, visibility: "private", durability: "standard", createdAt: new Date().toISOString() }],
+        });
+        expectSubscribed(await x.upgrade(path, x.headers(l, credential, "GET", path), { during: write }), row);
+      } else {
+        const lu = await x.upgrade(path, x.headers(l, credential, "GET", path));
+        expect({ status: lu.status, close: lu.close }).toEqual(eligible);
+      }
       await expectNoRefusalLine(l.id, lBefore);
     });
   }
@@ -369,13 +406,8 @@ describe("native MCP", () => {
     ["barrier:mcp:pre-dispatch", "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "barrier", version: "1" } },
       (body: any, id: number) => expect(body).toEqual({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "flair", version: expect.any(String) } } })],
     ["barrier:mcp:tools-call", "tools/call", { name: "memory_search", arguments: { query: "barrier" } },
-      (body: any, id: number) => {
-        // A Memory read's success inside the tool result: the seeded row.
-        expect(body.id).toBe(id);
-        expect(body.result.isError).toBe(false);
-        expect(body.result.structuredContent.results[0]).toMatchObject({ id: `mem-${fx().legacy.id}`, agentId: fx().legacy.id });
-        expect(body.result.content[0].type).toBe("text");
-      }],
+      // A Memory read's success inside the tool result: the seeded row.
+      (body: any, id: number) => expectSearchRow(body, id, fx().legacy)],
   ] as const) {
     test(name, async () => {
       const x = fx();
@@ -592,5 +624,73 @@ describe("pins", () => {
     // A surface principal's live session cookie: the dormant refusal comes first.
     const before = x.layers(x.surface.id).length;
     await expectDormant(await rest(x.surface, "session", "GET", "/Admin"), x.surface.id, before, "harper-session");
+  });
+});
+
+describe("the control checkers fail on the answers they exclude", () => {
+  /** An unmasked server frame (RFC 6455 5.2) with FIN set. */
+  function frame(opcode: number, payload: Buffer): Buffer {
+    const len = payload.length < 126 ? Buffer.from([payload.length]) : Buffer.from([126, payload.length >> 8, payload.length & 0xff]);
+    return Buffer.concat([Buffer.from([0x80 | opcode]), len, payload]);
+  }
+  const row = { id: "mem-ws-check", content: "barrier ws check" };
+  const delivery = frame(0x1, Buffer.from(JSON.stringify({ type: "put", id: row.id, value: { id: row.id, content: row.content } })));
+
+  /** The reader's answer for a socket that delivers `row` during the window and then does `then` to it. */
+  async function observe(then: (socket: PassThrough) => void): Promise<UpgradeAnswer> {
+    const socket = new PassThrough();
+    return observeUpgradedSocket(socket, undefined, 101, {
+      windowMs: 300,
+      during: async () => {
+        socket.write(delivery);
+        await wait(20);
+        then(socket);
+      },
+    });
+  }
+
+  test("check:ws-subscribed passes a socket that stays open through the window and delivers the row", async () => {
+    const u = await observe(() => undefined);
+    expect({ ended: u.ended, close: u.close }).toEqual({ ended: "open-through-window", close: null });
+    expectSubscribed(u, row);
+  });
+
+  test("check:ws-subscribed fails a socket that ends early, even after delivering the row", async () => {
+    const u = await observe((s) => s.end());
+    // The status and close alone match an admitted subscription; `ended` tells them apart.
+    expect({ status: u.status, close: u.close, ended: u.ended, delivered: u.messages.length }).toEqual({ status: 101, close: null, ended: "socket-ended", delivered: 1 });
+    expect(() => expectSubscribed(u, row)).toThrow();
+  });
+
+  test("check:ws-subscribed fails a socket that errors early, even after delivering the row", async () => {
+    const u = await observe((s) => s.destroy(new Error("barrier check: connection reset")));
+    expect({ status: u.status, close: u.close, ended: u.ended, delivered: u.messages.length }).toEqual({ status: 101, close: null, ended: "socket-error", delivered: 1 });
+    expect(() => expectSubscribed(u, row)).toThrow();
+  });
+
+  test("check:ws-subscribed fails a close frame and an open socket that delivers no row", async () => {
+    const reason = Buffer.from("Error: barrier check");
+    const code = Buffer.alloc(2);
+    code.writeUInt16BE(3003);
+    const closed = await observe((s) => s.write(frame(0x8, Buffer.concat([code, reason]))));
+    expect({ ended: closed.ended, close: closed.close }).toEqual({ ended: "close-frame", close: { code: 3003, reason: "Error: barrier check" } });
+    expect(() => expectSubscribed(closed, row)).toThrow();
+    const silent = new PassThrough();
+    const quiet = await observeUpgradedSocket(silent, undefined, 101, { windowMs: 300 });
+    expect({ ended: quiet.ended, messages: quiet.messages }).toEqual({ ended: "open-through-window", messages: [] });
+    expect(() => expectSubscribed(quiet, row)).toThrow();
+  });
+
+  test("check:mcp-search-row requires the seeded content", () => {
+    const p = { id: "barrier-check-l" };
+    const body = (result: Record<string, unknown>) => ({
+      jsonrpc: "2.0", id: 5,
+      result: { isError: false, structuredContent: { results: [result] }, content: [{ type: "text", text: "{}" }] },
+    });
+    const seeded = { id: `mem-${p.id}`, agentId: p.id, content: `barrier ${p.id}`, visibility: "private" };
+    expectSearchRow(body(seeded), 5, p);
+    const { content: _content, ...missing } = seeded;
+    expect(() => expectSearchRow(body(missing), 5, p)).toThrow();
+    expect(() => expectSearchRow(body({ ...seeded, content: `barrier ${p.id} changed` }), 5, p)).toThrow();
   });
 });
