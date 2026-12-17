@@ -11,7 +11,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
-import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHmac, randomUUID } from "node:crypto";
@@ -224,7 +224,13 @@ beforeAll(async () => {
   harper = await startHarper({
     cwd: appDir,
     harperBinDir: REPO_ROOT,
-    serverEnv: { FLAIR_SEARCH_TRACE: "1", FLAIR_RETRIEVAL_MODE: "bm25-only" },
+    serverEnv: {
+      FLAIR_SEARCH_TRACE: "1",
+      FLAIR_RETRIEVAL_MODE: "bm25-only",
+      // The one-hour setting controls age expiry; the future tolerance is
+      // independent.
+      FLAIR_SEARCH_TRACE_WINDOW_HOURS: "1",
+    },
   });
 
   await fleet("register", { id: AUTHOR });
@@ -302,7 +308,7 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(listTraceDir()).toBeNull();
   }, 60_000);
 
-  test("this BM25-only REST response is byte-identical with the marker off and on", async () => {
+  test("this BM25-only fixture returns identical decoded response text with the marker off and on", async () => {
     const ids: string[] = (JSON.parse(offText).results ?? []).map((r: any) => r.id);
     expect(ids.length).toBeGreaterThan(0);
     // Reset the hit-stat overlay so the second response is compared on the same
@@ -335,6 +341,31 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(line.abstained).toBe(false);
     expect(line.guarded).toBe(false);
     expect(listTraceDir()).toContain("hmac-key");
+
+    // A switch outside its window is identical to OFF: the same decoded response
+    // text for this fixture and no additional complete ordinary line, both for
+    // an expired time and for one set ahead.
+    const switchPath = join(harper.installDir, MARKER);
+    await flushTrace();
+    const writtenLines = realLines().length;
+    try {
+      for (const when of [new Date(Date.now() - 2 * 60 * 60 * 1000), new Date(Date.now() + 60 * 60 * 1000)]) {
+        utimesSync(switchPath, when, when);
+        await flushTrace();
+        await clearHitStats();
+        const outside = await signedPost("/SemanticSearch", { q: QUERY, tag: "keep", limit: 5 });
+        expect(outside.status).toBe(200);
+        expect(outside.text).toBe(offText);
+        await flushTrace();
+        expect(realLines().length).toBe(writtenLines);
+      }
+    } finally {
+      // Touching the switch re-opens the window for the running process.
+      utimesSync(switchPath, new Date(), new Date());
+    }
+    const reopened = await signedPost("/SemanticSearch", { q: QUERY, tag: "keep", limit: 5 });
+    expect(reopened.status).toBe(200);
+    expect(await waitFor(() => realLines().length > writtenLines)).toBe(true);
   }, 60_000);
 
   test("the recorded returned ids equal the REST results in order, with the same legs", async () => {
@@ -447,6 +478,8 @@ describe("flair#3405 — search trace on a real Harper", () => {
     expect(res.status).toBe(200);
     const written = await waitForNewPath("rest", before);
     expect(written.length).toBe(1);
+    // The line is appended before its query entry; wait for the entry, then find it.
+    expect(await waitFor(() => readQueryEntries().some((q) => q.qh === written[0].qh))).toBe(true);
     const entry = readQueryEntries().find((q) => q.qh === written[0].qh);
     expect(entry).toBeTruthy();
     expect(entry.text).toBe("12345");
@@ -457,7 +490,7 @@ describe("flair#3405 — search trace on a real Harper", () => {
     const writtenNext = await waitForNewPath("rest", after);
     expect(writtenNext.length).toBe(1);
     expect(writtenNext[0].agentId).toBe(READER.id);
-  });
+  }, 60_000);
 
   test("the mcp memory_search path records the same bounded ids it returns", async () => {
     const before = qhSnapshot();
@@ -529,12 +562,12 @@ describe("flair#3405 — search trace on a real Harper", () => {
   }, 60_000);
 
   test("removing the marker stops writing at the next search, with no restart", async () => {
-    await settle();
+    await flushTrace();
     const before = realLines().length;
     putMarker(false);
     const off = await signedPost("/SemanticSearch", { q: QUERY, tag: "keep", limit: 5 });
     expect(off.status).toBe(200);
-    await new Promise((r) => setTimeout(r, 300));
+    await flushTrace();
     expect(realLines().length).toBe(before);
 
     putMarker(true);
