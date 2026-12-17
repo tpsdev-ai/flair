@@ -17,6 +17,7 @@ import { startHarper, stopHarper, HarperInstance, HARPER_STARTUP_BUDGET_MS, HARP
 import { FlairClient } from "../../packages/flair-client/src/client";
 import { AUTHORITY_FIELDS } from "../../resources/authority-field-guard";
 import { promotionContentHash } from "../../resources/promotion-binding";
+import { classifyError } from "../../packages/flair-mcp/src/errors";
 
 async function adminOp(harper: HarperInstance, op: Record<string, unknown>): Promise<Response> {
   return fetch(harper.opsURL, {
@@ -56,10 +57,8 @@ function seededValues(agentId: string, storedContent: unknown): Record<string, s
 let harper: HarperInstance;
 let keyDir: string;
 
-/** Registers a signing agent, writes `content` with `tags` through the SDK,
- *  seeds every guarded field, and checks that the read the client builds the
- *  successor from returns the seeded values. */
-async function seededMemory(content: string, tags: string[]) {
+/** Registers an agent and writes its signing key file. */
+async function registeredAgent(): Promise<{ agentId: string; keyPath: string }> {
   const kp = nacl.sign.keyPair();
   const agentId = `agent-a-${randomUUID()}`;
   const reg = await adminOp(harper, {
@@ -70,6 +69,14 @@ async function seededMemory(content: string, tags: string[]) {
   // A 32-byte key file is read as a raw Ed25519 seed (flair-client auth.ts).
   const keyPath = join(keyDir, `${agentId}.key`);
   await writeFile(keyPath, Buffer.from(kp.secretKey.slice(0, 32)));
+  return { agentId, keyPath };
+}
+
+/** Registers a signing agent, writes `content` with `tags` through the SDK,
+ *  seeds every guarded field, and checks that the read the client builds the
+ *  successor from returns the seeded values. */
+async function seededMemory(content: string, tags: string[]) {
+  const { agentId, keyPath } = await registeredAgent();
   const client = new FlairClient({ agentId, url: harper.httpURL, keyPath });
 
   const original: any = await client.memory.write(content, { durability: "persistent", tags });
@@ -88,7 +95,7 @@ async function seededMemory(content: string, tags: string[]) {
   for (const field of AUTHORITY_FIELDS.Memory) {
     expect(read?.[field], `precondition: GET /Memory returns ${field}`).toBe(seeded[field]);
   }
-  return { client, keyPath, originalId, before: await rawMemory(harper, originalId) };
+  return { client, originalId, before: await rawMemory(harper, originalId) };
 }
 
 /** preserveHistory-updates `originalId` to `content`; checks the stored
@@ -141,5 +148,32 @@ describe("flair#3397 — preserveHistory successor omits the server's authority 
     const { client, originalId, before } = await seededMemory("Rebase on main before opening a pull request.", ["skill"]);
     const stored = await updateAndCheck(client, originalId, before, "Rebase on main before opening a pull request.");
     expect(stored.tags).toContain("skill");
+  }, 60_000);
+
+  test("a signed SDK PUT carrying promotionStatus is refused, classifyError names the field, and no row is stored", async () => {
+    const { agentId, keyPath } = await registeredAgent();
+    // The SDK module flair-mcp resolves, so its FlairError is the class classifyError checks.
+    const sdk = await import(Bun.resolveSync("@tpsdev-ai/flair-client", join(import.meta.dir, "../../packages/flair-mcp/src")));
+    const client = new sdk.FlairClient({ agentId, url: harper.httpURL, keyPath });
+    const id = `${agentId}-${randomUUID()}`;
+    let error: unknown = null;
+    try {
+      await client.request("PUT", `/Memory/${id}`, {
+        id, agentId, content: "A record that names its own promotion verdict.", durability: "persistent", promotionStatus: "approved",
+      });
+    } catch (err) {
+      error = err;
+    }
+    expect(error, "the PUT must be refused").toBeInstanceOf(sdk.FlairError);
+    expect(classifyError(error, harper.httpURL)).toBe(
+      'field_refused: {"error":"forbidden: promotionStatus is set by the promotion workflow"}\n' +
+      "The server refused a write involving the server-managed field 'promotionStatus'.",
+    );
+    const res = await adminOp(harper, {
+      operation: "search_by_id", database: "flair", table: "Memory", ids: [id], get_attributes: ["*"],
+    });
+    const text = await res.text();
+    expect(res.status, `search_by_id ${id} → ${res.status}: ${text}`).toBe(200);
+    expect(JSON.parse(text), "no row is stored").toEqual([]);
   }, 60_000);
 });
