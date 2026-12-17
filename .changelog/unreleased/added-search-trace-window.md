@@ -4,8 +4,7 @@
   workers. A worker is admitted when its scan reports a total below
   `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` (default 2 GiB) and the following window
   check succeeds. Admission refusal creates no key or output. Successful
-  admission ends total checks. Window checks continue. A non-regular direct
-  child of `search-trace` is refused.
+  admission ends total checks. Window checks continue.
 
   > **Heads-up:** By default, the switch expires when its age exceeds 168 hours
   > (touch it to extend); tracing stops for new workers at a 2 GiB total by

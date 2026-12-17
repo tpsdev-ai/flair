@@ -20,7 +20,8 @@ The environment variable is a prerequisite read from the Flair process's
 environment. The switch is checked when a session starts, when a search is
 recorded, and when entries are flushed. Removing it stops records without a
 restart; a session that is still running records again if the switch comes back
-inside the window. The writer never creates, changes or removes the switch.
+inside the window. If `search-trace` was removed, restart Flair before the
+switch comes back. The writer never creates, changes or removes the switch.
 
 `<dataDir>` is the instance data directory.
 
@@ -34,7 +35,8 @@ Under `<dataDir>/search-trace/`:
 - up to one query file per worker thread; an ordinary query entry holds a
   possibly truncated prefix of the query text and the keyed hash of the full
   query;
-- the key file, `hmac-key`, 32 bytes, shared by all workers.
+- the key file, `hmac-key`, 32 bytes; workers cache the published key and
+  share it while the directory stays intact.
 
 Files are created owner-only (0600, directory 0700, subject to umask). Output
 files are created before the first append, so a failed first write can leave an
@@ -57,7 +59,8 @@ checked when a pair is admitted; a pair already admitted may finish.
 A check that sees the switch absent writes nothing and creates or removes no
 file or directory; work already admitted may finish, and a stopped worker stays
 stopped. Touching the switch re-opens the window for workers that are still
-running the trace, so a touch is all it takes to extend a capture.
+running the trace, so a touch is all it takes to extend a capture while
+`search-trace` stays intact.
 
 ## The limits
 
@@ -76,11 +79,10 @@ other value, such as `1GiB`, means the default.
 
 A worker is admitted when its scan reports a total below the threshold and the
 window check after it succeeds; an interrupted admission can retry; after
-admission the total is not checked again. A worker awaiting admission adds up
-the regular files in `search-trace`. At or over the threshold it refuses: one
-line on stderr names the path and the rule, and the worker writes no key, no
-output and no marker. A non-regular direct child of `search-trace` is refused.
-A worker refused at the threshold stays stopped until Flair restarts.
+admission the total is not checked again. At or over the threshold it refuses:
+one line on stderr names the path and the rule, and the worker writes no key, no
+output and no marker. A worker refused at the threshold stays stopped until
+Flair restarts.
 
 Falling below the threshold lets a new worker qualify; it does not resume a
 refused one.
@@ -96,6 +98,7 @@ To remove the trace:
 2. Wait until nothing in `<dataDir>/search-trace` changes.
 3. Check that `search-trace` is a real directory and not a link.
 4. Remove it.
+5. Restart Flair before enabling another capture.
 
 Never delete a link target.
 

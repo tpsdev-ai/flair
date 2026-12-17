@@ -15,9 +15,10 @@
  * `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` and the window check after the sum
  * succeeds; a direct child that is not a regular file is refused. A refusal at
  * admission creates no key and no output. A listing or child lstat failure
- * during the pre-admission scan, or a switch lookup failure when that flush
- * starts, stops the worker with one stderr line and no marker. An interrupted
- * admission can retry; after admission the total is not checked again.
+ * other than ENOENT during the pre-admission scan, or a switch lookup failure
+ * when that flush starts, stops the worker with one stderr line and no marker.
+ * An interrupted admission can retry; after admission the total is not checked
+ * again.
  *
  * One line file and one query-text file per worker thread live under
  * `<dataDir>/search-trace/`. The line file holds ids, filters and metadata and
@@ -383,8 +384,8 @@ function maxTotalBytes(): number {
 /**
  * Total size of the regular files directly in the trace directory. Any
  * non-regular direct child is refused, including at this worker's own output
- * and key paths: the sum cannot be trusted, and a path the writer does not
- * understand is never counted as zero. The later descriptor checks still apply.
+ * and key paths: the sum cannot be trusted. The later descriptor checks still
+ * apply.
  */
 function traceDirTotalBytes(w: TraceWriter): number {
   const dir = traceDirPath();
@@ -900,10 +901,10 @@ function failWrite(w: TraceWriter): void {
   w.stopped = true;
   w.pending.length = 0;
   w.dropped = 0;
-  // A listing or child lstat failure during the pre-admission scan, or a switch
-  // lookup failure when the flush starts, stops the worker with one stderr line
-  // and no marker, like a threshold refusal. The directory may already exist
-  // because this flush created it.
+  // A listing or child lstat failure other than ENOENT during the pre-admission
+  // scan, or a switch lookup failure when the flush starts, stops the worker
+  // with one stderr line and no marker, like a threshold refusal. The directory
+  // may already exist because this flush created it.
   if (!w.admitted) {
     const dir = traceDirPath();
     process.stderr.write(
