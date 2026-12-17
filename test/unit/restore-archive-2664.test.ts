@@ -787,3 +787,38 @@ describe("validateRestoreSelection is all-or-nothing", () => {
     expect(validateRestoreSelection(archive, ["m-1"])).toMatchObject({ ok: false, failures: [{ id: "m-1", code: "duplicate-id" }] });
   });
 });
+
+// ─── flair#3435: references that address a declared attribute ───────────────
+
+describe("a restored successor's supersedes reference that addresses a declared attribute is refused", () => {
+  test("a declared-attribute reference fails the row with attribute-suffix-reference", () => {
+    expectOnlyFailure(memory("m-1", { supersedes: "m-2.meta" }), "invalid-row", "supersedes");
+    expectOnlyFailure(memory("m-1", { supersedes: "m-2%252Emeta" }), "invalid-row", "supersedes");
+  });
+
+  test("an undeclared dotted reference stays admissible (control)", () => {
+    expect(rowFailures(memory("m-1", { supersedes: "m-2.legacy" }))).toEqual([]);
+    expect(rowFailures(memory("m-1", { supersedes: "m-2" }))).toEqual([]);
+  });
+
+  test("one bad late entry refuses the whole selection before any write", () => {
+    const archive = rawBackup([memory("m-1"), memory("m-2"), memory("m-3", { supersedes: "m-3.meta" })]);
+    const result = validateRestoreSelection(archive);
+    expect(result).toMatchObject({ ok: false, code: "entries-refused" });
+    if (!result.ok) {
+      expect(result.failures).toEqual([{ id: "m-3", code: "invalid-row", reason: expect.any(String), field: "supersedes" }]);
+    }
+  });
+});
+
+describe("flair#3435: archive admission refuses an ambiguous supersedes reference", () => {
+  test("a declared-attribute reference on a late row refuses the archive", () => {
+    const result = parseRestoreArchive(bytes(backup([memory("m-2"), memory("m-1", { supersedes: "m-2.meta" })])));
+    expect(result).toMatchObject({ ok: false, code: "invalid-row", location: "/memories/1/supersedes" });
+    if (!result.ok) expect(result.reason).toContain("supersedes reference addresses a declared Memory attribute");
+  });
+
+  test("an undeclared dotted reference still parses (control)", () => {
+    expect(parseRestoreArchive(bytes(backup([memory("m-2"), memory("m-1", { supersedes: "m-2.legacy" })]))).ok).toBe(true);
+  });
+});

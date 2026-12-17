@@ -136,6 +136,16 @@ function failureText(row: { status: number | undefined; error: string | undefine
   return `HTTP ${row.status}${row.error ? ` ${row.error}` : ""}`;
 }
 
+/** True when an exported Memory row's id or `supersedes` reference addresses a
+ *  declared Memory attribute. `flair import` checks the whole list with this
+ *  before its first mutating request (flair#3435). */
+export function refusesImportedMemoryRow(memories: readonly unknown[]): boolean {
+  return memories.some((mem) => {
+    const row = mem as { id?: unknown; supersedes?: unknown } | null | undefined;
+    return addressesDeclaredMemoryAttribute(row?.id) || addressesDeclaredMemoryAttribute(row?.supersedes);
+  });
+}
+
 export type ImportCli = {
   b64url: (...args: any[]) => any;
   privKeyPath: (...args: any[]) => any;
@@ -242,8 +252,7 @@ addAdminPassOptions(
     // flair#3435: preflight every Memory id and `supersedes` reference before
     // the first mutating request (the agent seed below), so one refused entry
     // sends nothing.
-    const refusedRow = (data.memories ?? []).find((mem: any) =>
-      addressesDeclaredMemoryAttribute(mem?.id) || addressesDeclaredMemoryAttribute(mem?.supersedes));
+    const refusedRow = refusesImportedMemoryRow(data.memories ?? []);
     if (refusedRow) {
       console.error(
         "Error: the export contains a Memory row whose id or supersedes reference addresses a declared Memory attribute; nothing was imported.",

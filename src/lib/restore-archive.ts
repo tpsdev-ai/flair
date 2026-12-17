@@ -258,8 +258,7 @@ export type RestoreEntryFailureCode =
   | "approved-verdict-incomplete"
   | "invalid-binding-hash"
   | "hash-without-verdict"
-  | "binding-mismatch"
-  | "attribute-suffix-reference";
+  | "binding-mismatch";
 
 export interface RestoreEntryFailure {
   /** The Memory id the failure concerns ("" when the row has no usable id). */
@@ -628,6 +627,13 @@ function rowShapeProblem(row: unknown, owned: boolean): { reason: string; field?
       return { reason: "the row agentId is not a non-empty string", field: "agentId" };
     }
   }
+  // flair#3435: a `supersedes` reference that addresses a declared Memory
+  // attribute is refused by the write paths, so admission refuses it before
+  // any request.
+  const supersedes = ownValue(row, "supersedes");
+  if (typeof supersedes === "string" && addressesDeclaredMemoryAttribute(supersedes)) {
+    return { reason: "the row supersedes reference addresses a declared Memory attribute", field: "supersedes" };
+  }
   return undefined;
 }
 
@@ -875,12 +881,7 @@ export function validateRestoreMemoryRow(row: unknown): MemoryRowValidation {
   if (typeof content !== "string") fail("content-not-string", "content is not a string", "content");
 
   // flair#3435: a restored successor's `supersedes` reference must not address
-  // a declared Memory attribute; the write paths refuse such a reference, so
-  // admission refuses the row before any delete.
-  const supersedes = ownValue(record, "supersedes");
-  if (typeof supersedes === "string" && addressesDeclaredMemoryAttribute(supersedes)) {
-    fail("attribute-suffix-reference", "the supersedes reference addresses a declared Memory attribute", "supersedes");
-  }
+  // a declared Memory attribute; rowShapeProblem refuses it before this check.
 
   const status = ownValue(record, "promotionStatus") ?? null;
   if (status !== null && !isDeclaredStatus(status)) {

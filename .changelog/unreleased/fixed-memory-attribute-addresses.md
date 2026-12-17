@@ -1,0 +1,1 @@
+- **Memory writes and deletes reject IDs and supersession references that address a declared Memory attribute.** Such a value acted on the base row through the by-id path; it now answers 400 `memory_id_attribute_suffix`, and federation skips it as `memory_attribute_suffix_not_federated`.
