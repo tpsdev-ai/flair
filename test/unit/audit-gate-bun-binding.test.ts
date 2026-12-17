@@ -388,7 +388,7 @@ describe("B03 duplicate properties in the raw allowlist are refused before JSON.
   const BUN = { "validate.js": [{ id: 1, url: "https://github.com/advisories/GHSA-rv73-9c8w-jp4c", title: "t", severity: "moderate", vulnerable_versions: "<=0.13.1" }] };
   const text = (entry: string) => `{"policy":${JSON.stringify(ALLOWLIST.policy)},"entries":[${entry}]}`;
   const entryText = JSON.stringify(ENTRY);
-  const copies = '"bunCopies":[{"key":"validate.js","version":"0.13.1"}]';
+  const copies = '"bunCopies":[{"key":"harper/validate.js","version":"0.13.1"}]';
   const run = (allowlistText: string) =>
     runGate({ entries: [], allowlistText, bun: BUN, today: TODAY, historyDate: HISTORY });
 
@@ -400,9 +400,9 @@ describe("B03 duplicate properties in the raw allowlist are refused before JSON.
 
   const duplicates: [string, string, string][] = [
     ["a repeated bunCopies", variant(entryText, copies, `${copies},"bunCopies":[{"key":"other","version":"1.0.0"}]`), "bunCopies"],
-    ["a repeated key inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"validate.js","key":"other","version":"0.13.1"}]'), "key"],
-    ["an escaped repeat of key inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"validate.js","\\u006bey":"other","version":"0.13.1"}]'), "key"],
-    ["a repeated version inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"validate.js","version":"0.13.1","version":"0.13.0"}]'), "version"],
+    ["a repeated key inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"harper/validate.js","key":"other","version":"0.13.1"}]'), "key"],
+    ["an escaped repeat of key inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"harper/validate.js","\\u006bey":"other","version":"0.13.1"}]'), "key"],
+    ["a repeated version inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"harper/validate.js","version":"0.13.1","version":"0.13.0"}]'), "version"],
   ];
   for (const [name, entry, key] of duplicates) {
     it(`B03 refuses ${name}`, () => {
