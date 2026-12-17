@@ -49,8 +49,8 @@ writable by group or others.
 The switch opens a window. It closes when the switch's age exceeds
 `FLAIR_SEARCH_TRACE_WINDOW_HOURS` hours (default 168, one week) past its
 modification time, or as soon as that time is more than five minutes ahead of
-the clock. A value that is not a positive safe integer of hours means the
-default.
+the clock. A value that is not a positive safe integer of hours in decimal
+digits means the default.
 
 A switch exactly the configured age is still inside the window, and so is one
 exactly five minutes ahead; past either endpoint it is absent. The window is
