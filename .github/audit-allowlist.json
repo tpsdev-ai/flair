@@ -170,13 +170,13 @@
       ],
       "bunCopies": [
         {
-          "key": "validate.js",
+          "key": "harper/validate.js",
           "version": "0.13.1"
         }
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> validate.js",
-      "reason": "bun.lock resolves validate.js 0.13.1, pulled only by harper's exact 0.13.1. No fixed release exists: npm's latest validate.js is 0.13.1 (published 2019-06-15), inside the affected range (<=0.13.1).",
+      "reason": "bun.lock records harper's bundled copy as harper/validate.js 0.13.1, pulled only by harper's exact 0.13.1. No fixed release exists: npm's latest validate.js is 0.13.1 (published 2019-06-15), inside the affected range (<=0.13.1).",
       "added": "2026-07-27",
       "expires": "2027-01-16",
       "removeWhen": "validate.js publishes a fixed release AND harper picks it up, or flair stops depending on harper. The gate flags the first half automatically."
@@ -192,7 +192,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/flair -> harper -> validate.js",
-      "reason": "An npm install of flair resolves validate.js 0.13.1 at node_modules/harper/node_modules/validate.js, bundled by harper 5.3.6. No fixed release exists: npm's latest validate.js is 0.13.1 (published 2019-06-15), inside the affected range (<=0.13.1).",
+      "reason": "An npm install of flair resolves validate.js 0.13.1 at node_modules/harper/node_modules/validate.js, bundled by harper 5.4.5. No fixed release exists: npm's latest validate.js is 0.13.1 (published 2019-06-15), inside the affected range (<=0.13.1).",
       "added": "2026-07-27",
       "expires": "2027-01-16",
       "removeWhen": "validate.js publishes a fixed release AND harper picks it up, or flair stops depending on harper. The gate flags the first half automatically."

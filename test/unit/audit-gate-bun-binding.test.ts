@@ -193,10 +193,10 @@ describe("B01 lock_input_contract: the accepted grammar", () => {
     expect(plain(bunLockInventory(commented))).toEqual(SKELETON_INVENTORY);
   });
 
-  it("B01 the repository's bun.lock reads with 1125 registry rows and 11 workspace rows", () => {
+  it("B01 the repository's bun.lock reads with 1267 registry rows and 11 workspace rows", () => {
     const inventory = bunLockInventory(REPO_BUN_LOCK);
     const rows = [...inventory.rows.values()] as { version?: string; workspace?: string }[];
-    expect(rows.filter((r) => r.version !== undefined).length).toBe(1125);
+    expect(rows.filter((r) => r.version !== undefined).length).toBe(1267);
     expect(rows.filter((r) => r.workspace !== undefined).length).toBe(11);
   });
 });
@@ -691,7 +691,7 @@ function runRoute(route: Route, over: Partial<GateOptions> = {}) {
   });
 }
 
-const VALIDATE_ROW = '"validate.js": ["validate.js@0.13.1"';
+const VALIDATE_ROW = '"harper/validate.js": ["validate.js@0.13.1"';
 const bindingLine = (detail: string) => `bun binding refused for ${VALIDATE_GHSA} (validate.js): ${detail}. ${REMEDY}`;
 
 /** The route with bun.lock's validate.js at `version`, stated as such, and Bun reporting `range`. */
@@ -728,13 +728,13 @@ describe.each(ROUTES)("B05 binding_routes_and_diagnostics — $name route", (rou
   }, CASE_MS);
 
   it(`B05 refuses a changed version (${route.name})`, () => {
-    const res = runRoute(route, { lock: variant(REPO_BUN_LOCK, VALIDATE_ROW, '"validate.js": ["validate.js@0.13.0"') });
-    expectRefused(res, bindingLine('key "validate.js": expected 0.13.1, observed 0.13.0'));
+    const res = runRoute(route, { lock: variant(REPO_BUN_LOCK, VALIDATE_ROW, '"harper/validate.js": ["validate.js@0.13.0"') });
+    expectRefused(res, bindingLine('key "harper/validate.js": expected 0.13.1, observed 0.13.0'));
   }, CASE_MS);
 
   it(`B05 refuses an extra row (${route.name})`, () => {
-    const res = runRoute(route, { lock: variant(REPO_BUN_LOCK, `    ${VALIDATE_ROW}`, `    "harper/validate.js": ["validate.js@0.12.0", "", {}, "sha512-AAAA"],\n\n    ${VALIDATE_ROW}`) });
-    expectRefused(res, bindingLine('key "harper/validate.js": expected no row (not stated), observed 0.12.0'));
+    const res = runRoute(route, { lock: variant(REPO_BUN_LOCK, `    ${VALIDATE_ROW}`, `    "validate.js": ["validate.js@0.12.0", "", {}, "sha512-AAAA"],\n\n    ${VALIDATE_ROW}`) });
+    expectRefused(res, bindingLine('key "validate.js": expected no row (not stated), observed 0.12.0'));
   }, CASE_MS);
 
   it(`B05 refuses a range every copy is outside (${route.name})`, () => {
