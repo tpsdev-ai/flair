@@ -1727,7 +1727,9 @@ program
           // A settings file that exists but cannot be read as a JSON object is
           // not "not wired" — report it and count it as an issue.
           for (const u of piReport.unreadable) {
-            console.log(`  ${render.icons.error} pi: ${escapeTerminalText(u.path)} could not be read as a JSON object; pi wiring in this file was not checked`);
+            const what =
+              u.code === undefined ? "could not be read as a JSON object" : `could not be read (${u.code})`;
+            console.log(`  ${render.icons.error} pi: ${escapeTerminalText(u.path)} ${what}; pi wiring in this file was not checked`);
             issues++;
           }
           const userUnreadable = piReport.unreadable.some((u) => u.path === userSettingsPath);
