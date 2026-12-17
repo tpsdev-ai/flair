@@ -439,28 +439,29 @@ describe("a signed feed ends when the subscriber's checks fail during delivery",
     }
   }
 
-  for (const feed of FEEDS) {
-    // The account keeps an active role with the same grants; only Flair's account check refuses it.
-    test(`feeds.sse.account-wrong-role ${feed}`, async () => {
-      const agent = await freshAgent("sse-wrong-role");
-      await expectStreamEnds("sse", feed, agent, {
-        name: "account-wrong-role",
-        refusal: 503,
-        change: async () => {
-          await ops({ operation: "add_role", role: OTHER_ROLE, permission: FLAIR_AGENT_PERMISSION });
-          await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: OTHER_ROLE, active: true });
-        },
-        confirm: { path: PROBE_PATH, status: 503, error: "agent_account_unavailable" },
-        restore: async () => {
-          try {
-            await restoreAccount();
-          } finally {
-            await ops({ operation: "drop_role", id: OTHER_ROLE });
-          }
-        },
-      });
-    }, CASE_TIMEOUT_MS);
-
+  for (const transport of ["sse", "ws"] as const) {
+    for (const feed of FEEDS) {
+      // The account keeps an active role with the same grants; only Flair's account check refuses it.
+      test(`feeds.${transport}.account-wrong-role ${feed}`, async () => {
+        const agent = await freshAgent(`${transport}-wrong-role`);
+        await expectStreamEnds(transport, feed, agent, {
+          name: "account-wrong-role",
+          refusal: 503,
+          change: async () => {
+            await ops({ operation: "add_role", role: OTHER_ROLE, permission: FLAIR_AGENT_PERMISSION });
+            await ops({ operation: "alter_user", username: FLAIR_AGENT_USERNAME, role: OTHER_ROLE, active: true });
+          },
+          confirm: { path: PROBE_PATH, status: 503, error: "agent_account_unavailable" },
+          restore: async () => {
+            try {
+              await restoreAccount();
+            } finally {
+              await ops({ operation: "drop_role", id: OTHER_ROLE });
+            }
+          },
+        });
+      }, CASE_TIMEOUT_MS);
+    }
   }
 
   for (const transport of ["sse", "ws"] as const) {
