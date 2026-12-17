@@ -265,8 +265,7 @@ function markerPresent(): boolean {
 
 /** A window setting that is not a positive safe integer of hours means the default. The window is checked when a pair is admitted; an admitted pair may finish. */
 function windowMs(): number {
-  const raw = Number(process.env[SEARCH_TRACE_WINDOW_HOURS_ENV]);
-  const hours = Number.isSafeInteger(raw) && raw > 0 ? raw : SEARCH_TRACE_DEFAULT_WINDOW_HOURS;
+  const hours = positiveIntegerSetting(SEARCH_TRACE_WINDOW_HOURS_ENV, SEARCH_TRACE_DEFAULT_WINDOW_HOURS);
   const ms = hours * 60 * 60 * 1000;
   return Number.isFinite(ms) ? ms : SEARCH_TRACE_DEFAULT_WINDOW_HOURS * 60 * 60 * 1000;
 }
@@ -359,16 +358,26 @@ function validateDescriptor(st: Stats, path: string, singleLink: boolean): void 
   }
 }
 
+/**
+ * A setting whose trimmed text is decimal digits with a positive safe integer
+ * value; any other text means the fallback. The digit check comes first because
+ * Number() rounds some fractions, such as 0.99999999999999999, to an integer.
+ */
+function positiveIntegerSetting(name: string, fallback: number): number {
+  const text = (process.env[name] ?? "").trim();
+  if (!/^[0-9]+$/.test(text)) return fallback;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
 /** A per-file cap that is not a positive safe integer means the default. */
 function maxBytes(): number {
-  const raw = Number(process.env[SEARCH_TRACE_MAX_BYTES_ENV]);
-  return Number.isSafeInteger(raw) && raw > 0 ? raw : SEARCH_TRACE_DEFAULT_MAX_BYTES;
+  return positiveIntegerSetting(SEARCH_TRACE_MAX_BYTES_ENV, SEARCH_TRACE_DEFAULT_MAX_BYTES);
 }
 
 /** A total cap that is not a positive safe integer means the default. */
 function maxTotalBytes(): number {
-  const raw = Number(process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV]);
-  return Number.isSafeInteger(raw) && raw > 0 ? raw : SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES;
+  return positiveIntegerSetting(SEARCH_TRACE_MAX_TOTAL_BYTES_ENV, SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES);
 }
 
 /**

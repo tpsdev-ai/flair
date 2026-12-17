@@ -2717,6 +2717,32 @@ describe("flair#3405 — admission and expiry", () => {
     }
   });
 
+  test("T2 a fractional string that Number() rounds to 1 means the default, and 1 is still accepted", () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const defaults = {
+      windowMs: SEARCH_TRACE_DEFAULT_WINDOW_HOURS * HOUR_MS,
+      maxBytes: SEARCH_TRACE_DEFAULT_MAX_BYTES,
+      maxTotalBytes: SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES,
+    };
+    const fractional = "0.99999999999999999";
+    expect(Number(fractional)).toBe(1);
+    const cases: Array<[string, string, Record<string, number>]> = [
+      [SEARCH_TRACE_WINDOW_HOURS_ENV, fractional, defaults],
+      ["FLAIR_SEARCH_TRACE_MAX_BYTES", fractional, defaults],
+      [SEARCH_TRACE_MAX_TOTAL_BYTES_ENV, fractional, defaults],
+      [SEARCH_TRACE_WINDOW_HOURS_ENV, "1", { ...defaults, windowMs: HOUR_MS }],
+      ["FLAIR_SEARCH_TRACE_MAX_BYTES", "1", { ...defaults, maxBytes: 1 }],
+      [SEARCH_TRACE_MAX_TOTAL_BYTES_ENV, "1", { ...defaults, maxTotalBytes: 1 }],
+    ];
+    for (const [name, value, expected] of cases) {
+      delete process.env[SEARCH_TRACE_WINDOW_HOURS_ENV];
+      delete process.env.FLAIR_SEARCH_TRACE_MAX_BYTES;
+      delete process.env[SEARCH_TRACE_MAX_TOTAL_BYTES_ENV];
+      process.env[name] = value;
+      expect({ name, value, settings: _searchTraceSettingsForTests() }).toEqual({ name, value, settings: expected });
+    }
+  });
+
   test("T2 invalid window, total and per-file values each behave as the default", async () => {
     const values = ["1e308", "9007199254740993", "0.5", "0", "-1", "abc"];
     const dir = join(root, SEARCH_TRACE_DIR);
