@@ -287,11 +287,14 @@ describe("flair#2139 S2c (2) — protected reindex fields", () => {
       await ops({ operation: "upsert", database: "flair", table: "Memory", records: [{
         id, agentId: A.id, content: "original", tags: [kind === "skill" ? "skill" : "note"],
         metadata: JSON.stringify({ source: "original" }), durability: "persistent", visibility: "shared", createdAt: now(),
+        meta: { seq: 1, sessionId: "s", origin: { host: "host-a", pid: 7 } },
         ...(kind === "skill" ? { skillSubjectId: id, trigger: "when original" } : {}),
         archived: true, archivedAt: "2020-01-01T00:00:00.000Z", archivedBy: A.id,
       }] });
       const stored = await memoryRow(id);
-      const result = await call(ADMIN_AGENT, "PUT", memPath(id), { ...stored, _reindex: true });
+      expect(stored.meta).toEqual({ seq: 1, sessionId: "s", origin: { host: "host-a", pid: 7 } });
+      const reorderedMeta = { origin: { pid: 7, host: "host-a" }, sessionId: "s", seq: 1 };
+      const result = await call(ADMIN_AGENT, "PUT", memPath(id), { ...stored, meta: reorderedMeta, _reindex: true });
       expect(result.status, result.text).toBeLessThan(300);
       expect(await memoryRow(id)).toMatchObject(stored);
       expect(await versionsOf(id)).toEqual([]);
