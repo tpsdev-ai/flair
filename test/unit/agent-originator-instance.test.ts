@@ -242,7 +242,11 @@ describe("flair#1965 r2 — Agent PUT resolves the URL-bound target; PATCH creat
     instanceRow = { id: "flair_local_test" };
     const original = (BaseAgent as any).get;
     try {
-      (BaseAgent as any).get = async () => { throw new Error("reader down"); };
+      // The failure is the write's stored-row read; the caller's principal-policy read still answers.
+      (BaseAgent as any).get = async (id: string, ...rest: unknown[]) => {
+        if (id === "agent-readfail") throw new Error("reader down");
+        return original.call(BaseAgent, id, ...rest);
+      };
       const a: any = makeAgent(agentCtx("agent-admin", true));
       const res: any = await a.put({ id: "agent-readfail", name: "X" });
       expect(res instanceof Response).toBe(true);

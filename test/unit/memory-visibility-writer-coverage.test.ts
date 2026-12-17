@@ -102,6 +102,7 @@ const POLICY: Record<string, PolicyEntry[]> = {
   "resources/auth-middleware.ts": [
     { count: 1, classification: "TABLE_HANDLE", note: "table handle for the embedding backfill" },
     { count: 1, classification: "NON_CREATE", note: "embedding backfill update write-back" },
+    { count: 2, classification: "OTHER_TABLE", note: "a refused principal's Authorization and Cookie request headers removed on public metadata (flair#2084), not a Memory write" },
   ],
   "resources/bm25-index-service.ts": [
     { count: 2, classification: "TABLE_HANDLE", note: "Memory handle handed to the in-process subscription reader" },

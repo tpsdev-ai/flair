@@ -17,7 +17,8 @@
  */
 
 import { Resource, databases } from "harper";
-import { annotatedCallerIsAdmin, allowVerified } from "./agent-auth.js";
+import { annotatedCallerIsAdmin, allowVerified, resolveAgentAuth } from "./agent-auth.js";
+import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { evaluate, parseDuration, type Suggestion, type Candidate } from "./memory-consolidate-lib.js";
 import { applyHitStats } from "./hit-tracking.js";
 
@@ -37,17 +38,22 @@ export class ConsolidateMemories extends Resource {
     // and bob could enumerate alice's consolidation candidates (her memory records).
     const ctx = (this as any).getContext?.();
     const request = ctx?.request ?? ctx;
+    // The caller's principal policy, before its admin flag is taken: a direct
+    // in-process call reaches post without allowCreate.
+    const verdict = await policyDecisionOrAnswer(resolveAgentAuth(ctx));
+    if (verdict instanceof Response) return verdict;
     const actorId: string | undefined = request?.tpsAgent;
-    const callerIsAdmin: boolean = request?.tpsAgentIsAdmin === true
-      || (await annotatedCallerIsAdmin(request));
+    const callerIsAdmin = request?.tpsAgentIsAdmin === true
+      || (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)));
+    if (callerIsAdmin instanceof Response) return callerIsAdmin;
 
     if (!bodyAgentId && !actorId) {
       return new Response(JSON.stringify({ error: "agentId required" }), { status: 400 });
     }
-    if (actorId && !callerIsAdmin && bodyAgentId && bodyAgentId !== actorId) {
+    if (actorId && callerIsAdmin !== true && bodyAgentId && bodyAgentId !== actorId) {
       return new Response(JSON.stringify({ error: "forbidden: can only consolidate own memories" }), { status: 403 });
     }
-    const agentId: string = (actorId && !callerIsAdmin) ? actorId : bodyAgentId;
+    const agentId: string = (actorId && callerIsAdmin !== true) ? actorId : bodyAgentId;
 
     const olderThanMs = parseDuration(olderThan);
     const now = Date.now();
@@ -89,3 +95,7 @@ Use: tps memory approve <id> | tps memory archive <id> | skip`;
     return { candidates: top, prompt };
   }
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(ConsolidateMemories);

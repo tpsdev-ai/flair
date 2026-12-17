@@ -44,14 +44,16 @@
  * enrolled there. resources/owner-scoped-writes.ts installs the guard at load
  * and logs any OWNER_FIELDS table it could not guard.
  *
- * This module imports only helpers from resources/record-owner-guard.ts, which
- * has no Harper or authentication-module dependency, so it is unit-tested
+ * This module imports only helpers from resources/record-owner-guard.ts and
+ * resources/principal-policy.ts, which have no Harper or authentication-module
+ * dependency, so it is unit-tested
  * directly (test/unit/owner-scoped-write-policy.test.ts);
  * the dependencies it needs are passed in by resources/owner-scoped-writes.ts.
  * test/integration/owner-scoped-writes.test.ts checks the rule on a real Harper.
  *
  */
 import { collectionWriteRefusal, isForbiddenOwnerMutation, ownerMutationRefusal } from "./record-owner-guard.js";
+import { isPrincipalPolicyRefusal } from "./principal-policy.js";
 
 /** The caller verdict the guard decides on (resources/agent-auth.ts's AgentAuthVerdict). */
 export type WriteCaller =
@@ -203,7 +205,9 @@ export async function admitOwnerScopedWrite(
   let caller: WriteCaller;
   try {
     caller = await deps.resolveAuth(context);
-  } catch {
+  } catch (err) {
+    // The principal policy's own refusal keeps its status and code (flair#2084).
+    if (isPrincipalPolicyRefusal(err)) throw err;
     throw unverifiedWriteCallerRefusal(table);
   }
   if (caller.kind !== "agent" || caller.isAdmin === true) return;

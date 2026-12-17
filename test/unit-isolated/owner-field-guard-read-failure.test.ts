@@ -15,7 +15,7 @@
 import { mock, describe, test, expect } from "bun:test";
 
 mock.module("harper", () => ({
-  databases: { flair: {} },
+  databases: { flair: { Agent: { get: async (id: string) => ({ id }) } } }, // the principal policy reads the caller's legacy Agent row (flair#2084)
   Resource: class {},
   server: { http: () => {}, getUser: async () => null },
   logger: { info: () => {}, warn: () => {}, error: () => {} },
