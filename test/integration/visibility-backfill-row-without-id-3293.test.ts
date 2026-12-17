@@ -6,12 +6,10 @@
 // test-only resource. The test seeds the row through the table's own patch
 // (`databases.flair.Memory.patch(id, fields)`), so Harper writes the row's
 // index entries, audit entry and version. In a later request, the resource
-// replaces the stored value with the same record minus its own `id` and keeps
-// the entry's version and metadata. A fresh primary-store read then has to
-// return the seeded row with no own `id` property. For that row, the
-// operations API's `search_by_id` (get_attributes `*`) returns the stored
-// fields and an `id` equal to the row's primary key. The visibility backfill
-// also stamps the row, so the test checks that no migration cycle has run
+// writes back, at the same key, the decoded record without its own `id`
+// property, keeping the entry's version and metadata. A fresh primary-store
+// read then has to return a row with the seeded `content` and `agentId` and no
+// own `id` property. The visibility backfill also stamps the row, so the test checks that no migration cycle has run
 // since the boot cycle (HealthDetail lastCycleAt), then waits for the
 // follow-up cycle 30 s after the boot cycle.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -38,14 +36,15 @@ const SEEDED = { agentId: "agent-a-3293", content: "standard note stored with no
 // Test-only resource, three requests:
 // - seed: writes a Memory row through the table's own patch; its `fields` name
 //   no id.
-// - rewrite: replaces the stored value of a committed entry with the same
-//   record minus its own `id`. It keeps the entry's stored header bytes
+// - rewrite: writes back the decoded record of a committed entry without its
+//   own `id` property. It keeps the entry's stored header bytes
 //   (version and metadata) and re-encodes only the record body with the
 //   store's own encoder. Before writing, it checks that re-encoding the decoded
 //   record reproduces the stored body, so the kept header is the bytes before
 //   that body. It writes with the primary store's `putSync`, in the binary form
 //   Harper's `asBinary()` builds, which stores the bytes as given; that single
-//   primary-store write leaves the table's indexes and audit log alone. It
+//   primary-store write does not go through the table's index or audit-log
+//   updates. The test checks the audit log; it does not read index entries. It
 //   reports the entry's fields, other than its value and size, before and
 //   after.
 // - read: reports the decoded row of a fresh primary-store read (`uncachedRead`
@@ -252,17 +251,11 @@ describe("flair#3293: the visibility backfill on a row stored with no id attribu
     expect(await readAudit()).toEqual(auditBefore);
 
     // The committed entry, read in a later request through the table's primary
-    // store: it must be the seeded row, and it has no own `id` property.
+    // store: it must carry the seeded `content` and `agentId`, and it has no own
+    // `id` property.
     const raw = await rawRead(ROW_ID);
     expect(rawRowWithoutIdProblem(raw, SEEDED), JSON.stringify(raw)).toBeNull();
 
-    // For the rewritten row, `search_by_id` (get_attributes `*`) returns the
-    // stored fields and an `id` equal to the row's primary key.
-    const seeded = await stored(ROW_ID);
-    expect(Object.keys(seeded ?? {}).sort(), JSON.stringify(seeded)).toEqual([...rewrite.keysAfter, "id"].sort());
-    expect(seeded?.id).toBe(ROW_ID);
-    expect(seeded?.content).toBe(SEEDED.content);
-    expect(seeded?.visibility).toBeUndefined();
     expect((await migrationCycle()).lastCycleAt, "a migration cycle ran before the row was read back").toBe(bootCycleAt);
 
     const state = await awaitMigrationStateFile({

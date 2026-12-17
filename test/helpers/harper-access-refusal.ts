@@ -63,9 +63,9 @@ export const harperLoginRefusal = (path: string): string =>
  *     AccessViolation before the resource method runs.
  *   - dist/server/mqtt.js:211, 230 and 855-955: for an MQTT 5 client, an
  *     AccessViolation (status 401 or 403) answers the QoS 1 PUBLISH with PUBACK
- *     reason code 0x87 (Not authorized). For the AccessViolation messages these
- *     tests check, with problem information on, the PUBACK carries the message,
- *     bounded by boundedReasonString, as its reason string.
+ *     reason code 0x87 (Not authorized). The test client leaves problem
+ *     information enabled and sets no Maximum Packet Size, so the PUBACK
+ *     includes the AccessViolation message bounded by `boundedReasonString`.
  *
  * Server-sent events, harper 5.4.5:
  *   - dist/server/REST.js:298-299: when the parsed Accept value equals
