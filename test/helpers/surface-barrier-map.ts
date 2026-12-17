@@ -13,7 +13,7 @@
  * with no test names the missing test instead.
  */
 
-export const UNIT = "test/unit/principal-policy.test.ts";
+export const UNIT = "test/unit-isolated/principal-policy.test.ts";
 export const REAL = "test/integration/surface-barrier.test.ts";
 export const MAP_UNIT = "test/unit/surface-barrier-map.test.ts";
 export const REGISTRATION_CENSUS = "test/integration/registration-census.test.ts";

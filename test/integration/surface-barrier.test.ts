@@ -4,7 +4,7 @@
 // Branches an earlier guard masks on the wire (the Basic super_user path that
 // needs Harper to authorize before the gate, the Ed25519 fallback verifier,
 // Presence's own fallback) are decided directly in
-// test/unit/principal-policy.test.ts.
+// test/unit-isolated/principal-policy.test.ts.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { HARPER_STARTUP_BUDGET_MS, HARPER_STOP_BUDGET_MS, stopHarper } from "../helpers/harper-lifecycle";
