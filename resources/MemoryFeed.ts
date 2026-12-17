@@ -596,46 +596,47 @@ export class FeedMemories extends Resource {
    */
   connect(target: any, incomingMessages: any): FeedStream<any> {
     const context = (this as any).getContext?.();
-    return feedStream(context, (feed) => this.feedEvents(feed, context, target, incomingMessages));
+    const loadAsInstance = (this.constructor as any).loadAsInstance;
+    return feedStream(context, (feed) => memoryFeedEvents(feed, context, loadAsInstance, target, incomingMessages));
   }
+}
 
-  /** connect()'s events, each one allowed by the record checks above, before the delivery check. */
-  async *feedEvents(feed: FeedHandle, context: any, target: any, incomingMessages: any) {
-    const auth = await resolveAgentAuth(context);
-    if (auth.kind === "anonymous") {
-      // allowRead() refuses anonymous HTTP before connect() runs; this is the
-      // in-process backstop.
-      throw Object.assign(new Error("authentication required"), { statusCode: 401 });
-    }
-    feed.bind(signedFeedSubscriber(context, auth));
+/** FeedMemories.connect()'s events, each one allowed by its record checks, before the delivery check. */
+async function* memoryFeedEvents(feed: FeedHandle, context: any, loadAsInstance: unknown, target: any, incomingMessages: any) {
+  const auth = await resolveAgentAuth(context);
+  if (auth.kind === "anonymous") {
+    // allowRead() refuses anonymous HTTP before connect() runs; this is the
+    // in-process backstop.
+    throw Object.assign(new Error("authentication required"), { statusCode: 401 });
+  }
+  feed.bind(signedFeedSubscriber(context, auth));
 
-    if (auth.kind === "internal" || auth.isAdmin) {
-      const subscription = feed.track(await subscribeInProcess((databases as any).flair.Memory, target));
+  if (auth.kind === "internal" || auth.isAdmin) {
+    const subscription = feed.track(await subscribeInProcess((databases as any).flair.Memory, target));
 
-      if (!incomingMessages) {
-        return;
-      }
-
-      for await (const event of subscription) {
-        yield promotionBoundEvent(event);
-      }
+    if (!incomingMessages) {
       return;
     }
 
-    const scope = await resolveReadScope(auth.agentId);
-    // The caller's subscription request is connect()'s second argument in
-    // instance mode and its first when loadAsInstance is false, the same choice
-    // Harper's own Resource.connect() makes.
-    const callerRequest = (this.constructor as any).loadAsInstance === false ? target : incomingMessages;
-    const request = scopedSubscriptionRequest(callerRequest, (record: any) => scope.isAllowed(record));
-    const subscription = feed.track(await subscribeInProcess((databases as any).flair.Memory, request));
-    const readStored = (id: any) => (databases as any).flair.Memory.get(id);
-    const replaysHistory = request.startTime !== undefined || request.previousCount !== undefined;
     for await (const event of subscription) {
-      if (!(await readableRowEvent(event, auth.agentId, scope.isAllowed, readStored))) continue;
-      if (replaysHistory && !(await storedRowReadable(event?.id, auth.agentId, scope.isAllowed, readStored))) continue;
       yield promotionBoundEvent(event);
     }
+    return;
+  }
+
+  const scope = await resolveReadScope(auth.agentId);
+  // The caller's subscription request is connect()'s second argument in
+  // instance mode and its first when loadAsInstance is false, the same choice
+  // Harper's own Resource.connect() makes.
+  const callerRequest = loadAsInstance === false ? target : incomingMessages;
+  const request = scopedSubscriptionRequest(callerRequest, (record: any) => scope.isAllowed(record));
+  const subscription = feed.track(await subscribeInProcess((databases as any).flair.Memory, request));
+  const readStored = (id: any) => (databases as any).flair.Memory.get(id);
+  const replaysHistory = request.startTime !== undefined || request.previousCount !== undefined;
+  for await (const event of subscription) {
+    if (!(await readableRowEvent(event, auth.agentId, scope.isAllowed, readStored))) continue;
+    if (replaysHistory && !(await storedRowReadable(event?.id, auth.agentId, scope.isAllowed, readStored))) continue;
+    yield promotionBoundEvent(event);
   }
 }
 

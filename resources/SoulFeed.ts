@@ -16,21 +16,21 @@ export class FeedSouls extends Resource {
   // (feedStream() and checkFeedSubscriber() in resources/feed-delivery.ts).
   connect(target: any, incomingMessages: any): FeedStream<any> {
     const context = (this as any).getContext?.();
-    return feedStream(context, (feed) => this.feedEvents(feed, context, target, incomingMessages));
+    return feedStream(context, (feed) => soulFeedEvents(feed, context, target, incomingMessages));
+  }
+}
+
+/** FeedSouls.connect()'s events, before the delivery check. */
+async function* soulFeedEvents(feed: FeedHandle, context: any, target: any, incomingMessages: any) {
+  feed.bind(signedFeedSubscriber(context, await resolveAgentAuth(context)));
+  const subscription = feed.track(await subscribeInProcess((databases as any).flair.Soul, target));
+
+  if (!incomingMessages) {
+    return;
   }
 
-  /** connect()'s events, before the delivery check. */
-  async *feedEvents(feed: FeedHandle, context: any, target: any, incomingMessages: any) {
-    feed.bind(signedFeedSubscriber(context, await resolveAgentAuth(context)));
-    const subscription = feed.track(await subscribeInProcess((databases as any).flair.Soul, target));
-    
-    if (!incomingMessages) {
-      return;
-    }
-
-    for await (const event of subscription) {
-      yield event;
-    }
+  for await (const event of subscription) {
+    yield event;
   }
 }
 
