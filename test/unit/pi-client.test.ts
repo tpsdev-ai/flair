@@ -520,14 +520,14 @@ describe("flair#3365 — wirePi repair messages escape line breaks in paths", ()
     expect(res.message.split("\n").length).toBe(normal.split("\n").length);
   });
 
-  it("a failure reason naming a path with a newline keeps the ordinary line count", () => {
+  it("a failure reason naming a path with CR and LF keeps the ordinary line count", () => {
     const normal = ordinaryMessage();
-    const dir = join(isoHome, "pi-reason\nbreak");
+    const dir = join(isoHome, "pi-reason\r\nbreak");
     mkdirSync(join(dir, "settings.json"), { recursive: true });
     process.env.PI_CODING_AGENT_DIR = dir;
     const res = wirePi(ENV);
     expect(res.ok).toBe(false);
-    expect(res.message).toContain("pi-reason\\nbreak");
+    expect(res.message).toContain("pi-reason\\r\\nbreak");
     expect(res.message).toContain("not a regular file");
     expect(res.message).not.toContain("\r");
     expect(res.message.split("\n").length).toBe(normal.split("\n").length);
