@@ -136,9 +136,39 @@ describe("flair#2921 — a failed Peer read is an error, not an empty list", () 
       cliEnv({ FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OUTPUT: "human" }),
     );
     expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).not.toBe(0);
-    expect(res.stderr).toContain("Error fetching peers");
+    expect(res.stderr.split(/\r?\n/).map((line) => line.trim())).toContain("Error fetching peers: HTTP 503");
+    expect(res.stderr).not.toContain("peers_unreadable");
+    expect(res.stdout).not.toContain("peers_unreadable");
     expect(res.stdout).not.toContain("nothing to do");
     expect(res.stdout).not.toContain("no peers older than");
+  }, 150_000);
+
+  test("federation reachability fails with exact HTTP 503 detail and exit 1 when the peer read fails", async () => {
+    armPeerReadFailure();
+    const human = await runCli(
+      ["federation", "reachability", "--target", harper.httpURL],
+      cliEnv({ FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OUTPUT: "human" }),
+    );
+    expect(human.code, `stdout: ${human.stdout}\nstderr: ${human.stderr}`).toBe(1);
+    const peerLine = human.stdout.split(/\r?\n/).find((line) => line.includes("/FederationPeers")) ?? "";
+    expect(peerLine.trim()).toMatch(/^FAIL\s+\/FederationPeers\s+HTTP 503$/);
+    expect(`${human.stdout}\n${human.stderr}`).not.toContain("peers_unreadable");
+
+    armPeerReadFailure();
+    const jsonRes = await runCli(
+      ["federation", "reachability", "--json", "--target", harper.httpURL],
+      cliEnv({ FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OUTPUT: "json" }),
+    );
+    expect(jsonRes.code, `stdout: ${jsonRes.stdout}\nstderr: ${jsonRes.stderr}`).toBe(1);
+    const parsed = JSON.parse(jsonRes.stdout) as {
+      failures?: number;
+      results?: Array<{ host?: string; status?: string; detail?: string }>;
+    };
+    const peerResult = parsed.results?.find((r) => r.host === "/FederationPeers");
+    expect(peerResult).toBeDefined();
+    expect(peerResult?.status).toBe("fail");
+    expect(peerResult?.detail).toBe("HTTP 503");
+    expect(`${jsonRes.stdout}\n${jsonRes.stderr}`).not.toContain("peers_unreadable");
   }, 150_000);
 
   test("federation prune reports nothing to do for a genuinely empty Peer table", async () => {

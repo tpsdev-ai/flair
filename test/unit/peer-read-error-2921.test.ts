@@ -74,8 +74,8 @@ describe("formatPeerReadError", () => {
     expect(formatPeerReadError(KEYS_PATH)).toBe("Error");
   });
 
-  test("formats an ApiHttpError with a non-integer status as Error", () => {
-    const err = new ApiHttpError(NaN, "bad status");
+  test.each([NaN, 403.5])("formats an ApiHttpError with non-integer status %p as Error", (status) => {
+    const err = new ApiHttpError(status, "bad status");
     expect(formatPeerReadError(err)).toBe("Error");
   });
 });

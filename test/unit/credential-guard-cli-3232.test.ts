@@ -504,15 +504,18 @@ describe("the launchd credential check pairs the HTTP port with the ops bind its
     expect(instance.requests()).toEqual([]);
   }, 30_000);
 
-  test("init's plist writer and doctor's credential step: HTTP 503 reports unverified without 'Run flair init', HTTP 401 reports rejected", async () => {
-    for (const [status, expectedKind] of [[503, "unverified"], [401, "rejected"]] as const) {
+  test("init's plist writer and doctor's credential step: HTTP 503 reports unverified without 'Run flair init', HTTP 401 and 403 report rejected", async () => {
+    for (const [status, expectedKind] of [[503, "unverified"], [401, "rejected"], [403, "rejected"]] as const) {
       const upstream = await foreign({ federationPeersStatus: status });
       const instance = await harperShapedApart(upstream.baseUrl);
       const dir = tempDir(`flair-3326-launchd-${status}-`);
-      const writeResult = await writeInitLaunchdPlist(writerOptions(dir, instance.httpPort, `127.0.0.1:${instance.opsPort}`));
+      const opts = writerOptions(dir, instance.httpPort, `127.0.0.1:${instance.opsPort}`);
+      const writeResult = await writeInitLaunchdPlist(opts);
       expect(writeResult.kind).toBe("refused");
       const writeDetail = (writeResult as { detail: string }).detail;
+      expect(existsSync(opts.plistPath)).toBe(false);
       expect(existsSync(join(dir, "admin-pass"))).toBe(false);
+      expect(writeDetail).toContain(`HTTP ${status}`);
       if (expectedKind === "unverified") {
         expect(writeDetail).toContain("could not verify the admin credential");
         expect(writeDetail).not.toContain("Run 'flair init'");
@@ -524,14 +527,17 @@ describe("the launchd credential check pairs the HTTP port with the ops bind its
       const homeDir = home();
       process.env.HOME = homeDir;
       process.env.FLAIR_ADMIN_PASS = "stub-pass";
+      const repairPlistPath = join(homeDir, "flair.plist");
       const repairResult = await materializeRepairAdminPass(
         instance.httpPort,
         { operationsApi: { network: { port: `127.0.0.1:${instance.opsPort}` } } },
-        "/fixture/flair.plist",
+        repairPlistPath,
       );
       expect(repairResult).toMatchObject({ kind: "refused", reason: "missing-credential" });
       const repairDetail = (repairResult as { detail: string }).detail;
+      expect(existsSync(repairPlistPath)).toBe(false);
       expect(existsSync(join(homeDir, ".flair", "admin-pass"))).toBe(false);
+      expect(repairDetail).toContain(`HTTP ${status}`);
       if (expectedKind === "unverified") {
         expect(repairDetail).toContain("could not verify the credential");
         expect(repairDetail).not.toContain("Run 'flair init'");

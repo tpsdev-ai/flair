@@ -1,1 +1,1 @@
-- **Fixed peer-read error labels and launchd unverified-credential wording.** Federation peer-read errors now report fixed HTTP status labels, and launchd distinguishes unverified probes from rejected credentials (flair#3326).
+- **`flair federation reachability` and `flair federation prune` now report an HTTP status or fixed error-type label when reading `/FederationPeers` fails.** Launchd installation and repair distinguish incomplete credential checks from rejected credentials.
