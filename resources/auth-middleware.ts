@@ -14,6 +14,7 @@ import { agentIsAdmin, isPrincipalDeactivated, FLAIR_AGENT_USERNAME, readCredent
 import { WINDOW_MS, importEd25519Key, b64ToArrayBuffer, parseTpsEd25519Header } from "./ed25519-auth.js";
 import { BASIC_AUTH_HEADER_RE, parseBasicAuthHeader } from "./basic-auth-header.js";
 import { isKnownAgentReplay, claimAgentNonce } from "./replay-store.js";
+import { answerPolicyUnavailable, classifyPrincipalRecord, refusePrincipal, requirePrincipalPolicy, principalPolicyResponse, testPolicyReadFault } from "./principal-policy.js";
 import { isForbiddenOwnerMutation, ownerMutationRefusal, resolveGuardedRecord, resolveGuardedRecordById } from "./record-owner-guard.js";
 import { routeWithHarper, type HarperRoute } from "./harper-routing.js";
 import { checkHttpRateLimit } from "./rate-limit.js";
@@ -532,6 +533,164 @@ const NAME_ROUTED_RESOURCES: ReadonlySet<string> = new Set([
 ]);
 const RAW_QUERY_RESOURCES: ReadonlySet<string> = new Set(["sql", "graphql"]);
 
+/** The stored Agent row for the principal policy, read as the server (an empty context carries no caller). */
+function readAgentRow(agentId: string): Promise<unknown> {
+  return (databases as any).flair.Agent.get(agentId, {});
+}
+
+/**
+ * The operations every caller may run without an identity: a GET or HEAD of
+ * the health check, the agent card, OAuth server metadata and the A2A route,
+ * and a POST of dynamic client registration or token revocation. A stream
+ * request (server-sent events or a WebSocket upgrade) is never one of them.
+ */
+function isPublicOperation(request: any, method: string, decisionPath: string): boolean {
+  const accept = String(request.headers?.get?.("accept") ?? "");
+  const upgrade = String(request.headers?.get?.("upgrade") ?? "");
+  if (upgrade !== "" || /text\/event-stream/i.test(accept)) return false;
+  if (method === "GET" || method === "HEAD") {
+    return decisionPath === "/Health" || decisionPath === "/health" ||
+      decisionPath === "/AgentCard" || decisionPath.startsWith("/AgentCard/") ||
+      decisionPath === "/OAuthMetadata" || decisionPath === "/.well-known/oauth-authorization-server" ||
+      decisionPath === "/a2a" || decisionPath === "/A2AAdapter" || decisionPath.startsWith("/A2AAdapter/");
+  }
+  if (method === "POST") return decisionPath === "/OAuthRegister" || decisionPath === "/OAuthRevoke";
+  return false;
+}
+
+/** The username of a principal Harper itself authenticated for this request (Basic, its own token, or a session), or null. */
+function harperAuthenticatedUser(request: any): string | null {
+  const user = request.user;
+  if (!user || !user.role || typeof user.username !== "string" || user.username === "") return null;
+  if (user.username === FLAIR_AGENT_USERNAME) return null;
+  return user.username;
+}
+
+/**
+ * The principal policy for a credential the gate accepted: a refused principal
+ * gets its named REST answer (403 `surface_principal_dormant` for a surface
+ * principal), before agent identity annotation and before the next layer. The
+ * caller chooses `missing`.
+ */
+async function principalPolicyRefusalFor(
+  request: any,
+  principalId: string,
+  layer: string,
+  missing: "deny" | "allow",
+  record?: { value: unknown },
+): Promise<Response | null> {
+  const decision = await requirePrincipalPolicy(principalId, readAgentRow, record ? { missing, layer, record: record.value } : { missing, layer });
+  if (decision.ok) return null;
+  // A WebSocket upgrade has already been accepted when the chain runs, and
+  // Harper's WebSocket listeners await the chain without reading its answer: a
+  // returned Response would let the resource connection (or MQTT session) go
+  // on. Throwing rejects the chain instead, before any resource is reached:
+  // the resource WebSocket closes 3003 "Error: <message>" on a 403 refusal and
+  // 1011 on a failed read's 503, and the MQTT WebSocket closes on its own 3000
+  // convention.
+  if (request?.isWebSocket === true) throw decision.refusal;
+  return principalPolicyResponse(decision.refusal);
+}
+
+/**
+ * Reduce a request to the anonymous credential set: drop its
+ * Authorization and Cookie headers and every identity Harper or the gate put
+ * on it, and mark it anonymous for the resolver. Harper's authentication
+ * layer reads `request.user` after the chain returns, so the answer carries
+ * the anonymous request's headers.
+ */
+function anonymizeRequest(request: any): void {
+  request.headers?.delete?.("authorization");
+  request.headers?.delete?.("cookie");
+  request.user = undefined;
+  delete request.tpsAgent;
+  delete request.tpsAgentIsAdmin;
+  delete request._tpsAuthVerified;
+  request.tpsAnonymous = true;
+}
+
+/**
+ * The principal policy on a public operation. True iff the policy would refuse
+ * `principal` (a surface or unrecognised kind) on the record it read: the
+ * public operation answers it as the anonymous request, with no refusal and no
+ * log line. A principal with no record keeps its identity. A read that fails returns the
+ * retryable refusal (503 with Retry-After, logged on one line), which the
+ * request is answered with before any handler.
+ */
+async function refusedOnPublicOperation(principal: string): Promise<boolean | Response> {
+  let record: unknown;
+  try {
+    if (testPolicyReadFault("public-operation", principal)) throw new Error("test-only fault: the principal policy read failed");
+    record = await readAgentRow(principal);
+  } catch (error) {
+    return principalPolicyResponse(refusePrincipal(principal, "public-operation", "lookup-failed", error));
+  }
+  const cls = classifyPrincipalRecord(record);
+  return !cls.allowed && cls.reason !== "missing";
+}
+
+/** The answer to an unauthenticated request for an admin page: a Basic challenge the browser can act on. */
+function adminPageChallenge(): Response {
+  return new Response("Authentication required.", {
+    status: 401,
+    headers: {
+      "WWW-Authenticate": 'Basic realm="Flair Admin"',
+      "content-type": "text/plain; charset=utf-8",
+    },
+  });
+}
+
+/** The name of the post-authentication principal-policy check. */
+export const FLAIR_PRINCIPAL_POLICY_HTTP_NAME = "flair-principal-policy";
+
+/**
+ * The principal policy for a principal Harper itself authenticated: a Basic
+ * credential, an operation token or a session cookie (flair#2084).
+ *
+ * The gate below runs first (runFirst) so it can verify TPS-Ed25519 before
+ * Harper's authentication sees the header, which also means `request.user` is
+ * not set yet when the gate runs. This check runs after Harper's
+ * authentication (`after: "authentication"`). Harper orders middleware that
+ * share a constraint by registration index, and runFirst registration puts an
+ * entry at the front: this check is registered just before the gate, so the
+ * gate takes index 0 and this check index 1, ahead of the resource layer
+ * (which Harper also places after authentication, at a later index). On an
+ * operation that is not public, a surface principal Harper authenticated is
+ * refused here with the same named answer the gate gives, before any resource
+ * handler; on a public operation it is answered as the anonymous request.
+ *
+ * Registration order is load-bearing: this block must stay above the gate's
+ * registration (the unit-test harnesses also capture the gate as the last
+ * `server.http` registration).
+ *
+ * This middleware does not decide again a request the gate already
+ * attributed (request.tpsAgent: Ed25519, a Basic administrator path or the
+ * Basic pair-bootstrap path, each of which took the policy decision itself).
+ */
+server.http(async (request: any, nextLayer: any) => {
+  if (!request.tpsAgent) {
+    const principal = harperAuthenticatedUser(request);
+    if (principal !== null && request._flairPublicOperation === true) {
+      // A public operation answers a principal the policy would refuse as an
+      // anonymous request (anonymizeRequest): no refusal, no log line. A
+      // failed read is the retryable refusal.
+      const refused = await refusedOnPublicOperation(principal);
+      if (refused instanceof Response) return refused;
+      if (refused) anonymizeRequest(request);
+    } else if (principal !== null) {
+      const header: string = request.headers?.get?.("authorization") || request.headers?.asObject?.authorization || "";
+      const layer = BASIC_AUTH_HEADER_RE.test(header) ? "harper-user" : header ? "harper-token" : "harper-session";
+      const refused = await principalPolicyRefusalFor(request, principal, layer, "allow");
+      if (refused) return refused;
+    }
+    // The admin-page challenge the gate deferred until Harper had authenticated the request.
+    if (request._flairAdminChallenge === true) return adminPageChallenge();
+  }
+  // A policy read that failed inside a resource's allow* hook is answered as
+  // the retryable refusal, not as Harper's generic denial.
+  return answerPolicyUnavailable(request, await nextLayer(request));
+}, { after: "authentication", runFirst: true, name: FLAIR_PRINCIPAL_POLICY_HTTP_NAME });
+
 server.http(async (request: any, nextLayer: any) => {
   // ── Canonical request target, FIRST ────────────────────────────────────────
   // This check reads the RAW request target, the string Harper routes. A target
@@ -637,6 +796,9 @@ server.http(async (request: any, nextLayer: any) => {
   // /FederationPair public-bypass test and the Basic branch itself.
   const isBasic = BASIC_AUTH_HEADER_RE.test(header);
   const isA2APath = routedDecisionPath === "/a2a" || routedDecisionPath === "/A2AAdapter" || routedDecisionPath.startsWith("/A2AAdapter/");
+  const publicOperation = isPublicOperation(request, httpMethod, routedDecisionPath);
+  // The post-authentication policy check below reads this decision rather than re-deriving it.
+  request._flairPublicOperation = publicOperation;
   if (!isTpsEd25519 && (
     routedDecisionPath === "/health" ||
     routedDecisionPath === "/Health" ||
@@ -671,7 +833,12 @@ server.http(async (request: any, nextLayer: any) => {
     // onto the default chain.
     routedDecisionPath === "/.well-known/oauth-authorization-server" ||
     routedDecisionPath === "/OAuthMetadata"
-  )) return nextLayer(request);
+  )) {
+    // A principal Harper authenticates on one of these paths (Basic, its own
+    // token or a session) is decided by the post-authentication policy check
+    // (FLAIR_PRINCIPAL_POLICY_HTTP_NAME): Harper has not authenticated it yet.
+    return nextLayer(request);
+  }
 
   // If Harper has already authorized this request (e.g. Basic admin, or
   // authorizeLocal=true on localhost), trust Harper's auth decision and pass
@@ -695,6 +862,8 @@ server.http(async (request: any, nextLayer: any) => {
     // when Harper's ambient auth already verified the credential.
     const read = await readCredentialedPrincipal(username);
     if (!read.ok) return credentialedLookupRefusal(request, username, read.error);
+    const refused = await principalPolicyRefusalFor(request, username, "basic-super-user", "allow", { value: read.agent });
+    if (refused) return refused;
     if (!isPrincipalDeactivated(read.agent)) {
       request.tpsAgent = username;
       request.tpsAgentIsAdmin = true;
@@ -735,6 +904,8 @@ server.http(async (request: any, nextLayer: any) => {
         // Deactivation guard — same predicate, called before tpsAgent is stamped.
         const read = await readCredentialedPrincipal("admin");
         if (!read.ok) return credentialedLookupRefusal(request, "admin", read.error);
+        const refused = await principalPolicyRefusalFor(request, "admin", "basic-admin", "allow", { value: read.agent });
+        if (refused) return refused;
         if (!isPrincipalDeactivated(read.agent)) {
           // Mark as verified and set Harper user directly
           (request as any)._tpsAuthVerified = true;
@@ -759,6 +930,8 @@ server.http(async (request: any, nextLayer: any) => {
         // Deactivation guard — same predicate, called before tpsAgent is stamped.
         const read = await readCredentialedPrincipal(user);
         if (!read.ok) return credentialedLookupRefusal(request, user, read.error);
+        const refused = await principalPolicyRefusalFor(request, user, "basic-harper-user", "allow", { value: read.agent });
+        if (refused) return refused;
         if (!isPrincipalDeactivated(read.agent)) {
           (request as any)._tpsAuthVerified = true;
           request.user = harperUser;
@@ -786,6 +959,8 @@ server.http(async (request: any, nextLayer: any) => {
           // Deactivation guard — same predicate, called before tpsAgent is stamped.
           const read = await readCredentialedPrincipal(user);
           if (!read.ok) return credentialedLookupRefusal(request, user, read.error);
+          const refused = await principalPolicyRefusalFor(request, user, "basic-pair-bootstrap", "allow", { value: read.agent });
+          if (refused) return refused;
           if (!isPrincipalDeactivated(read.agent)) {
             (request as any)._tpsAuthVerified = true;
             request.user = pairUser;
@@ -799,6 +974,8 @@ server.http(async (request: any, nextLayer: any) => {
         }
       }
     }
+    // A Basic credential none of the paths above admitted is decided, once
+    // Harper has authenticated it, by the post-authentication policy check.
     // NON-REJECTING (auth-rbac flip): a Basic header that matched no admin/super_user/
     // pair path → annotate anonymous + pass through (don't 401 — a sibling component's
     // Basic auth on a shared Harper must not be rejected by flair's gate). Resource
@@ -816,19 +993,22 @@ server.http(async (request: any, nextLayer: any) => {
 
   if (!parsed) {
     if (isTpsEd25519) return new Response(JSON.stringify({ error: "invalid_authorization_header" }), { status: 401 });
+    // A Harper token or session is decided, once Harper has authenticated
+    // it, by the post-authentication policy check.
     // For browser-accessible admin pages, emit `WWW-Authenticate: Basic` so
     // the browser shows a native auth dialog instead of a bare 401 page.
     // JSON API endpoints don't get this — they should keep the structured
     // 401 body so the client can parse the error.
     const isAdminPage = routedDecisionPath === "/Admin" || routedDecisionPath.startsWith("/Admin");
     if (isAdminPage) {
-      return new Response("Authentication required.", {
-        status: 401,
-        headers: {
-          "WWW-Authenticate": 'Basic realm="Flair Admin"',
-          "content-type": "text/plain; charset=utf-8",
-        },
-      });
+      // A request carrying a credential Harper authenticates (its own token or
+      // a session cookie) gets the same challenge, but only after Harper has
+      // authenticated it, so the post-authentication policy check can refuse a
+      // surface principal first. A request with no credential at all is
+      // challenged here.
+      const hasCookie = Boolean(request.headers?.get?.("cookie") || request.headers?.asObject?.cookie);
+      if (!header && !hasCookie) return adminPageChallenge();
+      request._flairAdminChallenge = true;
     }
     // NON-REJECTING GATE (auth-rbac flip): no valid agent → annotate anonymous and
     // pass through. Per-resource allow* (resolveAgentAuth → anonymous → deny) is the
@@ -840,7 +1020,11 @@ server.http(async (request: any, nextLayer: any) => {
       request.headers.set("x-tps-anonymous", "1");
       if (request.headers.asObject) (request.headers.asObject as any)["x-tps-anonymous"] = "1";
     } catch { /* frozen headers — annotation on the request object still applies */ }
-    return nextLayer(request);
+    if (request._flairAdminChallenge !== true) return nextLayer(request);
+    // Harper's authentication replaces the challenge of any 401 answered after
+    // it with its own, so the deferred admin-page challenge is restored here.
+    const answered = await nextLayer(request);
+    return answered?.status === 401 ? adminPageChallenge() : answered;
   }
 
   const { agentId, tsRaw, nonce, signatureB64 } = parsed;
@@ -884,6 +1068,20 @@ server.http(async (request: any, nextLayer: any) => {
       if (!ok) return new Response(JSON.stringify({ error: "invalid_signature" }), { status: 401 });
   } catch (e: any) {
       return new Response(JSON.stringify({ error: "signature_verification_failed", detail: e?.message }), { status: 401 });
+  }
+
+  // The principal policy, on the row the signature was just verified against,
+  // before the nonce is recorded and before agent identity annotation.
+  if (!publicOperation) {
+    const refused = await principalPolicyRefusalFor(request, agentId, "ed25519", "deny", { value: agent });
+    if (refused) return refused;
+  } else if (!classifyPrincipalRecord(agent).allowed) {
+    // A public operation answers a principal the policy would refuse as an
+    // anonymous request: anonymizeRequest drops its credentials (a cookie
+    // included) and sets `tpsAnonymous`, so the fallback verifier does not
+    // re-read the credential and Harper's authentication sees no credential.
+    anonymizeRequest(request);
+    return nextLayer(request);
   }
 
   // Record the nonce instance-wide now that the signature has verified, and

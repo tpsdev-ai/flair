@@ -1,0 +1,37 @@
+name: Harper image cache
+description: >-
+  Make the Harper Docker image available locally without pulling it from
+  Docker Hub on every run: restore it from the actions cache when possible,
+  otherwise pull it once and let the cache post step store it.
+
+inputs:
+  tag:
+    description: Harper image tag (the version pinned in package.json)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Restore Harper image from cache
+      id: cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/harper-image-${{ inputs.tag }}.tar
+        key: harper-image-${{ inputs.tag }}
+
+    - name: Load Harper image from cache
+      if: steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+      run: docker load -i "$RUNNER_TEMP/harper-image-$TAG.tar"
+
+    - name: Pull Harper image and save it for the cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+      run: |
+        image="harperfast/harper:$TAG"
+        docker pull "$image"
+        docker save -o "$RUNNER_TEMP/harper-image-$TAG.tar" "$image"
