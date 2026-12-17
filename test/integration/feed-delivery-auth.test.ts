@@ -1,24 +1,13 @@
 /**
  * A signed subscriber's /FeedMemories and /FeedSouls streams, over SSE and
- * WebSocket, end when a check on the subscriber fails during delivery: the
- * principal's status, its stored kind, the shared `flair-agent` account a
- * non-admin agent runs as, and, for a signed administrator, its admin
- * designation.
+ * WebSocket, end when a check on the subscriber fails: the principal's status,
+ * its stored kind, the shared `flair-agent` account a non-admin agent runs as,
+ * and, for a signed administrator, its admin designation. A stream that ends
+ * delivers none of the events committed after the change. The `unchanged`
+ * controls keep receiving events on the same connection.
  *
- * One real Harper, serial cases, each run against both feeds. A case opens a
- * passive stream as a signed agent and waits for a unique control event; then
- * it changes the subscriber's authority, confirms that a fresh signed request
- * is refused, commits events the subscriber could otherwise read, and requires
- * the server to end the stream within the case's wait budget with none of
- * those events delivered. A client abort, a reader error or a timeout never
- * counts as the server ending a stream. The `unchanged` controls keep
- * receiving later events on the same connection.
- *
- * Harper's own periodic re-authorization of live subscriptions is turned down
- * on this instance, so a case measures Flair's delivery check. Harper still
- * re-authorizes on a user or role change; `account-wrong-role` moves the
- * account to another active role with the same grants, which only Flair's
- * account check refuses.
+ * Only the server ending a stream counts: an SSE body that ends cleanly, or a
+ * WebSocket close with a server close code, within the case's budget.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import nacl from "tweetnacl";
@@ -27,7 +16,7 @@ import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper,
 import { assertOwnInstance, basicAuthOf } from "../helpers/own-harper-instance";
 import { FLAIR_AGENT_PERMISSION, FLAIR_AGENT_ROLE_NAME, FLAIR_AGENT_USERNAME } from "../../src/lib/flair-agent-role";
 
-/** How long a case waits, after the fresh-request refusal, for the server to end the stream. */
+/** A case's budget for the server to end a stream whose subscriber no longer passes its checks. */
 const STREAM_END_BUDGET_MS = 5_000;
 /** How long a case waits for an event it expects on an open stream. */
 const DELIVERY_WAIT_MS = 10_000;
@@ -290,10 +279,7 @@ function openStream(transport: Transport, agent: TestAgent, path: FeedPath): Pro
   return transport === "sse" ? Promise.resolve(openSse(agent, path)) : openWs(agent, path);
 }
 
-/**
- * Commit control events until one is delivered on the stream (the stream's
- * table subscription may still be opening when the first is committed).
- */
+/** Returns once one of the subscriber's own control events is delivered on the open stream. */
 async function deliverControl(stream: Stream, feed: FeedPath, agent: TestAgent): Promise<void> {
   for (let attempt = 1; attempt <= 5; attempt++) {
     const control = await commitOwnEvent(feed, agent.id, `control-${attempt}`);
@@ -306,12 +292,7 @@ async function deliverControl(stream: Stream, feed: FeedPath, agent: TestAgent):
   throw new Error(`no control event was delivered; received: ${stream.received().slice(0, 300)}`);
 }
 
-/**
- * Events committed after the change, each one the subscriber could read
- * before it: on /FeedMemories a private row of its own and another agent's
- * shared row (and, for an unfiltered admin stream, another agent's private
- * row); on /FeedSouls a Soul row of its own and another agent's.
- */
+/** Commit events the subscriber's feed would deliver to it while it passes its checks; returns their markers. */
 async function commitAfterChange(feed: FeedPath, agent: TestAgent, admin: boolean): Promise<string[]> {
   if (feed === "/FeedSouls") return [await commitSoul(agent.id, "after-own"), await commitSoul(writer.id, "after-other")];
   const markers = [await commitMemory(agent.id, "private", "after-own"), await commitMemory(writer.id, "shared", "after-other-shared")];
@@ -386,6 +367,7 @@ beforeAll(async () => {
     serverEnv: {
       // An ambient admin designation would make the fixture agents admins.
       FLAIR_ADMIN_AGENTS: undefined,
+      // Harper's periodic re-authorization does not run during the cases, so each case shows Flair's check.
       HARPER_SUBSCRIPTION_REAUTH_INTERVAL_MS: String(60 * 60 * 1000),
     },
   });
@@ -436,6 +418,7 @@ describe("a signed feed ends when the subscriber's checks fail during delivery",
   }
 
   for (const feed of FEEDS) {
+    // The account keeps an active role with the same grants; only Flair's account check refuses it.
     test(`feeds.sse.account-wrong-role ${feed}`, async () => {
       const agent = await freshAgent("sse-wrong-role");
       await expectStreamEnds("sse", feed, agent, {

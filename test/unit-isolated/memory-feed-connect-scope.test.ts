@@ -13,10 +13,13 @@
  * behaviour of both layers together is covered by
  * test/integration/feed-read-scope.test.ts.
  *
- * The `feed-delivery.lookup-failure-and-cleanup` cases cover the delivery
- * check and the stream's lifecycle (resources/feed-delivery.ts) through
- * FeedMemories.connect(); test/integration/feed-delivery-auth.test.ts covers
- * them on both feeds over SSE and WebSocket.
+ * The `feed-delivery.lookup-failure-and-cleanup` cases cover, through
+ * FeedMemories.connect(), the delivery check's decisions (failed lookups
+ * included) and the stream's internal cleanup (resources/feed-delivery.ts):
+ * the table subscription is ended, a pending read finishes, and Harper's
+ * live-subscription registry holds no ended stream. The wire behaviour, which
+ * streams end and what they deliver over SSE and WebSocket on both feeds, is
+ * covered by test/integration/feed-delivery-auth.test.ts.
  */
 import { describe, expect, test, beforeEach, mock } from "bun:test";
 import { resolve } from "node:path";
