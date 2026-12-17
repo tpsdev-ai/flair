@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import nacl from "tweetnacl";
 import { SignJWT, importPKCS8 } from "jose";
+import { FEDERATION_MEMORY_SELECT } from "../../src/lib/federation-memory-attributes.ts";
 import {
   startHarper,
   stopHarper,
@@ -389,6 +390,22 @@ test("declaring the federation Memory fields changes no read surface", async () 
     harper = await startHarper({ cwd: WORKTREE, installDir, serverEnv });
     await resetRow();
     after = await captureSurfaces(token);
+
+    const projected = await adminOp({
+      operation: "search_by_conditions", database: "flair", table: "Memory", operator: "and",
+      conditions: [{ search_attribute: "id", search_type: "equals", search_value: RECORD }],
+      get_attributes: [...FEDERATION_MEMORY_SELECT],
+    });
+    expect(projected.status, await projected.clone().text()).toBe(200);
+    const projectedRows: any = await projected.json();
+    expect(Array.isArray(projectedRows), JSON.stringify(projectedRows)).toBe(true);
+    const projectedRow = projectedRows.find((r: any) => r.id === RECORD);
+    if (!projectedRow) throw new Error(`the federation projection returned no row for ${RECORD}`);
+    expect(projectedRow.meta).toEqual(FIVE.meta);
+    expect(projectedRow.kind).toBe(FIVE.kind);
+    expect(projectedRow._originatorInstanceId).toBe(FIVE._originatorInstanceId);
+    expect(projectedRow._syncedFrom).toBe(FIVE._syncedFrom);
+    expect(projectedRow._syncedAt).toBe(FIVE._syncedAt);
   } finally {
     if (harper) await stopHarper(harper, { keepInstallDir: true }).catch(() => {});
     await rm(installDir, { recursive: true, force: true, maxRetries: 4 });
