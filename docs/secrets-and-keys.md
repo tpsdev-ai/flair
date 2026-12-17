@@ -149,7 +149,15 @@ Treat `~/.flair/keys/<agent>.key` like an SSH private key:
 ## Key cleanup
 
 `flair keys prune` classifies every `.key` file in the key directory and, with
-`--apply`, moves prunable keys into `<keysDir>/.pruned/<date>/`; on POSIX the
+`--apply`, archives the eligible key files under the keys directory in
+`<keysDir>/.pruned/<date>/`. On POSIX, before it moves the first stale key,
+`--apply` runs POSIX ownership and mode-bit checks on the keys directory's real
+path and refuses one that is a symlink, is not a directory, is not owned by the
+current user, or has a group or other write bit, and any ancestor on that real
+path that is owned by neither the current user nor root or has a group or other
+write bit without the sticky bit. When the keys directory is reached through a
+symlinked parent, eligible key files are archived beneath its resolved path.
+On POSIX the
 archive directory must be a directory the current user owns with no group or
 other bits (a missing one is created that way, an existing wider one is
 tightened), and a successful move verifies the archived private key is `0600`;
