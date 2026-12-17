@@ -170,13 +170,12 @@ type Memory @table(database: "flair") {
   skillSubjectId: String @indexed  # Nullable, server-owned skill subject.
   # Fields flair stores on Memory rows and names in the federation sender's
   # projection (src/lib/federation-memory-attributes.ts). Declared so the
-  # projection names declared attributes only; declaring a field does not make
-  # it client-writable or add it to a read surface.
+  # projection names declared attributes only.
   meta: Any                    # continuity-journal payload {seq, processUUID, sessionId, hook, trigger},
                                # stored as a JSON object by the capture path (test/integration/continuity-meta-harper-2086.test.ts).
   kind: String                 # older rows carry a string kind (e.g. "session").
   _originatorInstanceId: String  # receiver-side federation bookkeeping, stamped at merge time
-  _syncedFrom: String          # (resources/Federation.ts's mergeRecord): the envelope's originator instance
+  _syncedFrom: String          # (resources/Federation.ts, FederationSync.post()'s mergeOne): the envelope's originator instance
   _syncedAt: String            # id, the sending instance id and the merge timestamp (ISO string).
 }
 

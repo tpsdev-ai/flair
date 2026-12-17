@@ -4,8 +4,8 @@
  * Declares the five Memory fields the federation sender names in its narrow
  * projection (`meta`, `kind`, `_originatorInstanceId`, `_syncedFrom`,
  * `_syncedAt`) in schemas/memory.graphql. This test proves the declaration
- * exposes nothing new: one Memory row carrying all five is read through every
- * read surface twice — once on a real Harper booted from the schema WITHOUT the
+ * exposes nothing new: one Memory row carrying all five is read through the
+ * eight surfaces listed below, twice — once on a real Harper booted from the schema WITHOUT the
  * declarations, once from the worktree schema — and each surface's response
  * must be identical.
  *
@@ -218,7 +218,7 @@ async function captureExport(): Promise<unknown> {
   return parsed.memories;
 }
 
-/** Every read surface that carries a Memory row, captured in a fixed order. */
+/** The eight surfaces listed below, captured in a fixed order. */
 async function captureSurfaces(token: string): Promise<Record<string, unknown>> {
   const captured: Record<string, unknown> = {};
   const getHeaders = { Authorization: basic() };
