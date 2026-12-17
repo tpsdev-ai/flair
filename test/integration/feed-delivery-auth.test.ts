@@ -505,12 +505,16 @@ describe("the stream end check", () => {
       ["1006 alone", (ws) => ws.onclose?.({ code: 1006, reason: "" })],
       ["transport error, then 1000", (ws) => { ws.onerror?.({}); ws.onclose?.({ code: 1000, reason: "" }); }],
     ];
+    const results: unknown[] = [];
+    const refusedAll: unknown[] = [];
     for (const expected of REFUSALS) {
       for (const [label, fire] of cases) {
         const { serverEnd, problem } = await standInEnd(expected, fire);
-        expect({ expected, label, serverEnd, refused: problem !== null }).toEqual({ expected, label, serverEnd: null, refused: true });
+        results.push({ expected, label, serverEnd, refused: problem !== null });
+        refusedAll.push({ expected, label, serverEnd: null, refused: true });
       }
     }
+    expect(results).toEqual(refusedAll);
   });
 
   test("a close the case expects is the server ending the stream", async () => {
@@ -519,10 +523,12 @@ describe("the stream end check", () => {
       [403, 1000, ""], [403, 1005, ""], [403, 3003, "Error: surface principals are dormant; use a human or agent principal."],
       [503, 1000, ""], [503, 1005, ""], [503, 1011, ACCOUNT_REFUSAL_REASON],
     ];
+    const results: unknown[] = [];
     for (const [expected, code, reason] of accepted) {
       const { problem } = await standInEnd(expected, (ws) => ws.onclose?.({ code, reason }));
-      expect({ expected, code, reason, problem }).toEqual({ expected, code, reason, problem: null });
+      results.push({ expected, code, reason, problem });
     }
+    expect(results).toEqual(accepted.map(([expected, code, reason]) => ({ expected, code, reason, problem: null })));
   });
 
   test("a close the case does not expect fails the check", async () => {
@@ -541,10 +547,12 @@ describe("the stream end check", () => {
       [null, 3000, ""],
       [null, 1011, ACCOUNT_REFUSAL_REASON],
     ];
+    const results: unknown[] = [];
     for (const [expected, code, reason] of rejected) {
       const { serverEnd, problem } = await standInEnd(expected, (ws) => ws.onclose?.({ code, reason }));
-      expect({ expected, code, reason, serverEnd, refused: problem !== null }).toEqual({ expected, code, reason, serverEnd: null, refused: true });
+      results.push({ expected, code, reason, serverEnd, refused: problem !== null });
     }
+    expect(results).toEqual(rejected.map(([expected, code, reason]) => ({ expected, code, reason, serverEnd: null, refused: true })));
   });
 
   test("an end seen after the budget fails the check", async () => {
