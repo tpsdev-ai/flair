@@ -39,6 +39,7 @@ import { resolveVersion } from "./version.js";
 import { PRM_PATH } from "./oauth-discovery.js";
 import { mcpIssuer } from "./mcp-oauth-flag.js";
 import { TEST_FAULT_INJECTION_ENV } from "./txn-pause-point.js";
+import { PRINCIPAL_POLICY_RETRY_AFTER_SECONDS, principalPolicyLogLine, requirePrincipalPolicy, type PrincipalPolicyRefusal } from "./principal-policy.js";
 
 // The MCP protocol revision we implement (initialize handshake).
 const PROTOCOL_VERSION = "2025-06-18";
@@ -342,18 +343,12 @@ interface SubMapping {
   credential: any | null;
 }
 
-async function resolveMapping(sub: string, clientId?: string, allowJitProvision = true): Promise<SubMapping | null> {
-  if (!sub) return null;
-
-  // 1. Existing IdP credential → its principalId is the Agent id.
-  //
-  // flair#2503 — any matching IdP row prevents JIT fallback. A row maps the
-  // subject only when its `status` is exactly "active" and it names a principal
-  // (src/lib/credential-status-rule.ts, shared with the linker and XAA's
-  // jwt-bearer grant). The loop scans the matching rows and uses the first one
-  // that maps the subject; only if none maps is the call REFUSED by name below,
-  // naming the first row read, and JIT provisioning does not run. JIT runs only
-  // when no `Credential(kind:"idp", idpSubject:sub)` row matches.
+/**
+ * The IdP credential rows for a token subject: the first that maps it (active,
+ * naming a principal), where the scan stops, and the first row before it that
+ * does not. A failed read throws PrincipalRefusedError (never "no mapping").
+ */
+async function scanSubjectCredentials(sub: string): Promise<{ mapped: any; refused: any }> {
   let mapped: any = null;
   let refused: any = null;
   try {
@@ -379,6 +374,22 @@ async function resolveMapping(sub: string, clientId?: string, allowJitProvision 
         "Retry; if this persists, an operator should check the flair server log.",
     );
   }
+  return { mapped, refused };
+}
+
+async function resolveMapping(sub: string, clientId?: string, allowJitProvision = true): Promise<SubMapping | null> {
+  if (!sub) return null;
+
+  // 1. Existing IdP credential → its principalId is the Agent id.
+  //
+  // flair#2503 — any matching IdP row prevents JIT fallback. A row maps the
+  // subject only when its `status` is exactly "active" and it names a principal
+  // (src/lib/credential-status-rule.ts, shared with the linker and XAA's
+  // jwt-bearer grant). The loop scans the matching rows and uses the first one
+  // that maps the subject; only if none maps is the call REFUSED by name below,
+  // naming the first row read, and JIT provisioning does not run. JIT runs only
+  // when no `Credential(kind:"idp", idpSubject:sub)` row matches.
+  const { mapped, refused } = await scanSubjectCredentials(sub);
 
   if (mapped) {
     const principalId = credentialPrincipalId(mapped)!;
@@ -490,13 +501,13 @@ export class PrincipalRefusedError extends Error {
  * never elevates on its own. This surface is gated behind FLAIR_MCP_OAUTH and is
  * default-OFF.
  */
-async function requireActivePrincipal(principalId: string, sub = ""): Promise<any> {
-  let principal: any;
+/** Read the mapped principal's record; a failed read throws PrincipalRefusedError. */
+async function readMappedPrincipal(principalId: string, sub: string): Promise<any> {
   try {
     if (testReadFailure(TEST_PRINCIPAL_READ_FAIL_SUB_ENV, sub)) {
       throw new Error("test-only fault: the principal read failed");
     }
-    principal = await (databases as any).flair.Agent.get(principalId);
+    return await (databases as any).flair.Agent.get(principalId);
   } catch {
     throw new PrincipalRefusedError(
       -32000,
@@ -504,6 +515,33 @@ async function requireActivePrincipal(principalId: string, sub = ""): Promise<an
         "Retry; if this persists, an operator should check the flair server log.",
     );
   }
+}
+
+/** The JSON-RPC refusal for a principal the policy refused. */
+function principalPolicyRpcError(refusal: PrincipalPolicyRefusal): PrincipalRefusedError {
+  return refusal.statusCode === 403
+    ? new PrincipalRefusedError(-32001, `forbidden: ${refusal.message}`)
+    : new PrincipalRefusedError(-32000, `unavailable: ${refusal.message}`);
+}
+
+/**
+ * The pre-dispatch answer when a read the policy needs fails (the subject's
+ * Credential rows or the mapped principal's record): HTTP 503 with
+ * Retry-After and the JSON-RPC -32000 refusal, logged on one line. Distinct
+ * from a refused principal, which is HTTP 200 with -32001.
+ */
+function preDispatchUnavailable(id: any, sub: string, err: unknown) {
+  const message = err instanceof PrincipalRefusedError
+    ? err.message
+    : "unavailable: the token subject could not be resolved to a principal, so the call was refused. " +
+      "Retry; if this persists, an operator should check the flair server log.";
+  console.error(principalPolicyLogLine(sub, "native-pre-dispatch", "lookup-failed", err));
+  const answer = rpcError(id, -32000, message, 503);
+  return { ...answer, headers: { ...answer.headers, "retry-after": String(PRINCIPAL_POLICY_RETRY_AFTER_SECONDS) } };
+}
+
+async function requireActivePrincipal(principalId: string, sub = ""): Promise<any> {
+  const principal = await readMappedPrincipal(principalId, sub);
   if (principal == null) {
     throw new PrincipalRefusedError(
       -32001,
@@ -513,6 +551,9 @@ async function requireActivePrincipal(principalId: string, sub = ""): Promise<an
         "identity-mapping step.",
     );
   }
+  // The principal policy, on the record just read, before its status.
+  const policy = await requirePrincipalPolicy(principalId, (pid) => (databases as any).flair.Agent.get(pid, {}), { missing: "deny", record: principal, layer: "native-mapped" });
+  if (!policy.ok) throw principalPolicyRpcError(policy.refusal);
   if (isPrincipalDeactivated(principal)) {
     throw new PrincipalRefusedError(
       -32001,
@@ -566,6 +607,16 @@ export async function mcpHandler(request: any): Promise<any> {
 
   const { id, method: rpcMethod, params } = msg;
 
+  // The principal policy, read before the method is dispatched. tools/call takes
+  // it after its scope check (handleToolCall), so a scope refusal still reads
+  // no credential (flair#3076). This guard takes a request with no id only
+  // when it names initialize or ping; a refusal of one gets the empty
+  // acknowledgement, not an error, and nothing is dispatched.
+  if (rpcMethod !== "tools/call" && (id !== undefined || rpcMethod === "initialize" || rpcMethod === "ping")) {
+    const refusal = await preDispatchRefusal(request, id);
+    if (refusal) return id === undefined ? { status: 200, headers: JSON_HEADERS, body: "" } : refusal;
+  }
+
   switch (rpcMethod) {
     case "initialize":
       return rpcResult(id, {
@@ -591,6 +642,33 @@ export async function mcpHandler(request: any): Promise<any> {
     default:
       return rpcError(id, -32601, `method not found: ${rpcMethod}`);
   }
+}
+
+/**
+ * The principal policy before dispatch (tools/call takes it after its scope
+ * check): when an active IdP
+ * credential maps the token subject to a stored principal the policy refuses,
+ * the JSON-RPC refusal, and nothing is dispatched. Read-only: it never
+ * provisions. A subject no credential maps, and a mapped principal that is
+ * absent, are left to the method. A read that fails is refused.
+ */
+async function preDispatchRefusal(request: any, id: any): Promise<any | null> {
+  const sub = String(request?.mcp?.sub ?? "");
+  if (!sub) return null;
+  let principalId: string;
+  let principal: any;
+  try {
+    const { mapped } = await scanSubjectCredentials(sub);
+    if (!mapped) return null;
+    principalId = credentialPrincipalId(mapped)!;
+    principal = await readMappedPrincipal(principalId, sub);
+  } catch (err) {
+    return preDispatchUnavailable(id, sub, err);
+  }
+  if (principal == null) return null;
+  const policy = await requirePrincipalPolicy(principalId, (pid) => (databases as any).flair.Agent.get(pid, {}), { missing: "deny", record: principal, layer: "native-pre-dispatch" });
+  if (!policy.ok) return resolutionFailure(id, principalPolicyRpcError(policy.refusal));
+  return null;
 }
 
 /**
@@ -664,6 +742,11 @@ async function handleToolCall(request: any, id: any, params: any): Promise<any> 
   if (!granted.includes(required)) {
     return insufficientScope(id, toolName, required, granted);
   }
+
+  // The principal policy, after the scope check and before the subject is
+  // resolved for the call (resolveMapping may provision; this never does).
+  const policyRefusal = await preDispatchRefusal(request, id);
+  if (policyRefusal) return policyRefusal;
 
   // flair#718 authorship-provenance, Sherlock's binding refinement: source
   // the authorship stamp from `client_id` (the server-generated

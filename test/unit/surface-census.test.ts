@@ -132,6 +132,11 @@ export async function mcpHandler(request) {
         return rpcError(msg?.id ?? null, -32600, "invalid request: expected JSON-RPC 2.0");
     }
     const { id, method: rpcMethod, params } = msg;
+    if (rpcMethod !== "tools/call" && (id !== undefined || rpcMethod === "initialize" || rpcMethod === "ping")) {
+        const refusal = await preDispatchRefusal(request, id);
+        if (refusal)
+            return id === undefined ? { status: 200, headers: JSON_HEADERS, body: "" } : refusal;
+    }
     switch (rpcMethod) {
         case "initialize":
             return rpcResult(id, {});
@@ -220,6 +225,7 @@ describe("dispatch readers", () => {
       ["request-check", 'if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || typeof msg.method !== "string")', 1],
       ["invalid-request-answer", 'return rpcError(msg?.id ?? null, -32600, "invalid request: expected JSON-RPC 2.0")', 1],
       ["method-selector", "{ id, method: rpcMethod, params } = msg", 1],
+      ["policy-pre-dispatch-guard", 'if (rpcMethod !== "tools/call" && (id !== undefined || rpcMethod === "initialize" || rpcMethod === "ping"))', 1],
       ["method-switch", "switch (rpcMethod)", 1],
       ["unlisted-method-answer", "return rpcError(id, -32601, `method not found: ${rpcMethod}`)", 1],
     ]);
