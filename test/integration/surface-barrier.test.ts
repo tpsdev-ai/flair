@@ -262,7 +262,10 @@ describe("public operations answer a refused principal as the anonymous request"
       const identified = shape(control);
       // The handler's success for the identified caller: the health report.
       expect(control.status).toBe(200);
-      expect(JSON.parse(control.text)).toMatchObject({ ok: true, searchReady: true });
+      // searchReady reflects whether the search index has finished building, not who asked, so only its type is checked.
+      const health = JSON.parse(control.text);
+      expect(health).toMatchObject({ ok: true });
+      expect(typeof health.searchReady).toBe("boolean");
       const before = x.layers(x.surface.id).length;
       const s = shape(await rest(x.surface, credential, "GET", "/Health"));
       expect(s).toEqual(anonymous);
