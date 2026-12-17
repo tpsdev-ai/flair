@@ -668,7 +668,10 @@ refused by these checks gets HTTP 401:
 **Check:** `flair bootstrap --agent bob-the-bot --url https://flair.example.com --json`
 and read `agentId` and `scope`.
 **Revoke:** `flair principal disable bob-the-bot` on the Flair host; its next
-request gets `{"error":"principal_deactivated"}`.
+request gets `{"error":"principal_deactivated"}`. Flair ends non-admin
+TPS-Ed25519 Memory and Soul feeds over SSE and WebSocket when principal status,
+kind or agent account checks fail. A signed administrator's Memory and Soul
+feeds end when it is no longer an administrator.
 
 `flair agent remove bob-the-bot`, also run on the Flair host, scans the agent's
 `Memory` and `Soul` rows, asks you to type `yes` (or takes `--force`), then:
