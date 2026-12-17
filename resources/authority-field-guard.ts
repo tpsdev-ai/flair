@@ -1,9 +1,11 @@
+import { MEMORY_AUTHORITY_FIELDS } from "../packages/flair-client/src/authority-fields.js";
+
 /** Workflow verdicts can only be stamped by their trusted raw-table paths.
  * Keep unchanged echoes compatible with full-row clients, and preserve omitted
  * stamps on PUT; omission must not erase a verdict. A Memory content change
  * drops Memory's stamps; other tables keep theirs. No admin/body bypass. */
 export const AUTHORITY_FIELDS = {
-  Memory: ["promotionStatus", "promotedAt", "promotedBy", "promotionContentHash", "writeBackWriteId"],
+  Memory: MEMORY_AUTHORITY_FIELDS,
   MemoryCandidate: ["promotedRowId", "promotedRowInstanceToken"],
 } as const;
 
