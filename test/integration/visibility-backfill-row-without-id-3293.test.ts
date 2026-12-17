@@ -4,8 +4,9 @@
 // Memory.patch() stores the row's id when it creates a row, so this file seeds
 // the row through the table's own patch: a private copy of the built component
 // carries a test-only resource that calls `databases.flair.Memory.patch(id,
-// fields)` with a body that names no id. The row is read back before the
-// backfill runs to show the attribute is absent. The visibility backfill also
+// fields)` with a body that names no id. The resource returns whether the raw
+// stored entry carries an id (read through the primary store): on Harper 5.4.5
+// a resource read synthesizes the primary key, the stored entry does not have it. The visibility backfill also
 // stamps the row, so the test checks that no migration cycle has run since the
 // boot cycle (HealthDetail lastCycleAt), then waits for the follow-up cycle
 // 30 s after the boot cycle.
@@ -34,7 +35,9 @@ const SEED_MODULE_SRC = `import { Resource, databases } from "harper";
 export class SeedRowWithoutId3293 extends Resource {
   async post(data) {
     await databases.flair.Memory.patch(data.id, data.fields);
-    return { seeded: data.id };
+    const entry = databases.flair.Memory.primaryStore.getEntry(data.id);
+    const value = entry?.value ?? entry;
+    return { seeded: data.id, rawHasId: value != null && Object.hasOwn(value, "id") };
   }
 }
 `;
@@ -136,10 +139,15 @@ describe("flair#3293: the visibility backfill on a row stored with no id attribu
       signal: AbortSignal.timeout(30_000),
     });
     expect(res.status, await res.clone().text()).toBe(200);
+    const seedResult = await res.json();
+    // The raw stored entry, read through the table's primary store: the seed
+    // body named no id. Harper 5.4.5 synthesizes the id when it reads the row
+    // back through the resource (below), so the resource read cannot show it.
+    expect(seedResult.rawHasId, JSON.stringify(seedResult)).toBe(false);
 
     const seeded = await stored(ROW_ID);
     expect(seeded?.content).toBe("standard note stored with no id attribute");
-    expect(Object.hasOwn(seeded ?? {}, "id"), JSON.stringify(seeded)).toBe(false);
+    expect(seeded?.id).toBe(ROW_ID);
     expect(seeded?.visibility).toBeUndefined();
     expect((await migrationCycle()).lastCycleAt, "a migration cycle ran before the row was read back").toBe(bootCycleAt);
 
