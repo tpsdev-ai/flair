@@ -12,7 +12,7 @@
  * remedy, and `--fix` refuses.
  */
 import { randomBytes } from "node:crypto";
-import { closeSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fchmodSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { load as parseYaml } from "js-yaml";
 
@@ -198,6 +198,27 @@ export interface ThreadsDebugFixResult {
   error?: "unreadable" | "unparsable" | "not-located" | "write-failed";
 }
 
+function ownerLabelForUid(uid: number): string {
+  try {
+    const passwd = readFileSync("/etc/passwd", "utf-8");
+    for (const line of passwd.split("\n")) {
+      if (!line || line.startsWith("#")) continue;
+      const fields = line.split(":");
+      if (fields.length >= 3 && fields[2] === String(uid) && fields[0]) {
+        return `${fields[0]} (uid ${uid})`;
+      }
+    }
+  } catch {
+    // Non-POSIX or unreadable /etc/passwd: fall back to the numeric uid.
+  }
+  return `uid ${uid}`;
+}
+
+export interface FixThreadsDebugOptions {
+  /** Override the current process uid (used in unit tests to simulate another owner). */
+  currentUid?: number;
+}
+
 /**
  * Set `threads.debug` to `false` in `dataDir`'s Harper configuration. The
  * edit rewrites only a `debug:` key at the `threads` section's direct child
@@ -206,7 +227,7 @@ export interface ThreadsDebugFixResult {
  * nested — the fix refuses and the file is left byte-for-byte as it was: it
  * never appends a second `debug:` key.
  */
-export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
+export function fixThreadsDebug(dataDir: string, opts?: FixThreadsDebugOptions): ThreadsDebugFixResult {
   const path = threadsDebugConfigPath(dataDir);
   const parsed = parseThreadsDebugConfig(dataDir);
   if (parsed.kind === "unreadable") {
@@ -241,15 +262,33 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   if (reparsedSpelling) {
     return { changed: false, path, message: spellingDetail(path, reparsedSpelling), error: "not-located" };
   }
+  let targetPath: string;
+  let targetStat: ReturnType<typeof statSync>;
   try {
-    const targetPath = realpathSync(path);
-    const mode = statSync(targetPath).mode & 0o777;
+    targetPath = realpathSync(path);
+    targetStat = statSync(targetPath);
+  } catch {
+    return { changed: false, path, message: `${path} could not be written`, error: "write-failed" };
+  }
+  const currentUid = opts?.currentUid ?? (typeof process.getuid === "function" ? process.getuid() : undefined);
+  if (currentUid !== undefined && targetStat.uid !== currentUid) {
+    const owner = ownerLabelForUid(targetStat.uid);
+    return {
+      changed: false,
+      path,
+      message: `${path} is owned by ${owner}; run flair doctor --fix as ${owner}`,
+      error: "write-failed",
+    };
+  }
+  try {
+    const mode = targetStat.mode & 0o777;
     const tempPath = join(dirname(targetPath), `.harper-config.yaml.tmp-${randomBytes(8).toString("hex")}`);
     let fd: number | undefined;
     let created = false;
     try {
       fd = openSync(tempPath, "wx", mode || 0o600);
       created = true;
+      fchmodSync(fd, mode);
       writeFileSync(fd, next, "utf-8");
       fsyncSync(fd);
       const openFd = fd;
@@ -300,8 +339,8 @@ function fixCanEdit(path: string): boolean {
  * place means the whole edit is refused.
  */
 function setThreadsDebugFalse(text: string): string | null {
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const lines = text.split(/\r?\n/);
+  const rawLines = text.split("\n");
+  const lines = rawLines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   const threadsIndex = lines.findIndex((line) => /^threads\s*:/.test(line));
   if (threadsIndex === -1) return null;
 
@@ -343,8 +382,9 @@ function setThreadsDebugFalse(text: string): string | null {
     if (!lines[i].startsWith(indent)) continue;
     const match = /^(debug\s*:\s*)([^\s#]+)(.*)$/.exec(lines[i].slice(indent.length));
     if (match && /^true$/i.test(match[2])) {
-      lines[i] = `${indent}${match[1]}false${match[3]}`;
-      return lines.join(eol);
+      const hadCr = rawLines[i].endsWith("\r");
+      rawLines[i] = `${indent}${match[1]}false${match[3]}${hadCr ? "\r" : ""}`;
+      return rawLines.join("\n");
     }
   }
 

@@ -11,7 +11,7 @@
  * unchanged.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -318,6 +318,60 @@ describe("fixThreadsDebug", () => {
     expect(fix.changed).toBe(true);
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(target, "utf-8")).toBe("threads:\n  debug: false\n");
+  });
+
+  test("mixed line endings preserve every other line byte-for-byte (#3357)", () => {
+    const before = "http:\n  port: 9926\r\nthreads:\n  debug: true\r\n  count: 2\n";
+    const { dir, file } = fixture(before);
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(true);
+    expect(readFileSync(file, "utf-8")).toBe("http:\n  port: 9926\r\nthreads:\n  debug: false\r\n  count: 2\n");
+  });
+
+  test("atomic fix replaces the inode via rename and leaves no temp file (#3357)", () => {
+    const before = "threads:\n  debug: true\n";
+    const { dir, file } = fixture(before);
+    const beforeIno = statSync(file).ino;
+    // Windows prevents renaming over an open file descriptor, so only hold an
+    // open fd on POSIX to verify the descriptor keeps reading the old inode.
+    const fd = process.platform === "win32" ? undefined : openSync(file, "r");
+    try {
+      const fix = fixThreadsDebug(dir);
+      expect(fix.changed).toBe(true);
+      expect(readFileSync(file, "utf-8")).toBe("threads:\n  debug: false\n");
+      if (fd !== undefined) expect(readFileSync(fd, "utf-8")).toBe(before);
+      expect(statSync(file).ino).not.toBe(beforeIno);
+      const leftover = readdirSync(dir).filter((name) => name.startsWith(".harper-config.yaml.tmp-"));
+      expect(leftover).toEqual([]);
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("atomic fix preserves 0644 mode even under umask 077 (#3357)", () => {
+    const { dir, file } = fixture("threads:\n  debug: true\n");
+    chmodSync(file, 0o644);
+    const prevUmask = process.umask(0o077);
+    try {
+      const fix = fixThreadsDebug(dir);
+      expect(fix.changed).toBe(true);
+      expect(statSync(file).mode & 0o777).toBe(0o644);
+    } finally {
+      process.umask(prevUmask);
+    }
+  });
+
+  test("refuses with write-failed and names the owner when uid does not match (#3357)", () => {
+    const before = "threads:\n  debug: true\n";
+    const { dir, file } = fixture(before);
+    const fileUid = statSync(file).uid;
+    const fix = fixThreadsDebug(dir, { currentUid: fileUid + 1 });
+    expect(fix.changed).toBe(false);
+    expect(fix.error).toBe("write-failed");
+    expect(fix.message).toContain(String(fileUid));
+    expect(readFileSync(file, "utf-8")).toBe(before);
+    const leftover = readdirSync(dir).filter((name) => name.startsWith(".harper-config.yaml.tmp-"));
+    expect(leftover).toEqual([]);
   });
 });
 
