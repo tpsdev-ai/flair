@@ -6,11 +6,12 @@
 // Presence's own fallback) are decided directly in
 // test/unit-isolated/principal-policy.test.ts.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { signBodyFresh } from "../../resources/federation-crypto";
 import { HARPER_STARTUP_BUDGET_MS, HARPER_STOP_BUDGET_MS, stopHarper } from "../helpers/harper-lifecycle";
-import { assertOwnInstance } from "../helpers/own-harper-instance";
+import { assertOwnInstance, basicAuthOf } from "../helpers/own-harper-instance";
 import { MqttClient, MQTT_REASON } from "../helpers/mqtt-client";
-import { ALL_SCOPES, DORMANT_BODY, DORMANT_MESSAGE, sessionCookieName, startBarrierFixture, type Answer, type BarrierFixture, type Party } from "../helpers/surface-barrier-fixture";
+import { ALL_SCOPES, DORMANT_BODY, DORMANT_MESSAGE, ISSUER, sessionCookieName, startBarrierFixture, type Answer, type BarrierFixture, type Party } from "../helpers/surface-barrier-fixture";
 
 const UNAVAILABLE_MESSAGE =
   "the principal record could not be read, so the request was refused; retry. If this persists, an operator should check that the flair Agent table is readable and look for 'principal policy refused' lines with reason=lookup-failed in the flair server log.";
@@ -53,12 +54,45 @@ async function expectDormant(a: Answer, principal: string, before: number, layer
   expect(await fx().settledLayers(principal, before)).toEqual([layer]);
 }
 
-/** The agent control: not the dormant body, not a 500, and no policy line; another denial passes. */
-async function expectAdmitted(a: Answer, principal: string, before: number): Promise<void> {
-  expect(a.text).not.toBe(DORMANT_BODY);
-  expect(a.status).not.toBe(500);
+/** No policy refusal line was logged for `principal` past `before`. */
+async function expectNoRefusalLine(principal: string, before: number): Promise<void> {
   await wait(300);
   expect(fx().layers(principal).slice(before)).toEqual([]);
+}
+
+/**
+ * A Memory read's success: exactly 200 and the seeded row. A denial of any
+ * other shape (a policy refusal, a 500, a generic AccessViolation) fails here.
+ */
+function expectMemoryRow(a: Answer, p: Party): void {
+  expect(a.status).toBe(200);
+  expect(JSON.parse(a.text)).toEqual({
+    id: `mem-${p.id}`,
+    agentId: p.id,
+    content: `barrier ${p.id}`,
+    visibility: "private",
+    durability: "standard",
+    createdAt: expect.any(String),
+  });
+}
+
+/**
+ * GET /MCPClientMetadata/<id>: the document an eligible agent's own key
+ * publishes — the exact success of a handler a token, a session and an
+ * ordinary Harper user can each reach (the gate answers those credentials as
+ * anonymous on flair's own data resources, so Memory is not theirs to read).
+ */
+function expectClientMetadata(a: Answer, p: Party): void {
+  expect(a.status).toBe(200);
+  const doc = JSON.parse(a.text);
+  expect(doc.client_id).toBe(`${ISSUER}/MCPClientMetadata/${p.id}`);
+  expect(doc.client_name).toBe(p.id);
+  expect(doc.jwks.keys).toHaveLength(1);
+  expect({
+    kty: doc.jwks.keys[0].kty,
+    crv: doc.jwks.keys[0].crv,
+    x: Buffer.from(String(doc.jwks.keys[0].x), "base64url").toString("base64"),
+  }).toEqual({ kty: "OKP", crv: "Ed25519", x: p.publicKey });
 }
 
 /** A failed policy read's 503 and Retry-After, and one retryable log line at `layer`; callers check the body. */
@@ -72,36 +106,56 @@ async function rest(p: Party, credential: "ed25519" | "basic" | "harper-token" |
   return fx().send(method, path, fx().headers(p, credential, method, path), body);
 }
 
-/** One branch: the surface principal refused at `layer`, and the agent control's same request (expectAdmitted). */
-async function branch(layer: string, credential: "ed25519" | "basic" | "harper-token" | "session", method: string, path: (p: Party) => string, body?: unknown): Promise<void> {
+/**
+ * One branch: the surface principal refused at `layer`, and the agent control's
+ * same request answered by the handler with `check`'s exact success (and no
+ * policy line). `check` is the handler's success answer, so a denial of an
+ * eligible agent fails the branch.
+ */
+async function branch(
+  layer: string,
+  credential: "ed25519" | "basic" | "harper-token" | "session",
+  method: string,
+  path: (p: Party) => string,
+  check: (a: Answer, p: Party) => void,
+  body?: (p: Party) => unknown,
+): Promise<void> {
   const x = fx();
   const sBefore = x.layers(x.surface.id).length;
-  await expectDormant(await rest(x.surface, credential, method, path(x.surface), body), x.surface.id, sBefore, layer);
+  await expectDormant(await rest(x.surface, credential, method, path(x.surface), body?.(x.surface)), x.surface.id, sBefore, layer);
   const lBefore = x.layers(x.legacy.id).length;
-  await expectAdmitted(await rest(x.legacy, credential, method, path(x.legacy), body), x.legacy.id, lBefore);
+  check(await rest(x.legacy, credential, method, path(x.legacy), body?.(x.legacy)), x.legacy);
+  await expectNoRefusalLine(x.legacy.id, lBefore);
 }
 
 describe("REST authentication: the HTTP gate and the post-authentication check", () => {
   test("barrier:rest:ed25519", async () => {
-    await branch("ed25519", "ed25519", "GET", (p) => `/Memory/mem-${p.id}`);
+    await branch("ed25519", "ed25519", "GET", (p) => `/Memory/mem-${p.id}`, expectMemoryRow);
   });
 
   test("barrier:rest:a2a-ed25519", async () => {
-    const body = { jsonrpc: "2.0", id: 1, method: "message/send", params: { message: { role: "user", parts: [{ kind: "text", text: "barrier" }], messageId: `m-${fx().sfx}` } } };
-    await branch("ed25519", "ed25519", "POST", () => "/a2a", body);
+    const body = (p: Party) => ({ jsonrpc: "2.0", id: 1, method: "message/send", params: { agentId: p.id, message: { role: "user", parts: [{ kind: "text", text: "barrier" }], messageId: `m-${fx().sfx}-${p.id}` } } });
+    await branch("ed25519", "ed25519", "POST", () => "/a2a", (a) => {
+      // The handler's answer to a message/send it accepted: a JSON-RPC result, not an error.
+      expect(a.status).toBe(200);
+      expect(JSON.parse(a.text)).toEqual({
+        jsonrpc: "2.0", id: 1,
+        result: { type: "message", message: { role: "agent", parts: [{ text: "Message received. Task created." }] } },
+      });
+    }, body);
   });
 
   test("barrier:rest:post-auth-harper-token", async () => {
-    await branch("harper-token", "harper-token", "GET", (p) => `/Memory/mem-${p.id}`);
+    await branch("harper-token", "harper-token", "GET", (p) => `/MCPClientMetadata/${p.id}`, expectClientMetadata);
   });
 
   test("barrier:rest:post-auth-harper-session", async () => {
-    await branch("harper-session", "session", "GET", (p) => `/Memory/mem-${p.id}`);
+    await branch("harper-session", "session", "GET", (p) => `/MCPClientMetadata/${p.id}`, expectClientMetadata);
   });
 
   test("barrier:rest:post-auth-harper-user", async () => {
     // An ordinary Harper user's Basic credential: none of the gate's own Basic paths admits it.
-    await branch("harper-user", "basic", "GET", (p) => `/Memory/mem-${p.id}`);
+    await branch("harper-user", "basic", "GET", (p) => `/MCPClientMetadata/${p.id}`, expectClientMetadata);
   });
 
   test("barrier:rest:basic-harper-user", async () => {
@@ -114,7 +168,8 @@ describe("REST authentication: the HTTP gate and the post-authentication check",
     const sBefore = x.layers(s.id).length;
     await expectDormant(await rest(s, "basic", "GET", `/Memory/mem-${s.id}`), s.id, sBefore, "basic-harper-user");
     const lBefore = x.layers(l.id).length;
-    await expectAdmitted(await rest(l, "basic", "GET", `/Memory/mem-${l.id}`), l.id, lBefore);
+    expectMemoryRow(await rest(l, "basic", "GET", `/Memory/mem-${l.id}`), l);
+    await expectNoRefusalLine(l.id, lBefore);
   });
 
   test("barrier:rest:basic-pair-bootstrap", async () => {
@@ -123,13 +178,29 @@ describe("REST authentication: the HTTP gate and the post-authentication check",
       if (!/already exists/i.test(String(e))) throw e;
     });
     // The gate's pair path admits only a pair-bootstrap-<id> user on /FederationPair.
+    // A first pair consumes a pairing token whose first eight characters name that
+    // user (consumePairingToken's bootstrap binding), so the control's user is named
+    // after its own token.
+    const token = randomUUID();
     const s = await x.addParty("pair-s", "surface", "flair_pair_initiator", `pair-bootstrap-s-${x.sfx}`);
-    const l = await x.addParty("pair-l", "agent", "flair_pair_initiator", `pair-bootstrap-l-${x.sfx}`);
-    const body = { instanceId: `barrier-${x.sfx}`, publicKey: "AAAA" };
+    const l = await x.addParty("pair-l", "agent", "flair_pair_initiator", `pair-bootstrap-${token.slice(0, 8)}`);
+    await x.ops({ operation: "insert", database: "flair", table: "PairingToken", records: [{ id: token, createdBy: `barrier ${x.sfx}`, expiresAt: new Date(Date.now() + 600_000).toISOString(), createdAt: new Date().toISOString() }] });
     const sBefore = x.layers(s.id).length;
-    await expectDormant(await rest(s, "basic", "POST", "/FederationPair", body), s.id, sBefore, "basic-pair-bootstrap");
+    await expectDormant(await rest(s, "basic", "POST", "/FederationPair", { instanceId: `barrier-s-${x.sfx}`, publicKey: "AAAA" }), s.id, sBefore, "basic-pair-bootstrap");
+    // The handler's success: this hub's identity handed to the new peer.
+    const identity = JSON.parse(await (await fetch(`${x.harper.httpURL}/FederationInstance`, { headers: { Authorization: basicAuthOf(x.harper) } })).text());
+    const body = signBodyFresh({
+      instanceId: `barrier-l-${x.sfx}`,
+      publicKey: Buffer.from(Buffer.from(l.publicKey, "base64")).toString("base64url"),
+      role: "spoke",
+      endpoint: `wss://barrier-${x.sfx}.invalid/`,
+      pairingToken: token,
+    }, l.secretKey);
     const lBefore = x.layers(l.id).length;
-    await expectAdmitted(await rest(l, "basic", "POST", "/FederationPair", body), l.id, lBefore);
+    const a = await rest(l, "basic", "POST", "/FederationPair", body);
+    expect(a.status).toBe(200);
+    expect(JSON.parse(a.text)).toEqual({ paired: true, instance: { id: identity.id, publicKey: identity.publicKey, role: identity.role } });
+    await expectNoRefusalLine(l.id, lBefore);
   });
 
   test("barrier:rest:basic-admin", async () => {
@@ -141,10 +212,11 @@ describe("REST authentication: the HTTP gate and the post-authentication check",
     try {
       const before = x.layers("admin").length;
       await expectDormant(await x.send("GET", `/Memory/mem-${x.legacy.id}`, adminAuth), "admin", before, "basic-admin");
-      // Control: the same credential once the stored kind is agent.
+      // Control: the same credential once the stored kind is agent, reading the seeded row.
       await x.setKind("admin", "agent");
       const lBefore = x.layers("admin").length;
-      await expectAdmitted(await x.send("GET", `/Memory/mem-${x.legacy.id}`, adminAuth), "admin", lBefore);
+      expectMemoryRow(await x.send("GET", `/Memory/mem-${x.legacy.id}`, adminAuth), x.legacy);
+      await expectNoRefusalLine("admin", lBefore);
     } finally {
       await x.ops({ operation: "delete", database: "flair", table: "Agent", ids: ["admin"] });
     }
@@ -158,7 +230,12 @@ describe("public operations answer a refused principal as the anonymous request"
       // The anonymous answer, and the answer to the agent control's same request (an identified caller).
       const shape = (a: Answer) => ({ status: a.status, dormant: a.text === DORMANT_BODY, cacheControl: a.headers["cache-control"] ?? null, vary: a.headers.vary ?? null });
       const anonymous = shape(await x.send("GET", "/Health", {}));
-      const identified = shape(await rest(x.legacy, credential, "GET", "/Health"));
+      const lBefore = x.layers(x.legacy.id).length;
+      const control = await rest(x.legacy, credential, "GET", "/Health");
+      const identified = shape(control);
+      // The handler's success for the identified caller: the health report.
+      expect(control.status).toBe(200);
+      expect(JSON.parse(control.text)).toMatchObject({ ok: true, searchReady: true });
       const before = x.layers(x.surface.id).length;
       const s = shape(await rest(x.surface, credential, "GET", "/Health"));
       expect(s).toEqual(anonymous);
@@ -166,6 +243,7 @@ describe("public operations answer a refused principal as the anonymous request"
       expect(identified).not.toEqual(anonymous);
       await wait(300);
       expect(x.layers(x.surface.id).slice(before)).toEqual([]);
+      expect(x.layers(x.legacy.id).slice(lBefore)).toEqual([]);
     });
   }
 });
@@ -173,20 +251,30 @@ describe("public operations answer a refused principal as the anonymous request"
 describe("WebSocket: a refused principal's upgrade closes before any resource", () => {
   const dormantClose = { code: 3003, reason: `Error: ${DORMANT_MESSAGE}` };
 
-  for (const [name, credential, layer] of [["barrier:ws:ed25519", "ed25519", "ed25519"], ["barrier:ws:post-auth-harper-token", "harper-token", "harper-token"], ["barrier:ws:post-auth-harper-session", "session", "harper-session"]] as const) {
+  for (const [name, credential, layer, eligible] of [
+    ["barrier:ws:ed25519", "ed25519", "ed25519", { status: 101, close: null }],
+    ["barrier:ws:post-auth-harper-token", "harper-token", "harper-token", { status: 101, close: { code: 3000, reason: "Error: table subscriptions need an administrator credential" } }],
+    ["barrier:ws:post-auth-harper-session", "session", "harper-session", { status: 101, close: { code: 3000, reason: "Error: table subscriptions need an administrator credential" } }],
+  ] as const) {
     test(name, async () => {
       const x = fx();
+      // A flair administrator is the one principal a table subscription admits; the
+      // surface party holds the same role, so the stored kind is the only difference.
+      const s = await x.addParty(`ws-${layer}-s`, "surface");
+      const l = await x.addParty(`ws-${layer}-l`, "agent");
+      for (const p of [s, l]) await x.ops({ operation: "update", database: "flair", table: "Agent", records: [{ id: p.id, role: "admin" }] });
       const path = "/Memory/";
-      const sBefore = x.layers(x.surface.id).length;
-      const s = await x.upgrade(path, x.headers(x.surface, credential, "GET", path));
-      expect(s).toEqual({ status: 101, close: dormantClose });
-      expect(await x.settledLayers(x.surface.id, sBefore)).toEqual([layer]);
-      const lBefore = x.layers(x.legacy.id).length;
-      const l = await x.upgrade(path, x.headers(x.legacy, credential, "GET", path));
-      expect(l.status).toBe(101);
-      expect(l.close).not.toEqual(dormantClose);
-      await wait(300);
-      expect(x.layers(x.legacy.id).slice(lBefore)).toEqual([]);
+      const sBefore = x.layers(s.id).length;
+      const su = await x.upgrade(path, x.headers(s, credential, "GET", path));
+      expect({ status: su.status, close: su.close }).toEqual({ status: 101, close: dormantClose });
+      expect(await x.settledLayers(s.id, sBefore)).toEqual([layer]);
+      // The eligible principal's own answer: the ed25519 subscription is admitted and
+      // no close frame arrives; a token or a session is answered by the admission
+      // layer's own administrator-credential close, never by the barrier's.
+      const lBefore = x.layers(l.id).length;
+      const lu = await x.upgrade(path, x.headers(l, credential, "GET", path));
+      expect({ status: lu.status, close: lu.close }).toEqual(eligible);
+      await expectNoRefusalLine(l.id, lBefore);
     });
   }
 
@@ -227,10 +315,14 @@ describe("MQTT over WebSocket: subscribe admission and session rechecks", () => 
   test("barrier:mqtt:table-subscribe-recheck", async () => {
     const x = fx();
     const p = await x.addParty("mqtt-table", "agent");
+    // A flair administrator's table subscription is the one an eligible principal
+    // can be GRANTED; the kind change below then takes it away at the recheck.
+    await x.ops({ operation: "update", database: "flair", table: "Agent", records: [{ id: p.id, role: "admin" }] });
     const client = await mqttSession(p);
     try {
       const admitted = await client.subscribeDetailed([`Memory/mem-${p.id}`], 0, 10_000);
-      expect(admitted.kind === "answered" && admitted.value.reason === DORMANT_MESSAGE).toBe(false);
+      // The eligible principal's success: the table subscription is granted.
+      expect(admitted).toEqual({ kind: "answered", value: { codes: [0] } });
       await x.setKind(p.id, "surface");
       const before = x.layers(p.id).length;
       const refused = await client.subscribeDetailed([`Memory/mem-${p.id}-again`], 0, 10_000);
@@ -273,9 +365,17 @@ describe("native MCP", () => {
     return { id, a };
   }
 
-  for (const [name, method, params] of [
-    ["barrier:mcp:pre-dispatch", "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "barrier", version: "1" } }],
-    ["barrier:mcp:tools-call", "tools/call", { name: "memory_search", arguments: { query: "barrier" } }],
+  for (const [name, method, params, check] of [
+    ["barrier:mcp:pre-dispatch", "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "barrier", version: "1" } },
+      (body: any, id: number) => expect(body).toEqual({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "flair", version: expect.any(String) } } })],
+    ["barrier:mcp:tools-call", "tools/call", { name: "memory_search", arguments: { query: "barrier" } },
+      (body: any, id: number) => {
+        // A Memory read's success inside the tool result: the seeded row.
+        expect(body.id).toBe(id);
+        expect(body.result.isError).toBe(false);
+        expect(body.result.structuredContent.results[0]).toMatchObject({ id: `mem-${fx().legacy.id}`, agentId: fx().legacy.id });
+        expect(body.result.content[0].type).toBe("text");
+      }],
   ] as const) {
     test(name, async () => {
       const x = fx();
@@ -286,15 +386,16 @@ describe("native MCP", () => {
       const lBefore = x.layers(x.legacy.id).length;
       const l = await rpc(x.legacy.subject, method, params);
       expect(l.a.status).toBe(200);
-      expect([-32001, -32000]).not.toContain(JSON.parse(l.a.text).error?.code);
-      await wait(300);
-      expect(x.layers(x.legacy.id).slice(lBefore)).toEqual([]);
+      check(JSON.parse(l.a.text), l.id!);
+      await expectNoRefusalLine(x.legacy.id, lBefore);
     });
   }
 
-  for (const [name, method, params] of [
-    ["barrier:mcp:no-id-initialize", "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "barrier", version: "1" } }],
-    ["barrier:mcp:no-id-ping", "ping", undefined],
+  for (const [name, method, params, check] of [
+    ["barrier:mcp:no-id-initialize", "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "barrier", version: "1" } },
+      (body: any) => expect(body).toEqual({ jsonrpc: "2.0", result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "flair", version: expect.any(String) } } })],
+    ["barrier:mcp:no-id-ping", "ping", undefined,
+      (body: any) => expect(body).toEqual({ jsonrpc: "2.0", result: {} })],
   ] as const) {
     test(name, async () => {
       // A request with no id: the surface principal gets no result and no error.
@@ -303,13 +404,12 @@ describe("native MCP", () => {
       const s = await rpc(x.surface.subject, method, params, true);
       expect({ status: s.a.status, body: s.a.text }).toEqual({ status: 200, body: "" });
       expect(await x.settledLayers(x.surface.id, before)).toEqual(["native-pre-dispatch"]);
-      // Control: the agent control's same request is answered with a result.
+      // Control: the agent control's same request is answered with the method's result.
       const lBefore = x.layers(x.legacy.id).length;
       const l = await rpc(x.legacy.subject, method, params, true);
       expect(l.a.status).toBe(200);
-      expect(JSON.parse(l.a.text).result).toBeDefined();
-      await wait(300);
-      expect(x.layers(x.legacy.id).slice(lBefore)).toEqual([]);
+      check(JSON.parse(l.a.text));
+      await expectNoRefusalLine(x.legacy.id, lBefore);
     });
   }
 
@@ -486,7 +586,9 @@ describe("pins", () => {
     expect(shape(await rest(x.legacy, "session", "GET", "/Admin"))).toEqual(challenge);
     expect(shape(await rest(x.legacy, "harper-token", "GET", "/Admin"))).toEqual(challenge);
     // A Basic credential no gate path admits is decided by the resource (403, no challenge).
-    expect(shape(await rest(x.legacy, "basic", "GET", "/Admin"))).toEqual({ status: 403, auth: null });
+    const basic = await rest(x.legacy, "basic", "GET", "/Admin");
+    expect(shape(basic)).toEqual({ status: 403, auth: null });
+    expect(JSON.parse(basic.text)).toEqual({ type: "error:AccessViolation", code: "AccessViolation", title: "Unauthorized access to resource", status: 403, instance: "/Admin" });
     // A surface principal's live session cookie: the dormant refusal comes first.
     const before = x.layers(x.surface.id).length;
     await expectDormant(await rest(x.surface, "session", "GET", "/Admin"), x.surface.id, before, "harper-session");
