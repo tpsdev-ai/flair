@@ -156,6 +156,7 @@ describe("flair#3397 — preserveHistory successor omits the server's authority 
     const { agentId, keyPath } = await registeredAgent();
     // The SDK module flair-mcp resolves, so its FlairError is the class classifyError checks.
     const sdk = await import(Bun.resolveSync("@tpsdev-ai/flair-client", join(import.meta.dir, "../../packages/flair-mcp/src")));
+    expect(sdk.MEMORY_AUTHORITY_FIELDS).toEqual(AUTHORITY_FIELDS.Memory);
     const client = new sdk.FlairClient({ agentId, url: harper.httpURL, keyPath });
     const id = `${agentId}-${randomUUID()}`;
     let error: unknown = null;
