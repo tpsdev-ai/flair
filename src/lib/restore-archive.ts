@@ -136,7 +136,7 @@ export const RESTORE_TABLE_FIELDS: Readonly<Record<"Agent" | "Soul" | "Memory", 
     metadata: { type: "String", required: false }, entities: { type: "String[]", required: false },
     skillSubjectId: { type: "String", required: false },
     meta: { type: "Any", required: false }, kind: { type: "String", required: false },
-    // The restore PUT is a create, whose path drops these three (resources/originator-instance.ts); only the federation merge's raw write sets them, so a restore does not carry them.
+    // Restore validates these three optional strings. Memory drops submitted receiver stamps on creation and preserves the target's stored stamps on update. The federation merge assigns the stamps.
     _originatorInstanceId: { type: "String", required: false }, _syncedFrom: { type: "String", required: false },
     _syncedAt: { type: "String", required: false },
   } as const),

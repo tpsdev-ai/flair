@@ -348,7 +348,7 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
     expect(await row("Memory", MEMORY_ID)).toMatchObject({ content: "An ordinary note kept across backup and restore" });
   }, 300_000);
 
-  test("a restored Memory row that carries the receiver stamps comes back without them", async () => {
+  test("re-creating a deleted Memory drops all three archived receiver stamps", async () => {
     const id = "restore-2664-stamped";
     // The stamps are written by the federation merge's raw table write; a raw
     // upsert stands in for that writer here.
@@ -369,7 +369,7 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
       operation: "upsert", database: "flair", table: "Agent",
       records: [{ id: AGENT_ID, name: "Restore Agent", role: "agent", publicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString("base64"), createdAt: CREATED_AT }],
     });
-    // The archive this case restores holds only the stamped Memory row.
+    // The stamped row is the only entry in the archive's `memories` array.
     await op({ operation: "delete", database: "flair", table: "Memory", ids: [MEMORY_ID] });
 
     const home = tempDir("flair-2664-real-home-");
