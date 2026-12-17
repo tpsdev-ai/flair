@@ -128,27 +128,50 @@ async function until(pred: () => boolean, ms: number): Promise<boolean> {
   return pred();
 }
 
+/** How the server ended a stream, and when the client saw it. */
+interface ServerEnd {
+  /** `sse eof`, or `ws close <code> <reason>`. */
+  how: string;
+  /** Date.now() when the client saw the end. */
+  at: number;
+}
+
 /** A passive stream: it never sends, and records everything it receives until it ends. */
 interface Stream {
   /** Everything received so far: the raw SSE body, or one line per WebSocket message. */
   received: () => string;
-  /** How the server ended the stream (`sse eof`, `ws close <code> <reason>`), or null while it is open. */
-  serverEnd: () => string | null;
-  /** A failure on the client side (a refused open, a reader error); never a server end. */
+  /** How and when the server ended the stream, or null while it is open. */
+  serverEnd: () => ServerEnd | null;
+  /** A client-side or transport failure (a refused open, a reader error, a transport error, an abnormal close); never a server end. */
   clientFailure: () => string | null;
   /** Stop reading. A stop never sets serverEnd. */
   stop: () => Promise<void>;
 }
 
 /**
- * Open an SSE stream without waiting for its headers (Harper sends them with
- * the first event). A clean `done` from the reader is the server's end; a
- * thrown read is a client failure.
+ * Null when the server ended `stream` by `since + budgetMs`; otherwise what
+ * happened instead: a client-side failure, a stream still open at the
+ * deadline, or an end the client saw after it.
+ */
+async function serverEndProblem(stream: Stream, since: number, budgetMs: number): Promise<string | null> {
+  const deadline = since + budgetMs;
+  while (Date.now() < deadline && stream.serverEnd() === null && stream.clientFailure() === null) await wait(25);
+  const failure = stream.clientFailure();
+  if (failure !== null) return `client-side failure: ${failure}`;
+  const end = stream.serverEnd();
+  if (end === null) return "the stream was still open at the deadline";
+  if (end.at > deadline) return `the server's end (${end.how}) was seen after the deadline`;
+  return null;
+}
+
+/**
+ * Open an SSE stream and read it in the background. A body that ends cleanly
+ * is the server's end; a refused open or a failed read is a client failure.
  */
 function openSse(agent: TestAgent, path: FeedPath): Stream {
   const ctrl = new AbortController();
   let raw = "";
-  let end: string | null = null;
+  let end: ServerEnd | null = null;
   let failure: string | null = null;
   let stopping = false;
   const pump = (async () => {
@@ -166,7 +189,7 @@ function openSse(agent: TestAgent, path: FeedPath): Stream {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) {
-          if (!stopping) end = "sse eof";
+          if (!stopping) end = { how: "sse eof", at: Date.now() };
           return;
         }
         raw += dec.decode(value, { stream: true });
@@ -187,39 +210,80 @@ function openSse(agent: TestAgent, path: FeedPath): Stream {
   };
 }
 
-/** Open a passive WebSocket stream; resolves once it is open. A close the client did not ask for is the server's end. */
-async function openWs(agent: TestAgent, path: FeedPath): Promise<Stream> {
-  const ws = new WebSocket(harper.httpURL.replace(/^http/, "ws") + path, {
-    headers: { Authorization: ed25519Header(agent, "GET", path) },
-  } as any);
+/** The WebSocket events the reader handles: Bun's client, or a stand-in in the reader checks. */
+interface WsEvents {
+  onopen: ((event: unknown) => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  onclose: ((event: { code: number; reason: string }) => void) | null;
+  close(): void;
+}
+
+/**
+ * Close codes a server sends when it ends a stream: 1000, 1005 (a close frame
+ * without a status), 1011 (an internal error), and 3000-4999 (Harper sends
+ * 3000 for a 401 and 3003 for a 403).
+ */
+function isServerCloseCode(code: number): boolean {
+  return code === 1000 || code === 1005 || code === 1011 || (code >= 3000 && code <= 4999);
+}
+
+interface WsStream extends Stream {
+  opened: () => boolean;
+  /** Record a client-side failure; the first one is kept. */
+  fail: (why: string) => void;
+}
+
+/**
+ * Record what `ws` receives and how it ends. A close with a server close code,
+ * after it opened and with no transport error, is the server's end. A
+ * transport error, an abnormal close (1006) or any other code is a client-side
+ * failure.
+ */
+function readWs(ws: WsEvents): WsStream {
   let raw = "";
-  let end: string | null = null;
+  let end: ServerEnd | null = null;
   let failure: string | null = null;
   let opened = false;
   let stopping = false;
   let closed = false;
+  const fail = (why: string) => { if (failure === null) failure = why; };
   ws.onopen = () => { opened = true; };
-  ws.onmessage = (m: MessageEvent) => {
+  ws.onmessage = (m) => {
     raw += (typeof m.data === "string" ? m.data : new TextDecoder().decode(m.data as ArrayBuffer)) + "\n";
   };
-  ws.onerror = () => { /* a close follows */ };
-  ws.onclose = (e: CloseEvent) => {
+  ws.onerror = () => {
+    if (!stopping) fail("the WebSocket reported a transport error");
+  };
+  ws.onclose = (e) => {
     closed = true;
     if (stopping) return;
-    if (opened) end = `ws close ${e.code} ${e.reason}`;
-    else failure = `the WebSocket closed before it opened: ${e.code} ${e.reason}`;
+    if (!opened) fail(`the WebSocket closed before it opened: ${e.code} ${e.reason}`);
+    else if (failure === null && isServerCloseCode(e.code)) end = { how: `ws close ${e.code} ${e.reason}`, at: Date.now() };
+    else fail(`the WebSocket closed abnormally: ${e.code} ${e.reason}`);
   };
-  if (!(await until(() => opened || closed, DELIVERY_WAIT_MS))) failure = "the WebSocket did not open";
   return {
     received: () => raw,
     serverEnd: () => end,
     clientFailure: () => failure,
+    opened: () => opened,
+    fail,
     stop: async () => {
       stopping = true;
       try { ws.close(); } catch { /* already closed */ }
       await until(() => closed, 2_000);
     },
   };
+}
+
+/** Open a passive WebSocket stream; resolves once it is open or has failed. */
+async function openWs(agent: TestAgent, path: FeedPath): Promise<Stream> {
+  const ws = new WebSocket(harper.httpURL.replace(/^http/, "ws") + path, {
+    headers: { Authorization: ed25519Header(agent, "GET", path) },
+  } as any);
+  const stream = readWs(ws as unknown as WsEvents);
+  if (!(await until(() => stream.opened() || stream.clientFailure() !== null, DELIVERY_WAIT_MS))) stream.fail("the WebSocket did not open");
+  return stream;
 }
 
 function openStream(transport: Transport, agent: TestAgent, path: FeedPath): Promise<Stream> {
@@ -276,9 +340,8 @@ async function expectStreamEnds(transport: Transport, feed: FeedPath, agent: Tes
     if (t.confirm.error !== undefined) expect(JSON.parse(fresh.text).error).toBe(t.confirm.error);
     const confirmed = Date.now();
     const after = await commitAfterChange(feed, agent, t.admin === true);
-    const ended = await until(() => stream.serverEnd() !== null, STREAM_END_BUDGET_MS - (Date.now() - confirmed));
-    expect(stream.clientFailure(), "no client-side failure").toBeNull();
-    expect(ended, `the server ends the stream; received: ${stream.received().slice(-400)}`).toBe(true);
+    const problem = await serverEndProblem(stream, confirmed, STREAM_END_BUDGET_MS);
+    expect(problem, `the server ends the stream; received: ${stream.received().slice(-400)}`).toBeNull();
     await wait(300);
     for (const marker of after) expect(stream.received().includes(marker), `${marker} is not delivered`).toBe(false);
   } finally {
@@ -402,4 +465,54 @@ describe("a signed feed ends when the subscriber's checks fail during delivery",
       });
     }, CASE_TIMEOUT_MS);
   }
+});
+
+/** A stand-in WebSocket for the reader checks; they fire its events by hand. */
+function standInWs(): WsEvents {
+  return { onopen: null, onmessage: null, onerror: null, onclose: null, close() {} };
+}
+
+describe("the stream end check", () => {
+  test("a transport error or an abnormal close is not the server ending the stream", async () => {
+    const cases: [string, (ws: WsEvents) => void][] = [
+      ["transport error, then 1006", (ws) => { ws.onerror?.({}); ws.onclose?.({ code: 1006, reason: "" }); }],
+      ["1006 alone", (ws) => ws.onclose?.({ code: 1006, reason: "" })],
+      ["transport error, then 1000", (ws) => { ws.onerror?.({}); ws.onclose?.({ code: 1000, reason: "" }); }],
+    ];
+    for (const [label, fire] of cases) {
+      const ws = standInWs();
+      const stream = readWs(ws);
+      ws.onopen?.({});
+      fire(ws);
+      const problem = await serverEndProblem(stream, Date.now(), 1_000);
+      expect({ label, serverEnd: stream.serverEnd(), refused: problem !== null }).toEqual({ label, serverEnd: null, refused: true });
+    }
+  });
+
+  test("a server close, with or without a status, is the server ending the stream", async () => {
+    for (const code of [1005, 1000, 1011, 3000, 3003]) {
+      const ws = standInWs();
+      const stream = readWs(ws);
+      ws.onopen?.({});
+      ws.onclose?.({ code, reason: "" });
+      expect({ code, problem: await serverEndProblem(stream, Date.now(), 1_000) }).toEqual({ code, problem: null });
+    }
+  });
+
+  test("an end seen after the budget fails the check", async () => {
+    const late = standInWs();
+    const lateStream = readWs(late);
+    late.onopen?.({});
+    const since = Date.now() - 2_000;
+    late.onclose?.({ code: 1005, reason: "" });
+    expect(await serverEndProblem(lateStream, since, 1_000)).not.toBeNull();
+
+    const sse: Stream = {
+      received: () => "",
+      serverEnd: () => ({ how: "sse eof", at: since + 1_500 }),
+      clientFailure: () => null,
+      stop: async () => {},
+    };
+    expect(await serverEndProblem(sse, since, 1_000)).not.toBeNull();
+  });
 });
