@@ -136,6 +136,7 @@ export const RESTORE_TABLE_FIELDS: Readonly<Record<"Agent" | "Soul" | "Memory", 
     metadata: { type: "String", required: false }, entities: { type: "String[]", required: false },
     skillSubjectId: { type: "String", required: false },
     meta: { type: "Any", required: false }, kind: { type: "String", required: false },
+    // The restore PUT is a create, whose path drops these three (resources/originator-instance.ts); only the federation merge's raw write sets them, so a restore does not carry them.
     _originatorInstanceId: { type: "String", required: false }, _syncedFrom: { type: "String", required: false },
     _syncedAt: { type: "String", required: false },
   } as const),
@@ -628,8 +629,8 @@ function rowShapeProblem(row: unknown, owned: boolean): { reason: string; field?
   return undefined;
 }
 
-/** What a column of this type must hold, in words. */
-function expectedValue(type: RestoreColumnType): string {
+/** What a column of this type must hold, in words; `Any` refuses nothing, so it never asks. */
+function expectedValue(type: RestoreColumnType): string | undefined {
   switch (type) {
     case "ID": return "a string";
     case "String": return "a string";
@@ -638,7 +639,6 @@ function expectedValue(type: RestoreColumnType): string {
     case "Boolean": return "a boolean";
     case "String[]": return "an array of strings";
     case "Float[]": return "an array of numbers";
-    case "Any": return "any JSON value";
   }
 }
 
