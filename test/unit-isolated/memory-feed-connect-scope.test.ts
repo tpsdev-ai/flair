@@ -370,7 +370,7 @@ test("Feed replay withholds a closed payload once the successor expires", async 
 describe("feed-delivery.lookup-failure-and-cleanup: the delivery check", () => {
   const readerPrivate = () => put("r-private", stored.get("r-private"));
 
-  test("a caller not admitted through a signature is not re-read before delivery", async () => {
+  test("an annotated unsigned caller can receive its own row without a stored principal", async () => {
     agentRows.clear();
     events = [readerPrivate()];
     // A Basic credential the gate annotated carries no verified-row marker.

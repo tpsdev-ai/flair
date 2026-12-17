@@ -6,7 +6,7 @@
  * Flair checks signed subscribers before each delivery. For a subscriber
  * admitted through a TPS-Ed25519 signature, checkFeedSubscriber() decides
  * whether that subscriber may receive the event; a refusal ends the stream.
- * Nothing is cached between checks.
+ * Each delivery makes a fresh authorization decision for the bound subscriber.
  *
  * Not a resource: this module exports only functions, so Harper registers no
  * endpoint from it.

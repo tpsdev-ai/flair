@@ -33,7 +33,7 @@ function mkAgent(id: string): TestAgent {
   return { id, publicKey: Buffer.from(kp.publicKey).toString("base64"), secretKey: kp.secretKey };
 }
 
-/** The writer of every other-agent event; never changed. */
+/** The owner used for each case's other-agent event markers. */
 const writer = mkAgent("fd-writer");
 
 let harper: HarperInstance;
@@ -368,7 +368,7 @@ async function expectStreamContinues(transport: Transport, feed: FeedPath, agent
   }
 }
 
-/** A fresh principal for one case, so no case sees another's changes. */
+/** Each case gets a fresh principal so its principal changes are isolated. */
 async function freshAgent(label: string, fields: Record<string, unknown> = {}): Promise<TestAgent> {
   const agent = mkAgent(`fd-${label}-${randomUUID().slice(0, 8)}`);
   await insertAgent(agent, fields);
