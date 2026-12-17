@@ -40,6 +40,7 @@ import {
   PRINCIPAL_POLICY_UNAVAILABLE,
   SURFACE_PRINCIPAL_DORMANT,
   requirePrincipalPolicy,
+  type PrincipalPolicyRefusal,
 } from "../../resources/principal-policy";
 
 /** A stand-in for a Harper table class: the static connect() records its calls. */
@@ -362,7 +363,7 @@ describe("guardTableSubscriptions — retained MQTT publish (put() / delete())",
     expect(calls).toEqual([]);
   });
 
-  const policyReads: Array<[string, () => Promise<unknown>, number, string]> = [
+  const policyReads: Array<[PrincipalPolicyRefusal["principalPolicy"], () => Promise<unknown>, number, string]> = [
     ["surface", async () => ({ id: "agent-a", kind: "surface" }), 403, SURFACE_PRINCIPAL_DORMANT],
     ["malformed", async () => ({ id: "agent-a", kind: "kiosk" }), 403, PRINCIPAL_POLICY_INVALID],
     ["lookup-failed", async () => { throw new Error("down"); }, 503, PRINCIPAL_POLICY_UNAVAILABLE],
