@@ -37,6 +37,10 @@ let agentRows: Map<string, any>;
 let agentReadError: Error | null;
 let account: any;
 let accountError: Error | null;
+/** While set, an account lookup waits for it before it answers. */
+let accountHold: Promise<void> | null;
+/** Called when an account lookup starts. */
+let onAccountLookup: (() => void) | null;
 let subscribeImpl: ((request: any) => any) | null;
 
 const databasesMock = {
@@ -77,6 +81,8 @@ mock.module("harper", () => ({
   server: {
     http: () => {},
     getUser: async () => {
+      onAccountLookup?.();
+      if (accountHold) await accountHold;
       if (accountError) throw accountError;
       return account;
     },
@@ -133,12 +139,13 @@ function signedContext(agentId: string = READER, isAdmin = false): any {
   return { request: { tpsAgent: agentId, tpsAgentIsAdmin: isAdmin, tpsAgentAdminFromVerifiedRow: true } };
 }
 
-/** A table subscription the test drives: push() queues an event, a read waits while none is queued, end() closes it. */
+/** A table subscription the test drives: push() queues an event, a read waits while none is queued, end() closes it and counts every call in endCalls. */
 function drivenSubscription() {
   const queue: any[] = [];
   let waiting: ((result: IteratorResult<any>) => void) | null = null;
   const sub = {
     closed: false,
+    endCalls: 0,
     push(event: any) {
       if (sub.closed) return;
       if (waiting) {
@@ -148,6 +155,7 @@ function drivenSubscription() {
       } else queue.push(event);
     },
     end() {
+      sub.endCalls++;
       if (sub.closed) return;
       sub.closed = true;
       queue.length = 0;
@@ -205,6 +213,8 @@ beforeEach(() => {
   agentReadError = null;
   account = provisionedAccount();
   accountError = null;
+  accountHold = null;
+  onAccountLookup = null;
   subscribeImpl = null;
 });
 
@@ -452,6 +462,8 @@ describe("feed-delivery.lookup-failure-and-cleanup: the stream's lifecycle", () 
     expect(sub.closed).toBe(true);
     sub.push(readerEvent(2));
     expect(await stream.next()).toEqual({ value: undefined, done: true });
+    stream.end();
+    expect(sub.endCalls).toBe(1);
   });
 
   test("return() and throw() end the stream and its table subscription", async () => {
@@ -524,6 +536,23 @@ describe("feed-delivery.lookup-failure-and-cleanup: the stream's lifecycle", () 
         registration.unregister();
       }
     }
+  });
+
+  test("an end() while the account lookup is pending delivers nothing, even when the account then resolves as provisioned", async () => {
+    const sub = drivenSubscription();
+    subscribeImpl = () => sub;
+    let release!: () => void;
+    accountHold = new Promise((resolve) => { release = resolve; });
+    const lookupStarted = new Promise<void>((resolve) => { onAccountLookup = resolve; });
+    const stream = openStream(signedContext());
+    const pending = stream.next();
+    sub.push(readerEvent(1));
+    await lookupStarted;
+    stream.end();
+    release();
+    expect(await pending).toEqual({ value: undefined, done: true });
+    expect(sub.closed).toBe(true);
+    expect(await stream.next()).toEqual({ value: undefined, done: true });
   });
 
   test("a table subscription that arrives after end() is ended at once", async () => {
