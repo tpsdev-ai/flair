@@ -54,6 +54,6 @@ export const KEPT_HARPER_DEV_DEFAULTS: readonly KeptHarperDevDefault[] = Object.
   {
     key: "applications_allowedDirectory",
     reason:
-      "Flair runs `harper run .` from its installed package directory. Its `config.yaml` identifies the application resources. Flair leaves `applications.allowedDirectory` at Harper's development default of `any` unless configured otherwise. Flair's deployment client uses the operations API. Local configuration files can also be updated directly. The CLI requests owner-only socket permissions by default and supports `FLAIR_SOCKET_GROUP`.",
+      "Flair runs `harper run .` from its installed package directory, whose `config.yaml` (`jsResource: dist/resources/*.js`) fixes the resources it loads. Flair leaves `applications.allowedDirectory` at Harper's development default of `any` (Flair's launches set `DEFAULTS_MODE=dev`; Harper's shipped default is `app`) unless the operator configures it. Deployments and configuration writes go through the admin-authenticated operations API, over its TCP port or the domain socket. The socket is owner-only (0700 parent directory, 0600 socket) unless `FLAIR_SOCKET_GROUP` widens it to the named group (test/unit/ops-socket-posture.test.ts). Direct edits need write access, as the owning OS user, to the instance data directory (0700) or the package directory.",
   },
 ]);
