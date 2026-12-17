@@ -2726,7 +2726,7 @@ describe("flair#3405 — admission and expiry", () => {
     };
     const fractional = "0.99999999999999999";
     expect(Number(fractional)).toBe(1);
-    const cases: Array<[string, string, Record<string, number>]> = [
+    const cases: Array<[string, string, typeof defaults]> = [
       [SEARCH_TRACE_WINDOW_HOURS_ENV, fractional, defaults],
       ["FLAIR_SEARCH_TRACE_MAX_BYTES", fractional, defaults],
       [SEARCH_TRACE_MAX_TOTAL_BYTES_ENV, fractional, defaults],
