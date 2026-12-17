@@ -7,7 +7,7 @@
  * read on two real Harper boots: boot 1 from the schema WITHOUT the
  * declarations, boot 2 from the worktree schema. On each boot the test checks
  * `describe_table` for the five, and checks the seeded row on seven surfaces
- * (checkBoot). Six surface responses must be identical on both boots.
+ * (checkBoot). Six captured values must be identical on both boots.
  *
  * Harness: two boots share ONE data dir (pattern: hnsw-graph-heal-e2e). Boot 1
  * is a temp overlay of the worktree whose only change is that the five
@@ -252,7 +252,7 @@ async function captureExport(): Promise<unknown> {
   return parsed.memories;
 }
 
-/** The eight surface responses, captured in a fixed order. */
+/** The eight captured values, in a fixed order (for the export, its `memories` array). */
 async function captureSurfaces(token: string): Promise<Record<string, unknown>> {
   const captured: Record<string, unknown> = {};
   const getHeaders = { Authorization: basic() };
@@ -319,10 +319,12 @@ const CARRIES_FIVE: Record<string, boolean> = {
 };
 
 /**
- * One boot's per-surface checks on parsed rows: each surface answers, returns
- * the seeded row exactly once, and returns each of the five keys with its
- * stored value or not at all, as CARRIES_FIVE says. MCP rows are read from
- * `structuredContent`, which must equal the parsed `content[0].text`.
+ * One boot's per-surface checks on parsed rows: each surface answers; each
+ * result array contains the seeded id exactly once, and each single-row
+ * capture, including the selected feed event, has that id; each of the five
+ * keys is returned with its stored value or not at all, as CARRIES_FIVE says.
+ * MCP rows are read from `structuredContent`, which must equal the parsed
+ * `content[0].text`.
  */
 function checkBoot(captured: Record<string, any>, boot: string): void {
   for (const surface of ["restGet", "restCollection", "mcpGet", "mcpSearch", "semanticSearch"]) {
@@ -359,7 +361,7 @@ function checkBoot(captured: Record<string, any>, boot: string): void {
   }
 }
 
-test("declaring the five fields keeps six surface responses and the seeded row's fields on seven surfaces", async () => {
+test("declaring the five fields keeps six captured values and the seeded row's fields on seven surfaces", async () => {
   const cli = join(WORKTREE, "dist", "cli.js");
   if (!existsSync(cli)) throw new Error("dist/cli.js is missing: run `bun run build:cli` before this file");
 
