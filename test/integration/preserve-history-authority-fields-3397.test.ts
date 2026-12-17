@@ -2,7 +2,7 @@
 // carries the five Memory fields protected by the authority guard. The stored
 // successor, of a plain memory or of a skill, has `supersedes` set and none of
 // those properties; the superseded record keeps its content and their values.
-// A signed SDK PUT carrying one of them is refused, and classifyError names it.
+// A signed SDK PUT carrying promotionStatus is refused, and classifyError names it.
 //
 // Drives the flair-client SDK (the entry point of the SDK-backed stdio MCP
 // server's memory_update tool) against a real ephemeral Harper; the file
