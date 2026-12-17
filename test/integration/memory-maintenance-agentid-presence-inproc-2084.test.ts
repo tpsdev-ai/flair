@@ -29,6 +29,9 @@ const PAST = "2000-01-01T00:00:00.000Z";
 const POINTER = { v: 1, host: "host-a", kind: "run", id: "run-aaaaaaaa" };
 const ADMIN_ID = `mm-presence-admin-${SFX}`;
 const OWNER_ID = `mm-presence-owner-${SFX}`;
+const SURFACE_ID = `mm-presence-surface-${SFX}`;
+/** The policy's refusal of a stored surface principal. */
+const DORMANT_BODY = JSON.stringify({ error: "surface_principal_dormant", message: "surface principals are dormant; use a human or agent principal." });
 /** The 400 body an admin run's out-of-rule agentId gets, remedy included. */
 const AGENT_ID_REFUSAL = {
   error: `agentId must be a string matching ${AGENT_ID_RULE}`,
@@ -160,11 +163,11 @@ interface InProcessReply {
 }
 
 /** One admin maintenance run, called in-process through the fixture. */
-async function maintainInProcess(body: Record<string, unknown>, undefinedKeys: string[]): Promise<InProcessReply> {
+async function maintainInProcess(body: Record<string, unknown>, undefinedKeys: string[], agentId = ADMIN_ID): Promise<InProcessReply> {
   const res = await fetch(`${harper.httpURL}/AgentFleet/`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: basicAuth() },
-    body: JSON.stringify({ op: "maintainAsAdmin", agentId: ADMIN_ID, body, undefinedKeys }),
+    body: JSON.stringify({ op: "maintainAsAdmin", agentId, body, undefinedKeys }),
     signal: AbortSignal.timeout(60_000),
   });
   const text = await res.text();
@@ -243,6 +246,24 @@ describe("MemoryMaintenance agentId presence on a direct in-process admin call (
       const pointer = await readPointer(s.id);
       if (s.pointer === "removed") expect(pointer, `${s.id} pointer was not removed`).toBe("[]");
       if (s.pointer === "kept") expect(pointer, `${s.id} live pointer changed`).toBe(seededRows.pointer);
+    }
+  }, 90_000);
+});
+
+describe("MemoryMaintenance on a direct in-process admin call by a stored surface principal (real Harper)", () => {
+  it("an adminContext call naming a surface principal is refused and changes nothing", async () => {
+    const seeded = await seed("surface");
+    const at = new Date().toISOString();
+    await insertRows("Agent", [{ id: SURFACE_ID, name: SURFACE_ID, displayName: SURFACE_ID, kind: "surface", type: "agent", role: "agent", admin: false, status: "active", publicKey: "pending", defaultTrustTier: "unverified", createdAt: at, updatedAt: at }]);
+    expect(JSON.parse(await readRows("Agent", "id", SURFACE_ID))[0]?.kind).toBe("surface"); // control: the principal is stored as a surface
+
+    const { reply } = await maintainInProcess({}, [], SURFACE_ID);
+    expect(reply.ok, JSON.stringify(reply)).toBe(false);
+    if (reply.ok) return;
+    expect({ status: reply.status, body: reply.body }).toEqual({ status: 403, body: DORMANT_BODY }); // assertion: the policy refuses the surface principal
+
+    for (const s of seeded) {
+      expect(await rowsOf(s.id), `${s.id} Memory or pointer row changed`).toBe(s.seededRows); // assertion: no Memory or pointer row changed (fresh reads)
     }
   }, 90_000);
 });
