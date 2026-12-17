@@ -541,7 +541,7 @@ describe("feed-delivery.lookup-failure-and-cleanup: the stream's lifecycle", () 
     }
   });
 
-  test("end prevents delivery from a canceled account check", async () => {
+  test("end() prevents delivery even when the account check passes", async () => {
     const sub = drivenSubscription();
     subscribeImpl = () => sub;
     let release!: () => void;
