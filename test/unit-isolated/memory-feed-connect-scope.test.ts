@@ -12,8 +12,14 @@
  * the caller's options reach the table subscription request. The real-Harper
  * behaviour of both layers together is covered by
  * test/integration/feed-read-scope.test.ts.
+ *
+ * The `feed-delivery.lookup-failure-and-cleanup` cases cover the delivery
+ * check and the stream's lifecycle (resources/feed-delivery.ts) through
+ * FeedMemories.connect(); test/integration/feed-delivery-auth.test.ts covers
+ * them on both feeds over SSE and WebSocket.
  */
 import { describe, expect, test, beforeEach, mock } from "bun:test";
+import { FLAIR_AGENT_PERMISSION, FLAIR_AGENT_ROLE_NAME, FLAIR_AGENT_USERNAME } from "../../src/lib/flair-agent-role.ts";
 
 const READER = "reader";
 const WRITER = "writer";
@@ -24,9 +30,22 @@ let reads: string[];
 let events: any[];
 let lastRequest: any;
 let skillVersionHead: any;
+// The delivery check's reads (resources/feed-delivery.ts).
+let verdict: any;
+let agentRows: Map<string, any>;
+let agentReadError: Error | null;
+let account: any;
+let accountError: Error | null;
+let subscribeImpl: ((request: any) => any) | null;
 
 const databasesMock = {
   flair: {
+    Agent: {
+      get: async (id: string) => {
+        if (agentReadError) throw agentReadError;
+        return agentRows.get(id);
+      },
+    },
     InstructionVersion: { validate() {}, create() {}, async *search() { if (skillVersionHead) yield skillVersionHead; } },
     Memory: {
       async *search(query: any) {
@@ -41,6 +60,7 @@ const databasesMock = {
       },
       subscribe: async (request: any) => {
         lastRequest = request;
+        if (subscribeImpl) return subscribeImpl(request);
         const queued = events.slice();
         return (async function* () {
           for (const event of queued) yield event;
@@ -53,12 +73,18 @@ const databasesMock = {
 mock.module("harper", () => ({
   databases: databasesMock,
   Resource: class {},
-  server: { http: () => {}, getUser: async () => null },
+  server: {
+    http: () => {},
+    getUser: async () => {
+      if (accountError) throw accountError;
+      return account;
+    },
+  },
 }));
 
 mock.module("../../resources/agent-auth.ts", () => ({
   allowVerified: async () => true,
-  resolveAgentAuth: async () => ({ kind: "agent", agentId: READER, isAdmin: false }),
+  resolveAgentAuth: async () => verdict,
 }));
 
 const { FeedMemories } = await import("../../resources/MemoryFeed.ts");
@@ -78,6 +104,71 @@ async function delivered(callerRequest: any = {}): Promise<string[]> {
 
 const put = (id: string, value: any) => ({ type: "put", id, value });
 
+/** The `flair-agent` account as this release provisions it. */
+function provisionedAccount(role: string = FLAIR_AGENT_ROLE_NAME): any {
+  return { active: true, username: FLAIR_AGENT_USERNAME, role: { role, permission: structuredClone(FLAIR_AGENT_PERMISSION) } };
+}
+
+/** A request context as the HTTP gate leaves it after verifying a signature (resources/auth-middleware.ts). */
+function signedContext(agentId: string = READER, isAdmin = false): any {
+  return { request: { tpsAgent: agentId, tpsAgentIsAdmin: isAdmin, tpsAgentAdminFromVerifiedRow: true } };
+}
+
+/** A table subscription the test drives: push() queues an event, a read waits while none is queued, end() closes it. */
+function drivenSubscription() {
+  const queue: any[] = [];
+  let waiting: ((result: IteratorResult<any>) => void) | null = null;
+  const sub = {
+    closed: false,
+    push(event: any) {
+      if (sub.closed) return;
+      if (waiting) {
+        const wake = waiting;
+        waiting = null;
+        wake({ value: event, done: false });
+      } else queue.push(event);
+    },
+    end() {
+      if (sub.closed) return;
+      sub.closed = true;
+      queue.length = 0;
+      if (waiting) {
+        const wake = waiting;
+        waiting = null;
+        wake({ value: undefined, done: true });
+      }
+    },
+    [Symbol.asyncIterator]() {
+      return {
+        next: (): Promise<IteratorResult<any>> =>
+          queue.length > 0 ? Promise.resolve({ value: queue.shift(), done: false })
+          : sub.closed ? Promise.resolve({ value: undefined, done: true })
+          : new Promise((resolve) => { waiting = resolve; }),
+        return: async () => { sub.end(); return { value: undefined, done: true }; },
+      };
+    },
+  };
+  return sub;
+}
+
+/** FeedMemories.connect() with `context` as the resource context. */
+function openStream(context: any, callerRequest: any = {}): any {
+  const feed: any = new (FeedMemories as any)();
+  feed.getContext = () => context;
+  return feed.connect(null, callerRequest);
+}
+
+/** Read `stream` to its end: the delivered ids, and the error it ended with (null for none). */
+async function drain(stream: any): Promise<{ ids: string[]; error: any }> {
+  const ids: string[] = [];
+  try {
+    for await (const event of stream) ids.push(event.id);
+    return { ids, error: null };
+  } catch (error) {
+    return { ids, error };
+  }
+}
+
 beforeEach(() => {
   stored = new Map([
     ["w-private", { id: "w-private", agentId: WRITER, visibility: "private", content: "writer private" }],
@@ -90,6 +181,12 @@ beforeEach(() => {
   events = [];
   lastRequest = undefined;
   skillVersionHead = undefined;
+  verdict = { kind: "agent", agentId: READER, isAdmin: false };
+  agentRows = new Map([[READER, { id: READER, name: READER, role: "agent" }]]);
+  agentReadError = null;
+  account = provisionedAccount();
+  accountError = null;
+  subscribeImpl = null;
 });
 
 describe("FeedMemories.connect: partial events are decided from the stored row", () => {
@@ -236,4 +333,160 @@ test("Feed replay withholds a closed payload once the successor expires", async 
   expect(await delivered({ previousCount: 1 })).toEqual(["root"]);
   head.expiresAt = "2020-01-01T00:00:00.000Z";
   expect(await delivered({ previousCount: 1 })).toEqual([]);
+});
+
+describe("feed-delivery.lookup-failure-and-cleanup: the delivery check", () => {
+  const readerPrivate = () => put("r-private", stored.get("r-private"));
+
+  test("a caller not admitted through a signature is not re-read before delivery", async () => {
+    agentRows.clear();
+    events = [readerPrivate()];
+    // A Basic credential the gate annotated carries no verified-row marker.
+    expect(await drain(openStream({ request: { tpsAgent: READER, tpsAgentIsAdmin: false } }))).toEqual({ ids: ["r-private"], error: null });
+  });
+
+  test("an unchanged signed subscriber receives its events", async () => {
+    events = [readerPrivate(), put("w-shared", stored.get("w-shared"))];
+    expect(await drain(openStream(signedContext()))).toEqual({ ids: ["r-private", "w-shared"], error: null });
+  });
+
+  for (const [label, change, status, code] of [
+    ["absent principal", () => agentRows.clear(), 403, "principal_missing"],
+    ["failed Agent read", () => { agentReadError = new Error("storage unavailable"); }, 503, "principal_policy_unavailable"],
+    ["deactivated principal", () => agentRows.set(READER, { id: READER, status: "deactivated" }), 401, "principal_deactivated"],
+    ["surface principal", () => agentRows.set(READER, { id: READER, kind: "surface" }), 403, "surface_principal_dormant"],
+    ["principal of an unrecognised kind", () => agentRows.set(READER, { id: READER, kind: "robot" }), 403, "principal_policy_invalid"],
+    ["failed account lookup", () => { accountError = new Error("hdb_user unreadable"); }, 503, "agent_account_unavailable"],
+    ["account under another role", () => { account = provisionedAccount("other_role"); }, 503, "agent_account_unavailable"],
+    ["inactive account", () => { account = { ...provisionedAccount(), active: false }; }, 503, "agent_account_unavailable"],
+  ] as const) {
+    test(`a signed non-admin subscriber with a ${label} receives nothing: ${status} ${code}`, async () => {
+      (change as () => void)();
+      events = [readerPrivate()];
+      const { ids, error } = await drain(openStream(signedContext()));
+      expect(ids).toEqual([]);
+      expect({ status: error?.statusCode, code: error?.code }).toEqual({ status, code });
+    });
+  }
+
+  test("a signed administrator must still be one; it is not account-checked", async () => {
+    verdict = { kind: "agent", agentId: READER, isAdmin: true };
+    agentRows.set(READER, { id: READER, role: "admin" });
+    account = null;
+    events = [put("w-private", stored.get("w-private"))];
+    expect(await drain(openStream(signedContext(READER, true)))).toEqual({ ids: ["w-private"], error: null });
+
+    agentRows.set(READER, { id: READER, role: "agent" });
+    const demoted = await drain(openStream(signedContext(READER, true)));
+    expect(demoted.ids).toEqual([]);
+    expect({ status: demoted.error?.statusCode, code: demoted.error?.code }).toEqual({ status: 403, code: "feed_admin_revoked" });
+
+    agentRows.set(READER, { id: READER, role: "admin", status: "deactivated" });
+    const deactivated = await drain(openStream(signedContext(READER, true)));
+    expect({ ids: deactivated.ids, code: deactivated.error?.code }).toEqual({ ids: [], code: "principal_deactivated" });
+  });
+
+  test("a subscriber the per-resource Ed25519 verifier admitted is re-read; it is not account-checked", async () => {
+    const fallback = () => ({ request: { _flairAgentAuth: { agentId: READER, isAdmin: false } } });
+    account = null;
+    events = [readerPrivate()];
+    expect(await drain(openStream(fallback()))).toEqual({ ids: ["r-private"], error: null });
+    agentRows.set(READER, { id: READER, status: "deactivated" });
+    const { ids, error } = await drain(openStream(fallback()));
+    expect({ ids, code: error?.code }).toEqual({ ids: [], code: "principal_deactivated" });
+  });
+});
+
+describe("feed-delivery.lookup-failure-and-cleanup: the stream's lifecycle", () => {
+  const readerEvent = (n: number) => put(`r-${n}`, { id: `r-${n}`, agentId: READER, visibility: "private" });
+
+  test("a refusal is terminal: later events are never delivered and the table subscription is ended", async () => {
+    const sub = drivenSubscription();
+    subscribeImpl = () => sub;
+    const stream = openStream(signedContext());
+    sub.push(readerEvent(1));
+    expect(await stream.next()).toEqual({ value: readerEvent(1), done: false });
+    agentRows.set(READER, { id: READER, status: "deactivated" });
+    sub.push(readerEvent(2));
+    sub.push(readerEvent(3));
+    let error: any = null;
+    await stream.next().catch((e: any) => { error = e; });
+    expect(error?.code).toBe("principal_deactivated");
+    // The record is readable again; the ended stream stays ended.
+    agentRows.set(READER, { id: READER, name: READER, role: "agent" });
+    sub.push(readerEvent(4));
+    expect(await stream.next()).toEqual({ value: undefined, done: true });
+    expect(sub.closed).toBe(true);
+  });
+
+  test("end() wakes a pending read with done, ends the table subscription, and is idempotent", async () => {
+    const sub = drivenSubscription();
+    subscribeImpl = () => sub;
+    const stream = openStream(signedContext());
+    sub.push(readerEvent(1));
+    expect((await stream.next()).value?.id).toBe("r-1");
+    const pending = stream.next();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    stream.end();
+    stream.end();
+    expect(await pending).toEqual({ value: undefined, done: true });
+    expect(sub.closed).toBe(true);
+    sub.push(readerEvent(2));
+    expect(await stream.next()).toEqual({ value: undefined, done: true });
+  });
+
+  test("return() and throw() end the stream and its table subscription", async () => {
+    for (const finish of [(s: any) => s.return(), (s: any) => s.throw(new Error("client gone")).catch(() => ({ done: true }))]) {
+      const sub = drivenSubscription();
+      subscribeImpl = () => sub;
+      const stream = openStream(signedContext());
+      const pending = stream.next();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const finished = finish(stream);
+      expect(await pending).toEqual({ value: undefined, done: true });
+      expect((await finished).done).toBe(true);
+      expect(sub.closed).toBe(true);
+    }
+  });
+
+  test("the request's abort signal ends the stream", async () => {
+    const sub = drivenSubscription();
+    subscribeImpl = () => sub;
+    const aborter = new AbortController();
+    const context = signedContext();
+    context.request.signal = aborter.signal;
+    const stream = openStream(context);
+    const pending = stream.next();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    aborter.abort();
+    expect(await pending).toEqual({ value: undefined, done: true });
+    expect(sub.closed).toBe(true);
+  });
+
+  test("a table subscription that arrives after end() is ended at once", async () => {
+    const sub = drivenSubscription();
+    let arrive!: () => void;
+    subscribeImpl = () => new Promise((resolve) => { arrive = () => resolve(sub); });
+    const stream = openStream(signedContext());
+    const pending = stream.next();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    stream.end();
+    arrive();
+    expect(await pending).toEqual({ value: undefined, done: true });
+    expect(sub.closed).toBe(true);
+  });
+
+  test("finishing, by refusal or by completion, calls the stream's current end(), so a wrapper installed on end() runs", async () => {
+    for (const refuse of [true, false]) {
+      agentRows.set(READER, refuse ? { id: READER, status: "deactivated" } : { id: READER, role: "agent" });
+      events = [readerEvent(1)];
+      const stream = openStream(signedContext());
+      const original = stream.end.bind(stream);
+      let wrapperCalls = 0;
+      stream.end = () => { wrapperCalls++; return original(); };
+      const { ids, error } = await drain(stream);
+      expect({ ids, refused: error !== null }).toEqual({ ids: refuse ? [] : ["r-1"], refused: refuse });
+      expect(wrapperCalls).toBeGreaterThanOrEqual(1);
+    }
+  });
 });
