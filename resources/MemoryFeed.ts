@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Resource, databases } from "harper";
 import { allowVerified, resolveAgentAuth } from "./agent-auth.js";
 import { subscribeInProcess } from "./table-subscription-policy.js";
+import { feedStream, signedFeedSubscriber, type FeedHandle, type FeedStream } from "./feed-delivery.js";
 import { computeContentHash, findExistingMemoryByContentHash } from "./memory-feed-lib.js";
 import { FORBIDDEN, UNAUTH, stampAttribution } from "./record-type-kit.js";
 import { guardAuthorityFields, stripAuthorityFields } from "./authority-field-guard.js";
@@ -588,20 +589,31 @@ export class FeedMemories extends Resource {
    *    subscription asked for `startTime` or `previousCount`, every event also
    *    needs the record's current stored row, re-read by id, to be readable
    *    (see storedRowReadable()).
+   *
+   * Before each event is delivered, a subscriber admitted through a
+   * TPS-Ed25519 signature is checked again, and a refusal ends the stream
+   * (feedStream() and checkFeedSubscriber() in resources/feed-delivery.ts).
    */
-  async *connect(target: any, incomingMessages: any) {
-    const auth = await resolveAgentAuth((this as any).getContext?.());
+  connect(target: any, incomingMessages: any): FeedStream<any> {
+    const context = (this as any).getContext?.();
+    return feedStream(context, (feed) => this.feedEvents(feed, context, target, incomingMessages));
+  }
+
+  /** connect()'s events, each one allowed by the record checks above, before the delivery check. */
+  async *feedEvents(feed: FeedHandle, context: any, target: any, incomingMessages: any) {
+    const auth = await resolveAgentAuth(context);
     if (auth.kind === "anonymous") {
       // allowRead() refuses anonymous HTTP before connect() runs; this is the
       // in-process backstop.
       throw Object.assign(new Error("authentication required"), { statusCode: 401 });
     }
+    feed.bind(signedFeedSubscriber(context, auth));
 
     if (auth.kind === "internal" || auth.isAdmin) {
-      const subscription = await subscribeInProcess((databases as any).flair.Memory, target);
+      const subscription = feed.track(await subscribeInProcess((databases as any).flair.Memory, target));
 
       if (!incomingMessages) {
-        return subscription;
+        return;
       }
 
       for await (const event of subscription) {
@@ -616,7 +628,7 @@ export class FeedMemories extends Resource {
     // Harper's own Resource.connect() makes.
     const callerRequest = (this.constructor as any).loadAsInstance === false ? target : incomingMessages;
     const request = scopedSubscriptionRequest(callerRequest, (record: any) => scope.isAllowed(record));
-    const subscription = await subscribeInProcess((databases as any).flair.Memory, request);
+    const subscription = feed.track(await subscribeInProcess((databases as any).flair.Memory, request));
     const readStored = (id: any) => (databases as any).flair.Memory.get(id);
     const replaysHistory = request.startTime !== undefined || request.previousCount !== undefined;
     for await (const event of subscription) {
