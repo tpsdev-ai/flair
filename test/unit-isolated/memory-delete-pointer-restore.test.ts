@@ -46,9 +46,8 @@ describe("ordinary DELETE pointer compensation commit guard", () => {
     const txn = new DatabaseTransaction();
     txn.timestamp = 1;
     txn.retries = 0;
-    // Harper 5.4.5's save() reserves a key through the native transaction it
-    // joins; on 5.3.6 it needed none. A real caller passes the open native
-    // transaction, whose clock these accessors are.
+    // With its timestamp preselected, the 5.3.6 fixture could reuse `txn` as the
+    // handle. This fixture supplies the native clock accessors needed by 5.4.5.
     const nativeTxn = { getTimestamp: () => txn.timestamp, setTimestamp: (value: number) => { txn.timestamp = value; } };
     const save = DatabaseTransaction.prototype.save as any;
     const reads = spyOn(guard.store, "getEntry");

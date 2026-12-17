@@ -300,8 +300,8 @@ function mhsSearch(query?: any) {
 }
 export class BaseMemoryHostSource {
   static primaryStore = {
-    // Harper 5.4.5's DatabaseTransaction.commit reads the store's rootStore
-    // (resources/originClosedFloor.js registryFor); 5.3.6 did not.
+    // Harper 5.4.5 needs a populated `rootStore` for
+    // `originClosedFloor.registryFor`. The 5.3.6 fixture could omit it.
     rootStore: {
       databaseName: "flair", path: "/tmp/flair-memory-harness",
       getUserSharedBuffer: (_key: string, buffer: ArrayBuffer) => buffer,

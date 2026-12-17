@@ -4,7 +4,7 @@ import { OrgEvent } from "./OrgEvent.js";
 //
 // The observation is kept in module scope: Harper 5.4.5 persists a property
 // assigned to the resource instance into the addressed row, which would break
-// this file's unchanged-row assertion.
+// the integration test's unchanged-row assertion.
 let promised;
 export class OrgEventHookProbe extends OrgEvent {
   async allowCreate(user, body, context) {

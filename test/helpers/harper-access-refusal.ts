@@ -61,17 +61,19 @@ export const harperLoginRefusal = (path: string): string =>
  *     `publish` a create action, so the check above calls allowCreate for a new
  *     row (dist/resources/Resource.js:778-816) and a false result throws
  *     AccessViolation before the resource method runs.
- *   - dist/server/mqtt.js:211, 230 and 855-955: for an MQTT 5 client, a thrown
- *     401/403 error answers the QoS 1 PUBLISH with PUBACK reason code 0x87 (Not
- *     authorized) and, when problem information is on, the error message as the
- *     reason string.
+ *   - dist/server/mqtt.js:211, 230 and 855-955: for an MQTT 5 client, an
+ *     AccessViolation (status 401 or 403) answers the QoS 1 PUBLISH with PUBACK
+ *     reason code 0x87 (Not authorized). For the AccessViolation messages these
+ *     tests check, with problem information on, the PUBACK carries the message,
+ *     bounded by boundedReasonString, as its reason string.
  *
  * Server-sent events, harper 5.4.5:
- *   - dist/server/REST.js:298-299: a request that accepts text/event-stream is
- *     dispatched as CONNECT, a read action, so allowRead decides it.
+ *   - dist/server/REST.js:298-299: when the parsed Accept value equals
+ *     `text/event-stream`, Harper dispatches the request as CONNECT, a read
+ *     action, so allowRead decides it.
  *   - dist/server/serverHelpers/contentTypes.js:289-291, 303 and 334: the
  *     error body of such a request is written as one SSE `data:` line holding
- *     the RFC 9457 JSON (dist/server/REST.js:465-500), then a blank line.
+ *     the RFC 9457 JSON (dist/server/REST.js:620-666), then a blank line.
  */
 export const HARPER_STREAM_REFUSAL_SOURCE = {
   package: "harper",

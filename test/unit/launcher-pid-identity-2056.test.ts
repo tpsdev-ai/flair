@@ -182,10 +182,11 @@ const HARPER_PROCESS_MANAGEMENT = join(HARPER_DIST, "utility", "processManagemen
 
 /**
  * What Harper's own startup check does with `file`, evaluated in node (the
- * runtime Harper runs under), replicating harper 5.4.5 line for line:
- * readPidFile (processManagement.js:186-192) is Number.parseInt of the file
- * read as utf8; getHdbPid (processManagement.js:139-151) ignores a falsy pid
- * and its own pid; isProcessRunning (processManagement.js:194-210) is
+ * runtime Harper runs under), modeling the tested non-PID-1 branches of Harper
+ * 5.4.5's startup check. readPidFile (processManagement.js:186-192) is
+ * Number.parseInt of the file read as utf8; getHdbPid
+ * (processManagement.js:139-151) ignores a falsy pid and its own pid;
+ * isProcessRunning (processManagement.js:194-210) is
  * process.kill(pid, 0), with EPERM counted as running; run.js:167-171 exits 4
  * when getHdbPid returns a pid. The PID-1 init branch is not replicated (no
  * case here names pid 1). Returns the pid Harper would refuse on, or null.
