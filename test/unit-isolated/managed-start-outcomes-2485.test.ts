@@ -13,10 +13,13 @@
 // credentialed reachability wait goes to a loopback server this file starts and
 // stops.
 //
-// The reachability wait and the probes all set `redirect: "manual"` (flair#3358), so
-// they are told apart by order: the first `/Health` request is the daemon-evidence
-// probe, the second is the reachability wait, and the third is the confirmation
-// probe. In the redirect case the confirmation probe is served by the real fetch
+// The reachability wait and the probes all set `redirect: "manual"` (flair#3358)
+// and stdout is forced non-TTY so the preAction version handshake makes no
+// `/Health` request. That leaves three `/Health` requests in order:
+//   1. gatherDaemonEvidence's probe (simulated ECONNREFUSED)
+//   2. waitForHealth's reachability wait (real fetch → fixture HTTP 200)
+//   3. recordManagedStartSidecar's confirmation probe (`outcome`)
+// In the redirect case the confirmation probe is served by the real fetch
 // against the local server, so that case exercises the real `probeHealth`/`fetch`
 // redirect behaviour rather than a stub of it.
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
@@ -29,9 +32,11 @@ import { tempDir } from "../helpers/temp-dir.ts";
 
 const savedHome = process.env.HOME;
 const savedPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+const savedIsTTY = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
 let home = tempDir("flair2485-home-");
 process.env.HOME = home;
 Object.defineProperty(process, "platform", { value: "darwin" });
+Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
 mock.module("node:os", () => ({ ...require("node:os"), homedir: () => home }));
 mock.module("node:child_process", () => ({
   ...childProcess,
@@ -58,6 +63,7 @@ mock.module("node:child_process", () => ({
 type Outcome = "redirect" | "refused" | "unreachable";
 let outcome: Outcome = "refused";
 let noAuthProbes = 0;
+const healthSequence: string[] = [];
 
 const realFetch = globalThis.fetch;
 const netError = (code: string) => Object.assign(new Error(code), { cause: { code } });
@@ -67,9 +73,16 @@ const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: un
   noAuthProbes += 1;
   // The first no-auth probe is gatherDaemonEvidence's: refused, so the command
   // reads the instance as NOT_RUNNING and proceeds to the launchd branch.
-  if (noAuthProbes === 1) return Promise.reject(netError("ECONNREFUSED"));
-  // The second is the reachability wait's: the probed port's real Flair 200.
-  if (noAuthProbes === 2) return realFetch(input as string, init);
+  if (noAuthProbes === 1) {
+    healthSequence.push("daemon-evidence");
+    return Promise.reject(netError("ECONNREFUSED"));
+  }
+  // The second is the reachability wait's: HTTP 200 with a Flair-shaped fixture body.
+  if (noAuthProbes === 2) {
+    healthSequence.push("reachability-wait");
+    return realFetch(input as string, init);
+  }
+  healthSequence.push(`confirmation:${outcome}`);
   if (outcome === "redirect") return realFetch(input as string, init); // real fetch + real 302
   if (outcome === "refused") return Promise.reject(netError("ECONNREFUSED"));
   return Promise.reject(Object.assign(new Error("timeout"), { cause: { code: "ETIMEDOUT" } }));
@@ -80,6 +93,8 @@ const { buildRepairPlist, launchdLabel, launchdPlistPath, program } = await impo
 afterAll(() => {
   fetchSpy.mockRestore();
   Object.defineProperty(process, "platform", savedPlatform);
+  if (savedIsTTY) Object.defineProperty(process.stdout, "isTTY", savedIsTTY);
+  else delete (process.stdout as { isTTY?: boolean }).isTTY;
   if (savedHome === undefined) delete process.env.HOME;
   else process.env.HOME = savedHome;
 });
@@ -171,6 +186,7 @@ async function runStart(): Promise<string> {
 
 beforeEach(() => {
   noAuthProbes = 0;
+  healthSequence.length = 0;
 });
 
 afterEach(async () => {
@@ -183,6 +199,7 @@ describe("flair#2485 — `flair start` names what the managed-start confirmation
     await startProbed("redirect");
     fixture();
     const text = await runStart();
+    expect(healthSequence).toEqual(["daemon-evidence", "reachability-wait", "confirmation:redirect"]);
     expect(text).toContain(`The initial reachability wait on port ${port} passed, but the confirmation probe got a response that was not a Flair health answer`);
     expect(text).toContain(`did not return Flair health (foreign)`);
     expect(text).not.toContain("Flair is running on port");
@@ -193,6 +210,7 @@ describe("flair#2485 — `flair start` names what the managed-start confirmation
     await startProbed("refused");
     fixture();
     const text = await runStart();
+    expect(healthSequence).toEqual(["daemon-evidence", "reachability-wait", "confirmation:refused"]);
     expect(text).toContain(`The initial reachability wait on port ${port} passed, but the confirmation probe's connection was refused (nothing was listening)`);
     expect(text).toContain(`did not return Flair health (refused)`);
     expect(text).not.toContain("Flair is running on port");
@@ -203,6 +221,7 @@ describe("flair#2485 — `flair start` names what the managed-start confirmation
     await startProbed("unreachable");
     fixture();
     const text = await runStart();
+    expect(healthSequence).toEqual(["daemon-evidence", "reachability-wait", "confirmation:unreachable"]);
     expect(text).toContain(`The initial reachability wait on port ${port} passed, but the confirmation probe could not reach the port (timeout or network error)`);
     expect(text).toContain(`did not return Flair health (unreachable)`);
     expect(text).not.toContain("Flair is running on port");

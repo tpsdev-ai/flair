@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { waitForHealth } from "../../src/cli.ts";
 
@@ -102,7 +102,9 @@ describe("readiness polling sends no credentials", () => {
   });
 
   test("clamps hung requests to the deadline", async () => {
+    let requests = 0;
     const hung = createServer(() => {
+      requests += 1;
       // Accept connection and never respond.
     });
     await new Promise<void>((resolve, reject) => {
@@ -117,6 +119,7 @@ describe("readiness polling sends no credentials", () => {
       await expect(waitForHealth(addr.port, "readiness-user", "readiness-password", 300)).rejects.toThrow(/did not respond within 300ms/);
       const elapsed = Date.now() - start;
       expect(elapsed).toBeLessThan(650);
+      expect(requests).toBeGreaterThanOrEqual(1);
     } finally {
       hung.closeAllConnections();
       await new Promise<void>((resolve) => hung.close(() => resolve()));
@@ -124,7 +127,9 @@ describe("readiness polling sends no credentials", () => {
   });
 
   test("rejects near the deadline when the server only returns 503 and the deadline is shorter than the poll interval", async () => {
+    let requests = 0;
     const server = createServer((_req, res) => {
+      requests += 1;
       res.writeHead(503, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: false }));
     });
@@ -139,6 +144,7 @@ describe("readiness polling sends no credentials", () => {
       await expect(waitForHealth(addr.port, "readiness-user", "readiness-password", 300)).rejects.toThrow(/did not respond within 300ms/);
       const elapsed = Date.now() - start;
       expect(elapsed).toBeLessThan(480);
+      expect(requests).toBeGreaterThanOrEqual(1);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -171,4 +177,95 @@ describe("readiness polling sends no credentials", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 2_000);
+
+  test("arms the beforeRequest deadline timer before running synchronous hook work", async () => {
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests += 1;
+      res.writeHead(200).end();
+    });
+    await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected a TCP address");
+
+    try {
+      const start = Date.now();
+      await expect(
+        waitForHealth(addr.port, "readiness-user", "readiness-password", 250, () => {
+          const until = Date.now() + 150;
+          while (Date.now() < until) { /* synchronous pre-await work */ }
+          return new Promise<void>(() => {});
+        }),
+      ).rejects.toThrow(/did not respond within 250ms/);
+      const elapsed = Date.now() - start;
+      expect(elapsed).toBeLessThan(400);
+      expect(requests).toBe(0);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 2_000);
+
+  test("a beforeRequest timeout makes zero fetch calls even when Date.now still shows time left", async () => {
+    let fetchCalls = 0;
+    let fakeNow = 10_000;
+    const nowSpy = spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () => {
+      fetchCalls += 1;
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch);
+
+    try {
+      await expect(
+        waitForHealth(19926, "readiness-user", "readiness-password", 50, () => new Promise<void>(() => {})),
+      ).rejects.toThrow(/did not respond within 50ms/);
+      expect(fetchCalls).toBe(0);
+    } finally {
+      nowSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  }, 2_000);
+
+  test("clamps the next fetch timeout and poll sleep to the time remaining after earlier stages", async () => {
+    let fakeNow = 50_000;
+    const abortTimeouts: number[] = [];
+    const sleepDelays: number[] = [];
+    const origSetTimeout = globalThis.setTimeout;
+    const origAbortTimeout = AbortSignal.timeout;
+
+    const nowSpy = spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const abortSpy = spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      abortTimeouts.push(ms);
+      return origAbortTimeout.call(AbortSignal, ms);
+    });
+    const setTimeoutSpy = spyOn(globalThis, "setTimeout").mockImplementation(((fn: any, delay?: number, ...args: any[]) => {
+      // Capture poll sleeps (not the hook timeout, which is cleared before poll sleep).
+      if (delay !== 1_000) {
+        sleepDelays.push(Number(delay));
+        fakeNow = 51_000; // advance to deadline on poll sleep
+        queueMicrotask(() => fn(...args));
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return origSetTimeout(fn, delay, ...args);
+    }) as typeof setTimeout);
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () => {
+      fakeNow += 250;
+      return new Response("", { status: 503 });
+    }) as unknown as typeof fetch);
+
+    try {
+      await expect(
+        waitForHealth(19926, "readiness-user", "readiness-password", 1_000, async () => {
+          fakeNow += 350;
+        }),
+      ).rejects.toThrow(/did not respond within 1000ms/);
+      expect(abortTimeouts).toEqual([650]);
+      expect(sleepDelays).toEqual([400]);
+    } finally {
+      nowSpy.mockRestore();
+      abortSpy.mockRestore();
+      setTimeoutSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  });
 });

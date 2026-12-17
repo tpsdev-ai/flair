@@ -3041,13 +3041,19 @@ export async function waitForHealth(httpPort: number, _adminUser: string, _admin
       const remainingBeforeHook = deadline - Date.now();
       if (remainingBeforeHook <= 0) break;
       let hookTimer: ReturnType<typeof setTimeout> | undefined;
+      let hookTimedOut = false;
       try {
-        await Promise.race([
-          beforeRequest(),
-          new Promise<void>((resolve) => {
-            hookTimer = setTimeout(resolve, remainingBeforeHook);
-          }),
+        const hookTimeout = new Promise<"timeout">((resolve) => {
+          hookTimer = setTimeout(() => {
+            hookTimedOut = true;
+            resolve("timeout");
+          }, remainingBeforeHook);
+        });
+        const outcome = await Promise.race([
+          beforeRequest().then(() => "done" as const),
+          hookTimeout,
         ]);
+        if (outcome === "timeout" || hookTimedOut) break;
       } finally {
         if (hookTimer !== undefined) clearTimeout(hookTimer);
       }
