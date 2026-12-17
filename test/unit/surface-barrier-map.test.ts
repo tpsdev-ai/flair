@@ -1,7 +1,8 @@
 // The census-to-branch map of the surface-principal barrier (flair#2084):
 // every census identity has an enforcing branch or a named exclusion, an
 // identity the map cannot place is reported (fail-closed), every branch's
-// source anchors are present and its tests exist by name. Also the step-4 pin
+// source anchors are present and each test it names occurs, quoted, in its
+// file. Also the step-4 pin
 // that no public handler reads the caller's identity after the policy check
 // has anonymized the request.
 import { describe, expect, test } from "bun:test";
@@ -76,7 +77,7 @@ describe("the census-to-branch map", () => {
     expect(wrong).toEqual([]);
   });
 
-  test("map:every-branch-test-exists-by-name, and a branch with none names the missing test", () => {
+  test("map:every-branch-test-name-occurs-quoted-in-its-file, and a branch with none names the missing test", () => {
     const wrong: string[] = [];
     for (const [id, b] of Object.entries(BRANCHES)) {
       if (b.tests.length === 0 && !b.missing) wrong.push(`${id}: no test and no named missing test`);
@@ -94,7 +95,7 @@ describe("the census-to-branch map", () => {
       const b = branchesFor(i);
       if (Array.isArray(b)) for (const id of b) reached.add(id);
     }
-    // The shared decision and the admin classification sit under every branch, not on one identity.
+    // This check skips the shared decision and the admin classification.
     const underlying = new Set(["policy-core", "admin-classification"]);
     expect(Object.keys(BRANCHES).filter((id) => !reached.has(id) && !underlying.has(id))).toEqual([]);
     expect([...reached].filter((id) => id.startsWith("excluded:")).map((id) => id.slice(9)).filter((n) => !EXCLUSIONS[n])).toEqual([]);
@@ -206,7 +207,7 @@ describe("pin: public handlers read no identity after anonymizeRequest", () => {
         const body = methodBody(src, h.cls, method);
         const m = IDENTITY_READ.exec(body);
         if (m) reads.push(`${h.cls}.${method} reads ${m[0]}`);
-        // A handler that takes its request context hands it only to a helper read below.
+        // A handler that names getContext must also call a helper read below.
         if (/\bgetContext\b/.test(body) && !CONTEXT_HELPERS.some((c) => body.includes(`${c.fn}(`))) reads.push(`${h.cls}.${method} takes its context for an unscanned use`);
       }
     }
@@ -221,7 +222,7 @@ describe("pin: public handlers read no identity after anonymizeRequest", () => {
     expect(reads).toEqual([]);
   });
 
-  test("pin:the public handler list is the gate's public-operation set", () => {
+  test("pin:each public-operation path in the gate maps to a scanned handler class", () => {
     const src = read("resources/auth-middleware.ts");
     const fn = src.slice(src.indexOf("function isPublicOperation("), src.indexOf("function harperAuthenticatedUser("));
     const paths = new Set([...fn.matchAll(/"(\/[A-Za-z0-9._/-]*)"/g)].map((m) => m[1].replace(/\/$/, "")));

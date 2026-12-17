@@ -18,7 +18,7 @@ const UNAVAILABLE_BODY = JSON.stringify({ error: "principal_policy_unavailable",
 const RETRY_AFTER = "5";
 const ADMIN_REQUIRED_BODY = JSON.stringify({ error: "forbidden: admin required" });
 
-// Fault parties: legacy principals whose policy read fails at exactly one layer.
+// Fault parties: agent principals whose policy read fails at exactly one layer.
 const FAULTS = [
   { name: "token", layer: "harper-token" },
   { name: "session", layer: "harper-session" },
@@ -53,7 +53,7 @@ async function expectDormant(a: Answer, principal: string, before: number, layer
   expect(await fx().settledLayers(principal, before)).toEqual([layer]);
 }
 
-/** The legacy control: not the dormant answer, and no policy line. */
+/** The agent control: not the dormant body, not a 500, and no policy line; another denial passes. */
 async function expectAdmitted(a: Answer, principal: string, before: number): Promise<void> {
   expect(a.text).not.toBe(DORMANT_BODY);
   expect(a.status).not.toBe(500);
@@ -61,7 +61,7 @@ async function expectAdmitted(a: Answer, principal: string, before: number): Pro
   expect(fx().layers(principal).slice(before)).toEqual([]);
 }
 
-/** The retryable refusal of a failed policy read, exactly, with exactly `layer` logged once, retryable. */
+/** A failed policy read's 503 and Retry-After, and one retryable log line at `layer`; callers check the body. */
 async function expectUnavailable(a: Answer, principal: string, before: number, layer: string): Promise<void> {
   expect({ status: a.status, retry: a.headers["retry-after"] ?? null }).toEqual({ status: 503, retry: RETRY_AFTER });
   expect(await fx().settledLayers(principal, before)).toEqual([layer]);
@@ -72,7 +72,7 @@ async function rest(p: Party, credential: "ed25519" | "basic" | "harper-token" |
   return fx().send(method, path, fx().headers(p, credential, method, path), body);
 }
 
-/** One branch: the surface principal refused at `layer`, the legacy principal's same request not refused. */
+/** One branch: the surface principal refused at `layer`, and the agent control's same request (expectAdmitted). */
 async function branch(layer: string, credential: "ed25519" | "basic" | "harper-token" | "session", method: string, path: (p: Party) => string, body?: unknown): Promise<void> {
   const x = fx();
   const sBefore = x.layers(x.surface.id).length;
@@ -155,7 +155,7 @@ describe("public operations answer a refused principal as the anonymous request"
   for (const [name, credential] of [["barrier:public:ed25519-anonymized", "ed25519"], ["barrier:public:harper-token-anonymized", "harper-token"]] as const) {
     test(name, async () => {
       const x = fx();
-      // The anonymous answer, and the answer to a legacy principal's same request (an identified caller).
+      // The anonymous answer, and the answer to the agent control's same request (an identified caller).
       const shape = (a: Answer) => ({ status: a.status, dormant: a.text === DORMANT_BODY, cacheControl: a.headers["cache-control"] ?? null, vary: a.headers.vary ?? null });
       const anonymous = shape(await x.send("GET", "/Health", {}));
       const identified = shape(await rest(x.legacy, credential, "GET", "/Health"));
@@ -303,7 +303,7 @@ describe("native MCP", () => {
       const s = await rpc(x.surface.subject, method, params, true);
       expect({ status: s.a.status, body: s.a.text }).toEqual({ status: 200, body: "" });
       expect(await x.settledLayers(x.surface.id, before)).toEqual(["native-pre-dispatch"]);
-      // Control: the legacy principal's same request is answered with a result.
+      // Control: the agent control's same request is answered with a result.
       const lBefore = x.layers(x.legacy.id).length;
       const l = await rpc(x.legacy.subject, method, params, true);
       expect(l.a.status).toBe(200);
@@ -462,12 +462,13 @@ describe("availability: a failed policy read", () => {
   test("fault:mcp:pre-dispatch answers 503 with Retry-After", async () => {
     const x = fx();
     const msg = { jsonrpc: "2.0", id: 77, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "barrier", version: "1" } } };
+    const before = x.lines(x.faultSubject).length;
     const a = await x.send("POST", "/mcp", { Accept: "application/json", Authorization: `Bearer ${await x.mcpToken(x.faultSubject)}` }, msg);
     expect({ status: a.status, retry: a.headers["retry-after"] ?? null }).toEqual({ status: 503, retry: RETRY_AFTER });
     const body = JSON.parse(a.text);
     expect({ id: body.id, code: body.error?.code }).toEqual({ id: 77, code: -32000 });
     await wait(300);
-    expect(x.lines(x.faultSubject).some((l) => l.includes("layer=native-pre-dispatch") && l.includes("reason=lookup-failed retryable=503"))).toBe(true);
+    expect(x.lines(x.faultSubject).slice(before).filter((l) => l.includes("layer=native-pre-dispatch") && l.includes("reason=lookup-failed retryable=503"))).toHaveLength(1);
   });
 });
 
@@ -481,10 +482,10 @@ describe("pins", () => {
     // A session cookie Harper resolves to no session, and no Authorization header: challenged after authentication.
     const stale = `${sessionCookieName(new URL(x.harper.httpURL).host)}=stale-${x.sfx}`;
     expect(shape(await x.send("GET", "/Admin", { Cookie: stale }))).toEqual(challenge);
-    // A legacy principal's live session cookie or operation token: challenged too.
+    // The agent control's live session cookie or operation token: challenged too.
     expect(shape(await rest(x.legacy, "session", "GET", "/Admin"))).toEqual(challenge);
     expect(shape(await rest(x.legacy, "harper-token", "GET", "/Admin"))).toEqual(challenge);
-    // As on main, a Basic credential no gate path admits is decided by the resource (403, no challenge).
+    // A Basic credential no gate path admits is decided by the resource (403, no challenge).
     expect(shape(await rest(x.legacy, "basic", "GET", "/Admin"))).toEqual({ status: 403, auth: null });
     // A surface principal's live session cookie: the dormant refusal comes first.
     const before = x.layers(x.surface.id).length;

@@ -1420,7 +1420,7 @@ const UNRESOLVED_SITES = new Map<string, { detail: string; reason: string }>([
   ["resources/instruction-version-record.ts:280:10", { detail: "unresolvable Response status", reason: "jsonResponse forwards its status parameter; its call sites are checked for static statuses" }],
   ["resources/record-owner-guard.ts:220:10", { detail: "unresolvable refusal body", reason: "message interpolates the table name; the owner-scoped write middleware raises it, not the Soul row write" }],
   ["resources/record-owner-guard.ts:231:10", { detail: "unresolvable refusal body", reason: "message interpolates the table name; the owner-scoped write middleware raises it, not the Soul row write" }],
-  ["resources/principal-policy.ts:280:10", { detail: "unresolvable Response status", reason: "the status is the principal-policy refusal's own statusCode; test/unit/principal-policy.test.ts checks each refusal's status and body" }],
+  ["resources/principal-policy.ts:281:10", { detail: "unresolvable Response status", reason: "the status is the principal-policy refusal's own statusCode; test/unit-isolated/principal-policy.test.ts checks each refusal's code and status, and the full REST answer of a failed read" }],
 ]);
 
 /**

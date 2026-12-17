@@ -114,7 +114,7 @@ function bound<T>(Cls: new () => T, id?: string): T {
   return r;
 }
 
-/** The handler's answer: status, Retry-After and JSON body for a Response; anything else as itself. */
+/** The handler's answer: status, Retry-After and JSON body for a Response; `{ notAResponse }` for another value, `{ threw }` for a thrown error. */
 async function answerOf(call: () => Promise<unknown>): Promise<unknown> {
   let res: unknown;
   try {

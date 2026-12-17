@@ -140,7 +140,7 @@ function readAgentRow(agentId: string): Promise<unknown> {
   return (databases as any).flair.Agent.get(agentId, {});
 }
 
-/** The refusal resolveAgentAuth throws: a failed read also puts Retry-After on the request's response. */
+/** The refusal resolveAgentAuth throws: for a failed read, also Retry-After on the request's response headers when it has them. */
 function refusalFor(context: any, refusal: PrincipalPolicyRefusal): PrincipalPolicyRefusal {
   noteRetryAfter(context, refusal);
   return refusal;
@@ -251,9 +251,9 @@ export async function verifyAgentRequest(request: any): Promise<AgentAuth | null
   try {
     result = await doVerify(request);
   } catch (refusal) {
-    // A principal-policy refusal is remembered for this request and rethrown,
-    // as a result is; a failed read is not remembered, so the next call reads
-    // the record again.
+    // A thrown principal-policy refusal is remembered for this request and
+    // rethrown, as a result is, except a retryable one (a failed policy read),
+    // which the next call decides again.
     if (!isRetryablePolicyRefusal(refusal as PrincipalPolicyRefusal)) {
       try { request._flairAgentAuthRefusal = refusal; } catch { /* frozen request */ }
     }
@@ -451,9 +451,10 @@ export async function resolveAgentAuth(context: any): Promise<AgentAuthVerdict> 
     // The gate runs before Harper's authentication, so a principal Harper
     // authenticated (Basic, an operation token, a session) is annotated
     // anonymous there. Its later actions (an established stream session's
-    // included) still carry that Harper user, and the principal policy is
-    // read for it on every call. This can only refuse, never admit, so it
-    // needs no credential evidence (flair#610 guards a grant).
+    // included) still carry that Harper user. The policy read below (a named
+    // user other than the shared `flair-agent` account, outside a public
+    // operation) can only refuse, never admit, so it needs no credential
+    // evidence (flair#610 guards a grant).
     const harperUser = context?.user ?? c.user;
     const username = typeof harperUser?.username === "string" ? harperUser.username : "";
     // The policy is not read here for a public operation (the gate's decision).

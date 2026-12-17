@@ -345,8 +345,8 @@ interface SubMapping {
 
 /**
  * The IdP credential rows for a token subject: the first that maps it (active,
- * naming a principal) and the first read that does not. A failed read throws
- * PrincipalRefusedError (never "no mapping").
+ * naming a principal), where the scan stops, and the first row before it that
+ * does not. A failed read throws PrincipalRefusedError (never "no mapping").
  */
 async function scanSubjectCredentials(sub: string): Promise<{ mapped: any; refused: any }> {
   let mapped: any = null;
@@ -609,7 +609,7 @@ export async function mcpHandler(request: any): Promise<any> {
 
   // The principal policy, read before the method is dispatched. tools/call takes
   // it after its scope check (handleToolCall), so a scope refusal still reads
-  // no credential (flair#3076). A request with no id takes this check only
+  // no credential (flair#3076). This guard takes a request with no id only
   // when it names initialize or ping; a refusal of one gets the empty
   // acknowledgement, not an error, and nothing is dispatched.
   if (rpcMethod !== "tools/call" && (id !== undefined || rpcMethod === "initialize" || rpcMethod === "ping")) {
@@ -650,7 +650,7 @@ export async function mcpHandler(request: any): Promise<any> {
  * credential maps the token subject to a stored principal the policy refuses,
  * the JSON-RPC refusal, and nothing is dispatched. Read-only: it never
  * provisions. A subject no credential maps, and a mapped principal that is
- * absent, are left to the method as before. A read that fails is refused.
+ * absent, are left to the method. A read that fails is refused.
  */
 async function preDispatchRefusal(request: any, id: any): Promise<any | null> {
   const sub = String(request?.mcp?.sub ?? "");

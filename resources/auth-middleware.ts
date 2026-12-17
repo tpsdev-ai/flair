@@ -539,11 +539,10 @@ function readAgentRow(agentId: string): Promise<unknown> {
 }
 
 /**
- * The operations every caller may run without an identity: the census
- * operations the dormancy contract keeps public (a plain GET of the health
- * check, the agent card, OAuth server metadata and the A2A route, and a POST
- * of dynamic client registration or token revocation). A stream request
- * (server-sent events or a WebSocket upgrade) is never one of them.
+ * The operations every caller may run without an identity: a GET or HEAD of
+ * the health check, the agent card, OAuth server metadata and the A2A route,
+ * and a POST of dynamic client registration or token revocation. A stream
+ * request (server-sent events or a WebSocket upgrade) is never one of them.
  */
 function isPublicOperation(request: any, method: string, decisionPath: string): boolean {
   const accept = String(request.headers?.get?.("accept") ?? "");
@@ -570,8 +569,8 @@ function harperAuthenticatedUser(request: any): string | null {
 /**
  * The principal policy for a credential the gate accepted: a refused principal
  * gets its named REST answer (403 `surface_principal_dormant` for a surface
- * principal), before any annotation or next layer. `missing: "allow"` only for
- * an operator or bootstrap credential Harper authenticated.
+ * principal), before agent identity annotation and before the next layer. The
+ * caller chooses `missing`.
  */
 async function principalPolicyRefusalFor(
   request: any,
@@ -585,15 +584,16 @@ async function principalPolicyRefusalFor(
   // A WebSocket upgrade has already been accepted when the chain runs, and
   // Harper's WebSocket listeners await the chain without reading its answer: a
   // returned Response would let the resource connection (or MQTT session) go
-  // on. Throwing rejects the chain instead, so the resource WebSocket closes
-  // 3003 "Error: <message>" and the MQTT WebSocket closes on its own 3000
-  // convention, before any resource is reached.
+  // on. Throwing rejects the chain instead, before any resource is reached:
+  // the resource WebSocket closes 3003 "Error: <message>" on a 403 refusal and
+  // 1011 on a failed read's 503, and the MQTT WebSocket closes on its own 3000
+  // convention.
   if (request?.isWebSocket === true) throw decision.refusal;
   return principalPolicyResponse(decision.refusal);
 }
 
 /**
- * Reduce a request to the anonymous credential set (K&S D2'): drop its
+ * Reduce a request to the anonymous credential set: drop its
  * Authorization and Cookie headers and every identity Harper or the gate put
  * on it, and mark it anonymous for the resolver. Harper's authentication
  * layer reads `request.user` after the chain returns, so the answer carries
@@ -613,8 +613,7 @@ function anonymizeRequest(request: any): void {
  * The principal policy on a public operation. True iff the policy would refuse
  * `principal` (a surface or unrecognised kind) on the record it read: the
  * public operation answers it as the anonymous request, with no refusal and no
- * log line. A principal with no record (an operator or bootstrap Harper user)
- * keeps its identity, as on any other path. A read that fails returns the
+ * log line. A principal with no record keeps its identity. A read that fails returns the
  * retryable refusal (503 with Retry-After, logged on one line), which the
  * request is answered with before any handler.
  */
@@ -655,24 +654,25 @@ export const FLAIR_PRINCIPAL_POLICY_HTTP_NAME = "flair-principal-policy";
  * share a constraint by registration index, and runFirst registration puts an
  * entry at the front: this check is registered just before the gate, so the
  * gate takes index 0 and this check index 1, ahead of the resource layer
- * (which Harper also places after authentication, at a later index). A
- * surface principal Harper authenticated is refused here with the same named
- * answer the gate gives, before any resource handler.
+ * (which Harper also places after authentication, at a later index). On an
+ * operation that is not public, a surface principal Harper authenticated is
+ * refused here with the same named answer the gate gives, before any resource
+ * handler; on a public operation it is answered as the anonymous request.
  *
  * Registration order is load-bearing: this block must stay above the gate's
  * registration (the unit-test harnesses also capture the gate as the last
  * `server.http` registration).
  *
- * A request the gate already attributed (request.tpsAgent: Ed25519, or a
- * Basic administrator path, each of which took the policy decision itself) is
- * not decided twice.
+ * This middleware does not decide again a request the gate already
+ * attributed (request.tpsAgent: Ed25519, a Basic administrator path or the
+ * Basic pair-bootstrap path, each of which took the policy decision itself).
  */
 server.http(async (request: any, nextLayer: any) => {
   if (!request.tpsAgent) {
     const principal = harperAuthenticatedUser(request);
     if (principal !== null && request._flairPublicOperation === true) {
-      // A public operation answers a principal the policy would refuse as the
-      // anonymous request it then is (K&S D2'): no refusal, no log line. A
+      // A public operation answers a principal the policy would refuse as an
+      // anonymous request (anonymizeRequest): no refusal, no log line. A
       // failed read is the retryable refusal.
       const refused = await refusedOnPublicOperation(principal);
       if (refused instanceof Response) return refused;
@@ -1071,17 +1071,15 @@ server.http(async (request: any, nextLayer: any) => {
   }
 
   // The principal policy, on the row the signature was just verified against,
-  // before the nonce is recorded and before any annotation.
+  // before the nonce is recorded and before agent identity annotation.
   if (!publicOperation) {
     const refused = await principalPolicyRefusalFor(request, agentId, "ed25519", "deny", { value: agent });
     if (refused) return refused;
   } else if (!classifyPrincipalRecord(agent).allowed) {
-    // Public metadata answers a principal the policy would refuse exactly as it
-    // answers anyone (K&S D2, full-response equality): its credential confers no
-    // identity here, so nothing is annotated, and the fallback verifier is told
-    // the request is anonymous rather than re-reading the credential. Its
-    // credentials (a cookie included) are dropped so Harper's authentication
-    // sees the request as the anonymous one it is answered as.
+    // A public operation answers a principal the policy would refuse as an
+    // anonymous request: anonymizeRequest drops its credentials (a cookie
+    // included) and sets `tpsAnonymous`, so the fallback verifier does not
+    // re-read the credential and Harper's authentication sees no credential.
     anonymizeRequest(request);
     return nextLayer(request);
   }

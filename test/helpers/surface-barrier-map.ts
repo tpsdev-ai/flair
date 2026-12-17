@@ -91,7 +91,7 @@ export const BRANCHES: Record<string, Branch> = {
       { file: AM, text: "function anonymizeRequest(request: any): void {" },
     ],
     tests: [
-      u("boundary:post-auth-public-operation"), u("boundary:public-operation-answers-as-anyone"), u("fault:public-operation answers the retryable refusal and dispatches no handler"),
+      u("boundary:post-auth-public-operation"), u("boundary:public-operation-signed-get-is-anonymous"), u("fault:public-operation answers the retryable refusal and dispatches no handler"),
       r("barrier:public:ed25519-anonymized"), r("barrier:public:harper-token-anonymized"), r("fault:rest:public-operation answers the retryable refusal and dispatches no handler"),
     ],
   },
@@ -173,7 +173,7 @@ export const BRANCHES: Record<string, Branch> = {
     layers: ["native-mapped"],
     anchors: [{ file: MCP, text: 'layer: "native-mapped"' }],
     tests: [],
-    missing: "unit: requireActivePrincipal refuses a surface mapped principal at native-mapped (on the wire the pre-dispatch check reads the same record first, so this branch is masked)",
+    missing: "unit: requireActivePrincipal refuses a surface mapped principal at native-mapped (on the wire, a request the pre-dispatch check runs on reads the same record there first, so this branch is masked for it)",
   },
   "mcp-notification": {
     claim: "E7 (availability)",
@@ -192,7 +192,7 @@ export const BRANCHES: Record<string, Branch> = {
     ],
     tests: [
       u("decides the gate's verified annotation, then the session's Harper user, on the named layer"),
-      u("a presented credential that resolves to no principal is refused, never anonymous"),
+      u("a request presentsCredential accepts that resolves to no principal is refused, never anonymous"),
       u("availability: a credential flair does not verify and Harper did not resolve is left to Harper's checks"),
       u("admitSubscribe replaces the static once, refuses before delegating, and keeps receiver and arguments"),
       u("fault:subscribe-admission refuses with the retryable refusal"),
@@ -281,7 +281,7 @@ export const BRANCHES: Record<string, Branch> = {
 /** What the barrier does not claim, by name: an identity mapped here is outside A0. */
 export const EXCLUSIONS: Record<string, string> = {
   "oauth-issuance": "OAuth issuance is a non-claim: the authorization flow that issues tokens is not covered",
-  "public-document-mount": "a mount that serves a public document and reads no principal (no flair middleware is on it)",
+  "public-document-mount": "a mount that serves a public document and reads no principal (the principal-policy middleware is not on it)",
   "mcp-off": "the native MCP endpoint is not mounted in this state",
 };
 
@@ -381,7 +381,8 @@ export function branchesFor(i: Identity): string[] | string {
         case "native-tool": return [...MCP_CALL];
         case "native-method":
           if (method === "tools/call") return [...MCP_CALL];
-          if (["initialize", "ping", "tools/list", "(unlisted)"].includes(method)) return ["mcp-pre-dispatch"];
+          if (method === "tools/list") return ["mcp-pre-dispatch", "mcp-mapped"];
+          if (["initialize", "ping", "(unlisted)"].includes(method)) return ["mcp-pre-dispatch"];
           if (method === "notifications/initialized") return ["mcp-notification"];
           if (method === "(endpoint, disabled state)") return ["excluded:mcp-off"];
           return `UNMAPPED: native method ${method}`;

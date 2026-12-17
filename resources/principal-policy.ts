@@ -1,28 +1,29 @@
 /**
- * principal-policy.ts — the one principal-policy decision every
- * authentication path takes before it lets a principal act (flair#2084).
+ * principal-policy.ts — the shared principal-policy decision, taken where an
+ * entry path calls it (flair#2084).
  *
  * The stored `Agent.kind` classifies a principal. Two kinds may act: `human`
  * and `agent`. A record with no `kind` attribute at all is a legacy record and
  * is classified `agent`, the default `Agent.post` and the admin reporters
- * apply. `surface` is the host-surface kind: a surface principal is dormant
- * and is refused on every path, whatever its `status` and whatever admin
- * fields it carries. Any other stored value (an explicit null, a non-string,
- * an unknown string) is a policy error and is refused.
+ * apply. `surface` is the host-surface kind: a surface principal is dormant,
+ * whatever admin fields it carries. A call to this policy refuses it; on a
+ * public operation the HTTP gate may instead answer such a principal as an
+ * anonymous request (resources/auth-middleware.ts). The HTTP gate refuses a
+ * deactivated principal's Ed25519-signed request as `principal_deactivated`
+ * (401) before it reads this policy. Any other stored
+ * value (an explicit null, a non-string, an unknown string) is a policy error
+ * and is refused.
  *
  * A read of the principal's record that FAILS is never an absent record: it is
  * refused with a retryable answer (503 `principal_policy_unavailable` with
  * Retry-After), distinct from the 403 a surface principal gets, and logged on
  * one line. No failure is remembered between requests: the next request reads
- * the record again. An absent record is refused unless the caller names a deliberate
- * exception (`missing: "allow"`): operator/bootstrap credentials Harper
- * itself authenticated, and an in-process assertion of an unregistered id
- * (resources/in-process.ts). An unregistered id carries no stored kind, so it
- * can never carry surface authority.
+ * the record again. An absent record is refused unless the caller passes
+ * `missing: "allow"`. An unregistered id carries no stored kind, so it can
+ * never carry surface authority.
  *
  * Dependency-free (no `harper`): the caller passes the read it already uses,
- * so the decision is testable without a server and shared by the HTTP gate,
- * the resource resolver, Presence and native MCP.
+ * so the decision is testable without a server.
  */
 
 /** The stored kind of a host-surface principal. */
@@ -95,8 +96,8 @@ export type PrincipalClass =
  * Classify one stored Agent record (or its absence). Pure: no read.
  *
  *   - null/undefined: missing;
- *   - not a plain object: malformed;
- *   - `kind` absent (no such property, or undefined): a legacy record, `agent`;
+ *   - not an object, or an array: malformed;
+ *   - any other object whose `kind` is absent (no such property, or undefined): a legacy record, `agent`;
  *   - `kind` "human" or "agent": that kind;
  *   - `kind` "surface": surface, whatever else the record holds;
  *   - anything else (null, a non-string, another string): malformed.
@@ -127,7 +128,7 @@ export type PrincipalPolicyRefusal = Error & {
 
 /**
  * The refusal for one outcome. Its `name` stays "Error", so its string form is
- * "Error: <message>", the form Harper's stream adapters send.
+ * "Error: <message>".
  */
 export function principalPolicyRefusal(reason: PrincipalPolicyRefusal["principalPolicy"]): PrincipalPolicyRefusal {
   const [code, statusCode, message] =
@@ -139,7 +140,7 @@ export function principalPolicyRefusal(reason: PrincipalPolicyRefusal["principal
   return Object.assign(new Error(message), { code, statusCode, principalPolicy: reason });
 }
 
-/** True iff `err` is a refusal this module produced. */
+/** True iff `err` is an Error whose `principalPolicy` and `code` are strings, the shape of this module's refusals. */
 export function isPrincipalPolicyRefusal(err: unknown): err is PrincipalPolicyRefusal {
   return err instanceof Error && typeof (err as any).principalPolicy === "string" && typeof (err as any).code === "string";
 }
@@ -149,7 +150,7 @@ export type PrincipalPolicyDecision =
   | { ok: false; refusal: PrincipalPolicyRefusal };
 
 export interface PrincipalPolicyOptions {
-  /** "allow" only for a deliberate exception: an operator/bootstrap credential, or an unregistered in-process assertion. */
+  /** The caller's choice for an absent record: "allow" admits it with no kind, "deny" refuses it. */
   missing: "deny" | "allow";
   /** The record the caller has already read (key or signature checked against it); when absent the policy reads it. */
   record?: unknown;
@@ -220,10 +221,10 @@ export function isRetryablePolicyRefusal(refusal: PrincipalPolicyRefusal): boole
 }
 
 /**
- * Put Retry-After on the response a thrown retryable refusal becomes: Harper
- * answers a thrown error with the request's own response headers
- * (`responseHeaders`). A context with no such headers (an in-process call, a
- * stream action) is left as it is.
+ * Best effort, for a retryable refusal: put Retry-After on the context's
+ * response headers (`responseHeaders`, which Harper answers a thrown error
+ * with) when it has them, then record the refusal on the request for
+ * answerPolicyUnavailable below. A header setter that throws ends both steps.
  */
 export function noteRetryAfter(context: unknown, refusal: PrincipalPolicyRefusal): void {
   if (!isRetryablePolicyRefusal(refusal)) return;
@@ -260,9 +261,9 @@ export function answerPolicyUnavailable<T>(request: unknown, response: T): T | R
 /**
  * A resource handler's decision that reads the principal record itself
  * (resources/agent-auth.ts annotatedCallerIsAdmin): the decision, or, when it
- * throws a policy refusal, that refusal's REST answer (principalPolicyResponse)
- * for the handler to return before doing anything else. Any other error is
- * rethrown.
+ * throws an error isPrincipalPolicyRefusal matches, that error's REST answer
+ * (principalPolicyResponse) for the handler to return before doing anything
+ * else. Any other error is rethrown.
  */
 export async function policyDecisionOrAnswer<T>(decision: Promise<T>): Promise<T | Response> {
   try {

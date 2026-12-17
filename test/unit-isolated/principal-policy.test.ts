@@ -1,13 +1,12 @@
 /**
- * The principal policy (resources/principal-policy.ts) and each entry path's
- * call to it, decided directly: the classification and its refusals
- * (`policy:*`), and one boundary test per entry path that drives the real
- * entry code (the HTTP gate, the resource resolver, Presence) with a surface
- * principal and a legacy principal of the same shape (`boundary:*`).
+ * The principal policy (resources/principal-policy.ts) and entry paths'
+ * calls to it, decided directly: the classification and its refusals
+ * (`policy:*`), and boundary tests that drive the real entry code (the HTTP
+ * gate, the resource resolver, Presence) with a surface principal, some with
+ * a legacy principal of the same shape as a control (`boundary:*`).
  *
  * `harper` is mocked the way test/unit/principal-deactivation.test.ts mocks
- * it, so whichever file's mock wins bun's process-global registry, the Agent
- * reads come from the shared agentStore.
+ * it; the Agent reads come from the shared agentStore.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import nacl from "tweetnacl";
@@ -323,7 +322,7 @@ describe("the principal policy's decision", () => {
   });
 });
 
-describe("each entry path calls the principal policy (boundary)", () => {
+describe("entry paths call the principal policy (boundary)", () => {
   const SURFACE = "surface-entry";
   const LEGACY = "legacy-entry";
   const seed = (id: string, kind: string, extra: Record<string, unknown> = {}) =>
@@ -507,7 +506,7 @@ describe("each entry path calls the principal policy (boundary)", () => {
     const n = nextCalls;
     // A non-public operation on a path the gate passes through is decided after authentication.
     await expectDormantRest(await chain(request({ url: "/OAuthToken", method: "POST", authorization: "Bearer harper.jwt.token" }), plainUser(SURFACE)), n, "harper-token");
-    // A surface principal's public operation gets 200 and no policy line.
+    // A surface principal's authenticated GET /Health, its row readable, gets the next layer's 200 and no policy line.
     expect((await chain(request({ url: "/Health", method: "GET", authorization: "Bearer harper.jwt.token" }), plainUser(SURFACE))).status).toBe(200);
     expectLayers([]);
     // A stream request on a public path is not a public operation.
@@ -520,8 +519,8 @@ describe("each entry path calls the principal policy (boundary)", () => {
     expectLayers([]);
   });
 
-  test("boundary:public-operation-answers-as-anyone", async () => {
-    // K&S D2: on public metadata a surface principal is answered as anyone is.
+  test("boundary:public-operation-signed-get-is-anonymous", async () => {
+    // A surface principal's signed GET /Health reaches the next layer as an anonymous request.
     const mw = await gate();
     const s = keyPair();
     seed(SURFACE, "surface", { publicKey: s.publicKey });
@@ -629,7 +628,7 @@ describe("subscribe admission", () => {
     expect(SUBSCRIBE_ADMISSION_LAYER).toBe("resource-subscribe");
   });
 
-  test("a presented credential that resolves to no principal is refused, never anonymous", async () => {
+  test("a request presentsCredential accepts that resolves to no principal is refused, never anonymous", async () => {
     const r = await subscribeAdmissionRefusal({ request: withAuth(), user: { username: "flair-agent" } }, deps());
     expect({ code: r?.code, status: r?.statusCode }).toEqual({ code: "principal_unresolved", status: 403 });
     // A credential the gate verified on the request counts, whatever its header.
@@ -638,7 +637,7 @@ describe("subscribe admission", () => {
 
   test("availability: a credential flair does not verify and Harper did not resolve is left to Harper's checks", async () => {
     // A stale Harper session cookie, and a co-hosted component's Basic or Bearer credential, that
-    // resolved to no Harper user: not refused here (Harper's own permission checks decide, as before).
+    // resolved to no Harper user: not refused here (Harper's own permission checks decide).
     const header = (name: string, value: string) => ({ headers: { get: (n: string) => (n === name ? value : null) } });
     expect(await subscribeAdmissionRefusal({ request: header("cookie", "h_1-hdb-session=stale") }, deps())).toBeNull();
     expect(await subscribeAdmissionRefusal({ request: header("authorization", "Basic c2libGluZzpwdw==") }, deps())).toBeNull();
@@ -663,7 +662,7 @@ describe("subscribe admission", () => {
     expect(calls).toEqual([[R, { q: 1 }, { user: { username: "a" } }]]);
     await expect((R as any).subscribe({ q: 2 }, { user: { username: "s" } })).rejects.toMatchObject({ code: "surface_principal_dormant", statusCode: 403 });
     expect(calls.length).toBe(1);
-    // An alias that inherits the admitted static is decided once and runs with its own receiver.
+    // An alias that inherits the admitted static runs with its own receiver.
     expect(await (Alias as any).subscribe({ q: 3 }, { user: { username: "a" } })).toBe("sub");
     expect(calls[1][0]).toBe(Alias);
     class Table { static tableName = "T"; static subscribe() { return null; } }
@@ -765,10 +764,10 @@ describe("availability: a failed policy read", () => {
   });
 });
 
-// One fault witness per enforcing branch whose policy read is its own: the read
-// fails, the answer is the retryable refusal (never a 500, never the dormant
-// 403), nothing past the refusing layer runs, and one line names the layer.
-describe("availability: fault witness per enforcing branch", () => {
+// Fault witnesses for the post-auth, public-operation, resolver, Presence,
+// subscribe-admission and admin-classification reads: a failed read is the
+// retryable refusal, logged under its layer.
+describe("availability: fault witnesses", () => {
   const LEGACY = "legacy-fault";
   const seed = (id: string, kind: string, extra: Record<string, unknown> = {}) =>
     agentStore.set(id, { id, kind, status: "active", publicKey: "00".repeat(32), ...extra });
@@ -791,7 +790,7 @@ describe("availability: fault witness per enforcing branch", () => {
       const n = nextCalls;
       await expectUnavailableRest(await withFailingAgentReads(() => chain(req, user)), n, layer);
     }
-    // Control: the same requests with a readable store go on.
+    // Control: the Bearer request with a readable store goes on.
     expect((await chain(request({ authorization: "Bearer harper.jwt.token" }), plainUser(LEGACY))).status).toBe(200);
     expectLayers([]);
   });
@@ -877,8 +876,8 @@ describe("availability: fault witness per enforcing branch", () => {
   });
 });
 
-// The guarded write, patch, post and table-stream boundaries keep the policy's
-// own refusal (status and code), instead of answering their own 500.
+// The guarded patch, inherited-post and owner-scoped write boundaries rethrow
+// the policy's own refusal, instead of answering their own 500.
 describe("availability: boundaries pass the policy refusal through", () => {
   test("boundary:write-policies-keep-the-policy-refusal", async () => {
     const { guardTablePatches } = await import("../../resources/table-patch-policy.ts");

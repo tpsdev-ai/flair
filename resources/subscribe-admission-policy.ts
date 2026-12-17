@@ -22,7 +22,7 @@
  * not end a subscription admitted before the change. Tables are decided by
  * guardTableSubscriptions (table-subscription-policy.ts) and are never wrapped here.
  *
- * Dependency-free (no `harper`): resources/subscribe-admission.ts binds it.
+ * No Harper import: resources/subscribe-admission.ts binds it.
  */
 import { requirePrincipalPolicy, refusePrincipal, type PrincipalPolicyRefusal } from "./principal-policy.js";
 import { harperCallContexts } from "./table-subscription-policy.js";
@@ -46,7 +46,7 @@ const ADMITTED_TARGET: unique symbol = Symbol.for("flair.subscribeAdmission.targ
 export interface SubscribeAdmissionDeps {
   /** The principal policy's read of one Agent row. */
   read: (id: string) => Promise<unknown>;
-  /** The ambient context, for a call whose arguments carry none. */
+  /** The ambient context, decided where Harper would use it for the call (harperCallContexts). */
   ambientContext: () => unknown;
   /** The shared de-elevated Harper user of TPS-Ed25519 requests: never a principal by itself. */
   sharedAgentUsername: string;
@@ -64,7 +64,7 @@ function headerOf(request: any, name: string): string {
  * (`_tpsAuthVerified`). A Basic or Bearer header, or a session cookie, that
  * Harper resolved to no user (a stale browser cookie, a co-hosted
  * component's own credential) is not one: Harper's permission checks decide
- * that request, as they did before the policy.
+ * that request.
  */
 export function presentsCredential(request: unknown): boolean {
   if (!request || typeof request !== "object") return false;
@@ -74,8 +74,8 @@ export function presentsCredential(request: unknown): boolean {
 
 /**
  * The refusal for a subscriber in `context`, or null when the policy admits it
- * or the context names no principal and presented no credential (Harper's own
- * permission checks then decide, as before).
+ * or the context names no principal and its request does not satisfy
+ * presentsCredential (Harper's own permission checks then decide).
  */
 export async function subscribeAdmissionRefusal(context: unknown, deps: SubscribeAdmissionDeps): Promise<PrincipalPolicyRefusal | null> {
   if (context === null || typeof context !== "object") return null;
@@ -85,7 +85,7 @@ export async function subscribeAdmissionRefusal(context: unknown, deps: Subscrib
     const decision = await requirePrincipalPolicy(principal, deps.read, { missing: "allow", layer: SUBSCRIBE_ADMISSION_LAYER });
     return decision.ok ? null : decision.refusal;
   };
-  // The HTTP gate's verified annotation (TPS-Ed25519, or a Basic administrator path).
+  // The HTTP gate's verified annotation (TPS-Ed25519, a Basic administrator path, or the Basic pair-bootstrap path).
   if (request && request.tpsAgent) return decide(String(request.tpsAgent));
   // The Harper user the session authenticated (Basic, an operation token, a session cookie, or an MQTT CONNECT).
   const user = (context as { user?: any }).user ?? request?.user;
@@ -105,9 +105,11 @@ function carryMarker<T extends Function>(replacement: T, inherited: Function): T
 /**
  * Replace the static subscribe() of `cls` with one that decides the principal
  * policy first (subscribeAdmissionRefusal) for every context Harper takes from
- * the call's arguments and for the context argument itself, then delegates. Idempotent per class; a subclass of an
- * admitted class gets its own replacement that delegates past the parent's, so
- * one call is decided once. Returns false for a value with no static
+ * the call's arguments (the ambient one where Harper would use it) and for an
+ * object second argument, then delegates; one call can read the policy once per
+ * context. Idempotent per class; a subclass of an admitted class gets its own
+ * replacement that delegates past the parent's, so the replacements do not
+ * nest. Returns false for a value with no static
  * subscribe() (nothing to decide) and for a table (decided by
  * guardTableSubscriptions).
  */

@@ -47,7 +47,7 @@ export interface Party {
 export interface Answer { status: number; headers: Record<string, string>; text: string }
 export interface UpgradeAnswer { status: number; close: { code: number | null; reason: string } | null }
 
-/** A fault party: a legacy principal whose policy read fails at `layer`. */
+/** A fault party: an agent principal whose policy read fails at `layer`. */
 export interface FaultSpec { name: string; layer: string }
 
 export interface BarrierFixture {
@@ -174,7 +174,7 @@ export async function startBarrierFixture(faults: readonly FaultSpec[]): Promise
     const legacy = await makeParty(`barrier-l-${sfx}`, "agent", role, `barrier-sub-l-${sfx}`);
     const faultParties: Record<string, Party> = {};
     for (const f of faults) faultParties[f.name] = await makeParty(faultIds[f.name], "agent", role, `barrier-sub-fault-party-${f.name}-${sfx}`);
-    // The fault subject maps to the legacy principal: only its Credential scan fails.
+    // The fault subject maps to the agent control: only its Credential scan fails.
     await ops({ operation: "insert", database: "flair", table: "Credential", records: [{ id: `cred-idp-fault-${sfx}`, principalId: legacy.id, kind: "idp", label: "barrier idp", status: "active", idpProvider: "barrier-idp", idpSubject: faultSubject, createdAt: now }] });
 
     const host = new URL(harper.httpURL).host;
@@ -258,7 +258,8 @@ export async function startBarrierFixture(faults: readonly FaultSpec[]): Promise
         });
         r.on("upgrade", (res, socket, head) => {
           // Harper accepts the upgrade before its HTTP chain decides, so a refusal arrives as the
-          // first close frame; none within the window means the upgrade was admitted.
+          // first close frame. `close: null` means no close frame was observed: the window
+          // elapsed, or the socket ended or errored first.
           let done = false;
           const finish = (close: UpgradeAnswer["close"]) => {
             if (done) return;
@@ -300,14 +301,14 @@ export async function startBarrierFixture(faults: readonly FaultSpec[]): Promise
 
     // Known-present and known-absent probes of the log channel: a signed read by the surface
     // principal is refused and logged (at whichever layer refuses it: the named cases decide the
-    // layer); the same read by the legacy principal logs none.
+    // layer); the same read by the agent control logs none.
     const probe = await send("GET", `/Memory/mem-${surface.id}`, headers(surface, "ed25519", "GET", `/Memory/mem-${surface.id}`));
     const got = await settledLayers(surface.id, 0, 10_000);
     if (probe.status !== 403 || got.length === 0) {
       throw new Error(`barrier fixture: the log-channel probe was not a logged refusal (answer ${probe.status} ${probe.text.slice(0, 160)}; layers ${got.join(",") || "none"})`);
     }
     const control = await send("GET", `/Memory/mem-${legacy.id}`, headers(legacy, "ed25519", "GET", `/Memory/mem-${legacy.id}`));
-    if (control.status !== 200 || layers(legacy.id).length !== 0) throw new Error(`barrier fixture: the legacy control was refused or logged (answer ${control.status} ${control.text.slice(0, 160)})`);
+    if (control.status !== 200 || layers(legacy.id).length !== 0) throw new Error(`barrier fixture: the agent control was refused or logged (answer ${control.status} ${control.text.slice(0, 160)})`);
 
     return { harper, sfx, surface, legacy, faults: faultParties, faultSubject, ops, addParty, setKind, headers, send, upgrade, mcpToken, layers, lines, settledLayers };
   } catch (err) {
