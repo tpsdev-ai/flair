@@ -19,6 +19,7 @@
  * them on both feeds over SSE and WebSocket.
  */
 import { describe, expect, test, beforeEach, mock } from "bun:test";
+import { resolve } from "node:path";
 import { FLAIR_AGENT_PERMISSION, FLAIR_AGENT_ROLE_NAME, FLAIR_AGENT_USERNAME } from "../../src/lib/flair-agent-role.ts";
 
 const READER = "reader";
@@ -88,6 +89,24 @@ mock.module("../../resources/agent-auth.ts", () => ({
 }));
 
 const { FeedMemories } = await import("../../resources/MemoryFeed.ts");
+
+// Harper's own live-subscription registry, with its logger and its user-change
+// source replaced, so a registration check uses Harper's registration
+// condition and registry count.
+const HARPER_DIST = resolve(import.meta.dir, "../../node_modules/harper/dist");
+mock.module(`${HARPER_DIST}/utility/logging/harper_logger.js`, () => ({
+  __esModule: true,
+  default: { error() {}, warn() {}, info() {}, trace() {} },
+}));
+mock.module(`${HARPER_DIST}/security/user.js`, () => ({ onUserChange() {} }));
+const { registerLiveSubscription, _liveSubscriptionCount: liveSubscriptionCount } = await import(
+  `${HARPER_DIST}/server/liveSubscriptionAuth.js`
+);
+
+/** Register `stream` as Harper registers the result of a feed's connect(). */
+function registerAsHarper(stream: any): { unregister: () => void } {
+  return registerLiveSubscription({ subscription: stream, username: READER, recheck: async () => true });
+}
 
 /**
  * Subscribe as READER and return the ids of every delivered event. In Harper's
@@ -461,6 +480,50 @@ describe("feed-delivery.lookup-failure-and-cleanup: the stream's lifecycle", () 
     aborter.abort();
     expect(await pending).toEqual({ value: undefined, done: true });
     expect(sub.closed).toBe(true);
+  });
+
+  test("a stream whose request is already aborted is returned closed, and Harper does not register it", async () => {
+    const aborter = new AbortController();
+    aborter.abort();
+    const context = signedContext();
+    context.request.signal = aborter.signal;
+    const stream = openStream(context);
+    const before = liveSubscriptionCount();
+    const registration = registerAsHarper(stream);
+    try {
+      expect(liveSubscriptionCount()).toBe(before);
+    } finally {
+      registration.unregister();
+    }
+    expect(stream.closed).toBe(true);
+    expect(lastRequest).toBeUndefined();
+    expect(await stream.next()).toEqual({ value: undefined, done: true });
+  });
+
+  test("an abort after registration and before the first event unregisters the stream", async () => {
+    for (const reading of [false, true]) {
+      const sub = drivenSubscription();
+      subscribeImpl = () => sub;
+      const aborter = new AbortController();
+      const context = signedContext();
+      context.request.signal = aborter.signal;
+      const stream = openStream(context);
+      const before = liveSubscriptionCount();
+      const registration = registerAsHarper(stream);
+      try {
+        expect(liveSubscriptionCount()).toBe(before + 1);
+        const pending = reading ? stream.next() : null;
+        if (reading) await new Promise((resolve) => setTimeout(resolve, 10));
+        aborter.abort();
+        expect(liveSubscriptionCount()).toBe(before);
+        if (pending !== null) expect(await pending).toEqual({ value: undefined, done: true });
+        sub.push(readerEvent(1));
+        expect(await stream.next()).toEqual({ value: undefined, done: true });
+        expect({ reading, subscriptionEnded: sub.closed }).toEqual({ reading, subscriptionEnded: true });
+      } finally {
+        registration.unregister();
+      }
+    }
   });
 
   test("a table subscription that arrives after end() is ended at once", async () => {

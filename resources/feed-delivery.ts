@@ -110,6 +110,8 @@ export interface FeedHandle {
 /** A feed's stream: async-iterable (it is its own iterator), with an idempotent end(). */
 export interface FeedStream<T> extends AsyncIterableIterator<T> {
   end(): void;
+  /** True once end() has run. Harper does not register a live subscription that is already closed. */
+  readonly closed: boolean;
 }
 
 /** End a table subscription: its end(), close() or return(), the first it has. */
@@ -130,8 +132,10 @@ function endSubscription(subscription: any): void {
  * stream with that error, so no later event is delivered.
  *
  * end() is idempotent: it stops delivery and ends the tracked table
- * subscription, which wakes a pending read. return() and throw() call it, as
- * does the request's abort signal when the context carries one. When the
+ * subscription, which wakes a pending read; `closed` is true from then on.
+ * return() and throw() call it, as does the request's abort signal when the
+ * context carries one (a signal already aborted ends the stream before it is
+ * returned, so it is returned closed). When the
  * stream finishes for any reason it calls its own current end(), so a wrapper
  * installed on end() runs.
  */
@@ -174,6 +178,9 @@ export function feedStream<T>(context: unknown, source: (feed: FeedHandle) => As
       stopped = true;
       signal?.removeEventListener("abort", onAbort);
       if (subscription !== null) endSubscription(subscription);
+    },
+    get closed() {
+      return stopped;
     },
     next: () => iterator.next(),
     return(value?: any) {
