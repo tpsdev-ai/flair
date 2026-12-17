@@ -26,6 +26,7 @@ import {
 } from "../lib/instance-credential-send.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
+import { describeAgentKind } from "../lib/principal-kind.js";
 import { SOUL_SCOPE_FIELDS_REFUSAL, suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
 import * as render from "../render.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -234,6 +235,16 @@ addAdminPassOptions(
     // or any key file is written, and before any `fetch` call made by the command action.
     if (!isValidAgentId(agentId)) {
       console.error(`Error: ${invalidAgentIdMessage(agentId)}`);
+      process.exit(1);
+    }
+    // flair#2084 — import registers an agent principal: an exported kind other
+    // than absent or "agent" is refused here, before any key is prepared.
+    const exportedKind: unknown = data.agent?.kind;
+    if (exportedKind !== undefined && exportedKind !== "agent") {
+      console.error(
+        `Error: agent '${agentId}' was exported with kind ${describeAgentKind(exportedKind)}; import registers only an agent principal (kind absent or "agent"). ` +
+        `For a human principal, use \`flair principal add ${agentId} --kind human\`.`,
+      );
       process.exit(1);
     }
 

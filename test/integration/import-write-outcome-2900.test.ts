@@ -382,3 +382,55 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
     expect(await soulRow(soulId)).toBeUndefined();
   }, 300_000);
 });
+// flair#2084: import registers an agent principal, so an exported kind
+// other than absent or "agent" is refused with exit 1 before any key file is
+// prepared and before any request; an absent exported kind still registers.
+describe("flair#2084 — import accepts only an absent or \"agent\" exported kind", () => {
+  const agentRow = async (id: string): Promise<any> =>
+    (await op({ operation: "search_by_id", database: "flair", table: "Agent", ids: [id], get_attributes: ["*"] }))[0];
+  const exportWith = (agent: string, kind?: string) => writeExport(`${agent}.json`, {
+    agent: { id: agent, name: agent, role: "agent", createdAt: CREATED_AT, ...(kind === undefined ? {} : { kind }) },
+  });
+
+  for (const [name, kind] of [["import:reject-surface-before-keys", "surface"], ["import:reject-human-export", "human"]] as const) {
+    test(name, async () => {
+      const agent = `import-kind-${kind}-r`;
+      const home = tempDir("flair-2084-import-home-");
+      const result = await importFile(exportWith(agent, kind), home);
+      expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
+      expect(result.stderr).toContain(`agent '${agent}' was exported with kind "${kind}"`);
+      expect(result.stderr).toContain(`flair principal add ${agent} --kind human`);
+      expect(result.stdout).not.toContain("Importing agent");
+      expect(existsSync(join(home, "keys")), "a keys directory was prepared").toBe(false);
+      expect(await agentRow(agent), "a refused import registered the agent").toBeUndefined();
+    }, 300_000);
+  }
+
+  // A structured exported kind is described without its own coercion: an
+  // array is not an empty string, and an object whose toString is not a
+  // function does not throw before the guidance is printed.
+  test("import:reject-malformed-kind-before-keys", async () => {
+    for (const [suffix, kind, shown] of [["array", [], "an array"], ["object", { toString: "x" }, "an object"]] as const) {
+      const agent = `import-kind-${suffix}-r`;
+      const home = tempDir("flair-2084-import-home-");
+      const path = writeExport(`${agent}.json`, { agent: { id: agent, name: agent, role: "agent", createdAt: CREATED_AT, kind } });
+      const result = await importFile(path, home);
+      expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
+      expect(result.stderr).toContain(`agent '${agent}' was exported with kind ${shown};`);
+      expect(result.stderr).toContain(`flair principal add ${agent} --kind human`);
+      expect(result.stdout).not.toContain("Importing agent");
+      expect(existsSync(join(home, "keys")), "a keys directory was prepared").toBe(false);
+      expect(await agentRow(agent), "a refused import registered the agent").toBeUndefined();
+    }
+  }, 300_000);
+
+  test("import:register-legacy-agent", async () => {
+    const agent = "import-kind-absent-c";
+    const home = tempDir("flair-2084-import-home-");
+    const result = await importFile(exportWith(agent), home);
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain(`Importing agent '${agent}'`);
+    expect(existsSync(join(home, "keys")), "the keys directory was prepared").toBe(true);
+    expect(await agentRow(agent)).toMatchObject({ id: agent });
+  }, 300_000);
+});

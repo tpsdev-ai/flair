@@ -10,6 +10,8 @@ let staged = new Map<string, any>();
 let souls = new Map<string, any>();
 let memories = new Map<string, any>();
 let beforeCommit: () => Promise<void>;
+// Calls of the template content check, which reads Memory and MemoryCandidate.
+let contentChecks = 0;
 
 mock.module("harper", () => ({
   Resource: class {},
@@ -35,7 +37,7 @@ mock.module("harper", () => ({
 }));
 mock.module("../../resources/soul-write-policy.ts", () => ({
   authorizeSoulWrite: async () => ({ auth: { kind: "internal" }, source: "internal", denied: null }),
-  refuseSoulWriteContent: async () => null,
+  refuseSoulWriteContent: async () => { contentChecks += 1; return null; },
   soulProvenance: () => "{}",
 }));
 mock.module("../../resources/bm25-index-service.ts", () => ({ noteMemoryUpsert: () => {} }));
@@ -59,6 +61,7 @@ beforeEach(() => {
   staged = new Map();
   souls = new Map();
   memories = new Map();
+  contentChecks = 0;
   _resetLocalInstanceIdCacheForTests();
 });
 
@@ -87,3 +90,18 @@ for (const refused of [false, true]) {
     expect(await isAdmin("seeded-admin")).toBe(true);
   });
 }
+
+// flair#2084: a stored principal whose kind may not act is refused before the
+// seed's template is checked, so none of the template's Memory and
+// MemoryCandidate reads runs, and nothing is staged.
+test("agent-seed:stored-refusal-precedes-template-reads", async () => {
+  beforeCommit = async () => {};
+  agents.set("dormant", { id: "dormant", name: "dormant", kind: "surface", publicKey: "pk", createdAt: "2026-01-01T00:00:00.000Z" });
+  const resource: any = new (AgentSeed as any)();
+  resource.getContext = () => ({});
+  const result = await resource.post({ agentId: "dormant", kind: "service", soulTemplate: { role: "a role" } });
+  expect(result.status).toBe(403);
+  expect((await result.json()).error).toBe("surface_principal_dormant");
+  expect(contentChecks).toBe(0);
+  expect([staged.size, souls.size, memories.size]).toEqual([0, 0, 0]);
+});

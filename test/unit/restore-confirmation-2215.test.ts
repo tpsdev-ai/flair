@@ -158,9 +158,9 @@ describe("restore confirms archived IDs (#2215)", () => {
     ]);
     expect(result.calls.filter(call => call.method === "DELETE")).toHaveLength(4);
     expect(result.calls.filter(call => call.method === "PUT")).toHaveLength(6);
-    // The six per-record verification reads; the replace preflight's listing
-    // reads are not per-record.
-    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(6);
+    // The six per-record verification reads, plus the replace preflight's
+    // read of each archived Agent's live row (flair#2084); the listing reads are not per-record.
+    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(8);
   });
 
   for (const method of ["DELETE", "PUT", "GET"]) {
@@ -188,10 +188,29 @@ describe("restore confirms archived IDs (#2215)", () => {
     const result = await run([{ method: "DELETE", path: memoryPath, status: 404 }], archive, ["--replace"]);
     expect(result.exitCode).toBe(0);
     expect(result.calls.filter(call => call.method === "DELETE")).toHaveLength(4);
-    // The six per-record verification reads; the replace preflight's listing
-    // reads are not per-record.
-    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(6);
+    // The six per-record verification reads, plus the replace preflight's
+    // read of each archived Agent's live row (flair#2084); the listing reads are not per-record.
+    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(8);
   });
+
+  // flair#2084: the replace preflight classifies the live row only when the
+  // read answered this Agent's row object; any other answer stops it before a
+  // delete. The fault is on the second archived Agent.
+  for (const [name, fault] of [
+    ["restore-replace:reject-empty-live-agent", { raw: "" }],
+    ["restore-replace:reject-wrong-live-id", { body: { id: "flint", name: "flint" } }],
+    // A failed read stops it too, even when its body is this Agent's row; only 404 continues.
+    ["restore-replace:reject-failed-live-read", { status: 503, body: { id: "kern", name: "kern" } }],
+    ["restore-replace:reject-thrown-live-read", { error: "read disconnected" }],
+  ] as const) {
+    test(name, async () => {
+      const result = await run([{ method: "GET", path: "/Agent/kern", ...fault }], archive, ["--replace"]);
+      expect(result.exitCode).toBe(1);
+      refused(result, "Agent kern", "the replace stopped before any delete");
+      expect(result.calls.filter(call => call.method === "DELETE" || call.method === "PUT")).toEqual([]);
+      expect(result.calls.filter(call => call.method === "GET" && call.path === "/Agent/flint")).toHaveLength(1);
+    });
+  }
 
   test("dry run sends no requests", async () => {
     const result = await run([], archive, ["--dry-run"]);

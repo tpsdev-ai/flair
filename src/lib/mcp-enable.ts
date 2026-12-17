@@ -149,6 +149,7 @@ import yaml from "js-yaml";
 import { resolveHome } from "./home.js";
 import { writeConfirmed } from "./instance-identity-row.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./agent-id-rule.js";
+import { invalidAgentKindMessage, isAgentKindInput } from "./principal-kind.js";
 import { credentialMapsPrincipal, credentialPrincipalId } from "./credential-status-rule.js";
 import { agentHomeEndpoint, resolveTargetInstanceId } from "./agent-home.js";
 import { defaultReadProcessCmdline, defaultReadProcessCwd } from "./upgrade-exec-path.js";
@@ -1384,6 +1385,11 @@ export async function provisionIdpIdentityMapping(
   // resource's own guard never runs on it.
   if (!isValidAgentId(params.principal)) {
     throw new Error(`Identity mapping: ${invalidAgentIdMessage(params.principal)}`);
+  }
+  // flair#2084 — the kind a created principal is given, checked before any
+  // read or write, independently of enableMcp's own check.
+  if (!isAgentKindInput(params.principalKind)) {
+    throw new Error(`Identity mapping: ${invalidAgentKindMessage(params.principalKind)}`);
   }
 
   // Ensure the principal Agent exists.
@@ -2659,6 +2665,7 @@ export async function captureBootDiscriminator(
 
 export type EnableStepName =
   | "principal-id-check"
+  | "principal-kind-check"
   | "local-origin-check"
   | "target-shape-check"
   | "issuer-origin-check"
@@ -2832,6 +2839,14 @@ export async function enableMcp(params: EnableMcpParams, deps: EnableMcpDeps = {
     const message = `principal: ${invalidAgentIdMessage(principal)} Nothing was changed.`;
     push(false, message);
     return { ok: false, dryRun, refused: { reason: "invalid", message }, steps, failedStep: "principal-id-check" };
+  }
+  // flair#2084 — the principal kind is checked at the same point: before the
+  // dry run reports success and before any secrets are staged or pushed.
+  if (!isAgentKindInput(params.principalKind)) {
+    currentStep = "principal-kind-check";
+    const message = `principal kind: ${invalidAgentKindMessage(params.principalKind)} Nothing was changed.`;
+    push(false, message);
+    return { ok: false, dryRun, refused: { reason: "invalid", message }, steps, failedStep: "principal-kind-check" };
   }
 
   const fabricTarget = isFabricTarget(params.instance, params.fabric);

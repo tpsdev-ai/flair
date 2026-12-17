@@ -6,12 +6,13 @@
  * (no require(), #1653). Compiled strictly via tsconfig.check.src.json.
  */
 import { Command } from "commander";
-import { addAdminPassOptions, adminPassSource, resolveAdminUser } from "../lib/auth-resolve.js";
+import { addAdminPassOptions, adminPassSource, ApiHttpError, resolveAdminUser } from "../lib/auth-resolve.js";
 import { endCommandOnRefusal, instanceTerminalRestFetcher, instanceTerminalRestRequest, type InstanceCredential } from "../lib/instance-credential-send.js";
 import { readBackupArtifact } from "../lib/backup-artifact.js";
 import { loadApprovedArchive } from "../lib/backup-approval-store.js";
 import type { RestoreArchive } from "../lib/restore-archive.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
+import { invalidAgentKindMessage, isAgentKindInput, storedAgentKindRefusal } from "../lib/principal-kind.js";
 import { comparePreservedFields } from "../lib/restore-verify.js";
 import { refuseSkillAssignmentWrite, skillSourceIsFilesystemPath } from "../lib/skill-assignment-preflight.js";
 import { suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
@@ -111,6 +112,17 @@ addAdminPassOptions(
     }
 
     const { agents, memories, souls } = archive;
+    // flair#2084 — an archived Agent may carry only an absent, "agent" or
+    // "human" kind. Checked for every row in every mode, dry run included,
+    // before any request.
+    const archivedKindRefusals = agents.filter((row) => !isAgentKindInput(row.kind));
+    if (archivedKindRefusals.length > 0) {
+      for (const row of archivedKindRefusals) {
+        console.error(`Error: Agent ${row.id} (agent ${row.id}): ${invalidAgentKindMessage(row.kind)} Edit that row in the archive, then re-run; no rows were changed.`);
+      }
+      process.exitCode = 1;
+      return;
+    }
     const collections = [
       { name: "Agent", rows: agents },
       { name: "Soul", rows: souls },
@@ -360,6 +372,35 @@ addAdminPassOptions(
         for (const refusal of refusals) console.error(refusal);
         process.exitCode = 1;
         return;
+      }
+
+      // flair#2084 — the deletes below run before the Agent PUTs, so each
+      // archived Agent's live row is read first: a read that fails or does not
+      // answer this Agent's row object (an object whose id is this Agent's), or
+      // a stored kind that may not act, stops the replace before any delete. A
+      // missing row (404) keeps the Agent PUT's own answer.
+      for (const agent of agents) {
+        const where = `Agent ${agent.id} (agent ${agent.id})`;
+        let live: unknown;
+        try {
+          live = await preflightCall("GET", `/Agent/${encodeRecordId(agent.id)}`);
+        } catch (err: any) {
+          if (err instanceof ApiHttpError && err.status === 404) continue;
+          console.error(`Error: ${where}: the live row could not be read (${err?.message ?? String(err)}); the replace stopped before any delete. No rows were deleted.`);
+          process.exitCode = 1;
+          return;
+        }
+        if (live === null || typeof live !== "object" || Array.isArray(live) || (live as { id?: unknown }).id !== agent.id) {
+          console.error(`Error: ${where}: the live row read did not answer this Agent's row; the replace stopped before any delete. No rows were deleted.`);
+          process.exitCode = 1;
+          return;
+        }
+        const refusal = storedAgentKindRefusal((live as { kind?: unknown }).kind);
+        if (refusal !== null) {
+          console.error(`Error: ${where}: the live row's stored kind may not act (${refusal}); the replace stopped before any delete. No rows were deleted.`);
+          process.exitCode = 1;
+          return;
+        }
       }
 
       if (dryRun) {

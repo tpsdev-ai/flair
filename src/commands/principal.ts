@@ -37,6 +37,7 @@ import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, resolveTarg
 import { fetchErrorLabel, redactUrl } from "./federation.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
+import { invalidAgentKindMessage, isActingPrincipalKind } from "../lib/principal-kind.js";
 import { isPrincipalDeactivated } from "../lib/principal-status.js";
 import {
   linkPrincipalMapping,
@@ -281,6 +282,12 @@ export function register(program: Command): void {
         console.error(`Error: ${invalidAgentIdMessage(id)}`);
         process.exit(1);
       }
+      // flair#2084 — the kind is "agent" or "human", checked before any key
+      // file is written or any insert is attempted.
+      if (!isActingPrincipalKind(opts.kind ?? "agent")) {
+        console.error(`Error: ${invalidAgentKindMessage(opts.kind)}`);
+        process.exit(1);
+      }
       // flair#2474 — pair the ops port and the HTTP port. `principal add` reads
       // the stored home through the ops API and sends its guarded write-back to
       // the Agent RESOURCE on the HTTP port; resolving the two INDEPENDENTLY
@@ -454,6 +461,9 @@ export function register(program: Command): void {
           const body = (await writeBackRes.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
           if (body?.error === AGENT_HOME_IMMUTABLE_ERROR) {
             console.error(`Error: ${typeof body.message === "string" && body.message.length > 0 ? body.message : AGENT_HOME_IMMUTABLE_ERROR}`);
+          } else if (body?.error === "surface_principal_dormant" || body?.error === "principal_policy_invalid") {
+            // flair#2084 — the resource refused the write-back: the stored principal's kind may not act.
+            console.error(`Error: principal '${id}' was not changed (${body.error}): ${typeof body.message === "string" ? body.message : ""}`);
           } else if (body?.error === AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR) {
             console.error(
               `Error: the write-back for principal '${id}' was refused: could not confirm a stored agent row, so it was not changed and not re-created. Re-run 'flair principal add ${id}' to create it afresh.`,

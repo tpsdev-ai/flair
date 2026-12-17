@@ -143,3 +143,64 @@ describe("flair#2696 — an in-process Agent PUT with no URL target names its ro
     expect(await rowIn(id), "a refused in-process PUT wrote a row").toBeNull();
   }, 60_000);
 });
+
+// flair#2084: the in-process routes into the Agent resource refuse a kind
+// that may not act. The facade's raw provisioning call posts the record (400 in
+// its unwrapped result); an unbound in-process PUT throws the handler's typed
+// refusal, which the fixture's run() surfaces as `statusCode` and `code`.
+describe("flair#2084 — the in-process Agent writes refuse a kind that may not act", () => {
+  async function facadePut(record: Record<string, unknown>): Promise<{ ok: boolean; value?: any; error?: string }> {
+    const res = await fetch(`${harper.httpURL}/AgentFleet/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: basicAuth() },
+      body: JSON.stringify({ op: "facadeInternalAgentPut", record }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    const text = await res.text();
+    expect(res.status, `AgentFleet answered ${res.status}: ${text.slice(0, 300)}`).toBe(200);
+    return JSON.parse(text);
+  }
+  const seeded = (id: string, extra: Record<string, unknown> = {}) => ops({
+    operation: "insert", database: "flair", table: "Agent",
+    records: [{ id, name: id, role: "agent", admin: false, status: "active", displayName: "stored", publicKey: `pk-${id}`, createdAt: "2026-01-02T03:04:05.000Z", ...extra }],
+  });
+
+  test("internal-agent-put:reject-surface", async () => {
+    const id = `inproc2084-facade-r-${randomUUID().slice(0, 8)}`;
+    const result = await facadePut({ id, name: id, publicKey: "pending", kind: "surface" });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(result.value?.status, JSON.stringify(result)).toBe(400);
+    expect(result.value?.error).toBe("invalid_agent_kind");
+    expect(await rowIn(id), "a refused facade put wrote a row").toBeNull();
+  }, 60_000);
+
+  test("internal-agent-put:create-agent", async () => {
+    const id = `inproc2084-facade-c-${randomUUID().slice(0, 8)}`;
+    const result = await facadePut({ id, name: id, publicKey: "pending", kind: "agent" });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(result.value?.error, JSON.stringify(result)).toBeUndefined();
+    expect((await rowIn(id))?.kind).toBe("agent");
+  }, 60_000);
+
+  test("inproc-agent-put:reject-surface-target", async () => {
+    const id = `inproc2084-put-r-${randomUUID().slice(0, 8)}`;
+    await seeded(id, { kind: "surface" });
+    const result = await putInProcess({ id, name: id, role: "agent", status: "active", displayName: "inproc-put", kind: "human" });
+    expect(result.ok, JSON.stringify(result)).toBe(false);
+    expect((result as any).statusCode, JSON.stringify(result)).toBe(403);
+    expect((result as any).code).toBe("surface_principal_dormant");
+    const row = await rowIn(id);
+    expect(row?.kind).toBe("surface");
+    expect(row?.displayName).toBe("stored");
+  }, 60_000);
+
+  test("inproc-agent-put:replace-human", async () => {
+    const id = `inproc2084-put-c-${randomUUID().slice(0, 8)}`;
+    await seeded(id, { kind: "human" });
+    const result = await putInProcess({ id, name: id, role: "agent", status: "active", displayName: "inproc-put", kind: "human" });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    const row = await rowIn(id);
+    expect(row?.kind).toBe("human");
+    expect(row?.displayName).toBe("inproc-put");
+  }, 60_000);
+});

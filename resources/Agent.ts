@@ -8,6 +8,60 @@ import { AGENT_ID_ERROR, invalidAgentIdMessage, isValidAgentId } from "../src/li
 import { AGENT_HOME_STAMP_FIELD, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR, isForeignAgentHome, isHomeLessAgentRow, isSyncOriginatedAgentRow, pickPrincipalWriteBackFields } from "../src/lib/agent-home-fields.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
+import { INVALID_AGENT_KIND, invalidAgentKindMessage, isAgentKindInput } from "../src/lib/principal-kind.js";
+import { classifyPrincipalRecord, refusePrincipal } from "./principal-policy.js";
+
+/**
+ * A refused Agent kind write (flair#2084): an Error carrying the HTTP status
+ * and the reason code. The guards below THROW it. post() and patch() answer it
+ * as a JSON `{error, message}` Response. put() lets it propagate to Harper,
+ * which answers a REST PUT and a collection PUT with its status and refuses a
+ * retained MQTT publish with it.
+ */
+class AgentWriteRefusal extends Error {
+  constructor(readonly code: string, readonly statusCode: number, message: string) {
+    super(message);
+    this.name = "AgentWriteRefusal";
+  }
+
+  response(): Response {
+    return new Response(JSON.stringify({ error: this.code, message: this.message }), {
+      status: this.statusCode, headers: { "content-type": "application/json" },
+    });
+  }
+}
+
+/** Throws a 400 `invalid_agent_kind` when the body supplies a kind other than absent, "agent" or "human". */
+function requireAgentKindInput(content: any): void {
+  if (content == null || typeof content !== "object") return;
+  if (!isAgentKindInput(content.kind)) {
+    throw new AgentWriteRefusal(INVALID_AGENT_KIND, 400, invalidAgentKindMessage(content.kind));
+  }
+}
+
+/**
+ * Throws the principal policy's 403 (`surface_principal_dormant` or
+ * `principal_policy_invalid`) when a stored Agent row's kind may not act. An
+ * absent row is the caller's decision.
+ */
+function requireWritableAgentRow(id: unknown, row: unknown, layer: string): void {
+  if (row == null) return;
+  const cls = classifyPrincipalRecord(row);
+  if (cls.allowed) return;
+  const refusal = refusePrincipal(String(id), layer, cls.reason);
+  throw new AgentWriteRefusal(refusal.code, refusal.statusCode, refusal.message);
+}
+
+/** A guard's refusal as its Response, for a write path that answers rather than throws (post, patch). */
+function guardDenial(guard: () => void): Response | null {
+  try {
+    guard();
+    return null;
+  } catch (err) {
+    if (err instanceof AgentWriteRefusal) return err.response();
+    throw err;
+  }
+}
 
 /** The resource's URL-bound target id (`getId()`), or null when it has none
  *  (an in-process call on a collection resource) or the id is not a scalar. */
@@ -112,6 +166,10 @@ export class Agent extends (databases as any).flair.Agent {
     // written. A create must never store an id AgentSeed would refuse.
     const idDenial = agentIdDenial(writeTargetId(this, content));
     if (idDenial) return idDenial;
+
+    // flair#2084 — a supplied kind is checked before it is defaulted below.
+    const kindDenial = guardDenial(() => requireAgentKindInput(content));
+    if (kindDenial) return kindDenial;
 
     const now = new Date().toISOString();
 
@@ -276,7 +334,11 @@ export class Agent extends (databases as any).flair.Agent {
     // Agent PUT does not create one. 404 is the repo's "not found / use the
     // other route" status (resources/table-patch-policy.ts, resources/Memory.ts's
     // reindex_row_not_found), and the message names POST /AgentSeed, a creation
-    // path.
+    // path. flair#2084 — at both missing-row exits (this read and the
+    // re-read's "gone"), a supplied kind other than "agent", "human" or absent
+    // is refused first, and thrown: a returned Response is acknowledged as a
+    // success on a retained MQTT publish and counted as a written element of a
+    // collection PUT.
     const requiresExisting = () => new Response(JSON.stringify({
       error: "agent_put_requires_existing",
       message: "an Agent PUT updates an existing agent; to create an agent, use POST /AgentSeed",
@@ -286,7 +348,10 @@ export class Agent extends (databases as any).flair.Agent {
     // a failed read refuses the write, and a missing row is refused.
     const resolvedOriginRow = await resolveStoredRow(this, "Agent", content, () => super.get());
     if (resolvedOriginRow.denial) return resolvedOriginRow.denial;
-    if (!resolvedOriginRow.row) return requiresExisting();
+    if (!resolvedOriginRow.row) {
+      requireAgentKindInput(content);
+      return requiresExisting();
+    }
 
     // Test-only: inert unless the fault-injection env opt-in is set and armed.
     // Holds the PUT after the stored-row read above, before the owned
@@ -314,8 +379,15 @@ export class Agent extends (databases as any).flair.Agent {
     const outcome = await withOwnedTransaction((this as any).getContext?.(), async (c: unknown) => {
       const current = await resolveStoredRow(this, "Agent", content, () => super.get(), c);
       if (current.denial) return { kind: "denied" as const, denial: current.denial };
+      if (!current.row) requireAgentKindInput(content);
       const stored = current.row;
       if (!stored) return { kind: "gone" as const };
+      // flair#2084 — a stored row whose kind may not act is not replaced, and
+      // that 403 answers whatever the body supplies; a supplied kind is checked
+      // after it. Both throw: a returned Response would be acknowledged as a
+      // success on a retained MQTT publish.
+      requireWritableAgentRow(stored.id, stored, "agent-put");
+      requireAgentKindInput(content);
 
       content.updatedAt = new Date().toISOString();
 
@@ -447,6 +519,13 @@ export class Agent extends (databases as any).flair.Agent {
       // a body `id`. See resources/originator-instance.ts.
       const resolvedOriginRow = await resolveStoredRow(this, "Agent", content, () => super.get());
       if (resolvedOriginRow.denial) return resolvedOriginRow.denial;
+      // flair#2084 — a stored row whose kind may not act is not modified, and
+      // that 403 answers whatever the body supplies; a supplied kind is checked
+      // after it, before any write.
+      const targetDenial = guardDenial(() => requireWritableAgentRow(resolvedOriginRow.row?.id, resolvedOriginRow.row, "agent-patch"));
+      if (targetDenial) return targetDenial;
+      const kindDenial = guardDenial(() => requireAgentKindInput(content));
+      if (kindDenial) return kindDenial;
       await applyOriginatorInstanceId(content, resolvedOriginRow.row);
       applyFederationBookkeeping(content, resolvedOriginRow.row);
       content.updatedAt = new Date().toISOString();
@@ -543,6 +622,10 @@ export class Agent extends (databases as any).flair.Agent {
         // The row as this call OWNS it — a scope the request's snapshot does not pin.
         const stored = await readRow(c);
         if (stored === null) return { kind: "no-row" as const };
+        // flair#2084 — a row whose kind may not act is refused before staging,
+        // whatever the body supplies; a supplied kind is checked after it.
+        requireWritableAgentRow(id, stored, "agent-home-stamp");
+        requireAgentKindInput(content);
         if (!eligible(stored)) return { kind: "ineligible" as const };
         if (!table || typeof table.update !== "function") return { kind: "no-row" as const };
         // STAGE the write of the home and updatedAt in this transaction's own scope.
@@ -560,11 +643,14 @@ export class Agent extends (databases as any).flair.Agent {
         // transaction: the staged write is discarded and the caller is told.
         const committed = await readRow({});
         if (committed === null) throw new AgentHomeStampAborted("no-row");
+        // flair#2084 — a committed row whose kind may not act aborts the staged stamp.
+        requireWritableAgentRow(id, committed, "agent-home-stamp");
         if (!eligible(committed)) throw new AgentHomeStampAborted("ineligible");
         return { kind: "applied" as const };
       });
     } catch (err) {
       if (err instanceof AgentHomeStampAborted) return err.reason === "no-row" ? noRow() : ineligible();
+      if (err instanceof AgentWriteRefusal) return err.response();
       throw err;
     }
 
@@ -640,6 +726,10 @@ export class Agent extends (databases as any).flair.Agent {
         // Refuse an ABSENT row BEFORE staging: `table.update` would CREATE it, and
         // this write-back must not re-create a row this read finds absent.
         if (storedRow === null) return { kind: "no-row" as const };
+        // flair#2084 — a row whose kind may not act is refused before staging,
+        // whatever the body supplies; a supplied kind is checked after it.
+        requireWritableAgentRow(id, storedRow, "agent-principal-write-back");
+        requireAgentKindInput(content);
         if (isForeignAgentHome(storedRow, home)) return { kind: "refused" as const };
         // STAGE the write-back in this transaction's own scope.
         await table.update(id, body, c);
@@ -651,11 +741,14 @@ export class Agent extends (databases as any).flair.Agent {
         const committed = await table.get(id, {});
         const committedRow = committed && typeof committed === "object" && !(committed instanceof Response) ? committed : null;
         if (committedRow === null) throw new PrincipalWriteBackAborted("no-row");
+        // flair#2084 — a committed row whose kind may not act aborts the staged write.
+        requireWritableAgentRow(id, committedRow, "agent-principal-write-back");
         if (isForeignAgentHome(committedRow, home)) throw new PrincipalWriteBackAborted("foreign");
         return { kind: "applied" as const };
       });
     } catch (err) {
       if (err instanceof PrincipalWriteBackAborted) return err.reason === "no-row" ? noRow() : immutable();
+      if (err instanceof AgentWriteRefusal) return err.response();
       throw err;
     }
 

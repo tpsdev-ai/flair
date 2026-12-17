@@ -665,6 +665,51 @@ for (const config of HARPERS) {
       cases("flair-agent");
     });
 
+    // flair#2084: an administrator's retained Agent PUBLISH over WebSocket
+    // reaches the Agent resource's put(); its kind guard throws, so a stored
+    // row whose kind may not act is refused with PUBACK 0x87 (a returned
+    // Response would be acknowledged as a success).
+    // A supplied kind that may not act is refused by the same PUT's input
+    // guard (HTTP 400), which Harper answers as PUBACK 0x80. With both kinds
+    // disallowed, the stored row's 403 answers first (PUBACK 0x87).
+    for (const [name, storedKind, suppliedKind, expected] of [
+      ["mqtt-agent-put:reject-surface", "surface", "human", MQTT_REASON.NOT_AUTHORIZED],
+      ["mqtt-agent-put:stored-refusal-precedes-input", "surface", "service", MQTT_REASON.NOT_AUTHORIZED],
+      ["mqtt-agent-put:reject-supplied-surface-kind", "human", "surface", MQTT_REASON.UNSPECIFIED_ERROR],
+      ["mqtt-agent-put:replace-human", "human", "human", MQTT_REASON.SUCCESS],
+    ] as const) {
+      test(name, async () => {
+        const id = `tmq-${tag}-kind-${storedKind}-${suppliedKind}-${randomUUID().slice(0, 8)}`;
+        await adminInsert("Agent", { id, name: id, role: "agent", status: "active", displayName: "stored", kind: storedKind, publicKey: `pk-${id}`, createdAt: now() });
+        const { client: admin } = await mqttAs("basic");
+        const outcome = await admin.publishDetailed(`Agent/${id}`, { id, name: id, role: "agent", status: "active", displayName: "retained", kind: suppliedKind, publicKey: `pk-${id}`, createdAt: now() }, { retain: true });
+        expect(outcome.kind, JSON.stringify(outcome)).toBe("answered");
+        expect(outcome.kind === "answered" ? outcome.value.code : outcome.kind, JSON.stringify(outcome)).toBe(expected);
+        const res = await adminOp({ operation: "search_by_value", database: "flair", table: "Agent", search_attribute: "id", search_value: id, get_attributes: ["*"] });
+        const row = (await res.json())[0];
+        if (expected === MQTT_REASON.SUCCESS) {
+          expect(row.kind).toBe("human");
+          expect(row.displayName, "the retained PUBLISH did not replace the row").toBe("retained");
+        } else {
+          expect(row.kind).toBe(storedKind);
+          expect(row.displayName, "the refused retained PUBLISH changed the row").toBe("stored");
+        }
+      }, 60_000);
+    }
+
+    // With no stored row, a supplied kind that may not act is still refused
+    // (PUBACK 0x80) rather than answered with the PUT's ordinary 404, which a
+    // retained PUBLISH would acknowledge as a success. No row is created.
+    test("mqtt-agent-put:reject-invalid-kind-on-missing-target", async () => {
+      const id = `tmq-${tag}-kind-missing-${randomUUID().slice(0, 8)}`;
+      const { client: admin } = await mqttAs("basic");
+      const outcome = await admin.publishDetailed(`Agent/${id}`, { id, name: id, role: "agent", status: "active", displayName: "retained", kind: "surface", publicKey: `pk-${id}`, createdAt: now() }, { retain: true });
+      expect(outcome.kind, JSON.stringify(outcome)).toBe("answered");
+      expect(outcome.kind === "answered" ? outcome.value.code : outcome.kind, JSON.stringify(outcome)).toBe(MQTT_REASON.UNSPECIFIED_ERROR);
+      const res = await adminOp({ operation: "search_by_value", database: "flair", table: "Agent", search_attribute: "id", search_value: id, get_attributes: ["*"] });
+      expect(await res.json()).toEqual([]);
+    }, 60_000);
+
     test("(e) MQTT on a TCP listener (no HTTP request): SUBSCRIBE, PUBLISH, retained PUBLISH and retained delete are refused for an administrator's CONNECT credentials, a non-admin Harper user and an unauthenticated session; the rows are unchanged", async () => {
       // Turn on a TCP listener on an ephemeral port through the operations API
       // and restart the worker threads, as an operator would.

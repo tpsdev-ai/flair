@@ -623,6 +623,10 @@ export class AgentFleet extends Resource {
           const h = await collectionResource(flair("Agent"), internalContext());
           return h.put(body.record);
         });
+      case "facadeInternalAgentPut":
+        // flair#2084 — the facade's raw Agent provisioning call, which posts
+        // the whole record through the Agent resource.
+        return run(() => new Flair(server).internal.agentTable.put(body.record));
       case "seedAgent":
         // flair#2696 — AgentSeed called in-process through a collection
         // resource. `marker: true` uses internalContext() (the deliberate

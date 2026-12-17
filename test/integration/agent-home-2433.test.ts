@@ -168,9 +168,9 @@ function runDoctor(): Promise<{ code: number | null; stdout: string; stderr: str
 }
 
 /** Run `flair principal add <id>` as a real subprocess, with an isolated HOME. */
-function runPrincipalAdd(id: string, opsPortArg: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runPrincipalAdd(id: string, opsPortArg: string, extra: string[] = []): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const args = ["principal", "add", id, "--ops-port", opsPortArg, "--port", new URL(harper.httpURL).port, "--keys-dir", join(cliHome, "keys"), "--admin-pass", ADMIN_PASS];
+    const args = ["principal", "add", id, "--ops-port", opsPortArg, "--port", new URL(harper.httpURL).port, "--keys-dir", join(cliHome, "keys"), "--admin-pass", ADMIN_PASS, ...extra];
     const startedAt = Date.now();
     const env = { ...process.env, HOME: cliHome, FLAIR_TOKEN: "", NO_COLOR: "1" };
     const child = spawn(nodeBin({ env }), [CLI, ...args], {
@@ -803,5 +803,270 @@ describe("flair#2473 — the guarded principal write-back cannot change a stored
     expect(result.raw).toContain(AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR);
     expect(result.raw).toContain("could not confirm a stored agent row");
     expect(await rowIn("Agent", id), "the staged write-back re-created the deleted row").toBeNull();
+  }, 60_000);
+});
+
+// flair#2084: the PATCH paths (ordinary, principal write-back, home stamp)
+// and `flair principal add` refuse a supplied kind other than "agent", "human"
+// or absent, and a stored row whose kind may not act.
+describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind that may not act", () => {
+  const k = `${sfx}-k`;
+  const insertAgent = (id: string, extra: Record<string, unknown> = {}) => ops({
+    operation: "insert",
+    table: "Agent",
+    records: [{ id, name: id, role: "agent", admin: false, status: "active", displayName: "stored", publicKey: `pk-${id}`, createdAt: new Date().toISOString(), ...extra }],
+  });
+  const keyFile = (id: string) => join(cliHome, "keys", `${id}.key`);
+
+  /** Run `work` with `point` armed; `staged` is true when the write reached that in-transaction pause (after staging). */
+  async function stagedAt<R>(point: string, work: () => Promise<R>): Promise<{ result: R; staged: boolean }> {
+    const p = pausePoints(point);
+    for (const marker of ["claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
+    writeFileSync(p.arm, "");
+    try {
+      const pending = work();
+      const staged = await waitForFile(p.paused, 3_000);
+      if (staged) writeFileSync(p.go, "");
+      return { result: await pending, staged };
+    } finally {
+      rmSync(p.arm, { force: true });
+    }
+  }
+
+  test("agent-patch:self-reject-surface", async () => {
+    const agent = mkAgent(`kind-self-r-${k}`);
+    await insertAgent(agent.id, { publicKey: agent.publicKey, originatorInstanceId: LOCAL_ID });
+    const r = await sendAs(agent, "PATCH", `/Agent/${agent.id}`, { kind: "surface", displayName: "patched" });
+    expect(r.status, r.raw).toBe(400);
+    expect(JSON.parse(r.raw).error).toBe("invalid_agent_kind");
+    const row = await rowIn("Agent", agent.id);
+    expect(row.kind).toBeUndefined();
+    expect(row.displayName).toBe("stored");
+  }, 30_000);
+
+  test("agent-patch:self-write-human", async () => {
+    const agent = mkAgent(`kind-self-c-${k}`);
+    await insertAgent(agent.id, { publicKey: agent.publicKey, originatorInstanceId: LOCAL_ID });
+    const r = await sendAs(agent, "PATCH", `/Agent/${agent.id}`, { kind: "human", displayName: "patched" });
+    expect(r.status, r.raw).toBeLessThan(300);
+    const row = await rowIn("Agent", agent.id);
+    expect(row.kind).toBe("human");
+    expect(row.displayName).toBe("patched");
+  }, 30_000);
+
+  test("agent-patch:admin-reject-malformed-target", async () => {
+    const id = `kind-admin-r-${k}`;
+    await insertAgent(id, { kind: "service", originatorInstanceId: LOCAL_ID });
+    const r = await send("PATCH", `/Agent/${id}`, { displayName: "patched" });
+    expect(r.status, r.raw).toBe(403);
+    expect(JSON.parse(r.raw).error).toBe("principal_policy_invalid");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("service");
+    expect(row.displayName).toBe("stored");
+  }, 30_000);
+
+  test("agent-patch:stored-refusal-precedes-input", async () => {
+    const id = `kind-admin-both-r-${k}`;
+    await insertAgent(id, { kind: "service", originatorInstanceId: LOCAL_ID });
+    const r = await send("PATCH", `/Agent/${id}`, { kind: "surface", displayName: "patched" });
+    expect(r.status, r.raw).toBe(403);
+    expect(JSON.parse(r.raw).error).toBe("principal_policy_invalid");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("service");
+    expect(row.displayName).toBe("stored");
+  }, 30_000);
+
+  test("agent-patch:admin-update-absent-kind", async () => {
+    const id = `kind-admin-c-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const r = await send("PATCH", `/Agent/${id}`, { displayName: "patched" });
+    expect(r.status, r.raw).toBeLessThan(300);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBeUndefined();
+    expect(row.displayName).toBe("patched");
+  }, 30_000);
+
+  test("agent-writeback:reject-surface-input", async () => {
+    const id = `kind-wb-input-r-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const r = await send("PATCH", `/Agent/${id}`, { [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true, displayName: "written-back", kind: "surface" });
+    expect(r.status, r.raw).toBe(400);
+    expect(JSON.parse(r.raw).error).toBe("invalid_agent_kind");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBeUndefined();
+    expect(row.displayName).toBe("stored");
+  }, 30_000);
+
+  test("agent-writeback:stored-refusal-precedes-input", async () => {
+    const id = `kind-wb-both-r-${k}`;
+    await insertAgent(id, { kind: "surface", originatorInstanceId: LOCAL_ID });
+    const { result, staged } = await stagedAt(AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT, () =>
+      send("PATCH", `/Agent/${id}`, { [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true, displayName: "written-back", kind: "service" }));
+    expect(result.status, result.raw).toBe(403);
+    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    expect(staged, "the refused write-back was staged before it was refused").toBe(false);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.displayName).toBe("stored");
+  }, 30_000);
+
+  test("agent-writeback:write-human", async () => {
+    const id = `kind-wb-input-c-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const r = await send("PATCH", `/Agent/${id}`, { [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true, displayName: "written-back", kind: "human" });
+    expect(r.status, r.raw).toBe(200);
+    expect(JSON.parse(r.raw).writtenBack).toBe(true);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("human");
+    expect(row.displayName).toBe("written-back");
+  }, 30_000);
+
+  test("agent-writeback:reject-target-changed-to-surface", async () => {
+    const id = `kind-wb-confirm-r-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const { result, released } = await withPausedPoint(
+      AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT,
+      () => send("PATCH", `/Agent/${id}`, { [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true, displayName: "written-back", kind: "agent" }),
+      () => ops({ operation: "update", table: "Agent", records: [{ id, kind: "surface" }] }),
+    );
+    expect(released, "the write-back never reached its in-transaction pause").toBe("go");
+    expect(result.status, result.raw).toBe(403);
+    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.displayName, "the aborted write-back still changed the row").toBe("stored");
+  }, 60_000);
+
+  test("agent-writeback:confirm-legacy-target", async () => {
+    const id = `kind-wb-confirm-c-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const { result, released } = await withPausedPoint(
+      AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT,
+      () => send("PATCH", `/Agent/${id}`, { [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true, displayName: "written-back", kind: "agent" }),
+      () => ops({ operation: "update", table: "Agent", records: [{ id, runtime: "touched" }] }),
+    );
+    expect(released, "the write-back never reached its in-transaction pause").toBe("go");
+    expect(result.status, result.raw).toBe(200);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("agent");
+    expect(row.displayName).toBe("written-back");
+  }, 60_000);
+
+  test("agent-home:reject-surface-target", async () => {
+    const id = `kind-home-r-${k}`;
+    await insertAgent(id, { kind: "surface" });
+    const { result, staged } = await stagedAt(AGENT_HOME_STAMP_PAUSE_POINT, () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true }));
+    expect(result.status, result.raw).toBe(403);
+    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    expect(staged, "the refused stamp was staged before it was refused").toBe(false);
+    expect((await rowIn("Agent", id)).originatorInstanceId ?? null).toBeNull();
+  }, 30_000);
+
+  test("agent-home:reject-surface-input", async () => {
+    const id = `kind-home-input-r-${k}`;
+    await insertAgent(id);
+    const { result, staged } = await stagedAt(AGENT_HOME_STAMP_PAUSE_POINT, () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true, kind: "surface" }));
+    expect(result.status, result.raw).toBe(400);
+    expect(JSON.parse(result.raw).error).toBe("invalid_agent_kind");
+    expect(staged, "the refused stamp was staged before it was refused").toBe(false);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBeUndefined();
+    expect(row.originatorInstanceId ?? null).toBeNull();
+  }, 30_000);
+
+  test("agent-home:stored-refusal-precedes-input", async () => {
+    const id = `kind-home-both-r-${k}`;
+    await insertAgent(id, { kind: "surface" });
+    const { result, staged } = await stagedAt(AGENT_HOME_STAMP_PAUSE_POINT, () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true, kind: "service" }));
+    expect(result.status, result.raw).toBe(403);
+    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    expect(staged, "the refused stamp was staged before it was refused").toBe(false);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.originatorInstanceId ?? null).toBeNull();
+  }, 30_000);
+
+  test("agent-home:reject-target-changed-to-surface", async () => {
+    const id = `kind-home-confirm-r-${k}`;
+    await insertAgent(id);
+    const { result, released } = await withPausedStamp(
+      () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true }),
+      () => ops({ operation: "update", table: "Agent", records: [{ id, kind: "surface" }] }),
+    );
+    expect(released, "the stamp never reached its in-transaction pause").toBe("go");
+    expect(result.status, result.raw).toBe(403);
+    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.originatorInstanceId ?? null, "the aborted stamp still wrote the home").toBeNull();
+  }, 60_000);
+
+  test("agent-home:confirm-legacy-target", async () => {
+    const id = `kind-home-confirm-c-${k}`;
+    await insertAgent(id);
+    const { result, released } = await withPausedStamp(
+      () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true }),
+      () => ops({ operation: "update", table: "Agent", records: [{ id, runtime: "touched" }] }),
+    );
+    expect(released, "the stamp never reached its in-transaction pause").toBe("go");
+    expect(result.status, result.raw).toBe(200);
+    expect(JSON.parse(result.raw).stamped).toBe(true);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBeUndefined();
+    expect(row.originatorInstanceId).toBe(LOCAL_ID);
+  }, 60_000);
+
+  test("agent-home:stamp-absent-kind", async () => {
+    const id = `kind-home-c-${k}`;
+    await insertAgent(id);
+    const { result, staged } = await stagedAt(AGENT_HOME_STAMP_PAUSE_POINT, () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true }));
+    expect(result.status, result.raw).toBe(200);
+    expect(JSON.parse(result.raw).stamped).toBe(true);
+    expect(staged).toBe(true);
+    const row = await rowIn("Agent", id);
+    expect(row.originatorInstanceId).toBe(LOCAL_ID);
+    expect(row.kind).toBeUndefined();
+  }, 30_000);
+
+  test("principal-add:reject-surface-before-keys", async () => {
+    const id = `kind-pa-input-r-${k}`;
+    const result = await runPrincipalAdd(id, String(opsPort()), ["--kind", "surface"]);
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
+    expect(result.stderr).toContain('invalid_agent_kind: the supplied Agent kind "surface"');
+    expect(existsSync(keyFile(id)), "a key file was written").toBe(false);
+    expect(await rowIn("Agent", id)).toBeNull();
+  }, 60_000);
+
+  test("principal-add:insert-human", async () => {
+    const id = `kind-pa-input-c-${k}`;
+    const result = await runPrincipalAdd(id, String(opsPort()), ["--kind", "human"]);
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(existsSync(keyFile(id))).toBe(true);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("human");
+    expect(row.type).toBe("human");
+  }, 60_000);
+
+  test("principal-add:reject-existing-surface", async () => {
+    const id = `kind-pa-target-r-${k}`;
+    await insertAgent(id, { kind: "surface", originatorInstanceId: LOCAL_ID });
+    const { result, staged } = await stagedAt(AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT, () => runPrincipalAdd(id, String(opsPort())));
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
+    expect(result.stderr).toContain(`principal '${id}' was not changed (surface_principal_dormant)`);
+    expect(staged, "the refused write-back was staged before it was refused").toBe(false);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.publicKey).toBe(`pk-${id}`);
+  }, 60_000);
+
+  test("principal-add:writeback-agent", async () => {
+    const id = `kind-pa-target-c-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const { result, staged } = await stagedAt(AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT, () => runPrincipalAdd(id, String(opsPort())));
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(staged).toBe(true);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("agent");
+    expect(row.displayName).toBe(id);
   }, 60_000);
 });

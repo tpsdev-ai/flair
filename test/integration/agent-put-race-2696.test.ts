@@ -180,6 +180,27 @@ describe("flair#2696 — a deletion or key rotation committed between an adminis
     expect(JSON.parse(result.text).error).toBe("agent_put_requires_existing");
   }, 60_000);
 
+  // flair#2084: the re-read's missing-row exit also refuses a supplied kind
+  // that may not act (400 invalid_agent_kind) rather than answering 404.
+  test("agent-put:reject-invalid-kind-on-gone-target", async () => {
+    const target = mkAgent(`put2696race-kind-${randomUUID()}`);
+    await seed({
+      id: target.id, name: target.id, role: "agent", admin: false, status: "active",
+      displayName: "stored-name", publicKey: target.publicKey, createdAt: STORED_CREATED_AT,
+    });
+    const { result, released } = await withPausedPut(
+      () => put(`/Agent/${target.id}`, { id: target.id, name: target.id, displayName: "put-name", kind: "surface" }, ADMIN),
+      async () => {
+        await adminOp({ operation: "delete", database: "flair", table: "Agent", ids: [target.id] });
+        expect(await rowIn(target.id), "the competing delete did not commit").toBeNull();
+      },
+    );
+    expect(released, "the PUT never reached its pause after the first stored-row read").toBe("go");
+    expect(result.status, result.text).toBe(400);
+    expect(JSON.parse(result.text).code).toBe("invalid_agent_kind");
+    expect(await rowIn(target.id)).toBeNull();
+  }, 60_000);
+
   test("(b) a key rotation committed after the PUT's first read and before its re-read keeps the rotated publicKey", async () => {
     const target = mkAgent(`put2696race-rot-${randomUUID()}`);
     const rotated = mkAgent(target.id);

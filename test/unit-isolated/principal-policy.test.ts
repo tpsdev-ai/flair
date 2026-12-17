@@ -902,3 +902,31 @@ describe("availability: boundaries pass the policy refusal through", () => {
     await expect((new U() as any).patch({})).rejects.toMatchObject({ statusCode: 500 });
   });
 });
+
+// flair#2084: the kind a writer may supply (src/lib/principal-kind.ts),
+// decided with the same allowlist the classifier above reads.
+describe("kind: the writers' kind input", () => {
+  test("kind:reject-explicit-invalid-values", async () => {
+    const kinds = await import("../../src/lib/principal-kind.ts");
+    const values: unknown[] = [null, false, 0, "", " ", "surface", "Surface", "Agent", "HUMAN", "agent ", "human\n", "admin", [], ["agent"], {}, { kind: "agent" }];
+    for (const kind of values) {
+      expect(kinds.isAgentKindInput(kind), String(kind)).toBe(false);
+      const cls = classifyPrincipalRecord({ id: "k", kind });
+      expect(cls.allowed, String(kind)).toBe(false);
+      // The client-side reading of a stored row names the policy's own refusal code.
+      expect<string | null>(kinds.storedAgentKindRefusal(kind), String(kind)).toBe(policy.principalPolicyRefusal((cls as { reason: "surface" | "malformed" }).reason).code);
+    }
+    expect(kinds.INVALID_AGENT_KIND).toBe("invalid_agent_kind");
+    expect(kinds.invalidAgentKindMessage("surface")).toContain('"surface" is not "agent" or "human"');
+  });
+
+  test("kind:accept-legacy-values", async () => {
+    const kinds = await import("../../src/lib/principal-kind.ts");
+    for (const kind of [undefined, "agent", "human"]) {
+      expect(kinds.isAgentKindInput(kind), String(kind)).toBe(true);
+      expect(classifyPrincipalRecord({ id: "k", kind }).allowed, String(kind)).toBe(true);
+      expect(kinds.storedAgentKindRefusal(kind), String(kind)).toBeNull();
+    }
+    expect(policy.ACTING_PRINCIPAL_KINDS).toBe(kinds.ACTING_PRINCIPAL_KINDS);
+  });
+});

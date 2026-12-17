@@ -27,6 +27,8 @@ import { stampEphemeralExpiry } from "./memory-durability.js";
 import { assertValidVisibility, assertVisibilityAllowedForDurability, stampCreateVisibility } from "./memory-visibility.js";
 import { isReservedSeedId } from "./seed-reservation.js";
 import { AGENT_ID_ERROR, isValidAgentId } from "../src/lib/agent-id-rule.js";
+import { INVALID_AGENT_KIND, isAgentKindInput } from "../src/lib/principal-kind.js";
+import { classifyPrincipalRecord } from "./principal-policy.js";
 import { endsWithContentSelectorSuffix } from "../src/lib/memory-id-policy.js";
 import { stripInboundMemoryRow, stripServerStampedFields } from "./memory-declared-attributes.js";
 import { noteWriteStamp } from "./embedding-space-guard.js";
@@ -1486,6 +1488,11 @@ export class FederationSync extends Resource {
         if (record.table === "Agent" && !isValidAgentId(record.id)) {
           return { reason: AGENT_ID_ERROR };
         }
+        // flair#2084: an inbound Agent row may supply only an absent, "agent"
+        // or "human" kind.
+        if (record.table === "Agent" && !isAgentKindInput(incoming.kind)) {
+          return { reason: INVALID_AGENT_KIND };
+        }
 
         // ── flair#1940 A1'' item 8: the SAME declared-attribute whitelist the
         // writers apply. A dirty pushed row (a legacy direct-insert, or a raw
@@ -1599,6 +1606,11 @@ export class FederationSync extends Resource {
               // does not set or change the `role: "admin"` / `admin: true`
               // fields.
               if (record.table === "Agent") {
+                // flair#2084: a receiver row whose kind may not act is not
+                // changed, read in this transaction.
+                if (row != null && !classifyPrincipalRecord(row).allowed) {
+                  return { skip: true, reason: INVALID_AGENT_KIND };
+                }
                 const agentRefusal =
                   agentAdminIdCreateRefusal(record, row, configuredAdminAgentIds()) ??
                   agentIdentityRefusal(record, row, instanceId);

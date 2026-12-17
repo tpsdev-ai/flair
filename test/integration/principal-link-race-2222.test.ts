@@ -231,3 +231,42 @@ describe("flair#2222 — principal link/unlink refuse a concurrent change (real 
   }, 120_000);
 
 });
+
+// flair#2084: the callable provisioner checks the kind it gives a created
+// principal before any read or write; "human" still creates the principal.
+describe("flair#2084 — the IdP provisioner refuses a principal kind that may not act (real Harper)", () => {
+  async function provision(principal: string, principalKind: string): Promise<{ calls: number; result?: any; error?: Error }> {
+    let calls = 0;
+    const fetchImpl = (async (url: any, init?: any) => { calls++; return fetch(url, init); }) as unknown as typeof fetch;
+    try {
+      const result = await provisionIdpIdentityMapping(
+        { ...mappingParams, opsPortOrUrl: opsPort, principal, principalKind: principalKind as "human" }, { fetchImpl },
+      );
+      return { calls, result };
+    } catch (error) {
+      return { calls, error: error as Error };
+    }
+  }
+  const agentRow = async (id: string): Promise<any> =>
+    (await adminOp({ operation: "search_by_id", database: "flair", table: "Agent", ids: [id], get_attributes: ["*"] }))[0];
+
+  test("idp-provision:reject-surface-kind", async () => {
+    const credentialId = await seedMapping(OTHER);
+    const principal = `kind-provision-r-${sfx}`;
+    const outcome = await provision(principal, "surface");
+    expect(outcome.error?.message).toContain('Identity mapping: invalid_agent_kind: the supplied Agent kind "surface"');
+    expect(outcome.calls, "the refused provisioner sent a request").toBe(0);
+    expect(await agentRow(principal), "the refused provisioner created a principal").toBeUndefined();
+    expect(rowFor(await subjectCreds(), credentialId)).toMatchObject({ principalId: OTHER, status: "active" });
+  }, 120_000);
+
+  test("idp-provision:create-human", async () => {
+    const credentialId = await seedMapping(OTHER);
+    const principal = `kind-provision-c-${sfx}`;
+    const outcome = await provision(principal, "human");
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.result?.principalCreated).toBe(true);
+    expect((await agentRow(principal))?.kind).toBe("human");
+    expect(rowFor(await subjectCreds(), credentialId)).toMatchObject({ principalId: principal, status: "active" });
+  }, 120_000);
+});
