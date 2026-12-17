@@ -4,9 +4,11 @@
  *
  */
 import { MEMORY_CONTENT_SELECTOR_SUFFIX, endsWithContentSelectorSuffix, decodeMemoryIdSegment } from "../src/lib/memory-id-policy.js";
-import { DECLARED_MEMORY_ATTRIBUTES } from "./memory-declared-attributes.js";
+import { addressesDeclaredMemoryAttribute, MEMORY_ATTRIBUTE_SUFFIX_ERROR } from "../src/lib/memory-attribute-address.js";
 
-const DECLARED = new Set<string>(DECLARED_MEMORY_ATTRIBUTES as readonly string[]);
+/** The named error for an id or `supersedes` reference that addresses a
+ *  declared Memory attribute (flair#3435). */
+export { MEMORY_ATTRIBUTE_SUFFIX_ERROR };
 
 /** The named error for a Memory write naming an id that ends in `.content`. */
 export const CONTENT_SUFFIX_ID_ERROR = "memory_id_content_suffix";
@@ -35,22 +37,48 @@ export function refuseContentSuffixId(ids: unknown[], target?: { pathname?: unkn
 }
 
 /**
+ * The named 400 for one id or reference that addresses a declared Memory
+ * attribute. The message names the offending field and never the value.
+ */
+export function memoryAttributeSuffixDenial(field: "id" | "supersedes"): Response {
+  return new Response(
+    JSON.stringify({
+      error: MEMORY_ATTRIBUTE_SUFFIX_ERROR,
+      message: `Memory ${field} must not address a declared Memory attribute.`,
+    }),
+    { status: 400, headers: { "content-type": "application/json" } },
+  );
+}
+
+/**
+ * Refuse a write when any of its named ids (the URL-bound id and/or a body id)
+ * addresses a declared Memory attribute. The `.content` reservation answers
+ * first, with its own code, so this runs after refuseContentSuffixId.
+ */
+export function refuseMemoryAttributeAddress(ids: unknown[], target?: { pathname?: unknown }): Response | null {
+  const rawId = typeof target?.pathname === "string"
+    ? decodeMemoryIdSegment(target.pathname.split("/").at(-1) ?? "")
+    : undefined;
+  const offending = [...ids, rawId].find((id) => addressesDeclaredMemoryAttribute(id));
+  return offending === undefined ? null : memoryAttributeSuffixDenial("id");
+}
+
+/**
  * The record id a Memory reference resolves to, the way Harper resolves a
- * by-id path: decode it, then drop a trailing `.<declared attribute>` selector
- * (Harper splits at the FIRST dot and treats the remainder as a property ONLY
- * when it names a declared attribute). A reference that carries no such
- * selector resolves to its decoded form; a non-string resolves to undefined.
- * Memory.ts resolves a `supersedes` reference with this once, before anything
- * reads it, and uses the result for the reserved-id check, the authorization
- * read (non-admin agents only), the stored reference and the close
- * (flair#2307).
+ * by-id path: decode it once. A reference whose remainder after the FIRST dot
+ * exactly names a declared attribute — at the string as sent or at any decode
+ * layer — addresses the base row, so it is ambiguous and resolves to undefined
+ * (the caller refuses with `memory_id_attribute_suffix`). A reference that
+ * carries no such suffix resolves to its once-decoded form; a non-string
+ * resolves to undefined. Memory.ts resolves a `supersedes` reference with this
+ * once, before lock planning and the predecessor read, and uses the result for
+ * the reserved-id check, the authorization read (non-admin agents only), the
+ * stored reference and the close (flair#2307, flair#3435).
  */
 export function resolveMemoryReferenceId(ref: unknown): string | undefined {
   if (typeof ref !== "string") return undefined;
-  const decoded = decodeMemoryIdSegment(ref);
-  const dot = decoded.indexOf(".");
-  if (dot > -1 && DECLARED.has(decoded.slice(dot + 1))) return decoded.slice(0, dot);
-  return decoded;
+  if (addressesDeclaredMemoryAttribute(ref)) return undefined;
+  return decodeMemoryIdSegment(ref);
 }
 
 /** The named error for a `supersedes` target whose read failed (flair#2307). */

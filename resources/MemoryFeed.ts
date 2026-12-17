@@ -22,7 +22,7 @@ import { REDACTION_RULES, WRITE_RESPONSE_WITHHELD, buildFromAllowlist, feedRespo
 import { applyFederationBookkeeping, applyOriginatorInstanceId, resolveStoredRow } from "./originator-instance.js";
 import { resolveReadScope } from "./memory-read-scope.js";
 import { reservedSeedFeedWriteDenial, reservedSeedSubjectDenial, writeTargetIds } from "./seed-reservation.js";
-import { refuseContentSuffixId } from "./memory-id-guard.js";
+import { refuseContentSuffixId, refuseMemoryAttributeAddress, resolveMemoryReferenceId, memoryAttributeSuffixDenial } from "./memory-id-guard.js";
 import { WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
@@ -73,6 +73,15 @@ export class FeedMemories extends Resource {
     if (seedDenial) return seedDenial;
     const contentSuffixDenial = refuseContentSuffixId(writeTargetIds(this, content));
     if (contentSuffixDenial) return contentSuffixDenial;
+    // flair#3435: the feed's bound/body ids and its `supersedes` reference are
+    // checked before either write site persists anything.
+    const attributeAddressDenial = refuseMemoryAttributeAddress(writeTargetIds(this, content));
+    if (attributeAddressDenial) return attributeAddressDenial;
+    if (typeof content?.supersedes === "string") {
+      const resolvedSupersedes = resolveMemoryReferenceId(content.supersedes);
+      if (resolvedSupersedes === undefined) return memoryAttributeSuffixDenial("supersedes");
+      content.supersedes = resolvedSupersedes;
+    }
 
     // No-forge attribution: use the kit's stampAttribution to stamp agentId
     // from the authenticated principal, never from the body.

@@ -20,6 +20,7 @@ import { BridgeRuntimeError } from "../types.js";
 import { importFromYaml } from "./execute.js";
 import type { BridgeContext } from "../types.js";
 import { endsWithContentSelectorSuffix } from "../../lib/memory-id-policy.js";
+import { addressesDeclaredMemoryAttribute } from "../../lib/memory-attribute-address.js";
 import { requireAgentId } from "../../lib/key-dir.js";
 
 export interface ImportRunOptions {
@@ -99,7 +100,14 @@ export async function runImport(opts: ImportRunOptions): Promise<ImportRunResult
       ? importFromYaml(opts.descriptor, { cwd: opts.cwd, ctx: opts.ctx })
       : (() => { throw new BridgeRuntimeError({ bridge: opts.bridgeName, op: "import", field: "(source)", expected: "descriptor or source", got: "neither", hint: "runImport requires exactly one of opts.descriptor (YAML) or opts.source (AsyncIterable)" }); })());
 
-  for await (const m of iterable) {
+  // flair#3435: materialize and preflight every record before the first
+  // mutating request, so a refused late entry leaves nothing written. The ids
+  // are the ones the writes will use.
+  const records: BridgeMemory[] = [];
+  for await (const m of iterable) records.push(m);
+  const prepared: Array<{ body: PutMemoryBody; foreignId?: string; ordinal: number }> = [];
+
+  for (const m of records) {
     total++;
 
     const resolvedAgent = m.agentId ?? opts.agentId;
@@ -127,15 +135,15 @@ export async function runImport(opts: ImportRunOptions): Promise<ImportRunResult
       : "standard";
 
     const id = m.id ?? `${resolvedAgent}-${Date.now()}-${shortRand()}`;
-    if (endsWithContentSelectorSuffix(id)) {
+    if (endsWithContentSelectorSuffix(id) || addressesDeclaredMemoryAttribute(id)) {
       throw new BridgeRuntimeError({
         bridge: opts.bridgeName,
         op: "import",
         record: total,
         field: "id",
-        expected: "a Memory id that does not end in .content",
+        expected: "a Memory id that does not address a declared Memory attribute",
         got: id,
-        hint: `Memory ids must not end in ".content". Change the bridge's id mapping for ${id}.`,
+        hint: `Memory ids must not end in ".content" or name a declared attribute after a dot. Change the bridge's id mapping for ${id}.`,
       });
     }
 
@@ -157,26 +165,29 @@ export async function runImport(opts: ImportRunOptions): Promise<ImportRunResult
     if (m.derivedFrom && m.derivedFrom.length > 0) body.derivedFrom = m.derivedFrom;
     if (m.foreignId) body.foreignId = m.foreignId;
 
+    prepared.push({ body, foreignId: m.foreignId, ordinal: total });
+  }
+
+  for (const entry of prepared) {
     if (opts.dryRun) {
       skipped++;
-      onProgress({ type: "memory-skipped", ordinal: total, reason: "--dry-run" });
+      onProgress({ type: "memory-skipped", ordinal: entry.ordinal, reason: "--dry-run" });
       continue;
     }
-
     try {
-      await opts.putMemory(body);
+      await opts.putMemory(entry.body);
       imported++;
-      onProgress({ type: "memory-imported", foreignId: m.foreignId, flairId: id, ordinal: total });
+      onProgress({ type: "memory-imported", foreignId: entry.foreignId, flairId: entry.body.id, ordinal: entry.ordinal });
     } catch (err: any) {
       // Wrap PUT errors so they read consistently with other BridgeRuntimeErrors.
       throw new BridgeRuntimeError({
         bridge: opts.bridgeName,
         op: "import",
-        record: total,
+        record: entry.ordinal,
         field: "(write)",
         expected: "successful PUT /Memory",
         got: err?.message ?? String(err),
-        hint: `Flair rejected the write for memory ${id}: ${err?.message ?? err}`,
+        hint: `Flair rejected the write for memory ${entry.body.id}: ${err?.message ?? err}`,
       });
     }
   }

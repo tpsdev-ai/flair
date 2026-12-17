@@ -941,17 +941,18 @@ describe("supersede transaction (write-new-before-close-old fix)", () => {
 describe("flair#2307: a supersede authorizes, stores and closes one target", () => {
   const SUCCESSOR = "Successor text for the canonical target, long enough for the gate.";
 
-  for (const reference of ["sup-own.agentId", "sup-own%2EagentId"]) {
+  for (const [reference, resolved] of [
+    ["sup-own", "sup-own"],
+    ["sup-own%2Eunknown", "sup-own.unknown"],
+  ] as const) {
     it(`a reference written as ${JSON.stringify(reference)} stores and closes the row it was authorized against`, async () => {
-      memoryStore.set("sup-own", { id: "sup-own", agentId: "agent-1", content: "Own row, long enough for the gate." });
-      memoryStore.set(reference, { id: reference, agentId: "agent-other", content: "Another agent's row, long enough for the gate." });
+      memoryStore.set(resolved, { id: resolved, agentId: "agent-1", content: "Own row, long enough for the gate." });
 
       const res: any = await makeMemory(agentCtx("agent-1")).post({ agentId: "agent-1", content: SUCCESSOR, supersedes: reference });
 
       expect(res instanceof Response).toBe(false);
-      expect(memoryStore.get(res.id).supersedes).toBe("sup-own");
-      expect(memoryStore.get("sup-own").validTo).toBeDefined();
-      expect(memoryStore.get(reference).validTo).toBeUndefined(); // assertion: the other agent's row is not closed
+      expect(memoryStore.get(res.id).supersedes).toBe(resolved);
+      expect(memoryStore.get(resolved).validTo).toBeDefined();
     });
   }
 

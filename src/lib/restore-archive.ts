@@ -57,6 +57,7 @@
  */
 import { createHash } from "node:crypto";
 import { promotionContentHash } from "./promotion-content-hash.js";
+import { addressesDeclaredMemoryAttribute } from "./memory-attribute-address.js";
 import { encodeRecordId } from "./record-id-path.js";
 
 /** The archive format version `flair backup` writes. */
@@ -257,7 +258,8 @@ export type RestoreEntryFailureCode =
   | "approved-verdict-incomplete"
   | "invalid-binding-hash"
   | "hash-without-verdict"
-  | "binding-mismatch";
+  | "binding-mismatch"
+  | "attribute-suffix-reference";
 
 export interface RestoreEntryFailure {
   /** The Memory id the failure concerns ("" when the row has no usable id). */
@@ -871,6 +873,14 @@ export function validateRestoreMemoryRow(row: unknown): MemoryRowValidation {
 
   const content = ownValue(record, "content");
   if (typeof content !== "string") fail("content-not-string", "content is not a string", "content");
+
+  // flair#3435: a restored successor's `supersedes` reference must not address
+  // a declared Memory attribute; the write paths refuse such a reference, so
+  // admission refuses the row before any delete.
+  const supersedes = ownValue(record, "supersedes");
+  if (typeof supersedes === "string" && addressesDeclaredMemoryAttribute(supersedes)) {
+    fail("attribute-suffix-reference", "the supersedes reference addresses a declared Memory attribute", "supersedes");
+  }
 
   const status = ownValue(record, "promotionStatus") ?? null;
   if (status !== null && !isDeclaredStatus(status)) {
