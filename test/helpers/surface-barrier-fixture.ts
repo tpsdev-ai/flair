@@ -114,8 +114,7 @@ export function sessionCookieName(host: string): string {
  * Read an upgraded socket until the server's first close frame, the socket's
  * end or error, or the window elapsing with the socket open, and record the data
  * messages on the way. Harper accepts the upgrade before its HTTP chain decides,
- * so a refusal arrives as the first close frame. A rejected `during` rejects
- * the observation (a failed setup step is not an answer).
+ * so a refusal arrives as the first close frame.
  */
 export function observeUpgradedSocket(
   socket: Duplex,
