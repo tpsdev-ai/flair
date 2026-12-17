@@ -116,8 +116,7 @@ export function admitSubscribe(cls: unknown, deps: SubscribeAdmissionDeps): bool
   if (Object.prototype.hasOwnProperty.call(cls, SUBSCRIBE_ADMISSION)) return true;
   const c = cls as any;
   // A table is never wrapped here: guardTableSubscriptions decides its
-  // subscriptions. A Resource class wrongly skipped is caught by the census
-  // coverage contract (contract:mqtt-resource-coverage), not at load time.
+  // subscriptions.
   if (c.tableName !== undefined || c.databaseName !== undefined) return false;
   const current = c.subscribe;
   if (typeof current !== "function") return false;

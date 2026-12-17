@@ -160,7 +160,7 @@ export interface PrincipalPolicyOptions {
 /**
  * THE policy decision for a principal id. Reads the principal's record through
  * `read` unless `opts.record` carries the row the caller already read; a read
- * that throws is refused (`agent_lookup_failed`), never taken as absence.
+ * that throws is refused (`principal_policy_unavailable`, 503), never taken as absence.
  * A refusal is logged once, naming the entry path, the principal and the
  * reason, so a test can tell which layer refused.
  */

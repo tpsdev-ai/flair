@@ -543,9 +543,7 @@ function readAgentRow(agentId: string): Promise<unknown> {
  * operations the dormancy contract keeps public (a plain GET of the health
  * check, the agent card, OAuth server metadata and the A2A route, and a POST
  * of dynamic client registration or token revocation). A stream request
- * (server-sent events or a WebSocket upgrade) is never one of them. The
- * principal policy is not consulted for these: their answers do not depend on
- * the caller.
+ * (server-sent events or a WebSocket upgrade) is never one of them.
  */
 function isPublicOperation(request: any, method: string, decisionPath: string): boolean {
   const accept = String(request.headers?.get?.("accept") ?? "");
@@ -667,8 +665,7 @@ export const FLAIR_PRINCIPAL_POLICY_HTTP_NAME = "flair-principal-policy";
  *
  * A request the gate already attributed (request.tpsAgent: Ed25519, or a
  * Basic administrator path, each of which took the policy decision itself) is
- * not decided twice. A public operation is exempt, as in the gate; when the
- * gate did not record that decision the request is not treated as public.
+ * not decided twice.
  */
 server.http(async (request: any, nextLayer: any) => {
   if (!request.tpsAgent) {
@@ -1074,8 +1071,7 @@ server.http(async (request: any, nextLayer: any) => {
   }
 
   // The principal policy, on the row the signature was just verified against,
-  // before the nonce is recorded and before any annotation. A public operation
-  // does not consult it.
+  // before the nonce is recorded and before any annotation.
   if (!publicOperation) {
     const refused = await principalPolicyRefusalFor(request, agentId, "ed25519", "deny", { value: agent });
     if (refused) return refused;

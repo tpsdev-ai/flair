@@ -507,7 +507,7 @@ describe("each entry path calls the principal policy (boundary)", () => {
     const n = nextCalls;
     // A non-public operation on a path the gate passes through is decided after authentication.
     await expectDormantRest(await chain(request({ url: "/OAuthToken", method: "POST", authorization: "Bearer harper.jwt.token" }), plainUser(SURFACE)), n, "harper-token");
-    // A public operation is exempt.
+    // A public operation is not refused.
     expect((await chain(request({ url: "/Health", method: "GET", authorization: "Bearer harper.jwt.token" }), plainUser(SURFACE))).status).toBe(200);
     expectLayers([]);
     // A stream request on a public path is not a public operation.

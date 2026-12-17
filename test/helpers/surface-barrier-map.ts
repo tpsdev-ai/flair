@@ -17,6 +17,7 @@ export const UNIT = "test/unit/principal-policy.test.ts";
 export const REAL = "test/integration/surface-barrier.test.ts";
 export const MAP_UNIT = "test/unit/surface-barrier-map.test.ts";
 export const REGISTRATION_CENSUS = "test/integration/registration-census.test.ts";
+export const ADMIN_HANDLERS = "test/unit-isolated/admin-classification-failed-read-2084.test.ts";
 
 export interface Anchor { file: string; text: string; count?: number }
 export interface TestRef { file: string; name: string }
@@ -229,6 +230,8 @@ export const BRANCHES: Record<string, Branch> = {
       u("policy:surface-never-admin"), u("fault:admin-classification — a failed read is the retryable refusal, configured ids included"),
       r("fault:rest:admin-classification answers the retryable refusal, not the ordinary 403"),
       r("fault:rest:admin-classification is never treated as admin: no reindex report of another agent's memories"),
+      ...["Memory _reindex of another agent's row", "ReflectMemories naming another agent", "AutoPromoteCandidates naming another agent", "ConsolidateMemories naming another agent", "MemoryMaintenance naming another agent"]
+        .map((name) => ({ file: ADMIN_HANDLERS, name: `admin-read-failure:${name}` })),
     ],
   },
   "write-boundaries": {

@@ -1,16 +1,10 @@
-// The surface-principal barrier on a real Harper (flair#2084): one case per
-// distinct enforcing branch, each with real credentials and the request a real
-// client sends. A surface principal gets the exact dormant refusal at that
-// branch's layer (read from the server's own refusal line), and a legacy
-// principal sending the same request is not refused by the policy. The
-// availability cases inject a failed policy read at each branch whose read is
-// its own and require the retryable refusal (503 with Retry-After over HTTP),
-// never a 500 and never the dormant 403.
+// The surface-principal barrier on a real Harper (flair#2084), with real
+// credentials and the request a real client sends.
 //
 // Branches an earlier guard masks on the wire (the Basic super_user path that
 // needs Harper to authorize before the gate, the Ed25519 fallback verifier,
-// Presence's own fallback, native MCP's mapped-principal check) are decided
-// directly in test/unit/principal-policy.test.ts.
+// Presence's own fallback) are decided directly in
+// test/unit/principal-policy.test.ts.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { HARPER_STARTUP_BUDGET_MS, HARPER_STOP_BUDGET_MS, stopHarper } from "../helpers/harper-lifecycle";
@@ -329,7 +323,7 @@ describe("native MCP", () => {
   });
 });
 
-describe("availability: a failed policy read is a retryable refusal at each branch", () => {
+describe("availability: a failed policy read", () => {
   test("fault:rest:post-auth-harper-token", async () => {
     const x = fx();
     const p = x.faults.token;

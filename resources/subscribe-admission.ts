@@ -6,9 +6,7 @@
  *
  * Every module that exports a Resource class calls admitResourceSubscriptions()
  * on its exported classes after declaring them, so the replacement is in place
- * before Harper registers the export. The census test
- * (test/unit/surface-dormancy-contract.test.ts, contract:mqtt-resource-coverage)
- * fails for a registered class whose SUBSCRIBE is not admitted this way.
+ * before Harper registers the export.
  */
 import * as harper from "harper";
 import { admitSubscribe, SHARED_AGENT_USERNAME, type SubscribeAdmissionDeps } from "./subscribe-admission-policy.js";

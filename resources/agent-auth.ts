@@ -456,8 +456,7 @@ export async function resolveAgentAuth(context: any): Promise<AgentAuthVerdict> 
     // needs no credential evidence (flair#610 guards a grant).
     const harperUser = context?.user ?? c.user;
     const username = typeof harperUser?.username === "string" ? harperUser.username : "";
-    // A public operation (the gate's decision, K&S D2) answers every caller
-    // alike, so the policy is not read for it there.
+    // The policy is not read here for a public operation (the gate's decision).
     if (username !== "" && username !== FLAIR_AGENT_USERNAME && c._flairPublicOperation !== true) {
       const policy = await requirePrincipalPolicy(username, readAgentRow, { missing: "allow", layer: "harper-user" });
       if (!policy.ok) throw refusalFor(context, policy.refusal);
