@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { addressesDeclaredMemoryAttribute } from "../../src/lib/memory-attribute-address.js";
 import { DECLARED_MEMORY_ATTRIBUTES } from "../../src/lib/memory-attributes.js";
+import { SKIP_REASON_CLASS } from "../../resources/federation-classify.js";
 
 describe("addressesDeclaredMemoryAttribute — every declared attribute is ambiguous", () => {
   for (const attribute of DECLARED_MEMORY_ATTRIBUTES) {
@@ -66,5 +67,9 @@ describe("addressesDeclaredMemoryAttribute — every decode layer counts, bounde
   test("the bound stops the walk at four decodes", () => {
     // Four decodes leave `x%2Emeta`, whose remainder is not declared.
     expect(addressesDeclaredMemoryAttribute("x%252525252Emeta")).toBe(false);
+  });
+
+  test("the federation skip reason is non-retryable", () => {
+    expect(SKIP_REASON_CLASS.memory_attribute_suffix_not_federated).toBe("non_retryable");
   });
 });
