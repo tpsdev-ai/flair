@@ -483,7 +483,7 @@ describe("checkPiFlairWiring — what doctor reports for pi (flair#1342)", () =>
   });
 });
 
-describe("flair#3365 — wirePi repair messages escape line breaks in paths", () => {
+describe("flair#3365 — wirePi's manual-wiring fallback message escapes line breaks", () => {
   function ordinaryMessage(): string {
     const dir = join(isoHome, "pi-normal");
     mkdirSync(dir, { recursive: true });
@@ -494,7 +494,7 @@ describe("flair#3365 — wirePi repair messages escape line breaks in paths", ()
     return res.message;
   }
 
-  it("PI_CODING_AGENT_DIR containing a newline produces a repair message with the same line count as an ordinary path", () => {
+  it("PI_CODING_AGENT_DIR containing a newline produces a manual-wiring message with the same line count as an ordinary path", () => {
     const normal = ordinaryMessage();
     const newlineDir = join(isoHome, "pi-line\nbreak");
     mkdirSync(newlineDir, { recursive: true });
