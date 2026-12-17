@@ -61,14 +61,18 @@ running the trace, so a touch is all it takes to extend a capture.
 
 ## The limits
 
-The per-file limit applies to entry bytes. If the next entry would exceed
-either limit and the switch remains active, the worker stops. Terminal markers
-are best effort and may exceed the limit. A refusal can interrupt marker
-writing.
+The per-file limit applies to entry bytes. If the next entry would take either
+output file over the per-file limit and the switch remains active, the worker
+stops; admitted workers can take the directory above the total threshold.
+Terminal markers are best effort and may exceed the limit. A refusal can
+interrupt marker writing.
 
 - `FLAIR_SEARCH_TRACE_MAX_BYTES` — the per-file limit, default 64 MiB.
 - `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` — the total threshold for admitting a
   worker awaiting admission, default 2 GiB.
+
+Both settings take a positive safe integer of bytes in decimal digits; any
+other value, such as `1GiB`, means the default.
 
 A worker is admitted when its scan reports a total below the threshold and the
 window check after it succeeds; an interrupted admission can retry; after

@@ -17,9 +17,11 @@ import { createContentOnlyExport } from "../../resources/migrations/export.ts";
 import {
   _resetSearchTraceForTests,
   _searchTraceFlushForTests,
+  SEARCH_TRACE_DEFAULT_MAX_BYTES,
   SEARCH_TRACE_DIR,
   SEARCH_TRACE_KEY_FILE,
   SEARCH_TRACE_MARKER,
+  SEARCH_TRACE_MAX_BYTES_ENV,
   startSearchTrace,
 } from "../../resources/search-trace";
 
@@ -125,7 +127,15 @@ function seededLine(): any {
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "flair-trace-out-3405-"));
   dataDir = join(home, ".flair", "data");
-  await seedTraceWithRealWriter();
+  // A known per-file cap for the seed, so an ambient cap does not decide whether the sentinel is written.
+  const priorMaxBytes = process.env[SEARCH_TRACE_MAX_BYTES_ENV];
+  process.env[SEARCH_TRACE_MAX_BYTES_ENV] = String(SEARCH_TRACE_DEFAULT_MAX_BYTES);
+  try {
+    await seedTraceWithRealWriter();
+  } finally {
+    if (priorMaxBytes === undefined) delete process.env[SEARCH_TRACE_MAX_BYTES_ENV];
+    else process.env[SEARCH_TRACE_MAX_BYTES_ENV] = priorMaxBytes;
+  }
   // The trace stays active for the migration cases: the environment that turns
   // it on is not cleared while they run.
   key = readFileSync(join(dataDir, SEARCH_TRACE_DIR, SEARCH_TRACE_KEY_FILE));

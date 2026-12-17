@@ -359,12 +359,12 @@ function validateDescriptor(st: Stats, path: string, singleLink: boolean): void 
 }
 
 /**
- * A setting whose trimmed text is decimal digits with a positive safe integer
- * value; any other text means the fallback. The digit check comes first because
- * Number() rounds some fractions, such as 0.99999999999999999, to an integer.
+ * A setting written as decimal digits with a positive safe integer value; any
+ * other text means the fallback. The digit check comes first because Number()
+ * rounds some fractions, such as 0.99999999999999999, to an integer.
  */
 function positiveIntegerSetting(name: string, fallback: number): number {
-  const text = (process.env[name] ?? "").trim();
+  const text = process.env[name] ?? "";
   if (!/^[0-9]+$/.test(text)) return fallback;
   const value = Number(text);
   return Number.isSafeInteger(value) && value > 0 ? value : fallback;

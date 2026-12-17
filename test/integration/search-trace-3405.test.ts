@@ -348,18 +348,21 @@ describe("flair#3405 — search trace on a real Harper", () => {
     const switchPath = join(harper.installDir, MARKER);
     await flushTrace();
     const writtenLines = realLines().length;
-    for (const when of [new Date(Date.now() - 2 * 60 * 60 * 1000), new Date(Date.now() + 60 * 60 * 1000)]) {
-      utimesSync(switchPath, when, when);
-      await flushTrace();
-      await clearHitStats();
-      const outside = await signedPost("/SemanticSearch", { q: QUERY, tag: "keep", limit: 5 });
-      expect(outside.status).toBe(200);
-      expect(outside.text).toBe(offText);
-      await flushTrace();
-      expect(realLines().length).toBe(writtenLines);
+    try {
+      for (const when of [new Date(Date.now() - 2 * 60 * 60 * 1000), new Date(Date.now() + 60 * 60 * 1000)]) {
+        utimesSync(switchPath, when, when);
+        await flushTrace();
+        await clearHitStats();
+        const outside = await signedPost("/SemanticSearch", { q: QUERY, tag: "keep", limit: 5 });
+        expect(outside.status).toBe(200);
+        expect(outside.text).toBe(offText);
+        await flushTrace();
+        expect(realLines().length).toBe(writtenLines);
+      }
+    } finally {
+      // Touching the switch re-opens the window for the running process.
+      utimesSync(switchPath, new Date(), new Date());
     }
-    // Touching the switch re-opens the window for the running process.
-    utimesSync(switchPath, new Date(), new Date());
     const reopened = await signedPost("/SemanticSearch", { q: QUERY, tag: "keep", limit: 5 });
     expect(reopened.status).toBe(200);
     expect(await waitFor(() => realLines().length > writtenLines)).toBe(true);
