@@ -3,21 +3,21 @@
  *
  * Declares the five Memory fields the federation sender names in its narrow
  * projection (`meta`, `kind`, `_originatorInstanceId`, `_syncedFrom`,
- * `_syncedAt`) in schemas/memory.graphql. This test proves the declaration
- * exposes nothing new: one Memory row carrying all five is read through the
- * eight surfaces listed below, twice — once on a real Harper booted from the schema WITHOUT the
- * declarations, once from the worktree schema — and each surface's response
- * must be identical.
+ * `_syncedAt`) in schemas/memory.graphql. One Memory row carrying all five is
+ * read on two real Harper boots: boot 1 from the schema WITHOUT the
+ * declarations, boot 2 from the worktree schema. On each boot the test checks
+ * `describe_table` for the five, and checks the seeded row on seven surfaces
+ * (checkBoot). Six surface responses must be identical on both boots.
  *
  * Harness: two boots share ONE data dir (pattern: hnsw-graph-heal-e2e). Boot 1
  * is a temp overlay of the worktree whose only change is that the five
- * declarations are removed. Boot 2 is the worktree itself. The row is written
- * once (boot 1) and read in both boots, so no surface response depends on a
- * write-time stamp taken in the other boot.
+ * declarations are removed. Boot 2 is the worktree itself. On boot 1 a signed
+ * PUT creates the row and an operations-API update adds the five fields. Each
+ * boot then resets the row's hit fields (resetRow) before capturing.
  *
- * The feed surface is captured by subscribing and then rewriting the stored row
- * byte-identically through the operations API; the delivered event's `value` is
- * compared.
+ * The feed surface is captured with a sentinel: after the sentinel's event
+ * arrives, one operations-API update resubmits the stored JSON value of the
+ * row, and the value of the next event for the row is compared.
  *
  * Names are neutral; no fleet host or agent is named.
  */
@@ -144,17 +144,26 @@ async function mcp(token: string, method: string, params?: Record<string, unknow
 
 interface FeedEvent { id: string; type: string; value: any }
 
-/** Subscribe to /FeedMemories (admin is unfiltered) and collect row events. */
-function openFeed(): { events: () => FeedEvent[]; stop: () => Promise<void> } {
-  const feedDeadline = AbortSignal.timeout(120_000);
+interface Feed {
+  events: () => FeedEvent[];
+  waitFor: (pred: (e: FeedEvent) => boolean, what: string, timeoutMs?: number) => Promise<void>;
+  stop: () => Promise<void>;
+}
+
+/**
+ * Subscribe to /FeedMemories (admin is unfiltered) and collect row events.
+ * Resolves once the response headers arrive.
+ */
+async function openFeed(): Promise<Feed> {
+  const res = await fetch(`${harper!.httpURL}/FeedMemories`, {
+    headers: { Accept: "text/event-stream", Authorization: basic() },
+    signal: AbortSignal.timeout(120_000),
+  });
+  expect(res.status, "admin FeedMemories subscription").toBe(200);
   let cancel = () => {};
   const parsed: FeedEvent[] = [];
   const pump = (async () => {
     try {
-      const res = await fetch(`${harper!.httpURL}/FeedMemories`, {
-        headers: { Accept: "text/event-stream", Authorization: basic() },
-        signal: feedDeadline,
-      });
       if (!res.body) return;
       const reader = res.body.getReader();
       cancel = () => { void reader.cancel(); };
@@ -177,7 +186,18 @@ function openFeed(): { events: () => FeedEvent[]; stop: () => Promise<void> } {
       }
     } catch { /* aborted by stop() */ }
   })();
-  return { events: () => parsed.slice(), stop: async () => { cancel(); await pump; } };
+  return {
+    events: () => parsed.slice(),
+    waitFor: async (pred, what, timeoutMs = 20_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (parsed.some(pred)) return;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error(`timed out waiting for ${what}; received: ${JSON.stringify(parsed.map((e) => [e.type, e.id]))}`);
+    },
+    stop: async () => { cancel(); await pump; },
+  };
 }
 
 /** Restore the row to the one canonical stored state both boots capture from. */
@@ -205,6 +225,20 @@ async function storedRow(): Promise<Record<string, unknown>> {
   return row;
 }
 
+const FIVE_NAMES = Object.keys(FIVE);
+
+/** This boot's `describe_table` entries for the five fields, as sorted [attribute, type] pairs. */
+async function describedFive(): Promise<string[][]> {
+  const res = await adminOp({ operation: "describe_table", database: "flair", table: "Memory" });
+  expect(res.status, await res.clone().text()).toBe(200);
+  const body: any = await res.json();
+  expect(Array.isArray(body.attributes), JSON.stringify(body).slice(0, 300)).toBe(true);
+  return body.attributes
+    .filter((a: any) => FIVE_NAMES.includes(a.attribute))
+    .map((a: any) => [a.attribute, a.type])
+    .sort((x: string[], y: string[]) => (x[0] < y[0] ? -1 : 1));
+}
+
 async function captureExport(): Promise<unknown> {
   const out = join(harper!.installDir, `export-${Date.now().toString(36)}.json`);
   execFileSync("node", [
@@ -218,7 +252,7 @@ async function captureExport(): Promise<unknown> {
   return parsed.memories;
 }
 
-/** The eight surfaces listed below, captured in a fixed order. */
+/** The eight surface responses, captured in a fixed order. */
 async function captureSurfaces(token: string): Promise<Record<string, unknown>> {
   const captured: Record<string, unknown> = {};
   const getHeaders = { Authorization: basic() };
@@ -229,10 +263,12 @@ async function captureSurfaces(token: string): Promise<Record<string, unknown>> 
   const collection = await fetch(`${harper!.httpURL}/Memory/?agentId=${encodeURIComponent(AGENT)}`, { headers: getHeaders, signal: AbortSignal.timeout(30_000) });
   captured.restCollection = { status: collection.status, body: await jsonOf(collection) };
 
+  // A GraphQL query that selects the seeded row. checkBoot requires an error
+  // status on each boot, and the full response must be the same on both.
   const gql = await fetch(`${harper!.httpURL}/graphql`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: basic() },
-    body: JSON.stringify({ query: "{ __typename }" }),
+    body: JSON.stringify({ query: `{ Memory(id: ${JSON.stringify(RECORD)}) { id meta kind _originatorInstanceId _syncedFrom _syncedAt } }` }),
     signal: AbortSignal.timeout(30_000),
   });
   captured.graphql = { status: gql.status, body: await gql.text() };
@@ -241,13 +277,7 @@ async function captureSurfaces(token: string): Promise<Record<string, unknown>> 
 
   captured.export = await captureExport();
 
-  // Both search surfaces return the row with the hit they just recorded, and
-  // that hit stamps `lastRetrieved` from the server clock. That value is the
-  // search's own clock, not the row's stored state, so it is dropped from the
-  // comparison; every other field of every result is compared.
-  const withoutHitClock = (value: any): any => JSON.parse(JSON.stringify(value), (key, v) => (key === "lastRetrieved" ? undefined : v));
-
-  captured.mcpSearch = withoutHitClock(await mcp(token, "tools/call", { name: "memory_search", arguments: { query: CONTENT, limit: 5 } }));
+  captured.mcpSearch = await mcp(token, "tools/call", { name: "memory_search", arguments: { query: CONTENT, limit: 5 } });
 
   const search = await fetch(`${harper!.httpURL}/SemanticSearch`, {
     method: "POST",
@@ -255,26 +285,26 @@ async function captureSurfaces(token: string): Promise<Record<string, unknown>> 
     body: JSON.stringify({ agentId: AGENT, q: CONTENT, limit: 5, scoring: "raw" }),
     signal: AbortSignal.timeout(60_000),
   });
-  captured.semanticSearch = withoutHitClock({ status: search.status, body: await jsonOf(search) });
+  captured.semanticSearch = { status: search.status, body: await jsonOf(search) };
 
-  const feed = openFeed();
+  // Sentinel pattern (feed-read-scope.test.ts): replay precedes live delivery,
+  // so once a row written after subscribing arrives, the replay is complete.
+  // Then one update resubmits the stored JSON value of the row, and the first
+  // event for the row after that point is the one compared.
+  const feed = await openFeed();
   try {
-    // Wait until the subscription is established before the rewrite: Harper
-    // sends the SSE headers with the first frame, so a no-op poll is not enough
-    // — the rewrite below is repeated until its event arrives.
-    const row = await storedRow();
-    let mine: FeedEvent | undefined;
-    const deadline = Date.now() + 20_000;
-    while (!mine && Date.now() < deadline) {
-      const rewrite = await adminOp({
-        operation: "update", database: "flair", table: "Memory", records: [row],
-      });
-      expect(rewrite.status, await rewrite.clone().text()).toBe(200);
-      await new Promise((r) => setTimeout(r, 250));
-      mine = feed.events().find((e) => e.id === RECORD);
-    }
-    if (!mine) throw new Error("no MemoryFeed event for the rewritten row within 20s");
-    captured.memoryFeed = mine.value;
+    const sentinel = `exposure-3040-sentinel-${randomUUID()}`;
+    const wrote = await adminOp({
+      operation: "insert", database: "flair", table: "Memory",
+      records: [{ id: sentinel, agentId: "exposure-3040-sentinel-agent", content: "feed sentinel", durability: "ephemeral", visibility: "private", createdAt: FIXED_CREATED }],
+    });
+    expect(wrote.status, await wrote.clone().text()).toBe(200);
+    await feed.waitFor((e) => e.id === sentinel, "the feed sentinel");
+    const offset = feed.events().length;
+    const rewrite = await adminOp({ operation: "update", database: "flair", table: "Memory", records: [await storedRow()] });
+    expect(rewrite.status, await rewrite.clone().text()).toBe(200);
+    await feed.waitFor(() => feed.events().slice(offset).some((e) => e.id === RECORD), "the rewrite event");
+    captured.memoryFeed = feed.events().slice(offset).find((e) => e.id === RECORD)!.value;
   } finally {
     await feed.stop();
   }
@@ -282,7 +312,54 @@ async function captureSurfaces(token: string): Promise<Record<string, unknown>> 
   return captured;
 }
 
-test("declaring the federation Memory fields changes no read surface", async () => {
+/** The surfaces that return the five stored values; the search surfaces return rows without them. */
+const CARRIES_FIVE: Record<string, boolean> = {
+  restGet: true, restCollection: true, mcpGet: true, export: true, memoryFeed: true,
+  mcpSearch: false, semanticSearch: false,
+};
+
+/**
+ * One boot's per-surface checks on parsed rows: each surface answers, returns
+ * the seeded row exactly once, and returns each of the five keys with its
+ * stored value or not at all, as CARRIES_FIVE says. MCP rows are read from
+ * `structuredContent`, which must equal the parsed `content[0].text`.
+ */
+function checkBoot(captured: Record<string, any>, boot: string): void {
+  for (const surface of ["restGet", "restCollection", "mcpGet", "mcpSearch", "semanticSearch"]) {
+    expect(captured[surface].status, `${boot} ${surface} status`).toBe(200);
+  }
+  expect(captured.graphql.status, `${boot} graphql must be refused`).toBeGreaterThanOrEqual(400);
+  const one = (rows: any[], surface: string): any => {
+    expect(Array.isArray(rows), `${boot} ${surface} rows`).toBe(true);
+    const hits = rows.filter((r) => r?.id === RECORD);
+    expect(hits.length, `${boot} ${surface} rows with the seeded id`).toBe(1);
+    return hits[0];
+  };
+  const mcpResult = (surface: string): any => {
+    const result = captured[surface].body.result;
+    expect(JSON.parse(result.content[0].text), `${boot} ${surface} content[0].text`).toEqual(result.structuredContent);
+    return result.structuredContent;
+  };
+  const rows: Record<string, any> = {
+    restGet: captured.restGet.body,
+    restCollection: one(captured.restCollection.body, "restCollection"),
+    mcpGet: mcpResult("mcpGet"),
+    mcpSearch: one(mcpResult("mcpSearch").results, "mcpSearch"),
+    semanticSearch: one(captured.semanticSearch.body.results, "semanticSearch"),
+    export: one(captured.export, "export"),
+    memoryFeed: captured.memoryFeed,
+  };
+  for (const [surface, carries] of Object.entries(CARRIES_FIVE)) {
+    const row = rows[surface];
+    expect(row?.id, `${boot} ${surface} row identity`).toBe(RECORD);
+    for (const field of FIVE_NAMES) {
+      if (carries) expect(row[field], `${boot} ${surface}.${field}`).toEqual((FIVE as Record<string, unknown>)[field]);
+      else expect(Object.prototype.hasOwnProperty.call(row, field), `${boot} ${surface} returned ${field}`).toBe(false);
+    }
+  }
+}
+
+test("declaring the five fields keeps six surface responses and the seeded row's fields on seven surfaces", async () => {
   const cli = join(WORKTREE, "dist", "cli.js");
   if (!existsSync(cli)) throw new Error("dist/cli.js is missing: run `bun run build:cli` before this file");
 
@@ -307,6 +384,8 @@ test("declaring the federation Memory fields changes no read surface", async () 
   const overlayDir = await buildUndeclaredSchemaOverlay();
   let before: Record<string, unknown> | undefined;
   let after: Record<string, unknown> | undefined;
+  let describedBefore: unknown[] | undefined;
+  let describedAfter: unknown[] | undefined;
 
   try {
     harper = await startHarper({ cwd: overlayDir, harperBinDir: WORKTREE, installDir, serverEnv });
@@ -340,8 +419,8 @@ test("declaring the federation Memory fields changes no read surface", async () 
     });
     expect(mapped.status, await mapped.clone().text()).toBe(200);
 
-    // Create the row through the signed write path so it gets a real embedding
-    // for the search surfaces; the five fields are added afterwards.
+    // Create the row through the signed write path; the five fields are added
+    // afterwards by an operations-API update.
     const path = `/Memory/${encodeURIComponent(RECORD)}`;
     const put = await fetch(`${harper.httpURL}${path}`, {
       method: "PUT",
@@ -368,15 +447,8 @@ test("declaring the federation Memory fields changes no read surface", async () 
 
     await resetRow();
     before = await captureSurfaces(token);
-
-    for (const surface of ["restGet", "restCollection", "mcpGet", "mcpSearch", "semanticSearch", "export", "memoryFeed"]) {
-      expect(JSON.stringify(before[surface]), `${surface} did not carry the seeded record`).toContain(RECORD);
-    }
-    for (const surface of ["restGet", "restCollection", "export", "memoryFeed"]) {
-      for (const field of ["meta", "kind", "_originatorInstanceId", "_syncedFrom", "_syncedAt"]) {
-        expect(JSON.stringify(before[surface]), `${surface} did not carry ${field}`).toContain(field);
-      }
-    }
+    describedBefore = await describedFive();
+    checkBoot(before, "boot 1");
 
     const stored: any = await jsonOf(await fetch(`${harper.httpURL}/Memory/${encodeURIComponent(RECORD)}`, { headers: { Authorization: basic() }, signal: AbortSignal.timeout(30_000) }));
     expect(stored.meta).toEqual(FIVE.meta);
@@ -390,6 +462,8 @@ test("declaring the federation Memory fields changes no read surface", async () 
     harper = await startHarper({ cwd: WORKTREE, installDir, serverEnv });
     await resetRow();
     after = await captureSurfaces(token);
+    describedAfter = await describedFive();
+    checkBoot(after, "boot 2");
 
     const projected = await adminOp({
       operation: "search_by_conditions", database: "flair", table: "Memory", operator: "and",
@@ -411,8 +485,16 @@ test("declaring the federation Memory fields changes no read surface", async () 
     await rm(installDir, { recursive: true, force: true, maxRetries: 4 });
     await rm(overlayDir, { recursive: true, force: true, maxRetries: 4 });
   }
+  expect(describedBefore, "boot 1 describe_table lists none of the five").toEqual([]);
+  expect(describedAfter, "boot 2 describe_table lists the five").toEqual([
+    ["_originatorInstanceId", "String"], ["_syncedAt", "String"], ["_syncedFrom", "String"], ["kind", "String"], ["meta", "Any"],
+  ]);
 
-  for (const surface of ["restGet", "restCollection", "graphql", "mcpGet", "mcpSearch", "semanticSearch", "export", "memoryFeed"]) {
+  // The search surfaces are checked per boot only (checkBoot): SemanticSearch
+  // returns committed hit statistics and records its own hit asynchronously,
+  // so a search can show an earlier search's `retrievalCount` and
+  // `lastRetrieved`, and those depend on when that write lands.
+  for (const surface of ["restGet", "restCollection", "graphql", "mcpGet", "export", "memoryFeed"]) {
     expect(after![surface], `${surface} changed when the fields were declared`).toEqual(before![surface]);
   }
 }, 900_000);
