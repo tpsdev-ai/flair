@@ -401,6 +401,7 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
     });
     const seedResult = await importFile(seedExportPath, sourceHome, {}, harper.httpURL, harper.opsURL);
     expect(seedResult.code, `${seedResult.stdout}${seedResult.stderr}`).toBe(0);
+    expect(await agentRow(agent)).toMatchObject({ id: agent, publicKey: expectedPubKey });
 
     const exportedPath = join(sourceHome, "roundtrip-export.json");
     const exportResult = await runCli(
@@ -408,6 +409,9 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
       sourceHome,
     );
     expect(exportResult.code, `${exportResult.stdout}${exportResult.stderr}`).toBe(0);
+
+    await op({ operation: "delete", database: "flair", table: "Agent", ids: [agent] });
+    expect(await agentRow(agent)).toBeUndefined();
 
     const targetHome = tempDir("flair-3138-dst-home-");
     const targetKeysDir = join(targetHome, "keys");
@@ -452,7 +456,7 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
       home,
     );
     expect(badResult.code, `${badResult.stdout}${badResult.stderr}`).toBe(1);
-    expect(badResult.stderr).toContain("Error:");
+    expect(badResult.stderr).toContain(`Error: existing private key file ${badKeyPath} is not a valid Ed25519 key`);
     expect(readFileSync(badKeyPath, "utf8")).toBe("not-a-valid-key\n");
     expect(await agentRow(badAgent)).toBeUndefined();
   }, 300_000);

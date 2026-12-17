@@ -261,7 +261,12 @@ addAdminPassOptions(
         const kp = nacl.sign.keyPair();
         return Buffer.from(kp.secretKey.slice(0, 32));
       });
-      keySeedBytes = decodeEd25519SeedBytes(keyFile.bytes, privPath);
+      try {
+        keySeedBytes = decodeEd25519SeedBytes(keyFile.bytes, privPath);
+      } catch (decodeErr: unknown) {
+        const detail = decodeErr instanceof Error ? decodeErr.message : String(decodeErr);
+        throw new Error(`existing private key file ${privPath} is not a valid Ed25519 key (${detail})`, { cause: decodeErr });
+      }
     } catch (err: unknown) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
