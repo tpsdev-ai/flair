@@ -28,8 +28,12 @@ describe("flair#3389 — smoke helper refuses to fall back to the default port w
     expect(requests).toBe(0);
   });
 
-  test("stops before any request and names FLAIR_TEST_URL when URL embeds credentials", async () => {
-    process.env.FLAIR_TEST_URL = "http://admin:pw@127.0.0.1:19926";
+  test.each([
+    ["backslash", "http://flair.test\\:19926"],
+    ["username-only credentials", "http://admin@127.0.0.1:19926"],
+    ["password-only credentials", "http://:pw@127.0.0.1:19926"],
+  ])("stops before any request and names FLAIR_TEST_URL when URL contains %s", async (_label, value) => {
+    process.env.FLAIR_TEST_URL = value;
     let requests = 0;
     const fetchImpl = (async () => {
       requests += 1;

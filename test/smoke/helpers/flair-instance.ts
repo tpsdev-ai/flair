@@ -66,6 +66,9 @@ export interface ResolveFlairInstanceOptions {
 
 function resolveTarget(rawUrl: string | undefined): { baseUrl: string; opsUrl: string } {
   const trimmed = rawUrl?.trim();
+  if (trimmed?.includes("\\")) {
+    throw new Error("FLAIR_TEST_URL must not contain a backslash.");
+  }
   const portMatch = trimmed?.match(/^[a-zA-Z][a-zA-Z\d+.-]*:\/\/(?:[^@/?#]+@)?(?:\[[^\]]+\]|[^:/?#]+):(\d+)(?:[/?#]|$)/);
   if (!trimmed || !portMatch) {
     throw new Error(
