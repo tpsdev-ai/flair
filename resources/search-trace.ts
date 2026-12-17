@@ -2,20 +2,36 @@
  * search-trace.ts — the opt-in search trace for recall evaluation (flair#3405).
  *
  * Availability: `FLAIR_SEARCH_TRACE=1` and a `search-trace.on` marker in the
- * instance data directory. The marker is checked when a session starts, on
- * every `record()`, and before each line/query pair is appended, so removing
- * it disables new records in that worker without a restart.
+ * instance data directory. The marker is checked when a session starts, when a
+ * search is recorded, and before each line/query pair is appended, so removing
+ * it disables new records in that worker without a restart. The marker opens a
+ * window: it counts as absent when its modification time is more than
+ * `FLAIR_SEARCH_TRACE_WINDOW_HOURS` hours old, or more than five minutes ahead
+ * of the clock. Touching the file re-opens the window for workers that are
+ * still running, and the writer never modifies it.
+ *
+ * A worker awaiting admission sums the sizes of the regular files in the trace
+ * directory before its first write. It is admitted when the sum is below
+ * `FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES` and the window check after the sum
+ * succeeds; a direct child that is not a regular file is refused. A refusal at
+ * admission creates no key and no output. A listing or child lstat failure
+ * other than ENOENT during the pre-admission scan, or a switch lookup failure
+ * when that flush starts, stops the worker with one stderr line and no marker.
+ * An interrupted admission can retry; after admission the total is not checked
+ * again.
  *
  * One line file and one query-text file per worker thread live under
  * `<dataDir>/search-trace/`. The line file holds ids, filters and metadata and
  * omits the query field; the query text goes to the separate query file, keyed
  * by the same `qh`.
  *
- * The writer checks both files against an entry-byte cap before admitting a
- * pair. A terminal marker may exceed that cap. Appends run synchronously in a
- * deferred callback, and `record()` only checks the marker and queues the
- * entry: the initiating search does not await its own writes, though that
- * deferred synchronous work can still occupy the worker. A full buffer counts
+ * The per-file limit applies to entry bytes. If the next entry would exceed
+ * either limit and the switch remains active, the worker stops. Terminal
+ * markers are best effort and may exceed the limit. A refusal can interrupt
+ * marker writing. Appends run synchronously in a deferred callback, and
+ * `record()` only checks the marker and queues the entry: the initiating search
+ * does not await its own writes, though that deferred synchronous work can
+ * still occupy the worker. A full buffer counts
  * dropped entries. Reporting the count requires tracing to remain enabled,
  * sufficient space and a successful write.
  * A refusal stops this writer. The key and earlier entries can remain.
@@ -30,6 +46,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readSync,
   unlinkSync,
   writeSync,
@@ -45,12 +62,27 @@ export const SEARCH_TRACE_MARKER = "search-trace.on";
 export const SEARCH_TRACE_DIR = "search-trace";
 export const SEARCH_TRACE_KEY_FILE = "hmac-key";
 export const SEARCH_TRACE_MAX_BYTES_ENV = "FLAIR_SEARCH_TRACE_MAX_BYTES";
+export const SEARCH_TRACE_WINDOW_HOURS_ENV = "FLAIR_SEARCH_TRACE_WINDOW_HOURS";
+export const SEARCH_TRACE_MAX_TOTAL_BYTES_ENV = "FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES";
 /** Query text is truncated where the embedding input is truncated. */
 export const QUERY_TEXT_MAX_CHARS = 8000;
 /** Bounded in-memory buffer, in lines, per worker. */
 export const SEARCH_TRACE_BUFFER_MAX = 1000;
 /** Default entry-byte cap per file. */
 export const SEARCH_TRACE_DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
+/** Default lifetime of the switch, in hours. The window is checked when a pair is admitted; an admitted pair may finish. */
+export const SEARCH_TRACE_DEFAULT_WINDOW_HOURS = 168;
+/**
+ * Default total threshold for admitting a worker awaiting admission: 2 GiB.
+ * A worker is admitted when its scan of the regular files directly in the
+ * trace directory reports a total below this threshold and the following
+ * window check succeeds. The per-file limit applies to entry bytes and the
+ * total threshold stops new workers; a directory can exceed the threshold by
+ * the output of workers already admitted.
+ */
+export const SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
+/** A switch whose modification time is more than this far ahead of the clock counts as absent. */
+const FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 export interface TraceLegEntry {
   id: string;
@@ -108,6 +140,7 @@ interface TraceWriter {
   pending: QueuedTrace[];
   dropped: number;
   errors: number;
+  admitted: boolean;
   refused: boolean;
   stopped: boolean;
   flushScheduled: boolean;
@@ -157,6 +190,8 @@ interface TraceFsHooks {
   unlink?: (path: string) => void;
   fstat?: (fd: number) => Stats;
   lstatSwitch?: (path: string) => Stats;
+  readdir?: (path: string) => string[];
+  lstatChild?: (path: string) => Stats;
 }
 
 // Test-only: intercept opens, closes, unlinks and the switch lstat.
@@ -226,7 +261,25 @@ function markerPresent(): boolean {
   if (!st.isFile()) {
     throw new SearchTraceRefusal(path, "the switch file must be a regular file");
   }
-  return true;
+  return switchInWindow(st);
+}
+
+/** A window setting that is not a positive safe integer of hours means the default. The window is checked when a pair is admitted; an admitted pair may finish. */
+function windowMs(): number {
+  const hours = positiveIntegerSetting(SEARCH_TRACE_WINDOW_HOURS_ENV, SEARCH_TRACE_DEFAULT_WINDOW_HOURS);
+  const ms = hours * 60 * 60 * 1000;
+  return Number.isFinite(ms) ? ms : SEARCH_TRACE_DEFAULT_WINDOW_HOURS * 60 * 60 * 1000;
+}
+
+/**
+ * Two comparisons on the switch's modification time: it counts as absent when
+ * the time is more than five minutes ahead of the clock, or when its age
+ * exceeds the window.
+ */
+function switchInWindow(st: Stats): boolean {
+  const now = Date.now();
+  if (st.mtimeMs > now + FUTURE_SKEW_MS) return false;
+  return now - st.mtimeMs <= windowMs();
 }
 
 /** The search path catches switch errors. The writer rechecks the switch. */
@@ -306,16 +359,65 @@ function validateDescriptor(st: Stats, path: string, singleLink: boolean): void 
   }
 }
 
+/**
+ * A setting written as decimal digits with a positive safe integer value; any
+ * other text means the fallback. The digit check comes first because Number()
+ * rounds some fractions, such as 0.99999999999999999, to an integer.
+ */
+function positiveIntegerSetting(name: string, fallback: number): number {
+  const text = process.env[name] ?? "";
+  if (!/^[0-9]+$/.test(text)) return fallback;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+/** A per-file cap that is not a positive safe integer means the default. */
 function maxBytes(): number {
-  const raw = Number(process.env[SEARCH_TRACE_MAX_BYTES_ENV]);
-  return Number.isFinite(raw) && raw > 0
-    ? Math.floor(raw)
-    : SEARCH_TRACE_DEFAULT_MAX_BYTES;
+  return positiveIntegerSetting(SEARCH_TRACE_MAX_BYTES_ENV, SEARCH_TRACE_DEFAULT_MAX_BYTES);
+}
+
+/** A total cap that is not a positive safe integer means the default. */
+function maxTotalBytes(): number {
+  return positiveIntegerSetting(SEARCH_TRACE_MAX_TOTAL_BYTES_ENV, SEARCH_TRACE_DEFAULT_MAX_TOTAL_BYTES);
+}
+
+/**
+ * Total size of the regular files directly in the trace directory. Any
+ * non-regular direct child is refused, including at this worker's own output
+ * and key paths: the sum cannot be trusted. The later descriptor checks still
+ * apply.
+ */
+function traceDirTotalBytes(w: TraceWriter): number {
+  const dir = traceDirPath();
+  let names: string[];
+  try {
+    names = fsHooks?.readdir ? fsHooks.readdir(dir) : readdirSync(dir);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return 0;
+    throw err;
+  }
+  let total = 0;
+  for (const name of names) {
+    const childPath = join(dir, name);
+    let st: Stats;
+    try {
+      st = fsHooks?.lstatChild ? fsHooks.lstatChild(childPath) : lstatSync(childPath);
+    } catch (err: any) {
+      // The file vanished between the listing and the lstat: nothing to count.
+      if (err?.code === "ENOENT") continue;
+      throw err;
+    }
+    if (!st.isFile()) {
+      throw new SearchTraceRefusal(childPath, "every entry in the trace directory must be a regular file");
+    }
+    total += st.size;
+  }
+  return total;
 }
 
 function getWriter(): TraceWriter {
   if (writer) return writer;
-  // Process start time, approximated once per worker module instance.
+  // Process launch time, approximated once per worker module instance.
   const startMs = Date.now() - Math.round(process.uptime() * 1000);
   const worker = currentWorkerId();
   const base = `${startMs}-${worker}`;
@@ -333,6 +435,7 @@ function getWriter(): TraceWriter {
     pending: [],
     dropped: 0,
     errors: 0,
+    admitted: false,
     refused: false,
     stopped: false,
     flushScheduled: false,
@@ -721,6 +824,20 @@ async function flush(w: TraceWriter): Promise<void> {
 
 async function flushOnce(w: TraceWriter): Promise<void> {
   const cap = maxBytes();
+  // A worker is admitted when its scan reports a total below the threshold and
+  // the following window check succeeds. Admission refusal creates no key or
+  // output. Successful admission ends total checks. Window checks continue.
+  if (!w.admitted) {
+    if (traceDirTotalBytes(w) >= maxTotalBytes()) {
+      throw new SearchTraceRefusal(traceDirPath(), "the trace total byte threshold is reached");
+    }
+    if (!markerPresent()) {
+      w.pending.length = 0;
+      w.dropped = 0;
+      return;
+    }
+    w.admitted = true;
+  }
   const key = ensureKey(w);
 
   const batch = w.pending.splice(0, w.pending.length);
@@ -763,7 +880,14 @@ async function flushOnce(w: TraceWriter): Promise<void> {
     const queryBytes = entry.query === null ? 0 : Buffer.byteLength(entry.query);
     // Check both byte limits before writing the entry.
     if (w.lineBytes + lineBytes > cap || w.queryBytes + queryBytes > cap) {
-      if (markerPresent()) writeCapMarker(w);
+      // An absent switch here (expired during the flush) is not a refusal:
+      // write nothing and leave the worker unlatched, so a later touch resumes.
+      if (!markerPresent()) {
+        w.pending.length = 0;
+        w.dropped = 0;
+        break;
+      }
+      writeCapMarker(w);
       w.stopped = true;
       break;
     }
@@ -777,6 +901,17 @@ function failWrite(w: TraceWriter): void {
   w.stopped = true;
   w.pending.length = 0;
   w.dropped = 0;
+  // A listing or child lstat failure other than ENOENT during the pre-admission
+  // scan, or a switch lookup failure when the flush starts, stops the worker
+  // with one stderr line and no marker, like a threshold refusal. The directory
+  // may already exist because this flush created it.
+  if (!w.admitted) {
+    const dir = traceDirPath();
+    process.stderr.write(
+      `search-trace: refusing to trace ${escapePathForLine(dir)}: the trace directory could not be checked before admission\n`,
+    );
+    return;
+  }
   let marked: boolean;
   try {
     marked = markerPresent();
@@ -903,6 +1038,15 @@ export function _searchTraceStatsForTests(): {
     dropped: w?.dropped ?? 0,
     pending: w?.pending.length ?? 0,
   };
+}
+
+/** Test-only: the three effective settings, parsed the writer's own way. */
+export function _searchTraceSettingsForTests(): {
+  windowMs: number;
+  maxBytes: number;
+  maxTotalBytes: number;
+} {
+  return { windowMs: windowMs(), maxBytes: maxBytes(), maxTotalBytes: maxTotalBytes() };
 }
 
 /** Test-only: the current writer's configured output paths. */
