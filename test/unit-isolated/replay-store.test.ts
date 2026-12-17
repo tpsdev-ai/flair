@@ -33,6 +33,7 @@ import {
   type FakeReplayNonceTable,
 } from "../helpers/fake-replay-store.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
+import { provisionedAgentAccountFor } from "../helpers/flair-agent-account.ts";
 
 const agents = new Map<string, any>();
 const presenceRows = new Map<string, any>();
@@ -60,7 +61,7 @@ const harperMock: any = {
     },
   },
   server: {
-    getUser: async () => null,
+    getUser: async (name: string) => provisionedAgentAccountFor(name),
     http: (fn: any) => {
       middleware = fn;
     },
