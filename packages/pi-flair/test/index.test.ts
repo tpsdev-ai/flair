@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { FlairClient } from "@tpsdev-ai/flair-client";
+import { FlairClient, FlairError } from "@tpsdev-ai/flair-client";
 
 /**
  * pi-flair extension tests — validates tool registration and config resolution.
@@ -178,6 +178,24 @@ describe("classifyError connection hint — real function (flair#1347)", () => {
   test("non-connection errors carry no port hint (positive control)", () => {
     const result = classifyErrorReal(new Error("Something went wrong"), "http://127.0.0.1:9926");
     expect(result).toBe("unexpected_error: Something went wrong");
+  });
+});
+
+// ─── Authority-guard refusal (flair#3397) ─────────────────────────────────────
+
+describe("classifyError authority-guard refusal — real function (flair#3397)", () => {
+  test("a 403 from the authority guard is field_refused, naming the field", () => {
+    const body = '{"error":"forbidden: promotionStatus is set by the promotion workflow"}';
+    const err = new FlairError("PUT", "/Memory/mem-1", 403, body);
+    expect(classifyErrorReal(err, "http://127.0.0.1:9926")).toBe(
+      `field_refused: ${body}\n` +
+      "The server refused a write involving the server-managed field 'promotionStatus'.",
+    );
+  });
+
+  test("a plain 403 stays an auth error", () => {
+    const err = new FlairError("PUT", "/Memory/mem-1", 403, "{\"error\":\"forbidden: cannot write memory owned by another agent\"}");
+    expect(classifyErrorReal(err, "http://127.0.0.1:9926")).toContain("auth_error:");
   });
 });
 

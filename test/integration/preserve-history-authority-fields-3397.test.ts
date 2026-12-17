@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startHarper, stopHarper, HarperInstance, HARPER_STARTUP_BUDGET_MS, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
+import { startHarper, stopHarper, HarperInstance, HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { FlairClient } from "../../packages/flair-client/src/client";
 import { AUTHORITY_FIELDS } from "../../resources/authority-field-guard";
 import { promotionContentHash } from "../../resources/promotion-binding";
@@ -128,7 +128,7 @@ describe("flair#3397 — preserveHistory successor omits the server's authority 
     if (process.env.HARPER_HTTP_URL) throw new Error("requires isolated Harper; unset HARPER_HTTP_URL");
     harper = await startHarper();
     keyDir = await mkdtemp(join(tmpdir(), "flair-3397-keys-"));
-  }, HARPER_STARTUP_BUDGET_MS);
+  }, HARPER_START_BUDGET_MS);
 
   afterAll(async () => {
     if (harper) await stopHarper(harper);

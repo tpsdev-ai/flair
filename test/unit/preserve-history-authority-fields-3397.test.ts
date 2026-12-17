@@ -97,6 +97,12 @@ describe("flair#3397 — the client reads the field out of the real guard's refu
       '{"error":"forbidden: promotionStatus is set by the promotion workflow","field":"promotionStatus"}',
       '["forbidden: promotionStatus is set by the promotion workflow"]',
       "forbidden: promotionStatus is set by the promotion workflow",
+      // Trailing whitespace: the matcher compares the exact body, so a trim()
+      // on either side must not turn this into a match.
+      '{"error":"forbidden: promotionStatus is set by the promotion workflow"}\n',
+      '{"error":"forbidden: promotionStatus is set by the promotion workflow"}  ',
+      '{"error":"forbidden: promotionStatus is set by the promotion workflow"}\r\n',
+      ' {\"error\":\"forbidden: promotionStatus is set by the promotion workflow\"}',
     ]) {
       expect(authorityFieldRefused(403, body), body).toBeNull();
     }

@@ -1,0 +1,1 @@
+- **pi-flair reports an authority-guard refusal as a refused field.** A 403 from the server's authority guard now classifies as `field_refused`, naming the server-managed field, as the MCP and SDK paths already do. Other 403s remain auth errors.
