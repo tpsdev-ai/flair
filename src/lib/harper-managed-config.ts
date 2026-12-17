@@ -54,6 +54,6 @@ export const KEPT_HARPER_DEV_DEFAULTS: readonly KeptHarperDevDefault[] = Object.
   {
     key: "applications_allowedDirectory",
     reason:
-      "Flair runs as a Harper application from its package directory (outside ROOTPATH) via 'harper run', so the applications directory stays at the development default. The module set is fixed by the installed package and its configuration, and deployment and configuration writes go only through the admin-authenticated operations API or the owner-only domain socket.",
+      "Flair runs `harper run .` from its installed package directory. Its `config.yaml` identifies the application resources. Flair leaves `applications.allowedDirectory` at Harper's development default of `any` unless configured otherwise. Flair's deployment client uses the operations API. Local configuration files can also be updated directly. The CLI requests owner-only socket permissions by default and supports `FLAIR_SOCKET_GROUP`.",
   },
 ]);
