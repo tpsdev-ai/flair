@@ -1,5 +1,5 @@
 // The surface-principal barrier on a real Harper (flair#2084), with real
-// credentials and the request a real client sends.
+// credentials.
 //
 // Branches an earlier guard masks on the wire (the Basic super_user path that
 // needs Harper to authorize before the gate, the Ed25519 fallback verifier,

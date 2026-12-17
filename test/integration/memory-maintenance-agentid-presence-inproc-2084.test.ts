@@ -251,7 +251,7 @@ describe("MemoryMaintenance agentId presence on a direct in-process admin call (
 });
 
 describe("MemoryMaintenance on a direct in-process admin call by a stored surface principal (real Harper)", () => {
-  it("an adminContext call naming a surface principal is refused and changes nothing", async () => {
+  it("an adminContext call naming a surface principal is refused and changes no seeded row", async () => {
     const seeded = await seed("surface");
     const at = new Date().toISOString();
     await insertRows("Agent", [{ id: SURFACE_ID, name: SURFACE_ID, displayName: SURFACE_ID, kind: "surface", type: "agent", role: "agent", admin: false, status: "active", publicKey: "pending", defaultTrustTier: "unverified", createdAt: at, updatedAt: at }]);

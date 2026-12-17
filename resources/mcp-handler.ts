@@ -609,8 +609,8 @@ export async function mcpHandler(request: any): Promise<any> {
 
   // The principal policy, read before the method is dispatched. tools/call takes
   // it after its scope check (handleToolCall), so a scope refusal still reads
-  // no credential (flair#3076). For a request with no id, the policy is read
-  // only when it names initialize or ping; a refusal of one gets the empty
+  // no credential (flair#3076). A request with no id takes this check only
+  // when it names initialize or ping; a refusal of one gets the empty
   // acknowledgement, not an error, and nothing is dispatched.
   if (rpcMethod !== "tools/call" && (id !== undefined || rpcMethod === "initialize" || rpcMethod === "ping")) {
     const refusal = await preDispatchRefusal(request, id);

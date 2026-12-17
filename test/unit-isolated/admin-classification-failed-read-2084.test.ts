@@ -1,15 +1,17 @@
 /**
- * A failed administrator-classification read in each handler that decides an
- * administrator from the caller's Agent row (flair#2084): the caller is an
- * annotated agent whose admin flag is false, the request names another agent,
- * and the read of the caller's Agent row fails. Each handler answers 503
- * `principal_policy_unavailable` with Retry-After and touches no Memory row of
- * the other agent.
+ * A failed administrator-classification read in Memory's `_reindex`,
+ * ReflectMemories, AutoPromoteCandidates, ConsolidateMemories and
+ * MemoryMaintenance (flair#2084): the caller is an annotated agent whose admin
+ * flag is false, the request names another agent, and the read of the
+ * caller's Agent row fails. Each handler answers 503
+ * `principal_policy_unavailable` with Retry-After and makes no call to a
+ * recording table (Memory, MemoryCandidate, MemoryGrant, MemoryHostSource,
+ * Instance).
  *
  * The read fails through the policy's test-only fault switch at the
- * `admin-classification` layer, so every other read in the handler succeeds.
- * The real handler code runs against a recording in-memory table. Isolated:
- * this file owns its `harper` and embeddings-provider mocks.
+ * `admin-classification` layer only. The real handler code runs against
+ * recording in-memory tables. Isolated: this file owns its `harper` and
+ * embeddings-provider mocks.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { memoryLockDouble } from "../helpers/memory-lock-double";
@@ -30,7 +32,7 @@ const UNAVAILABLE_MESSAGE =
   "the principal record could not be read, so the request was refused; retry. If this persists, an operator should check that the flair Agent table is readable and look for 'principal policy refused' lines with reason=lookup-failed in the flair server log.";
 const FAILED_READ_ANSWER = { status: 503, retryAfter: "5", body: { error: "principal_policy_unavailable", message: UNAVAILABLE_MESSAGE } };
 
-/** Every table call a handler made: the table, the method and its arguments. */
+/** The calls a handler made to a recording table: the table, the method and its arguments. */
 let touched: { call: string; args: string }[] = [];
 const note = (call: string, args: unknown[]) => touched.push({ call, args: JSON.stringify(args) });
 const stored = () => ({ id: "mem-b", agentId: OTHER, content: "agent-b note", durability: "standard", visibility: "private" });
@@ -129,34 +131,34 @@ describe("a failed administrator-classification read is the retryable refusal, n
     const r: any = bound(Memory, "mem-b");
     const answer = await answerOf(() => r.put({ ...stored(), _reindex: true }));
     expect(answer).toEqual(FAILED_READ_ANSWER); // assertion: the retryable refusal
-    expect(touched).toEqual([]); // assertion: no table call, so no reindex write
+    expect(touched).toEqual([]); // assertion: no recorded table call, so no reindex write
   });
 
   test("admin-read-failure:ReflectMemories naming another agent", async () => {
     const r: any = bound(ReflectMemories);
     const answer = await answerOf(() => r.post({ agentId: OTHER }));
     expect(answer).toEqual(FAILED_READ_ANSWER); // assertion: the retryable refusal
-    expect(touched).toEqual([]); // assertion: no table call, so no read of the other agent's memories
+    expect(touched).toEqual([]); // assertion: no recorded table call, so no read of the other agent's memories
   });
 
   test("admin-read-failure:AutoPromoteCandidates naming another agent", async () => {
     const r: any = bound(AutoPromoteCandidates);
     const answer = await answerOf(() => r.post({ agentId: OTHER }));
     expect(answer).toEqual(FAILED_READ_ANSWER); // assertion: the retryable refusal
-    expect(touched).toEqual([]); // assertion: no table call, so no sweep of the other agent's candidates
+    expect(touched).toEqual([]); // assertion: no recorded table call, so no sweep of the other agent's candidates
   });
 
   test("admin-read-failure:ConsolidateMemories naming another agent", async () => {
     const r: any = bound(ConsolidateMemories);
     const answer = await answerOf(() => r.post({ agentId: OTHER }));
     expect(answer).toEqual(FAILED_READ_ANSWER); // assertion: the retryable refusal
-    expect(touched).toEqual([]); // assertion: no table call, so no read of the other agent's memories
+    expect(touched).toEqual([]); // assertion: no recorded table call, so no read of the other agent's memories
   });
 
   test("admin-read-failure:MemoryMaintenance naming another agent", async () => {
     const r: any = bound(MemoryMaintenance);
     const answer = await answerOf(() => r.post({ agentId: OTHER }));
     expect(answer).toEqual(FAILED_READ_ANSWER); // assertion: the retryable refusal
-    expect(touched).toEqual([]); // assertion: no table call, so no maintenance of the other agent's rows
+    expect(touched).toEqual([]); // assertion: no recorded table call, so no maintenance of the other agent's rows
   });
 });
