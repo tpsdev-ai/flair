@@ -454,16 +454,21 @@ describe("a signed feed ends when the subscriber's checks fail during delivery",
       });
     }, CASE_TIMEOUT_MS);
 
-    test(`feeds.ws.admin-demoted ${feed}`, async () => {
-      const agent = await freshAgent("ws-admin", { role: "admin" });
-      const before = await signedGet(agent, "/AdminPrincipals");
-      expect(before.status, `an admin-only read before the change: ${before.text.slice(0, 200)}`).toBe(200);
-      await expectStreamEnds("ws", feed, agent, {
-        change: (a) => updateAgent(a, { role: "agent" }),
-        confirm: { path: () => "/AdminPrincipals", status: 403 },
-        admin: true,
-      });
-    }, CASE_TIMEOUT_MS);
+  }
+
+  for (const transport of ["sse", "ws"] as const) {
+    for (const feed of FEEDS) {
+      test(`feeds.${transport}.admin-demoted ${feed}`, async () => {
+        const agent = await freshAgent(`${transport}-admin`, { role: "admin" });
+        const before = await signedGet(agent, "/AdminPrincipals");
+        expect(before.status, `an admin-only read before the change: ${before.text.slice(0, 200)}`).toBe(200);
+        await expectStreamEnds(transport, feed, agent, {
+          change: (a) => updateAgent(a, { role: "agent" }),
+          confirm: { path: () => "/AdminPrincipals", status: 403 },
+          admin: true,
+        });
+      }, CASE_TIMEOUT_MS);
+    }
   }
 });
 
