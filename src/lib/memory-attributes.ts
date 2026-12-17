@@ -57,17 +57,21 @@ export const DECLARED_MEMORY_ATTRIBUTES = Object.freeze([
   "_syncedAt",
 ] as const);
 
-/** Fields the codebase stores on a Memory row and keeps on a full-row write.
+/** Fields the codebase stores on a Memory row, named in the writer whitelist.
  *  Declared in `schemas/memory.graphql` (flair#3040) and still listed here
  *  because the federation projection wraps `meta`'s object value and the
  *  inbound/outbound whitelists name them explicitly:
- *    - `meta`   — the continuity-journal payload {seq, processUUID, sessionId,
- *                 hook} written by the capture path (PUT /Memory/<id>,
- *                 flair#1257 slice 3); declared as `Any`.
+ *    - `meta`   — the continuity-journal payload written by the capture path
+ *                 (PUT /Memory/<id>, flair#1257 slice 3): {seq, processUUID,
+ *                 sessionId, hook} and an optional `tool`; the PreCompact
+ *                 hook's payload has `trigger` instead. Declared as `Any`.
  *    - `kind`   — carried on a couple of older rows.
  *    - `_originatorInstanceId`, `_syncedFrom`, `_syncedAt` — federation
  *                 bookkeeping stamped by the RECEIVER at merge time
  *                 (resources/Federation.ts's mergeRecord) on every synced row.
+ *  Whitelist membership is not ownership: resources/originator-instance.ts
+ *  drops submitted receiver stamps on creation and restores the stored stamps
+ *  on update.
  *  Any OTHER undeclared key (in particular any pointer input) is stripped. */
 export const UNDECLARED_ALLOWED = Object.freeze([
   "meta",
@@ -77,7 +81,7 @@ export const UNDECLARED_ALLOWED = Object.freeze([
   "_syncedAt",
 ] as const);
 
-/** Every field retained by Memory writers and the inbound federation guard.
+/** The Memory writer whitelist and the inbound federation guard's field list.
  *  The named list repeats fields that are now declared, so the union is
  *  deduplicated while keeping schema order. */
 export const MEMORY_ATTRIBUTES = Object.freeze([
