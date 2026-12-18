@@ -735,7 +735,7 @@ for (const config of HARPERS) {
         try {
           if (failReRead) writeFileSync(pre("arm"), "");
           else writeFileSync(fault, "");
-          const pending = admin.publishDetailed(`Agent/${id}`, { id, name: id, role: "agent", status: "active", displayName: "retained", kind: "surface", publicKey: `pk-${id}`, createdAt: now() }, { retain: true, ms: 30_000 });
+          const pending = admin.publishDetailed(`Agent/${id}`, { id, name: id, role: "agent", status: "active", displayName: "retained", kind: "agent", publicKey: `pk-${id}`, createdAt: now() }, { retain: true, ms: 30_000 });
           if (failReRead) {
             const deadline = Date.now() + 15_000;
             while (!existsSync(pre("paused")) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
@@ -744,6 +744,10 @@ for (const config of HARPERS) {
           }
           const outcome = await pending;
           if (failReRead) released = readFileSync(pre("released"), "utf8");
+          // txnFault unlinks fail.agent-put-read when it fires; the file has to
+          // be gone by now or the write was refused by something other than the
+          // injected fault (the finally below removes it).
+          expect(existsSync(fault), "the injected read fault was never consumed").toBe(false);
           expect(outcome.kind, JSON.stringify(outcome)).toBe("answered");
           expect(outcome.kind === "answered" ? outcome.value.code : outcome.kind, JSON.stringify(outcome)).toBe(MQTT_REASON.UNSPECIFIED_ERROR);
         } finally {
