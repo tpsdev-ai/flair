@@ -1,5 +1,7 @@
 name: flair
 rest: true
+pluginModule: dist/daemon-identity-boot.js
+runOnMainThread: true
 loadEnv:
   files: .env
 graphqlSchema:

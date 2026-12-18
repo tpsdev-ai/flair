@@ -213,7 +213,7 @@ describe("recall HNSW graph-heal — schema-driven clean rebuild (real Harper)",
     overlayDir = await buildBareSchemaOverlay(worktreeRoot);
 
     // ── Boot 1: BARE `@indexed(type: "HNSW")` schema ────────────────────────
-    harper = await startHarper({ cwd: overlayDir, harperBinDir: worktreeRoot, installDir });
+    harper = await startHarper({ cwd: overlayDir, harperBinDir: worktreeRoot, installDir, serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
     authHeader = "Basic " + Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64");
 
     const now = new Date().toISOString();
@@ -238,7 +238,7 @@ describe("recall HNSW graph-heal — schema-driven clean rebuild (real Harper)",
     // ── Boot 2: WORKTREE component (shipping `M: 16` schema), SAME data dir ──
     // The bare→M:16 descriptor diff makes Harper clear + rebuild the embedding
     // index; it logs `...Memory.embedding: reason=structural-options-changed`.
-    harper = await startHarper({ cwd: worktreeRoot, installDir });
+    harper = await startHarper({ cwd: worktreeRoot, installDir, serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
     rebuildLogged = await pollRebuildLog(boot1LogEnd, 60_000);
     recallAfterHeal = await pollRecall(0.9, 120_000);
     healedDescriptor = await embeddingDescriptor();

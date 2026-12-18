@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { flairResponseReady, waitForFlairReady, type FlairReadinessPhase } from "../helpers/flair-readiness";
+import { checkHttpPortOwner, PortInUseError } from "../helpers/harper-http-owner";
 
 const schema = { Memory: {}, Agent: {}, Relationship: {} };
 const urls = { httpURL: "http://127.0.0.1:41001", opsURL: "http://127.0.0.1:41000" };
@@ -101,4 +102,59 @@ test("route accepts the configured refusal and no other 503", async () => {
   expect(await flairResponseReady("Flair route", new Response("not json", { status: 503 }), "multi_worker_unsupported")).toBe(false);
   expect(await flairResponseReady("Flair route", Response.json(refusal, { status: 500 }), "multi_worker_unsupported")).toBe(false);
   expect(await flairResponseReady("Flair schema", Response.json(refusal, { status: 503 }), "multi_worker_unsupported")).toBe(false);
+});
+
+test("a route response is refused when no listener remains after the response", async () => {
+  // The route request is answered, then no listener remains on the port;
+  // the post-response sample is not Harper, so the route must not be accepted.
+  let elapsed = 0;
+  let routeResponses = 0;
+  let sampledAfterResponse = false;
+  await expect(waitForFlairReady({ ...urls, timeoutMs: 40, pollMs: 1, now: () => elapsed,
+    checkHttpInstance: () => {
+      if (routeResponses > 0 && !sampledAfterResponse) {
+        sampledAfterResponse = true;
+        return { owned: false };
+      }
+      return { owned: true };
+    },
+    request: async url => {
+      elapsed += 10;
+      if (url !== urls.opsURL) { routeResponses++; sampledAfterResponse = false; }
+      return url === urls.opsURL ? Response.json(schema) : Response.json({ ok: true });
+    },
+  })).rejects.toThrow(/stopped in phase: Flair route/s);
+
+  // Harper answers both samples: the route is ready.
+  let probes = 0;
+  elapsed = 0;
+  await waitForFlairReady({ ...urls, timeoutMs: 40, pollMs: 1, now: () => elapsed,
+    checkHttpInstance: () => { probes++; return { owned: true }; },
+    request: async url => {
+      elapsed += 10;
+      return url === urls.opsURL ? Response.json(schema) : Response.json({ ok: true });
+    },
+  });
+  expect(probes).toBe(3);
+});
+
+test("a foreign post-response listener propagates PortInUseError after one route request", async () => {
+  let elapsed = 0;
+  let routeRequests = 0;
+  let responseSent = false;
+  const error = await waitForFlairReady({ ...urls, timeoutMs: 40, pollMs: 0, now: () => elapsed,
+    checkProcess: () => { if (responseSent) throw new Error("Harper exited after the route response"); },
+    checkHttpInstance: () => checkHttpPortOwner(41001, 101, () => ({
+      pids: [responseSent ? 202 : 101], available: true, detail: "listener fixture", lines: [], unidentified: 0,
+    })),
+    request: async url => {
+      elapsed += 10;
+      if (url === urls.opsURL) return Response.json(schema);
+      routeRequests++;
+      responseSent = true;
+      return Response.json({ ok: true });
+    },
+  }).then(() => undefined, err => err);
+  expect(error).toBeInstanceOf(PortInUseError);
+  expect(routeRequests).toBe(1);
 });

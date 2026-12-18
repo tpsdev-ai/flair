@@ -250,7 +250,7 @@ beforeAll(async () => {
   expect(BARE_MODEL_ID).not.toBe(CURRENT_MODEL_ID);
   ensureCliBuild();
   home = mkdtempSync(join(tmpdir(), "flair-2296-home-"));
-  harper = await startHarper();
+  harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
   // Every request in this file goes to the ephemeral instance this test started.
   for (const url of [new URL(harper.httpURL), new URL(harper.opsURL)]) {
     expect(url.hostname).toBe("127.0.0.1");

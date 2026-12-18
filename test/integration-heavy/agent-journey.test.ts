@@ -97,7 +97,7 @@ function memoryContent(i: number): string {
 
 describe("Authenticated agent journey", () => {
   beforeAll(async () => {
-    harper = await startHarper();
+    harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
     await seedAgent(harper, alice);
     await seedAgent(harper, bob);
   }, 180_000);

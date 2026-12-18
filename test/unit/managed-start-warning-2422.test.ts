@@ -181,14 +181,23 @@ describe("flair#2422 — recordManagedStartSidecar through the real probe, again
     return dir;
   }
 
+  /** The reachability wait's own rule: a 2xx or a 401 ends it. */
+  function isReadyStatus(status: number): boolean {
+    return (status >= 200 && status < 300) || status === 401;
+  }
+
   /**
-   * Requests carrying Authorization are the reachability wait's; the
-   * confirmation probe sends none. `seen` records which arrived, in order.
+   * The reachability wait polls /Health until a 2xx or 401 answer, then the
+   * confirmation probe runs; both send the same credential-free GET. Requests
+   * up to and including the first ready wait answer get the wait's reply, later
+   * ones the probe's. `seen` records which arrived, in order.
    */
   async function startServer(reply: { wait: Reply; probe: Reply }) {
     const seen: Array<"wait" | "probe"> = [];
+    let waitAnswered = false;
     const server = createServer((req, res) => {
-      const which = req.headers.authorization ? "wait" : "probe";
+      const which = waitAnswered ? "probe" : "wait";
+      if (which === "wait" && isReadyStatus(reply.wait.status)) waitAnswered = true;
       seen.push(which);
       res.writeHead(reply[which].status, { "content-type": "application/json", connection: "close" });
       res.end(reply[which].body);
@@ -290,11 +299,12 @@ describe("flair#2422 — recordManagedStartSidecar through the real probe, again
   /**
    * flair#2485's redirect fixture: `target` answers every request with a
    * Flair-shaped 200 and counts them; the probed server answers the
-   * reachability wait (Authorization present) with that same answer, and the
-   * confirmation probe with a 302 to `target`. `seen` records which arrived at
-   * the probed port, in order.
+   * reachability wait with that same answer and the confirmation probe with a
+   * 302 to `target`. With `waitFirst`, the first request is the wait's (it ends
+   * on that 200); without it every request is a probe. `seen` records which
+   * arrived at the probed port, in order.
    */
-  async function startRedirect() {
+  async function startRedirect(opts: { waitFirst: boolean }) {
     const targetHits: string[] = [];
     const target = createServer((req, res) => {
       targetHits.push(req.url ?? "");
@@ -310,7 +320,7 @@ describe("flair#2422 — recordManagedStartSidecar through the real probe, again
 
     const seen: Array<"wait" | "probe"> = [];
     const probed = createServer((req, res) => {
-      const which = req.headers.authorization ? "wait" : "probe";
+      const which = opts.waitFirst && seen.length === 0 ? "wait" : "probe";
       seen.push(which);
       if (which === "probe") {
         res.writeHead(302, { location: `http://127.0.0.1:${targetPort}/Health`, connection: "close" });
@@ -333,7 +343,7 @@ describe("flair#2422 — recordManagedStartSidecar through the real probe, again
   // following that redirect would report Flair on the probed port, so the probe
   // must see only the 3xx and call it a non-Flair answer (`foreign`).
   test("a redirect from the probed port -> `foreign`, never the redirect target's Flair answer", async () => {
-    const { port, seen, targetHits } = await startRedirect();
+    const { port, seen, targetHits } = await startRedirect({ waitFirst: true });
     const dataDir = fixture();
     const outcome = await recordManagedStartSidecar(dataDir, port, LABEL, { ...credentials, list: listRunning, ...pidReads });
     expect(outcome).toEqual({ recorded: false, confirmation: "foreign", detail: detailFor("foreign") });
@@ -346,7 +356,7 @@ describe("flair#2422 — recordManagedStartSidecar through the real probe, again
   // rule. A followed redirect would read the target's Flair answer as `ok` on
   // the probed port.
   test("the stop path's deadline probe: a redirect from the probed port -> `foreign`, the target never contacted", async () => {
-    const { port, targetPort, seen, targetHits } = await startRedirect();
+    const { port, targetPort, seen, targetHits } = await startRedirect({ waitFirst: false });
     // The target alone is a Flair answer, so following the 302 would read `ok`.
     expect(await probeHealthBeforeDeadline(targetPort, Date.now() + 5_000)).toEqual({ kind: "ok" });
     targetHits.length = 0;

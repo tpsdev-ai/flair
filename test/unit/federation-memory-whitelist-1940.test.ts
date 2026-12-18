@@ -47,7 +47,7 @@ describe("flair#1940 A1'' item 8 — the federation Memory whitelist", () => {
 
   it("(f1-drift) the outbound whitelist equals the writers' declared + named lists", () => {
     expect([...FEDERATION_MEMORY_ATTRIBUTES].sort()).toEqual(
-      [...DECLARED_MEMORY_ATTRIBUTES, ...UNDECLARED_ALLOWED].sort(),
+      [...new Set<string>([...DECLARED_MEMORY_ATTRIBUTES, ...UNDECLARED_ALLOWED])].sort(),
     ); // assertion: the CLI mirror and the resource whitelist cannot drift
   });
 

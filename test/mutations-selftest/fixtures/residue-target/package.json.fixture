@@ -1,0 +1,8 @@
+{
+  "name": "mutation-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build src/math.ts src/other.ts --outdir=dist"
+  }
+}

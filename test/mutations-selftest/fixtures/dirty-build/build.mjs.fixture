@@ -1,3 +1,9 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-appendFileSync("src/math.ts", "\n// build touch\n");
+const counter = join(process.env.TMPDIR ?? ".", "build-count");
+const count = (existsSync(counter) ? Number(readFileSync(counter, "utf8")) : 0) + 1;
+writeFileSync(counter, String(count));
+if (count === 3) {
+  appendFileSync("src/math.ts", "\n// build touch\n");
+}

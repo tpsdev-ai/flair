@@ -221,7 +221,7 @@ function assertOwnInstance(h: HarperInstance): void {
   beforeAll(async () => {
     component = componentWithoutMigrationBoot({ sourceRoot: ROOT });
     expect(existsSync(component.omittedTriggerPath)).toBe(false);
-    harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot });
+    harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot, serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
     assertOwnInstance(harper);
     h = makeHarness(() => harper);
     await h.register();
@@ -352,7 +352,7 @@ describe("flair#2573 slice 2 — crafted-vector writes with a failed embedding b
     absentPath = join(homeDir, "absent-model", "nomic-embed-text-absent.gguf");
     component = componentWithoutMigrationBoot({ sourceRoot: ROOT });
     expect(existsSync(component.omittedTriggerPath)).toBe(false);
-    harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot, serverEnv: { FLAIR_RECALL_HARNESS_MODEL_PATH: absentPath } });
+    harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot, serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid", FLAIR_RECALL_HARNESS_MODEL_PATH: absentPath } });
     assertOwnInstance(harper);
     h = makeHarness(() => harper);
     await h.register();
@@ -487,7 +487,7 @@ describe("flair#2573 slice 2 — a non-admin write cannot relabel a stored vecto
   beforeAll(async () => {
     component = componentWithoutMigrationBoot({ sourceRoot: ROOT });
     expect(existsSync(component.omittedTriggerPath)).toBe(false);
-    harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot });
+    harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot, serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" } });
     assertOwnInstance(harper);
     h = makeHarness(() => harper);
     await h.register();

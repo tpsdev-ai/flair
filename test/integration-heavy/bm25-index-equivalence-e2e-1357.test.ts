@@ -237,7 +237,10 @@ let live: HarperInstance | null = null;
 
 /** Starts an instance, runs one boot's steps, and stops the instance even when a step throws. */
 async function withHarper<T>(opts: StartHarperOptions, boot: (h: HarperInstance) => Promise<T>): Promise<T> {
-  const h = await startHarper(opts);
+  const h = await startHarper({
+    ...opts,
+    serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid", ...opts.serverEnv },
+  });
   live = h;
   try {
     return await boot(h);
@@ -273,7 +276,7 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
     // that mkdtemp'd its own directory OWNS it, and stopHarper would delete it
     // between the two boots — taking the store this test exists to re-open.
     dataDir = await mkdtemp(join(tmpdir(), "flair-test-1357-eq-"));
-    await withHarper({ installDir: dataDir, serverEnv: { FLAIR_BM25_INDEX: "false" } }, async (h) => {
+    await withHarper({ installDir: dataDir, serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid", FLAIR_BM25_INDEX: "false" } }, async (h) => {
       expect(h.ownsInstallDir).toBe(false);
 
       const res = await adminOp(h, {
@@ -315,6 +318,7 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
     await withHarper({
       installDir: dataDir,
       serverEnv: {
+        FLAIR_RETRIEVAL_MODE: "hybrid",
         FLAIR_BM25_INDEX: "true",
         [TEST_FAULT_INJECTION_ENV]: "1",
         [TEST_PAUSE_DIR_ENV]: pauseDir,
@@ -330,7 +334,7 @@ describe("flair#1357 — indexed vs legacy lexical leg, real Harper, same data d
     delete process.env.ZZ_NO_FEED;
 
     // ── BOOT 3: legacy AGAIN — the pure control, at the SAME boot distance ────
-    await withHarper({ installDir: dataDir, serverEnv: { FLAIR_BM25_INDEX: "false" } }, async (hc) => {
+    await withHarper({ installDir: dataDir, serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid", FLAIR_BM25_INDEX: "false" } }, async (hc) => {
       await bothLegs(hc);
       legacyRestart = await runQueries(hc, owner);
     });

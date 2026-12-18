@@ -245,7 +245,12 @@ async function spawnWithHarness(env?: Record<string, string>):
   const component = componentWithoutMigrationBoot();
   let harper: HarperInstance;
   try {
-    harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot, ...(env ? { env } : {}) });
+    harper = await startHarper({
+      cwd: component.dir,
+      harperBinDir: component.sourceRoot,
+      ...(env ? { env } : {}),
+      serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid", ...env },
+    });
   } catch (err) {
     component.cleanup();
     throw err;
@@ -813,6 +818,14 @@ describe("flair#2573 slice 1 — PATCH `embedding: []` with redacted content (re
     harper = spawned.harper;
     component = spawned.component;
     h = spawned.h;
+    const healthDetailResponse = await fetch(harper.httpURL + "/HealthDetail", {
+      headers: {
+        Authorization: "Basic " + btoa(harper.admin.username + ":" + harper.admin.password),
+      },
+    });
+    expect(healthDetailResponse.status).toBe(200);
+    const healthDetail = await healthDetailResponse.json() as { retrievalMode?: string };
+    expect(healthDetail.retrievalMode).toBe("vector-only");
   }, 180_000);
 
   afterAll(async () => {

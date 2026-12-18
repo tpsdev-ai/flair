@@ -63,6 +63,24 @@ operator turns MQTT on deliberately; table subscriptions, publishes and
 retained publishes over MQTT then follow the same policy as SSE and WebSocket
 subscriptions.
 
+### Thread debugger
+
+The launchd launcher starts Harper with `THREADS_DEBUG=false` and without
+`DEV_MODE`. `flair doctor` reports a saved `threads.debug: true` in
+`<data-dir>/harper-config.yaml`. For a `debug: true` line under a plain
+`threads:` line (no inline value, anchor or tag on it), when the edited file
+re-reads with `threads.debug` false, it names `flair doctor --fix`, which
+rewrites that line to `false`; for other forms, such
+as an inline mapping or an anchored `threads: &t`, it names the manual remedy
+below, and
+`--fix` leaves the file unchanged. A restart applies it under the launch
+configurations Flair generates; a launch configuration set by hand that names
+`threads.debug` can override the file. Any non-boolean, non-`null` value is
+also reported with the manual remedy: edit the file so `threads.debug` is `false` or absent,
+remove any `threads.debug` value from a launch configuration set by hand, then
+restart Flair. A configuration that cannot be read
+reports the setting as unverified. Harper also reads a top-level `threads_debug` key, and either key in another letter case, as the same setting, and a later one overrides an earlier one: such a spelling with a value other than `false` or `null` fails with a manual remedy naming it, and `--fix` leaves the file unchanged.
+
 ---
 
 ## Linux
@@ -193,6 +211,12 @@ All configuration lives in `~/.flair/`:
 ├── keys/                # Ed25519 keypairs per agent
 └── backups/             # flair backup output
 ```
+
+The opt-in search trace writes under `data/search-trace/` when
+`FLAIR_SEARCH_TRACE=1` is set in the Flair process's environment and the
+`data/search-trace.on` switch is a regular file inside its window; see
+[search-trace.md](search-trace.md)
+for the window, the limits and how to remove it.
 
 ### Key config options (`~/.flair/config.yaml`)
 
