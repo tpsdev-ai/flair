@@ -149,5 +149,6 @@ The trace trusts the process user. Symbolic links at the switch and the trace
 directory are refused, and only output files must have exactly one link; a
 hard-linked switch and the published key are accepted. A concurrent change by
 the same user, and a hard link made to an output file afterwards, are outside
-what it guards. A directory replaced between individual retry samples can be
-read, never modified, before the post-settle or final check refuses it.
+what it guards. If a symbolic link to a directory replaces the trace directory
+between retry samples and remains in place, sampling can read the target's
+entries before the script refuses the link without modifying the target.
