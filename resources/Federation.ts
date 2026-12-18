@@ -30,6 +30,7 @@ import { AGENT_ID_ERROR, isValidAgentId } from "../src/lib/agent-id-rule.js";
 import { INVALID_AGENT_KIND, isAgentKindInput } from "../src/lib/principal-kind.js";
 import { classifyPrincipalRecord } from "./principal-policy.js";
 import { endsWithContentSelectorSuffix } from "../src/lib/memory-id-policy.js";
+import { addressesDeclaredMemoryAttribute } from "../src/lib/memory-attribute-address.js";
 import { stripInboundMemoryRow, stripServerStampedFields } from "./memory-declared-attributes.js";
 import { noteWriteStamp } from "./embedding-space-guard.js";
 import { initFederationCleanup } from "./federation-cleanup.js";
@@ -1526,6 +1527,13 @@ export class FederationSync extends Resource {
         // already exists on the sending peer is therefore not federated.
         if (record.table === "Memory" && endsWithContentSelectorSuffix(mergedData.id)) {
           return { reason: "content_suffix_id_not_federated" };
+        }
+
+        // flair#3435: a Memory id or `supersedes` reference that addresses a
+        // declared attribute is skipped; eligible siblings continue through merge.
+        if (record.table === "Memory" &&
+          (addressesDeclaredMemoryAttribute(mergedData.id) || addressesDeclaredMemoryAttribute(mergedData.supersedes))) {
+          return { reason: "memory_attribute_suffix_not_federated" };
         }
 
         mergedData._originatorInstanceId = decision.originator;

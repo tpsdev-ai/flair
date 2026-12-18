@@ -23,7 +23,7 @@ import { REDACTION_RULES, WRITE_RESPONSE_WITHHELD, buildFromAllowlist, feedRespo
 import { applyFederationBookkeeping, applyOriginatorInstanceId, resolveStoredRow } from "./originator-instance.js";
 import { resolveReadScope } from "./memory-read-scope.js";
 import { reservedSeedFeedWriteDenial, reservedSeedSubjectDenial, writeTargetIds } from "./seed-reservation.js";
-import { refuseContentSuffixId } from "./memory-id-guard.js";
+import { refuseContentSuffixId, refuseMemoryAttributeAddress, refuseSupersedesAttributeAddress } from "./memory-id-guard.js";
 import { WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
@@ -74,6 +74,12 @@ export class FeedMemories extends Resource {
     if (seedDenial) return seedDenial;
     const contentSuffixDenial = refuseContentSuffixId(writeTargetIds(this, content));
     if (contentSuffixDenial) return contentSuffixDenial;
+    // flair#3435: the feed's bound/body ids and its `supersedes` reference are
+    // checked before either write site persists anything.
+    const attributeAddressDenial = refuseMemoryAttributeAddress(writeTargetIds(this, content));
+    if (attributeAddressDenial) return attributeAddressDenial;
+    const supersedesDenial = refuseSupersedesAttributeAddress([content]);
+    if (supersedesDenial) return supersedesDenial;
 
     // No-forge attribution: use the kit's stampAttribution to stamp agentId
     // from the authenticated principal, never from the body.
@@ -234,6 +240,11 @@ export class FeedMemories extends Resource {
       const successorId = addressed
         ? `${agentId}-${randomUUID()}`
         : String(content.id ?? `${agentId}-${Date.now()}-${randomUUID()}`);
+      // flair#3435: the computed successor id is the string this branch writes;
+      // an array body id (["x.meta"]) passes the per-field predicate as an
+      // array, so both id reservations apply to the successor id here.
+      const successorIdDenial = refuseContentSuffixId([successorId]) ?? refuseMemoryAttributeAddress([successorId]);
+      if (successorIdDenial) return successorIdDenial;
       const subjectId = deriveSkillSubjectId({ newPhysicalId: successorId, storedHead: addressed, predecessor });
       const seedLineageDenial = reservedSeedSubjectDenial("Memory", [subjectId], ctx, auth);
       if (seedLineageDenial) return seedLineageDenial;
@@ -357,6 +368,16 @@ export class FeedMemories extends Resource {
       if (locked.kind !== "done") return memoryLockRefusal(locked, agentId)!;
       if (locked.value === HEAD_MOVED) return skillWriteConflict("skill_head_moved");
       return locked.value.response;
+    }
+
+    // flair#3435: Harper stores a non-string body id (an array such as
+    // ["x.meta"]) under its string form, and the writeTargetIds checks above
+    // saw the raw value. Both id reservations apply to the key this create
+    // persists, as the skill branch applies them to `successorId`.
+    if (content?.id != null) {
+      const persistedId = [String(content.id)];
+      const persistedIdDenial = refuseContentSuffixId(persistedId) ?? refuseMemoryAttributeAddress(persistedId);
+      if (persistedIdDenial) return persistedIdDenial;
     }
 
     const now = new Date().toISOString();

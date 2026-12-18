@@ -1025,7 +1025,7 @@
         "dist/resources/Memory.js#Memory"
       ],
       "static": [
-        "Memory",
+        "Memory getResource",
         "Memory @table.static",
         "Resource @Resource.static"
       ],

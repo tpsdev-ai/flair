@@ -109,6 +109,8 @@ export type SkipReason =
   | "skill_not_federated" // a skill-tagged Memory is a local, gated artifact
   | "seed_id_not_federated" // a reserved seed id is never merged
   | "content_suffix_id_not_federated" // a Memory id ending in `.content`
+  // flair#3435: a Memory id or reference that addresses a declared attribute
+  | "memory_attribute_suffix_not_federated"
   // ─── flair#2578 slice 1: office-wide Presence, receiver and local guard ──
   // Presence replication (spoke → hub) is behind ONE default-off receive flag.
   // With the flag off, an eligible Presence record reaching receipt skips as
@@ -169,6 +171,7 @@ export const SKIP_REASON_CLASS = {
   skill_not_federated: "non_retryable",
   seed_id_not_federated: "non_retryable",
   content_suffix_id_not_federated: "non_retryable",
+  memory_attribute_suffix_not_federated: "non_retryable",
   presence_receive_disabled: "non_retryable",
   presence_agent_not_replicated: "retryable",
   presence_agent_homed_elsewhere: "non_retryable",
