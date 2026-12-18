@@ -15,7 +15,7 @@ import { classifyPrincipalRecord, refusePrincipal } from "./principal-policy.js"
  * A shallow copy of a supplied record, taken before the handler's first await,
  * so the kind and id it checks are the ones it writes even if the caller changes
  * its own object meanwhile. An `id` or `kind` the spread skips (non-enumerable or
- * inherited) is read once and copied. A value that is not a non-array object passes through.
+ * inherited) is copied too. A value that is not a non-array object passes through.
  */
 function snapshotRecord(content: any): any {
   if (content == null || typeof content !== "object" || Array.isArray(content)) return content;
@@ -29,7 +29,7 @@ function snapshotRecord(content: any): any {
  * and the reason code. The guards below THROW it. post() and patch() answer it
  * as a JSON `{error, message}` Response. put() lets it propagate to Harper,
  * which answers a REST PUT with its status, rejects that element of a
- * collection PUT (Harper answers the earliest-index rejected element's error),
+ * collection PUT,
  * and answers an otherwise admitted retained MQTT 5 QoS 1 publish over
  * WebSocket with PUBACK 0x87 (stored kind) or 0x80 (supplied kind).
  */

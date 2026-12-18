@@ -218,10 +218,11 @@ function pausePoints(point: string) {
 /**
  * Run `work` with `point` armed in `dir`, releasing the pause whenever its
  * marker appears. `staged` is whether the pause marker (written by the handler
- * after it stages its update) exists when the request settles. The arm is
- * removed and the pause released even when `work` throws. Fails when the
- * request settles after `deadlineMs`, or when an unstaged request's marker
- * appears within `lateWindowMs` after it settled.
+ * after it stages its update) exists no later than the first poll after the
+ * request settles. The arm is removed and the pause released even when `work`
+ * throws. Fails when the request has not settled by the first poll after
+ * `deadlineMs`, and when an unstaged request's marker appears within
+ * `lateWindowMs` after the helper sees it settle.
  */
 async function stagedAtIn<R>(
   dir: string, point: string, work: () => Promise<R>, { deadlineMs = 20_000, lateWindowMs = 300 } = {},
@@ -1053,9 +1054,9 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
     expect(row.kind).toBeUndefined();
   }, 30_000);
 
-  // A supplied "human" passes the input check. The stamp writes
-  // originatorInstanceId and updatedAt, preserving the supplied-kind and
-  // display-name fields' previous stored values.
+  // A supplied "human" passes the input check. The stamp sets the local home;
+  // every other stored field except updatedAt, including the kind and the
+  // display name, keeps its previous value.
   test("agent-home:stamp-with-supplied-human", async () => {
     const id = `kind-home-human-c-${k}`;
     await insertAgent(id);

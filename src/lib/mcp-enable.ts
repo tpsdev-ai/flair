@@ -1386,7 +1386,7 @@ export async function provisionIdpIdentityMapping(
   if (!isValidAgentId(params.principal)) {
     throw new Error(`Identity mapping: ${invalidAgentIdMessage(params.principal)}`);
   }
-  // flair#2084 — the kind a created principal is given, read once and checked
+  // flair#2084 — the kind a created principal is given, checked
   // before any read or write, independently of enableMcp's own check.
   const principalKind = params.principalKind;
   if (!isAgentKindInput(principalKind)) {
