@@ -3042,15 +3042,40 @@ export async function waitForHealth(httpPort: number, _adminUser: string, _admin
   let attempt = 0;
   while (Date.now() < deadline) {
     attempt++;
-    await beforeRequest?.();
+    if (beforeRequest) {
+      const remainingBeforeHook = deadline - Date.now();
+      if (remainingBeforeHook <= 0) break;
+      let hookTimer: ReturnType<typeof setTimeout> | undefined;
+      let hookTimedOut = false;
+      try {
+        const hookTimeout = new Promise<"timeout">((resolve) => {
+          hookTimer = setTimeout(() => {
+            hookTimedOut = true;
+            resolve("timeout");
+          }, remainingBeforeHook);
+        });
+        const outcome = await Promise.race([
+          beforeRequest().then(() => "done" as const),
+          hookTimeout,
+        ]);
+        if (outcome === "timeout" || hookTimedOut) break;
+      } finally {
+        if (hookTimer !== undefined) clearTimeout(hookTimer);
+      }
+    }
+    const remainingForFetch = deadline - Date.now();
+    if (remainingForFetch <= 0) break;
     try {
       const res = await fetch(url, {
-        signal: AbortSignal.timeout(2000),
+        redirect: "manual",
+        signal: AbortSignal.timeout(Math.min(2000, remainingForFetch)),
       });
       // 2xx and 401 show reachability; other responses keep polling.
       if (res.ok || res.status === 401) return;
     } catch { /* not ready yet */ }
-    await new Promise((r) => setTimeout(r, HEALTH_POLL_INTERVAL_MS));
+    const remainingForSleep = deadline - Date.now();
+    if (remainingForSleep <= 0) break;
+    await new Promise((r) => setTimeout(r, Math.min(HEALTH_POLL_INTERVAL_MS, remainingForSleep)));
   }
   throw new Error(`Harper at port ${httpPort} did not respond within ${timeoutMs}ms (${attempt} attempts)`);
 }
