@@ -601,12 +601,9 @@ export async function deleteSearchTrace(options) {
     };
   }
 
-  const grace = await waitForStable(
-    dirPath,
-    options.graceIntervalMs ?? GRACE_INTERVAL_MS,
-    options.graceMaxMs ?? GRACE_MAX_MS,
-    hooks.onSample,
-  );
+  const graceIntervalMs = options.graceIntervalMs ?? GRACE_INTERVAL_MS;
+  const graceMaxMs = options.graceMaxMs ?? GRACE_MAX_MS;
+  const grace = await waitForStable(dirPath, graceIntervalMs, graceMaxMs, hooks.onSample);
   if (grace.absent) {
     return {
       removed: false,
@@ -629,6 +626,11 @@ export async function deleteSearchTrace(options) {
   let pass = 0;
 
   while (true) {
+    // Every retry pass waits for a settled directory before validating it.
+    if (wrotePending) {
+      const settle = await waitForStable(dirPath, graceIntervalMs, graceMaxMs, hooks.onSample);
+      if (settle.absent) break;
+    }
     // The directory is re-checked before every pass, retries included.
     traceDirectoryState(dirPath);
     const entries = validateEntries(dirPath, uid);

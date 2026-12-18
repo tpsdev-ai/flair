@@ -816,6 +816,34 @@ describe("flair#3405 G3 — later passes", () => {
     expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(false);
   }, 60_000);
 
+  test("a file created during the first pass waits for two matching retry samples", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    let created = 0;
+    let unlinked = 0;
+
+    const result = await deleteSearchTrace({
+      dataDir: root,
+      graceIntervalMs: 50,
+      graceMaxMs: 5_000,
+      hooks: {
+        afterPass: ({ pass }) => {
+          if (pass !== 0) return;
+          created = Date.now();
+          tracePath(root, "1700000000000-9.jsonl", "{}\n");
+        },
+        beforeUnlink: (entry) => {
+          if (entry.name === "1700000000000-9.jsonl") unlinked = Date.now();
+        },
+      },
+    });
+
+    expect(result.removed).toBe(true);
+    expect(result.passes).toBe(1);
+    expect(unlinked - created).toBeGreaterThanOrEqual(50);
+  }, 60_000);
+
   test("a file arriving before rmdir forces another pass", async () => {
     const root = dataDir();
     tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
