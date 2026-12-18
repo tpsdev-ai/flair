@@ -2,10 +2,11 @@
  * mcp-attribute-caller-id-3435.test.ts — flair#3435 item 2, real Harper.
  *
  * The /mcp tools read with the CALLER's id and then PUT the row the read
- * returned. Harper resolves `m-1.meta` to row `m-1`, so `memory_update`'s
- * default path could write a row the caller never named. This drives the REAL
+ * returned. Over REST, `m-1.meta` addresses an attribute of row `m-1`, and
+ * `memory_update`'s default path refuses such a caller id the same way. This
+ * drives the REAL
  * `TOOLS.memory_update.impl` through the inproc-app fixture against a real
- * Harper: the ambiguous caller id is refused, `m-1` is unchanged, and a plain
+ * Harper: the attribute-suffixed caller id is refused, `m-1` is unchanged, and a plain
  * id still updates.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";

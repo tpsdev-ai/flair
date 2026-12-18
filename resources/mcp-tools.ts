@@ -555,8 +555,8 @@ async function memoryUpdate(agent: ResolvedAgent, args: any) {
   const preserveHistory = args?.preserveHistory === true;
 
   // flair#3435: the default path reads with the CALLER's id and then PUTs the
-  // row the read returned. Harper resolves `x.meta` to row `x`, so the write
-  // would land on a base row the caller never named. Refuse before the read.
+  // row the read returned. Over REST, `x.meta` addresses an attribute of row
+  // `x`; this tool refuses such an id before the read, as the REST paths do.
   if (!preserveHistory && addressesDeclaredMemoryAttribute(id)) return attributeAddressRefusal();
 
   // flair#1181 — the existing-record fetch is a by-id READ and must use the

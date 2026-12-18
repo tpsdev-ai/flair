@@ -3,7 +3,7 @@
  *
  * A Memory id or `supersedes` reference that addresses a declared Memory
  * attribute (`x.meta`, at the string as sent or any of up to four single
- * decodes) acts on the base row `x` through Harper's by-id path, so Memory's
+ * decodes) acts over REST on the base row `x` through Harper's by-id path, so Memory's
  * write and delete paths refuse it with `memory_id_attribute_suffix`. Most
  * refusals here read the committed rows back; a plain-id control is present
  * only where a case states one.
@@ -69,7 +69,7 @@ async function rawRow(id: string, agentId: string, extra: Record<string, unknown
     instanceToken: randomUUID(), createdAt: "2026-01-01T00:00:00.000Z", ...extra,
   }]);
 }
-/** Both keys of a dotted pair, read back with every attribute. */
+/** The rows stored under the given ids, read back with every attribute. */
 async function readRows(ids: string[]): Promise<Map<string, any>> {
   const rows = await adminOp({
     operation: "search_by_hash", database: "flair", table: "Memory", hash_values: ids, get_attributes: ["*"],
@@ -188,7 +188,7 @@ describe("flair#3435 — delete refuses an addressed attribute for owner and Bas
     expect((await readRows(["maa-del"])).has("maa-del")).toBe(false);
   }, 30_000);
 
-  it("Basic-admin DELETE of an encoded attribute suffix is refused before any read", async () => {
+  it("Basic-admin DELETE of an encoded attribute suffix is refused and the row is unchanged", async () => {
     await rawRow("maa-del-admin", owner.id);
     const res = await refusal(await adminHttp("DELETE", "/Memory/maa-del-admin%2Emeta"));
     expect(res.status).toBe(400);

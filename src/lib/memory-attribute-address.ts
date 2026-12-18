@@ -5,9 +5,12 @@
  *
  * Harper splits a by-id path at the FIRST dot and binds the base id when the
  * remainder exactly names a declared attribute of the table, so `/Memory/x.meta`
- * acts on row `x` rather than on a row whose id is `x.meta`. A Memory id or a
- * `supersedes` reference that carries such a suffix therefore addresses the
- * base row, which no stored Memory id means. The same ambiguity can hide one
+ * acts on row `x` rather than on a row whose id is `x.meta`. Over REST, a Memory
+ * id or a `supersedes` reference that carries such a suffix therefore addresses
+ * the base row, not the row it names. An in-process read (`Cls.get`) uses the
+ * literal key; where an in-process path refuses these ids, it does so for
+ * consistency with REST.
+ * The same ambiguity can hide one
  * decode layer down (`x%2Emeta`), so the rule checks the string as sent and
  * every single decode while decoding still changes it, bounded at four layers.
  */

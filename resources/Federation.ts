@@ -1525,7 +1525,8 @@ export class FederationSync extends Resource {
         // flair#3435: a federated Memory id or `supersedes` reference that
         // addresses a declared attribute at the string as sent or any of up to
         // four single decodes is ambiguous
-        // (Harper would act on the base row), so this record is skipped before
+        // (over REST, Harper reads it as an attribute of the base row), so this
+        // record is skipped before
         // write-back; siblings in the batch still merge.
         if (record.table === "Memory" &&
           (addressesDeclaredMemoryAttribute(mergedData.id) || addressesDeclaredMemoryAttribute(mergedData.supersedes))) {
