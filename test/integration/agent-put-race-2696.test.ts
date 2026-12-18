@@ -180,6 +180,78 @@ describe("flair#2696 — a deletion or key rotation committed between an adminis
     expect(JSON.parse(result.text).error).toBe("agent_put_requires_existing");
   }, 60_000);
 
+  // flair#2084: the re-read's missing-row exit also refuses a supplied kind
+  // that may not act (400 invalid_agent_kind) rather than answering 404.
+  test("agent-put:reject-invalid-kind-on-gone-target", async () => {
+    const target = mkAgent(`put2696race-kind-${randomUUID()}`);
+    await seed({
+      id: target.id, name: target.id, role: "agent", admin: false, status: "active",
+      displayName: "stored-name", publicKey: target.publicKey, createdAt: STORED_CREATED_AT,
+    });
+    const { result, released } = await withPausedPut(
+      () => put(`/Agent/${target.id}`, { id: target.id, name: target.id, displayName: "put-name", kind: "surface" }, ADMIN),
+      async () => {
+        await adminOp({ operation: "delete", database: "flair", table: "Agent", ids: [target.id] });
+        expect(await rowIn(target.id), "the competing delete did not commit").toBeNull();
+      },
+    );
+    expect(released, "the PUT never reached its pause after the first stored-row read").toBe("go");
+    expect(result.status, result.text).toBe(400);
+    expect(JSON.parse(result.text).code).toBe("invalid_agent_kind");
+    expect(await rowIn(target.id)).toBeNull();
+  }, 60_000);
+
+  // flair#2084: the stored-kind decision uses the re-read row: a kind changed
+  // to "surface" after the first read refuses the PUT (403) and the competing
+  // write stands.
+  test("agent-put:reject-target-changed-to-surface", async () => {
+    const target = mkAgent(`put2696race-kindchg-${randomUUID()}`);
+    await seed({
+      id: target.id, name: target.id, role: "agent", admin: false, status: "active",
+      displayName: "stored-name", publicKey: target.publicKey, createdAt: STORED_CREATED_AT,
+    });
+    const { result, released } = await withPausedPut(
+      () => put(`/Agent/${target.id}`, { id: target.id, name: target.id, displayName: "put-name", kind: "human" }, ADMIN),
+      () => adminOp({ operation: "update", database: "flair", table: "Agent", records: [{ id: target.id, kind: "surface", displayName: "competing-name" }] }),
+    );
+    expect(released, "the PUT never reached its pause after the first stored-row read").toBe("go");
+    expect(result.status, result.text).toBe(403);
+    expect(JSON.parse(result.text).code).toBe("surface_principal_dormant");
+    expect(await rowIn(target.id)).toMatchObject({ kind: "surface", displayName: "competing-name", publicKey: target.publicKey });
+  }, 60_000);
+
+  // flair#2084: a failed stored-row read (the first read, or the re-read) is
+  // thrown, so a collection PUT answers 500 stored_row_lookup_failed instead
+  // of counting the element as a success, and the row is unchanged.
+  for (const [name, failReRead] of [["agent-put-array:reject-failed-read", false], ["agent-put-array:reject-failed-re-read", true]] as const) {
+    test(name, async () => {
+      const target = mkAgent(`put2696race-readfail-${randomUUID()}`);
+      await seed({
+        id: target.id, name: target.id, role: "agent", admin: false, status: "active",
+        displayName: "stored-name", publicKey: target.publicKey, createdAt: STORED_CREATED_AT,
+      });
+      const fault = join(pauseDir, "fail.agent-put-read");
+      const send = () => put("/Agent/", [{ id: target.id, name: target.id, displayName: "put-name", kind: "surface" }], ADMIN);
+      let result: { status: number; text: string };
+      try {
+        if (failReRead) {
+          const paused = await withPausedPut(send, async () => { writeFileSync(fault, ""); });
+          expect(paused.released, "the PUT never reached its pause after the first stored-row read").toBe("go");
+          result = paused.result;
+        } else {
+          writeFileSync(fault, "");
+          result = await send();
+        }
+      } finally {
+        rmSync(fault, { force: true });
+      }
+      expect(result.status, result.text).toBe(500);
+      expect(JSON.parse(result.text).error).toBe("stored_row_lookup_failed");
+      expect(await rowIn(target.id)).toMatchObject({ displayName: "stored-name", publicKey: target.publicKey });
+      expect((await rowIn(target.id))?.kind).toBeUndefined();
+    }, 60_000);
+  }
+
   test("(b) a key rotation committed after the PUT's first read and before its re-read keeps the rotated publicKey", async () => {
     const target = mkAgent(`put2696race-rot-${randomUUID()}`);
     const rotated = mkAgent(target.id);
