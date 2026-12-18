@@ -125,7 +125,7 @@ class BaseSoul {
   }
 }
 const empty = { async *search() {} };
-const flairTables = { InstructionVersion: InstructionVersionTable, OrgEvent: OrgEventTable, Soul: BaseSoul as any, Memory: empty, MemoryCandidate: empty, Instance: empty };
+const flairTables = { InstructionVersion: InstructionVersionTable, OrgEvent: OrgEventTable, Soul: BaseSoul as any, Memory: empty, MemoryCandidate: empty, Instance: empty, Agent: { get: async (id: string) => ({ id }) } }; // Agent: the principal policy reads the caller's legacy row (flair#2084)
 mock.module("harper", () => ({
   Resource: class {}, server: { http() {} },
   databases: { flair: flairTables },

@@ -41,6 +41,9 @@ export function trackInitChild(child: ChildProcess, options: { platform?: NodeJS
   return {
     pid,
     processGroup,
+    get exited() { return exited; },
+    get exitCode() { return child.exitCode; },
+    get signalCode() { return child.signalCode; },
     attributes(listener: OccupiedHarperListener, dataDir: string, freePorts: ReadonlySet<number>): boolean {
       if (!pid || exited || child.exitCode != null || child.signalCode != null || !freePorts.has(listener.port)) return false;
       if (listener.pids.length > 1) return false;

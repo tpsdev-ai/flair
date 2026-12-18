@@ -50,7 +50,7 @@ describe("flair#2055 — a stale identity sidecar never refuses and never surviv
     // `flair restart` has no --data-dir and acts on defaultDataDir(); the other
     // cases use --data-dir. Both name this same directory.
     dataDir = join(tmpHome, ".flair", "data");
-    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     // The fixture must FIT the socket limit, or a case measures a refusal
     // instead of the cleanup (flair#2075 item 1).
     expect(Buffer.byteLength(join(dataDir, "operations-server"), "utf8")).toBeLessThanOrEqual(socketPathLimit(process.platform));

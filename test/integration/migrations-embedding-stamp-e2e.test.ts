@@ -119,6 +119,26 @@ describe("zero-touch migrations — embedding-stamp end-to-end (real Harper, alw
           embeddedContentHash: "a-hash-for-different-text",
           createdAt: new Date().toISOString(),
         },
+        {
+          // Row E (flair#3435): a current plain row whose literal dotted sibling
+          // (Row F) is stale. The migration must refresh the literal row by exact
+          // key and leave this row's content, vector and model untouched.
+          id: "stamp-attr",
+          agentId: AGENT_ID,
+          content: "embedding-stamp-e2e-marker-epsilon",
+          embedding: [0.5, 0.5, 0.5],
+          embeddingModel: CURRENT_MODEL_ID,
+          embeddedContentHash: computeContentHash(AGENT_ID, "embedding-stamp-e2e-marker-epsilon"),
+          createdAt: new Date().toISOString(),
+        },
+        {
+          id: "stamp-attr.meta",
+          agentId: AGENT_ID,
+          content: "embedding-stamp-e2e-marker-zeta",
+          embedding: [0.9, 0.9, 0.9],
+          embeddingModel: "some-ancient-model-v0",
+          createdAt: new Date().toISOString(),
+        },
       ],
     });
 
@@ -217,5 +237,29 @@ describe("zero-touch migrations — embedding-stamp end-to-end (real Harper, alw
     expect(row.content).toBe("embedding-stamp-e2e-marker-delta");
     // The refreshed write records the hash of the row's current text.
     expect(row.embeddedContentHash).toBe(computeContentHash(AGENT_ID, "embedding-stamp-e2e-marker-delta"));
+  }, 120_000);
+
+  test("flair#3435: a stale literal dotted id is refreshed and its base keeps its content, vector and model", async () => {
+    const read = async (id: string) => {
+      const record = await opsCall({
+        operation: "search_by_value",
+        database: "flair",
+        table: "Memory",
+        search_attribute: "id",
+        search_value: id,
+        get_attributes: ["*"],
+      });
+      return Array.isArray(record) ? record[0] : record;
+    };
+    const literal = await read("stamp-attr.meta");
+    expect(Array.isArray(literal.embedding)).toBe(true);
+    expect(literal.embedding).not.toEqual([0.9, 0.9, 0.9]);
+    expect(literal.embeddingModel).toBe(CURRENT_MODEL_ID);
+    expect(literal.content).toBe("embedding-stamp-e2e-marker-zeta");
+
+    const base = await read("stamp-attr");
+    expect(base.embedding).toEqual([0.5, 0.5, 0.5]);
+    expect(base.embeddingModel).toBe(CURRENT_MODEL_ID);
+    expect(base.content).toBe("embedding-stamp-e2e-marker-epsilon");
   }, 120_000);
 });

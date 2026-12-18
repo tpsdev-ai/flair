@@ -72,6 +72,7 @@ export const ERROR_CODES = Object.freeze([
   "E_MUTATION_SURVIVED",
   "E_PRISTINE_FAIL",
   "E_RESIDUE",
+  "E_MUTATED_ABNORMAL_EXIT",
   "E_INDEX_FLAGS",
   "E_DIRTY_RESTORE",
   "E_RESTORE_FAIL",
@@ -133,6 +134,7 @@ function spawn(argv, options) {
   const timedOut = Boolean(result.error && result.error.code === "ETIMEDOUT");
   return {
     status: result.status,
+    signal: result.signal ?? null,
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
     error: result.error ?? null,
@@ -636,6 +638,22 @@ function checkPassingRun(entry, run, report, phase) {
   }
 }
 
+function checkMutatedExit(entry, run) {
+  if (run.timedOut) fail("E_TIMEOUT", `${entry.id}: mutated run timed out`);
+  if (run.error) {
+    fail(
+      "E_MUTATED_ABNORMAL_EXIT",
+      `${entry.id}: mutated run ended with a spawn error: ${run.error.code ?? run.error.message}`,
+    );
+  }
+  if (run.signal) {
+    fail("E_MUTATED_ABNORMAL_EXIT", `${entry.id}: mutated run was terminated by signal ${run.signal}`);
+  }
+  if (run.status === null) {
+    fail("E_MUTATED_ABNORMAL_EXIT", `${entry.id}: mutated run ended without an exit status`);
+  }
+}
+
 function checkMutatedRun(entry, run, report) {
   if (run.timedOut) fail("E_TIMEOUT", `${entry.id}: mutated run timed out`);
   if (!report) fail("E_UNPARSEABLE_REPORT", `${entry.id}: mutated report is missing or not XML`);
@@ -661,6 +679,16 @@ function assertNoIndexFlags(copy) {
   if (flagged.length > 0) {
     fail("E_INDEX_FLAGS", `tracked files carry an index flag:\n${flagged.join("\n")}`);
   }
+}
+
+function trackedResiduePaths(copy, baselineTree) {
+  const modified = git(["diff", "--name-only", "--"], copy, 120_000);
+  if (modified.status !== 0) fail("E_COPY", `git diff failed: ${modified.stderr.trim()}`);
+  const staged = git(["diff", "--cached", "--name-only", baselineTree], copy, 120_000);
+  if (staged.status !== 0) fail("E_COPY", `git diff --cached failed: ${staged.stderr.trim()}`);
+  return [...new Set([...modified.stdout.split("\n"), ...staged.stdout.split("\n")].filter(Boolean))]
+    .map((path) => `changed ${path}`)
+    .join("\n");
 }
 
 function residuePaths(copy, baselineTree) {
@@ -747,6 +775,11 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     }
     checkPassingRun(entry, run2, report2, "second pristine run");
 
+    const pristineResidue = trackedResiduePaths(copy, baselineTree);
+    if (pristineResidue !== "") {
+      fail("E_RESIDUE", `${entry.id}: pristine runs left the copy dirty:\n${pristineResidue}`);
+    }
+
     checkEntryPaths(entry, copy);
     started = process.hrtime.bigint();
     writeFileSync(filePath, mutateOnce(savedBytes.toString("utf8"), entry.old, entry.new, entry.id));
@@ -762,6 +795,7 @@ function executeEntry(entry, repo, scratchRoot, phaseTimeoutMs) {
     started = process.hrtime.bigint();
     const run3 = runTestPhase(entry, copy, env, run3Path, phaseTimeoutMs);
     time("mutatedRun", started);
+    checkMutatedExit(entry, run3);
     checkMutatedRun(entry, run3, parseJunit(run3Path));
 
     started = process.hrtime.bigint();

@@ -40,7 +40,7 @@ import { stageRemoteAdminPassword, type RemoteAdminPassStage } from "../lib/remo
 import type { FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
 
 import { join, resolve } from "node:path";
-import { localPortState } from "../lib/init-tcp-probe.js";
+import { localPortState, readinessDial } from "../lib/init-tcp-probe.js";
 import { trackInitChild } from "../lib/init-spawn-attribution.js";
 import nacl from "tweetnacl";
 import { httpCorsAccessList } from "../lib/http-bind.js";
@@ -101,6 +101,8 @@ export type InitCli = {
   shouldShowInlineSecretWarning: (...args: any[]) => any;
   verifyAuditLog: (...args: any[]) => any;
   verifySemanticSearch: (...args: any[]) => any;
+  verifyHttpListenerOwnershipAfterStart: (...args: any[]) => any;
+  recordedHttpOwnerPid: (...args: any[]) => any;
   waitForHealth: (...args: any[]) => any;
   writeDaemonSidecar: (...args: any[]) => any;
   registerInitLaunchdService: (...args: any[]) => any;
@@ -388,6 +390,14 @@ function verifySemanticSearch(...args: any[]): any {
 
 function waitForHealth(...args: any[]): any {
   return cli.waitForHealth(...args);
+}
+
+function verifyHttpListenerOwnershipAfterStart(...args: any[]): any {
+  return cli.verifyHttpListenerOwnershipAfterStart(...args);
+}
+
+function recordedHttpOwnerPid(...args: any[]): any {
+  return cli.recordedHttpOwnerPid(...args);
 }
 
 function writeDaemonSidecar(...args: any[]): any {
@@ -1409,7 +1419,9 @@ addAdminPassOptions(
           proc.unref();
           // flair#1454: write the identity sidecar immediately after spawn so
           // `flair stop` and `flair status` can classify this daemon's state
-          // without lsof. Same call as startFlairProcess() uses.
+          // without lsof. It binds only once hdb.pid names this child and the
+          // kernel birth is readable; the final attempt below covers the
+          // spawn-to-pidfile window.
           if (proc.pid) writeDaemonSidecar(dataDir, proc.pid, httpPort);
         }
       }
@@ -1417,8 +1429,20 @@ addAdminPassOptions(
 
     if (!opts.skipStart) {
       console.log("Waiting for Harper health check...");
-      await waitForHealth(httpPort, adminUser, adminPass, STARTUP_TIMEOUT_MS,
-        () => attributeBeforeCredential(httpPort, httpBind.host));
+      try {
+        await waitForHealth(httpPort, adminUser, adminPass, STARTUP_TIMEOUT_MS,
+          () => attributeBeforeCredential(httpPort, httpBind.host));
+      } finally {
+        // The final attempt runs when health rejects too, restricted to the
+        // child this init spawned; a publication failure must not mask the
+        // health error. It is skipped once Node has reported the child's exit.
+        if (ownChild?.pid && !ownChild.exited && ownChild.exitCode == null && ownChild.signalCode == null) {
+          try { writeDaemonSidecar(dataDir, ownChild.pid, httpPort); } catch { /* never mask a health error */ }
+        }
+      }
+      await verifyHttpListenerOwnershipAfterStart(httpPort, dataDir, ownChild?.pid ?? recordedHttpOwnerPid(dataDir), {
+        dial: readinessDial(httpBind.host),
+      });
       console.log("Harper is healthy ✓");
 
       // flair#763: the socket now exists — apply its file mode (+ chgrp for the

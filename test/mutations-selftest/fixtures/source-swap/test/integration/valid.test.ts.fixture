@@ -1,5 +1,4 @@
 import { existsSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { describe, expect, test } from "bun:test";
 import { add, sub } from "../../src/math.ts";
 
@@ -10,10 +9,6 @@ describe("math", () => {
       writeFileSync(".ran-once", "1");
     } else if (!existsSync("swap-source")) {
       writeFileSync("swap-source", "1");
-      const build = spawnSync("bun", ["run", "build"], { encoding: "utf8", timeout: 60_000 });
-      if (build.status !== 0) {
-        throw new Error(`build failed: ${build.stderr || build.stdout}`);
-      }
     }
   });
 

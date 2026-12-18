@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { FlairClient } from "@tpsdev-ai/flair-client";
+import { FlairClient, FlairError } from "@tpsdev-ai/flair-client";
 
 /**
  * pi-flair extension tests — validates tool registration and config resolution.
@@ -181,6 +181,54 @@ describe("classifyError connection hint — real function (flair#1347)", () => {
   });
 });
 
+// ─── Authority-guard refusal (flair#3397) ─────────────────────────────────────
+
+describe("classifyError authority-guard refusal — real function (flair#3397)", () => {
+  // One body per field, exactly as the authority guard's 403 response carries it
+  // (resources/authority-field-guard.ts -> authorityFieldRefusalBody).
+  const refusals: [field: string, body: string][] = [
+    ["promotionStatus", '{"error":"forbidden: promotionStatus is set by the promotion workflow"}'],
+    ["promotedAt", '{"error":"forbidden: promotedAt is set by the promotion workflow"}'],
+    ["promotedBy", '{"error":"forbidden: promotedBy is set by the promotion workflow"}'],
+    ["promotionContentHash", '{"error":"forbidden: promotionContentHash is set by the promotion workflow"}'],
+    ["writeBackWriteId", '{"error":"forbidden: writeBackWriteId is set by write-back"}'],
+    ["promotedRowId", '{"error":"forbidden: promotedRowId is set by the promotion workflow"}'],
+    ["promotedRowInstanceToken", '{"error":"forbidden: promotedRowInstanceToken is set by the promotion workflow"}'],
+  ];
+
+  test("each of the seven authority-guard refusals names its field in the complete message", () => {
+    for (const [field, body] of refusals) {
+      const err = new FlairError("PUT", "/Memory/mem-1", 403, body);
+      expect(classifyErrorReal(err, "http://127.0.0.1:9926"), field).toBe(
+        `field_refused: ${body}\n` +
+        `The server refused a write involving the server-managed field '${field}'.`,
+      );
+    }
+  });
+
+  test("a refusal body with leading or trailing whitespace is not matched, and stays an auth error", () => {
+    const body = '{"error":"forbidden: promotionStatus is set by the promotion workflow"}';
+    for (const variant of [`${body}\n`, `${body}  `, `${body}\r\n`, ` ${body}`]) {
+      const err = new FlairError("PUT", "/Memory/mem-1", 403, variant);
+      expect(classifyErrorReal(err, "http://127.0.0.1:9926"), JSON.stringify(variant)).toBe(
+        `auth_error: ${variant}`,
+      );
+    }
+  });
+
+  test("an exact authority-guard refusal body at status 401 stays an auth error", () => {
+    const body = '{"error":"forbidden: promotionStatus is set by the promotion workflow"}';
+    const err = new FlairError("PUT", "/Memory/mem-1", 401, body);
+    expect(classifyErrorReal(err, "http://127.0.0.1:9926")).toBe(`auth_error: ${body}`);
+  });
+
+  test("a plain 403 stays an auth error", () => {
+    const body = '{"error":"forbidden: cannot write memory owned by another agent"}';
+    const err = new FlairError("PUT", "/Memory/mem-1", 403, body);
+    expect(classifyErrorReal(err, "http://127.0.0.1:9926")).toBe(`auth_error: ${body}`);
+  });
+});
+
 // ─── Dedup Detection Tests ──────────────────────────────────────────────────
 //
 // Per flair#449: the previous predicate (`!resultId.startsWith(agentPrefix)`)
@@ -325,6 +373,23 @@ describe("memory_store response shape — real extension (flair#1384)", () => {
     expect(result.details).not.toHaveProperty("mergedWith");
     expect(result.content[0].text).toContain("Memory stored (id: pi-test-new-uuid)");
     expect(result.content[0].text).not.toContain("similar to existing");
+  });
+
+  test("an authority-guard refusal from the write is returned as field_refused with isError (flair#3397)", async () => {
+    const body = '{"error":"forbidden: promotionStatus is set by the promotion workflow"}';
+    (FlairClient.prototype as any).request = async () => {
+      throw new FlairError("PUT", "/Memory/pi-test-refused", 403, body);
+    };
+    const pi = createMockPi();
+    registerPiFlair(pi as any);
+    const tool = pi._tools.get("memory_store");
+    if (!tool) throw new Error("memory_store was not registered");
+    const result = await tool.execute("tool-call-1", { content: "note" });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe(
+      `field_refused: ${body}\n` +
+      "The server refused a write involving the server-managed field 'promotionStatus'.",
+    );
   });
 });
 

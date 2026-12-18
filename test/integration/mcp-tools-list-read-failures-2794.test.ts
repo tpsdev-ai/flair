@@ -7,8 +7,9 @@
  * FLAIR_ENABLE_TEST_FAULT_INJECTION, for a token subject named by the hook's own
  * setting. The first requests from two tagged subjects mapped to the same
  * principal produce equal errors: a `tools/list` from one answers with the
- * JSON-RPC error a `tools/call` from the other gets, and lists no tools; the
- * next request from a tagged subject is answered normally. A second instance boots with the
+ * JSON-RPC error a `tools/call` from the other gets (HTTP 503 with Retry-After),
+ * and lists no tools; the next request from a tagged subject is answered
+ * normally (HTTP 200). A second instance boots with the
  * same settings and the gate off, and neither setting has any effect there.
  *
  * After the failed credential read is answered, a `tools/call` by the same
@@ -36,6 +37,7 @@ import { SignJWT, importPKCS8 } from "jose";
 import { startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
 import { assertOwnInstance, basicAuthOf } from "../helpers/own-harper-instance";
 import { TOOLS } from "../../resources/mcp-tools";
+import { PRINCIPAL_POLICY_RETRY_AFTER_SECONDS } from "../../resources/principal-policy";
 
 const ISSUER = "https://issuer.mcp-read-failure.example";
 const RESOURCE = `${ISSUER}/mcp`;
@@ -98,7 +100,8 @@ async function mintToken(sub: string): Promise<string> {
 }
 
 let rpcId = 0;
-async function mcp(token: string, method: string, params?: Record<string, unknown>): Promise<any> {
+/** One /mcp request: asserts the HTTP status passed in, and a Retry-After header on a 503 response only. */
+async function mcp(token: string, method: string, params?: Record<string, unknown>, status = 200): Promise<any> {
   assertOwnInstance(harper);
   const res = await fetch(`${harper.httpURL}/mcp`, {
     method: "POST",
@@ -106,13 +109,14 @@ async function mcp(token: string, method: string, params?: Record<string, unknow
     body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
   });
   const text = await res.text();
-  expect(res.status, `/mcp ${method} returned ${res.status}: ${text.slice(0, 300)}`).toBe(200);
+  expect(res.status, `/mcp ${method} returned ${res.status}: ${text.slice(0, 300)}`).toBe(status);
+  expect(res.headers.get("retry-after")).toBe(status === 503 ? String(PRINCIPAL_POLICY_RETRY_AFTER_SECONDS) : null);
   return JSON.parse(text);
 }
 
 /** A `tools/call` of a by-id read: it fails at resolution or attempts one by-id read, and never embeds. */
-function callMemoryGet(token: string): Promise<any> {
-  return mcp(token, "tools/call", { name: "memory_get", arguments: { id: `mcp-rf-absent-${sfx}` } });
+function callMemoryGet(token: string, status = 200): Promise<any> {
+  return mcp(token, "tools/call", { name: "memory_get", arguments: { id: `mcp-rf-absent-${sfx}` } }, status);
 }
 
 /** Boot one instance with the settings under test declared through serverEnv. */
@@ -174,8 +178,8 @@ describe("/mcp tools/list answers a failed resolution read with the tools/call e
   }, 30_000);
 
   test("a failed credential read: tools/list answers the tools/call error, lists no tools, and the next list is normal", async () => {
-    const listed = await mcp(await mintToken(CREDENTIAL_LIST_SUB), "tools/list");
-    const called = await callMemoryGet(await mintToken(CREDENTIAL_CALL_SUB));
+    const listed = await mcp(await mintToken(CREDENTIAL_LIST_SUB), "tools/list", undefined, 503);
+    const called = await callMemoryGet(await mintToken(CREDENTIAL_CALL_SUB), 503);
     expect(listed.result, JSON.stringify(listed.result)?.slice(0, 200)).toBeUndefined();
     expect(listed.error?.code, JSON.stringify(listed.error)).toBe(-32000);
     expect(listed.error?.message).toContain("the credential for this token's subject could not be read");
@@ -211,8 +215,8 @@ describe("/mcp tools/list answers a failed resolution read with the tools/call e
   }, 30_000);
 
   test("a failed principal read: tools/list answers the tools/call error, lists no tools, and the next list is normal", async () => {
-    const listed = await mcp(await mintToken(PRINCIPAL_LIST_SUB), "tools/list");
-    const called = await callMemoryGet(await mintToken(PRINCIPAL_CALL_SUB));
+    const listed = await mcp(await mintToken(PRINCIPAL_LIST_SUB), "tools/list", undefined, 503);
+    const called = await callMemoryGet(await mintToken(PRINCIPAL_CALL_SUB), 503);
     expect(listed.result, JSON.stringify(listed.result)?.slice(0, 200)).toBeUndefined();
     expect(listed.error?.code, JSON.stringify(listed.error)).toBe(-32000);
     expect(listed.error?.message).toContain(`the status of principal '${PRINCIPAL_READ_PRINCIPAL}' could not be read`);

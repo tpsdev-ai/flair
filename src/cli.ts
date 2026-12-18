@@ -75,6 +75,7 @@ import { encodeRecordId } from "./lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./lib/agent-id-rule.js";
 import { agentHomeEndpoint, decideProbedPairIdentity, readHttpInstanceIdentity, resolveTargetInstanceId, resolveTargetInstanceIdentity, stampAgentHome, type ProbedPairIdentity } from "./lib/agent-home.js";
 import { IncompleteInstancePairError, proveLocalInstancePair, type LocalInstancePairProof } from "./lib/local-instance-pair.js";
+import { decideHttpListenerOwner, formatHttpListenerOwnerMessage, HTTP_READINESS_DIAL, HttpListenerOwnershipError, type ExpectedHttpOwnerPid, type ListenerDial } from "./lib/http-listener-owner.js";
 import {
   httpBind,
   httpCorsAccessList,
@@ -269,6 +270,9 @@ import {
   type InstanceMatch,
 } from "./lib/daemon-liveness.js";
 import { readProcessStartSecondMs, readProcessStartTimeMs } from "./lib/process-start-time.js";
+import { publishDaemonSidecar, type DaemonSidecarPublication } from "./lib/daemon-sidecar.js";
+import { readBoundedRegularFile } from "./lib/bounded-regular-file.js";
+import { parsePidFileValue, PIDFILE_MAX_BYTES } from "./lib/pidfile-value.js";
 import { readInitListenerRootPath } from "./lib/init-listener-environ.js";
 import {
   listenerFromLookup,
@@ -2079,7 +2083,8 @@ export function closedDirectSpawnEnv(
 ): Record<string, string> {
   const env = { ...(base as Record<string, string>) };
   for (const key of Object.keys(env)) {
-    if (HARPER_CONFIG_ENV_VARS.includes(key as (typeof HARPER_CONFIG_ENV_VARS)[number]) || key.toUpperCase() === "DEV_MODE") {
+    const upperKey = key.toUpperCase();
+    if (HARPER_CONFIG_ENV_VARS.includes(upperKey as (typeof HARPER_CONFIG_ENV_VARS)[number]) || upperKey === "DEV_MODE") {
       delete env[key];
     }
   }
@@ -5258,6 +5263,8 @@ bindInitCli({
   shouldShowInlineSecretWarning,
   verifyAuditLog,
   verifySemanticSearch,
+  verifyHttpListenerOwnershipAfterStart,
+  recordedHttpOwnerPid,
   waitForHealth,
   writeDaemonSidecar,
   registerInitLaunchdService,
@@ -5663,19 +5670,24 @@ type NoFollowRead =
 /**
  * Read a file with O_NOFOLLOW so a symlink planted at the pidfile/sidecar path
  * cannot redirect the read (flair#1454 decision 6). `readFileSync` has no such
- * flag, so this opens the fd first and reads from it.
+ * flag, so this opens the fd first and reads from it. With `maxBytes`, the open
+ * adds O_NONBLOCK, so opening a FIFO does not wait for a writer, and the read
+ * accepts only a regular file of at most that size; any other file that opens
+ * is unreadable.
  */
-function readFileNoFollow(path: string): NoFollowRead {
+function readFileNoFollow(path: string, maxBytes?: number): NoFollowRead {
   let fd: number;
+  const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (maxBytes === undefined ? 0 : fsConstants.O_NONBLOCK);
   try {
-    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    fd = openSync(path, flags);
   } catch (err: any) {
     if (err?.code === "ENOENT") return { kind: "absent" };
     if (err?.code === "ELOOP") return { kind: "unreadable", reason: `${path} is a symbolic link` };
     return { kind: "unreadable", reason: `cannot open ${path}: ${err?.code ?? err?.message}` };
   }
   try {
-    return { kind: "present", content: readFileSync(fd, "utf-8") };
+    const content = maxBytes === undefined ? readFileSync(fd, "utf-8") : readBoundedRegularFile(fd, maxBytes);
+    return { kind: "present", content };
   } catch (err: any) {
     return { kind: "unreadable", reason: `cannot read ${path}: ${err?.code ?? err?.message}` };
   } finally {
@@ -5710,12 +5722,15 @@ function checkDataDirSafe(dataDir: string): string | null {
   return null;
 }
 
-/** Read `hdb.pid` (O_NOFOLLOW) into a `PidfileRead`. */
+/**
+ * Read `hdb.pid` (O_NOFOLLOW, O_NONBLOCK, a regular file of at most 32 bytes,
+ * a decimal pid from 1 to 2147483647) into a `PidfileRead`.
+ */
 function readPidfile(dataDir: string): PidfileRead {
-  const r = readFileNoFollow(join(dataDir, "hdb.pid"));
+  const r = readFileNoFollow(join(dataDir, "hdb.pid"), PIDFILE_MAX_BYTES);
   if (r.kind !== "present") return r;
-  const n = Number(r.content.trim());
-  if (!Number.isInteger(n) || n <= 0) {
+  const n = parsePidFileValue(r.content.trim());
+  if (n === null) {
     return { kind: "unreadable", reason: `${join(dataDir, "hdb.pid")} does not contain a valid pid` };
   }
   return { kind: "present", pid: n };
@@ -6074,17 +6089,11 @@ export async function gatherDaemonEvidence(port: number, dataDir: string): Promi
       portOwner,
       instanceMatch,
     })) {
-      const startTimeMs = readProcessStartTimeMs(pid);
-      if (startTimeMs !== null) {
-        try {
-          writeDaemonSidecar(dataDir, pid, port, startTimeMs);
-          // Re-read: now that the sidecar exists, classify through the normal path.
-          sidecar = readSidecar(dataDir);
-        } catch {
-          // Self-heal is best-effort. If the write fails (e.g. read-only dataDir),
-          // we proceed with sidecar === absent and fall through to DISAGREEMENT
-          // — the same outcome as before the self-heal path, so no regression.
-        }
+      const publication = writeDaemonSidecar(dataDir, pid, port);
+      if (publication.published) {
+        // Self-heal stays best-effort: sidecar === absent falls through to
+        // DISAGREEMENT, as before the adoption writer existed.
+        sidecar = readSidecar(dataDir);
       }
     }
   }
@@ -6098,31 +6107,22 @@ export async function gatherDaemonEvidence(port: number, dataDir: string): Promi
 }
 
 /**
- * Write the identity sidecar atomically (temp + rename) for direct starts,
- * confirmed managed starts, or self-heal (flair#1454 decision 3).
- * `startTimeMs` defaults to `Date.now()` for a fresh direct spawn.
+ * CLI adapter over the shared publication primitive (flair#3370). Direct
+ * starts, confirmed managed starts, init's spawned child, managed-start
+ * recording and the adoption writer all publish through here.
  *
- * Managed start and self-heal callers pass the live process's actual start time (from
- * readProcessStartTimeMs) so the sidecar records an accurate epoch, not a
- * wall-clock approximation. Note: in the self-heal path the ±2s start-time
- * check in verifyIdentity is NOT what prevents recycled-pid adoption —
- * that guard is the flair-identified /Health probe plus the pid→port bind
- * (flair#1478) that the self-heal caller already required before reaching
- * this point. The start time is recorded faithfully for forward
- * compatibility and audit, not as a security gate here.
+ * The adapter supplies the package version; the primitive reads the named
+ * pid's kernel birth time itself and never accepts a caller-supplied
+ * timestamp. A refusal is returned, not thrown, so a health error or an
+ * existing local verdict is never masked.
  */
-function writeDaemonSidecar(dataDir: string, pid: number, port: number, startTimeMs = Date.now()): void {
-  const sidecar = { pid, startTimeMs, port, flairVersion: __pkgVersion };
-  const tmpPath = join(dataDir, `.flair-daemon.json.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  // Write with mode 0600 so the tmp file is never world-readable (flair#1454
-  // decision 6 — same posture as admin-pass and key material).
-  writeFileSync(tmpPath, JSON.stringify(sidecar, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
-  const finalPath = join(dataDir, "flair-daemon.json");
-  renameSync(tmpPath, finalPath);
-  // Re-assert 0600 after the rename: rename preserves the tmp permissions but
-  // a pre-existing file at the destination retains its original mode on some
-  // kernels. An explicit chmod is the only guarantee (flair#1454 decision 6).
-  chmodSync(finalPath, 0o600);
+function writeDaemonSidecar(
+  dataDir: string,
+  pid: number,
+  port: number,
+  readStartTime: (pid: number) => number | null = readProcessStartTimeMs,
+): DaemonSidecarPublication {
+  return publishDaemonSidecar(dataDir, pid, port, { flairVersion: __pkgVersion, readStartTime });
 }
 
 /**
@@ -6231,6 +6231,7 @@ bindServiceCli({
   observeLaunchdManagement,
   probeHealth,
   readyOpsSocketPosture,
+  readLaunchdJobPid: (label: string) => readLaunchctlJobState(label, realLaunchctlLister).pid,
   recordManagedStartSidecar,
   resolveHarperBin,
   resolveHttpBindHost,
@@ -6241,6 +6242,7 @@ bindServiceCli({
   restartFlair,
   removeStaleSidecarIfConfirmedDead,
   stampEngineVersionIfRunning,
+  verifyHttpListenerOwnershipAfterStart,
   waitForHealth,
   waitForProcessExit,
   writeDaemonSidecar,
@@ -6891,10 +6893,10 @@ export async function recordManagedStartSidecar(
     probeHealth?: (port: number) => Promise<HealthResult>;
     servingPid?: (dataDir: string, port: number) => number | null;
     readStartTime?: (pid: number) => number | null;
-    write?: (dataDir: string, pid: number, port: number, startTimeMs: number) => void;
+    write?: (dataDir: string, pid: number, port: number, readStartTime?: (pid: number) => number | null) => DaemonSidecarPublication;
     warn?: (line: string) => void;
   } = {},
-): Promise<{ recorded: true; pid: number; detail: string } | { recorded: false; confirmation: ManagedStartConfirmation; detail: string }> {
+): Promise<{ recorded: true; pid: number; detail: string } | { recorded: false; confirmation: ManagedStartConfirmation; detail: string; reason?: string }> {
   const warn = deps.warn ?? ((line: string) => console.error(line));
   const timeoutMs = deps.timeoutMs ?? STARTUP_TIMEOUT_MS;
   try {
@@ -6965,7 +6967,12 @@ export async function recordManagedStartSidecar(
     warn(`⚠️  ${detail}`);
     return { recorded: false, confirmation: "flair", detail };
   }
-  (deps.write ?? writeDaemonSidecar)(dataDir, job.pid, port, startTimeMs);
+  const publication = (deps.write ?? writeDaemonSidecar)(dataDir, job.pid, port, deps.readStartTime);
+  if (publication.published === false) {
+    const detail = `the identity sidecar for launchd job ${label}'s process ${job.pid} was not published (${publication.reason})`;
+    warn(`⚠️  ${detail}`);
+    return { recorded: false, confirmation: "flair", detail, reason: publication.reason };
+  }
   return { recorded: true, pid: job.pid, detail: `launchd job ${label} is running as process ${job.pid}` };
 }
 
@@ -7759,6 +7766,7 @@ async function registerInitLaunchdService(input: {
       unlinkStaleOpsSocket(dataDir);
       loadLaunchdJob({ run: realLaunchctlCommand, domain, label: write.label, plistPath: write.plistPath, strict: true });
       await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
+      await verifyHttpListenerOwnershipOrExit(port, dataDir, readLaunchctlJobState(write.label, realLaunchctlLister).pid);
       // STRICT: launchd's pid must be the IDENTIFIED serving pid (flair#2040).
       const after = observeLaunchdManagement(dataDir, port);
       const verdict = verifyLaunchdManagement(after);
@@ -7910,6 +7918,7 @@ async function restoreLegacyAfterFailedMigration(r: {
   try {
     loadLaunchdJob({ run: realLaunchctlCommand, domain, label: LEGACY_LAUNCHD_LABEL, plistPath: r.legacyPath, strict: true });
     await waitForHealth(port, write.adminUser, write.adminPass, STARTUP_TIMEOUT_MS);
+    await verifyHttpListenerOwnershipOrExit(port, dataDir, readLaunchctlJobState(LEGACY_LAUNCHD_LABEL, realLaunchctlLister).pid);
     const legacy = assessLaunchdManagement({
       platform: process.platform,
       label: LEGACY_LAUNCHD_LABEL,
@@ -9020,10 +9029,16 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
           await recordManagedStartSidecar(dataDir, port, launchdLabel(dataDir), {
             adminPass: process.env.HDB_ADMIN_PASSWORD ?? "",
           });
+          const managedPid = readLaunchctlJobState(launchdLabel(dataDir), realLaunchctlLister).pid;
+          await verifyHttpListenerOwnershipOrExit(port, dataDir, managedPid);
           readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture across restart/upgrade
           stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
           return;
         } catch (err: any) {
+          // A foreign HTTP holder is not a launchd start failure to fall back
+          // from: a direct start would put a second Harper on the port. Let the
+          // typed error reach the caller.
+          if (err instanceof HttpListenerOwnershipError) throw err;
           // flair#2040: start directly only when no job for this instance could
           // start underneath the direct process. A failed LOAD is unloaded again
           // and verified gone; a VALIDATION refusal loaded and unloaded nothing,
@@ -9041,6 +9056,109 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
   await startFlairDirect(port, dataDir);
 }
 
+/** The pid recorded under `dataDir`, read with the daemon-evidence precedent. */
+export function recordedHttpOwnerPid(dataDir: string): number | null {
+  const owner = gatherDaemonOwnerEvidence(dataDir);
+  if (owner.pidfile.kind === "present") return owner.pidfile.pid;
+  return owner.lastKnownPid ?? null;
+}
+
+/** An expected HTTP owner pid, or the reason it could not be established. */
+export type { ExpectedHttpOwnerPid };
+
+/**
+ * Read-only: the pid recorded for `dataDir` only when the data directory is safe,
+ * `hdb.pid` and the sidecar agree, the process's start time matches the
+ * sidecar's birth time, and the sidecar records `port` (flair#3324). It writes
+ * nothing and never adopts a sidecar; every shortfall returns an explicit reason.
+ */
+export function resolveExpectedHttpOwnerPid(dataDir: string, port: number): ExpectedHttpOwnerPid {
+  const owner = gatherDaemonOwnerEvidence(dataDir);
+  if (owner.dataDirUnsafe !== null) return { kind: "unverified", reason: owner.dataDirUnsafe };
+  if (owner.pidfile.kind === "absent") {
+    return { kind: "unverified", reason: `hdb.pid is absent in ${dataDir}` };
+  }
+  if (owner.pidfile.kind === "unreadable") {
+    return { kind: "unverified", reason: owner.pidfile.reason };
+  }
+  if (owner.sidecar.kind === "absent") {
+    return { kind: "unverified", reason: `flair-daemon.json is absent in ${dataDir}` };
+  }
+  const sidecar = owner.sidecar;
+  if (sidecar.kind !== "present") {
+    return { kind: "unverified", reason: sidecar.reason };
+  }
+  const identity = verifyIdentity({
+    pidfilePid: owner.pidfile.pid,
+    sidecar,
+    readStartTime: readProcessStartTimeMs,
+  });
+  if (identity.kind !== "verified") {
+    return {
+      kind: "unverified",
+      reason: identity.kind === "unverified" ? identity.reason : "the sidecar records no pid for this instance",
+    };
+  }
+  if (identity.pid !== sidecar.pid || sidecar.port !== port) {
+    return {
+      kind: "unverified",
+      reason: `the sidecar records pid ${sidecar.pid} on HTTP port ${sidecar.port}, not the probed pid ${identity.pid} on port ${port}`,
+    };
+  }
+  return { kind: "verified", pid: identity.pid };
+}
+
+/**
+ * After a start path's readiness wait, confirm that the processes accepting the
+ * dialled HTTP address include this instance's Harper (flair#3324). Both
+ * direct-start paths pass their spawned child's pid; init can also pass its
+ * recorded pid. A null input yields an unavailable verdict without a fallback.
+ * `dial` is the exact address the readiness wait dialled. With a non-empty
+ * listener set, it throws a typed error when a known own pid is absent from the
+ * set of processes listening on the dialled address. With a readable table and
+ * a known own pid, it also throws when no socket is on the port and a TCP probe
+ * is refused; that error names no holder. For an unavailable verdict, the owner check prints one line and the
+ * start continues.
+ */
+export async function verifyHttpListenerOwnershipAfterStart(
+  port: number,
+  dataDir: string,
+  ownPid: number | null,
+  opts: { dial?: ListenerDial } = {},
+): Promise<void> {
+  const endpoint = { port };
+  const dial = opts.dial ?? HTTP_READINESS_DIAL;
+  // The pre-auth observation seam (init fixtures without a real listener)
+  // reports the injected pids as the sockets that accept the dial.
+  const listeners = occupiedListenerLookupForTests === null
+    ? undefined
+    : (_ports: readonly number[]) => {
+      const pids = occupiedListenerLookupForTests!.pids(port);
+      if (pids === null || pids.length === 0) {
+        return { kind: "unavailable" as const, reason: "the test listener lookup did not name a listener", remedy: "Set a listener lookup that names this instance." };
+      }
+      return { kind: "sockets" as const, sockets: pids.map((pid) => ({ port, pid, address: dial.address, family: dial.family })) };
+    };
+  const verdict = await decideHttpListenerOwner(endpoint, dial, ownPid, listeners ? { listeners } : {});
+  if (verdict.kind === "own") return;
+  const message = formatHttpListenerOwnerMessage(verdict, { dataDir, ownPid });
+  if (message === null) return;
+  if (verdict.kind === "unavailable") {
+    console.error(message);
+    return;
+  }
+  throw new HttpListenerOwnershipError(message, verdict);
+}
+
+/**
+ * The same check for a launchd/migration branch. It throws a typed ownership
+ * error for the caller's existing catch path, so a migration can restore the
+ * legacy job instead of the process exiting mid-restore.
+ */
+async function verifyHttpListenerOwnershipOrExit(port: number, dataDir: string, ownPid: number | null): Promise<void> {
+  await verifyHttpListenerOwnershipAfterStart(port, dataDir, ownPid);
+}
+
 /**
  * Start Flair as a DIRECT (non-launchd) process and wait for it to answer —
  * the fallback half of startFlairProcess, and what `doctor --fix` / `init` use
@@ -9048,7 +9166,7 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
  * (flair#2040). Returns the spawned pid. Throws when Harper cannot be found or
  * does not answer within the startup budget.
  */
-async function startFlairDirect(port: number, dataDir: string): Promise<number | null> {
+export async function startFlairDirect(port: number, dataDir: string): Promise<number | null> {
   // flair#3232: this command changes which process serves the instance; its next credentialed request checks it afresh.
   forgetCommandInstanceGuards();
   console.log("Starting...");
@@ -9090,11 +9208,20 @@ async function startFlairDirect(port: number, dataDir: string): Promise<number |
   });
   proc.unref();
 
-  // Identity sidecar immediately after spawn (flair#1454 decision 3), before
-  // waitForHealth so startTimeMs stays within the ±2s tolerance.
+  // Identity sidecar immediately after spawn (flair#1454 decision 3): the
+  // attempt succeeds only once hdb.pid names this pid and its birth is known.
   if (proc.pid) writeDaemonSidecar(dataDir, proc.pid, port);
 
-  await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+  try {
+    await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+  } finally {
+    // The final attempt runs when health rejects too; a publication failure
+    // must not mask the health error. It is skipped once Node has reported the child's exit.
+    if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
+      try { writeDaemonSidecar(dataDir, proc.pid, port); } catch { /* never mask a health error */ }
+    }
+  }
+  await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
   readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture across restart/upgrade
   stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
   return proc.pid ?? null;
@@ -9186,6 +9313,7 @@ export async function restartFlair(port: number, dataDir: string, deps: RestartF
             execFileSync("systemctl", args, { stdio: "pipe", timeout: args[1] === "restart" ? STARTUP_TIMEOUT_MS * 2 : 30_000 });
           },
           waitHealthy: () => waitForHealth(port, DEFAULT_ADMIN_USER, process.env.HDB_ADMIN_PASSWORD ?? "", STARTUP_TIMEOUT_MS),
+          afterHealthy: (mainPid) => verifyHttpListenerOwnershipAfterStart(port, dataDir, mainPid),
           unitState: systemdUserUnitState,
           cwdOf: (pid) => {
             try {
@@ -9421,6 +9549,7 @@ bindDoctorCli({
   relativeTime,
   repairLaunchdManagement,
   repointMainServiceUnit,
+  resolveExpectedHttpOwnerPid,
   resolveHttpPort,
   verifyDoctorRosterInstance,
   restartFlair,
@@ -9724,7 +9853,7 @@ if (import.meta.main) {
 }
 
 // ─── Exported for testing ─────────────────────────────────────────────────────
-export { classifyKeysDir, applyKeyPrune } from "./commands/keys.js";
+export { classifyKeysDir, applyKeyPrune, resolvePruneKeysDir } from "./commands/keys.js";
 export type { KeysPruneEntry, KeysPruneResult } from "./commands/keys.js";
 
 export {

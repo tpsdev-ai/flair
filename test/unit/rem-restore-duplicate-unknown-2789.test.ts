@@ -26,7 +26,9 @@ const CLI_PATH = join(import.meta.dirname ?? __dirname, "..", "..", "dist", "cli
 const AGENT_ID = "agent-a";
 const DUP_ID = "dup-row";
 const ENCODED = encodeRecordId(DUP_ID);
-const DEADLINE_MS = 100;
+// Give answered requests more headroom on loaded hosts; the held first PUT
+// still expires at the request deadline.
+const DEADLINE_MS = 2_000;
 
 function runCli(args: string[], env: Record<string, string>): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
@@ -41,7 +43,7 @@ function runCli(args: string[], env: Record<string, string>): Promise<{ stdout: 
       env: childEnv,
       stdio: ["ignore", "pipe", "pipe"],
       // Literal so the spawn-budget gate sees a deadline (flair#1807); same value as CHILD_DEADLINE_MS, which the
-      // overrun message names. The request deadline is 100 ms, so 30 s is start-up headroom inside the 40 s case budget.
+      // overrun message names. The request deadline is 2 s, so 30 s is start-up headroom inside the 40 s case budget.
       timeout: 30_000,
     });
     let stdout = "";

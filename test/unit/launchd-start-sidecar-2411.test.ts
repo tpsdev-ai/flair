@@ -5,7 +5,7 @@
 // drive recordManagedStartSidecar with launchctl injected, and the write/read
 // go through the real file (the same writeDaemonSidecar the direct path uses).
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readSidecar, recordManagedStartSidecar } from "../../src/cli.ts";
@@ -269,5 +269,26 @@ describe("flair#2411 — pid checks around the health probe", () => {
     expect(outcome.recorded).toBe(false);
     expect(readSidecar(dataDir).kind).toBe("absent");
     expect(warnings.join("\n")).toContain("could not read the start time");
+  });
+
+  test("a refused publication after confirmation keeps the prior record and reports recorded:false", async () => {
+    const dataDir = fixture();
+    const warnings: string[] = [];
+    const prior = `${JSON.stringify({ pid: 1111, startTimeMs: Date.now(), port: PORT, flairVersion: "0.0.0" })}\n`;
+    writeFileSync(join(dataDir, "flair-daemon.json"), prior);
+    const outcome = await recordManagedStartSidecar(dataDir, PORT, LABEL, {
+      ...confirmedDeps,
+      list: launchctlListing(4242),
+      waitForHealth: healthAnswers,
+      servingPid: () => 4242,
+      write: () => ({ published: false, stage: "birth", reason: "could not read the start time of process 4242" }),
+      warn: recorder(warnings),
+    });
+    expect(outcome.recorded).toBe(false);
+    if (outcome.recorded) throw new Error("expected a refused publication");
+    expect(outcome.confirmation).toBe("flair");
+    expect(outcome.reason).toContain("could not read the start time");
+    expect(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8")).toBe(prior);
+    expect(warnings.join("\n")).toContain("was not published");
   });
 });

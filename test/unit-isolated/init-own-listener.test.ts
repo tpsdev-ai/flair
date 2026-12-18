@@ -43,7 +43,8 @@ function runInit(proof: "own" | "foreign" | "other-pid" | "missing" | "declared"
     import { spawn } from "node:child_process";
     import { appendFileSync, writeFileSync } from "node:fs";
     import { once } from "node:events";
-    mock.module(${JSON.stringify(TCP_PROBE)}, () => ({ localPortState: async () => "listening" }));
+    const tcp = await import(${JSON.stringify(TCP_PROBE)});
+    mock.module(${JSON.stringify(TCP_PROBE)}, () => ({ ...tcp, localPortState: async () => "listening" }));
     const child = spawn("node", ${JSON.stringify(proof === "unrelated" ? ["-e", "console.log('ready'); setTimeout(() => {}, 60000)"] : [entry, "run", "."])}, { stdio: ["ignore", "pipe", "ignore"] });
     await once(child.stdout, "data");
     try {

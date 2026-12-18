@@ -27,7 +27,10 @@ import { stampEphemeralExpiry } from "./memory-durability.js";
 import { assertValidVisibility, assertVisibilityAllowedForDurability, stampCreateVisibility } from "./memory-visibility.js";
 import { isReservedSeedId } from "./seed-reservation.js";
 import { AGENT_ID_ERROR, isValidAgentId } from "../src/lib/agent-id-rule.js";
+import { INVALID_AGENT_KIND, isAgentKindInput } from "../src/lib/principal-kind.js";
+import { classifyPrincipalRecord } from "./principal-policy.js";
 import { endsWithContentSelectorSuffix } from "../src/lib/memory-id-policy.js";
+import { addressesDeclaredMemoryAttribute } from "../src/lib/memory-attribute-address.js";
 import { stripInboundMemoryRow, stripServerStampedFields } from "./memory-declared-attributes.js";
 import { noteWriteStamp } from "./embedding-space-guard.js";
 import { initFederationCleanup } from "./federation-cleanup.js";
@@ -1486,6 +1489,11 @@ export class FederationSync extends Resource {
         if (record.table === "Agent" && !isValidAgentId(record.id)) {
           return { reason: AGENT_ID_ERROR };
         }
+        // flair#2084: an inbound Agent row may supply only an absent, "agent"
+        // or "human" kind.
+        if (record.table === "Agent" && !isAgentKindInput(incoming.kind)) {
+          return { reason: INVALID_AGENT_KIND };
+        }
 
         // ── flair#1940 A1'' item 8: the SAME declared-attribute whitelist the
         // writers apply. A dirty pushed row (a legacy direct-insert, or a raw
@@ -1519,6 +1527,13 @@ export class FederationSync extends Resource {
         // already exists on the sending peer is therefore not federated.
         if (record.table === "Memory" && endsWithContentSelectorSuffix(mergedData.id)) {
           return { reason: "content_suffix_id_not_federated" };
+        }
+
+        // flair#3435: a Memory id or `supersedes` reference that addresses a
+        // declared attribute is skipped; eligible siblings continue through merge.
+        if (record.table === "Memory" &&
+          (addressesDeclaredMemoryAttribute(mergedData.id) || addressesDeclaredMemoryAttribute(mergedData.supersedes))) {
+          return { reason: "memory_attribute_suffix_not_federated" };
         }
 
         mergedData._originatorInstanceId = decision.originator;
@@ -1599,6 +1614,11 @@ export class FederationSync extends Resource {
               // does not set or change the `role: "admin"` / `admin: true`
               // fields.
               if (record.table === "Agent") {
+                // flair#2084: a receiver row whose kind may not act is not
+                // changed, read in this transaction.
+                if (row != null && !classifyPrincipalRecord(row).allowed) {
+                  return { skip: true, reason: INVALID_AGENT_KIND };
+                }
                 const agentRefusal =
                   agentAdminIdCreateRefusal(record, row, configuredAdminAgentIds()) ??
                   agentIdentityRefusal(record, row, instanceId);
@@ -1926,3 +1946,7 @@ if (typeof setTimeout !== "undefined") {
     // instance, on Harper's last worker) — no sweep is started here.
   }, 0);
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(FederationInstance, FederationPair, FederationPeers, FederationRetries, FederationSync);
