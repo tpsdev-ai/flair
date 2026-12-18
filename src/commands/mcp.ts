@@ -200,10 +200,12 @@ function writtenDirPrefixesBeforeLast(dirPath: string): string[] {
 
 /**
  * Validate `manifestDir` without modifying permissions or printing to stdout:
- * refuses non-directories everywhere and, on POSIX, refuses symlinks and
- * directory/ancestor ownership by another user (ancestors owned by root or the
- * current user are accepted; group/world-writable resolved ancestors require
- * the sticky bit).
+ * refuses non-directories (on Windows, a missing directory under a regular file
+ * is not refused upfront) and, on POSIX, checks written ancestor components and
+ * the target directory (refusing a symlink at `manifestDir` itself, refusing
+ * non-root/foreign-owned symlinked ancestors while accepting root- or
+ * current-user-owned ones, refusing foreign-owned directories/ancestors, and
+ * requiring the sticky bit on group/world-writable ancestors).
  */
 function checkManifestDir(manifestDir: string): void {
   if (process.platform === "win32") {
@@ -219,6 +221,43 @@ function checkManifestDir(manifestDir: string): void {
   }
 
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const checkAncestor = (prefix: string, allowSymlink: boolean): boolean => {
+    let st: Stats;
+    try {
+      st = lstatSync(prefix);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      if (!allowSymlink) {
+        throw new Error(`manifest directory ${manifestDir}: ancestor ${prefix} is not a directory`);
+      }
+      if (uid !== undefined && st.uid !== 0 && st.uid !== uid) {
+        throw new Error(
+          `manifest directory ${manifestDir} has symbolic-link component ${prefix} owned by uid ${st.uid}`,
+        );
+      }
+      return true;
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`manifest directory ${manifestDir} is not a directory (${prefix})`);
+    }
+    if (uid !== undefined && st.uid !== 0 && st.uid !== uid) {
+      throw new Error(`manifest directory ${manifestDir} has ancestor ${prefix} owned by uid ${st.uid}`);
+    }
+    if (uid !== undefined && (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+      throw new Error(
+        `manifest directory ${manifestDir} has group- or world-writable ancestor ${prefix} without sticky bit`,
+      );
+    }
+    return true;
+  };
+
+  for (const prefix of writtenDirPrefixesBeforeLast(manifestDir)) {
+    if (!checkAncestor(prefix, true)) break;
+  }
+
   const final = manifestDir.replace(/\/+$/, "") || sep;
   let finalStat: Stats | undefined;
   try {
@@ -242,18 +281,7 @@ function checkManifestDir(manifestDir: string): void {
     let current: string = sep;
     for (let i = 0; i < parts.length - 1; i += 1) {
       current = current === sep ? sep + parts[i] : current + sep + parts[i];
-      const st = lstatSync(current);
-      if (st.isSymbolicLink() || !st.isDirectory()) {
-        throw new Error(`manifest directory ${manifestDir}: ancestor ${current} is not a directory`);
-      }
-      if (uid !== undefined && st.uid !== 0 && st.uid !== uid) {
-        throw new Error(`manifest directory ${manifestDir} has ancestor ${current} owned by uid ${st.uid}`);
-      }
-      if (uid !== undefined && (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
-        throw new Error(
-          `manifest directory ${manifestDir} has group- or world-writable ancestor ${current} without sticky bit`,
-        );
-      }
+      checkAncestor(current, false);
     }
     const resolvedStat = lstatSync(resolved);
     if (resolvedStat.isSymbolicLink() || !resolvedStat.isDirectory()) {
@@ -261,31 +289,6 @@ function checkManifestDir(manifestDir: string): void {
     }
     if (uid !== undefined && resolvedStat.uid !== uid) {
       throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
-    }
-    return;
-  }
-
-  for (const prefix of writtenDirPrefixesBeforeLast(manifestDir)) {
-    let st: Stats;
-    try {
-      st = lstatSync(prefix);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return;
-      throw err;
-    }
-    if (st.isSymbolicLink()) {
-      if (uid !== undefined && st.uid !== 0 && st.uid !== uid) {
-        throw new Error(
-          `manifest directory ${manifestDir} has symbolic-link component ${prefix} owned by uid ${st.uid}`,
-        );
-      }
-      continue;
-    }
-    if (!st.isDirectory()) {
-      throw new Error(`manifest directory ${manifestDir} is not a directory (${prefix})`);
-    }
-    if (uid !== undefined && st.uid !== 0 && st.uid !== uid) {
-      throw new Error(`manifest directory ${manifestDir} has ancestor ${prefix} owned by uid ${st.uid}`);
     }
   }
 }
@@ -334,9 +337,7 @@ function withManifestLockSync<T>(manifestPath: string, fn: () => T, timeoutMs = 
 
 /** Write the manifest, 0600 — it names every granted machine client's
  *  key-file path, which is operationally sensitive even though it carries
- *  no key material itself. Atomic `rename(temp, manifestPath)` intentionally
- *  replaces any symlink at `manifestPath` with a regular 0600 file rather
- *  than writing through the link. */
+ *  no key material itself. */
 function writeMcpClientManifest(
   manifestPath: string,
   entries: McpClientManifestEntry[],

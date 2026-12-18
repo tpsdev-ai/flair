@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, closeSync, existsSync, fsyncSync, fstatSync, lstatSync, mkdtempSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { Command } from "commander";
@@ -407,7 +407,7 @@ describe("MCP manifest atomic replacement", () => {
 
   test.skipIf(process.platform === "win32")("POSIX: refuses a symlinked manifest parent directory before key creation or ops calls on grant (#3329)", async () => {
     let calls = 0;
-    const fetchImpl = (async () => { calls++; return new Response("[]"); }) as typeof fetch;
+    const fetchImpl = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
     const realParent = join(root, "real-manifest-dir");
     const linkParent = join(root, "link-manifest-dir");
     mkdirSync(realParent, { recursive: true, mode: 0o700 });
@@ -429,7 +429,7 @@ describe("MCP manifest atomic replacement", () => {
     writeFileSync(seededManifest, ops.bytes, { mode: 0o600 });
     symlinkSync(realParent, linkParent);
     let calls = 0;
-    const fetchImpl = (async () => { calls++; return new Response("{}"); }) as typeof fetch;
+    const fetchImpl = (async () => { calls++; return new Response("{}"); }) as unknown as typeof fetch;
 
     await expect(
       revokeMcpClient({ ...params(earlier[0]), manifestPath: join(linkParent, "mcp-clients.json") }, { fetchImpl }),
@@ -501,6 +501,64 @@ describe("MCP manifest atomic replacement", () => {
       globalThis.fetch = prevFetch;
       console.log = prevLog;
       process.exit = prevExit;
+    }
+  });
+
+  test("refuses a regular file as the manifest parent before any ops call or key write on grant (#3329)", async () => {
+    const fileParent = join(root, "regular-parent");
+    writeFileSync(fileParent, "occupied");
+    let calls = 0;
+    const fetchImpl = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
+    await expect(
+      grantMcpClient({ ...params("file-parent-grant"), manifestPath: join(fileParent, "mcp-clients.json") }, { fetchImpl }),
+    ).rejects.toThrow(/is not a directory/);
+    expect(calls).toBe(0);
+    expect(existsSync(keysDir)).toBe(false);
+    expect(readFileSync(fileParent, "utf8")).toBe("occupied");
+  });
+
+  test("refuses a regular file as the manifest parent before any ops call on revoke (#3329)", async () => {
+    const fileParent = join(root, "regular-parent-revoke");
+    writeFileSync(fileParent, "occupied");
+    let calls = 0;
+    const fetchImpl = (async () => { calls++; return new Response("{}"); }) as unknown as typeof fetch;
+    await expect(
+      revokeMcpClient({ ...params("file-parent-revoke"), manifestPath: join(fileParent, "mcp-clients.json") }, { fetchImpl }),
+    ).rejects.toThrow(/is not a directory/);
+    expect(calls).toBe(0);
+    expect(readFileSync(fileParent, "utf8")).toBe("occupied");
+  });
+
+  test.skipIf(process.platform === "win32")("POSIX: refuses a 0o777 ancestor without sticky bit before any ops call or key write when manifestDir does not exist yet (#3329)", async () => {
+    const openAncestor = join(root, "world-writable-ancestor");
+    mkdirSync(openAncestor, { mode: 0o755 });
+    chmodSync(openAncestor, 0o777);
+    const nestedManifest = join(openAncestor, "nested", "mcp-clients.json");
+    let calls = 0;
+    const fetchImpl = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
+    await expect(
+      grantMcpClient({ ...params("sticky-refuse"), manifestPath: nestedManifest }, { fetchImpl }),
+    ).rejects.toThrow(/without sticky bit/);
+    expect(calls).toBe(0);
+    expect(existsSync(keysDir)).toBe(false);
+    expect(existsSync(join(openAncestor, "nested"))).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: refuses a manifest directory owned by another user before any ops call or key write (#3329)", async () => {
+    const foreignDir = join(root, "foreign-dir");
+    mkdirSync(foreignDir, { mode: 0o700 });
+    const dirUid = statSync(foreignDir).uid;
+    const uidSpy = spyOn(process, "getuid").mockReturnValue(dirUid + 1);
+    let calls = 0;
+    const fetchImpl = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
+    try {
+      await expect(
+        grantMcpClient({ ...params("foreign-owner-refuse"), manifestPath: join(foreignDir, "mcp-clients.json") }, { fetchImpl }),
+      ).rejects.toThrow(/not owned by the current user|owned by uid/);
+      expect(calls).toBe(0);
+      expect(existsSync(keysDir)).toBe(false);
+    } finally {
+      uidSpy.mockRestore();
     }
   });
 });
