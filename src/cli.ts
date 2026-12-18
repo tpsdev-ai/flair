@@ -2083,7 +2083,8 @@ export function closedDirectSpawnEnv(
 ): Record<string, string> {
   const env = { ...(base as Record<string, string>) };
   for (const key of Object.keys(env)) {
-    if (HARPER_CONFIG_ENV_VARS.includes(key as (typeof HARPER_CONFIG_ENV_VARS)[number]) || key.toUpperCase() === "DEV_MODE") {
+    const upperKey = key.toUpperCase();
+    if (HARPER_CONFIG_ENV_VARS.includes(upperKey as (typeof HARPER_CONFIG_ENV_VARS)[number]) || upperKey === "DEV_MODE") {
       delete env[key];
     }
   }

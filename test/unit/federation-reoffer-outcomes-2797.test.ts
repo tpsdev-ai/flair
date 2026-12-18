@@ -39,6 +39,7 @@ type Fake = {
   retryRows: Map<string, any>;
   peerUpdates: any[];
   hubBodies: any[];
+  memoryReads: any[];
 };
 
 function install(fake: Fake, hubResponse: (records: any[]) => any, opts: { pending?: boolean; cursorRow?: boolean } = {}) {
@@ -60,6 +61,7 @@ function install(fake: Fake, hubResponse: (records: any[]) => any, opts: { pendi
       return res(opts.pending ? [...fake.retryRows.values()] : []);
     }
     if (body?.operation === "search_by_conditions" && body.table === "Memory") {
+      fake.memoryReads.push(body);
       const condition = body.conditions?.[0];
       const isCursor = condition?.search_type === "greater_than";
       const isRetryRead = condition?.search_attribute === "id";
@@ -118,7 +120,7 @@ async function run() {
 
 let fake: Fake;
 beforeEach(() => {
-  fake = { retryRows: new Map(), peerUpdates: [], hubBodies: [] };
+  fake = { retryRows: new Map(), peerUpdates: [], hubBodies: [], memoryReads: [] };
 });
 afterEach(() => {
   globalThis.fetch = origFetch;
@@ -142,6 +144,27 @@ describe("flair#2797 — a Memory response must account for every offered record
     expect(stored.state).toBe("pending");
     expect(stored.resolution ?? null).toBeNull();
     expect(fake.peerUpdates).toEqual([]);
+  });
+
+  it("the cursor query and the retry read send the same written-out Memory projection", async () => {
+    // Written out by hand, not derived from src/lib: the declared names in
+    // order, then the five named selectors.
+    const named = (name: string) => ({ name, select: ["*"] });
+    const expected = [
+      "id", "agentId", "content", "contentHash", "trigger", "visibility", "embedding", "embeddingModel",
+      "embeddedContentHash", "tags", "durability", "source", "type", "createdAt", "updatedAt", "instanceToken",
+      "expiresAt", "retrievalCount", "lastRetrieved", "usageCount", "writeBackWriteId", "promotionStatus",
+      "promotedAt", "promotedBy", "promotionContentHash", "archived", "archivedAt", "archivedBy", "parentId",
+      "derivedFrom", "sessionId", "lastReflected", "supersedes", "subject", "summary", "validFrom", "validTo",
+      "_safetyFlags", "provenance", "originatorInstanceId", "metadata", "entities", "skillSubjectId",
+      named("meta"), named("kind"), named("_originatorInstanceId"), named("_syncedFrom"), named("_syncedAt"),
+    ];
+    fake.retryRows.set(retryEntryKey(HUB, "Memory", ROW), pendingRow());
+    install(fake, (records) => ({ merged: records.length, skipped: 0, refused: [], indeterminate: [] }), { pending: true });
+    expect((await run()).error).toBeUndefined();
+    const reads = fake.memoryReads.map((b) => [b.conditions?.[0]?.search_attribute, b.conditions?.[0]?.search_type, b.get_attributes]);
+    expect(reads.map(([attribute, type]) => `${attribute}:${type}`).sort()).toEqual(["id:equals", "updatedAt:equals", "updatedAt:greater_than"]);
+    for (const [attribute, type, projection] of reads) expect(projection, `${attribute}:${type}`).toEqual(expected);
   });
 
   it("a complete response is accepted and the row counts as pushed", async () => {
