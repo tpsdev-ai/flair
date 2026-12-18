@@ -1602,6 +1602,42 @@ export interface StopHarperOptions {
    * path.
    */
   timeoutMs?: number;
+  /**
+   * @internal Test hook to override log archiving in unit tests without fs mocks.
+   */
+  archiveLogs?: (installDir: string, destination: string | undefined, output?: string, outputFile?: string) => Promise<void>;
+}
+
+/**
+ * Maximum time reserved out of `stopHarper`'s budget for removing a removable
+ * `installDir`: removable directories get `min(5000, floor(budgetMs / 2))` ms
+ * and kept directories get none. An overrunning log-archive copy can keep
+ * running in the background.
+ */
+export const HARPER_STOP_REMOVE_RESERVE_MS = 5_000;
+
+/**
+ * Wait up to `timeoutMs` for a best-effort async diagnostic step. A step that
+ * overruns the wait can keep running in the background; any rejection from
+ * `work` is swallowed.
+ */
+async function runWithinBudget(work: Promise<void>, timeoutMs: number): Promise<void> {
+  work.catch(() => {});
+  if (timeoutMs <= 0) return;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      work,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } catch {
+    // Best-effort diagnostics only.
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -1640,6 +1676,7 @@ export async function stopHarper(inst: HarperInstance, opts: StopHarperOptions =
 
   const pid = inst.process?.pid;
   const budgetMs = opts.timeoutMs ?? HARPER_STOP_DEADLINE_MS;
+  const deadlineAt = Date.now() + budgetMs;
   // The phase the stop is in when the budget expires — updated between awaits
   // so the timeout error names where it stalled, not just "stopHarper".
   let phase = "terminate";
@@ -1669,7 +1706,15 @@ export async function stopHarper(inst: HarperInstance, opts: StopHarperOptions =
     // one the caller explicitly asked to keep.
     phase = "archive logs";
     if (inst.installDir && inst.ownsInstallDir) {
-      await archiveHarperLogs(inst.installDir, process.env[HARPER_LOG_ARCHIVE_ENV], inst.getLog?.());
+      const archiveFn = opts.archiveLogs ?? archiveHarperLogs;
+      const removeReserveMs = opts.keepInstallDir ? 0 : Math.min(HARPER_STOP_REMOVE_RESERVE_MS, Math.floor(budgetMs / 2));
+      const archiveBudgetMs = Math.max(0, deadlineAt - Date.now() - removeReserveMs);
+      if (archiveBudgetMs > 0) {
+        await runWithinBudget(
+          archiveFn(inst.installDir, process.env[HARPER_LOG_ARCHIVE_ENV], inst.getLog?.()),
+          archiveBudgetMs,
+        );
+      }
     }
     phase = "remove install dir";
     if (inst.installDir && inst.ownsInstallDir && !opts.keepInstallDir) {

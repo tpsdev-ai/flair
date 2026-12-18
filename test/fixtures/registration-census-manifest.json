@@ -2568,6 +2568,7 @@
       "dist/resources/memory-bootstrap-lib.js": [],
       "dist/resources/memory-consolidate-lib.js": [],
       "dist/resources/memory-declared-attributes.js": [],
+      "dist/resources/memory-delete-diagnostics.js": [],
       "dist/resources/memory-deletion-history.js": [],
       "dist/resources/memory-durability.js": [],
       "dist/resources/memory-embed-hash.js": [],
