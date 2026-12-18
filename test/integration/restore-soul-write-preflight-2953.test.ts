@@ -385,7 +385,8 @@ describe("non-dry-run flair restore --replace refuses the Soul write rules it co
 });
 
 // flair#2084: restore refuses an archived Agent kind other than absent,
-// "agent" or "human" before any request, in merge and replace; replace reads
+// "agent" or "human" before the command action sends any request, in merge
+// and replace; replace reads
 // each archived Agent's live row before its deletes and stops on a stored kind
 // that may not act, so the live Memory and Soul rows survive.
 describe("flair#2084 — restore refuses an Agent kind that may not act", () => {
@@ -465,6 +466,21 @@ describe("flair#2084 — restore refuses an Agent kind that may not act", () => 
     expect((await row("Soul", soulId))?.value, "the live Soul did not survive the refusal").toBe(`live-only soul ${agent} 7f3a`);
     expect((await row("Memory", memoryId))?.content, "the live Memory did not survive the refusal").toBe(`live-only memory ${agent} 9c1e`);
     expect((await row("Agent", agent))?.kind).toBe("surface");
+  }, 300_000);
+
+  // A live Agent the archive names but the instance no longer has: the
+  // preflight's 404 continues, the deletes run, and the Agent PUT answers its
+  // own 404 (a PUT updates an existing row), so the restore exits nonzero.
+  test("restore-replace:continue-past-missing-live-agent", async () => {
+    const agent = "kind-restore-replace-gone";
+    const { home, archive } = await replaceArchive(agent);
+    await op({ operation: "delete", table: "Agent", ids: [agent] });
+    const restored = await run(archive, home, "--replace");
+    expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(1);
+    expect(restored.stderr).not.toContain("the replace stopped before any delete");
+    expect(restored.stdout).toContain("Deleting existing data");
+    expect(restored.stderr).toContain("404");
+    expect(await row("Agent", agent)).toBeUndefined();
   }, 300_000);
 
   test("restore-replace:write-absent-kind", async () => {
