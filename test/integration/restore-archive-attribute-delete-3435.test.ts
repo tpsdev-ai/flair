@@ -3,12 +3,10 @@
  * against a REAL Harper and the REAL built CLI (flair#3435 item 1).
  *
  * Archive admission refuses a Memory row whose id addresses a declared Memory
- * attribute, including an encoded dot (`m-3%2Emeta`), before the replace
- * preflight runs. The archive's LAST Memory row carries the bad id, so a
- * check that ran only on `supersedes` would let the earlier rows' deletes run
- * first. The CLI talks through a recording proxy:
- * the case asserts the refusal, that no DELETE or PUT reached the server, and
- * that the seeded rows are unchanged.
+ * attribute, including an encoded dot (`m-3%2Emeta`). The archive's LAST Memory
+ * row carries the bad id. The case asserts the invalid-row diagnostic on
+ * stderr, that no DELETE or PUT reached the server through the recording
+ * proxy, and that the two seeded rows are unchanged.
  *
  * Build prerequisite: `bun run build && bun run build:cli`.
  */
@@ -177,6 +175,12 @@ describe("flair restore --replace refuses an encoded attribute id before any del
     });
     const before1 = await row("Memory", "m-1");
     const before2 = await row("Memory", "m-2");
+    expect(before1?.id).toBe("m-1");
+    expect(before2?.id).toBe("m-2");
+    const archived = JSON.parse(readFileSync(archive, "utf8")) as { memories: Array<{ id: string }> };
+    const archivedIds = archived.memories.map((memory) => memory.id);
+    expect(archivedIds).toContain("m-1");
+    expect(archivedIds).toContain("m-2");
 
     const proxy = await recordingProxy();
     let restored: RunResult;

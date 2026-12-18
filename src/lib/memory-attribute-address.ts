@@ -10,8 +10,8 @@ export const MEMORY_ATTRIBUTE_SUFFIX_ERROR = "memory_id_attribute_suffix";
 /** Every DECLARED attribute of `type Memory`, as `memory-attributes.ts` lists
  *  them. A hand table: this module must load nothing, so it cannot import that
  *  contract; test/unit/memory-attribute-address.test.ts pins each name against
- *  the contract list, so a newly declared attribute fails there until it is
- *  added here. */
+ *  the contract list, so an addition to `DECLARED_MEMORY_ATTRIBUTES` fails there
+ *  until it is added here. Schema-only changes are checked by a separate test. */
 const DECLARED: ReadonlySet<string> = new Set([
   "id",
   "agentId",

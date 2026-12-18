@@ -239,6 +239,11 @@ export class FeedMemories extends Resource {
       const successorId = addressed
         ? `${agentId}-${randomUUID()}`
         : String(content.id ?? `${agentId}-${Date.now()}-${randomUUID()}`);
+      // flair#3435: the computed successor id is the string this branch writes;
+      // an array body id (["x.meta"]) passes the per-field predicate as an
+      // array, so both id reservations apply to the successor id here.
+      const successorIdDenial = refuseContentSuffixId([successorId]) ?? refuseMemoryAttributeAddress([successorId]);
+      if (successorIdDenial) return successorIdDenial;
       const subjectId = deriveSkillSubjectId({ newPhysicalId: successorId, storedHead: addressed, predecessor });
       const seedLineageDenial = reservedSeedSubjectDenial("Memory", [subjectId], ctx, auth);
       if (seedLineageDenial) return seedLineageDenial;

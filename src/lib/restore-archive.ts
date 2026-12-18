@@ -621,10 +621,9 @@ function rowShapeProblem(row: unknown, owned: boolean, memory: boolean): { reaso
   } catch {
     return { reason: "the row id does not address exactly one record path segment", field: "id" };
   }
-  // flair#3435: an id that addresses a declared Memory attribute passes the
-  // literal-dot and encode checks (`x%2Emeta`), but the Memory write paths
-  // refuse it, so admission refuses it before the replace preflight runs any
-  // DELETE.
+  // flair#3435: an ENCODED attribute address (`x%2Emeta`) can pass the
+  // literal-dot and encode checks, but the Memory write paths refuse it, so
+  // admission refuses it before the replace preflight runs any DELETE.
   if (memory && addressesDeclaredMemoryAttribute(id)) {
     return { reason: "the row id addresses a declared Memory attribute", field: "id" };
   }

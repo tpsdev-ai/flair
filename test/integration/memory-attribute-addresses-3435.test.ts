@@ -73,6 +73,14 @@ async function refusal(res: Response): Promise<{ status: number; body: any }> {
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
+/** The instruction versions stored under one skill subject id. */
+async function versionsOf(subjectId: string): Promise<any[]> {
+  const rows = await adminOp({
+    operation: "search_by_value", database: "flair", table: "InstructionVersion",
+    search_attribute: "subjectId", search_value: subjectId, get_attributes: ["*"],
+  }) as any[];
+  return rows.sort((a, b) => Number(a.version) - Number(b.version));
+}
 
 let harper: HarperInstance;
 const owner = mkAgent("maa-owner");
@@ -131,7 +139,7 @@ describe("flair#3435 — ids that address a declared attribute are refused", () 
     expect((await readRows(["maa-post-base.meta"])).has("maa-post-base.meta")).toBe(false);
   }, 30_000);
 
-  it("addressed PUT and PATCH of an existing base and PUT of a missing base are refused; addressed POST of an existing base is a body-id mismatch", async () => {
+  it("addressed PUT and PATCH of an existing base and PUT of a missing base are refused; an addressed POST whose body id is the dotted id is a body-id mismatch", async () => {
     await rawRow("maa-put-base", owner.id);
     for (const [method, path, payload, code] of [
       // An addressed POST whose body id is the dotted text is a body-id
@@ -351,7 +359,86 @@ describe("flair#3435 — supersession references that address an attribute creat
     expect(skillBase?.validTo).toBeUndefined();
   }, 30_000);
 
-  it("collection PATCH and addressed Feed reject attribute addresses and preserve accepted reference spelling", async () => {
+  it("a skill POST whose array body id stringifies to an attribute address is refused, and a plain array id is created", async () => {
+    const badId = "maa-skill-arr.meta";
+    const bad = await refusal(await signed(skillOwner, "POST", "/Memory", {
+      id: [badId], agentId: skillOwner.id, content: "skill array id body long enough for the gate",
+      trigger: "when the test asks", tags: ["skill"], durability: "persistent",
+    }));
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toBe("memory_id_attribute_suffix");
+    expect(bad.body.message).toContain("id");
+    expect(bad.body.message).not.toContain(badId);
+    expect((await readRows([badId])).has(badId)).toBe(false);
+    expect(await versionsOf(badId)).toEqual([]);
+
+    const goodId = "maa-skill-arr-plain";
+    const good = await signed(skillOwner, "POST", "/Memory", {
+      id: [goodId], agentId: skillOwner.id, content: "skill plain array id body long enough for the gate",
+      trigger: "when the test asks", tags: ["skill"], durability: "persistent",
+    });
+    expect([200, 201]).toContain(good.status);
+    expect((await readRows([goodId])).get(goodId)?.id).toBe(goodId);
+    expect((await versionsOf(goodId)).map((row) => row.kind)).toEqual(["create"]);
+  }, 30_000);
+
+  it("a skill Feed POST whose array body id stringifies to an attribute address is refused, and a plain array id is created", async () => {
+    const badId = "maa-skill-feed-arr.meta";
+    const bad = await refusal(await signed(skillOwner, "POST", "/FeedMemories", {
+      id: [badId], agentId: skillOwner.id, content: "feed skill array id body long enough for the gate",
+      trigger: "when the test asks", tags: ["skill"], durability: "persistent",
+    }));
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toBe("memory_id_attribute_suffix");
+    expect(bad.body.message).toContain("id");
+    expect(bad.body.message).not.toContain(badId);
+    expect((await readRows([badId])).has(badId)).toBe(false);
+    expect(await versionsOf(badId)).toEqual([]);
+
+    const goodId = "maa-skill-feed-arr-plain";
+    const good = await signed(skillOwner, "POST", "/FeedMemories", {
+      id: [goodId], agentId: skillOwner.id, content: "feed skill plain array id body long enough for the gate",
+      trigger: "when the test asks", tags: ["skill"], durability: "persistent",
+    });
+    expect([200, 201]).toContain(good.status);
+    expect((await readRows([goodId])).get(goodId)?.id).toBe(goodId);
+    expect((await versionsOf(goodId)).map((row) => row.kind)).toEqual(["create"]);
+  }, 30_000);
+
+  it("a skill-tagged Feed POST with an attribute id or an attribute reference creates no successor or version, and an accepted skill control is created", async () => {
+    await rawRow("maa-feed-skill-base", skillOwner.id, { tags: ["skill"], trigger: "when the test asks", durability: "persistent" });
+    const before = (await readRows(["maa-feed-skill-base"])).get("maa-feed-skill-base");
+    expect(before?.id).toBe("maa-feed-skill-base");
+
+    const idDenied = await refusal(await signed(skillOwner, "POST", "/FeedMemories", {
+      id: "maa-feed-skill-new.meta", agentId: skillOwner.id, content: "feed skill attribute id body long enough for the gate",
+      trigger: "when the test asks", tags: ["skill"], durability: "persistent",
+    }));
+    expect(idDenied.status).toBe(400);
+    expect(idDenied.body.error).toBe("memory_id_attribute_suffix");
+    expect((await readRows(["maa-feed-skill-new.meta"])).has("maa-feed-skill-new.meta")).toBe(false);
+    expect(await versionsOf("maa-feed-skill-new.meta")).toEqual([]);
+
+    const refDenied = await refusal(await signed(skillOwner, "POST", "/FeedMemories", {
+      id: "maa-feed-skill-succ", agentId: skillOwner.id, content: "feed skill attribute reference body long enough for the gate",
+      trigger: "when the test asks", tags: ["skill"], durability: "persistent", supersedes: "maa-feed-skill-base.meta",
+    }));
+    expect(refDenied.status).toBe(400);
+    expect(refDenied.body.error).toBe("memory_id_attribute_suffix");
+    expect((await readRows(["maa-feed-skill-succ"])).has("maa-feed-skill-succ")).toBe(false);
+    expect(await versionsOf("maa-feed-skill-succ")).toEqual([]);
+    expect((await readRows(["maa-feed-skill-base"])).get("maa-feed-skill-base")).toEqual(before);
+
+    const control = await signed(skillOwner, "POST", "/FeedMemories", {
+      id: "maa-feed-skill-ok", agentId: skillOwner.id, content: "feed skill accepted control body long enough for the gate",
+      trigger: "when the test asks", tags: ["skill"], durability: "persistent",
+    });
+    expect([200, 201]).toContain(control.status);
+    expect((await readRows(["maa-feed-skill-ok"])).get("maa-feed-skill-ok")?.id).toBe("maa-feed-skill-ok");
+    expect((await versionsOf("maa-feed-skill-ok")).map((row) => row.kind)).toEqual(["create"]);
+  }, 60_000);
+
+  it("collection PATCH and addressed Feed id refusals; accepted references use addressed PATCH and collection Feed", async () => {
     await rawRow("maa-pp-base", owner.id);
     const before = (await readRows(["maa-pp-base"])).get("maa-pp-base");
 
@@ -438,5 +525,40 @@ describe("flair#3435 — two ambiguous Memory records are skipped and the ordina
     expect(rows.has("maa-fed-sup")).toBe(false);
     expect(rows.get("maa-fed-control")?.id).toBe("maa-fed-control");
     expect(rows.get("maa-fed-control")?.content).toBe("fed maa-fed-control");
+  }, 60_000);
+
+  it("an existing row whose stored supersedes addresses an attribute is skipped unchanged, and an eligible sibling merges", async () => {
+    await insertMemoryRows(harper, [{
+      id: "maa-fed-exist", agentId: owner.id, content: "stored maa-fed-exist", contentHash: "maa-fed-exist",
+      visibility: "shared", archived: false, instanceToken: randomUUID(),
+      createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", supersedes: "a.meta",
+    }]);
+    const before = (await readRows(["maa-fed-exist"])).get("maa-fed-exist");
+    expect(before?.id).toBe("maa-fed-exist");
+    expect(before?.supersedes).toBe("a.meta");
+
+    const signedBody = signBodyFresh({
+      instanceId: PEER,
+      records: [
+        {
+          table: "Memory", id: "maa-fed-exist",
+          data: { id: "maa-fed-exist", agentId: owner.id, content: "incoming newer", visibility: "shared", createdAt: "2026-02-01T00:00:00.000Z" },
+          updatedAt: new Date().toISOString(),
+        },
+        fedRow("maa-fed-exist-ok"),
+      ],
+      lamportClock: Date.now(),
+    }, peerKeys.secretKey);
+    const res = await fetch(`${harper.httpURL}/FederationSync`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(signedBody), signal: AbortSignal.timeout(30_000),
+    });
+    const body = await res.json();
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    expect(body.merged, JSON.stringify(body)).toBe(1);
+    expect(body.skipped).toBe(1);
+    expect(body.skippedReasons).toEqual({ memory_attribute_suffix_not_federated: 1 });
+    const after = await readRows(["maa-fed-exist", "maa-fed-exist-ok"]);
+    expect(after.get("maa-fed-exist")).toEqual(before);
+    expect(after.get("maa-fed-exist-ok")?.content).toBe("fed maa-fed-exist-ok");
   }, 60_000);
 });

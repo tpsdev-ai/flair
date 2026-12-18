@@ -1627,6 +1627,12 @@ async function writeSkillCreateOrUpdate(
     : explicitSuccessor || !storedRow
       ? String(content.id ?? `${content.agentId}-${randomUUID()}`)
       : `${content.agentId}-${randomUUID()}`;
+  // flair#3435: a body id Harper coerces to a string (an array such as
+  // ["x.meta"]) passes the per-field predicate as an array. `successorId` is
+  // the string this write actually persists, so both id reservations apply to
+  // it before any skill row or version is written.
+  const successorIdDenial = refuseContentSuffixId([successorId]) ?? refuseMemoryAttributeAddress([successorId]);
+  if (successorIdDenial) return successorIdDenial;
   const subjectId = deriveSkillSubjectId({ newPhysicalId: successorId, storedHead: storedRow, predecessor: explicitPredecessor });
   // flair#2139 S2 — the reservation covers the whole logical lineage: a write
   // whose subject is the seed's requires the operator source, not only one that
