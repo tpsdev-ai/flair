@@ -338,19 +338,19 @@ describe("flair#3405 G3 — refusals leave the trace intact", () => {
     const root = dataDir();
     tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     const sw = switchFile(root);
-    let firstSampleSawSwitch: boolean | null = null;
+    const observed: { sawSwitch: boolean | null } = { sawSwitch: null };
 
     await deleteSearchTrace({
       dataDir: root,
       graceIntervalMs: 5,
       hooks: {
         onSample: ({ count }) => {
-          if (count === 1) firstSampleSawSwitch = existsSync(sw);
+          if (count === 1) observed.sawSwitch = existsSync(sw);
         },
       },
     });
 
-    expect(firstSampleSawSwitch).toBe(false);
+    expect(observed.sawSwitch).toBe(false);
   }, 60_000);
 
   test("a link at the switch is refused and its target is untouched", () => {
