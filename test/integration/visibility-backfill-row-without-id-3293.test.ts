@@ -49,8 +49,8 @@ const SEEDED = { agentId: "agent-a-3293", content: "standard note stored with no
 //   after.
 // - read: reports the decoded row of a fresh primary-store read (`uncachedRead`
 //   skips the table's record cache): whether the store returned a row, the
-//   row's own property names, and its content, agentId and visibility when
-//   they are own properties.
+//   row's own property names, and its content and agentId when they are own
+//   properties.
 // The assertions compare the rewritten row's own property names, content and
 // agentId; they do not compare the values of its other fields.
 const SEED_MODULE_SRC = `import { Resource, databases } from "harper";
@@ -71,7 +71,7 @@ export class SeedRowWithoutId3293 extends Resource {
       const row = entry?.value;
       if (row == null || typeof row !== "object") return { found: false };
       const own = (name) => (Object.hasOwn(row, name) ? row[name] : undefined);
-      return { found: true, ownKeys: Object.getOwnPropertyNames(row), content: own("content"), agentId: own("agentId"), visibility: own("visibility") };
+      return { found: true, ownKeys: Object.getOwnPropertyNames(row), content: own("content"), agentId: own("agentId") };
     }
     if (data.rewrite !== undefined) {
       const id = data.rewrite;
@@ -110,7 +110,7 @@ export class SeedRowWithoutId3293 extends Resource {
 `;
 
 /** What the seed resource reports from a fresh primary-store read of one key. */
-type RawRead = { found?: boolean; ownKeys?: unknown; content?: unknown; agentId?: unknown; visibility?: unknown };
+type RawRead = { found?: boolean; ownKeys?: unknown; content?: unknown; agentId?: unknown };
 
 /**
  * Why a raw read lacks the seeded content and agentId or has an own `id`, or null
@@ -258,7 +258,7 @@ describe("flair#3293: the visibility backfill on a row stored with no id attribu
     // `id` or `visibility` property before the backfill runs.
     const raw = await rawRead(ROW_ID);
     expect(rawRowWithoutIdProblem(raw, SEEDED), JSON.stringify(raw)).toBeNull();
-    expect(raw.visibility, JSON.stringify(raw)).toBeUndefined();
+    expect(raw.ownKeys, JSON.stringify(raw)).not.toContain("visibility");
 
     expect((await migrationCycle()).lastCycleAt, "a migration cycle ran before the row was read back").toBe(bootCycleAt);
 
