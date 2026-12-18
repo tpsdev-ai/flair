@@ -32,6 +32,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -462,36 +463,89 @@ function removeEntries(entries, beforeUnlink) {
   }
 }
 
-/** Record a completion that a crash lost, when the trace directory is gone. */
+const ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const RUN_ID_PATTERN = /^[0-9a-f]{16}$/;
+const COUNT_KEYS = ["files", "bytes", "lines", "queryEntries"];
+const DELETION_REASONS = new Set(["cap", "total", "unknown"]);
+
+function isIsoTimestamp(value) {
+  if (typeof value !== "string" || !ISO_PATTERN.test(value)) return false;
+  const date = new Date(value);
+  return !Number.isNaN(date.getTime()) && date.toISOString() === value;
+}
+
+/** Rebuild a completion from the last pending entry's permitted fields only. */
+function pendingCompletion(journalPath, entry) {
+  const invalid = (field) =>
+    refuse("JOURNAL_ENTRY_INVALID", journalPath, `the last pending entry has an invalid ${field}`);
+  if (entry.schemaVersion !== JOURNAL_SCHEMA_VERSION) throw invalid("schemaVersion");
+  if (!isIsoTimestamp(entry.startedAt)) throw invalid("startedAt");
+  if (typeof entry.runId !== "string" || !RUN_ID_PATTERN.test(entry.runId)) throw invalid("runId");
+  if (typeof entry.switchRemoved !== "boolean") throw invalid("switchRemoved");
+  if (!DELETION_REASONS.has(entry.reason)) throw invalid("reason");
+  if (typeof entry.capMarker !== "boolean") throw invalid("capMarker");
+  if (!Number.isSafeInteger(entry.capMarkerRecords) || entry.capMarkerRecords < 0) {
+    throw invalid("capMarkerRecords");
+  }
+  if (entry.totalThresholdBytes !== null && !Number.isSafeInteger(entry.totalThresholdBytes)) {
+    throw invalid("totalThresholdBytes");
+  }
+  const counts = entry.counts;
+  if (counts === null || typeof counts !== "object" || Array.isArray(counts)) {
+    throw invalid("counts");
+  }
+  const keys = Object.keys(counts);
+  if (keys.length !== COUNT_KEYS.length || !COUNT_KEYS.every((key) => Object.hasOwn(counts, key))) {
+    throw invalid("counts");
+  }
+  for (const key of COUNT_KEYS) {
+    if (!Number.isSafeInteger(counts[key]) || counts[key] < 0) throw invalid(`counts.${key}`);
+  }
+  if (!Array.isArray(entry.schemaVersions) || !entry.schemaVersions.every(Number.isSafeInteger)) {
+    throw invalid("schemaVersions");
+  }
+  if (
+    !Array.isArray(entry.buildCommits) ||
+    !entry.buildCommits.every((commit) => typeof commit === "string" && COMMIT_PATTERN.test(commit))
+  ) {
+    throw invalid("buildCommits");
+  }
+  return {
+    schemaVersion: JOURNAL_SCHEMA_VERSION,
+    status: "completed",
+    reconciled: true,
+    inventory: "pending",
+    runId: entry.runId,
+    startedAt: entry.startedAt,
+    completedAt: new Date().toISOString(),
+    switchRemoved: entry.switchRemoved,
+    reason: entry.reason,
+    capMarker: entry.capMarker,
+    capMarkerRecords: entry.capMarkerRecords,
+    totalThresholdBytes: entry.totalThresholdBytes,
+    counts: {
+      files: counts.files,
+      bytes: counts.bytes,
+      lines: counts.lines,
+      queryEntries: counts.queryEntries,
+    },
+    schemaVersions: [...entry.schemaVersions],
+    buildCommits: [...entry.buildCommits],
+  };
+}
+
+/**
+ * Record a completion that a crash lost. Only the journal's last entry can be
+ * outstanding: an earlier completion never closes a later pending run.
+ */
 function reconcileLostCompletion(journalPath, state, dirPath, io) {
   if (!state.exists) return null;
   const last = state.entries[state.entries.length - 1];
-  if (!last || last.status !== "pending" || typeof last.startedAt !== "string") return null;
-  const already = state.entries.some(
-    (entry) => entry.status === "completed" && entry.startedAt === last.startedAt,
-  );
-  if (already) return null;
+  if (!last || last.status !== "pending") return null;
+  const completion = pendingCompletion(journalPath, last);
   if (lstatOrNull(dirPath) !== null) return null;
-  const reason = last.reason === "cap" || last.reason === "total" ? last.reason : "unknown";
-  appendJournal(
-    journalPath,
-    {
-      schemaVersion: JOURNAL_SCHEMA_VERSION,
-      status: "completed",
-      reconciled: true,
-      startedAt: last.startedAt,
-      completedAt: new Date().toISOString(),
-      switchRemoved: last.switchRemoved === true,
-      reason,
-      capMarker: last.capMarker === true,
-      totalThresholdBytes: last.totalThresholdBytes ?? totalThreshold(process.env),
-      counts: last.counts ?? emptySummary().counts,
-      schemaVersions: Array.isArray(last.schemaVersions) ? last.schemaVersions : [],
-      buildCommits: Array.isArray(last.buildCommits) ? last.buildCommits : [],
-    },
-    io,
-  );
-  return { reason };
+  appendJournal(journalPath, completion, io);
+  return completion;
 }
 
 export async function deleteSearchTrace(options) {
@@ -503,18 +557,9 @@ export async function deleteSearchTrace(options) {
   const journal = join(dataDir, DELETION_JOURNAL);
 
   const journalState = readJournal(journal);
-  const reconciled = reconcileLostCompletion(journal, journalState, dirPath, io);
-  if (reconciled !== null) {
-    return {
-      removed: false,
-      samples: 0,
-      passes: 0,
-      reason: reconciled.reason,
-      journal,
-      reconciled: true,
-      switchRemoved: false,
-    };
-  }
+  // A successful reconciliation continues the normal path: the switch is
+  // removed first and an absent trace directory then ends the run.
+  const reconciledNow = reconcileLostCompletion(journal, journalState, dirPath, io) !== null;
 
   const removedSwitch = removeSwitch(switchPath);
   hooks.afterSwitchRemoved?.({ switchPath, removed: removedSwitch });
@@ -525,8 +570,8 @@ export async function deleteSearchTrace(options) {
       samples: 0,
       passes: 0,
       reason: null,
-      journal: null,
-      reconciled: false,
+      journal: reconciledNow ? journal : null,
+      reconciled: reconciledNow,
       switchRemoved: removedSwitch,
     };
   }
@@ -543,8 +588,8 @@ export async function deleteSearchTrace(options) {
       samples: grace.samples,
       passes: 0,
       reason: null,
-      journal: null,
-      reconciled: false,
+      journal: reconciledNow ? journal : null,
+      reconciled: reconciledNow,
       switchRemoved: removedSwitch,
     };
   }
@@ -553,6 +598,7 @@ export async function deleteSearchTrace(options) {
   const maxPasses = options.maxPasses ?? MAX_PASSES;
   const threshold = totalThreshold(process.env);
   const startedAt = new Date().toISOString();
+  const runId = randomBytes(8).toString("hex");
   const accounting = emptySummary();
   let wrotePending = false;
   let pass = 0;
@@ -569,6 +615,7 @@ export async function deleteSearchTrace(options) {
         {
           schemaVersion: JOURNAL_SCHEMA_VERSION,
           status: "pending",
+          runId,
           startedAt,
           switchRemoved: removedSwitch,
           reason: deletionReason(summary, threshold),
@@ -612,8 +659,8 @@ export async function deleteSearchTrace(options) {
       samples: grace.samples,
       passes: pass,
       reason: null,
-      journal: null,
-      reconciled: false,
+      journal: reconciledNow ? journal : null,
+      reconciled: reconciledNow,
       switchRemoved: removedSwitch,
     };
   }
@@ -624,6 +671,7 @@ export async function deleteSearchTrace(options) {
     {
       schemaVersion: JOURNAL_SCHEMA_VERSION,
       status: "completed",
+      runId,
       startedAt,
       completedAt: new Date().toISOString(),
       switchRemoved: removedSwitch,
@@ -643,7 +691,7 @@ export async function deleteSearchTrace(options) {
     passes: pass,
     reason,
     journal,
-    reconciled: false,
+    reconciled: reconciledNow,
     switchRemoved: removedSwitch,
   };
 }

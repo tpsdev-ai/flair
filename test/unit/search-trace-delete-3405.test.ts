@@ -303,14 +303,40 @@ describe("flair#3405 G3 — refusals leave the trace intact", () => {
 });
 
 describe("flair#3405 G3 — the journal is refused, not altered", () => {
-  function pendingRow(startedAt = "2026-01-01T00:00:00.000Z"): string {
+  function pendingRow(
+    startedAt = "2026-01-01T00:00:00.000Z",
+    runId = "0123456789abcdef",
+  ): string {
     return `${JSON.stringify({
       schemaVersion: 1,
       status: "pending",
+      runId,
       startedAt,
       switchRemoved: true,
       reason: "unknown",
       capMarker: false,
+      capMarkerRecords: 0,
+      totalThresholdBytes: 2 * 1024 * 1024 * 1024,
+      counts: { files: 1, bytes: 10, lines: 1, queryEntries: 0 },
+      schemaVersions: [1],
+      buildCommits: [],
+    })}\n`;
+  }
+
+  function completedRow(
+    startedAt = "2026-01-01T00:00:00.000Z",
+    runId = "0123456789abcdef",
+  ): string {
+    return `${JSON.stringify({
+      schemaVersion: 1,
+      status: "completed",
+      runId,
+      startedAt,
+      completedAt: "2026-01-01T00:00:01.000Z",
+      switchRemoved: true,
+      reason: "unknown",
+      capMarker: false,
+      capMarkerRecords: 0,
       totalThresholdBytes: 2 * 1024 * 1024 * 1024,
       counts: { files: 1, bytes: 10, lines: 1, queryEntries: 0 },
       schemaVersions: [1],
@@ -403,6 +429,42 @@ describe("flair#3405 G3 — the journal is refused, not altered", () => {
     expect(rows[1].reconciled).toBe(true);
     expect(rows[1].startedAt).toBe("2026-01-01T00:00:00.000Z");
     expect(rows[1].counts.files).toBe(1);
+  }, 60_000);
+
+  test("the last pending entry is reconciled after an earlier completion with the same startedAt", () => {
+    const root = dataDir();
+    const startedAt = "2026-01-01T00:00:00.000Z";
+    writeJournal(root, [
+      pendingRow(startedAt, "aaaaaaaaaaaaaaaa").trimEnd(),
+      completedRow(startedAt, "aaaaaaaaaaaaaaaa").trimEnd(),
+      pendingRow(startedAt, "bbbbbbbbbbbbbbbb").trimEnd(),
+    ]);
+
+    const result = run([root]);
+    expect(result.status).toBe(0);
+    const rows = journalRows(root);
+    expect(rows.map((row) => row.status)).toEqual([
+      "pending",
+      "completed",
+      "pending",
+      "completed",
+    ]);
+    expect(rows[3].reconciled).toBe(true);
+    expect(rows[3].runId).toBe("bbbbbbbbbbbbbbbb");
+    expect(rows[3].startedAt).toBe(startedAt);
+  }, 60_000);
+
+  test("a further run after a reconciliation appends nothing", () => {
+    const root = dataDir();
+    writeJournal(root, [
+      completedRow().trimEnd(),
+      pendingRow().trimEnd(),
+    ]);
+    expect(run([root]).status).toBe(0);
+    const before = journalRows(root);
+    expect(before.map((row) => row.status)).toEqual(["completed", "pending", "completed"]);
+    expect(run([root]).status).toBe(0);
+    expect(journalRows(root)).toEqual(before);
   }, 60_000);
 
   test("a pending entry with the trace still present runs a normal deletion", () => {
