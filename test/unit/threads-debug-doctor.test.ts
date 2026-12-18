@@ -11,9 +11,9 @@
  * unchanged.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, closeSync, fchmodSync, fchownSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fchmodSync, fchownSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   fixThreadsDebug,
   readThreadsDebug,
@@ -308,21 +308,32 @@ describe("fixThreadsDebug", () => {
     expect(readFileSync(file, "utf-8")).toBe(before);
   });
 
-  test.skipIf(process.platform === "win32")("atomic fix resolves symlinks rather than replacing the symlink itself (#3357)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "flair-3357-sym-"));
-    dirs.push(dir);
-    const target = join(dir, "real-config.yaml");
-    const link = join(dir, "harper-config.yaml");
+  test.skipIf(process.platform === "win32")("atomic fix resolves symlinks and stages beside the resolved target (#3357)", () => {
+    const linkDir = mkdtempSync(join(tmpdir(), "flair-3357-sym-link-"));
+    const targetDir = mkdtempSync(join(tmpdir(), "flair-3357-sym-target-"));
+    dirs.push(linkDir, targetDir);
+    const target = join(targetDir, "real-config.yaml");
+    const link = join(linkDir, "harper-config.yaml");
     writeFileSync(target, "threads:\n  debug: true\n", { mode: 0o600 });
     symlinkSync(target, link);
 
-    const fix = fixThreadsDebug(dir);
+    let stagedPath: string | undefined;
+    setThreadsDebugFsForTests({
+      openSync: (path, flags, mode) => {
+        stagedPath = String(path);
+        return openSync(path, flags, mode);
+      },
+    });
+
+    const fix = fixThreadsDebug(linkDir);
     expect(fix.changed).toBe(true);
+    expect(stagedPath).toBeDefined();
+    expect(dirname(stagedPath!)).toBe(dirname(realpathSync(target)));
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(target, "utf-8")).toBe("threads:\n  debug: false\n");
   });
 
-  test("mixed line endings preserve every other line byte-for-byte (#3357)", () => {
+  test("preserves every other line of a valid UTF-8 config with mixed LF and CRLF endings (#3357)", () => {
     const before = "http:\n  port: 9926\r\nthreads:\n  debug: true\r\n  count: 2\n";
     const { dir, file } = fixture(before);
     const fix = fixThreadsDebug(dir);
@@ -334,11 +345,22 @@ describe("fixThreadsDebug", () => {
     const before = "threads:\n  debug: true\n";
     const { dir, file } = fixture(before);
     const beforeIno = statSync(file).ino;
+    let destInoBeforeRename: number | undefined;
+    let destBytesBeforeRename: string | undefined;
+    setThreadsDebugFsForTests({
+      renameSync: (from, to) => {
+        destInoBeforeRename = statSync(to).ino;
+        destBytesBeforeRename = readFileSync(to, "utf-8");
+        return renameSync(from, to);
+      },
+    });
     // Windows can reject replacement of an open destination. Hold the old descriptor only on POSIX.
     const fd = process.platform === "win32" ? undefined : openSync(file, "r");
     try {
       const fix = fixThreadsDebug(dir);
       expect(fix.changed).toBe(true);
+      expect(destInoBeforeRename).toBe(beforeIno);
+      expect(destBytesBeforeRename).toBe(before);
       expect(readFileSync(file, "utf-8")).toBe("threads:\n  debug: false\n");
       if (fd !== undefined) expect(readFileSync(fd, "utf-8")).toBe(before);
       expect(statSync(file).ino).not.toBe(beforeIno);
@@ -349,10 +371,33 @@ describe("fixThreadsDebug", () => {
     }
   });
 
-  test.skipIf(process.platform === "win32")("atomic fix keeps 0644 and 0600 permission bits even under umask 077 (#3357)", () => {
+  test("refuses with write-failed and leaves newer file unchanged when target changes after first read (#3357)", () => {
+    const { dir, file } = fixture("threads:\n  debug: true\n");
+    const newer = "threads:\n  debug: true\n  workers: 4\n";
+    let replaced = false;
+    setThreadsDebugFsForTests({
+      openSync: (path, flags, mode) => {
+        if (!replaced) {
+          replaced = true;
+          writeFileSync(file, newer, "utf-8");
+          if (process.platform !== "win32") chmodSync(file, 0o640);
+        }
+        return openSync(path, flags, mode);
+      },
+    });
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(false);
+    expect(fix.error).toBe("write-failed");
+    expect(readFileSync(file, "utf-8")).toBe(newer);
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o640);
+    const leftover = readdirSync(dir).filter((name) => name.startsWith(".harper-config.yaml.tmp-"));
+    expect(leftover).toEqual([]);
+  });
+
+  test.skipIf(process.platform === "win32")("atomic fix keeps 0644, 0600, and 0751 permission bits even under umask 077 (#3357)", () => {
     const prevUmask = process.umask(0o077);
     try {
-      for (const expectedMode of [0o644, 0o600] as const) {
+      for (const expectedMode of [0o644, 0o600, 0o751] as const) {
         const { dir, file } = fixture("threads:\n  debug: true\n");
         chmodSync(file, expectedMode);
         const fix = fixThreadsDebug(dir);
@@ -384,7 +429,7 @@ describe("fixThreadsDebug", () => {
     }
   });
 
-  test("creates temp file owner-only, copies and confirms original uid/gid before enabling group bits (#3357)", () => {
+  test("opens temp file with 0600, calls fchownSync and fstatSync for original uid/gid, then fchmodSync (#3357)", () => {
     const before = "threads:\n  debug: true\n";
     const { dir, file } = fixture(before);
     const targetStat = statSync(file);
@@ -418,7 +463,10 @@ describe("fixThreadsDebug", () => {
     expect(readFileSync(file, "utf-8")).toBe("threads:\n  debug: false\n");
   });
 
-  test("refuses to publish and cleans up temp file when original gid cannot be preserved (#3357)", () => {
+  test.each([
+    ["uid", 1, 0],
+    ["gid", 0, 1],
+  ] as const)("refuses to publish and cleans up temp file when original %s cannot be preserved (#3357)", (_field, uidOffset, gidOffset) => {
     const before = "threads:\n  debug: true\n";
     const { dir, file } = fixture(before);
     const targetStat = statSync(file);
@@ -428,7 +476,7 @@ describe("fixThreadsDebug", () => {
       fchownSync: () => {},
       fstatSync: ((fd: number) => {
         const st = fstatSync(fd);
-        return { ...st, uid: targetStat.uid, gid: targetStat.gid + 1 };
+        return { ...st, uid: targetStat.uid + uidOffset, gid: targetStat.gid + gidOffset };
       }) as unknown as typeof fstatSync,
       fchmodSync: () => {
         chmodCalled = true;

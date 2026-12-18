@@ -12,7 +12,7 @@
  * remedy, and `--fix` refuses.
  */
 import { randomBytes } from "node:crypto";
-import { closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, type Stats, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { load as parseYaml } from "js-yaml";
 
@@ -62,14 +62,21 @@ function describeValue(value: unknown): string {
 
 type ParsedConfigRead =
   | { kind: "unreadable"; reason: string }
-  | { kind: "ok"; config: Record<string, unknown>; text: string };
+  | { kind: "ok"; config: Record<string, unknown>; text: string; stat: Stats };
 
-/** Read and parse `dataDir`'s Harper configuration, keeping the raw mapping. */
+/** Read and parse `dataDir`'s Harper configuration, keeping the raw mapping and open-fd stat. */
 function parseThreadsDebugConfig(dataDir: string): ParsedConfigRead {
   const path = threadsDebugConfigPath(dataDir);
   let text: string;
+  let stat: Stats;
   try {
-    text = readFileSync(path, "utf-8");
+    const readFd = openSync(path, "r");
+    try {
+      stat = fstatSync(readFd);
+      text = readFileSync(readFd, "utf-8");
+    } finally {
+      closeSync(readFd);
+    }
   } catch {
     return { kind: "unreadable", reason: `${path} could not be read` };
   }
@@ -82,7 +89,7 @@ function parseThreadsDebugConfig(dataDir: string): ParsedConfigRead {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { kind: "unreadable", reason: `${path} did not parse to a configuration object` };
   }
-  return { kind: "ok", config: parsed as Record<string, unknown>, text };
+  return { kind: "ok", config: parsed as Record<string, unknown>, text, stat };
 }
 
 /** Read the saved `threads.debug` from `dataDir`'s Harper configuration. */
@@ -289,10 +296,9 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
     return { changed: false, path, message: spellingDetail(path, reparsedSpelling), error: "not-located" };
   }
   let targetPath: string;
-  let targetStat: ReturnType<typeof statSync>;
+  const targetStat = parsed.stat;
   try {
     targetPath = realpathSync(path);
-    targetStat = statSync(targetPath);
   } catch {
     return { changed: false, path, message: `${path} could not be written`, error: "write-failed" };
   }
@@ -312,7 +318,8 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
     let fd: number | undefined;
     let created = false;
     try {
-      // Create owner-only first, copy and confirm UID/GID, then enable group/other bits.
+      // Requests mode 0600 at creation and, on POSIX, verifies the original
+      // numeric UID and GID before applying the original permission bits.
       fd = fsOps.openSync(tempPath, "wx", 0o600);
       created = true;
       fsOps.fchownSync(fd, targetStat.uid, targetStat.gid);
@@ -326,6 +333,25 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
       const openFd = fd;
       fd = undefined;
       fsOps.closeSync(openFd);
+      const checkFd = openSync(targetPath, "r");
+      let curTargetStat: Stats;
+      let curTargetText: string;
+      try {
+        curTargetStat = fstatSync(checkFd);
+        curTargetText = readFileSync(checkFd, "utf-8");
+      } finally {
+        closeSync(checkFd);
+      }
+      if (
+        curTargetStat.dev !== targetStat.dev ||
+        curTargetStat.ino !== targetStat.ino ||
+        curTargetStat.mode !== targetStat.mode ||
+        curTargetStat.uid !== targetStat.uid ||
+        curTargetStat.gid !== targetStat.gid ||
+        curTargetText !== parsed.text
+      ) {
+        throw new Error("target changed before rename");
+      }
       fsOps.renameSync(tempPath, targetPath);
     } catch (writeErr) {
       if (fd !== undefined) {
