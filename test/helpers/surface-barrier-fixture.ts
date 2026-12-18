@@ -20,6 +20,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
+import type { Duplex } from "node:stream";
 import { SignJWT, importPKCS8 } from "jose";
 import { startHarper, stopHarper, type HarperInstance } from "./harper-lifecycle";
 import { assertOwnInstance, basicAuthOf } from "./own-harper-instance";
@@ -45,7 +46,30 @@ export interface Party {
 }
 
 export interface Answer { status: number; headers: Record<string, string>; text: string }
-export interface UpgradeAnswer { status: number; close: { code: number | null; reason: string } | null }
+
+/**
+ * How an upgrade's observation ended: the server's first close frame; the
+ * window elapsed with the socket still open and no close frame; the socket
+ * ended or errored before either; or the server answered without upgrading.
+ */
+export type UpgradeEnd = "close-frame" | "open-through-window" | "socket-ended" | "socket-error" | "not-upgraded";
+
+export interface UpgradeAnswer {
+  status: number;
+  /** The first close frame, or null when none arrived (`ended` says why). */
+  close: { code: number | null; reason: string } | null;
+  ended: UpgradeEnd;
+  /** The payloads of the data messages the server sent before the observation ended, in order, as UTF-8. */
+  messages: string[];
+}
+
+export interface UpgradeOptions {
+  protocol?: string;
+  /** How long the socket must stay open with no close frame (default 3 s); it starts once `during` settles. */
+  windowMs?: number;
+  /** Runs once the upgrade is answered, before the window starts (e.g. a write the subscription delivers). */
+  during?: () => Promise<unknown>;
+}
 
 /** A fault party: an agent principal whose policy read fails at `layer`. */
 export interface FaultSpec { name: string; layer: string }
@@ -64,7 +88,7 @@ export interface BarrierFixture {
   setKind(id: string, kind: string): Promise<void>;
   headers(p: Party, credential: "ed25519" | "basic" | "harper-token" | "session", method: string, path: string): Record<string, string>;
   send(method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<Answer>;
-  upgrade(path: string, headers: Record<string, string>, protocol?: string): Promise<UpgradeAnswer>;
+  upgrade(path: string, headers: Record<string, string>, options?: UpgradeOptions): Promise<UpgradeAnswer>;
   mcpToken(subject: string, scope?: string): Promise<string>;
   /** The policy refusal layers logged for `principal`, in order. */
   layers(principal: string): string[];
@@ -84,6 +108,71 @@ function signature(p: Pick<Party, "id" | "secretKey">, method: string, pathWithS
 /** Harper's session cookie name for a request whose Host is `host` and that carries no Origin header. */
 export function sessionCookieName(host: string): string {
   return `${host.replace(/^https?:\/\//, "").replace(/\W/, "_")}-hdb-session`;
+}
+
+/**
+ * Read an upgraded socket until the server's first close frame, the socket's
+ * end or error, or the window elapsing with the socket open, and record the data
+ * messages on the way. Harper accepts the upgrade before its HTTP chain decides,
+ * so a refusal arrives as the first close frame.
+ */
+export function observeUpgradedSocket(
+  socket: Duplex,
+  head: Buffer | undefined,
+  status: number,
+  options: Pick<UpgradeOptions, "windowMs" | "during"> = {},
+): Promise<UpgradeAnswer> {
+  const windowMs = options.windowMs ?? 3_000;
+  return new Promise((resolve, reject) => {
+    const messages: string[] = [];
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (ended: UpgradeEnd, close: UpgradeAnswer["close"] = null) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      socket.destroy();
+      resolve({ status, close, ended, messages: messages.slice() });
+    };
+    let buf = Buffer.from(head ?? Buffer.alloc(0));
+    let fragments: Buffer[] | null = null;
+    const scan = () => {
+      // Server frames are unmasked (RFC 6455 5.1).
+      while (!done && buf.length >= 2) {
+        const fin = (buf[0] & 0x80) !== 0;
+        const opcode = buf[0] & 0x0f;
+        let len = buf[1] & 0x7f;
+        let at = 2;
+        if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); at = 4; }
+        else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); at = 10; }
+        if (buf.length < at + len) return;
+        const payload = buf.subarray(at, at + len);
+        buf = buf.subarray(at + len);
+        if (opcode === 0x8) return finish("close-frame", { code: payload.length >= 2 ? payload.readUInt16BE(0) : null, reason: payload.subarray(2).toString("utf8") });
+        // A text or binary message, or a continuation of one; control frames (ping, pong) carry no message.
+        if (opcode === 0x1 || opcode === 0x2) fragments = [payload];
+        else if (opcode === 0x0 && fragments) fragments.push(payload);
+        else continue;
+        if (fin) { messages.push(Buffer.concat(fragments).toString("utf8")); fragments = null; }
+      }
+    };
+    socket.on("data", (c: Buffer) => { buf = Buffer.concat([buf, c]); scan(); });
+    socket.on("end", () => finish("socket-ended"));
+    socket.on("close", () => finish("socket-ended"));
+    socket.on("error", () => finish("socket-error"));
+    scan();
+    Promise.resolve()
+      .then(() => options.during?.())
+      .then(
+        () => { if (!done) timer = setTimeout(() => finish("open-through-window"), windowMs); },
+        (err: unknown) => {
+          if (done) return;
+          done = true;
+          socket.destroy();
+          reject(err);
+        },
+      );
+  });
 }
 
 export async function startBarrierFixture(faults: readonly FaultSpec[]): Promise<BarrierFixture> {
@@ -239,7 +328,7 @@ export async function startBarrierFixture(faults: readonly FaultSpec[]): Promise
       res.headers.forEach((v, k) => { out[k.toLowerCase()] = v; });
       return { status: res.status, headers: out, text: await res.text() };
     };
-    const upgrade: BarrierFixture["upgrade"] = (path, h, protocol) => {
+    const upgrade: BarrierFixture["upgrade"] = (path, h, options = {}) => {
       assertOwnInstance(harper);
       const url = new URL(`${harper.httpURL}${path}`);
       return new Promise((resolve, reject) => {
@@ -248,45 +337,16 @@ export async function startBarrierFixture(faults: readonly FaultSpec[]): Promise
           headers: {
             ...h, Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13",
             "Sec-WebSocket-Key": Buffer.from(randomUUID().slice(0, 16)).toString("base64"),
-            ...(protocol ? { "Sec-WebSocket-Protocol": protocol } : {}),
+            ...(options.protocol ? { "Sec-WebSocket-Protocol": options.protocol } : {}),
           },
           timeout: 15_000,
         });
         r.on("response", (res) => {
           res.resume();
-          res.on("end", () => resolve({ status: res.statusCode ?? 0, close: null }));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, close: null, ended: "not-upgraded", messages: [] }));
         });
         r.on("upgrade", (res, socket, head) => {
-          // Harper accepts the upgrade before its HTTP chain decides, so a refusal arrives as the
-          // first close frame. `close: null` means no close frame was observed: the window
-          // elapsed, or the socket ended or errored first.
-          let done = false;
-          const finish = (close: UpgradeAnswer["close"]) => {
-            if (done) return;
-            done = true;
-            clearTimeout(timer);
-            socket.destroy();
-            resolve({ status: res.statusCode ?? 101, close });
-          };
-          let buf = Buffer.from(head ?? Buffer.alloc(0));
-          const timer = setTimeout(() => finish(null), 3_000);
-          const scan = () => {
-            while (buf.length >= 2) {
-              const opcode = buf[0] & 0x0f;
-              let len = buf[1] & 0x7f;
-              let at = 2;
-              if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); at = 4; }
-              else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); at = 10; }
-              if (buf.length < at + len) return;
-              const payload = buf.subarray(at, at + len);
-              buf = buf.subarray(at + len);
-              if (opcode === 0x8) return finish({ code: payload.length >= 2 ? payload.readUInt16BE(0) : null, reason: payload.subarray(2).toString("utf8") });
-            }
-          };
-          socket.on("data", (c: Buffer) => { buf = Buffer.concat([buf, c]); scan(); });
-          socket.on("end", () => finish(null));
-          socket.on("error", () => finish(null));
-          scan();
+          observeUpgradedSocket(socket, head, res.statusCode ?? 101, options).then(resolve, reject);
         });
         r.on("timeout", () => r.destroy(new Error("upgrade timed out")));
         r.on("error", reject);
