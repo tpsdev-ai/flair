@@ -1,0 +1,1 @@
+- **A `_reindex` re-PUT that would add a declared field the stored row does not carry is refused.** An admin who sends such a body — `meta: null` over a row with no `meta`, say — gets `reindex_would_change_row` and the stored row is unchanged.

@@ -1059,6 +1059,12 @@ function reindexDrift(content: any, existing: Record<string, any>): string | nul
     if (!Object.prototype.hasOwnProperty.call(content, field)) continue;
     const submitted = content[field];
     const stored = existing[field];
+    // flair#3435: presence is part of the row. A stored row with no such own
+    // property would GAIN one from the body — a `null` value included, which a
+    // value comparison reads as no change — so refuse before comparing values.
+    // An omitted body field is copied from the stored row below, keeping the
+    // stored presence.
+    if (!Object.prototype.hasOwnProperty.call(existing, field)) return field;
     if (submitted === stored) continue;
     if (field === "meta") {
       if (sameDeclaredField(stored ?? null, submitted ?? null)) continue;

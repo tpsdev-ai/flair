@@ -49,6 +49,11 @@ class BaseMemory {
     async function* gen() { for (const r of memoryStore.values()) yield r; }
     return gen();
   }
+  // The admin reindex job scans the table through the class.
+  static search(_query?: any) {
+    async function* gen() { for (const r of memoryStore.values()) yield r; }
+    return gen();
+  }
 }
 
 mock.module("harper", () => ({
@@ -288,6 +293,46 @@ test("partial reindex retains omitted declared fields", async () => {
   expect(memoryStore.get("pm")).toMatchObject(stored);
 });
 
+
+describe("_reindex field presence", () => {
+  for (const field of ["meta", "metadata"] as const) {
+    test(`a body ${field}:null over a row with no ${field} is refused and adds none`, async () => {
+      expect(Object.hasOwn(plain(), field)).toBe(false);
+      const result = await reindex({ ...plain(), [field]: null });
+      expect(status(result)).toBe(409);
+      expect(await result.json()).toEqual({
+        error: "reindex_would_change_row",
+        message: `the _reindex re-PUT may not change '${field}'`,
+      });
+      expect(Object.hasOwn(memoryStore.get("pm"), field)).toBe(false);
+    });
+  }
+
+  test("a body with no meta over a row with no meta succeeds and adds none", async () => {
+    expect(Object.hasOwn(plain(), "meta")).toBe(false);
+    const result = await reindex(plain());
+    expect(status(result)).toBe(200);
+    expect(Object.hasOwn(memoryStore.get("pm"), "meta")).toBe(false);
+  });
+
+  test("a body whose meta equals the stored one succeeds and keeps the stored meta", async () => {
+    const stored = { ...plain(), meta: { seq: 1, sessionId: "s" } };
+    memoryStore.set("pm", stored);
+    const result = await reindex({ ...plain(), meta: { seq: 1, sessionId: "s" } });
+    expect(status(result)).toBe(200);
+    expect(memoryStore.get("pm")).toMatchObject(stored);
+  });
+});
+
+test("the in-repo reindex job re-PUTs a row with no meta without adding one", async () => {
+  const { MemoryReindex } = await import("../../resources/MemoryReindex.ts");
+  memoryStore.set("pm", plain());
+  const job: any = new (MemoryReindex as any)();
+  job.getContext = () => ({ request: { headers: new Headers({ "x-tps-agent": "admin" }) } });
+  const result = await job.post({ batchSize: 10 });
+  expect(result.stats.reindexed).toBe(2);
+  expect(Object.hasOwn(memoryStore.get("pm"), "meta")).toBe(false);
+});
 
 test("anonymous reindex is refused", async () => {
   const resource: any = new (Memory as any)();
