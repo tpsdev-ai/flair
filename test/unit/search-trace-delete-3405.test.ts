@@ -189,6 +189,15 @@ describe("flair#3405 G3 — the documented command", () => {
   }, 60_000);
 });
 
+test("the declaration requires both constructor strings", () => {
+  const err = new SearchTraceDeleteError("E_CODE", "a message");
+  expect(err.code).toBe("E_CODE");
+  expect(err.message).toBe("a message");
+  // @ts-expect-error the constructor requires a code and a message
+  const missing = () => new SearchTraceDeleteError();
+  expect(typeof missing).toBe("function");
+});
+
 describe("flair#3405 G3 — refusals leave the trace intact", () => {
   test("a link child is refused by name and nothing is deleted", () => {
     const root = dataDir();
@@ -604,6 +613,52 @@ describe("flair#3405 G3 — journal writes are complete before any deletion", ()
     expect(err.message).toContain(DELETION_JOURNAL);
     expect(unlinks).toBe(0);
     expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
+  }, 60_000);
+
+  test("a graceMaxMs that is not a positive safe integer is refused before the switch", async () => {
+    const root = dataDir();
+    const sw = switchFile(root);
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    for (const value of [0, 1.5]) {
+      const err = await refusal(deleteSearchTrace({ dataDir: root, graceMaxMs: value }));
+      expect(err.code).toBe("INVALID_GRACE_MAX_MS");
+    }
+    expect(existsSync(sw)).toBe(true);
+    expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
+  }, 60_000);
+
+  test("a thenable journal write is refused before the first unlink", async () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 5,
+        journalIo: {
+          write: (() => Promise.resolve(0)) as unknown as () => number,
+        },
+      }),
+    );
+    expect(err.code).toBe("JOURNAL_IO_IS_ASYNC");
+    expect(existsSync(kept)).toBe(true);
+  }, 60_000);
+
+  test("a thenable journal sync is refused before the first unlink", async () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 5,
+        journalIo: {
+          sync: (() => Promise.resolve()) as unknown as () => void,
+        },
+      }),
+    );
+    expect(err.code).toBe("JOURNAL_IO_IS_ASYNC");
+    expect(existsSync(kept)).toBe(true);
   }, 60_000);
 
   test("a failed journal directory sync stops before the first unlink", async () => {

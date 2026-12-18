@@ -9,7 +9,6 @@ export interface DeleteCounts {
   bytes: number;
   lines: number;
   queryEntries: number;
-  markers: number;
 }
 
 export interface DeleteEntry {
@@ -30,6 +29,7 @@ export interface DeleteHooks {
 export interface DeleteJournalIo {
   write?: (fd: number, buffer: Uint8Array, offset: number, length: number) => number;
   sync?: (fd: number) => void;
+  syncDirectory?: (path: string) => void;
 }
 
 export interface DeleteOptions {

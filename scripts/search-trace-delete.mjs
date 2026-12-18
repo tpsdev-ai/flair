@@ -398,6 +398,14 @@ function readJournal(journalPath) {
   return { exists: true, entries };
 }
 
+function isThenable(value) {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof value.then === "function"
+  );
+}
+
 /** Make a new journal's directory entry durable before any trace child goes. */
 function syncDirectory(path) {
   const fd = openSync(path, constants.O_RDONLY);
@@ -436,7 +444,15 @@ function appendJournal(journalPath, entry, io) {
       let written;
       try {
         written = write(fd, bytes, offset, bytes.length - offset);
+        if (isThenable(written)) {
+          throw refuse(
+            "JOURNAL_IO_IS_ASYNC",
+            journalPath,
+            "journalIo.write returned a thenable; the override must be synchronous",
+          );
+        }
       } catch (err) {
+        if (err instanceof SearchTraceDeleteError) throw err;
         throw refuse(
           "JOURNAL_WRITE_FAILED",
           journalPath,
@@ -453,8 +469,16 @@ function appendJournal(journalPath, entry, io) {
       offset += written;
     }
     try {
-      sync(fd);
+      const synced = sync(fd);
+      if (isThenable(synced)) {
+        throw refuse(
+          "JOURNAL_IO_IS_ASYNC",
+          journalPath,
+          "journalIo.sync returned a thenable; the override must be synchronous",
+        );
+      }
     } catch (err) {
+      if (err instanceof SearchTraceDeleteError) throw err;
       throw refuse(
         "JOURNAL_SYNC_FAILED",
         journalPath,
@@ -581,6 +605,16 @@ export async function deleteSearchTrace(options) {
   const dirPath = join(dataDir, SEARCH_TRACE_DIR);
   const journal = join(dataDir, DELETION_JOURNAL);
 
+  const graceIntervalMs = options.graceIntervalMs ?? GRACE_INTERVAL_MS;
+  const graceMaxMs = options.graceMaxMs ?? GRACE_MAX_MS;
+  if (!Number.isSafeInteger(graceMaxMs) || graceMaxMs <= 0) {
+    throw refuse(
+      "INVALID_GRACE_MAX_MS",
+      dataDir,
+      "graceMaxMs must be a positive safe integer",
+    );
+  }
+
   const journalState = readJournal(journal);
   // A successful reconciliation continues the normal path: the switch is
   // removed first and an absent trace directory then ends the run.
@@ -601,8 +635,6 @@ export async function deleteSearchTrace(options) {
     };
   }
 
-  const graceIntervalMs = options.graceIntervalMs ?? GRACE_INTERVAL_MS;
-  const graceMaxMs = options.graceMaxMs ?? GRACE_MAX_MS;
   const grace = await waitForStable(dirPath, graceIntervalMs, graceMaxMs, hooks.onSample);
   if (grace.absent) {
     return {
