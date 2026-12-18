@@ -32,6 +32,7 @@ import nacl from "tweetnacl";
 import { HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
 import { keystore } from "../../src/keystore";
 import { signBodyFresh } from "../../resources/federation-crypto";
+import { SKIP_REASON_CLASS } from "../../resources/federation-classify";
 
 const sfx = Date.now().toString(36);
 const RECEIVER_ID = `flair_hub_a_${sfx}`;
@@ -407,6 +408,20 @@ describe("flair#2084 — federation receipt refuses an Agent kind that may not a
     const row = await readAgent(receiver, id);
     expect(row.kind).toBe("surface");
     expect(row.displayName, "the refused update landed").toBe("stored");
+  }, 60_000);
+
+  // An otherwise eligible receiver row (no stored kind) and an incoming
+  // update supplying "surface": a non-retryable refusal, the row unchanged.
+  it("federation-agent:update-reject-surface-input", async () => {
+    const id = `fed2084-update-input-r-${sfx}`;
+    await storedRow(id);
+    const before = await readAgent(receiver, id);
+    const out = await peerBatch(OTHER_SPOKE_ID, otherSpokeKp.secretKey, [{ id, data: { displayName: "federated", kind: "surface" } }]);
+    expect(out.merged, JSON.stringify(out)).toBe(0);
+    expect(out.skipped).toBe(1);
+    expect(out.refused).toEqual([{ table: "Agent", id, reason: "invalid_agent_kind" }]);
+    expect(SKIP_REASON_CLASS.invalid_agent_kind).toBe("non_retryable");
+    expect(await readAgent(receiver, id), "the refused update changed the receiver row").toEqual(before);
   }, 60_000);
 
   it("federation-agent:update-absent-kind", async () => {
