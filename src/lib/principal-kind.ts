@@ -3,14 +3,13 @@
  *
  * Dependency-free, so the server writers (resources/) and the CLI share one
  * rule. A supplied kind is accepted only when it is absent (undefined),
- * "agent" or "human"; every other value is refused with `invalid_agent_kind`
- * and never normalized.
+ * "agent" or "human".
  */
 
 /** The principal kinds that may act. */
 export const ACTING_PRINCIPAL_KINDS: readonly string[] = Object.freeze(["human", "agent"]);
 
-/** The error code of a write that supplied an Agent kind other than "agent" or "human". */
+/** An error code for a supplied kind that isAgentKindInput rejects. */
 export const INVALID_AGENT_KIND = "invalid_agent_kind";
 
 /** True iff `kind` is one of ACTING_PRINCIPAL_KINDS ("agent" or "human"). */

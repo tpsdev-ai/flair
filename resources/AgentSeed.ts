@@ -163,11 +163,11 @@ export class AgentSeed extends Resource {
           message: "the existing agent record could not be read, so the seed was refused",
         }), { status: 500, headers: { "content-type": "application/json" } });
       }
-      // flair#2084 — an existing principal whose kind may not act is not
-      // reused: refused before any Agent, Soul or Memory write, whatever the
-      // body supplies. Then a supplied kind other than "agent", "human" or
-      // absent is refused, before any write. The seed does not store a
-      // supplied kind.
+      // flair#2084 — for an authorized request with a valid Agent ID that
+      // reaches this point, an existing principal whose kind may not act is
+      // not reused: refused (403) before the supplied kind is checked (400),
+      // and both before any Agent, Soul or Memory write. The seed does not
+      // store a supplied kind.
       const existingClass = existingAgent ? classifyPrincipalRecord(existingAgent) : null;
       if (existingClass && !existingClass.allowed) {
         return principalPolicyResponse(refusePrincipal(agentId, "agent-seed", existingClass.reason));

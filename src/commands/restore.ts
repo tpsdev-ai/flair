@@ -114,11 +114,11 @@ addAdminPassOptions(
     const { agents, memories, souls } = archive;
     // flair#2084 — an archived Agent may carry only an absent, "agent" or
     // "human" kind. Checked for every row in every mode, dry run included,
-    // before any request.
+    // before the command action sends any request.
     const archivedKindRefusals = agents.filter((row) => !isAgentKindInput(row.kind));
     if (archivedKindRefusals.length > 0) {
       for (const row of archivedKindRefusals) {
-        console.error(`Error: Agent ${row.id} (agent ${row.id}): ${invalidAgentKindMessage(row.kind)} Edit that row in the archive, then re-run; no rows were changed.`);
+        console.error(`Error: Agent ${row.id} (agent ${row.id}): ${invalidAgentKindMessage(row.kind)} Obtain a corrected archive with a matching digest or a fresh approval, then re-run; no rows were changed.`);
       }
       process.exitCode = 1;
       return;
@@ -384,9 +384,11 @@ addAdminPassOptions(
         let live: unknown;
         try {
           live = await preflightCall("GET", `/Agent/${encodeRecordId(agent.id)}`);
-        } catch (err: any) {
+        } catch (err: unknown) {
           if (err instanceof ApiHttpError && err.status === 404) continue;
-          console.error(`Error: ${where}: the live row could not be read (${err?.message ?? String(err)}); the replace stopped before any delete. No rows were deleted.`);
+          // The status only: the server's text and the exception's message are not printed.
+          const answer = err instanceof ApiHttpError ? `HTTP ${err.status}` : "unavailable";
+          console.error(`Error: ${where}: GET of the live row failed (${answer}); the replace stopped before any delete. No rows were deleted.`);
           process.exitCode = 1;
           return;
         }

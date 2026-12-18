@@ -1198,7 +1198,7 @@ export type IdentityMappingParams = IdentityMappingOpsTarget & {
   adminPass: string;
   /** Personal-shape default per #718: one principal per instance. */
   principal: string;
-  principalKind: "human" | "agent";
+  principalKind?: "human" | "agent";
   idpProvider: string;
   idpSubject: string;
   /**
@@ -1386,10 +1386,11 @@ export async function provisionIdpIdentityMapping(
   if (!isValidAgentId(params.principal)) {
     throw new Error(`Identity mapping: ${invalidAgentIdMessage(params.principal)}`);
   }
-  // flair#2084 — the kind a created principal is given, checked before any
-  // read or write, independently of enableMcp's own check.
-  if (!isAgentKindInput(params.principalKind)) {
-    throw new Error(`Identity mapping: ${invalidAgentKindMessage(params.principalKind)}`);
+  // flair#2084 — the kind a created principal is given, read once and checked
+  // before any read or write, independently of enableMcp's own check.
+  const principalKind = params.principalKind;
+  if (!isAgentKindInput(principalKind)) {
+    throw new Error(`Identity mapping: ${invalidAgentKindMessage(principalKind)}`);
   }
 
   // Ensure the principal Agent exists.
@@ -1454,8 +1455,8 @@ export async function provisionIdpIdentityMapping(
             id: params.principal,
             name: params.principal,
             displayName: params.principal,
-            kind: params.principalKind,
-            type: params.principalKind,
+            kind: principalKind,
+            type: principalKind,
             status: "active",
             publicKey: `idp:${params.idpProvider}:${params.idpSubject}`,
             admin: false,
@@ -2828,7 +2829,7 @@ export async function enableMcp(params: EnableMcpParams, deps: EnableMcpDeps = {
 
   const idpProvider = params.idpProvider ?? "github";
   const principal = params.principal ?? "self";
-  const principalKind = params.principalKind ?? "human";
+  const suppliedKind = params.principalKind;
 
   // flair#2359 — the resolved principal becomes the id of the Agent row the
   // identity-mapping step writes, so it must satisfy the shared agent-ID rule
@@ -2842,12 +2843,13 @@ export async function enableMcp(params: EnableMcpParams, deps: EnableMcpDeps = {
   }
   // flair#2084 — the principal kind is checked at the same point: before the
   // dry run reports success and before any secrets are staged or pushed.
-  if (!isAgentKindInput(params.principalKind)) {
+  if (!isAgentKindInput(suppliedKind)) {
     currentStep = "principal-kind-check";
-    const message = `principal kind: ${invalidAgentKindMessage(params.principalKind)} Nothing was changed.`;
+    const message = `principal kind: ${invalidAgentKindMessage(suppliedKind)} Nothing was changed.`;
     push(false, message);
     return { ok: false, dryRun, refused: { reason: "invalid", message }, steps, failedStep: "principal-kind-check" };
   }
+  const principalKind = suppliedKind ?? "human";
 
   const fabricTarget = isFabricTarget(params.instance, params.fabric);
 
