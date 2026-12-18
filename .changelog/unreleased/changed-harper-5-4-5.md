@@ -3,6 +3,10 @@
   tests follow its behaviour, and no production code under `resources/` or `src/`
   changes.
 
+  Harper 5.4.5 answers a refused MCP table subscription with a JSON-RPC error and
+  no longer logs the policy's refusal message. The subscription is still refused;
+  an alert on that log message no longer fires.
+
   The visibility-backfill test rewrites a committed Memory row without its own
   `id` and checks that the backfill still stamps it.
 
