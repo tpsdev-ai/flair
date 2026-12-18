@@ -70,8 +70,10 @@
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import nacl from "tweetnacl";
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { startHarper, stopHarper, HarperInstance } from "../helpers/harper-lifecycle";
 import { MQTT_REASON, MqttClient } from "../helpers/mqtt-client";
 import { commitMarkerRow, flairTableShapes, type TableShape } from "../helpers/table-markers";
@@ -193,6 +195,7 @@ const HARPERS = [
 for (const config of HARPERS) {
   describe(`table subscriptions and publishes over MQTT are served to administrators only — ${config.name}`, () => {
     let harper: HarperInstance;
+    let pauseDir: string;
     const tag = config.authorizeLocal ?? "default";
     const opened: MqttClient[] = [];
 
@@ -629,7 +632,11 @@ for (const config of HARPERS) {
       if (config.authorizeLocal === undefined) delete process.env.AUTHENTICATION_AUTHORIZELOCAL;
       else process.env.AUTHENTICATION_AUTHORIZELOCAL = config.authorizeLocal;
       try {
-        harper = await startHarper({ mqttWebSocket: true });
+        pauseDir = mkdtempSync(join(tmpdir(), "flair-mqtt-pause-"));
+        harper = await startHarper({
+          mqttWebSocket: true,
+          serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir },
+        });
         assertOwnInstance(harper);
       } finally {
         if (prior === undefined) delete process.env.AUTHENTICATION_AUTHORIZELOCAL;
@@ -643,6 +650,7 @@ for (const config of HARPERS) {
     afterAll(async () => {
       await Promise.all(opened.map((c) => c.close()));
       if (harper) await stopHarper(harper);
+      if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
     }, 30_000);
 
     test("the Harper under test serves MQTT over WebSocket", async () => {
@@ -665,12 +673,12 @@ for (const config of HARPERS) {
       cases("flair-agent");
     });
 
-    // flair#2084: an administrator's retained Agent PUBLISH over WebSocket
-    // reaches the Agent resource's put(); its kind guard throws, so a stored
-    // row whose kind may not act is refused with PUBACK 0x87 (a returned
-    // Response would be acknowledged as a success).
-    // A supplied kind that may not act is refused by the same PUT's input
-    // guard (HTTP 400), which Harper answers as PUBACK 0x80. With both kinds
+    // flair#2084: an administrator's retained Agent PUBLISH (MQTT 5, QoS 1)
+    // over WebSocket reaches the Agent resource's put(); its kind guard throws,
+    // so when the stored row is read and its kind may not act, the PUBLISH is
+    // refused with PUBACK 0x87 (a returned Response would be acknowledged as a
+    // success). A supplied kind that may not act is refused by the same PUT's
+    // input guard (HTTP 400), answered as PUBACK 0x80. With both kinds
     // disallowed, the stored row's 403 answers first (PUBACK 0x87).
     for (const [name, storedKind, suppliedKind, expected] of [
       ["mqtt-agent-put:reject-surface", "surface", "human", MQTT_REASON.NOT_AUTHORIZED],
@@ -697,9 +705,10 @@ for (const config of HARPERS) {
       }, 60_000);
     }
 
-    // With no stored row, a supplied kind that may not act is still refused
-    // (PUBACK 0x80) rather than answered with the PUT's ordinary 404, which a
-    // retained PUBLISH would acknowledge as a success. No row is created.
+    // When the stored-row read finds no row, a supplied kind that may not act
+    // is still refused (MQTT 5, QoS 1: PUBACK 0x80) rather than answered with
+    // the PUT's ordinary 404, which a retained PUBLISH would acknowledge as a
+    // success. No row is created.
     test("mqtt-agent-put:reject-invalid-kind-on-missing-target", async () => {
       const id = `tmq-${tag}-kind-missing-${randomUUID().slice(0, 8)}`;
       const { client: admin } = await mqttAs("basic");
@@ -709,6 +718,45 @@ for (const config of HARPERS) {
       const res = await adminOp({ operation: "search_by_value", database: "flair", table: "Agent", search_attribute: "id", search_value: id, get_attributes: ["*"] });
       expect(await res.json()).toEqual([]);
     }, 60_000);
+
+    // A failed stored-row read (the first read, or the re-read inside the
+    // PUT's transaction, failed through the PUT's test-only read fault) is
+    // thrown, so the retained PUBLISH is answered PUBACK 0x80 (MQTT 5, QoS 1),
+    // not acknowledged as a success, and the row is unchanged.
+    for (const failReRead of [false, true]) {
+      test(`mqtt-agent-put:reject-failed-${failReRead ? "re-read" : "read"}`, async () => {
+        const id = `tmq-${tag}-readfail-${failReRead ? "re" : "first"}-${randomUUID().slice(0, 8)}`;
+        await adminInsert("Agent", { id, name: id, role: "agent", status: "active", displayName: "stored", publicKey: `pk-${id}`, createdAt: now() });
+        const { client: admin } = await mqttAs("basic");
+        const fault = join(pauseDir, "fail.agent-put-read");
+        const pre = (marker: string) => join(pauseDir, `${marker}.agent-put-pre`);
+        for (const marker of ["claimed", "paused", "go", "released"]) rmSync(pre(marker), { force: true });
+        let released = "not armed";
+        try {
+          if (failReRead) writeFileSync(pre("arm"), "");
+          else writeFileSync(fault, "");
+          const pending = admin.publishDetailed(`Agent/${id}`, { id, name: id, role: "agent", status: "active", displayName: "retained", kind: "surface", publicKey: `pk-${id}`, createdAt: now() }, { retain: true, ms: 30_000 });
+          if (failReRead) {
+            const deadline = Date.now() + 15_000;
+            while (!existsSync(pre("paused")) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+            writeFileSync(fault, "");
+            writeFileSync(pre("go"), "");
+          }
+          const outcome = await pending;
+          if (failReRead) released = readFileSync(pre("released"), "utf8");
+          expect(outcome.kind, JSON.stringify(outcome)).toBe("answered");
+          expect(outcome.kind === "answered" ? outcome.value.code : outcome.kind, JSON.stringify(outcome)).toBe(MQTT_REASON.UNSPECIFIED_ERROR);
+        } finally {
+          rmSync(fault, { force: true });
+          rmSync(pre("arm"), { force: true });
+        }
+        if (failReRead) expect(released, "the PUT never reached its pause after the first stored-row read").toBe("go");
+        const res = await adminOp({ operation: "search_by_value", database: "flair", table: "Agent", search_attribute: "id", search_value: id, get_attributes: ["*"] });
+        const row = (await res.json())[0];
+        expect(row.displayName, "the refused retained PUBLISH changed the row").toBe("stored");
+        expect(row.kind).toBeUndefined();
+      }, 60_000);
+    }
 
     test("(e) MQTT on a TCP listener (no HTTP request): SUBSCRIBE, PUBLISH, retained PUBLISH and retained delete are refused for an administrator's CONNECT credentials, a non-admin Harper user and an unauthenticated session; the rows are unchanged", async () => {
       // Turn on a TCP listener on an ephemeral port through the operations API
