@@ -79,6 +79,11 @@ function resolveTarget(rawUrl: string | undefined): { baseUrl: string; opsUrl: s
   if (u.username || u.password) {
     throw new Error("FLAIR_TEST_URL must not contain a username or password.");
   }
+  if (u.hostname !== "127.0.0.1" && u.hostname.toLowerCase() !== "localhost" && u.hostname !== "[::1]") {
+    throw new Error(
+      "FLAIR_TEST_URL must name a loopback host (127.0.0.1, localhost or [::1]); the smoke suite's operations calls go to loopback.",
+    );
+  }
   const httpPort = parseInt(portMatch[1], 10);
   const opsPort = httpPort - 1;
   return {
