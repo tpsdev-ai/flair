@@ -233,6 +233,20 @@ describe("restore confirms archived IDs (#2215)", () => {
     }
   }
 
+  // A live row whose stored kind may not act stops the replace, dry run
+  // included, with its principal-policy code and no delete or write.
+  for (const flags of [["--replace"], ["--replace", "--dry-run"]]) {
+    for (const [kind, code] of [["surface", "surface_principal_dormant"], ["service", "principal_policy_invalid"]] as const) {
+      test(`restore-replace:reject-live-${kind}-kind ${flags.join(" ")}`, async () => {
+        const result = await run([{ method: "GET", path: "/Agent/kern", body: { id: "kern", name: "kern", kind } }], archive, flags);
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain(`Agent kern (agent kern): the live row's stored kind may not act (${code})`);
+        expect(result.stdout).not.toContain("Dry run complete");
+        expect(result.calls.filter(call => call.method === "DELETE" || call.method === "PUT")).toEqual([]);
+      });
+    }
+  }
+
   // A 404 live-row read continues: the deletes and the Agent PUT are sent.
   test("restore-replace:continue-on-missing-live-agent", async () => {
     const result = await run([{ method: "GET", path: "/Agent/kern", status: 404 }], archive, ["--replace"]);
