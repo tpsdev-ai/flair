@@ -467,6 +467,78 @@ describe("flair#3405 G3 — the journal is refused, not altered", () => {
     expect(journalRows(root)).toEqual(before);
   }, 60_000);
 
+  test("a last pending entry with an extra counts key is refused by name", async () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const row = JSON.parse(pendingRow());
+    row.counts.qh = "deadbeef";
+    writeJournal(root, [JSON.stringify(row)]);
+
+    const err = await refusal(deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 }));
+    expect(err.code).toBe("JOURNAL_ENTRY_INVALID");
+    expect(err.message).toContain("counts");
+    expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
+    expect(existsSync(join(root, SEARCH_TRACE_SWITCH))).toBe(true);
+    expect(journalRows(root).length).toBe(1);
+  }, 60_000);
+
+  test("pending, completed and reconciled records hold exactly the permitted fields", async () => {
+    const root = dataDir();
+    const lineText = '{"schemaVersion":1}\n';
+    tracePath(root, "1700000000000-0.jsonl", lineText);
+    switchFile(root);
+    await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
+
+    const [pending, completed] = journalRows(root);
+    expect(pending).toEqual({
+      schemaVersion: 1,
+      status: "pending",
+      runId: expect.stringMatching(/^[0-9a-f]{16}$/),
+      startedAt: expect.any(String),
+      switchRemoved: true,
+      reason: "unknown",
+      capMarker: false,
+      capMarkerRecords: 0,
+      totalThresholdBytes: 2 * 1024 * 1024 * 1024,
+      counts: {
+        files: 1,
+        bytes: Buffer.byteLength(lineText),
+        lines: 1,
+        queryEntries: 0,
+      },
+      schemaVersions: [1],
+      buildCommits: [],
+    });
+    expect(completed).toEqual({
+      ...pending,
+      status: "completed",
+      completedAt: expect.any(String),
+    });
+
+    const second = dataDir();
+    writeJournal(second, [JSON.stringify(pending)]);
+    expect(run([second]).status).toBe(0);
+    const reconciled = journalRows(second)[1];
+    expect(reconciled).toEqual({
+      schemaVersion: 1,
+      status: "completed",
+      reconciled: true,
+      inventory: "pending",
+      runId: pending.runId,
+      startedAt: pending.startedAt,
+      completedAt: expect.any(String),
+      switchRemoved: pending.switchRemoved,
+      reason: pending.reason,
+      capMarker: pending.capMarker,
+      capMarkerRecords: pending.capMarkerRecords,
+      totalThresholdBytes: pending.totalThresholdBytes,
+      counts: pending.counts,
+      schemaVersions: pending.schemaVersions,
+      buildCommits: pending.buildCommits,
+    });
+  }, 60_000);
+
   test("a pending entry with the trace still present runs a normal deletion", () => {
     const root = dataDir();
     tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
@@ -862,6 +934,7 @@ describe("flair#3405 G3 — journal content", () => {
       const queryBytes = statSync(paths.queryPath).size;
       const keyBytes = statSync(join(root, SEARCH_TRACE_DIR, "hmac-key")).size;
       const key = readFileSync(join(root, SEARCH_TRACE_DIR, "hmac-key")).toString("latin1");
+      const qh = JSON.parse(readFileSync(paths.queryPath, "utf8").trim()).qh as string;
 
       const result = run([root]);
       expect(result.status).toBe(0);
@@ -871,7 +944,9 @@ describe("flair#3405 G3 — journal content", () => {
       expect(text).not.toContain("SECRETID-ALPHA-G3");
       expect(text).not.toContain("agent-a");
       expect(text.includes(key)).toBe(false);
+      expect(text).not.toContain(qh);
       expect(text).not.toContain(Buffer.from(key, "latin1").toString("hex"));
+      expect(text).not.toContain(JSON.stringify([...Buffer.from(key, "latin1")]));
 
       const rows = journalRows(root);
       expect(rows.map((row) => row.status)).toEqual(["pending", "completed"]);
@@ -986,7 +1061,7 @@ describe("flair#3405 G3 — journal content", () => {
     tracePath(
       root,
       "1700000000000-0.query.jsonl",
-      `{"qh":"deadbeef","text":"secret","buildCommit":"${COMMIT_B}"}\n`,
+      `{"schemaVersion":1,"qh":"deadbeef","text":"secret","buildCommit":"${COMMIT_B}"}\n`,
     );
     switchFile(root);
     await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
