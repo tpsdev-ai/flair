@@ -135,7 +135,7 @@ describe("flair#3435 — ids that address a declared attribute are refused", () 
     expect(rows.has("maa-missing-base")).toBe(false);
   }, 60_000);
 
-  it("a re-embed PATCH and an admin _reindex PUT are refused before their branches", async () => {
+  it("a re-embed PATCH and an admin _reindex PUT are refused and change no row", async () => {
     await rawRow("maa-reembed", owner.id);
     const reembed = await refusal(await signed(owner, "PATCH", "/Memory/maa-reembed.meta", { embedding: null, embeddingModel: null }));
     expect(reembed.status).toBe(400);
@@ -319,7 +319,7 @@ describe("flair#3435 — supersession references that address an attribute creat
     expect((await readRows(["maa-admin-successor"])).size).toBe(0);
   }, 30_000);
 
-  it("a skill-shaped write is refused before the skill writer runs", async () => {
+  it("a skill-shaped write is refused and creates no successor", async () => {
     const res = await refusal(await signed(skillOwner, "POST", "/Memory", {
       id: "maa-skill-successor", agentId: skillOwner.id, content: "skill successor body long enough for the gate",
       trigger: "when the test asks", tags: ["skill"], durability: "persistent", supersedes: "maa-skill-base.meta",
