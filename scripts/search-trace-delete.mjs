@@ -36,7 +36,7 @@ import {
   writeSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const SEARCH_TRACE_SWITCH = "search-trace.on";
@@ -398,10 +398,21 @@ function readJournal(journalPath) {
   return { exists: true, entries };
 }
 
+/** Make a new journal's directory entry durable before any trace child goes. */
+function syncDirectory(path) {
+  const fd = openSync(path, constants.O_RDONLY);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Append one entry completely, sync it, and refuse an unsafe existing journal. */
 function appendJournal(journalPath, entry, io) {
   const write = io?.write ?? writeSync;
   const sync = io?.sync ?? fsyncSync;
+  const syncParent = io?.syncDirectory ?? syncDirectory;
   const created = lstatOrNull(journalPath) === null;
   let fd;
   try {
@@ -449,6 +460,17 @@ function appendJournal(journalPath, entry, io) {
         journalPath,
         `cannot sync the ${entry.status} entry: ${err.message}`,
       );
+    }
+    if (created) {
+      try {
+        syncParent(dirname(journalPath));
+      } catch (err) {
+        throw refuse(
+          "JOURNAL_DIRECTORY_SYNC_FAILED",
+          journalPath,
+          `cannot sync the journal's directory: ${err.message}`,
+        );
+      }
     }
   } finally {
     closeSync(fd);

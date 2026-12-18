@@ -606,6 +606,23 @@ describe("flair#3405 G3 — journal writes are complete before any deletion", ()
     expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
   }, 60_000);
 
+  test("a failed journal directory sync stops before the first unlink", async () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 5,
+        journalIo: { syncDirectory: () => { throw new Error("directory sync refused"); } },
+      }),
+    );
+    expect(err.code).toBe("JOURNAL_DIRECTORY_SYNC_FAILED");
+    expect(err.message).toContain(DELETION_JOURNAL);
+    expect(existsSync(kept)).toBe(true);
+    expect(journalRows(root).map((row) => row.status)).toEqual(["pending"]);
+  }, 60_000);
+
   test("a failed pending sync stops before the first unlink", async () => {
     const root = dataDir();
     const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
