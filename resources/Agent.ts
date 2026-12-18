@@ -14,10 +14,14 @@ import { classifyPrincipalRecord, refusePrincipal } from "./principal-policy.js"
 /**
  * A shallow copy of a supplied record, taken before the handler's first await,
  * so the kind and id it checks are the ones it writes even if the caller changes
- * its own object meanwhile. A value that is not a non-array object passes through.
+ * its own object meanwhile. An `id` or `kind` the spread skips (non-enumerable or
+ * inherited) is read once and copied. A value that is not a non-array object passes through.
  */
 function snapshotRecord(content: any): any {
-  return content != null && typeof content === "object" && !Array.isArray(content) ? { ...content } : content;
+  if (content == null || typeof content !== "object" || Array.isArray(content)) return content;
+  const copy = { ...content };
+  for (const key of ["id", "kind"]) if (!Object.hasOwn(copy, key) && key in content) copy[key] = content[key];
+  return copy;
 }
 
 /**
@@ -26,7 +30,8 @@ function snapshotRecord(content: any): any {
  * as a JSON `{error, message}` Response. put() lets it propagate to Harper,
  * which answers a REST PUT with its status, rejects that element of a
  * collection PUT (Harper answers the earliest-index rejected element's error),
- * and refuses a retained MQTT publish with it.
+ * and answers an otherwise admitted retained MQTT 5 QoS 1 publish over
+ * WebSocket with PUBACK 0x87 (stored kind) or 0x80 (supplied kind).
  */
 class AgentWriteRefusal extends Error {
   constructor(readonly code: string, readonly statusCode: number, message: string) {
@@ -349,9 +354,10 @@ export class Agent extends (databases as any).flair.Agent {
     // path. flair#2084 — at both missing-row exits (this read and the
     // re-read's "gone"), a supplied kind other than "agent", "human" or absent
     // is refused first. That refusal and the stored-row reads' denials are
-    // thrown: a returned Response is a fulfilled result, which a retained MQTT
-    // publish acknowledges as a success and a collection PUT counts as a
-    // successful element.
+    // thrown: a returned Response is a fulfilled result, which an otherwise
+    // admitted retained MQTT 5 QoS 1 publish over WebSocket acknowledges as a
+    // success (thrown, a lookup or input-kind failure answers PUBACK 0x80) and
+    // a collection PUT counts as a successful element.
     const requiresExisting = () => new Response(JSON.stringify({
       error: "agent_put_requires_existing",
       message: "an Agent PUT updates an existing agent; to create an agent, use POST /AgentSeed",
@@ -399,8 +405,8 @@ export class Agent extends (databases as any).flair.Agent {
       if (!stored) return { kind: "gone" as const };
       // flair#2084 — after admission and target resolution, a stored row whose
       // kind may not act is refused (403) before the supplied kind is checked
-      // (400). Both throw: a returned Response would be acknowledged as a
-      // success on a retained MQTT publish.
+      // (400). Both throw, so an otherwise admitted retained MQTT 5 QoS 1
+      // publish over WebSocket is answered PUBACK 0x87 or 0x80, not a success.
       requireWritableAgentRow(stored.id, stored, "agent-put");
       requireAgentKindInput(content);
 

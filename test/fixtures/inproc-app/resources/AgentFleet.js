@@ -627,17 +627,29 @@ export class AgentFleet extends Resource {
         // flair#2084 — the facade's raw Agent provisioning call, which posts
         // the whole record through the Agent resource.
         return run(() => new Flair(server).internal.agentTable.put(body.record));
-      case "agentWriteChangingKind":
-        // flair#2084 — a caller whose record's kind changes while the Agent
-        // write is pending: `kind` answers `body.first` once, then `body.later`.
+      case "agentWriteInput":
+        // flair#2084 — an Agent write whose record has a given shape: "changing"
+        // gives `kind` an enumerable getter answering `first` on its first read
+        // and `later` after; "hidden" makes `id` and `kind` non-enumerable own
+        // properties; "inherited" puts them on the prototype; "plain" is an
+        // ordinary object. The handler is invoked on a resolved resource (bound
+        // for patch), then `after` is assigned to the record before the call is
+        // awaited.
         return run(async () => {
-          let reads = 0;
-          const record = { ...body.record };
-          Object.defineProperty(record, "kind", { enumerable: true, configurable: true, get: () => (reads++ === 0 ? body.first : body.later) });
+          const { id, kind, ...rest } = body.record;
+          const record = body.shape === "inherited" ? Object.assign(Object.create({ id, kind }), rest) : { ...rest };
+          if (body.shape !== "inherited") {
+            const enumerable = body.shape !== "hidden";
+            Object.defineProperty(record, "id", { value: id, writable: true, enumerable, configurable: true });
+            let reads = 0;
+            if (body.shape === "changing") Object.defineProperty(record, "kind", { enumerable, configurable: true, get: () => (reads++ === 0 ? body.first : body.later) });
+            else if (kind !== undefined) Object.defineProperty(record, "kind", { value: kind, writable: true, enumerable, configurable: true });
+          }
           const Agent = flair("Agent");
-          if (body.verb === "patch") return Agent.patch(record.id, record, internalContext());
-          const h = await collectionResource(Agent, internalContext());
-          return body.verb === "post" ? h.post(record) : h.put(record);
+          const h = body.verb === "patch" ? await Agent.getResource({ id }, internalContext(), {}) : await collectionResource(Agent, internalContext());
+          const pending = h[body.verb](record);
+          if (body.after) Object.assign(record, body.after);
+          return await pending;
         });
       case "seedAgent":
         // flair#2696 — AgentSeed called in-process through a collection

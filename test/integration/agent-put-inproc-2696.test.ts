@@ -205,14 +205,16 @@ describe("flair#2084 — the in-process Agent writes refuse a kind that may not 
   }, 60_000);
 });
 
-// flair#2084: a caller that changes its record's kind while the write is
-// pending; the kind checked is the kind written.
+// flair#2084: in-process Agent writes with unusual records. The getter cases
+// supply a kind that answers differently on its later reads; the pending-call
+// cases change a plain record after the handler is invoked; the shape cases
+// supply id and kind as non-enumerable or inherited properties.
 describe("flair#2084 — an in-process Agent write checks and writes one kind", () => {
-  async function changingKind(verb: string, record: Record<string, unknown>, first: string, later: string): Promise<any> {
+  async function write(body: Record<string, unknown>): Promise<any> {
     const res = await fetch(`${harper.httpURL}/AgentFleet/`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: basicAuth() },
-      body: JSON.stringify({ op: "agentWriteChangingKind", verb, record, first, later }),
+      body: JSON.stringify({ op: "agentWriteInput", ...body }),
       signal: AbortSignal.timeout(60_000),
     });
     const text = await res.text();
@@ -223,26 +225,64 @@ describe("flair#2084 — an in-process Agent write checks and writes one kind", 
     operation: "insert", database: "flair", table: "Agent",
     records: [{ id, name: id, role: "agent", admin: false, status: "active", displayName: "stored", publicKey: `pk-${id}`, createdAt: "2026-01-02T03:04:05.000Z" }],
   });
+  const fresh = (label: string) => `inproc2084-${label}-${randomUUID().slice(0, 8)}`;
 
   for (const verb of ["post", "put", "patch"] as const) {
     test(`inproc-agent-${verb}:writes-the-checked-kind`, async () => {
-      const id = `inproc2084-${verb}-snap-${randomUUID().slice(0, 8)}`;
+      const id = fresh(`${verb}-snap`);
       if (verb !== "post") await seeded(id);
-      const result = await changingKind(verb, { id, name: id, displayName: "changed", publicKey: "pending" }, "agent", "surface");
+      const result = await write({ verb, shape: "changing", record: { id, name: id, displayName: "changed", publicKey: "pending" }, first: "agent", later: "surface" });
       const row = await rowIn(id);
       expect(row?.kind, JSON.stringify(result)).toBe("agent");
       expect(row?.displayName).toBe("changed");
     }, 60_000);
+
+    test(`inproc-agent-${verb}:ignores-changes-after-the-call`, async () => {
+      const id = fresh(`${verb}-pending`);
+      const other = fresh(`${verb}-moved`);
+      if (verb !== "post") await seeded(id);
+      const result = await write({ verb, shape: "plain", record: { id, name: id, kind: "agent", displayName: "changed", publicKey: "pending" }, after: { id: other, kind: "human" } });
+      const row = await rowIn(id);
+      expect(row?.kind, JSON.stringify(result)).toBe("agent");
+      expect(row?.displayName).toBe("changed");
+      expect(await rowIn(other), "the write followed the changed id").toBeNull();
+    }, 60_000);
+
+    for (const shape of ["hidden", "inherited"] as const) {
+      test(`inproc-agent-${verb}:${shape}-kind-refuse-surface-accept-human`, async () => {
+        for (const kind of ["surface", "human"]) {
+          const id = fresh(`${verb}-${shape}-${kind}`);
+          if (verb !== "post") await seeded(id);
+          const result = await write({ verb, shape, record: { id, name: id, kind, displayName: "changed", publicKey: "pending" } });
+          const row = await rowIn(id);
+          if (kind === "surface") {
+            expect(result.ok, JSON.stringify(result)).toBe(false);
+            expect(row === null ? null : [row.kind, row.displayName]).toEqual(verb === "post" ? null : [undefined, "stored"]);
+          } else {
+            expect([row?.kind, row?.displayName], JSON.stringify(result)).toEqual(["human", "changed"]);
+          }
+        }
+      }, 60_000);
+    }
   }
 
   test("inproc-agent-writeback:checks-the-kind-it-writes", async () => {
-    const id = `inproc2084-wb-snap-${randomUUID().slice(0, 8)}`;
+    const id = fresh("wb-snap");
     await seeded(id);
-    const result = await changingKind("patch", { id, flairPrincipalWriteBack: true, displayName: "written-back" }, "surface", "agent");
+    const result = await write({ verb: "patch", shape: "changing", record: { id, flairPrincipalWriteBack: true, displayName: "written-back" }, first: "surface", later: "agent" });
     expect(result.status, JSON.stringify(result)).toBe(400);
     expect(JSON.parse(result.body).error).toBe("invalid_agent_kind");
     const row = await rowIn(id);
     expect(row?.kind).toBeUndefined();
     expect(row?.displayName).toBe("stored");
+  }, 60_000);
+
+  test("inproc-agent-writeback:ignores-changes-after-the-call", async () => {
+    const id = fresh("wb-pending");
+    await seeded(id);
+    const result = await write({ verb: "patch", shape: "plain", record: { id, flairPrincipalWriteBack: true, kind: "agent", displayName: "written-back" }, after: { kind: "human" } });
+    const row = await rowIn(id);
+    expect(row?.kind, JSON.stringify(result)).toBe("agent");
+    expect(row?.displayName).toBe("written-back");
   }, 60_000);
 });
