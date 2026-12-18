@@ -806,7 +806,7 @@ describe("a restored successor's supersedes reference that addresses a declared 
     expect(rowFailures(memory("m-1", { supersedes: "m-2" }))).toEqual([]);
   });
 
-  test("one bad late entry refuses the whole selection before any write", () => {
+  test("one bad late entry refuses the whole selection", () => {
     const archive = rawBackup([memory("m-1"), memory("m-2"), memory("m-3", { supersedes: "m-3.meta" })]);
     const result = validateRestoreSelection(archive);
     expect(result).toMatchObject({ ok: false, code: "entries-refused" });

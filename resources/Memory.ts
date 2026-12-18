@@ -2560,8 +2560,8 @@ export class Memory extends (databases as any).flair.Memory {
     const targetReadPause = txnPausePoint("memory-post-target-read");
     if (targetReadPause) await targetReadPause;
     // flair#2307: resolve the `supersedes` reference to its canonical id, so
-    // the predecessor read, the close and any lock taken name that id (a
-    // selector or encoded spelling resolves to it). flair#3435: an ambiguous
+    // the predecessor read, the close and any lock taken name that id (an
+    // encoded spelling resolves to it). flair#3435: an ambiguous
     // reference is refused with memory_id_attribute_suffix.
     const supersedesDenial = canonicalizeSupersedes(content);
     if (supersedesDenial) return supersedesDenial;

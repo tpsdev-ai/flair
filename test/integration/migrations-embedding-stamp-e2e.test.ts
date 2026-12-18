@@ -122,7 +122,7 @@ describe("zero-touch migrations — embedding-stamp end-to-end (real Harper, alw
         {
           // Row E (flair#3435): a current plain row whose literal dotted sibling
           // (Row F) is stale. The migration must refresh the literal row by exact
-          // key and leave this row untouched.
+          // key and leave this row's content, vector and model untouched.
           id: "stamp-attr",
           agentId: AGENT_ID,
           content: "embedding-stamp-e2e-marker-epsilon",

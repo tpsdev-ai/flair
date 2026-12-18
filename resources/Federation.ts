@@ -1523,7 +1523,7 @@ export class FederationSync extends Resource {
         }
 
         // flair#3435: a Memory id or `supersedes` reference that addresses a
-        // declared attribute is skipped; siblings in the batch still merge.
+        // declared attribute is skipped; eligible siblings continue through merge.
         if (record.table === "Memory" &&
           (addressesDeclaredMemoryAttribute(mergedData.id) || addressesDeclaredMemoryAttribute(mergedData.supersedes))) {
           return { reason: "memory_attribute_suffix_not_federated" };

@@ -115,7 +115,23 @@ describe("flair#3435 — ids that address a declared attribute are refused", () 
     expect((await readRows(["maa-post-good"])).get("maa-post-good")?.id).toBe("maa-post-good");
   }, 30_000);
 
-  it("addressed POST, PUT and PATCH of a suffixed URL id are refused, existing or missing base", async () => {
+  it("addressed POST whose body id matches the plain base is refused and every base field is unchanged", async () => {
+    await rawRow("maa-post-base", owner.id);
+    const before = (await readRows(["maa-post-base"])).get("maa-post-base");
+    expect(before?.id).toBe("maa-post-base");
+    const res = await refusal(await signed(owner, "POST", "/Memory/maa-post-base.meta", {
+      id: "maa-post-base", agentId: owner.id, content: "addressed plain body id long enough for the gate",
+    }));
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("memory_id_attribute_suffix");
+    expect(res.body.message).toContain("id");
+    expect(res.body.message).not.toContain("maa-post-base.meta");
+    const after = (await readRows(["maa-post-base", "maa-post-base.meta"])).get("maa-post-base");
+    expect(after).toEqual(before);
+    expect((await readRows(["maa-post-base.meta"])).has("maa-post-base.meta")).toBe(false);
+  }, 30_000);
+
+  it("addressed PUT and PATCH of an existing base and PUT of a missing base are refused; addressed POST of an existing base is a body-id mismatch", async () => {
     await rawRow("maa-put-base", owner.id);
     for (const [method, path, payload, code] of [
       // An addressed POST whose body id is the dotted text is a body-id
@@ -135,16 +151,21 @@ describe("flair#3435 — ids that address a declared attribute are refused", () 
     expect(rows.has("maa-missing-base")).toBe(false);
   }, 60_000);
 
-  it("a re-embed PATCH and an admin _reindex PUT are refused and change no row", async () => {
+  it("a re-embed PATCH and an admin _reindex PUT are refused and change no row, including no `.meta` row", async () => {
     await rawRow("maa-reembed", owner.id);
+    const before = (await readRows(["maa-reembed"])).get("maa-reembed");
+    expect(before?.id).toBe("maa-reembed");
     const reembed = await refusal(await signed(owner, "PATCH", "/Memory/maa-reembed.meta", { embedding: null, embeddingModel: null }));
     expect(reembed.status).toBe(400);
     expect(reembed.body.error).toBe("memory_id_attribute_suffix");
+    expect((await readRows(["maa-reembed"])).get("maa-reembed")).toEqual(before);
 
     const reindex = await refusal(await adminHttp("PUT", "/Memory/maa-reembed.meta", { id: "maa-reembed.meta", _reindex: true }));
     expect(reindex.status).toBe(400);
     expect(reindex.body.error).toBe("memory_id_attribute_suffix");
-    expect((await readRows(["maa-reembed"])).get("maa-reembed")?.embeddingModel).toBeUndefined();
+    const after = await readRows(["maa-reembed", "maa-reembed.meta"]);
+    expect(after.get("maa-reembed")).toEqual(before);
+    expect(after.has("maa-reembed.meta")).toBe(false);
   }, 30_000);
 
   it("an admin collection PUT with a bad LATE element writes no element", async () => {
@@ -233,22 +254,20 @@ describe("flair#3435 — delete refuses an addressed attribute for owner and Bas
     expect((await readRows(["maa-del"])).has("maa-del")).toBe(false);
   }, 30_000);
 
-  it("Basic-admin DELETE of an encoded attribute suffix is refused and the row is unchanged", async () => {
+  it("Basic-admin DELETE of an encoded attribute suffix is refused and every field of the row is unchanged", async () => {
     await rawRow("maa-del-admin", owner.id);
+    const before = (await readRows(["maa-del-admin"])).get("maa-del-admin");
+    expect(before?.id).toBe("maa-del-admin");
     const res = await refusal(await adminHttp("DELETE", "/Memory/maa-del-admin%2Emeta"));
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("memory_id_attribute_suffix");
-    expect((await readRows(["maa-del-admin"])).get("maa-del-admin")?.id).toBe("maa-del-admin");
+    expect((await readRows(["maa-del-admin"])).get("maa-del-admin")).toEqual(before);
   }, 30_000);
 
-  it("attribute writes and deletes leave the base intact", async () => {
+  it("attribute writes and deletes leave every field of the base intact, then a plain DELETE removes it", async () => {
     await rawRow("maa-intact", owner.id);
-    const snapshot = (row: any) => ({
-      id: row?.id, content: row?.content, supersedes: row?.supersedes ?? null,
-      validTo: row?.validTo ?? null, updatedAt: row?.updatedAt ?? null,
-    });
-    const before = snapshot((await readRows(["maa-intact"])).get("maa-intact"));
-    expect(before.id).toBe("maa-intact");
+    const before = (await readRows(["maa-intact"])).get("maa-intact");
+    expect(before?.id).toBe("maa-intact");
 
     const cases = [
       ["POST", "/Memory/maa-intact.meta", { id: "maa-intact.meta", agentId: owner.id, content: "addressed post long enough for the gate" }, 403],
@@ -260,13 +279,13 @@ describe("flair#3435 — delete refuses an addressed attribute for owner and Bas
       const { status: got, body } = await refusal(await signed(owner, method, path, payload));
       expect(got, `${method} ${path}`).toBe(status);
       expect(body.error, `${method} ${path}`).toBe(method === "POST" ? "write_id_not_addressed" : "memory_id_attribute_suffix");
-      expect(snapshot((await readRows(["maa-intact"])).get("maa-intact")), `${method} ${path}`).toEqual(before);
+      expect((await readRows(["maa-intact"])).get("maa-intact"), `${method} ${path}`).toEqual(before);
     }
 
     const adminDelete = await refusal(await adminHttp("DELETE", "/Memory/maa-intact%2Emeta"));
     expect(adminDelete.status).toBe(400);
     expect(adminDelete.body.error).toBe("memory_id_attribute_suffix");
-    expect(snapshot((await readRows(["maa-intact"])).get("maa-intact"))).toEqual(before);
+    expect((await readRows(["maa-intact"])).get("maa-intact")).toEqual(before);
 
     const control = await signed(owner, "DELETE", "/Memory/maa-intact");
     expect([200, 204]).toContain(control.status);
@@ -275,10 +294,11 @@ describe("flair#3435 — delete refuses an addressed attribute for owner and Bas
 });
 
 describe("flair#3435 — supersession references that address an attribute create nothing and close neither key", () => {
-  it("refused supersession creates no successor and changes neither predecessor", async () => {
+  it("refused supersession creates no successor and changes no field of any row it read", async () => {
     await rawRow("maa-literal-pct%2Emeta", owner.id);
     const before = await readRows(["maa-sup-base", "maa-literal-pct", "maa-literal-pct%2Emeta"]);
     expect(before.size).toBe(3);
+    for (const [id, row] of before) expect(row?.id, `${id} missing before the request`).toBe(id);
     const successors: string[] = [];
     for (const reference of ["maa-sup-base.meta", "maa-literal-pct%252Emeta"]) {
       const successorId = `maa-sup-successor-${randomUUID()}`;
@@ -295,8 +315,7 @@ describe("flair#3435 — supersession references that address an attribute creat
     const after = await readRows([...before.keys(), ...successors]);
     for (const id of successors) expect(after.has(id), `${id} was written`).toBe(false);
     for (const id of before.keys()) {
-      expect(after.get(id)?.validTo ?? null, `${id} was closed`).toBe(before.get(id)?.validTo ?? null);
-      expect(after.get(id)?.supersedes, `${id} was rewritten`).toBe(before.get(id)?.supersedes);
+      expect(after.get(id), `${id} was rewritten`).toEqual(before.get(id));
     }
   }, 30_000);
 
@@ -361,6 +380,19 @@ describe("flair#3435 — supersession references that address an attribute creat
     expect([200, 201]).toContain(feedControl.status);
     expect((await readRows(["maa-feed-pct"])).get("maa-feed-pct")?.supersedes).toBe("prior%2541");
   }, 60_000);
+
+  it("a FeedMemories supersedes reference that addresses an attribute is refused and writes no row", async () => {
+    const res = await refusal(await signed(owner, "POST", "/FeedMemories", {
+      id: "maa-feed-sup", agentId: owner.id,
+      content: "feed supersedes reference long enough for the gate",
+      supersedes: "maa-feed-sup-pred.meta",
+    }));
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("memory_id_attribute_suffix");
+    expect(res.body.message).toContain("supersedes");
+    expect(res.body.message).not.toContain("maa-feed-sup-pred.meta");
+    expect((await readRows(["maa-feed-sup", "maa-feed-sup-pred.meta"])).size).toBe(0);
+  }, 30_000);
 
   it("a FeedMemories body id that addresses an attribute is refused, and a plain id is written (control)", async () => {
     const bad = await refusal(await signed(owner, "POST", "/FeedMemories", {
