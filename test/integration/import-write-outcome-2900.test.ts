@@ -12,6 +12,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -427,23 +428,51 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
     expect(await agentRow(agent)).toMatchObject({ id: agent, publicKey: expectedPubKey });
   }, 300_000);
 
-  test("import accepts an existing base64-encoded seed key file and refuses a corrupt existing key file", async () => {
-    const agent = "import-existing-b64-a";
+  test("import accepts existing base64 seed, base64 PKCS8 DER, and PEM key files and refuses a corrupt existing key file", async () => {
     const home = tempDir("flair-3138-existing-home-");
     const keysDir = join(home, "keys");
     mkdirSync(keysDir, { recursive: true, mode: 0o700 });
-    const seed = Buffer.alloc(32, 0x7f);
-    writeFileSync(join(keysDir, `${agent}.key`), `${seed.toString("base64")}\n`, { mode: 0o600 });
 
-    const exportPath = writeExport("existing-b64.json", {
-      agent: { id: agent, name: agent, role: "agent", createdAt: CREATED_AT },
-    });
-    const okResult = await runCli(
-      ["import", exportPath, "--url", harper.httpURL, "--ops-target", harper.opsURL, "--admin-pass", harper.admin.password, "--keys-dir", keysDir],
-      home,
-    );
-    expect(okResult.code, `${okResult.stdout}${okResult.stderr}`).toBe(0);
-    expect(okResult.stdout).toContain(`Using existing key: ${join(keysDir, `${agent}.key`)}`);
+    const b64Seed = Buffer.alloc(32, 0x7f);
+    const pkcs8Pair = generateKeyPairSync("ed25519");
+    const pemPair = generateKeyPairSync("ed25519");
+
+    const fixtures: Array<{ label: string; agent: string; contents: string; expectedPubKey: string }> = [
+      {
+        label: "b64-seed",
+        agent: "import-existing-b64-a",
+        contents: `${b64Seed.toString("base64")}\n`,
+        expectedPubKey: Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(b64Seed)).publicKey).toString("base64url"),
+      },
+      {
+        label: "pkcs8-b64",
+        agent: "import-existing-pkcs8-b64-a",
+        contents: `${pkcs8Pair.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64")}\n`,
+        expectedPubKey: pkcs8Pair.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url"),
+      },
+      {
+        label: "pem",
+        agent: "import-existing-pem-a",
+        contents: pemPair.privateKey.export({ format: "pem", type: "pkcs8" }) as string,
+        expectedPubKey: pemPair.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url"),
+      },
+    ];
+
+    for (const fixture of fixtures) {
+      const keyPath = join(keysDir, `${fixture.agent}.key`);
+      writeFileSync(keyPath, fixture.contents, { mode: 0o600 });
+      const exportPath = writeExport(`existing-${fixture.label}.json`, {
+        agent: { id: fixture.agent, name: fixture.agent, role: "agent", createdAt: CREATED_AT },
+      });
+      const okResult = await runCli(
+        ["import", exportPath, "--url", harper.httpURL, "--ops-target", harper.opsURL, "--admin-pass", harper.admin.password, "--keys-dir", keysDir],
+        home,
+      );
+      expect(okResult.code, `${okResult.stdout}${okResult.stderr}`).toBe(0);
+      expect(okResult.stdout).toContain(`Using existing key: ${keyPath}`);
+      expect((await agentRow(fixture.agent))?.publicKey).toBe(fixture.expectedPubKey);
+      expect(readFileSync(keyPath, "utf8")).toBe(fixture.contents);
+    }
 
     const badAgent = "import-existing-bad-a";
     const badKeyPath = join(keysDir, `${badAgent}.key`);
