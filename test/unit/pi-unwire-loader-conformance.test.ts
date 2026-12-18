@@ -198,3 +198,70 @@ describe("purge applies Flair's shared ownership rule to packages and extensions
     }
   }
 });
+
+describe("pi's package collection does not treat an npm: source under extensions as a package", () => {
+  const canonical = "npm:@tpsdev-ai/pi-flair";
+
+  function readConfiguredPackages(home: string, project: string): { settingsPath: string; sources: string[] } {
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
+    if (process.env.PI_CODING_AGENT_DIR === undefined) delete env.PI_CODING_AGENT_DIR;
+    const script = `
+      import { dirname, join } from "node:path";
+      import { pathToFileURL } from "node:url";
+      const entry = Bun.resolveSync("@earendil-works/pi-coding-agent", ${JSON.stringify(workspace)});
+      const { SettingsManager } = await import(pathToFileURL(join(dirname(entry), "core/settings-manager.js")).href);
+      const { DefaultPackageManager } = await import(pathToFileURL(join(dirname(entry), "core/package-manager.js")).href);
+      const { getAgentDir } = await import(pathToFileURL(join(dirname(entry), "config.js")).href);
+      const loader = SettingsManager.create(${JSON.stringify(project)});
+      const manager = new DefaultPackageManager({ cwd: ${JSON.stringify(project)}, agentDir: getAgentDir(), settingsManager: loader });
+      const configured = manager.listConfiguredPackages();
+      console.log(JSON.stringify({ settingsPath: join(getAgentDir(), "settings.json"), sources: configured.map((p) => p.source) }));
+    `;
+    let child: ReturnType<typeof Bun.spawnSync>;
+    try {
+      child = Bun.spawnSync([process.execPath, "--eval", script], {
+        env, stdout: "pipe", stderr: "pipe", timeout: 10_000,
+      });
+    } catch (error) {
+      throw new Error(`pi package-list child failed to start: ${String(error)}; stderr: unavailable`);
+    }
+    const stderr = child.stderr?.toString() ?? "";
+    const stdout = child.stdout?.toString() ?? "";
+    if (!child.success) throw new Error(`pi package-list child exited ${child.exitCode}; stderr: ${stderr}`);
+    try {
+      return JSON.parse(stdout);
+    } catch (error) {
+      throw new Error(`pi package-list child returned non-JSON: ${String(error)}; stdout: ${stdout}; stderr: ${stderr}`);
+    }
+  }
+
+  it("does not collect an npm: pi-flair source under extensions as a package", () => {
+    fixture = mkdtempSync(join(tmpdir(), "flair-pi-loader-"));
+    const home = join(fixture, "home");
+    const project = join(fixture, "project");
+    mkdirSync(home);
+    mkdirSync(project);
+    process.env.PI_CODING_AGENT_DIR = join(home, "alt-agent");
+    const path = join(process.env.PI_CODING_AGENT_DIR, "settings.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ extensions: [canonical] }, null, 2) + "\n");
+    const answer = readConfiguredPackages(home, project);
+    expect(answer.settingsPath).toBe(path);
+    expect(answer.sources).not.toContain(canonical);
+  }, 15_000);
+
+  it("collects the same npm: pi-flair source under packages as a package", () => {
+    fixture = mkdtempSync(join(tmpdir(), "flair-pi-loader-"));
+    const home = join(fixture, "home");
+    const project = join(fixture, "project");
+    mkdirSync(home);
+    mkdirSync(project);
+    process.env.PI_CODING_AGENT_DIR = join(home, "alt-agent");
+    const path = join(process.env.PI_CODING_AGENT_DIR, "settings.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ packages: [canonical] }, null, 2) + "\n");
+    const answer = readConfiguredPackages(home, project);
+    expect(answer.settingsPath).toBe(path);
+    expect(answer.sources).toContain(canonical);
+  }, 15_000);
+});

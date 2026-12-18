@@ -13,8 +13,8 @@
 // credentialed reachability wait goes to a loopback server this file starts and
 // stops.
 //
-// The reachability wait (Authorization header) and the confirmation probe (none)
-// are told apart by the header. In the redirect case the probe is served by the
+// The reachability wait follows redirects; the probes set `redirect: "manual"`,
+// which is how they are told apart. In the redirect case the probe is served by the
 // real fetch against the local server, so that case exercises the real
 // `probeHealth`/`fetch` redirect behaviour rather than a stub of it.
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
@@ -62,8 +62,8 @@ const netError = (code: string) => Object.assign(new Error(code), { cause: { cod
 const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: unknown, init?: RequestInit) => {
   const url = String(input);
   if (!url.endsWith("/Health")) return realFetch(input as string, init);
-  // The reachability wait sends credentials; the confirmation probe does not.
-  if (init?.headers) return realFetch(input as string, init);
+  // The reachability wait follows redirects; the probes set redirect: "manual".
+  if (init?.redirect !== "manual") return realFetch(input as string, init);
   noAuthProbes += 1;
   // The first no-auth probe is gatherDaemonEvidence's: refused, so the command
   // reads the instance as NOT_RUNNING and proceeds to the launchd branch.
@@ -106,7 +106,7 @@ async function stopServers(): Promise<void> {
   }
 }
 
-/** The probed port: Flair 200 to the credentialed wait; the chosen answer to the bare probe. */
+/** The probed port: Flair 200 to its first request (the reachability wait); the chosen answer after it. */
 async function startProbed(mode: Outcome): Promise<void> {
   let targetPort = 0;
   if (mode === "redirect") {
@@ -115,8 +115,10 @@ async function startProbed(mode: Outcome): Promise<void> {
       res.end(FLAIR_HEALTH);
     });
   }
-  port = await listen((req, res) => {
-    if (req.headers.authorization) {
+  let waitAnswered = false;
+  port = await listen((_req, res) => {
+    if (!waitAnswered) {
+      waitAnswered = true;
       res.writeHead(200, { "content-type": "application/json", connection: "close" });
       res.end(FLAIR_HEALTH);
       return;

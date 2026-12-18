@@ -379,6 +379,11 @@ function memberValue(o: ts.ObjectLiteralExpression, prop: string): ts.Expression
   return undefined;
 }
 
+/** Whether `e` is a direct, non-optional call to the bare identifier `name`. */
+function isDirectCall(e: ts.Expression | undefined, name: string): boolean {
+  return e !== undefined && ts.isCallExpression(e) && !e.questionDotToken && ts.isIdentifier(e.expression) && e.expression.text === name;
+}
+
 /** The object literal `value` is the `prop` member of, when memberValue of that literal and `prop` is `value`. */
 function memberOf(value: ts.Node, prop: string): ts.ObjectLiteralExpression | undefined {
   const m = value.parent;
@@ -658,6 +663,14 @@ function launchFindings(p: Parsed): string[] {
   if (build.arguments.length !== 1 || !argNames || argNames.length !== 2 || !argNames.includes("config") || !argNames.includes("env")) {
     findings.push(`${at(p, build)}: buildInitDirectLaunch is not called with exactly { config, env }`);
   }
+  if (arg && ts.isObjectLiteralExpression(arg)) {
+    if (!isDirectCall(memberValue(arg, "config"), "buildInitDirectConfig")) {
+      findings.push(`${at(p, build)}: the direct launch's config is not a direct call to buildInitDirectConfig`);
+    }
+    if (!isDirectCall(memberValue(arg, "env"), "buildInitDirectEnv")) {
+      findings.push(`${at(p, build)}: the direct launch's env is not a direct call to buildInitDirectEnv`);
+    }
+  }
   const launch = constBinding(build);
   if (!launch) return [...findings, `${at(p, build)}: buildInitDirectLaunch's result is not bound to a const`];
 
@@ -743,6 +756,9 @@ function launchdSetConfigFindings(p: Parsed): string[] {
   const setConfig = constBinding(builds[0]);
   if (!setConfig || builds[0].arguments.length !== 1) return [`${at(p, builds[0])}: initHarperSetConfig's result is not bound to a const`];
   const findings: string[] = [];
+  if (!isDirectCall(builds[0].arguments[0], "buildInitLaunchdConfig")) {
+    findings.push(`${at(p, builds[0])}: initHarperSetConfig's argument is not a direct call to buildInitLaunchdConfig`);
+  }
   const forwarder = functionNamed(p, "registerInitLaunchdService");
   if (forwarder && !forwardsUnchanged(forwarder, "registerInitLaunchdService")) {
     findings.push(`${at(p, forwarder)}: registerInitLaunchdService does not pass its arguments unchanged to cli.registerInitLaunchdService`);
@@ -887,9 +903,16 @@ function plistWriterFindings(p: Parsed): string[] {
  * writeInitLaunchdPlist passes `setConfig` from its options to
  * buildLaunchdPlist and only reads its options.
  * writeInitLaunchdPlist writes buildLaunchdPlist's result unchanged to
- * `plistPath`. buildInitDirectLaunch, initHarperSetConfig and
- * buildInitLaunchdEnvironment are declared only by their import from
- * init-launch-auth, and buildLaunchdPlist only by its declaration in cli.ts.
+ * `plistPath`. buildInitDirectLaunch, initHarperSetConfig, buildInitDirectConfig,
+ * buildInitDirectEnv, buildInitLaunchdConfig and buildInitLaunchdEnvironment are
+ * declared only by their import from init-launch-auth, and buildLaunchdPlist
+ * only by its declaration in cli.ts.
+ * The direct launch is built by one buildInitDirectLaunch call whose argument
+ * is an object literal with exactly the `config` and `env` members, the
+ * `config` member's value a direct, non-optional call to buildInitDirectConfig
+ * and the `env` member's value a direct, non-optional call to buildInitDirectEnv;
+ * initHarperSetConfig is called exactly once with a direct, non-optional call to
+ * buildInitLaunchdConfig as its single argument.
  */
 export function initLaunchSiteFindings(initSource: string, cliSource: string): string[] {
   const init = parse(INIT_SOURCE, initSource);
@@ -897,6 +920,9 @@ export function initLaunchSiteFindings(initSource: string, cliSource: string): s
   return [
     ...builderBindingFindings(init, "buildInitDirectLaunch", "../lib/init-launch-auth.js"),
     ...builderBindingFindings(init, "initHarperSetConfig", "../lib/init-launch-auth.js"),
+    ...builderBindingFindings(init, "buildInitDirectConfig", "../lib/init-launch-auth.js"),
+    ...builderBindingFindings(init, "buildInitDirectEnv", "../lib/init-launch-auth.js"),
+    ...builderBindingFindings(init, "buildInitLaunchdConfig", "../lib/init-launch-auth.js"),
     ...builderBindingFindings(cli, "buildInitLaunchdEnvironment", "./lib/init-launch-auth.js"),
     ...builderBindingFindings(cli, "buildLaunchdPlist", undefined),
     ...launchFindings(init),

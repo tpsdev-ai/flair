@@ -168,6 +168,17 @@ type Memory @table(database: "flair") {
                                # entities, readers tolerate absent (same pattern as Presence.activityUpdatedAt).
                                # See docs/entity-vocabulary.md.
   skillSubjectId: String @indexed  # Nullable, server-owned skill subject.
+  # Fields flair stores on Memory rows and names in the federation sender's
+  # projection (src/lib/federation-memory-attributes.ts). Declared so the
+  # projection names declared attributes only.
+  meta: Any                    # continuity-journal payload, stored as a JSON object by the capture path
+                               # (test/integration/continuity-meta-harper-2086.test.ts): {seq, processUUID, sessionId, hook}
+                               # and an optional tool; the PreCompact hook's payload has trigger instead.
+  kind: String                 # nullable; example value "session".
+  _originatorInstanceId: String  # receiver-side federation bookkeeping, stamped at merge time
+  _syncedFrom: String          # (resources/Federation.ts, FederationSync.post()'s mergeOne): the effective originator
+  _syncedAt: String            # (the envelope originator when supplied, otherwise the sending instance id), the
+                               # sending instance id and the merge timestamp (ISO string).
 }
 
 # Explicit entity-to-entity relationships with temporal validity.

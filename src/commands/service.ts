@@ -20,6 +20,7 @@ import {
   renderStartLaunchdUnavailable,
 } from "../lib/launchd-domain-preflight.js";
 import { mapRepairThrow } from "../lib/launchd-repair.js";
+import { HttpListenerOwnershipError } from "../lib/http-listener-owner.js";
 import { opsSocketPathRefusal } from "../lib/socket-path-limit.js";
 import { formatServingTreeLine, formatTreeAssessmentLines, type TreeAssessment } from "../lib/tree-divergence.js";
 import { execSync, spawn } from "node:child_process";
@@ -44,6 +45,7 @@ export type ServiceCli = {
   observeLaunchdManagement: (...args: any[]) => any;
   probeHealth: (...args: any[]) => any;
   readyOpsSocketPosture: (...args: any[]) => any;
+  readLaunchdJobPid: (label: string) => number | null;
   recordManagedStartSidecar: (...args: any[]) => any;
   resolveHarperBin: (...args: any[]) => any;
   resolveHttpBindHost: (...args: any[]) => any;
@@ -54,6 +56,7 @@ export type ServiceCli = {
   restartFlair: (...args: any[]) => any;
   removeStaleSidecarIfConfirmedDead: (...args: any[]) => any;
   stampEngineVersionIfRunning: (...args: any[]) => any;
+  verifyHttpListenerOwnershipAfterStart: (...args: any[]) => any;
   waitForHealth: (...args: any[]) => any;
   waitForProcessExit: (...args: any[]) => any;
   writeDaemonSidecar: (...args: any[]) => any;
@@ -211,8 +214,16 @@ function waitForHealth(...args: any[]): any {
   return cli.waitForHealth(...args);
 }
 
+function verifyHttpListenerOwnershipAfterStart(...args: any[]): any {
+  return cli.verifyHttpListenerOwnershipAfterStart(...args);
+}
+
 function recordManagedStartSidecar(...args: any[]): any {
   return cli.recordManagedStartSidecar(...args);
+}
+
+function readLaunchdJobPid(label: string): number | null {
+  return cli.readLaunchdJobPid(label);
 }
 
 function waitForProcessExit(...args: any[]): any {
@@ -599,6 +610,10 @@ program
             const recorded = await recordManagedStartSidecar(dataDir, port, label, {
               adminPass: process.env.HDB_ADMIN_PASSWORD ?? "",
             });
+            // flair#3324: when no identity sidecar was recorded, the launchd
+            // job's pid is the identity to check; a job that reports no pid
+            // passes null, which the check reports as unavailable.
+            await verifyHttpListenerOwnershipAfterStart(port, dataDir, recorded.recorded ? recorded.pid : readLaunchdJobPid(label));
             readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture on the freshly-created socket
             stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
             if (recorded.recorded) {
@@ -631,6 +646,9 @@ program
             }
             return;
           } catch (err: any) {
+            // A foreign HTTP holder is not a launchd failure to fall back from:
+            // a direct start would put a second Harper on the port.
+            if (err instanceof HttpListenerOwnershipError) throw err;
             // flair#2040: start directly below only when no job for this
             // instance could start underneath the direct process. A failed LOAD
             // is unloaded again and verified gone; a VALIDATION refusal loaded
@@ -677,13 +695,22 @@ program
     proc.unref();
 
     // Write the identity sidecar immediately after spawn (flair#1454 decision
-    // 3) — BEFORE waitForHealth, so startTimeMs stays within the ±2s tolerance
-    // of the process's real start time. `proc.pid` is the pid Harper writes to
-    // hdb.pid, since Harper runs in-process.
+    // 3); it binds only once hdb.pid names this pid and the kernel birth is
+    // readable. `proc.pid` is the pid Harper writes to hdb.pid, since Harper
+    // runs in-process.
     if (proc.pid) writeDaemonSidecar(dataDir, proc.pid, port);
 
     try {
-      await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+      try {
+        await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+      } finally {
+        // The final attempt runs when health rejects too; a publication failure
+        // must not mask the health error. It is skipped once Node has reported the child's exit.
+        if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
+          try { writeDaemonSidecar(dataDir, proc.pid, port); } catch { /* never mask a health error */ }
+        }
+      }
+      await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
       readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture on the freshly-created socket
       stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
       if (existsSync(skillSeedPendingPath(dataDir))) {
@@ -702,7 +729,9 @@ program
       } else {
         console.log(`✅ Flair started on port ${port}`);
       }
-    } catch {
+    } catch (err) {
+      // The owner check's error names the holder or the empty port; it is not a timeout.
+      if (err instanceof HttpListenerOwnershipError) throw err;
       console.error("❌ Flair failed to start within timeout. Check logs in " + join(dataDir, "harper.log"));
       process.exit(1);
     }

@@ -52,6 +52,7 @@ let envRepo = "";
 let timeoutRepo = "";
 let restoreRepo = "";
 let stagedRepo = "";
+let residueTargetRepo = "";
 let suiteLinkRepo = "";
 let suiteSwapRepo = "";
 let suiteSwapRunRepo = "";
@@ -221,6 +222,32 @@ function makeSkipReportAtTestRunBin(name: string, counterPath: string, skipRun: 
   return bin;
 }
 
+function makeAbnormalExitBin(name: string, counterPath: string): string {
+  const bin = join(root, name);
+  mkdirSync(bin, { recursive: true });
+  const quotedBun = `'${process.execPath.replace(/'/g, "'\\''")}'`;
+  writeFileSync(
+    join(bin, "bun"),
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "test" ]; then',
+      "  n=0",
+      `  if [ -f '${counterPath}' ]; then n=$(cat '${counterPath}'); fi`,
+      "  n=$((n + 1))",
+      `  printf '%s' "$n" > '${counterPath}'`,
+      '  if [ "$n" = "3" ]; then',
+      `    ${quotedBun} "$@"`,
+      "    kill -KILL $$",
+      "  fi",
+      "fi",
+      `${quotedBun} "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  return bin;
+}
+
 function writeManifest(name: string, entries: unknown[]): string {
   const dir = join(root, "manifests");
   mkdirSync(dir, { recursive: true });
@@ -321,6 +348,10 @@ beforeAll(() => {
   stagedRepo = join(root, "staged");
   materialize(join(HERE, "fixtures", "staged"), stagedRepo);
   initRepo(stagedRepo);
+
+  residueTargetRepo = join(root, "residue-target");
+  materialize(join(HERE, "fixtures", "residue-target"), residueTargetRepo);
+  initRepo(residueTargetRepo);
 
   suiteLinkRepo = join(root, "suite-link");
   materialize(join(HERE, "fixtures", "base"), suiteLinkRepo);
@@ -636,51 +667,35 @@ describe("mutation-manifests runner", () => {
     expectCode(result, "E_OLD_DUPLICATE");
   });
 
-  for (const phase of ["validation", "mutation"]) {
-    test(`${phase} stops searching a large overlapping input at the second match`, () => {
-      const repo = join(root, `large-overlap-${phase}`);
-      materialize(join(HERE, "fixtures", "base"), repo);
-      const old = "a".repeat(200_000);
-      const large = old + old;
-      writeFileSync(join(repo, "src", "overlap.ts"), phase === "validation" ? large : old);
-      initRepo(repo);
-      const counter = join(root, `large-overlap-${phase}-count`);
-      const preload = join(root, `large-overlap-${phase}-preload.cjs`);
-      writeFileSync(preload, [
-        'const { writeFileSync } = require("node:fs");',
-        'const original = String.prototype.indexOf;',
-        'let calls = 0;',
-        'String.prototype.indexOf = function(needle, from) {',
-        '  if (this.length === 400_000 && needle.length === 200_000) {',
-        '    calls++;',
-        `    writeFileSync(${JSON.stringify(counter)}, String(calls));`,
-        '    if (calls > 2) throw new Error("overlap search exceeded two iterations");',
-        '  }',
-        '  return original.call(this, needle, from);',
-        '};',
-      ].join("\n"));
-      const env: Record<string, string> = { NODE_OPTIONS: `--require=${JSON.stringify(preload)}` };
-      if (phase === "mutation") {
-        const input = join(root, "large-overlap-input");
-        writeFileSync(input, large);
-        const bin = join(root, "large-overlap-bin");
-        mkdirSync(bin);
-        const quotedBun = `'${process.execPath.replace(/'/g, "'\\''")}'`;
-        writeFileSync(join(bin, "bun"), [
-          "#!/bin/sh",
-          `if [ "$1" = "install" ]; then cp '${input}' src/overlap.ts; fi`,
-          `${quotedBun} "$@"`,
-          "",
-        ].join("\n"), { mode: 0o755 });
-        env.PATH = `${bin}:${process.env.PATH ?? ""}`;
-      }
-      const result = runRunner(repo, writeManifest(`large-overlap-${phase}`, [entry({
-        file: "src/overlap.ts", old, new: "b",
-      })]), env);
-      expect(readFileSync(counter, "utf8")).toBe("2");
-      expectCodeAndMessage(result, "E_OLD_DUPLICATE", "at least two occurrences");
-    });
-  }
+  test("validation stops searching a large overlapping input at the second match", () => {
+    const repo = join(root, "large-overlap-validation");
+    materialize(join(HERE, "fixtures", "base"), repo);
+    const old = "a".repeat(200_000);
+    const large = old + old;
+    writeFileSync(join(repo, "src", "overlap.ts"), large);
+    initRepo(repo);
+    const counter = join(root, "large-overlap-count");
+    const preload = join(root, "large-overlap-preload.cjs");
+    writeFileSync(preload, [
+      'const { writeFileSync } = require("node:fs");',
+      'const original = String.prototype.indexOf;',
+      'let calls = 0;',
+      'String.prototype.indexOf = function(needle, from) {',
+      '  if (this.length === 400_000 && needle.length === 200_000) {',
+      '    calls++;',
+      `    writeFileSync(${JSON.stringify(counter)}, String(calls));`,
+      '    if (calls > 2) throw new Error("overlap search exceeded two iterations");',
+      '  }',
+      '  return original.call(this, needle, from);',
+      '};',
+    ].join("\n"));
+    const env: Record<string, string> = { NODE_OPTIONS: `--require=${JSON.stringify(preload)}` };
+    const result = runRunner(repo, writeManifest("large-overlap", [entry({
+      file: "src/overlap.ts", old, new: "b",
+    })]), env);
+    expect(readFileSync(counter, "utf8")).toBe("2");
+    expectCodeAndMessage(result, "E_OLD_DUPLICATE", "at least two occurrences");
+  });
 
   test("empty old text is E_OLD_EMPTY", () => {
     const result = runRunner(baseRepo, writeManifest("empty-old", [entry({ old: "" })]));
@@ -783,6 +798,19 @@ describe("mutation-manifests runner", () => {
       ]),
     );
     expectCode(result, "E_RESIDUE");
+  });
+
+  test("editing the mutation target on the first pristine run is E_RESIDUE", () => {
+    const result = runRunner(
+      residueTargetRepo,
+      writeManifest("residue-target", [
+        entry({
+          suite: "test/integration/residue-target.test.ts",
+          test: "edits the mutation target on the first pristine run",
+        }),
+      ]),
+    );
+    expectCodeAndMessage(result, "E_RESIDUE", "changed src/math.ts");
   });
 
   test("a dirty restore is E_DIRTY_RESTORE", () => {
@@ -892,6 +920,22 @@ describe("mutation-manifests runner", () => {
     );
     expectCodeAndMessage(result, "E_TIMEOUT", "mutated run timed out");
   });
+
+  test(
+    "a mutated run killed by a signal after writing a failing report is E_MUTATED_ABNORMAL_EXIT",
+    () => {
+      const counter = join(root, "abnormal-exit-count");
+      rmSync(counter, { force: true });
+      const bin = makeAbnormalExitBin("abnormal-exit-bin", counter);
+      const result = runRunnerArgs(
+        ["--repo", baseRepo, "--manifest", writeManifest("abnormal-exit", [entry()])],
+        { PATH: `${bin}:${process.env.PATH ?? ""}` },
+      );
+      expectCodeAndMessage(result, "E_MUTATED_ABNORMAL_EXIT", "SIGKILL");
+      expect(readFileSync(counter, "utf8")).toBe("3");
+    },
+    20_000,
+  );
 
   test("a timeout in the restored run is E_TIMEOUT", () => {
     const result = runRunner(

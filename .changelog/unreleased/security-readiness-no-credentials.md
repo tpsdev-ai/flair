@@ -1,0 +1,1 @@
+- **Local `/Health` readiness polling sends no credentials.**

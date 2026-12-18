@@ -259,21 +259,24 @@ describe("flair#1454 — verifyIdentity", () => {
     })).toEqual({ kind: "verified", pid: 4242 });
   });
 
-  test("verified: start time within the ±2s tolerance is accepted", () => {
-    expect(verifyIdentity({
-      pidfilePid: 4242,
-      sidecar: sidecar(4242, 1_001_999),
-      readStartTime,
-    })).toEqual({ kind: "verified", pid: 4242 });
+  test("verified: both ±2000 ms boundaries are accepted", () => {
+    for (const delta of [-2000, 2000]) {
+      expect(verifyIdentity({
+        pidfilePid: 4242,
+        sidecar: sidecar(4242, 1_000_000 + delta),
+        readStartTime,
+      })).toEqual({ kind: "verified", pid: 4242 });
+    }
   });
 
-  test("unverified: start time outside the ±2s tolerance is rejected", () => {
-    const r = verifyIdentity({
-      pidfilePid: 4242,
-      sidecar: sidecar(4242, 1_002_001),
-      readStartTime,
-    });
-    expect(r.kind).toBe("unverified");
+  test("unverified: both ±2001 ms boundaries are rejected", () => {
+    for (const delta of [-2001, 2001]) {
+      expect(verifyIdentity({
+        pidfilePid: 4242,
+        sidecar: sidecar(4242, 1_000_000 + delta),
+        readStartTime,
+      }).kind).toBe("unverified");
+    }
   });
 
   test("unverified: pidfile pid does not match the sidecar pid", () => {
@@ -355,10 +358,10 @@ describe("flair#1454 — procStartTimeToEpochMs", () => {
 });
 
 describe("flair#1454 — parsePsLstart", () => {
-  test("parses `ps -o lstart=` output to epoch ms", () => {
+  test("parses UTC `ps -o lstart=` output to epoch ms", () => {
     const ms = parsePsLstart("Sat Aug 29 15:03:22 2026");
     expect(Number.isFinite(ms)).toBe(true);
-    expect(ms).toBe(Date.parse("Sat Aug 29 15:03:22 2026"));
+    expect(ms).toBe(Date.UTC(2026, 7, 29, 15, 3, 22));
   });
 
   test("empty output is null, not NaN", () => {
@@ -369,23 +372,13 @@ describe("flair#1454 — parsePsLstart", () => {
     expect(parsePsLstart("not a date")).toBeNull();
   });
 
-  // flair#1454 darwin-gated: ps -o lstart= has 1s granularity — the worst-case
-  // rounding is <1000ms. The ±2000ms tolerance in verifyIdentity must absorb it
-  // even when the sidecar was written up to ~1s after spawn.
-  //
-  // What this tests: on a real darwin ps call, parsePsLstart produces a
-  // non-null, plausible epoch for the current process; AND calling it twice in
-  // quick succession (< 1100ms apart) gives values within ±2s of each other —
-  // the same tolerance window verifyIdentity uses. The two-call delta is the
-  // right comparison: it mirrors “sidecar written at t, ps read at t+skew”,
-  // and it does NOT depend on Date.now() vs process.start (which grows without
-  // bound for long-lived test processes).
+  // ps has whole-second granularity; identity verification allows ±2s.
   test.skipIf(process.platform !== "darwin")(
     "(darwin) ps -o lstart= 1s-granularity round-trip is within the ±2s tolerance used by verifyIdentity",
     () => {
       const { execFileSync } = require("node:child_process");
       const psArgs = ["-o", "lstart=", "-p", String(process.pid)];
-      const psEnv = { ...process.env, LC_ALL: "C" };
+      const psEnv = { ...process.env, LC_ALL: "C", TZ: "UTC" };
 
       const raw1 = execFileSync("ps", psArgs, { encoding: "utf-8", env: psEnv, timeout: 2000 }) as string;
       const ms1 = parsePsLstart(raw1);
@@ -397,10 +390,6 @@ describe("flair#1454 — parsePsLstart", () => {
       expect(ms1 as number).toBeGreaterThan(EPOCH_2020);
       expect(ms1 as number).toBeLessThanOrEqual(Date.now());
 
-      // Two reads of the same (still-running) process must agree within ±2s.
-      // This is the same window verifyIdentity uses for sidecar vs live start:
-      // if two ps calls within a test agree, a sidecar written at spawn-time
-      // and a ps read at stop-time will too (the 1s floor rounding is stable).
       const raw2 = execFileSync("ps", psArgs, { encoding: "utf-8", env: psEnv, timeout: 2000 }) as string;
       const ms2 = parsePsLstart(raw2);
       expect(ms2).not.toBeNull();

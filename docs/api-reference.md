@@ -441,7 +441,7 @@ client-writable even if a client sends them. Full comments live in
 | `agentId` | ID PK | One row per agent |
 | `lastHeartbeatAt` | BigInt | Unix ms; refreshed every heartbeat |
 | `currentTask` | String | Free text; verified-agent read only |
-| `activity` | String | `coding` \| `reviewing` \| `planning` \| `debugging` \| `idle` |
+| `activity` | String | `coding` \| `reviewing` \| `planning` \| `debugging` \| `waiting` \| `idle`. To renew a pending wait, send `waiting` again. It decays like any activity — fresh for the activity-freshness window, then reads `idle` with `lastActivity` kept. |
 | `activityUpdatedAt` | BigInt | When activity/task were asserted |
 | `flairVersion` | String | Serving `@tpsdev-ai/flair` version. Null when redacted or never stamped — see below. |
 | `harperVersion` | String | Serving Harper version. Same redaction. Also null when the server could not resolve Harper's version. |

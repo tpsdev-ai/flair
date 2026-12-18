@@ -1,0 +1,1 @@
+- **HealthDetail streams Memory rows instead of holding them all.** The stats pass projects the fields it reads and counts per model, latest write and per-agent totals in that one pass; it keeps no full Memory records or embeddings. Timestamps that do not parse to a finite time are ignored for the latest-write fields.

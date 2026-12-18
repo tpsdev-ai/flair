@@ -94,7 +94,7 @@ test("one unavailable sample is retried and the start becomes ready", async () =
       return url === urls.opsURL ? Response.json(schema) : Response.json({ ok: true });
     },
   });
-  expect(probes).toBe(2);
+  expect(probes).toBe(3);
   expect(paths).toEqual(["/", "/HealthDetail"]);
 });
 
@@ -142,7 +142,7 @@ test("a route-phase unavailable sample is retried even when HealthDetail already
       return url === urls.opsURL ? Response.json(schema) : Response.json({ ok: true });
     },
   });
-  expect(probes).toBe(3);
+  expect(probes).toBe(4);
   expect(paths).toEqual(["/", "/HealthDetail", "/HealthDetail"]);
 });
 

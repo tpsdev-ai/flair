@@ -1,0 +1,1 @@
+- **Memory rejects writes and deletes through attribute addresses.** A request to `/Memory/x.meta` can no longer change or delete row `x`. Memory also rejects attribute addresses in `supersedes` references.

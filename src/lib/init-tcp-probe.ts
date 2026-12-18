@@ -1,7 +1,19 @@
 import { createConnection } from "node:net";
+import type { ListenerDial } from "./http-listener-owner.js";
+
+/**
+ * The address a readiness probe dials for a configured bind host: a wildcard
+ * is reached on IPv4 loopback; any other accepted host is dialled as given.
+ * The owner check uses the same answer, so it checks exactly the address
+ * readiness dialled.
+ */
+export function readinessDial(bindHost: string): ListenerDial {
+  const host = ["0.0.0.0", "::", "0:0:0:0:0:0:0:0"].includes(bindHost) ? "127.0.0.1" : bindHost;
+  return { address: host, family: host.includes(":") ? 6 : 4 };
+}
 
 export async function localPortState(port: number, bindHost: string, connect = createConnection): Promise<"listening" | "free" | "unknown"> {
-  const host = ["0.0.0.0", "::", "0:0:0:0:0:0:0:0"].includes(bindHost) ? "127.0.0.1" : bindHost;
+  const host = readinessDial(bindHost).address;
   const configured = await tcpPortState(port, host, connect);
   if (host === "127.0.0.1") return configured;
   const loopback = await tcpPortState(port, "127.0.0.1", connect);

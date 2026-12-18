@@ -16,7 +16,7 @@
 //   META ROUND-TRIP (Kern's slice-2 ruling, settled here): a journal row
 //     written via the REAL capture-path shape (buildJournalRow → PUT
 //     /Memory/<id>, exactly what flair-continuity-capture sends) persists its
-//     undeclared `meta` {seq, processUUID, sessionId, hook} through Harper,
+//     `meta` {seq, processUUID, sessionId, hook} through Harper,
 //     read back BY ID and VIA SEARCH (the resume path's
 //     /Memory/search_by_conditions shape). Also: the PUT path stamps the
 //     ephemeral TTL (the put()-path expiresAt fix this slice ships — without

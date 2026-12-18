@@ -1,7 +1,7 @@
 // Regression guard: SemanticSearch with NEITHER `q` NOR `queryEmbedding` (the
 // "list everything in my scope" call — e.g. browse-by-agentId/tag/subject with
-// no search text) must return the full scoped listing REGARDLESS of the
-// FLAIR_HYBRID_RETRIEVAL flag.
+// no search text) must return the full scoped listing when
+// FLAIR_RETRIEVAL_MODE=hybrid.
 //
 // Found while preparing to activate the BM25 + union-RRF hybrid path
 // (FLAIR-BM25-HYBRID-RETRIEVAL): resources/SemanticSearch.ts's hybrid branch
@@ -49,10 +49,10 @@ const agent = mkAgent("hybrid-noq-listing");
 const LIVE_ID = "hybrid-noq-live";
 const ARCHIVED_ID = "hybrid-noq-archived";
 
-describe("SemanticSearch no-q/no-embedding listing (hybrid flag ON — regression guard)", () => {
+describe("SemanticSearch no-q/no-embedding listing (FLAIR_RETRIEVAL_MODE=hybrid — regression guard)", () => {
   beforeAll(async () => {
     harper = await startHarper({
-      serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid", FLAIR_HYBRID_RETRIEVAL: "true" },
+      serverEnv: { FLAIR_RETRIEVAL_MODE: "hybrid" },
     });
 
     const res = await adminOp(harper, {

@@ -302,6 +302,27 @@ async function waitForHttp(url: string, timeoutMs: number): Promise<void> {
   throw new Error(`no response from ${url} within ${timeoutMs}ms (${last})`);
 }
 
+/** Version in the repository manifest. */
+function componentVersion(): string {
+  const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf-8")) as { version?: unknown };
+  if (typeof pkg.version !== "string" || pkg.version.length === 0) {
+    throw new Error("component package.json has no version");
+  }
+  return pkg.version;
+}
+
+async function waitForSidecar(sb: Sandbox, pid: number, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let last = "absent";
+  while (Date.now() < deadline) {
+    const sidecar = readSidecar(sb.dataDir);
+    if (sidecar.kind === "present" && sidecar.pid === pid) return;
+    last = sidecar.kind === "present" ? `pid ${sidecar.pid}` : sidecar.kind;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  throw new Error(`flair-daemon.json did not name pid ${pid} within ${timeoutMs}ms (${last})`);
+}
+
 // Returns the socket's stat once it exists, so a caller reads its mode from this one stat.
 async function waitForSocket(path: string, timeoutMs: number): Promise<Stats> {
   const deadline = Date.now() + timeoutMs;
@@ -840,23 +861,17 @@ async function directSpawnDetached(sb: Sandbox): Promise<number> {
   proc.unref();
   sb.direct = proc;
   if (!proc.pid) throw new Error("direct spawn produced no pid");
-  // flair writes a flair#1454 identity sidecar whenever IT starts Harper
-  // directly (`flair start`/`flair init`); this spawn bypasses flair, so write
-  // a production-shaped sidecar immediately after spawn, before the health
-  // wait, as service.ts does. Without it, doctor can self-heal only with a
-  // safe data dir, a live pidfile PID, flair-identified /Health, and no known
-  // port-owner or worktree mismatch (unavailable evidence is permitted).
-  // If self-heal does not fire here, doctor refuses to adopt with "no identity
-  // sidecar" — the observed signature (flair#2130).
-  writeDirectSidecar(sb, proc.pid);
+  // Expect the direct spawn to publish before doctor can reconstruct a missing sidecar.
+  // Without either, adoption can fail with "no identity sidecar" (flair#2130).
   await waitForHttp(sb.httpURL, 60_000);
+  await waitForSidecar(sb, proc.pid, 60_000);
   const listenerPids = [...new Set(listeningPids(sb.httpPort))].sort((a, b) => a - b);
   expect(listenerPids, "the HTTP port's listener PID set must be exactly the direct-spawned PID before doctor --fix").toEqual([proc.pid]);
   assertDirectSidecar(sb, proc.pid);
   return proc.pid;
 }
 
-/** A production-shaped flair#1454 sidecar for the fixture's direct spawn. */
+/** A production-shaped flair#1454 sidecar for a fixture process. */
 function writeDirectSidecar(sb: Sandbox, pid: number, startTimeMs = Date.now()): void {
   const sidecar = {
     pid,
@@ -870,16 +885,19 @@ function writeDirectSidecar(sb: Sandbox, pid: number, startTimeMs = Date.now()):
   chmodSync(join(sb.dataDir, "flair-daemon.json"), 0o600);
 }
 
-/** Pin the sidecar before doctor can reconstruct one from a missing file. */
+/** Assert the process-published sidecar identifies the direct spawn. */
 function assertDirectSidecar(sb: Sandbox, spawnedPid: number): void {
   const sidecarPath = join(sb.dataDir, "flair-daemon.json");
   const sidecar = readSidecar(sb.dataDir);
-  expect(sidecar, "direct spawn must write its own sidecar before doctor --fix").toMatchObject({
+  expect(sidecar, "the direct spawn must publish its own sidecar before doctor --fix").toMatchObject({
     kind: "present",
     pid: spawnedPid,
     port: sb.httpPort,
-    flairVersion: "test",
+    flairVersion: componentVersion(),
   });
+  const startTimeMs = readProcessStartTimeMs(spawnedPid);
+  expect(startTimeMs, "the spawned process's start time must be readable").not.toBeNull();
+  expect(sidecar.kind === "present" ? sidecar.startTimeMs : null, "the sidecar must record the spawned process's start time").toBe(startTimeMs);
   expect(statSync(sidecarPath).mode & 0o777, "direct sidecar must be 0600").toBe(0o600);
   expect(verifyIdentity({
     pidfilePid: readPidFile(sb.dataDir),

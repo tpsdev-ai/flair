@@ -268,32 +268,44 @@ export class HealthDetail extends Resource {
     const isAdmin: boolean = auth.kind === "internal" || (auth.kind === "agent" && auth.isAdmin);
     stats.caller = { agentId: callerAgent ?? null, isAdmin };
 
-    let memoriesList: any[] = [];
     // Per-agent split of the expired-but-unarchived count, filled from the same
     // single Memory scan below — not a second table read (flair#2231).
     const expiredAgentCounts = new Map<string, number>();
+    // Per-agent Memory aggregates, keyed in first-appearance order of the same
+    // scan, so `unregisteredMemoryAuthors` keeps the order it had when built
+    // row by row.
+    type MemoryAggregate = {
+      memoryCount: number;
+      hashFallback: number;
+      writes24h: number;
+      lastWriteAt: string | null;
+      usageCount: number;
+    };
+    const memoryAgentAggregates = new Map<string, MemoryAggregate>();
 
     // ── Memory stats ──
     try {
-      for await (const m of db.flair.Memory.search({})) {
-        memoriesList.push(m);
-      }
+      // One streaming pass, projecting only the fields these stats read. The
+      // pass keeps no full Memory records or embeddings, so a large embedded
+      // corpus does not keep its vectors alive here.
       // Per-model counts: "hash-512d" is the hash-fallback marker; any other
       // value (or missing value) is a real embedding. Multiple distinct
       // non-hash models means mixed vector spaces — cross-space searches
       // return garbage unless reconciled via `flair reembed`.
       const modelCounts: Record<string, number> = {};
-      for (const m of memoriesList) {
-        const model = m.embeddingModel || "hash-512d";
-        modelCounts[model] = (modelCounts[model] ?? 0) + 1;
-      }
-      const hashFallback = modelCounts["hash-512d"] ?? 0;
-      const withEmbeddings = memoriesList.length - hashFallback;
-      const realModels = Object.keys(modelCounts).filter((k) => k !== "hash-512d");
       const byDurability = { permanent: 0, persistent: 0, standard: 0, ephemeral: 0 } as Record<string, number>;
+      let total = 0;
       let archived = 0;
       let expired = 0;
-      for (const m of memoriesList) {
+      let latestWrite: string | undefined;
+      let latestWriteMs = -Infinity;
+      const cutoff24h = nowMs - 24 * 3600 * 1000;
+      for await (const m of db.flair.Memory.search({
+        select: ["embeddingModel", "agentId", "createdAt", "validTo", "durability", "archived", "usageCount"],
+      })) {
+        total++;
+        const model = m.embeddingModel || "hash-512d";
+        modelCounts[model] = (modelCounts[model] ?? 0) + 1;
         const d = (m.durability ?? "standard") as string;
         if (d in byDurability) byDurability[d]++;
         if (m.archived) archived++;
@@ -302,9 +314,33 @@ export class HealthDetail extends Resource {
           const owner = typeof m.agentId === "string" ? m.agentId : "";
           expiredAgentCounts.set(owner, (expiredAgentCounts.get(owner) ?? 0) + 1);
         }
+        const ts = m.createdAt ? new Date(m.createdAt).getTime() : NaN;
+        if (Number.isFinite(ts) && (latestWrite === undefined || ts > latestWriteMs)) {
+          latestWrite = m.createdAt;
+          latestWriteMs = ts;
+        }
+        if (m.agentId) {
+          let row = memoryAgentAggregates.get(m.agentId);
+          if (!row) {
+            row = { memoryCount: 0, hashFallback: 0, writes24h: 0, lastWriteAt: null, usageCount: 0 };
+            memoryAgentAggregates.set(m.agentId, row);
+          }
+          row.memoryCount++;
+          row.usageCount += (m.usageCount ?? 0);
+          if (!m.embeddingModel || m.embeddingModel === "hash-512d") row.hashFallback++;
+          if (Number.isFinite(ts)) {
+            if (ts >= cutoff24h) row.writes24h++;
+            if (!row.lastWriteAt || ts > new Date(row.lastWriteAt).getTime()) {
+              row.lastWriteAt = m.createdAt;
+            }
+          }
+        }
       }
+      const hashFallback = modelCounts["hash-512d"] ?? 0;
+      const withEmbeddings = total - hashFallback;
+      const realModels = Object.keys(modelCounts).filter((k) => k !== "hash-512d");
       stats.memories = {
-        total: memoriesList.length,
+        total,
         withEmbeddings,
         hashFallback,
         modelCounts,
@@ -312,20 +348,15 @@ export class HealthDetail extends Resource {
         archived,
         expired,
       };
-      if (memoriesList.length > 0) {
-        const sorted = memoriesList
-          .filter((m: any) => m.createdAt)
-          .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        if (sorted[0]) stats.lastWrite = sorted[0].createdAt;
-      }
+      if (total > 0 && latestWrite !== undefined) stats.lastWrite = latestWrite;
       // Hash-fallback coverage — tiered by percentage. Thresholds are
       // first-pass defaults; Kern's review on ops-n4n may tune them.
-      if (memoriesList.length > 0) {
-        const pct = Math.round((hashFallback / memoriesList.length) * 100);
+      if (total > 0) {
+        const pct = Math.round((hashFallback / total) * 100);
         if (pct >= 10) {
           warnings.push({
             level: "warn",
-            message: `${hashFallback}/${memoriesList.length} (${pct}%) memories are hash-fallback — run: flair reembed --stale-only --dry-run`,
+            message: `${hashFallback}/${total} (${pct}%) memories are hash-fallback — run: flair reembed --stale-only --dry-run`,
           });
         }
       }
@@ -360,9 +391,7 @@ export class HealthDetail extends Resource {
         lastWriteAt: string | null;
         // Slice 1b (flair-quality-slice1b): sum of Memory.usageCount across an
         // agent's memories — the citation-rate signal `flair quality` needs.
-        // `memoriesList` (below) comes from `db.flair.Memory.search({})` with
-        // NO `select` projection, so it's already full records; usageCount
-        // rides along for free — no new query, no new field to project.
+        // The Memory scan above projects usageCount, so the sum needs no query.
         usageCount: number;
       };
       const blank = (id: string): AgentRow => ({
@@ -379,28 +408,23 @@ export class HealthDetail extends Resource {
         if (a.id) perAgentMap.set(a.id, blank(a.id));
       }
       const unregisteredMap = new Map<string, AgentRow>();
-      const cutoff24h = nowMs - 24 * 3600 * 1000;
       // Only a completed Memory scan yields counts. A scan that threw part-way
-      // leaves a partial `memoriesList`; counting it would report partial
-      // numbers as facts, so the loop is skipped and every row below reports
-      // its Memory-derived values as unknown.
+      // leaves partial aggregates; counting them would report partial numbers
+      // as facts, so the loop is skipped and every row below reports its
+      // Memory-derived values as unknown.
       if (memoryScanComplete) {
-        for (const m of memoriesList) {
-          if (!m.agentId) continue;
-          const known = perAgentMap.get(m.agentId);
-          const row = known ?? unregisteredMap.get(m.agentId) ?? blank(m.agentId);
-          row.memoryCount++;
-          row.usageCount += (m.usageCount ?? 0);
-          if (!m.embeddingModel || m.embeddingModel === "hash-512d") row.hashFallback++;
-          if (m.createdAt) {
-            const ts = new Date(m.createdAt).getTime();
-            if (ts >= cutoff24h) row.writes24h++;
-            if (!row.lastWriteAt || ts > new Date(row.lastWriteAt).getTime()) {
-              row.lastWriteAt = m.createdAt;
-            }
+        for (const [agentId, agg] of memoryAgentAggregates) {
+          const known = perAgentMap.get(agentId);
+          const row = known ?? unregisteredMap.get(agentId) ?? blank(agentId);
+          row.memoryCount += agg.memoryCount;
+          row.usageCount += agg.usageCount;
+          row.hashFallback += agg.hashFallback;
+          row.writes24h += agg.writes24h;
+          if (agg.lastWriteAt && (!row.lastWriteAt || new Date(agg.lastWriteAt).getTime() > new Date(row.lastWriteAt).getTime())) {
+            row.lastWriteAt = agg.lastWriteAt;
           }
-          if (known) perAgentMap.set(m.agentId, row);
-          else unregisteredMap.set(m.agentId, row);
+          if (known) perAgentMap.set(agentId, row);
+          else unregisteredMap.set(agentId, row);
         }
       }
       const agentIds = Array.from(perAgentMap.keys());
@@ -1037,3 +1061,7 @@ export class HealthDetail extends Resource {
     return stats;
   }
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(Health, HealthDetail);

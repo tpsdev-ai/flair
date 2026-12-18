@@ -48,11 +48,7 @@ jobs:
         with:
           node-version: "22"
 
-      - uses: socketdev/action@ba6de6cc0565af1f42295590380973573297e31f # v1.3.2
-
-        with:
-
-          mode: firewall-free
+      - uses: ./.github/actions/socket-firewall
 
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -101,6 +97,11 @@ jobs:
           esac
           echo "Harper Docker image tracks the npm dep: harperfast/harper:$TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Harper image
+        uses: ./.github/actions/harper-image
+        with:
+          tag: ${{ steps.harper-image.outputs.tag }}
 
       - name: Start Flair (ephemeral Harper + Flair components)
         env:
