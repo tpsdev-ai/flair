@@ -4,7 +4,7 @@
  * "Must login" for one that does not. Several current-policy cases pin these
  * answers where Harper refuses before any resource handler runs.
  *
- * Cited source, harper 5.4.5 (package `harper`, the version installed here;
+ * Cited source, harper 5.4.6 (package `harper`, the version installed here;
  * test/unit/harper-access-refusal.test.ts fails when the installed version
  * changes or a cited range no longer contains its pinned text):
  *   - dist/resources/Resource.js:778-816: with a permission check requested,
@@ -28,7 +28,7 @@
  */
 export const HARPER_ACCESS_REFUSAL_SOURCE = {
   package: "harper",
-  version: "5.4.5",
+  version: "5.4.6",
   ranges: [
     { file: "dist/resources/Resource.js", from: 778, to: 816, contains: ["if (checkPermission) {", "throw new hdbError_ts_1.AccessViolation(context.user);", "return runAction(data);"] },
     { file: "dist/utility/errors/hdbError.js", from: 319, to: 329, contains: ["class AccessViolation extends Violation {", "super('Unauthorized access to resource');", "this.statusCode = 403;", "super('Must login');", "this.statusCode = 401;"] },
@@ -52,7 +52,7 @@ export const harperLoginRefusal = (path: string): string =>
 /**
  * The same refusal on the stream routes.
  *
- * MQTT PUBLISH, harper 5.4.5:
+ * MQTT PUBLISH, harper 5.4.6:
  *   - dist/server/DurableSubscriptionsSession.js:900-922: a session's PUBLISH
  *     requests a permission check (`context.authorize = true`) and calls the
  *     topic's resource: `put` for a retained PUBLISH with a payload, `delete`
@@ -67,7 +67,7 @@ export const harperLoginRefusal = (path: string): string =>
  *     information enabled and sets no Maximum Packet Size, so the PUBACK
  *     includes the AccessViolation message bounded by `boundedReasonString`.
  *
- * Server-sent events, harper 5.4.5:
+ * Server-sent events, harper 5.4.6:
  *   - dist/server/REST.js:298-299: when the parsed Accept value equals
  *     `text/event-stream`, Harper dispatches the request as CONNECT, a read
  *     action, so allowRead decides it.
@@ -77,7 +77,7 @@ export const harperLoginRefusal = (path: string): string =>
  */
 export const HARPER_STREAM_REFUSAL_SOURCE = {
   package: "harper",
-  version: "5.4.5",
+  version: "5.4.6",
   ranges: [
     { file: "dist/server/DurableSubscriptionsSession.js", from: 900, to: 922, contains: ["async function publishMessage(message, data, context) {", "context.authorize = true;", ": resource.put(target, message.data, context)", ": resource.publish(target, message.data, context);"] },
     { file: "dist/resources/Resource.js", from: 220, to: 220, contains: ["type: 'update', method: 'put'"] },

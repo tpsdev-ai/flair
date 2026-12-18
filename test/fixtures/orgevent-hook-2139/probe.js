@@ -2,7 +2,7 @@ import { OrgEvent } from "./OrgEvent.js";
 
 // Test-only verbs bypass OrgEvent's guards and never write a row.
 //
-// The observation is kept in module scope: Harper 5.4.5 persists a property
+// The observation is kept in module scope: Harper 5.4.6 persists a property
 // assigned to the resource instance into the addressed row, which would break
 // the integration test's unchanged-row assertion.
 let promised;

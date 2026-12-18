@@ -47,7 +47,7 @@ describe("ordinary DELETE pointer compensation commit guard", () => {
     txn.timestamp = 1;
     txn.retries = 0;
     // With its timestamp preselected, the 5.3.6 fixture could reuse `txn` as the
-    // handle. This fixture supplies the native clock accessors needed by 5.4.5.
+    // handle. This fixture supplies the native clock accessors needed by 5.4.6.
     const nativeTxn = { getTimestamp: () => txn.timestamp, setTimestamp: (value: number) => { txn.timestamp = value; } };
     const save = DatabaseTransaction.prototype.save as any;
     const reads = spyOn(guard.store, "getEntry");

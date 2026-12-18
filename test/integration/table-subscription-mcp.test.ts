@@ -20,7 +20,7 @@
 //     the list advertises and on a committed Memory row's resource; the test's
 //     probe (test/fixtures/table-subscription-mcp/probe.js), which wraps each
 //     guarded table's subscribe(), logs the policy's 401 for each of those
-//     calls (Harper 5.4.5 itself does not log it), and no response carries a
+//     calls (Harper 5.4.6 itself does not log it), and no response carries a
 //     marker row's content;
 //   - a marker row committed to every one of those tables afterwards reaches
 //     neither session's SSE stream as a notification or as row content.

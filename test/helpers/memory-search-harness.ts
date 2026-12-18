@@ -300,7 +300,7 @@ function mhsSearch(query?: any) {
 }
 export class BaseMemoryHostSource {
   static primaryStore = {
-    // Harper 5.4.5 needs a populated `rootStore` for
+    // Harper 5.4.6 needs a populated `rootStore` for
     // `originClosedFloor.registryFor`. The 5.3.6 fixture could omit it.
     rootStore: {
       databaseName: "flair", path: "/tmp/flair-memory-harness",

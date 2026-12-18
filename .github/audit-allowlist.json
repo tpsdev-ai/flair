@@ -93,7 +93,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/flair -> harper -> validate.js",
-      "reason": "An npm install of flair resolves validate.js 0.13.1 at node_modules/harper/node_modules/validate.js, bundled by harper 5.4.5. No fixed release exists: npm's latest validate.js is 0.13.1 (published 2019-06-15), inside the affected range (<=0.13.1).",
+      "reason": "An npm install of flair resolves validate.js 0.13.1 at node_modules/harper/node_modules/validate.js, bundled by harper 5.4.6. No fixed release exists: npm's latest validate.js is 0.13.1 (published 2019-06-15), inside the affected range (<=0.13.1).",
       "added": "2026-07-27",
       "expires": "2027-01-16",
       "removeWhen": "validate.js publishes a fixed release AND harper picks it up, or flair stops depending on harper. The gate flags the first half automatically."
@@ -2508,7 +2508,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> semver",
-      "reason": "Added 2026-12-16. harper declares semver exactly 7.8.5 (not a range) in harper 5.3.6, the version flair pins, and in every later release on npm through 5.4.5 (2026-12-13), including 5.3.7, and harper 5.3.6 lists semver in its bundleDependencies. Harper 5.3.6 bundles semver 7.8.5 in its own node_modules; the npm consumer install audited by CI and flair's Bun development install both retain that copy alongside flair's own 7.8.6. flair's root override cannot move a bundled copy, and bun audit does not report it (npm does). A fixed release (7.8.6) exists and flair's own copy and bun.lock take it; only harper's bundled pin keeps 7.8.5.",
+      "reason": "Added 2026-12-16. harper declares semver exactly 7.8.5 (not a range) in every release flair has pinned since 5.3.6, through 5.4.6 (2026-12-18), and harper 5.4.6 lists semver in its bundleDependencies. Harper 5.4.6 bundles semver 7.8.5 in its own node_modules; the npm consumer install audited by CI and flair's Bun development install both retain that copy alongside flair's own 7.8.6. flair's root override cannot move a bundled copy, and bun audit does not report it (npm does). A fixed release (7.8.6) exists and flair's own copy and bun.lock take it; only harper's bundled pin keeps 7.8.5.",
       "added": "2026-12-16",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose dependency on semver resolves 7.8.6 or later in an npm install of flair; or flair stops depending on harper."
