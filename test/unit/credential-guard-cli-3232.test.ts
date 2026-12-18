@@ -47,7 +47,7 @@ afterEach(async () => {
  * replaces the /HealthDetail body and `other` the body of every other route. A request to
  * `rejectSignatureOn` gets the 401 `unknown_agent` answer Flair gives a signature it cannot verify.
  */
-async function foreign(opts: { host?: string; port?: number; detail?: unknown; other?: unknown; rejectSignatureOn?: string } = {}): Promise<Foreign> {
+async function foreign(opts: { host?: string; port?: number; detail?: unknown; other?: unknown; rejectSignatureOn?: string; federationPeersStatus?: number } = {}): Promise<Foreign> {
   const host = opts.host ?? "127.0.0.1";
   const requests: Foreign["requests"] = [];
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -55,6 +55,11 @@ async function foreign(opts: { host?: string; port?: number; detail?: unknown; o
     req.on("end", () => {
       const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
       requests.push({ method: req.method ?? "", path, scheme: (req.headers.authorization ?? "").split(" ")[0] });
+      if (path === "/FederationPeers" && opts.federationPeersStatus !== undefined) {
+        res.writeHead(opts.federationPeersStatus, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: `status_${opts.federationPeersStatus}` }));
+        return;
+      }
       if (path === opts.rejectSignatureOn) {
         res.writeHead(401, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "unknown_agent" }));
@@ -106,8 +111,8 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-async function harperShaped(ports: { httpPort?: number; opsPort?: number } = {}): Promise<HarperShapedInstance> {
-  const instance = await startHarperShapedInstance(tempDir("flair-3232-1b-instance-"), ports);
+async function harperShaped(ports: { httpPort?: number; opsPort?: number } = {}, upstream?: string): Promise<HarperShapedInstance> {
+  const instance = await startHarperShapedInstance(tempDir("flair-3232-1b-instance-"), ports, upstream);
   stops.push(instance.stop);
   return instance;
 }
@@ -236,9 +241,9 @@ describe("api(): the alternate configured port gets its own guard", () => {
 });
 
 /** A Harper-shaped instance whose ops port is not its HTTP port minus one, so only an explicit ops port or bind names it. */
-async function harperShapedApart(): Promise<HarperShapedInstance> {
+async function harperShapedApart(upstream?: string): Promise<HarperShapedInstance> {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const instance = await harperShaped();
+    const instance = await harperShaped({}, upstream);
     if (instance.opsPort !== instance.httpPort - 1) return instance;
   }
   throw new Error("five Harper-shaped instances in a row had adjacent ports");
@@ -497,6 +502,50 @@ describe("the launchd credential check pairs the HTTP port with the ops bind its
     expect(result.kind === "refused" && result.detail).toContain("its ops bind (OPERATIONSAPI_NETWORK_PORT) is not a port or host:port");
     expect(existsSync(join(dir, "admin-pass"))).toBe(false);
     expect(instance.requests()).toEqual([]);
+  }, 30_000);
+
+  test("init's plist writer and doctor's credential step: HTTP 503 reports unverified without 'Run flair init', HTTP 401 and 403 report rejected", async () => {
+    for (const [status, expectedKind] of [[503, "unverified"], [401, "rejected"], [403, "rejected"]] as const) {
+      const upstream = await foreign({ federationPeersStatus: status });
+      const instance = await harperShapedApart(upstream.baseUrl);
+      const dir = tempDir(`flair-3326-launchd-${status}-`);
+      const opts = writerOptions(dir, instance.httpPort, `127.0.0.1:${instance.opsPort}`);
+      const writeResult = await writeInitLaunchdPlist(opts);
+      expect(writeResult.kind).toBe("refused");
+      const writeDetail = (writeResult as { detail: string }).detail;
+      expect(existsSync(opts.plistPath)).toBe(false);
+      expect(existsSync(join(dir, "admin-pass"))).toBe(false);
+      expect(writeDetail).toContain(`HTTP ${status}`);
+      if (expectedKind === "unverified") {
+        expect(writeDetail).toContain("could not verify the admin credential");
+        expect(writeDetail).not.toContain("Run 'flair init'");
+      } else {
+        expect(writeDetail).toContain("does not authenticate");
+        expect(writeDetail).toContain("Run 'flair init'");
+      }
+
+      const homeDir = home();
+      process.env.HOME = homeDir;
+      process.env.FLAIR_ADMIN_PASS = "stub-pass";
+      const repairPlistPath = join(homeDir, "flair.plist");
+      const repairResult = await materializeRepairAdminPass(
+        instance.httpPort,
+        { operationsApi: { network: { port: `127.0.0.1:${instance.opsPort}` } } },
+        repairPlistPath,
+      );
+      expect(repairResult).toMatchObject({ kind: "refused", reason: "missing-credential" });
+      const repairDetail = (repairResult as { detail: string }).detail;
+      expect(existsSync(repairPlistPath)).toBe(false);
+      expect(existsSync(join(homeDir, ".flair", "admin-pass"))).toBe(false);
+      expect(repairDetail).toContain(`HTTP ${status}`);
+      if (expectedKind === "unverified") {
+        expect(repairDetail).toContain("could not verify the credential");
+        expect(repairDetail).not.toContain("Run 'flair init'");
+      } else {
+        expect(repairDetail).toContain("does not authenticate");
+        expect(repairDetail).toContain("Run 'flair init'");
+      }
+    }
   }, 30_000);
 });
 
