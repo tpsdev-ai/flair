@@ -1,22 +1,28 @@
 #!/usr/bin/env node
 /**
- * Remove a search trace after its capture window has ended (flair#3405).
+ * Remove a search trace (flair#3405). The command can end an active capture.
  *
- * The script removes the switch, waits until the trace directory stops
- * changing, validates every immediate child, unlinks the children and removes
- * the directory. It records the deletion in
+ * It removes the switch first, then waits until two consecutive samples of
+ * the trace directory match, validates every immediate child, unlinks the
+ * children and removes the directory. It records the deletion in
  * `<dataDir>/search-trace-deletions.jsonl`, outside the trace directory.
  *
- * A child that is a link, a directory or an unknown name is refused and named,
- * and nothing is deleted. A trace directory that is a link is refused.
+ * A validation refusal removes no trace child in that pass; a later pass can
+ * refuse after earlier passes deleted children. A child that is a symbolic
+ * link, a directory or an unknown name is refused and named. A symbolic link
+ * at the trace directory is refused.
  *
  * node scripts/search-trace-delete.mjs <data-dir>
  *
  * Exit 0 when the trace is removed or was absent, or 2 for a usage or input
- * error. The journal never holds query text, qh values, ids or key bytes.
+ * error. The journal never holds query text, query hashes (`qh`), ids or key
+ * bytes; it does hold git build commits.
  */
 import {
   closeSync,
+  constants,
+  fchmodSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   openSync,
@@ -36,6 +42,8 @@ export const DELETION_JOURNAL = "search-trace-deletions.jsonl";
 const KEY_FILE = "hmac-key";
 const LINE_FILE = /^\d+-\d+\.jsonl$/;
 const QUERY_FILE = /^\d+-\d+\.query\.jsonl$/;
+const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
+const JOURNAL_SCHEMA_VERSION = 1;
 const DEFAULT_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
 const GRACE_INTERVAL_MS = 250;
 const GRACE_MAX_MS = 30_000;
@@ -54,12 +62,13 @@ function refuse(code, path, message) {
 }
 
 function kindOf(stats) {
+  if (stats.isFile()) return "a regular file";
   if (stats.isDirectory()) return "a directory";
   if (stats.isFIFO()) return "a named pipe";
   if (stats.isSocket()) return "a socket";
   if (stats.isBlockDevice()) return "a block device";
   if (stats.isCharacterDevice()) return "a character device";
-  return "not a regular file";
+  return "an unsupported file type";
 }
 
 /** lstat, with ENOENT as a definite "absent" and every other failure thrown. */
@@ -70,6 +79,96 @@ function lstatOrNull(path) {
     if (err?.code === "ENOENT") return null;
     throw err;
   }
+}
+
+/** Counts and metadata only: no line, query entry or key byte is copied out. */
+function summarizeEntries(entries) {
+  const counts = { files: entries.length, bytes: 0, lines: 0, queryEntries: 0, markers: 0 };
+  const schemaVersions = new Set();
+  const buildCommits = new Set();
+  let capMarker = false;
+  for (const entry of entries) {
+    counts.bytes += entry.size;
+    if (entry.kind === "key") continue;
+    const text = readFileSync(entry.path, "utf8");
+    const rows = text.split("\n");
+    if (text.endsWith("\n")) rows.pop();
+    for (const row of rows) {
+      if (row.trim() === "") continue;
+      if (entry.kind === "query") {
+        // Query records hold text and `qh`; none of it is copied out.
+        counts.queryEntries += 1;
+        continue;
+      }
+      counts.lines += 1;
+      let parsed;
+      try {
+        parsed = JSON.parse(row);
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      if (typeof parsed.kind === "string") {
+        counts.markers += 1;
+        if (parsed.kind === "cap") capMarker = true;
+      }
+      // Build metadata comes only from a writer line record of the known
+      // schema version with a commit in the writer's own format.
+      if (parsed.schemaVersion !== JOURNAL_SCHEMA_VERSION) continue;
+      schemaVersions.add(parsed.schemaVersion);
+      if (typeof parsed.buildCommit === "string" && COMMIT_PATTERN.test(parsed.buildCommit)) {
+        buildCommits.add(parsed.buildCommit);
+      }
+    }
+  }
+  return {
+    counts,
+    schemaVersions: [...schemaVersions].sort((a, b) => a - b),
+    buildCommits: [...buildCommits].sort(),
+    capMarker,
+  };
+}
+
+function emptySummary() {
+  return {
+    counts: { files: 0, bytes: 0, lines: 0, queryEntries: 0, markers: 0 },
+    schemaVersions: [],
+    buildCommits: [],
+    capMarker: false,
+  };
+}
+
+/** Add one pass's inventory to the deletion accounting for the run. */
+function addSummary(total, pass) {
+  for (const key of Object.keys(total.counts)) total.counts[key] += pass.counts[key];
+  for (const version of pass.schemaVersions) {
+    if (!total.schemaVersions.includes(version)) total.schemaVersions.push(version);
+  }
+  total.schemaVersions.sort((a, b) => a - b);
+  for (const commit of pass.buildCommits) {
+    if (!total.buildCommits.includes(commit)) total.buildCommits.push(commit);
+  }
+  total.buildCommits.sort();
+  if (pass.capMarker) total.capMarker = true;
+}
+
+/** Same parser as the trace writer: decimal digits with a positive value. */
+function positiveIntegerSetting(env, name, fallback) {
+  const text = env[name] ?? "";
+  if (!/^[0-9]+$/.test(text)) return fallback;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+function totalThreshold(env) {
+  return positiveIntegerSetting(env, "FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES", DEFAULT_TOTAL_BYTES);
+}
+
+/** `cap` and `total` are recorded only when observed; otherwise `unknown`. */
+function deletionReason(summary, threshold) {
+  if (summary.capMarker) return "cap";
+  if (summary.counts.bytes >= threshold) return "total";
+  return "unknown";
 }
 
 function removeSwitch(switchPath) {
@@ -102,6 +201,10 @@ function sleep(ms) {
 }
 
 /** Entry names plus every child's mtime and ctime; null while a child vanishes. */
+export function _sampleDirectoryForTests(dirPath) {
+  return sampleDirectory(dirPath);
+}
+
 function sampleDirectory(dirPath) {
   let names;
   try {
@@ -124,22 +227,23 @@ function sampleDirectory(dirPath) {
   return parts.join("\u0001");
 }
 
-/** Wait until two consecutive samples are identical, within a fixed bound. */
+/** Wait until two consecutive samples are identical, within a monotonic bound. */
 async function waitForStable(dirPath, intervalMs, maxMs, onSample) {
-  const deadline = Date.now() + maxMs;
+  const deadline = process.hrtime.bigint() + BigInt(maxMs) * 1_000_000n;
   let previous = sampleDirectory(dirPath);
   let samples = 1;
   onSample?.({ count: samples, stable: false });
   if (previous === "absent") return { samples, absent: true };
   while (true) {
-    if (Date.now() >= deadline) {
+    if (process.hrtime.bigint() >= deadline) {
       throw refuse(
         "TRACE_DID_NOT_SETTLE",
         dirPath,
         `the trace directory did not settle within ${maxMs} ms`,
       );
     }
-    await sleep(intervalMs);
+    const remainingMs = Number((deadline - process.hrtime.bigint()) / 1_000_000n);
+    await sleep(Math.max(1, Math.min(intervalMs, remainingMs)));
     const current = sampleDirectory(dirPath);
     samples += 1;
     if (current === "absent") {
@@ -148,7 +252,16 @@ async function waitForStable(dirPath, intervalMs, maxMs, onSample) {
     }
     const stable = current !== null && current === previous;
     onSample?.({ count: samples, stable });
-    if (stable) return { samples, absent: false };
+    if (stable) {
+      if (process.hrtime.bigint() > deadline) {
+        throw refuse(
+          "TRACE_DID_NOT_SETTLE",
+          dirPath,
+          `the trace directory did not settle within ${maxMs} ms`,
+        );
+      }
+      return { samples, absent: false };
+    }
     previous = current;
   }
 }
@@ -202,63 +315,118 @@ function validateEntries(dirPath, uid) {
   return entries;
 }
 
-/** Counts and metadata only: no line, query entry or key byte is copied out. */
-function summarizeEntries(entries) {
-  const counts = { files: entries.length, bytes: 0, lines: 0, queryEntries: 0, markers: 0 };
-  const schemaVersions = new Set();
-  const buildCommits = new Set();
-  let capMarker = false;
-  for (const entry of entries) {
-    counts.bytes += entry.size;
-    if (entry.kind === "key") continue;
-    const text = readFileSync(entry.path, "utf8");
-    const rows = text.split("\n");
-    if (text.endsWith("\n")) rows.pop();
-    for (const row of rows) {
-      if (row.trim() === "") continue;
-      if (entry.kind === "query") counts.queryEntries += 1;
-      else counts.lines += 1;
-      let parsed;
-      try {
-        parsed = JSON.parse(row);
-      } catch {
-        continue;
-      }
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-      if (typeof parsed.kind === "string") {
-        counts.markers += 1;
-        if (parsed.kind === "cap") capMarker = true;
-      }
-      if (Number.isSafeInteger(parsed.schemaVersion)) schemaVersions.add(parsed.schemaVersion);
-      if (typeof parsed.buildCommit === "string") buildCommits.add(parsed.buildCommit);
-    }
-  }
-  return {
-    counts,
-    schemaVersions: [...schemaVersions].sort((a, b) => a - b),
-    buildCommits: [...buildCommits].sort(),
-    capMarker,
-  };
-}
-
-function totalThreshold(env) {
-  const raw = env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES;
-  if (typeof raw === "string" && /^[1-9][0-9]*$/.test(raw)) {
-    const value = Number(raw);
-    if (Number.isSafeInteger(value)) return value;
-  }
-  return DEFAULT_TOTAL_BYTES;
-}
-
-function appendJournal(journalPath, entry) {
-  const existing = lstatOrNull(journalPath);
-  if (existing !== null && !existing.isFile()) {
+function assertJournalDescriptor(fd, journalPath) {
+  const stats = fstatSync(fd);
+  if (!stats.isFile()) {
     throw refuse("JOURNAL_NOT_REGULAR_FILE", journalPath, "the deletion journal is not a regular file");
   }
-  const fd = openSync(journalPath, "a", 0o600);
+  if (stats.uid !== process.getuid()) {
+    throw refuse("JOURNAL_OWNER", journalPath, "the deletion journal is not owned by the process user");
+  }
+  if ((stats.mode & 0o077) !== 0) {
+    throw refuse("JOURNAL_PERMISSIONS", journalPath, "the deletion journal has group or other permission bits");
+  }
+  if (stats.nlink !== 1) {
+    throw refuse("JOURNAL_LINKS", journalPath, `the deletion journal has ${stats.nlink} links; expected exactly one`);
+  }
+}
+
+/** Read and validate the journal; a partial last line is refused, not repaired. */
+function readJournal(journalPath) {
+  const stats = lstatOrNull(journalPath);
+  if (stats === null) return { exists: false, entries: [] };
+  if (stats.isSymbolicLink()) {
+    throw refuse("JOURNAL_IS_LINK", journalPath, "the deletion journal is a symbolic link");
+  }
+  if (!stats.isFile()) {
+    throw refuse("JOURNAL_NOT_REGULAR_FILE", journalPath, "the deletion journal is not a regular file");
+  }
+  if (stats.uid !== process.getuid()) {
+    throw refuse("JOURNAL_OWNER", journalPath, "the deletion journal is not owned by the process user");
+  }
+  if ((stats.mode & 0o077) !== 0) {
+    throw refuse("JOURNAL_PERMISSIONS", journalPath, "the deletion journal has group or other permission bits");
+  }
+  if (stats.nlink !== 1) {
+    throw refuse("JOURNAL_LINKS", journalPath, `the deletion journal has ${stats.nlink} links; expected exactly one`);
+  }
+  let text;
   try {
-    writeSync(fd, `${JSON.stringify(entry)}\n`);
-    fsyncSync(fd);
+    text = readFileSync(journalPath, "utf8");
+  } catch (err) {
+    throw refuse("JOURNAL_UNREADABLE", journalPath, `cannot read the deletion journal: ${err.message}`);
+  }
+  if (text.length > 0 && !text.endsWith("\n")) {
+    throw refuse(
+      "JOURNAL_INTERRUPTED_APPEND",
+      journalPath,
+      "the last deletion journal entry is incomplete (no trailing newline)",
+    );
+  }
+  const entries = [];
+  for (const line of text.split("\n")) {
+    if (line === "") continue;
+    try {
+      entries.push(JSON.parse(line));
+    } catch {
+      throw refuse("JOURNAL_MALFORMED", journalPath, "the deletion journal holds a line that is not JSON");
+    }
+  }
+  return { exists: true, entries };
+}
+
+/** Append one entry completely, sync it, and refuse an unsafe existing journal. */
+function appendJournal(journalPath, entry, io) {
+  const write = io?.write ?? writeSync;
+  const sync = io?.sync ?? fsyncSync;
+  const created = lstatOrNull(journalPath) === null;
+  let fd;
+  try {
+    fd = openSync(
+      journalPath,
+      constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
+      0o600,
+    );
+  } catch (err) {
+    if (err?.code === "ELOOP") {
+      throw refuse("JOURNAL_IS_LINK", journalPath, "the deletion journal is a symbolic link");
+    }
+    throw refuse("JOURNAL_OPEN_FAILED", journalPath, `cannot open the deletion journal: ${err.message}`);
+  }
+  try {
+    assertJournalDescriptor(fd, journalPath);
+    if (created) fchmodSync(fd, 0o600);
+    const bytes = Buffer.from(`${JSON.stringify(entry)}\n`, "utf8");
+    let offset = 0;
+    while (offset < bytes.length) {
+      let written;
+      try {
+        written = write(fd, bytes, offset, bytes.length - offset);
+      } catch (err) {
+        throw refuse(
+          "JOURNAL_WRITE_FAILED",
+          journalPath,
+          `cannot write the ${entry.status} entry: ${err.message}`,
+        );
+      }
+      if (!Number.isSafeInteger(written) || written <= 0) {
+        throw refuse(
+          "JOURNAL_WRITE_FAILED",
+          journalPath,
+          `the ${entry.status} entry was not written completely`,
+        );
+      }
+      offset += written;
+    }
+    try {
+      sync(fd);
+    } catch (err) {
+      throw refuse(
+        "JOURNAL_SYNC_FAILED",
+        journalPath,
+        `cannot sync the ${entry.status} entry: ${err.message}`,
+      );
+    }
   } finally {
     closeSync(fd);
   }
@@ -275,16 +443,73 @@ function removeEntries(entries, beforeUnlink) {
   }
 }
 
+/** Record a completion that a crash lost, when the trace directory is gone. */
+function reconcileLostCompletion(journalPath, state, dirPath, io) {
+  if (!state.exists) return null;
+  const last = state.entries[state.entries.length - 1];
+  if (!last || last.status !== "pending" || typeof last.startedAt !== "string") return null;
+  const already = state.entries.some(
+    (entry) => entry.status === "completed" && entry.startedAt === last.startedAt,
+  );
+  if (already) return null;
+  if (lstatOrNull(dirPath) !== null) return null;
+  const reason = last.reason === "cap" || last.reason === "total" ? last.reason : "unknown";
+  appendJournal(
+    journalPath,
+    {
+      schemaVersion: JOURNAL_SCHEMA_VERSION,
+      status: "completed",
+      reconciled: true,
+      startedAt: last.startedAt,
+      completedAt: new Date().toISOString(),
+      switchRemoved: last.switchRemoved === true,
+      reason,
+      capMarker: last.capMarker === true,
+      totalThresholdBytes: last.totalThresholdBytes ?? totalThreshold(process.env),
+      counts: last.counts ?? emptySummary().counts,
+      schemaVersions: Array.isArray(last.schemaVersions) ? last.schemaVersions : [],
+      buildCommits: Array.isArray(last.buildCommits) ? last.buildCommits : [],
+    },
+    io,
+  );
+  return { reason };
+}
+
 export async function deleteSearchTrace(options) {
   const dataDir = resolve(options.dataDir);
   const hooks = options.hooks ?? {};
+  const io = options.journalIo;
   const switchPath = join(dataDir, SEARCH_TRACE_SWITCH);
   const dirPath = join(dataDir, SEARCH_TRACE_DIR);
+  const journal = join(dataDir, DELETION_JOURNAL);
+
+  const journalState = readJournal(journal);
+  const reconciled = reconcileLostCompletion(journal, journalState, dirPath, io);
+  if (reconciled !== null) {
+    return {
+      removed: false,
+      samples: 0,
+      passes: 0,
+      reason: reconciled.reason,
+      journal,
+      reconciled: true,
+      switchRemoved: false,
+    };
+  }
+
   const removedSwitch = removeSwitch(switchPath);
   hooks.afterSwitchRemoved?.({ switchPath, removed: removedSwitch });
 
   if (traceDirectoryState(dirPath) === null) {
-    return { removed: false, samples: 0, passes: 0, reason: null, journal: null };
+    return {
+      removed: false,
+      samples: 0,
+      passes: 0,
+      reason: null,
+      journal: null,
+      reconciled: false,
+      switchRemoved: removedSwitch,
+    };
   }
 
   const grace = await waitForStable(
@@ -294,36 +519,52 @@ export async function deleteSearchTrace(options) {
     hooks.onSample,
   );
   if (grace.absent) {
-    return { removed: false, samples: grace.samples, passes: 0, reason: null, journal: null };
+    return {
+      removed: false,
+      samples: grace.samples,
+      passes: 0,
+      reason: null,
+      journal: null,
+      reconciled: false,
+      switchRemoved: removedSwitch,
+    };
   }
 
   const uid = process.getuid();
-  let entries = validateEntries(dirPath, uid);
-  if (entries === null) {
-    return { removed: false, samples: grace.samples, passes: 0, reason: null, journal: null };
-  }
-
-  const startedAt = new Date().toISOString();
-  const summary = summarizeEntries(entries);
-  const reason = summary.capMarker
-    ? "cap"
-    : summary.counts.bytes >= totalThreshold(process.env)
-      ? "total"
-      : "time";
-  const journal = join(dataDir, DELETION_JOURNAL);
-  appendJournal(journal, {
-    schemaVersion: 1,
-    status: "pending",
-    startedAt,
-    reason,
-    counts: summary.counts,
-    schemaVersions: summary.schemaVersions,
-    buildCommits: summary.buildCommits,
-  });
-
   const maxPasses = options.maxPasses ?? MAX_PASSES;
+  const threshold = totalThreshold(process.env);
+  const startedAt = new Date().toISOString();
+  const accounting = emptySummary();
+  let wrotePending = false;
   let pass = 0;
+
   while (true) {
+    // The directory is re-checked before every pass, retries included.
+    traceDirectoryState(dirPath);
+    const entries = validateEntries(dirPath, uid);
+    if (entries === null) break;
+    const summary = summarizeEntries(entries);
+    if (!wrotePending) {
+      appendJournal(
+        journal,
+        {
+          schemaVersion: JOURNAL_SCHEMA_VERSION,
+          status: "pending",
+          startedAt,
+          switchRemoved: removedSwitch,
+          reason: deletionReason(summary, threshold),
+          capMarker: summary.capMarker,
+          totalThresholdBytes: threshold,
+          counts: summary.counts,
+          schemaVersions: summary.schemaVersions,
+          buildCommits: summary.buildCommits,
+        },
+        io,
+      );
+      wrotePending = true;
+      hooks.afterPending?.({ journal });
+    }
+    addSummary(accounting, summary);
     removeEntries(entries, hooks.beforeUnlink);
     let removed = false;
     try {
@@ -343,20 +584,47 @@ export async function deleteSearchTrace(options) {
       );
     }
     pass += 1;
-    entries = validateEntries(dirPath, uid) ?? [];
   }
 
-  appendJournal(journal, {
-    schemaVersion: 1,
-    status: "completed",
-    startedAt,
-    completedAt: new Date().toISOString(),
+  if (!wrotePending) {
+    return {
+      removed: false,
+      samples: grace.samples,
+      passes: pass,
+      reason: null,
+      journal: null,
+      reconciled: false,
+      switchRemoved: removedSwitch,
+    };
+  }
+
+  const reason = deletionReason(accounting, threshold);
+  appendJournal(
+    journal,
+    {
+      schemaVersion: JOURNAL_SCHEMA_VERSION,
+      status: "completed",
+      startedAt,
+      completedAt: new Date().toISOString(),
+      switchRemoved: removedSwitch,
+      reason,
+      capMarker: accounting.capMarker,
+      totalThresholdBytes: threshold,
+      counts: accounting.counts,
+      schemaVersions: accounting.schemaVersions,
+      buildCommits: accounting.buildCommits,
+    },
+    io,
+  );
+  return {
+    removed: true,
+    samples: grace.samples,
+    passes: pass,
     reason,
-    counts: summary.counts,
-    schemaVersions: summary.schemaVersions,
-    buildCommits: summary.buildCommits,
-  });
-  return { removed: true, samples: grace.samples, passes: pass, reason, journal };
+    journal,
+    reconciled: false,
+    switchRemoved: removedSwitch,
+  };
 }
 
 export async function main(argv) {
@@ -366,8 +634,15 @@ export async function main(argv) {
   }
   try {
     const result = await deleteSearchTrace({ dataDir: argv[0] });
-    if (result.removed) process.stdout.write(`search-trace-delete: removed ${resolve(argv[0], SEARCH_TRACE_DIR)}\n`);
-    else process.stdout.write(`search-trace-delete: no trace directory in ${resolve(argv[0])}\n`);
+    if (result.reconciled) {
+      process.stdout.write(
+        `search-trace-delete: recorded the missing completion in ${result.journal}\n`,
+      );
+    } else if (result.removed) {
+      process.stdout.write(`search-trace-delete: removed ${resolve(argv[0], SEARCH_TRACE_DIR)}\n`);
+    } else {
+      process.stdout.write(`search-trace-delete: no trace directory in ${resolve(argv[0])}\n`);
+    }
     return 0;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

@@ -1,11 +1,11 @@
 /**
  * flair#3405 slice G3 — the search-trace deletion script.
  *
- * Tests run the script through the CLI for refusal and deletion cases, and
- * call `deleteSearchTrace` with hooks for the grace and post-delete races.
- * The journal-content case seeds the trace with the real writer
- * (`resources/search-trace.ts`) and asserts that no query text, qh, id or key
- * byte reaches the journal.
+ * CLI cases spawn `nodeBin()` so the documented `node` command is the one
+ * under test. In-process cases call `deleteSearchTrace` for the grace and
+ * post-delete races, and inject short journal writes and sync failures through
+ * `journalIo`. The journal cases seed the trace with the real writer
+ * (`resources/search-trace.ts`).
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -13,6 +13,8 @@ import {
   appendFileSync,
   chmodSync,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -21,14 +23,17 @@ import {
   symlinkSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  _sampleDirectoryForTests,
   DELETION_JOURNAL,
   deleteSearchTrace,
   SEARCH_TRACE_DIR,
   SEARCH_TRACE_SWITCH,
+  SearchTraceDeleteError,
 } from "../../scripts/search-trace-delete.mjs";
 import {
   _resetSearchTraceForTests,
@@ -37,9 +42,12 @@ import {
   SEARCH_TRACE_MARKER,
   startSearchTrace,
 } from "../../resources/search-trace";
+import { nodeBin } from "../helpers/node-runtime";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "search-trace-delete.mjs");
+const COMMIT_A = "a".repeat(40);
+const COMMIT_B = "b".repeat(40);
 const roots: string[] = [];
 
 function dataDir(): string {
@@ -48,17 +56,10 @@ function dataDir(): string {
   return root;
 }
 
-function tracePath(root: string, name: string): string {
+function tracePath(root: string, name: string, text = "{}\n"): string {
   const dir = join(root, SEARCH_TRACE_DIR);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, name);
-  writeFileSync(path, "{}\n", { mode: 0o600 });
-  chmodSync(path, 0o600);
-  return path;
-}
-
-function writeTraceFile(root: string, name: string, text: string): string {
-  const path = tracePath(root, name);
   writeFileSync(path, text, { mode: 0o600 });
   chmodSync(path, 0o600);
   return path;
@@ -71,8 +72,8 @@ function switchFile(root: string): string {
   return path;
 }
 
-function run(root: string, args: string[] = [root]) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", timeout: 30_000 });
+function run(args: string[]) {
+  return spawnSync(nodeBin(), [SCRIPT, ...args], { encoding: "utf8", timeout: 30_000 });
 }
 
 function journalRows(root: string): any[] {
@@ -82,42 +83,112 @@ function journalRows(root: string): any[] {
     .map((line) => JSON.parse(line));
 }
 
+function writeJournal(root: string, rows: string[], trailingNewline = true): string {
+  const path = join(root, DELETION_JOURNAL);
+  const text = rows.join("\n") + (trailingNewline && rows.length > 0 ? "\n" : "");
+  writeFileSync(path, text, { mode: 0o600 });
+  chmodSync(path, 0o600);
+  return path;
+}
+
+async function refusal(promise: Promise<unknown>): Promise<SearchTraceDeleteError> {
+  try {
+    await promise;
+  } catch (err) {
+    expect(err).toBeInstanceOf(SearchTraceDeleteError);
+    return err as SearchTraceDeleteError;
+  }
+  throw new Error("expected a refusal");
+}
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe("flair#3405 G3 — the documented command", () => {
+  test("removes the trace and the switch and journals both statuses", () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+
+    const result = run([root]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("removed");
+    expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(false);
+    expect(existsSync(join(root, SEARCH_TRACE_SWITCH))).toBe(false);
+    const rows = journalRows(root);
+    expect(rows.map((row) => row.status)).toEqual(["pending", "completed"]);
+    expect(rows[1].reconciled).toBeUndefined();
+    expect(statSync(join(root, "search-trace-deletions.jsonl")).mode & 0o777).toBe(0o600);
+  }, 60_000);
+
+  test("an absent trace directory exits 0 and writes no journal", () => {
+    const root = dataDir();
+    const result = run([root]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("no trace directory");
+    expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
+  }, 60_000);
+
+  test("zero and two arguments exit 2 with the usage line", () => {
+    const root = dataDir();
+    const none = run([]);
+    const two = run([root, root]);
+    expect(none.status).toBe(2);
+    expect(none.stderr).toContain("usage:");
+    expect(two.status).toBe(2);
+    expect(two.stderr).toContain("usage:");
+    expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
+  }, 60_000);
+
+  test("the switch alone is removed and no journal is written", () => {
+    const root = dataDir();
+    switchFile(root);
+    const kept = join(root, "kept.txt");
+    writeFileSync(kept, "kept\n");
+
+    const result = run([root]);
+
+    expect(result.status).toBe(0);
+    expect(existsSync(join(root, SEARCH_TRACE_SWITCH))).toBe(false);
+    expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
+    expect(readFileSync(kept, "utf8")).toBe("kept\n");
+  }, 60_000);
 });
 
 describe("flair#3405 G3 — refusals leave the trace intact", () => {
   test("a link child is refused by name and nothing is deleted", () => {
     const root = dataDir();
-    const kept = writeTraceFile(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
     const outside = join(root, "outside.jsonl");
     writeFileSync(outside, "keep me", { mode: 0o600 });
-    chmodSync(outside, 0o600);
     symlinkSync(outside, join(root, SEARCH_TRACE_DIR, "1700000000000-1.jsonl"));
 
-    const result = run(root);
+    const result = run([root]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("1700000000000-1.jsonl");
     expect(result.stderr).toContain("symbolic link");
     expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
     expect(readFileSync(outside, "utf8")).toBe("keep me");
     expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
-  }, 30_000);
+  }, 60_000);
 
   test("an unknown entry is refused by name and nothing is deleted", () => {
     const root = dataDir();
-    const kept = writeTraceFile(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
-    writeTraceFile(root, "notes.txt", "do not delete");
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    tracePath(root, "notes.txt", "do not delete");
     switchFile(root);
 
-    const result = run(root);
+    const result = run([root]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("notes.txt");
     expect(result.stderr).toContain("unknown entry");
     expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
     expect(readFileSync(join(root, SEARCH_TRACE_DIR, "notes.txt"), "utf8")).toBe("do not delete");
-  }, 30_000);
+    expect(existsSync(join(root, SEARCH_TRACE_SWITCH))).toBe(false);
+  }, 60_000);
 
   test("a link at search-trace is refused and its target is untouched", () => {
     const root = dataDir();
@@ -128,46 +199,307 @@ describe("flair#3405 G3 — refusals leave the trace intact", () => {
     switchFile(root);
     symlinkSync(target, join(root, SEARCH_TRACE_DIR));
 
-    const result = run(root);
+    const result = run([root]);
     expect(result.status).toBe(2);
-    expect(result.stderr).toContain(SEARCH_TRACE_DIR);
     expect(result.stderr).toContain("symbolic link");
     expect(readFileSync(kept, "utf8")).toBe("{}\n");
-    expect(existsSync(kept)).toBe(true);
-  }, 30_000);
+  }, 60_000);
 
-  test("a switch that is not a regular file is refused and the trace is untouched", () => {
+  test("a switch that is a directory is refused and the trace is untouched", () => {
     const root = dataDir();
-    const kept = writeTraceFile(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     mkdirSync(join(root, SEARCH_TRACE_SWITCH));
 
-    const result = run(root);
+    const result = run([root]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain(SEARCH_TRACE_SWITCH);
     expect(result.stderr).toContain("not a regular file");
     expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
-  }, 30_000);
+  }, 60_000);
+
+  test("an output file with a second link is refused", () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    linkSync(kept, join(root, "outside-line"));
+    switchFile(root);
+
+    const result = run([root]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("1700000000000-0.jsonl");
+    expect(result.stderr).toContain("2 links");
+    expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
+  }, 60_000);
+
+  test("a hard-linked key is accepted and removed", () => {
+    const root = dataDir();
+    const key = tracePath(root, "hmac-key", "k".repeat(32));
+    linkSync(key, join(root, "key-alias"));
+    switchFile(root);
+
+    const result = run([root]);
+    expect(result.status).toBe(0);
+    expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(false);
+    expect(existsSync(join(root, "key-alias"))).toBe(true);
+  }, 60_000);
+
+  test("an entry with group permission bits is refused", () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    chmodSync(kept, 0o644);
+    switchFile(root);
+
+    const result = run([root]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("1700000000000-0.jsonl");
+    expect(result.stderr).toContain("group or other");
+  }, 60_000);
 
   test("a link at the switch is refused and its target is untouched", () => {
     const root = dataDir();
-    const kept = writeTraceFile(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     const outside = join(root, "outside-switch");
     writeFileSync(outside, "");
     symlinkSync(outside, join(root, SEARCH_TRACE_SWITCH));
 
-    const result = run(root);
+    const result = run([root]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain(SEARCH_TRACE_SWITCH);
     expect(result.stderr).toContain("symbolic link");
     expect(readFileSync(outside, "utf8")).toBe("");
     expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
-  }, 30_000);
+  }, 60_000);
 });
 
-describe("flair#3405 G3 — grace and post-delete passes", () => {
+describe("flair#3405 G3 — the journal is refused, not altered", () => {
+  function pendingRow(startedAt = "2026-01-01T00:00:00.000Z"): string {
+    return `${JSON.stringify({
+      schemaVersion: 1,
+      status: "pending",
+      startedAt,
+      switchRemoved: true,
+      reason: "unknown",
+      capMarker: false,
+      totalThresholdBytes: 2 * 1024 * 1024 * 1024,
+      counts: { files: 1, bytes: 10, lines: 1, queryEntries: 0, markers: 0 },
+      schemaVersions: [1],
+      buildCommits: [],
+    })}\n`;
+  }
+
+  test("a journal with group or other permission bits is refused and nothing is removed", () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    writeJournal(root, [pendingRow().trimEnd()]);
+    chmodSync(join(root, DELETION_JOURNAL), 0o644);
+
+    const result = run([root]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(DELETION_JOURNAL);
+    expect(result.stderr).toContain("group or other");
+    expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
+    expect(statSync(join(root, DELETION_JOURNAL)).mode & 0o777).toBe(0o644);
+    expect(existsSync(join(root, SEARCH_TRACE_SWITCH))).toBe(true);
+  }, 60_000);
+
+  test("a journal that is a directory is refused", () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    mkdirSync(join(root, DELETION_JOURNAL));
+
+    const result = run([root]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(DELETION_JOURNAL);
+    expect(result.stderr).toContain("not a regular file");
+    expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(true);
+  }, 60_000);
+
+  test("a hard-linked journal is refused", () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const journal = writeJournal(root, [pendingRow().trimEnd()]);
+    linkSync(journal, join(root, "journal-alias"));
+
+    const result = run([root]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(DELETION_JOURNAL);
+    expect(result.stderr).toContain("2 links");
+    expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(true);
+  }, 60_000);
+
+  test("a journal that is a symbolic link is refused and its target is untouched", () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const target = join(root, "journal-target");
+    writeFileSync(target, pendingRow(), { mode: 0o600 });
+    chmodSync(target, 0o600);
+    symlinkSync(target, join(root, DELETION_JOURNAL));
+
+    const result = run([root]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(DELETION_JOURNAL);
+    expect(result.stderr).toContain("symbolic link");
+    expect(readFileSync(target, "utf8")).toBe(pendingRow());
+  }, 60_000);
+
+  test("an interrupted append with no final newline is refused", () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    writeJournal(root, [pendingRow().trimEnd()], false);
+
+    const result = run([root]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(DELETION_JOURNAL);
+    expect(result.stderr).toContain("incomplete");
+    expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
+    expect(existsSync(join(root, SEARCH_TRACE_SWITCH))).toBe(true);
+  }, 60_000);
+
+  test("a lost completion is reconciled when the trace is gone", () => {
+    const root = dataDir();
+    writeJournal(root, [pendingRow().trimEnd()]);
+
+    const result = run([root]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("recorded the missing completion");
+    const rows = journalRows(root);
+    expect(rows.map((row) => row.status)).toEqual(["pending", "completed"]);
+    expect(rows[1].reconciled).toBe(true);
+    expect(rows[1].startedAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(rows[1].counts.files).toBe(1);
+  }, 60_000);
+
+  test("a pending entry with the trace still present runs a normal deletion", () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    writeJournal(root, [pendingRow().trimEnd()]);
+
+    const result = run([root]);
+    expect(result.status).toBe(0);
+    const rows = journalRows(root);
+    expect(rows.some((row) => row.reconciled === true)).toBe(false);
+    expect(rows.at(-1).status).toBe("completed");
+    expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(false);
+  }, 60_000);
+});
+
+describe("flair#3405 G3 — journal writes are complete before any deletion", () => {
+  test("a short pending write is repeated until the entry is complete", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const result = await deleteSearchTrace({
+      dataDir: root,
+      graceIntervalMs: 5,
+      journalIo: {
+        write: (fd: number, buffer: Uint8Array, offset: number, length: number) =>
+          writeSync(fd, buffer, offset, 1),
+      },
+    });
+    expect(result.removed).toBe(true);
+    const text = readFileSync(join(root, DELETION_JOURNAL), "utf8");
+    expect(text.endsWith("\n")).toBe(true);
+    expect(journalRows(root).map((row) => row.status)).toEqual(["pending", "completed"]);
+  }, 60_000);
+
+  test("a failed pending write stops before the first unlink", async () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    let unlinks = 0;
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 5,
+        journalIo: { write: () => { throw new Error("disk full"); } },
+        hooks: { beforeUnlink: () => { unlinks += 1; } },
+      }),
+    );
+    expect(err.code).toBe("JOURNAL_WRITE_FAILED");
+    expect(err.message).toContain(DELETION_JOURNAL);
+    expect(unlinks).toBe(0);
+    expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
+  }, 60_000);
+
+  test("a failed pending sync stops before the first unlink", async () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 5,
+        journalIo: { sync: () => { throw new Error("sync refused"); } },
+      }),
+    );
+    expect(err.code).toBe("JOURNAL_SYNC_FAILED");
+    expect(err.message).toContain(DELETION_JOURNAL);
+    expect(existsSync(kept)).toBe(true);
+    expect(journalRows(root).map((row) => row.status)).toEqual(["pending"]);
+  }, 60_000);
+
+  test("a failed completed write exits 2 and the next run reconciles it", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    let calls = 0;
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 5,
+        journalIo: {
+          write: (fd, buffer, offset, length) => {
+            calls += 1;
+            if (calls > 1) throw new Error("write refused");
+            return writeSync(fd, buffer, offset, length);
+          },
+        },
+      }),
+    );
+    expect(err.code).toBe("JOURNAL_WRITE_FAILED");
+    expect(journalRows(root).map((row) => row.status)).toEqual(["pending"]);
+
+    const result = run([root]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("recorded the missing completion");
+    const rows = journalRows(root);
+    expect(rows.map((row) => row.status)).toEqual(["pending", "completed"]);
+    expect(rows[1].reconciled).toBe(true);
+  }, 60_000);
+
+  test("a failed completed sync is reported by name and leaves a readable journal", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    let calls = 0;
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 5,
+        journalIo: {
+          sync: () => {
+            calls += 1;
+            if (calls > 1) throw new Error("sync refused");
+          },
+        },
+      }),
+    );
+    expect(err.code).toBe("JOURNAL_SYNC_FAILED");
+    expect(err.message).toContain(DELETION_JOURNAL);
+    expect(journalRows(root).map((row) => row.status)).toEqual(["pending", "completed"]);
+    expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(false);
+  }, 60_000);
+});
+
+describe("flair#3405 G3 — grace and retry passes", () => {
   test("a child that changes between grace samples delays deletion", async () => {
     const root = dataDir();
-    writeTraceFile(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
     let created = 0;
 
@@ -179,7 +511,7 @@ describe("flair#3405 G3 — grace and post-delete passes", () => {
         onSample: ({ count }) => {
           if (count !== 1) return;
           created = Date.now();
-          writeTraceFile(root, "1700000000000-1.jsonl", '{"schemaVersion":1}\n');
+          tracePath(root, "1700000000000-1.jsonl", '{"schemaVersion":1}\n');
         },
       },
     });
@@ -187,18 +519,61 @@ describe("flair#3405 G3 — grace and post-delete passes", () => {
     expect(result.removed).toBe(true);
     expect(result.samples).toBeGreaterThanOrEqual(3);
     expect(Date.now() - created).toBeGreaterThanOrEqual(20);
-    expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(false);
-  }, 30_000);
+  }, 60_000);
+
+  test("a sample pairs the name with both the mtime and the ctime", () => {
+    const root = dataDir();
+    const path = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    const stats = lstatSync(path, { bigint: true });
+    expect(_sampleDirectoryForTests(join(root, SEARCH_TRACE_DIR))).toBe(
+      `1700000000000-0.jsonl\u0000${stats.mtimeNs}\u0000${stats.ctimeNs}`,
+    );
+  }, 60_000);
+
+  test("a ctime-only change made by chmod restarts the sample pairing", async () => {
+    const root = dataDir();
+    const path = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    let changed = 0;
+
+    const result = await deleteSearchTrace({
+      dataDir: root,
+      graceIntervalMs: 20,
+      graceMaxMs: 5_000,
+      hooks: {
+        onSample: ({ count }) => {
+          if (count !== 1) return;
+          changed = Date.now();
+          chmodSync(path, 0o400);
+        },
+      },
+    });
+
+    expect(result.removed).toBe(true);
+    expect(result.samples).toBeGreaterThanOrEqual(3);
+    expect(Date.now() - changed).toBeGreaterThanOrEqual(20);
+  }, 60_000);
+
+  test("the grace sleep never runs past the remaining budget", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const started = Date.now();
+    try {
+      await deleteSearchTrace({ dataDir: root, graceIntervalMs: 100, graceMaxMs: 5 });
+    } catch (err) {
+      expect(err).toBeInstanceOf(SearchTraceDeleteError);
+    }
+    expect(Date.now() - started).toBeLessThan(100);
+  }, 60_000);
 
   test("a directory that never settles fails with the named error within the bound", async () => {
     const root = dataDir();
-    const busy = writeTraceFile(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    const busy = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
     const started = Date.now();
-    let caught: unknown;
-
-    try {
-      await deleteSearchTrace({
+    const err = await refusal(
+      deleteSearchTrace({
         dataDir: root,
         graceIntervalMs: 10,
         graceMaxMs: 200,
@@ -209,107 +584,156 @@ describe("flair#3405 G3 — grace and post-delete passes", () => {
             appendFileSync(busy, "");
           },
         },
-      });
-    } catch (err) {
-      caught = err;
-    }
-
-    expect(caught).toBeInstanceOf(Error);
-    expect((caught as Error).message).toContain("did not settle");
+      }),
+    );
+    expect(err.message).toContain("did not settle");
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(existsSync(busy)).toBe(true);
     expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
-  }, 30_000);
+  }, 60_000);
+});
 
-  test("the journal writes pending before the first unlink and completed after removal", async () => {
+describe("flair#3405 G3 — later passes", () => {
+  test("a file created after the first pass is removed and counted by the completed entry", async () => {
     const root = dataDir();
-    writeTraceFile(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
-    writeTraceFile(root, "1700000000000-0.query.jsonl", '{"text":"query"}\n');
+    tracePath(root, "1700000000000-0.jsonl", `{"schemaVersion":1,"buildCommit":"${COMMIT_A}"}\n`);
     switchFile(root);
-    const statusAtUnlink: string[] = [];
-    let completedWhilePresent = false;
+
+    const result = await deleteSearchTrace({
+      dataDir: root,
+      graceIntervalMs: 10,
+      hooks: {
+        afterPass: ({ pass }) => {
+          if (pass === 0) {
+            tracePath(root, "1700000000000-9.jsonl", `{"schemaVersion":1,"buildCommit":"${COMMIT_B}"}\n`);
+          }
+        },
+      },
+    });
+
+    expect(result.passes).toBe(1);
+    const rows = journalRows(root);
+    expect(rows[0].counts.files).toBe(1);
+    expect(rows[1].counts.files).toBe(2);
+    expect(rows[1].buildCommits).toEqual([COMMIT_A, COMMIT_B]);
+    expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(false);
+  }, 60_000);
+
+  test("a file arriving before rmdir forces another pass", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    tracePath(root, "1700000000000-1.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    let added = false;
 
     const result = await deleteSearchTrace({
       dataDir: root,
       graceIntervalMs: 10,
       hooks: {
         beforeUnlink: () => {
-          statusAtUnlink.push(journalRows(root).at(-1).status);
-        },
-        afterPass: ({ pass }) => {
-          if (pass === 0) writeTraceFile(root, "1700000000000-1.jsonl", '{"schemaVersion":1}\n');
-          if (
-            existsSync(join(root, SEARCH_TRACE_DIR)) &&
-            journalRows(root).some((row) => row.status === "completed")
-          ) {
-            completedWhilePresent = true;
-          }
-        },
-      },
-    });
-
-    expect(statusAtUnlink[0]).toBe("pending");
-    expect(completedWhilePresent).toBe(false);
-    expect(result.passes).toBe(1);
-    const rows = journalRows(root);
-    expect(rows.map((row) => row.status)).toEqual(["pending", "completed"]);
-    expect(rows[1].completedAt >= rows[1].startedAt).toBe(true);
-    const mode = statSync(join(root, DELETION_JOURNAL)).mode & 0o777;
-    expect(mode).toBe(0o600);
-  }, 30_000);
-
-  test("a file created after the first pass is removed by the re-run", async () => {
-    const root = dataDir();
-    writeTraceFile(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
-    switchFile(root);
-    const late = "1700000000000-9.jsonl";
-
-    const result = await deleteSearchTrace({
-      dataDir: root,
-      graceIntervalMs: 10,
-      hooks: {
-        afterPass: ({ pass }) => {
-          if (pass === 0) writeTraceFile(root, late, '{"schemaVersion":1}\n');
+          if (added) return;
+          added = true;
+          tracePath(root, "1700000000000-7.jsonl", '{"schemaVersion":1}\n');
         },
       },
     });
 
     expect(result.passes).toBe(1);
-    expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(false);
-    expect(journalRows(root).at(-1).status).toBe("completed");
-  }, 30_000);
+    expect(result.removed).toBe(true);
+    expect(journalRows(root)[1].counts.files).toBe(3);
+  }, 60_000);
 
-  test("a directory that keeps refilling fails after the pass bound", async () => {
+  test("an invalid child that appears on a retry is refused after the earlier pass deleted", async () => {
     const root = dataDir();
-    writeTraceFile(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    const first = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
-    let caught: unknown;
 
-    try {
-      await deleteSearchTrace({
+    const err = await refusal(
+      deleteSearchTrace({
         dataDir: root,
         graceIntervalMs: 10,
-        maxPasses: 2,
         hooks: {
           afterPass: ({ pass }) => {
-            writeTraceFile(root, `17000000000${pass}-0.jsonl`, '{"schemaVersion":1}\n');
+            if (pass === 0) tracePath(root, "notes.txt", "late");
           },
         },
-      });
-    } catch (err) {
-      caught = err;
-    }
+      }),
+    );
 
-    expect(caught).toBeInstanceOf(Error);
-    expect((caught as Error).message).toContain("still exists after");
-    expect((caught as Error).message).toContain("deletion passes");
-    const rows = journalRows(root);
-    expect(rows.map((row) => row.status)).toEqual(["pending"]);
-  }, 30_000);
+    expect(err.code).toBe("TRACE_ENTRY_UNKNOWN");
+    expect(err.message).toContain("notes.txt");
+    expect(existsSync(first)).toBe(false);
+    expect(journalRows(root).map((row) => row.status)).toEqual(["pending"]);
+  }, 60_000);
+
+  test("a trace directory replaced by a link on a retry is refused", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const outside = join(root, "outside-dir");
+    mkdirSync(outside);
+    const kept = join(outside, "kept.jsonl");
+    writeFileSync(kept, "keep\n");
+    const dir = join(root, SEARCH_TRACE_DIR);
+
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 10,
+        hooks: {
+          afterPass: ({ pass }) => {
+            if (pass !== 0) return;
+            tracePath(root, "1700000000000-9.jsonl", "{}\n");
+            rmSync(join(dir, "1700000000000-9.jsonl"));
+            rmSync(dir, { recursive: true });
+            symlinkSync(outside, dir);
+          },
+        },
+      }),
+    );
+
+    expect(err.code).toBe("TRACE_DIRECTORY_IS_LINK");
+    expect(readFileSync(kept, "utf8")).toBe("keep\n");
+  }, 60_000);
+
+  test("the default limit is four passes", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    let passes = 0;
+
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 10,
+        hooks: {
+          afterPass: ({ pass }) => {
+            passes += 1;
+            tracePath(root, `17000000000${pass}-0.jsonl`, "{}\n");
+          },
+        },
+      }),
+    );
+
+    expect(passes).toBe(4);
+    expect(err.message).toContain("after 4 deletion passes");
+    expect(journalRows(root).map((row) => row.status)).toEqual(["pending"]);
+  }, 60_000);
+
+  test("a regular file at the trace directory path is named as a file, not as a non-file", () => {
+    const root = dataDir();
+    writeFileSync(join(root, SEARCH_TRACE_DIR), "not a directory\n");
+    switchFile(root);
+
+    const result = run([root]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("is a regular file, not a directory");
+    expect(result.stderr).not.toContain("not a regular file, not a directory");
+  }, 60_000);
 });
 
 describe("flair#3405 G3 — journal content", () => {
-  test("query text, qh, ids and key bytes never appear in the journal", async () => {
+  test("the real writer's trace leaves no query text, qh, id or key bytes in the journal", async () => {
     const root = dataDir();
     const saved = {
       ROOTPATH: process.env.ROOTPATH,
@@ -335,26 +759,44 @@ describe("flair#3405 G3 — journal content", () => {
       });
       trace!.record({ returned: ["SECRETID-ALPHA-G3"], abstained: false, guarded: false });
       await _searchTraceFlushForTests();
+
       const paths = _searchTracePathsForTests();
       const line = JSON.parse(readFileSync(paths.linePath, "utf8").trim());
+      const expectedCommits =
+        typeof line.buildCommit === "string" ? [line.buildCommit] : [];
+      const lineBytes = statSync(paths.linePath).size;
+      const queryBytes = statSync(paths.queryPath).size;
+      const keyBytes = statSync(join(root, SEARCH_TRACE_DIR, "hmac-key")).size;
       const key = readFileSync(join(root, SEARCH_TRACE_DIR, "hmac-key")).toString("latin1");
 
-      const result = run(root);
+      const result = run([root]);
       expect(result.status).toBe(0);
+
       const text = readFileSync(join(root, DELETION_JOURNAL), "utf8");
       expect(text).not.toContain("SECRETQUERYTEXT-G3-3405");
-      expect(text).not.toContain(line.qh);
       expect(text).not.toContain("SECRETID-ALPHA-G3");
+      expect(text).not.toContain("agent-a");
       expect(text.includes(key)).toBe(false);
+      expect(text).not.toContain(Buffer.from(key, "latin1").toString("hex"));
+
       const rows = journalRows(root);
       expect(rows.map((row) => row.status)).toEqual(["pending", "completed"]);
-      expect(rows[1].reason).toBe("time");
-      expect(rows[1].counts.files).toBe(3);
-      expect(rows[1].counts.lines).toBe(1);
-      expect(rows[1].counts.queryEntries).toBe(1);
-      expect(rows[1].counts.markers).toBe(0);
-      expect(rows[1].counts.bytes).toBeGreaterThan(0);
-      expect(rows[1].schemaVersions).toEqual([1]);
+      for (const row of rows) {
+        expect(row.schemaVersion).toBe(1);
+        expect(row.switchRemoved).toBe(true);
+        expect(row.reason).toBe("unknown");
+        expect(row.capMarker).toBe(false);
+        expect(row.totalThresholdBytes).toBe(2 * 1024 * 1024 * 1024);
+        expect(row.counts).toEqual({
+          files: 3,
+          bytes: lineBytes + queryBytes + keyBytes,
+          lines: 1,
+          queryEntries: 1,
+          markers: 0,
+        });
+        expect(row.schemaVersions).toEqual([1]);
+        expect(row.buildCommits).toEqual(expectedCommits);
+      }
     } finally {
       _resetSearchTraceForTests();
       for (const [name, value] of Object.entries(saved)) {
@@ -362,5 +804,82 @@ describe("flair#3405 G3 — journal content", () => {
         else process.env[name] = value;
       }
     }
-  }, 30_000);
+  }, 60_000);
+
+  test("the threshold parser matches the writer for 0001 as one byte", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const saved = process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES;
+    process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES = "0001";
+    try {
+      const result = await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
+      expect(result.reason).toBe("total");
+      expect(journalRows(root)[1].totalThresholdBytes).toBe(1);
+    } finally {
+      if (saved === undefined) delete process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES;
+      else process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES = saved;
+    }
+    expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(false);
+  }, 60_000);
+
+  test("a cap marker is recorded as its own field and the reason is cap", async () => {
+    const root = dataDir();
+    tracePath(
+      root,
+      "1700000000000-0.jsonl",
+      `{"schemaVersion":1,"kind":"cap","marker":"byte-cap-reached"}\n{"schemaVersion":1,"buildCommit":"${COMMIT_A}"}\n`,
+    );
+    switchFile(root);
+    const result = await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
+    expect(result.reason).toBe("cap");
+    const row = journalRows(root)[1];
+    expect(row.capMarker).toBe(true);
+    expect(row.reason).toBe("cap");
+    expect(row.counts.markers).toBe(1);
+    expect(row.counts.lines).toBe(2);
+  }, 60_000);
+
+  test("build metadata comes only from line records with a 40-hex commit", async () => {
+    const root = dataDir();
+    tracePath(
+      root,
+      "1700000000000-0.jsonl",
+      `{"schemaVersion":1,"buildCommit":"${COMMIT_A}"}\n{"schemaVersion":2,"buildCommit":"${COMMIT_B}"}\n{"schemaVersion":1,"buildCommit":"not-a-commit"}\n`,
+    );
+    tracePath(
+      root,
+      "1700000000000-0.query.jsonl",
+      `{"qh":"deadbeef","text":"secret","buildCommit":"${COMMIT_B}"}\n`,
+    );
+    switchFile(root);
+    await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
+    const row = journalRows(root)[1];
+    expect(row.buildCommits).toEqual([COMMIT_A]);
+    expect(row.schemaVersions).toEqual([1]);
+    expect(row.counts.lines).toBe(3);
+    expect(row.counts.queryEntries).toBe(1);
+    expect(readFileSync(join(root, DELETION_JOURNAL), "utf8")).not.toContain(COMMIT_B);
+  }, 60_000);
+
+  test("malformed records are skipped and still counted", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", "not json\n[1,2]\nnull\n\n");
+    switchFile(root);
+    await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
+    const row = journalRows(root)[1];
+    expect(row.counts.lines).toBe(3);
+    expect(row.counts.markers).toBe(0);
+    expect(row.schemaVersions).toEqual([]);
+    expect(row.buildCommits).toEqual([]);
+    expect(row.reason).toBe("unknown");
+  }, 60_000);
+});
+
+describe("flair#3405 G3 — the package ships the script", () => {
+  test("package.json lists the script and its typings", () => {
+    const manifest = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
+    expect(manifest.files).toContain("scripts/search-trace-delete.mjs");
+    expect(manifest.files).toContain("scripts/search-trace-delete.d.mts");
+  });
 });

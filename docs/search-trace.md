@@ -92,24 +92,33 @@ refused one.
 Removing `<dataDir>/search-trace.on` stops new records. It does not remove the
 files already written, or any copy already taken.
 
-To remove the trace, run:
+To remove the trace, run the command for an installed Flair:
+
+```bash
+node "$(npm root -g)/@tpsdev-ai/flair/scripts/search-trace-delete.mjs" <dataDir>
+```
+
+From a source checkout, run:
 
 ```bash
 node scripts/search-trace-delete.mjs <dataDir>
 ```
 
-The script removes the switch after checking it is a regular file, waits until
-the trace directory stops changing, validates every child, unlinks the files and
-removes the directory. A link, a directory or an unknown entry is refused by
-name, and nothing is deleted. Restart Flair before enabling another capture.
+The script removes the switch after checking it is a regular file, then waits
+until two consecutive samples of the trace directory match, validates every
+child, unlinks the files and removes the directory. A validation refusal
+removes no trace child in that pass; a later pass can refuse after earlier
+passes deleted children. A symbolic link, a directory or an unknown entry is
+refused by name. Restart Flair before enabling another capture.
 
 Never delete a link target.
 
 Each deletion is recorded in `<dataDir>/search-trace-deletions.jsonl`, outside
-`search-trace/`: a `pending` entry before the first unlink, a `completed` entry
-after removal. The journal holds counts, schema versions and build commits,
-never query text, `qh`, ids or key bytes. Physical snapshots archive it on
-purpose, so a restore keeps the deletion record.
+`search-trace/`: a `pending` entry before the first trace-child unlink, a
+`completed` entry after removal. The journal holds counts, schema versions,
+build commits and the observed deletion reason, never query text, query hashes
+(`qh`), ids or key bytes. Physical snapshots archive it on purpose, so a restore
+keeps the deletion record.
 
 ## Exclusions
 

@@ -22,8 +22,14 @@ export interface DeleteEntry {
 export interface DeleteHooks {
   afterSwitchRemoved?: (state: { switchPath: string; removed: boolean }) => void;
   onSample?: (sample: { count: number; stable: boolean }) => void;
+  afterPending?: (state: { journal: string }) => void;
   beforeUnlink?: (entry: DeleteEntry) => void;
   afterPass?: (pass: { pass: number; removed: boolean }) => void;
+}
+
+export interface DeleteJournalIo {
+  write?: (fd: number, buffer: Uint8Array, offset: number, length: number) => number;
+  sync?: (fd: number) => void;
 }
 
 export interface DeleteOptions {
@@ -32,19 +38,25 @@ export interface DeleteOptions {
   graceMaxMs?: number;
   maxPasses?: number;
   hooks?: DeleteHooks;
+  journalIo?: DeleteJournalIo;
 }
 
 export interface DeleteResult {
   removed: boolean;
   samples: number;
   passes: number;
-  reason: "time" | "total" | "cap" | null;
+  reason: "total" | "cap" | "unknown" | null;
   journal: string | null;
+  reconciled: boolean;
+  switchRemoved: boolean;
 }
 
 export class SearchTraceDeleteError extends Error {
+  constructor(code: string, message: string);
   code: string;
 }
+
+export function _sampleDirectoryForTests(dirPath: string): string | null;
 
 export function deleteSearchTrace(options: DeleteOptions): Promise<DeleteResult>;
 
