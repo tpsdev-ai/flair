@@ -29,8 +29,9 @@
 /** The stored kind of a host-surface principal. */
 export const SURFACE_KIND = "surface";
 
-/** The principal kinds that may act. */
-export const ACTING_PRINCIPAL_KINDS: readonly string[] = Object.freeze(["human", "agent"]);
+/** The principal kinds that may act: the writers' allowlist (src/lib/principal-kind.ts). */
+import { ACTING_PRINCIPAL_KINDS } from "../src/lib/principal-kind.js";
+export { ACTING_PRINCIPAL_KINDS };
 
 /** The error code of a refused surface principal. */
 export const SURFACE_PRINCIPAL_DORMANT = "surface_principal_dormant";

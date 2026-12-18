@@ -79,3 +79,63 @@ for (const [instance, issuer, fabric, refusal] of [
     }
   });
 }
+
+// flair#2084: the principal kind is checked before the dry run reports
+// success and before any secret is staged; the default kind (human) passes.
+async function enableDryRun(extra: string[]): Promise<{ exited: string | undefined; output: string; files: string[]; calls: number; prompts: number }> {
+  const dir = tempDir("flair-enable-kind-");
+  writeFileSync(join(dir, "config.yaml"), readFileSync(join(import.meta.dir, "../../config.yaml"), "utf8"));
+  const cwd = process.cwd();
+  const exit = process.exit;
+  const fetch = globalThis.fetch;
+  const log = console.log;
+  const error = console.error;
+  const output: string[] = [];
+  let calls = 0;
+  let exited: string | undefined;
+  prompts = 0;
+  try {
+    process.chdir(dir);
+    process.exit = ((code: number) => { throw new Error(`exit ${code}`); }) as typeof process.exit;
+    globalThis.fetch = (async () => { calls++; throw new Error("unexpected fetch"); }) as unknown as typeof globalThis.fetch;
+    console.log = console.error = (...args) => { output.push(args.join(" ")); };
+    const program = new Command();
+    register(program);
+    try {
+      await program.parseAsync([
+        "node", "flair", "mcp", "enable", "--instance", "https://acme.harperfabric.com", "--issuer", "https://mcp.example.com",
+        "--admin-pass", "fixture", "--idp-client-id", "fixture-id", "--idp-client-secret", "fixture-secret", "--idp-subject", "fixture-login",
+        "--secrets-path", join(dir, "secrets.env"), "--dry-run", ...extra,
+      ]);
+    } catch (err) {
+      exited = (err as Error).message;
+    }
+    return { exited, output: output.join("\n"), files: readdirSync(dir), calls, prompts };
+  } finally {
+    process.chdir(cwd);
+    process.exit = exit;
+    globalThis.fetch = fetch;
+    console.log = log;
+    console.error = error;
+  }
+}
+
+test("mcp-enable:reject-invalid-principal-kind", async () => {
+  const result = await enableDryRun(["--principal-kind", "surface"]);
+  expect(result.exited, result.output).toBe("exit 1");
+  expect(result.output).toContain('principal kind: invalid_agent_kind: the supplied Agent kind "surface"');
+  expect(result.output).toContain("Nothing was changed.");
+  expect(result.output).not.toContain("dry-run: no remote calls were made.");
+  expect(result.files).toEqual(["config.yaml"]);
+  expect(result.calls).toBe(0);
+  expect(result.prompts).toBe(0);
+});
+
+test("mcp-enable:accept-human-default", async () => {
+  const result = await enableDryRun([]);
+  expect(result.exited, result.output).toBeUndefined();
+  expect(result.output).toContain("dry-run: no remote calls were made.");
+  expect(result.output).not.toContain("invalid_agent_kind");
+  expect(result.files).toEqual(["config.yaml"]);
+  expect(result.calls).toBe(0);
+});

@@ -105,6 +105,7 @@ export type SkipReason =
   // non-retryable decision on every future addition.
   | "merge_error" // a per-record merge threw (see FederationSync.post's catch)
   | "invalid_agent_id" // an Agent row whose id fails isValidAgentId (AGENT_ID_ERROR)
+  | "invalid_agent_kind" // an Agent row supplying a kind other than absent, "agent" or "human", or a receiver row whose kind may not act (flair#2084)
   | "skill_not_federated" // a skill-tagged Memory is a local, gated artifact
   | "seed_id_not_federated" // a reserved seed id is never merged
   | "content_suffix_id_not_federated" // a Memory id ending in `.content`
@@ -166,6 +167,7 @@ export const SKIP_REASON_CLASS = {
   merge_target_busy: "retryable",
   merge_error: "retryable",
   invalid_agent_id: "non_retryable",
+  invalid_agent_kind: "non_retryable",
   skill_not_federated: "non_retryable",
   seed_id_not_federated: "non_retryable",
   content_suffix_id_not_federated: "non_retryable",

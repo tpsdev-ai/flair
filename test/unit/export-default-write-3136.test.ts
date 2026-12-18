@@ -76,9 +76,11 @@ const exportArgs = (home: string, extra: string[] = []): string[] => [
 /** The default export path under the REAL home (an ancestor may be a symlink). */
 const defaultPathFor = (home: string): string => join(realpathSync(home), ".flair", "exports", `${AGENT}-${CLOCK_MS}.json`);
 
-function keyMaterial(home: string): void {
+function keyMaterial(home: string): string {
   mkdirSync(join(home, "keys"), { recursive: true });
-  writeFileSync(join(home, "keys", `${AGENT}.key`), "fixture-key-material\n");
+  const seed = Buffer.alloc(32, 0xab);
+  writeFileSync(join(home, "keys", `${AGENT}.key`), seed);
+  return seed.toString("base64");
 }
 
 async function expectSeamFailureLeavesNoFile(mode: string, injectedMessage: string): Promise<string> {
@@ -166,12 +168,12 @@ describe("flair export: the default output is published with a temp file and a h
     const target = tempDir("flair-3136-write-target-");
     mkdirSync(join(home, ".flair"), { recursive: true });
     symlinkSync(target, join(home, ".flair", "exports"));
-    keyMaterial(home);
+    const expectedPrivateKey = keyMaterial(home);
     const explicit = join(home, ".flair", "exports", "explicit.json");
 
     const result = await runCli(exportArgs(home, ["--output", explicit, "--include-key"]), home);
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
-    expect(JSON.parse(readFileSync(join(target, "explicit.json"), "utf8")).privateKey).toBe("fixture-key-material");
+    expect(JSON.parse(readFileSync(join(target, "explicit.json"), "utf8")).privateKey).toBe(expectedPrivateKey);
   }, 60_000);
 
   test("an injected write failure through the module seam leaves no file and no temp, and the next run succeeds", async () => {
