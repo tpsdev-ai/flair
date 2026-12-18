@@ -818,17 +818,32 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
   });
   const keyFile = (id: string) => join(cliHome, "keys", `${id}.key`);
 
-  /** Run `work` with `point` armed; `staged` is true when the write reached that in-transaction pause (after staging). */
+  /**
+   * Run `work` with `point` armed. `staged` is true when the pause marker
+   * appeared before the request finished; the handler writes it after staging
+   * its update. The pause is always released. Fails when neither happens
+   * within 20 s, or when the marker appears after the request finished.
+   */
   async function stagedAt<R>(point: string, work: () => Promise<R>): Promise<{ result: R; staged: boolean }> {
     const p = pausePoints(point);
     for (const marker of ["claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
     writeFileSync(p.arm, "");
+    let finished = false;
+    const pending = work().finally(() => { finished = true; });
+    pending.catch(() => undefined);
     try {
-      const pending = work();
-      const staged = await waitForFile(p.paused, 3_000);
-      if (staged) writeFileSync(p.go, "");
-      return { result: await pending, staged };
+      const deadline = Date.now() + 20_000;
+      while (!finished && !existsSync(p.paused)) {
+        if (Date.now() > deadline) throw new Error(`${point}: the request neither finished nor paused within 20 s`);
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const staged = existsSync(p.paused);
+      writeFileSync(p.go, "");
+      const result = await pending;
+      if (!staged && existsSync(p.paused)) throw new Error(`${point}: the pause marker appeared after the request finished`);
+      return { result, staged };
     } finally {
+      writeFileSync(p.go, "");
       rmSync(p.arm, { force: true });
     }
   }
@@ -1026,6 +1041,22 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
     const row = await rowIn("Agent", id);
     expect(row.originatorInstanceId).toBe(LOCAL_ID);
     expect(row.kind).toBeUndefined();
+  }, 30_000);
+
+  // A supplied "human" passes the input check; only the home is stamped.
+  test("agent-home:stamp-with-supplied-human", async () => {
+    const id = `kind-home-human-c-${k}`;
+    await insertAgent(id);
+    const before = await rowIn("Agent", id);
+    const { result, staged } = await stagedAt(AGENT_HOME_STAMP_PAUSE_POINT, () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true, kind: "human", displayName: "patched" }));
+    expect(result.status, result.raw).toBe(200);
+    expect(JSON.parse(result.raw).stamped).toBe(true);
+    expect(staged).toBe(true);
+    const after = await rowIn("Agent", id);
+    expect(after.originatorInstanceId).toBe(LOCAL_ID);
+    const unstamped = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row)
+      .filter(([key]) => !key.startsWith("__") && key !== "originatorInstanceId" && key !== "updatedAt"));
+    expect(unstamped(after), "the stamp wrote more than the home").toEqual(unstamped(before));
   }, 30_000);
 
   test("principal-add:reject-surface-before-keys", async () => {
