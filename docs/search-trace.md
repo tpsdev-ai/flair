@@ -92,15 +92,24 @@ refused one.
 Removing `<dataDir>/search-trace.on` stops new records. It does not remove the
 files already written, or any copy already taken.
 
-To remove the trace:
+To remove the trace, run:
 
-1. Remove the switch.
-2. Wait until nothing in `<dataDir>/search-trace` changes.
-3. Check that `search-trace` is a real directory and not a link.
-4. Remove it.
-5. Restart Flair before enabling another capture.
+```bash
+node scripts/search-trace-delete.mjs <dataDir>
+```
+
+The script removes the switch after checking it is a regular file, waits until
+the trace directory stops changing, validates every child, unlinks the files and
+removes the directory. A link, a directory or an unknown entry is refused by
+name, and nothing is deleted. Restart Flair before enabling another capture.
 
 Never delete a link target.
+
+Each deletion is recorded in `<dataDir>/search-trace-deletions.jsonl`, outside
+`search-trace/`: a `pending` entry before the first unlink, a `completed` entry
+after removal. The journal holds counts, schema versions and build commits,
+never query text, `qh`, ids or key bytes. Physical snapshots archive it on
+purpose, so a restore keeps the deletion record.
 
 ## Exclusions
 
