@@ -6,6 +6,9 @@
   receipt, `flair principal add` and `flair restore --replace` also refuse a
   principal whose stored kind is disallowed. AgentSeed does not store
   a supplied kind. Omitting the kind still works on eligible principals.
-  `flair import` now refuses an export whose agent kind is anything other than
-  absent or `agent`; register a human principal with
-  `flair principal add <id> --kind human` instead.
+
+  > **Heads-up:** `flair import` now refuses an export whose agent kind is
+  > anything other than absent or `agent`, and imports nothing from it:
+  > importing a human principal's export is not supported.
+  > `flair principal add --kind human -- <id>` registers the human principal
+  > without the export's data.
