@@ -1,8 +1,8 @@
 // flair#3334 — Memory DELETE runs the current attempt's dropped-removal
 // compensation and any `delete_compensation_failed` refusal before the
 // diagnostic store read, and bounds each attempt's wait on
-// primaryStore.getEntry (the final 409 `delete_not_applied` still waits for
-// the last attempt's diagnostic log).
+// primaryStore.getEntry when it returns a promise (the final 409
+// `delete_not_applied` still waits for the last attempt's diagnostic log).
 import { describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -37,8 +37,9 @@ describe("flair#3334 — Memory DELETE diagnostic ordering and read budget", () 
     const started = Date.now();
     await logDroppedRemoval("mem-timeout-3334", 1, 12345, {
       primaryStore: {
-        // Behave like Harper's PrimaryRocksDatabase.getEntry: return synchronously
-        // (getSync) unless async: true is passed, and return a pending promise when it is.
+        // Simulate a primaryStore.getEntry that returns a pending promise when
+        // async: true is passed (real RocksDB in-memory / LMDB stores can still
+        // answer synchronously, so the timeout budget applies when getEntry returns a promise).
         getEntry: (_id, opts) => {
           if (!opts?.async) return { version: 99 };
           return new Promise((_resolve, reject) => { rejectLate = reject; });
@@ -82,46 +83,59 @@ describe("flair#3334 — Memory DELETE diagnostic ordering and read budget", () 
 
   test("uses the 1000ms default timeout when read settles or stalls, and clears the timer on settle", async () => {
     expect(DELETE_DIAGNOSTIC_READ_TIMEOUT_MS).toBe(1_000);
-    const scheduled: Array<{ delay: number | undefined; handle: ReturnType<typeof setTimeout> }> = [];
+    const scheduled: Array<{ fn: () => void; delay: number | undefined; handle: ReturnType<typeof setTimeout> }> = [];
     const cleared: Array<ReturnType<typeof setTimeout>> = [];
-    const origSetTimeout = globalThis.setTimeout;
-    const origClearTimeout = globalThis.clearTimeout;
-    const setSpy = spyOn(globalThis, "setTimeout").mockImplementation(((fn: any, delay?: number, ...args: any[]) => {
-      const handle = origSetTimeout(fn, delay, ...args);
-      scheduled.push({ delay, handle });
+    let nextHandleId = 1;
+    const setSpy = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, delay?: number) => {
+      const handle = { id: nextHandleId++, unref: () => {} } as unknown as ReturnType<typeof setTimeout>;
+      scheduled.push({ fn, delay, handle });
       return handle;
     }) as typeof setTimeout);
     const clearSpy = spyOn(globalThis, "clearTimeout").mockImplementation(((handle?: ReturnType<typeof setTimeout>) => {
       if (handle !== undefined) cleared.push(handle);
-      return origClearTimeout(handle);
     }) as typeof clearTimeout);
 
     try {
-      // 1. Settling in time with default timeout clears its 1000ms timer.
+      // 1. Deferred read stays pending before the deadline, then resolves in time and clears its 1000ms timer.
       const settleWarnings: string[] = [];
       let settleStarted = false;
-      await logDroppedRemoval("mem-default-settle-3334", 1, 100, {
+      let resolveFirst!: (entry: { version: number }) => void;
+      const firstRead = new Promise<{ version: number }>((resolve) => {
+        resolveFirst = resolve;
+      });
+      let firstDone = false;
+      const firstRun = logDroppedRemoval("mem-default-settle-3334", 1, 100, {
         primaryStore: {
           getEntry: (_id, opts) => {
             settleStarted = true;
             expect(opts).toEqual({ uncachedRead: true, async: true });
-            return Promise.resolve({ version: 7 });
+            return firstRead;
           },
         },
         logger: { warn: (msg: string) => settleWarnings.push(msg) },
+      }).then(() => {
+        firstDone = true;
       });
+      await Promise.resolve();
       expect(settleStarted).toBe(true);
       expect(scheduled.some((s) => s.delay === 1_000)).toBe(true);
+      expect(firstDone).toBe(false);
+
+      resolveFirst({ version: 7 });
+      await firstRun;
+      expect(firstDone).toBe(true);
       const settleTimer = scheduled.find((s) => s.delay === 1_000)!.handle;
       expect(cleared).toContain(settleTimer);
       expect(settleWarnings[0]).toContain("storedVersion=7");
       expect(settleWarnings[0]).toContain("uncached=present");
 
-      // 2. Stalled read with no override waits for the default 1000ms timeout.
+      // 2. Second outstanding read stays pending before the deadline, then reports unreadable/unknown when the timeout fires.
       scheduled.length = 0;
+      cleared.length = 0;
       const stallWarnings: string[] = [];
       let stallStarted = false;
-      await logDroppedRemoval("mem-default-stall-3334", 1, 200, {
+      let secondDone = false;
+      const secondRun = logDroppedRemoval("mem-default-stall-3334", 1, 200, {
         primaryStore: {
           getEntry: (_id, opts) => {
             stallStarted = true;
@@ -130,9 +144,18 @@ describe("flair#3334 — Memory DELETE diagnostic ordering and read budget", () 
           },
         },
         logger: { warn: (msg: string) => stallWarnings.push(msg) },
+      }).then(() => {
+        secondDone = true;
       });
+      await Promise.resolve();
       expect(stallStarted).toBe(true);
-      expect(scheduled.some((s) => s.delay === 1_000)).toBe(true);
+      const stallTimer = scheduled.find((s) => s.delay === 1_000);
+      expect(stallTimer).toBeDefined();
+      expect(secondDone).toBe(false);
+
+      stallTimer!.fn();
+      await secondRun;
+      expect(secondDone).toBe(true);
       expect(stallWarnings).toHaveLength(1);
       expect(stallWarnings[0]).toContain("storedVersion=unknown");
       expect(stallWarnings[0]).toContain("uncached=unreadable");

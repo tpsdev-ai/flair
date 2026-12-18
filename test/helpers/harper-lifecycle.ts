@@ -1604,9 +1604,9 @@ export interface StopHarperOptions {
 
 /**
  * Maximum time reserved out of `stopHarper`'s budget for removing a removable
- * `installDir` (capped at half the stop budget; kept directories get no
- * reserve), so a slow log-archive copy does not exhaust the whole wait before
- * cleanup starts.
+ * `installDir`: removable directories get `min(5000, floor(budgetMs / 2))` ms
+ * and kept directories get none. An overrunning log-archive copy can keep
+ * running in the background.
  */
 export const HARPER_STOP_REMOVE_RESERVE_MS = 5_000;
 
