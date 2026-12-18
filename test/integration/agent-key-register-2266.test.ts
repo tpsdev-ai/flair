@@ -174,6 +174,9 @@ describe("flair#2266 — admin key registration on a pending Agent row", () => {
   const readBackId = `akr-readback-${sfx}`;
   const syncedFromId = `akr-syncedfrom-${sfx}`;
   const syncedOriginId = `akr-syncedorigin-${sfx}`;
+  const surfacePendingId = `akr-surfacepending-${sfx}`;
+  const servicePendingId = `akr-servicepending-${sfx}`;
+  const nullKindPendingId = `akr-nullkindpending-${sfx}`;
   const auditTargetId = `akr-audit-${sfx}`;
   // An agent id is any string matching the agent-id rule, so a canonical key
   // can also be an agent's id.
@@ -215,6 +218,10 @@ describe("flair#2266 — admin key registration on a pending Agent row", () => {
     // local home. Only the sync-provenance check can refuse these.
     await seedAgent({ id: syncedFromId, status: "active", publicKey: "pending", _syncedFrom: FOREIGN_HOME });
     await seedAgent({ id: syncedOriginId, status: "active", publicKey: "pending", originatorInstanceId: LOCAL_ID, _originatorInstanceId: FOREIGN_HOME });
+    // Local, active, pending rows whose STORED kind may not act (flair#3452).
+    await seedAgent({ id: surfacePendingId, status: "active", publicKey: "pending", kind: "surface" });
+    await seedAgent({ id: servicePendingId, status: "active", publicKey: "pending", kind: "service" });
+    await seedAgent({ id: nullKindPendingId, status: "active", publicKey: "pending", kind: null });
     await seedAgent({ id: auditTargetId, status: "active", publicKey: "pending" });
     await seedAgent({ id: keyAsId, status: "active", publicKey: "pending" });
   }, 240_000);
@@ -538,6 +545,23 @@ describe("flair#2266 — admin key registration on a pending Agent row", () => {
       expect(await rowIn("Agent", agentId)).toEqual(before);
       expect(await countRows(`SELECT id FROM flair.AgentKeyRegistration WHERE agentId = '${agentId}'`)).toBe(0);
       expect(await countRows(`SELECT id FROM flair.OrgEvent WHERE refId = '${agentId}'`)).toBe(0);
+    }, 30_000);
+  }
+
+  for (const [label, id, code] of [
+    ["surface", surfacePendingId, "surface_principal_dormant"],
+    ["service", servicePendingId, "principal_policy_invalid"],
+    ["explicit-null", nullKindPendingId, "principal_policy_invalid"],
+  ] as const) {
+    test(`a local active pending ${label} kind is refused ${code}, with the Agent row, audit and OrgEvent unchanged`, async () => {
+      const before = await rowIn("Agent", id);
+      expect(before?.publicKey).toBe("pending");
+      const { status, body } = await registerAsAdmin(id, mkKey().pub);
+      expect(status, JSON.stringify(body)).toBe(403);
+      expect(body.error).toBe(code);
+      expect(await rowIn("Agent", id)).toEqual(before);
+      expect(await countRows(`SELECT id FROM flair.AgentKeyRegistration WHERE agentId = '${id}'`)).toBe(0);
+      expect(await countRows(`SELECT id FROM flair.OrgEvent WHERE refId = '${id}'`)).toBe(0);
     }, 30_000);
   }
 

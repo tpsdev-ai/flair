@@ -1095,13 +1095,16 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
   test("principal-add:reject-existing-surface", async () => {
     const id = `kind-pa-target-r-${k}`;
     await insertAgent(id, { kind: "surface", originatorInstanceId: LOCAL_ID });
+    const before = await rowIn("Agent", id);
     const { result, staged } = await stagedAt(AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT, () => runPrincipalAdd(id, String(opsPort())));
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
-    expect(result.stderr).toContain(`principal '${id}' was not changed (surface_principal_dormant)`);
+    expect(result.stderr).toContain(`principal '${id}' has a stored kind that may not act (surface_principal_dormant)`);
     expect(staged, "the refused write-back was staged before it was refused").toBe(false);
-    const row = await rowIn("Agent", id);
-    expect(row.kind).toBe("surface");
-    expect(row.publicKey).toBe(`pk-${id}`);
+    // flair#3452 — the refusal happens before the first durable change: no key
+    // or public-key file exists, and the stored row is untouched.
+    expect(existsSync(keyFile(id)), "a private key file was written").toBe(false);
+    expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "a public key file was written").toBe(false);
+    expect(await rowIn("Agent", id)).toEqual(before);
   }, 60_000);
 
   test("principal-add:writeback-agent", async () => {

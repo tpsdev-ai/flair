@@ -33,7 +33,7 @@ import { defaultKeysDir,
 import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { resolveOpsUrl } from "../lib/mcp-enable.js";
 import { writeConfirmed } from "../lib/instance-identity-row.js";
-import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, resolveTargetInstanceId, AGENT_HOME_IMMUTABLE_ERROR, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR } from "../lib/agent-home.js";
+import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, readStoredAgentRow, resolveTargetInstanceId, AGENT_HOME_IMMUTABLE_ERROR, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR, type StoredAgentHomeRead } from "../lib/agent-home.js";
 import { fetchErrorLabel, redactUrl } from "./federation.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
@@ -330,6 +330,49 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
+      // flair#3452 — the stored row is read and classified BEFORE any key file
+      // is written: a row whose stored kind may not act is refused here, so this
+      // command leaves no fresh keypair behind. The same read supplies the home
+      // preflight below, so the row is read once. An unreadable read refuses too:
+      // no evidence is not "no row".
+      const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
+
+      // flair#2433 / flair#2473 — the HOME ASSIGNMENT on a create is THIS
+      // instance's federation id, resolved through the one shared rule, and it
+      // rides on the `insert` itself — so a row created at write time carries it,
+      // even one deleted since this read. That assignment is CREATE-ONLY: an
+      // insert over a row that already exists is SKIPPED by Harper, so this insert
+      // does not replace a stored home (other fields of an existing row may still
+      // be updated by the write-back below). A row with a home that DIFFERS from
+      // this instance's is refused with `originator_instance_immutable` when this
+      // command's reads or the resource's reads see it; an insert the operations
+      // API reports neither inserted nor skipped is a failure, not a success. A
+      // failed read is UNREADABLE, not "no home", and refused.
+      const opsUrl = `http://127.0.0.1:${opsPort}/`;
+      // The instance's HTTP port, where the Agent RESOURCE lives. The write-back
+      // goes to the resource (a guarded REST PATCH), not the raw ops API, so it
+      // runs in an owned transaction (flair#2473). `target` pairs this with the
+      // ops port above (flair#2474).
+      const httpUrl = `http://127.0.0.1:${target.httpPort}/`;
+      const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPort, adminUser, adminPass));
+      const storedRow = await readStoredAgentRow({ opsUrl, authHeader: auth, id });
+      if (storedRow.state === "unreadable") {
+        console.error(`Error: could not read agent '${id}' before writing it (${storedRow.reason}); no key or row was written.`);
+        process.exit(1);
+      }
+      if (storedRow.state === "found" && storedRow.kindRefusal !== null) {
+        console.error(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); no key or row was written.`);
+        process.exit(1);
+      }
+      const existingHome: StoredAgentHomeRead = storedRow.state === "absent"
+        ? { state: "absent" }
+        : { state: "found", home: typeof storedRow.row.originatorInstanceId === "string" && storedRow.row.originatorInstanceId.length > 0 ? storedRow.row.originatorInstanceId : null };
+      const homePlan = planAgentHomeWrite(existingHome, home, id);
+      if (homePlan.refuse) {
+        console.error(`Error: ${homePlan.message}`);
+        process.exit(1);
+      }
+
       // Generate Ed25519 keypair (agents always get one; humans get one for instance-attestation)
       const privPath = privKeyPath(id, keysDir);
       const pubPath = pubKeyPath(id, keysDir);
@@ -351,34 +394,6 @@ export function register(program: Command): void {
         }
       } catch (err: unknown) {
         console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-        process.exit(1);
-      }
-
-      // Insert via operations API with Principal fields
-      const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
-
-      // flair#2433 / flair#2473 — the HOME ASSIGNMENT on a create is THIS
-      // instance's federation id, resolved through the one shared rule, and it
-      // rides on the `insert` itself — so a row created at write time carries it,
-      // even one deleted since this read. That assignment is CREATE-ONLY: an
-      // insert over a row that already exists is SKIPPED by Harper, so this insert
-      // does not replace a stored home (other fields of an existing row may still
-      // be updated by the write-back below). A row with a home that DIFFERS from
-      // this instance's is refused with `originator_instance_immutable` when this
-      // command's reads or the resource's reads see it; an insert the operations
-      // API reports neither inserted nor skipped is a failure, not a success. A
-      // failed read is UNREADABLE, not "no home", and refused.
-      const opsUrl = `http://127.0.0.1:${opsPort}/`;
-      // The instance's HTTP port, where the Agent RESOURCE lives. The write-back
-      // goes to the resource (a guarded REST PATCH), not the raw ops API, so it
-      // runs in an owned transaction (flair#2473). `target` pairs this with the
-      // ops port above (flair#2474).
-      const httpUrl = `http://127.0.0.1:${target.httpPort}/`;
-      const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPort, adminUser, adminPass));
-      const existingHome = await readStoredAgentHome({ opsUrl, authHeader: auth, id });
-      const homePlan = planAgentHomeWrite(existingHome, home, id);
-      if (homePlan.refuse) {
-        console.error(`Error: ${homePlan.message}`);
         process.exit(1);
       }
 
@@ -650,6 +665,17 @@ export function register(program: Command): void {
       }
 
       const auth = `Basic ${Buffer.from(`${resolveAdminUser(opts.adminUser)}:${adminPass}`).toString("base64")}`;
+      // flair#3452 — classify the STORED row before the first durable change.
+      // An unreadable read refuses: an unknown row is not an eligible one.
+      const storedRow = await readStoredAgentRow({ opsUrl: `http://127.0.0.1:${opsPort}/`, authHeader: auth, id });
+      if (storedRow.state === "unreadable") {
+        console.error(`Error: could not read principal '${id}' before promoting it (${storedRow.reason}); the trust tier was not changed.`);
+        process.exit(1);
+      }
+      if (storedRow.state === "found" && storedRow.kindRefusal !== null) {
+        console.error(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); the trust tier was not changed.`);
+        process.exit(1);
+      }
       const res = await fetch(`http://127.0.0.1:${opsPort}/`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: auth },

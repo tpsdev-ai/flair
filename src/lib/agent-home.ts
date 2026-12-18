@@ -31,6 +31,7 @@ import {
   isHomeLessAgentRow,
   isSyncOriginatedAgentRow,
 } from "./agent-home-fields.js";
+import { storedAgentKindRefusal } from "./principal-kind.js";
 
 /** The operator command that back-fills the home on home-less rows that carry no federation-sync provenance. */
 export const AGENT_HOME_STAMP_COMMAND = "flair agent stamp-home";
@@ -354,6 +355,67 @@ export async function readStoredAgentHome(args: {
   if (rows.length === 0) return { state: "absent" };
   const home = (rows[0] as Record<string, unknown>)?.originatorInstanceId;
   return { state: "found", home: typeof home === "string" && home.length > 0 ? home : null };
+}
+
+/**
+ * The outcome of reading one Agent row for a write's preflight: whether the
+ * exact row exists, the policy's refusal for its STORED kind (null when the
+ * kind may act), or an unreadable read. An unreadable read is its OWN state,
+ * never "absent": a write that would decide on it must refuse.
+ *
+ * The read asks for `["*"]`, not a field list. Harper's projection turns a
+ * missing field into null when it selects named attributes, which would make
+ * an absent `kind` (eligible) indistinguishable from an explicit null (not).
+ */
+export type StoredAgentRowRead =
+  | { state: "absent" }
+  | { state: "found"; row: Record<string, unknown>; kindRefusal: "surface_principal_dormant" | "principal_policy_invalid" | null }
+  | { state: "unreadable"; reason: string };
+
+/**
+ * Read the full row stored under exactly `id`, through the ops API, and
+ * classify its stored kind with the shared principal rule.
+ */
+export async function readStoredAgentRow(args: {
+  opsUrl: string;
+  authHeader: string;
+  id: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<StoredAgentRowRead> {
+  const fetchImpl = args.fetchImpl ?? fetch;
+  let res: Response;
+  try {
+    res = await fetchImpl(args.opsUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: args.authHeader },
+      body: JSON.stringify({
+        operation: "search_by_id",
+        database: "flair",
+        table: "Agent",
+        ids: [args.id],
+        get_attributes: ["*"],
+      }),
+      signal: AbortSignal.timeout(args.timeoutMs ?? 5000),
+    });
+  } catch (err) {
+    return { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
+  }
+  if (!res.ok) return { state: "unreadable", reason: `HTTP ${res.status}` };
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch (err) {
+    return { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
+  }
+  const rows = Array.isArray(data) ? data : Array.isArray((data as any)?.results) ? (data as any).results : null;
+  if (rows === null) return { state: "unreadable", reason: "the read answered 200 with no row list" };
+  if (rows.length === 0) return { state: "absent" };
+  const row = rows[0];
+  if (row === null || typeof row !== "object" || Array.isArray(row) || (row as { id?: unknown }).id !== args.id) {
+    return { state: "unreadable", reason: "the read did not answer this Agent's row" };
+  }
+  return { state: "found", row: row as Record<string, unknown>, kindRefusal: storedAgentKindRefusal((row as { kind?: unknown }).kind) };
 }
 
 /** What a create-or-upsert Agent write may do, given the row already stored. */
