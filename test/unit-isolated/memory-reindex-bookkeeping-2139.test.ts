@@ -308,6 +308,43 @@ describe("_reindex field presence", () => {
     });
   }
 
+  for (const field of ["meta", "metadata"] as const) {
+    test(`a body ${field}:null over a row with an inherited ${field}:null is refused and adds no own ${field}`, async () => {
+      const stored = Object.assign(Object.create({ [field]: null }), plain());
+      expect(field in stored).toBe(true);
+      expect(Object.hasOwn(stored, field)).toBe(false);
+      memoryStore.set("pm", stored);
+      const result = await reindex({ ...plain(), [field]: null });
+      expect(status(result)).toBe(409);
+      expect(await result.json()).toEqual({
+        error: "reindex_would_change_row",
+        message: `the _reindex re-PUT may not change '${field}'`,
+      });
+      expect(Object.hasOwn(memoryStore.get("pm"), field)).toBe(false);
+      expect(memoryStore.get("pm")).toEqual(plain());
+    });
+
+    test(`a body ${field}:null over a row with an own ${field}:null succeeds and keeps it`, async () => {
+      const stored = { ...plain(), [field]: null };
+      memoryStore.set("pm", stored);
+      const result = await reindex({ ...plain(), [field]: null });
+      expect(status(result)).toBe(200);
+      const after = memoryStore.get("pm");
+      expect(Object.hasOwn(after, field)).toBe(true);
+      expect(after[field]).toBeNull();
+    });
+
+    test(`a body with no ${field} over a row with an own ${field}:null succeeds and keeps it`, async () => {
+      const stored = { ...plain(), [field]: null };
+      memoryStore.set("pm", stored);
+      const result = await reindex(plain());
+      expect(status(result)).toBe(200);
+      const after = memoryStore.get("pm");
+      expect(Object.hasOwn(after, field)).toBe(true);
+      expect(after[field]).toBeNull();
+    });
+  }
+
   test("a body with no meta over a row with no meta succeeds and adds none", async () => {
     expect(Object.hasOwn(plain(), "meta")).toBe(false);
     const result = await reindex(plain());

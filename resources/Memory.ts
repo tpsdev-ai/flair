@@ -1059,11 +1059,12 @@ function reindexDrift(content: any, existing: Record<string, any>): string | nul
     if (!Object.prototype.hasOwnProperty.call(content, field)) continue;
     const submitted = content[field];
     const stored = existing[field];
-    // flair#3435: presence is part of the row. A stored row with no such own
-    // property would GAIN one from the body — a `null` value included, which a
-    // value comparison reads as no change — so refuse before comparing values.
-    // An omitted body field is copied from the stored row below, keeping the
-    // stored presence.
+    // flair#3435: each submitted protected field is checked for an own property
+    // on the stored row before that field's value is compared. A stored row
+    // with no such own property would GAIN one from the body — a `null`
+    // included, which the value comparison reads as unchanged — so it is
+    // refused. An omitted `meta` or `metadata` keeps the stored row's JSON
+    // value or absence.
     if (!Object.prototype.hasOwnProperty.call(existing, field)) return field;
     if (submitted === stored) continue;
     if (field === "meta") {
