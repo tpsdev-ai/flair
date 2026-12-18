@@ -1,4 +1,4 @@
-- **Agent resource writes, AgentSeed, federation receipt, principal add, restore, MCP enable provisioning and IdP provisioning reject unsupported principal kinds.**
+- **Agent POST, PUT and PATCH, AgentSeed, federation receipt, principal add, restore, MCP enable provisioning and IdP provisioning reject unsupported principal kinds.**
   This covers Agent POST, PUT and PATCH (including principal write-back and
   home stamping), AgentSeed, federation receipt, `flair principal add`,
   `flair restore`, and the kind input of the `flair mcp enable` provisioning

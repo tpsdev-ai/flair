@@ -1055,8 +1055,9 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
   }, 30_000);
 
   // A supplied "human" passes the input check. The stamp sets the local home;
-  // every other stored field except updatedAt, including the kind and the
-  // display name, keeps its previous value.
+  // every other application field except updatedAt, including the kind and
+  // the display name, keeps its previous value. Harper-managed `__*` fields
+  // (such as `__updatedtime__`) are excluded from the comparison.
   test("agent-home:stamp-with-supplied-human", async () => {
     const id = `kind-home-human-c-${k}`;
     await insertAgent(id);
