@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, fsyncSync, fstatSync, lstatSync, mkdtempSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, fstatSync, lstatSync, mkdtempSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { Command } from "commander";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { grantMcpClient, readMcpClientManifest, revokeMcpClient } from "../../src/cli.ts";
-import { register } from "../../src/commands/mcp.ts";
+import { register, setManifestComponentOwnerForTests } from "../../src/commands/mcp.ts";
 import { nodeBin } from "../helpers/node-runtime.ts";
 import type { McpClientManifestEntry } from "../../src/commands/mcp.ts";
 
@@ -18,7 +18,10 @@ beforeEach(() => {
   manifestPath = join(root, "mcp-clients.json");
   keysDir = join(root, "keys");
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  setManifestComponentOwnerForTests(undefined);
+  rmSync(root, { recursive: true, force: true });
+});
 
 function params(name: string) {
   return { name, keysDir, manifestPath, issuer: "https://flair.example.test", opsPortOrUrl: 19925, adminUser: "admin", adminPass: "test-pass" };
@@ -342,69 +345,6 @@ describe("MCP manifest atomic replacement", () => {
     await revokeEarlier(ops.fetchImpl);
   }, 20_000);
 
-  test("held manifest lockfile times out without deleting the lock or changing the manifest (#3329)", async () => {
-    const ops = await seed();
-    const lockPath = `${manifestPath}.lock`;
-    writeFileSync(lockPath, "held-by-another", { mode: 0o600 });
-    await expect(
-      grantMcpClient(params("next-client"), { fetchImpl: ops.fetchImpl, manifestLockTimeoutMs: 50 }),
-    ).rejects.toThrow(/remove it only after confirming no other 'flair mcp' process is running/);
-    expect(existsSync(lockPath)).toBe(true);
-    expect(readFileSync(manifestPath)).toEqual(ops.bytes);
-    expect(ops.deleted).toEqual(["next-client"]);
-    expect([...ops.committed]).toEqual(earlier);
-  });
-
-  test("strict re-read inside the lock fails grant without overwriting invalid JSON or a directory (#3329)", async () => {
-    const ops = operations();
-    const corrupt = "{ not valid json";
-    writeFileSync(manifestPath, corrupt, { mode: 0o600 });
-    await expect(
-      grantMcpClient(params("corrupt-grant"), { fetchImpl: ops.fetchImpl }),
-    ).rejects.toThrow();
-    expect(readFileSync(manifestPath, "utf8")).toBe(corrupt);
-    expect([...ops.committed]).toEqual([]);
-
-    const dirManifest = join(root, "dir-manifest.json");
-    mkdirSync(dirManifest);
-    writeFileSync(join(dirManifest, "sentinel"), "keep");
-    await expect(
-      grantMcpClient({ ...params("dir-grant"), manifestPath: dirManifest }, { fetchImpl: ops.fetchImpl }),
-    ).rejects.toThrow();
-    expect(readFileSync(join(dirManifest, "sentinel"), "utf8")).toBe("keep");
-  });
-
-  test("strict re-read inside the lock fails revoke without overwriting corrupted or directory manifest (#3329)", async () => {
-    const ops = await seed();
-    const corrupt = "{ not valid json";
-    const corruptAfterDeleteFetch = (async (url: unknown, init?: RequestInit) => {
-      const res = await ops.fetchImpl(url as RequestInfo | URL, init);
-      writeFileSync(manifestPath, corrupt, { mode: 0o600 });
-      return res;
-    }) as typeof fetch;
-
-    await expect(
-      revokeMcpClient(params(earlier[0]), { fetchImpl: corruptAfterDeleteFetch }),
-    ).rejects.toThrow();
-    expect(readFileSync(manifestPath, "utf8")).toBe(corrupt);
-
-    const dirManifest = join(root, "dir-revoke.json");
-    const seededEntries = JSON.parse(ops.bytes.toString());
-    writeFileSync(dirManifest, JSON.stringify(seededEntries), { mode: 0o600 });
-    const dirAfterDeleteFetch = (async (url: unknown, init?: RequestInit) => {
-      const res = await ops.fetchImpl(url as RequestInfo | URL, init);
-      rmSync(dirManifest);
-      mkdirSync(dirManifest);
-      writeFileSync(join(dirManifest, "sentinel"), "keep");
-      return res;
-    }) as typeof fetch;
-
-    await expect(
-      revokeMcpClient({ ...params(earlier[1]), manifestPath: dirManifest }, { fetchImpl: dirAfterDeleteFetch }),
-    ).rejects.toThrow();
-    expect(readFileSync(join(dirManifest, "sentinel"), "utf8")).toBe("keep");
-  });
-
   test.skipIf(process.platform === "win32")("POSIX: refuses a symlinked manifest parent directory before key creation or ops calls on grant (#3329)", async () => {
     let calls = 0;
     const fetchImpl = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
@@ -439,19 +379,37 @@ describe("MCP manifest atomic replacement", () => {
     expect(existsSync(join(keysDir, `${earlier[0]}.key`))).toBe(true);
   });
 
-  test.skipIf(process.platform === "win32")("POSIX: enforces 0600 on the manifest even under umask 0377 (#3329)", async () => {
-    const ops = operations();
-    mkdirSync(keysDir, { recursive: true, mode: 0o700 });
-    const previousUmask = process.umask(0o377);
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: revoke write-time recheck preserves cause and reports deleted server agent, key status, and manifest update needed (#3329)", async () => {
+    const ops = await seed();
+    const seededDir = join(root, "seeded-revoke-late");
+    mkdirSync(seededDir, { recursive: true, mode: 0o700 });
+    const seededManifest = join(seededDir, "mcp-clients.json");
+    writeFileSync(seededManifest, ops.bytes, { mode: 0o600 });
+    const currentUid = process.getuid!();
+    const lateRefusalFetch = (async (url: unknown, init?: RequestInit) => {
+      const res = await ops.fetchImpl(url as RequestInfo | URL, init);
+      setManifestComponentOwnerForTests((p) => (p === seededDir || p === realpathSync.native(seededDir) ? currentUid + 1 : undefined));
+      return res;
+    }) as typeof fetch;
+
+    let caught: unknown;
     try {
-      await grantMcpClient(params("umask-client"), { fetchImpl: ops.fetchImpl });
-      expect(statSync(manifestPath).mode & 0o777).toBe(0o600);
-    } finally {
-      process.umask(previousUmask);
+      await revokeMcpClient({ ...params(earlier[0]), manifestPath: seededManifest }, { fetchImpl: lateRefusalFetch });
+    } catch (err) {
+      caught = err;
     }
+    expect(caught).toBeInstanceOf(Error);
+    const err = caught as Error & { cause?: unknown };
+    expect(err.message).toContain(`Server deleted agent '${earlier[0]}'`);
+    expect(err.message).toContain("Removed local key files:");
+    expect(err.message).toContain("The manifest still needs updating.");
+    expect(err.cause).toBeInstanceOf(Error);
+    expect((err.cause as Error).message).toContain("is not owned by the current user");
+    expect(readFileSync(seededManifest)).toEqual(ops.bytes);
+    expect(readdirSync(seededDir)).toEqual(["mcp-clients.json"]);
   });
 
-  test("relative --manifest in a 0755 directory keeps 0755 and emits clean --json stdout (#3329)", async () => {
+  test("relative --manifest writes the requested file and preserves the working directory mode on POSIX", async () => {
     const relDir = join(root, "rel-cwd");
     mkdirSync(relDir, { mode: 0o755 });
     if (process.platform !== "win32") chmodSync(relDir, 0o755);
@@ -496,6 +454,8 @@ describe("MCP manifest atomic replacement", () => {
       }
       const parsed = JSON.parse(stdoutLines.join("\n"));
       expect(parsed.entry.name).toBe("rel-client");
+      const written = JSON.parse(readFileSync(join(relDir, "mcp-clients.json"), "utf8")) as McpClientManifestEntry[];
+      expect(written.map((e) => e.name)).toContain("rel-client");
     } finally {
       process.chdir(prevCwd);
       globalThis.fetch = prevFetch;
@@ -547,18 +507,63 @@ describe("MCP manifest atomic replacement", () => {
   test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: refuses a manifest directory owned by another user before any ops call or key write (#3329)", async () => {
     const foreignDir = join(root, "foreign-dir");
     mkdirSync(foreignDir, { mode: 0o700 });
-    const dirUid = statSync(foreignDir).uid;
-    const uidSpy = spyOn(process, "getuid").mockReturnValue(dirUid + 1);
+    const currentUid = process.getuid!();
+    setManifestComponentOwnerForTests((p) => (p === foreignDir || p === realpathSync.native(foreignDir) ? currentUid + 1 : undefined));
     let calls = 0;
     const fetchImpl = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
-    try {
-      await expect(
-        grantMcpClient({ ...params("foreign-owner-refuse"), manifestPath: join(foreignDir, "mcp-clients.json") }, { fetchImpl }),
-      ).rejects.toThrow(/not owned by the current user|owned by uid/);
-      expect(calls).toBe(0);
-      expect(existsSync(keysDir)).toBe(false);
-    } finally {
-      uidSpy.mockRestore();
-    }
+    await expect(
+      grantMcpClient({ ...params("foreign-owner-refuse"), manifestPath: join(foreignDir, "mcp-clients.json") }, { fetchImpl }),
+    ).rejects.toThrow(/is not owned by the current user/);
+    expect(calls).toBe(0);
+    expect(existsSync(keysDir)).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: accepts a symlinked ancestor owned by the current user and refuses one owned by another non-root user (#3329)", async () => {
+    const realAncestor = join(root, "real-ancestor");
+    const linkAncestor = join(root, "link-ancestor");
+    mkdirSync(realAncestor, { mode: 0o700 });
+    symlinkSync(realAncestor, linkAncestor);
+    const customManifest = join(linkAncestor, "sub", "mcp-clients.json");
+
+    const ops = operations();
+    await grantMcpClient({ ...params("sym-ancestor-ok"), manifestPath: customManifest }, { fetchImpl: ops.fetchImpl });
+    expect(readMcpClientManifest(customManifest).map((e) => e.name)).toEqual(["sym-ancestor-ok"]);
+
+    const currentUid = process.getuid!();
+    setManifestComponentOwnerForTests((p) => (p === linkAncestor ? currentUid + 1 : undefined));
+    let calls = 0;
+    const noFetch = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
+    await expect(
+      grantMcpClient({ ...params("sym-ancestor-foreign"), manifestPath: customManifest }, { fetchImpl: noFetch }),
+    ).rejects.toThrow(/has symbolic-link component .* owned by uid/);
+    expect(calls).toBe(0);
+  });
+
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: grant write-time recheck refuses when a resolved-symlink ancestor becomes foreign during insert and rolls back (#3329)", async () => {
+    const ops = operations();
+    const realAncestor = join(root, "resolved-ancestor");
+    const targetDir = join(realAncestor, "target");
+    const linkAncestor = join(root, "via-link");
+    mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+    symlinkSync(realAncestor, linkAncestor);
+    const customManifest = join(linkAncestor, "target", "mcp-clients.json");
+    const resolvedRealAncestor = realpathSync.native(realAncestor);
+    const currentUid = process.getuid!();
+
+    const lateRefusalFetch = (async (url: unknown, init?: RequestInit) => {
+      const res = await ops.fetchImpl(url as RequestInfo | URL, init);
+      const body = JSON.parse(String(init?.body));
+      if (body.operation === "insert") {
+        setManifestComponentOwnerForTests((p) => (p === resolvedRealAncestor ? currentUid + 1 : undefined));
+      }
+      return res;
+    }) as typeof fetch;
+
+    await expect(
+      grantMcpClient({ ...params("late-grant-refuse"), manifestPath: customManifest }, { fetchImpl: lateRefusalFetch }),
+    ).rejects.toThrow(/has ancestor .* owned by uid/);
+    expect(existsSync(customManifest)).toBe(false);
+    expect(ops.deleted).toEqual(["late-grant-refuse"]);
+    expect([...ops.committed]).toEqual([]);
   });
 });

@@ -1,7 +1,7 @@
 // flair#3199 item 3: the rollback delete's predicate selects a row carrying this
 // grant's id and public key when Harper evaluates it, not the id alone.
 import { test, expect } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { grantMcpClient } from "../../src/cli.ts";
 import { grantRollbackDeleteSql } from "../../src/commands/mcp.ts";
