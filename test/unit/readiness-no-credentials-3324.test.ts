@@ -143,6 +143,7 @@ describe("readiness polling sends no credentials", () => {
       const start = Date.now();
       await expect(waitForHealth(addr.port, "readiness-user", "readiness-password", 300)).rejects.toThrow(/did not respond within 300ms/);
       const elapsed = Date.now() - start;
+      expect(elapsed).toBeGreaterThanOrEqual(250);
       expect(elapsed).toBeLessThan(480);
       expect(requests).toBeGreaterThanOrEqual(1);
     } finally {
@@ -164,12 +165,18 @@ describe("readiness polling sends no credentials", () => {
     const addr = server.address();
     if (!addr || typeof addr === "string") throw new Error("Expected a TCP address");
 
+    let hookCalls = 0;
     try {
       const start = Date.now();
       await expect(
-        waitForHealth(addr.port, "readiness-user", "readiness-password", 250, () => new Promise<void>(() => {})),
+        waitForHealth(addr.port, "readiness-user", "readiness-password", 250, () => {
+          hookCalls += 1;
+          return new Promise<void>(() => {});
+        }),
       ).rejects.toThrow(/did not respond within 250ms/);
       const elapsed = Date.now() - start;
+      expect(hookCalls).toBe(1);
+      expect(elapsed).toBeGreaterThanOrEqual(200);
       expect(elapsed).toBeLessThan(600);
       expect(requests).toBe(0);
     } finally {
@@ -188,16 +195,20 @@ describe("readiness polling sends no credentials", () => {
     const addr = server.address();
     if (!addr || typeof addr === "string") throw new Error("Expected a TCP address");
 
+    let hookCalls = 0;
     try {
       const start = Date.now();
       await expect(
         waitForHealth(addr.port, "readiness-user", "readiness-password", 250, () => {
+          hookCalls += 1;
           const until = Date.now() + 150;
           while (Date.now() < until) { /* synchronous pre-await work */ }
           return new Promise<void>(() => {});
         }),
       ).rejects.toThrow(/did not respond within 250ms/);
       const elapsed = Date.now() - start;
+      expect(hookCalls).toBe(1);
+      expect(elapsed).toBeGreaterThanOrEqual(200);
       expect(elapsed).toBeLessThan(400);
       expect(requests).toBe(0);
     } finally {
@@ -206,8 +217,9 @@ describe("readiness polling sends no credentials", () => {
     }
   }, 2_000);
 
-  test("a beforeRequest timeout makes zero fetch calls even when Date.now still shows time left", async () => {
+  test("a first-attempt beforeRequest timeout makes zero fetch calls even when Date.now still shows time left", async () => {
     let fetchCalls = 0;
+    let hookCalls = 0;
     let fakeNow = 10_000;
     const nowSpy = spyOn(Date, "now").mockImplementation(() => fakeNow);
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () => {
@@ -217,8 +229,12 @@ describe("readiness polling sends no credentials", () => {
 
     try {
       await expect(
-        waitForHealth(19926, "readiness-user", "readiness-password", 50, () => new Promise<void>(() => {})),
+        waitForHealth(19926, "readiness-user", "readiness-password", 50, () => {
+          hookCalls += 1;
+          return new Promise<void>(() => {});
+        }),
       ).rejects.toThrow(/did not respond within 50ms/);
+      expect(hookCalls).toBe(1);
       expect(fetchCalls).toBe(0);
     } finally {
       nowSpy.mockRestore();
@@ -226,11 +242,14 @@ describe("readiness polling sends no credentials", () => {
     }
   }, 2_000);
 
-  test("clamps the next fetch timeout and poll sleep to the time remaining after earlier stages", async () => {
+  test("clamps the hook timeout, fetch timeout, and poll sleep across retries to the time remaining", async () => {
     let fakeNow = 50_000;
+    let phase: "hook" | "fetch" | "sleep" = "hook";
+    let attempt = 0;
+    const hookTimeouts: number[] = [];
+    const hookHandles: Array<{ cleared: boolean }> = [];
     const abortTimeouts: number[] = [];
     const sleepDelays: number[] = [];
-    const origSetTimeout = globalThis.setTimeout;
     const origAbortTimeout = AbortSignal.timeout;
 
     const nowSpy = spyOn(Date, "now").mockImplementation(() => fakeNow);
@@ -239,32 +258,50 @@ describe("readiness polling sends no credentials", () => {
       return origAbortTimeout.call(AbortSignal, ms);
     });
     const setTimeoutSpy = spyOn(globalThis, "setTimeout").mockImplementation(((fn: any, delay?: number, ...args: any[]) => {
-      // Capture poll sleeps (not the hook timeout, which is cleared before poll sleep).
-      if (delay !== 1_000) {
-        sleepDelays.push(Number(delay));
-        fakeNow = 51_000; // advance to deadline on poll sleep
+      if (phase === "hook") {
+        hookTimeouts.push(Number(delay));
+        const handle = { cleared: false };
+        hookHandles.push(handle);
+        return handle as unknown as ReturnType<typeof setTimeout>;
+      }
+      if (phase === "sleep") {
+        const ms = Number(delay);
+        sleepDelays.push(ms);
+        fakeNow += ms;
+        phase = "hook";
         queueMicrotask(() => fn(...args));
         return 0 as unknown as ReturnType<typeof setTimeout>;
       }
-      return origSetTimeout(fn, delay, ...args);
+      throw new Error(`unexpected setTimeout in phase=${phase} delay=${delay}`);
     }) as typeof setTimeout);
+    const clearTimeoutSpy = spyOn(globalThis, "clearTimeout").mockImplementation(((handle?: ReturnType<typeof setTimeout>) => {
+      if (handle && typeof handle === "object" && "cleared" in handle) {
+        (handle as unknown as { cleared: boolean }).cleared = true;
+      }
+    }) as typeof clearTimeout);
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () => {
-      fakeNow += 250;
+      fakeNow += attempt === 1 ? 250 : 100;
+      phase = "sleep";
       return new Response("", { status: 503 });
     }) as unknown as typeof fetch);
 
     try {
       await expect(
-        waitForHealth(19926, "readiness-user", "readiness-password", 1_000, async () => {
-          fakeNow += 350;
+        waitForHealth(19926, "readiness-user", "readiness-password", 1_500, async () => {
+          attempt += 1;
+          fakeNow += attempt === 1 ? 350 : 100;
+          phase = "fetch";
         }),
-      ).rejects.toThrow(/did not respond within 1000ms/);
-      expect(abortTimeouts).toEqual([650]);
-      expect(sleepDelays).toEqual([400]);
+      ).rejects.toThrow(/did not respond within 1500ms/);
+      expect(hookTimeouts).toEqual([1_500, 400]);
+      expect(abortTimeouts).toEqual([1_150, 300]);
+      expect(sleepDelays).toEqual([500, 200]);
+      expect(hookHandles[0]?.cleared).toBe(true);
     } finally {
       nowSpy.mockRestore();
       abortSpy.mockRestore();
       setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
       fetchSpy.mockRestore();
     }
   });

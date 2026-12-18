@@ -63,6 +63,7 @@ mock.module("node:child_process", () => ({
 type Outcome = "redirect" | "refused" | "unreachable";
 let outcome: Outcome = "refused";
 let noAuthProbes = 0;
+let waitAttempts = 0;
 const healthSequence: string[] = [];
 
 const realFetch = globalThis.fetch;
@@ -71,21 +72,27 @@ const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: un
   const url = String(input);
   if (!url.endsWith("/Health")) return realFetch(input as string, init);
   noAuthProbes += 1;
-  // The first no-auth probe is gatherDaemonEvidence's: refused, so the command
-  // reads the instance as NOT_RUNNING and proceeds to the launchd branch.
-  if (noAuthProbes === 1) {
+  const stack = new Error().stack ?? "";
+  if (stack.includes("gatherDaemonEvidence")) {
     healthSequence.push("daemon-evidence");
     return Promise.reject(netError("ECONNREFUSED"));
   }
-  // The second is the reachability wait's: HTTP 200 with a Flair-shaped fixture body.
-  if (noAuthProbes === 2) {
-    healthSequence.push("reachability-wait");
+  if (stack.includes("waitForHealth")) {
+    waitAttempts += 1;
+    if (outcome === "redirect" && waitAttempts === 1) {
+      healthSequence.push("reachability-wait:503");
+      return new Response("not ready", { status: 503 });
+    }
+    healthSequence.push(outcome === "redirect" ? "reachability-wait:200" : "reachability-wait");
     return realFetch(input as string, init);
   }
-  healthSequence.push(`confirmation:${outcome}`);
-  if (outcome === "redirect") return realFetch(input as string, init); // real fetch + real 302
-  if (outcome === "refused") return Promise.reject(netError("ECONNREFUSED"));
-  return Promise.reject(Object.assign(new Error("timeout"), { cause: { code: "ETIMEDOUT" } }));
+  if (stack.includes("probeHealth") || stack.includes("recordManagedStartSidecar")) {
+    healthSequence.push(`confirmation:${outcome}`);
+    if (outcome === "redirect") return realFetch(input as string, init); // real fetch + real 302
+    if (outcome === "refused") return Promise.reject(netError("ECONNREFUSED"));
+    return Promise.reject(Object.assign(new Error("timeout"), { cause: { code: "ETIMEDOUT" } }));
+  }
+  throw new Error(`unexpected /Health caller:\n${stack}`);
 }) as unknown as typeof fetch);
 
 const { buildRepairPlist, launchdLabel, launchdPlistPath, program } = await import("../../src/cli.ts");
@@ -196,10 +203,11 @@ afterEach(async () => {
 describe("flair#2485 — `flair start` names what the managed-start confirmation probe saw", () => {
   test("a redirect from the probed port is reported as a non-Flair answer, never as running", async () => {
     outcome = "redirect";
+    waitAttempts = 0;
     await startProbed("redirect");
     fixture();
     const text = await runStart();
-    expect(healthSequence).toEqual(["daemon-evidence", "reachability-wait", "confirmation:redirect"]);
+    expect(healthSequence).toEqual(["daemon-evidence", "reachability-wait:503", "reachability-wait:200", "confirmation:redirect"]);
     expect(text).toContain(`The initial reachability wait on port ${port} passed, but the confirmation probe got a response that was not a Flair health answer`);
     expect(text).toContain(`did not return Flair health (foreign)`);
     expect(text).not.toContain("Flair is running on port");
