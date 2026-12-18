@@ -241,7 +241,7 @@ describe("flair#2084 — the IdP provisioner refuses a principal kind that may n
   ): Promise<{ calls: number; result?: any; error?: Error }> {
     let calls = 0;
     const params = { ...mappingParams, opsPortOrUrl: opsPort, principal, principalKind: principalKind as "human" | undefined };
-    // A pending call: the first request is answered only after `onFirstCall` changes the caller's object.
+    // When `onFirstCall` is given, the first request is sent after it changes the caller's object: a change while the call is pending.
     const fetchImpl = (async (url: any, init?: any) => { if (calls++ === 0) onFirstCall?.(params); return fetch(url, init); }) as unknown as typeof fetch;
     try {
       const result = await provisionIdpIdentityMapping(params, { fetchImpl });
@@ -280,6 +280,21 @@ describe("flair#2084 — the IdP provisioner refuses a principal kind that may n
     expect(outcome.error).toBeUndefined();
     expect(outcome.result?.principalCreated).toBe(true);
     expect(await agentRow(principal)).toMatchObject({ kind: "human", type: "human" });
+  }, 120_000);
+
+  // The kind is read once: an accessor answering "agent" first and "human" afterwards provisions "agent".
+  test("idp-provision:reads-the-kind-once", async () => {
+    await seedMapping(OTHER);
+    const principal = `kind-provision-once-${sfx}`;
+    let reads = 0;
+    const params = {
+      ...mappingParams, opsPortOrUrl: opsPort, principal,
+      get principalKind() { reads++; return (reads === 1 ? "agent" : "human") as "human"; },
+    };
+    const result = await provisionIdpIdentityMapping(params, { fetchImpl: fetch });
+    expect(result.principalCreated).toBe(true);
+    expect(reads).toBe(1);
+    expect(await agentRow(principal)).toMatchObject({ kind: "agent", type: "agent" });
   }, 120_000);
 
   test("idp-provision:create-omitted-kind", async () => {
