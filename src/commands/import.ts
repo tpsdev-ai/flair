@@ -242,8 +242,9 @@ addAdminPassOptions(
     const exportedKind: unknown = data.agent?.kind;
     if (exportedKind !== undefined && exportedKind !== "agent") {
       console.error(
-        `Error: agent '${agentId}' was exported with kind ${describeAgentKind(exportedKind)}; import registers only an agent principal (kind absent or "agent"). ` +
-        `For a human principal, use \`flair principal add ${agentId} --kind human\`.`,
+        `Error: agent '${agentId}' was exported with kind ${describeAgentKind(exportedKind)}; import registers only an agent principal (kind absent or "agent"), ` +
+        `and importing a human principal's export is not supported. Nothing was imported. ` +
+        `\`flair principal add --kind human -- ${agentId}\` registers a human principal without importing the export's data.`,
       );
       process.exit(1);
     }

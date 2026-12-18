@@ -411,12 +411,28 @@ describe("flair#2084 — import accepts only an absent or \"agent\" exported kin
       expect(requests, "the refused import sent a request").toEqual([]);
       expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
       expect(result.stderr).toContain(`agent '${agent}' was exported with kind "${kind}"`);
-      expect(result.stderr).toContain(`flair principal add ${agent} --kind human`);
+      expect(result.stderr).toContain(`importing a human principal's export is not supported. Nothing was imported. \`flair principal add --kind human -- ${agent}\``);
       expect(result.stdout).not.toContain("Importing agent");
       expect(existsSync(join(home, "keys")), "a keys directory was prepared").toBe(false);
       expect(await agentRow(agent), "a refused import registered the agent").toBeUndefined();
     }, 300_000);
   }
+
+  // The printed registration command, run as printed after the connection
+  // options, reaches principal add for an id with a leading hyphen.
+  test("import:human-advice-registers-leading-hyphen-id", async () => {
+    const agent = "-import-human-advice";
+    const home = tempDir("flair-2084-import-home-");
+    const refused = await importFile(exportWith(agent, "human"), home);
+    expect(refused.code, `${refused.stdout}${refused.stderr}`).toBe(1);
+    const printed = refused.stderr.match(/`(flair principal add [^`]+)`/)?.[1] ?? "";
+    const words = printed.split(" ");
+    expect(words.slice(0, 3)).toEqual(["flair", "principal", "add"]);
+    const connection = ["--port", new URL(harper.httpURL).port, "--ops-port", new URL(harper.opsURL).port, "--keys-dir", join(home, "keys")];
+    const added = await runCli(["principal", "add", ...connection, ...words.slice(3)], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+    expect(added.code, `${printed}\n${added.stdout}${added.stderr}`).toBe(0);
+    expect((await agentRow(agent))?.kind).toBe("human");
+  }, 300_000);
 
   // A structured exported kind is described without its own coercion: an
   // array is not an empty string, and an object whose toString is not a
@@ -430,7 +446,7 @@ describe("flair#2084 — import accepts only an absent or \"agent\" exported kin
       expect(requests, "the refused import sent a request").toEqual([]);
       expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
       expect(result.stderr).toContain(`agent '${agent}' was exported with kind ${shown};`);
-      expect(result.stderr).toContain(`flair principal add ${agent} --kind human`);
+      expect(result.stderr).toContain(`importing a human principal's export is not supported. Nothing was imported. \`flair principal add --kind human -- ${agent}\``);
       expect(result.stdout).not.toContain("Importing agent");
       expect(existsSync(join(home, "keys")), "a keys directory was prepared").toBe(false);
       expect(await agentRow(agent), "a refused import registered the agent").toBeUndefined();
