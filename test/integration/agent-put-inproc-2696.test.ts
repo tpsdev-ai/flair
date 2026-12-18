@@ -204,3 +204,45 @@ describe("flair#2084 — the in-process Agent writes refuse a kind that may not 
     expect(row?.displayName).toBe("inproc-put");
   }, 60_000);
 });
+
+// flair#2084: a caller that changes its record's kind while the write is
+// pending; the kind checked is the kind written.
+describe("flair#2084 — an in-process Agent write checks and writes one kind", () => {
+  async function changingKind(verb: string, record: Record<string, unknown>, first: string, later: string): Promise<any> {
+    const res = await fetch(`${harper.httpURL}/AgentFleet/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: basicAuth() },
+      body: JSON.stringify({ op: "agentWriteChangingKind", verb, record, first, later }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    const text = await res.text();
+    expect(res.status, `AgentFleet answered ${res.status}: ${text.slice(0, 300)}`).toBe(200);
+    return JSON.parse(text);
+  }
+  const seeded = (id: string) => ops({
+    operation: "insert", database: "flair", table: "Agent",
+    records: [{ id, name: id, role: "agent", admin: false, status: "active", displayName: "stored", publicKey: `pk-${id}`, createdAt: "2026-01-02T03:04:05.000Z" }],
+  });
+
+  for (const verb of ["post", "put", "patch"] as const) {
+    test(`inproc-agent-${verb}:writes-the-checked-kind`, async () => {
+      const id = `inproc2084-${verb}-snap-${randomUUID().slice(0, 8)}`;
+      if (verb !== "post") await seeded(id);
+      const result = await changingKind(verb, { id, name: id, displayName: "changed", publicKey: "pending" }, "agent", "surface");
+      const row = await rowIn(id);
+      expect(row?.kind, JSON.stringify(result)).toBe("agent");
+      expect(row?.displayName).toBe("changed");
+    }, 60_000);
+  }
+
+  test("inproc-agent-writeback:checks-the-kind-it-writes", async () => {
+    const id = `inproc2084-wb-snap-${randomUUID().slice(0, 8)}`;
+    await seeded(id);
+    const result = await changingKind("patch", { id, flairPrincipalWriteBack: true, displayName: "written-back" }, "surface", "agent");
+    expect(result.status, JSON.stringify(result)).toBe(400);
+    expect(JSON.parse(result.body).error).toBe("invalid_agent_kind");
+    const row = await rowIn(id);
+    expect(row?.kind).toBeUndefined();
+    expect(row?.displayName).toBe("stored");
+  }, 60_000);
+});

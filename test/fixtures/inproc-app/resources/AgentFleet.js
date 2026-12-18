@@ -627,6 +627,18 @@ export class AgentFleet extends Resource {
         // flair#2084 — the facade's raw Agent provisioning call, which posts
         // the whole record through the Agent resource.
         return run(() => new Flair(server).internal.agentTable.put(body.record));
+      case "agentWriteChangingKind":
+        // flair#2084 — a caller whose record's kind changes while the Agent
+        // write is pending: `kind` answers `body.first` once, then `body.later`.
+        return run(async () => {
+          let reads = 0;
+          const record = { ...body.record };
+          Object.defineProperty(record, "kind", { enumerable: true, configurable: true, get: () => (reads++ === 0 ? body.first : body.later) });
+          const Agent = flair("Agent");
+          if (body.verb === "patch") return Agent.patch(record.id, record, internalContext());
+          const h = await collectionResource(Agent, internalContext());
+          return body.verb === "post" ? h.post(record) : h.put(record);
+        });
       case "seedAgent":
         // flair#2696 — AgentSeed called in-process through a collection
         // resource. `marker: true` uses internalContext() (the deliberate
