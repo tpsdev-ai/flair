@@ -105,3 +105,20 @@ test("agent-seed:stored-refusal-precedes-template-reads", async () => {
   expect(contentChecks).toBe(0);
   expect([staged.size, souls.size, memories.size]).toEqual([0, 0, 0]);
 });
+
+// An eligible target (absent, or a stored row with no kind) with an
+// unsupported supplied kind is refused before the template is checked and
+// before anything is staged.
+for (const stored of [false, true]) {
+  test(`agent-seed:input-refusal-precedes-template-reads (stored row: ${stored})`, async () => {
+    beforeCommit = async () => {};
+    if (stored) agents.set("eligible", { id: "eligible", name: "eligible", publicKey: "pk", createdAt: "2026-01-01T00:00:00.000Z" });
+    const resource: any = new (AgentSeed as any)();
+    resource.getContext = () => ({});
+    const result = await resource.post({ agentId: "eligible", kind: "surface", soulTemplate: { role: "a role" } });
+    expect(result.status).toBe(400);
+    expect((await result.json()).error).toBe("invalid_agent_kind");
+    expect(contentChecks).toBe(0);
+    expect([staged.size, souls.size, memories.size]).toEqual([0, 0, 0]);
+  });
+}

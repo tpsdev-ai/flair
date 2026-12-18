@@ -251,10 +251,12 @@ describe("flair#2359 — the federation merge skips a malformed inbound Agent ro
   }, 30_000);
 });
 
-// flair#2084: a supplied Agent kind other than "agent", "human" or absent
-// is refused 400 `invalid_agent_kind`; a stored row whose kind may not act is
-// refused 403 by the principal policy. Each refusal leaves the stored row as
-// it was; each control writes.
+// flair#2084: on the paths below that make it, the supplied-kind decision
+// refuses a kind other than "agent", "human" or absent with 400
+// `invalid_agent_kind`, and the stored-kind decision refuses a stored row whose
+// kind may not act with 403 from the principal policy. POST makes no stored-kind
+// decision: Harper refuses a duplicate create. Each refusal leaves the stored
+// row as it was; each control writes.
 describe("flair#2084 — the Agent and AgentSeed writers refuse a kind that may not act", () => {
   const sfx = Date.now().toString(36);
   const seedAgent = (id: string, extra: Record<string, unknown> = {}) => ops({
@@ -287,6 +289,24 @@ describe("flair#2084 — the Agent and AgentSeed writers refuse a kind that may 
     const r = await send("POST", "/Agent/", { id, name: id, role: "agent", publicKey: "pk" });
     expect(r.status, r.raw).toBeLessThan(300);
     expect((await rowIn("Agent", id))?.kind).toBe("agent");
+  });
+
+  test("agent-post:create-human", async () => {
+    const id = `kind-post-human-${sfx}`;
+    const r = await send("POST", "/Agent/", { id, name: id, role: "agent", publicKey: "pk", kind: "human" });
+    expect(r.status, r.raw).toBeLessThan(300);
+    expect((await rowIn("Agent", id))?.kind).toBe("human");
+  });
+
+  test("agent-post:duplicate-preserves-surface", async () => {
+    const id = `kind-post-dup-${sfx}`;
+    await seedAgent(id, { kind: "surface" });
+    const r = await send("POST", "/Agent/", { id, name: id, role: "agent", publicKey: "pk-posted", displayName: "posted", kind: "human" });
+    expect(r.status, r.raw).toBeGreaterThanOrEqual(400);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.displayName).toBe("stored");
+    expect(row.publicKey).toBe(`pk-${id}`);
   });
 
   test("agent-put:reject-surface-kind", async () => {
@@ -390,6 +410,23 @@ describe("flair#2084 — the Agent and AgentSeed writers refuse a kind that may 
     expect(row.kind).toBeUndefined();
     expect((await soulsOf(id)).length).toBeGreaterThan(0);
   });
+
+  // A supplied "agent" or "human" is accepted and not stored; the seed writes
+  // its default Soul entries and starter Memory.
+  for (const kind of ["agent", "human"] as const) {
+    test(`agent-seed:create-supplied-${kind}`, async () => {
+      const id = `kind-seed-supplied-${kind}-${sfx}`;
+      const r = await seed({ agentId: id, displayName: id, kind });
+      expect(r.status, JSON.stringify(r.json)).toBeLessThan(300);
+      expect(r.json.created).toBe(true);
+      const row = await rowIn("Agent", id);
+      expect(row?.id).toBe(id);
+      expect(row.kind, "the seed stored the supplied kind").toBeUndefined();
+      expect((await soulsOf(id)).map((soul: any) => soul.id).sort()).toEqual(["created", "name", "role", "status"].map((key) => `${id}:${key}`));
+      const memories = await ops({ operation: "search_by_value", table: "Memory", search_attribute: "agentId", search_value: id, get_attributes: ["content"] });
+      expect(memories.map((memory: any) => memory.content)).toEqual([`Agent ${id} initialized. No prior context.`]);
+    });
+  }
 
   test("agent-seed:reject-existing-surface", async () => {
     const id = `kind-seed-target-r-${sfx}`;
