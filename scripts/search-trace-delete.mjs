@@ -187,6 +187,10 @@ function totalThreshold(env) {
   return positiveIntegerSetting(env, "FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES", DEFAULT_TOTAL_BYTES);
 }
 
+export function _totalThresholdForTests(env = process.env) {
+  return totalThreshold(env);
+}
+
 /** `cap` and `total` are recorded only when observed; otherwise `unknown`. */
 function deletionReason(summary, threshold) {
   if (summary.capMarker) return "cap";
@@ -251,21 +255,22 @@ function sampleDirectory(dirPath) {
 }
 
 /** Wait until two consecutive samples are identical, within a monotonic bound. */
-async function waitForStable(dirPath, intervalMs, maxMs, onSample) {
-  const deadline = process.hrtime.bigint() + BigInt(maxMs) * 1_000_000n;
+async function waitForStable(dirPath, intervalMs, maxMs, onSample, clock) {
+  const now = clock ?? (() => process.hrtime.bigint());
+  const deadline = now() + BigInt(maxMs) * 1_000_000n;
   let previous = sampleDirectory(dirPath);
   let samples = 1;
   onSample?.({ count: samples, stable: false });
   if (previous === "absent") return { samples, absent: true };
   while (true) {
-    if (process.hrtime.bigint() >= deadline) {
+    if (now() >= deadline) {
       throw refuse(
         "TRACE_DID_NOT_SETTLE",
         dirPath,
         `the trace directory did not settle within ${maxMs} ms`,
       );
     }
-    const remainingMs = Number((deadline - process.hrtime.bigint()) / 1_000_000n);
+    const remainingMs = Number((deadline - now()) / 1_000_000n);
     await sleep(Math.max(1, Math.min(intervalMs, remainingMs)));
     const current = sampleDirectory(dirPath);
     samples += 1;
@@ -276,7 +281,7 @@ async function waitForStable(dirPath, intervalMs, maxMs, onSample) {
     const stable = current !== null && current === previous;
     onSample?.({ count: samples, stable });
     if (stable) {
-      if (process.hrtime.bigint() > deadline) {
+      if (now() > deadline) {
         throw refuse(
           "TRACE_DID_NOT_SETTLE",
           dirPath,
@@ -635,7 +640,13 @@ export async function deleteSearchTrace(options) {
     };
   }
 
-  const grace = await waitForStable(dirPath, graceIntervalMs, graceMaxMs, hooks.onSample);
+  const grace = await waitForStable(
+    dirPath,
+    graceIntervalMs,
+    graceMaxMs,
+    hooks.onSample,
+    options.clock,
+  );
   if (grace.absent) {
     return {
       removed: false,
@@ -648,7 +659,7 @@ export async function deleteSearchTrace(options) {
     };
   }
 
-  const uid = process.getuid();
+  const uid = options.uid ?? process.getuid();
   const maxPasses = options.maxPasses ?? MAX_PASSES;
   const threshold = totalThreshold(process.env);
   const startedAt = new Date().toISOString();
@@ -660,7 +671,13 @@ export async function deleteSearchTrace(options) {
   while (true) {
     // Every retry pass waits for a settled directory before validating it.
     if (wrotePending) {
-      const settle = await waitForStable(dirPath, graceIntervalMs, graceMaxMs, hooks.onSample);
+      const settle = await waitForStable(
+        dirPath,
+        graceIntervalMs,
+        graceMaxMs,
+        hooks.onSample,
+        options.clock,
+      );
       if (settle.absent) break;
     }
     // The directory is re-checked before every pass, retries included.

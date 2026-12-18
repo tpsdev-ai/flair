@@ -29,6 +29,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   _sampleDirectoryForTests,
+  _totalThresholdForTests,
   DELETION_JOURNAL,
   deleteSearchTrace,
   SEARCH_TRACE_DIR,
@@ -39,6 +40,7 @@ import {
   _resetSearchTraceForTests,
   _searchTraceFlushForTests,
   _searchTracePathsForTests,
+  _searchTraceSettingsForTests,
   _setSearchTraceWriteForTests,
   SEARCH_TRACE_MARKER,
   startSearchTrace,
@@ -73,8 +75,8 @@ function switchFile(root: string): string {
   return path;
 }
 
-function run(args: string[]) {
-  return spawnSync(nodeBin(), [SCRIPT, ...args], { encoding: "utf8", timeout: 30_000 });
+function run(args: string[], env?: NodeJS.ProcessEnv) {
+  return spawnSync(nodeBin(), [SCRIPT, ...args], { encoding: "utf8", timeout: 30_000, env });
 }
 
 function journalRows(root: string): any[] {
@@ -226,6 +228,8 @@ describe("flair#3405 G3 — refusals leave the trace intact", () => {
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("notes.txt");
     expect(result.stderr).toContain("unknown entry");
+    expect(result.stderr).toContain(join(root, SEARCH_TRACE_DIR, "notes.txt"));
+    expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
     expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
     expect(readFileSync(join(root, SEARCH_TRACE_DIR, "notes.txt"), "utf8")).toBe("do not delete");
     expect(existsSync(join(root, SEARCH_TRACE_SWITCH))).toBe(false);
@@ -283,16 +287,69 @@ describe("flair#3405 G3 — refusals leave the trace intact", () => {
     expect(existsSync(join(root, "key-alias"))).toBe(true);
   }, 60_000);
 
-  test("an entry with group permission bits is refused", () => {
+  test("group-only and other-only bits are refused against an owner-only baseline", async () => {
+    for (const mode of [0o640, 0o604]) {
+      const root = dataDir();
+      const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+      chmodSync(kept, mode);
+      switchFile(root);
+
+      const err = await refusal(deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 }));
+      expect(err.code).toBe("TRACE_ENTRY_PERMISSIONS");
+      expect(err.message).toContain(kept);
+      expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
+
+      chmodSync(kept, 0o600);
+      const baseline = await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
+      expect(baseline.removed).toBe(true);
+    }
+  }, 60_000);
+
+  test("a directory child with an expected basename is refused", async () => {
     const root = dataDir();
     const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
-    chmodSync(kept, 0o644);
+    const child = join(root, SEARCH_TRACE_DIR, "1700000000000-1.jsonl");
+    mkdirSync(child, { mode: 0o700 });
     switchFile(root);
 
-    const result = run([root]);
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain("1700000000000-0.jsonl");
-    expect(result.stderr).toContain("group or other");
+    const err = await refusal(deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 }));
+    expect(err.code).toBe("TRACE_ENTRY_NOT_FILE");
+    expect(err.message).toContain(child);
+    expect(existsSync(child)).toBe(true);
+    expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
+    expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
+  }, 60_000);
+
+  test("a child owned by another uid is refused through an injected uid", async () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const uid = (process.getuid?.() ?? 0) + 1;
+
+    const err = await refusal(deleteSearchTrace({ dataDir: root, graceIntervalMs: 5, uid }));
+    expect(err.code).toBe("TRACE_ENTRY_OWNER");
+    expect(err.message).toContain(kept);
+    expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
+    expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
+  }, 60_000);
+
+  test("the switch is already absent in the first sampling callback", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    const sw = switchFile(root);
+    let firstSampleSawSwitch: boolean | null = null;
+
+    await deleteSearchTrace({
+      dataDir: root,
+      graceIntervalMs: 5,
+      hooks: {
+        onSample: ({ count }) => {
+          if (count === 1) firstSampleSawSwitch = existsSync(sw);
+        },
+      },
+    });
+
+    expect(firstSampleSawSwitch).toBe(false);
   }, 60_000);
 
   test("a link at the switch is refused and its target is untouched", () => {
@@ -352,6 +409,27 @@ describe("flair#3405 G3 — the journal is refused, not altered", () => {
       buildCommits: [],
     })}\n`;
   }
+
+  test("a normal deletion with no switch records switchRemoved false", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
+    expect(journalRows(root).map((row) => row.switchRemoved)).toEqual([false, false]);
+  }, 60_000);
+
+  test("a normal deletion keeps earlier journal rows", () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const earlier = completedRow("2025-12-01T00:00:00.000Z", "ffffffffffffffff").trimEnd();
+    writeJournal(root, [earlier]);
+
+    const result = run([root]);
+    expect(result.status).toBe(0);
+    const rows = journalRows(root);
+    expect(rows[0]).toEqual(JSON.parse(earlier));
+    expect(rows.map((row) => row.status)).toEqual(["completed", "pending", "completed"]);
+  }, 60_000);
 
   test("a journal with group or other permission bits is refused and nothing is removed", () => {
     const root = dataDir();
@@ -819,6 +897,29 @@ describe("flair#3405 G3 — grace and retry passes", () => {
     expect(Date.now() - started).toBeLessThan(100);
   }, 60_000);
 
+  test("a deadline that expires between sampling and acceptance refuses", async () => {
+    const root = dataDir();
+    const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    let calls = 0;
+
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 5,
+        graceMaxMs: 1_000,
+        clock: () => {
+          calls += 1;
+          return calls <= 3 ? 0n : 5_000_000_000n;
+        },
+      }),
+    );
+
+    expect(err.code).toBe("TRACE_DID_NOT_SETTLE");
+    expect(existsSync(kept)).toBe(true);
+    expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
+  }, 60_000);
+
   test("a directory that never settles fails with the named error within the bound", async () => {
     const root = dataDir();
     const busy = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
@@ -1018,9 +1119,13 @@ describe("flair#3405 G3 — journal content", () => {
     const saved = {
       ROOTPATH: process.env.ROOTPATH,
       FLAIR_SEARCH_TRACE: process.env.FLAIR_SEARCH_TRACE,
+      FLAIR_SEARCH_TRACE_MAX_BYTES: process.env.FLAIR_SEARCH_TRACE_MAX_BYTES,
+      FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES: process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES,
     };
     process.env.ROOTPATH = root;
     process.env.FLAIR_SEARCH_TRACE = "1";
+    process.env.FLAIR_SEARCH_TRACE_MAX_BYTES = "8192";
+    process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES = "1048576";
     writeFileSync(join(root, SEARCH_TRACE_MARKER), "", { mode: 0o600 });
     _resetSearchTraceForTests();
     try {
@@ -1050,7 +1155,7 @@ describe("flair#3405 G3 — journal content", () => {
       const key = readFileSync(join(root, SEARCH_TRACE_DIR, "hmac-key")).toString("latin1");
       const qh = JSON.parse(readFileSync(paths.queryPath, "utf8").trim()).qh as string;
 
-      const result = run([root]);
+      const result = run([root], { ...process.env });
       expect(result.status).toBe(0);
 
       const text = readFileSync(join(root, DELETION_JOURNAL), "utf8");
@@ -1069,7 +1174,7 @@ describe("flair#3405 G3 — journal content", () => {
         expect(row.switchRemoved).toBe(true);
         expect(row.reason).toBe("unknown");
         expect(row.capMarker).toBe(false);
-        expect(row.totalThresholdBytes).toBe(2 * 1024 * 1024 * 1024);
+        expect(row.totalThresholdBytes).toBe(1048576);
         expect(row.counts).toEqual({
           files: 3,
           bytes: lineBytes + queryBytes + keyBytes,
@@ -1163,6 +1268,47 @@ describe("flair#3405 G3 — journal content", () => {
     expect(row.counts.queryEntries).toBe(0);
     expect(row.capMarkerRecords).toBe(1);
     expect(row.reason).toBe("cap");
+  }, 60_000);
+
+  test("the deletion parser agrees with the writer's settings helper", () => {
+    const saved = process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES;
+    const fallback = 2 * 1024 * 1024 * 1024;
+    const cases: [string, number][] = [
+      ["0001", 1],
+      ["007", 7],
+      ["0", fallback],
+      ["abc", fallback],
+      ["1.5", fallback],
+      ["9007199254740993", fallback],
+    ];
+    try {
+      for (const [value, expected] of cases) {
+        process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES = value;
+        expect(_totalThresholdForTests()).toBe(expected);
+        expect(_searchTraceSettingsForTests().maxTotalBytes).toBe(expected);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES;
+      else process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES = saved;
+    }
+  }, 60_000);
+
+  test("a byte total equal to the threshold is reported as total", async () => {
+    const text = '{"schemaVersion":1}\n';
+    const saved = process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES;
+    try {
+      for (const [offset, expected] of [[0, "total"], [1, "unknown"]] as const) {
+        const root = dataDir();
+        tracePath(root, "1700000000000-0.jsonl", text);
+        switchFile(root);
+        process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES = String(Buffer.byteLength(text) + offset);
+        await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
+        expect(journalRows(root)[1].reason).toBe(expected);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES;
+      else process.env.FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES = saved;
+    }
   }, 60_000);
 
   test("build metadata comes only from line records with a 40-hex commit", async () => {

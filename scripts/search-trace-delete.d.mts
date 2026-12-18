@@ -36,6 +36,8 @@ export interface DeleteOptions {
   dataDir: string;
   graceIntervalMs?: number;
   graceMaxMs?: number;
+  clock?: () => bigint;
+  uid?: number;
   maxPasses?: number;
   hooks?: DeleteHooks;
   journalIo?: DeleteJournalIo;
@@ -57,6 +59,8 @@ export class SearchTraceDeleteError extends Error {
 }
 
 export function _sampleDirectoryForTests(dirPath: string): string | null;
+
+export function _totalThresholdForTests(env?: NodeJS.ProcessEnv): number;
 
 export function deleteSearchTrace(options: DeleteOptions): Promise<DeleteResult>;
 
