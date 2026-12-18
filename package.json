@@ -39,8 +39,6 @@
     "schemas/",
     "templates/",
     "docs/",
-    "scripts/search-trace-delete.mjs",
-    "scripts/search-trace-delete.d.mts",
     "config.yaml",
     "LICENSE",
     "README.md",

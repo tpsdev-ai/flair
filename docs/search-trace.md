@@ -92,13 +92,7 @@ refused one.
 Removing `<dataDir>/search-trace.on` stops new records. It does not remove the
 files already written, or any copy already taken.
 
-To remove the trace, run the command for an installed Flair:
-
-```bash
-node "$(npm root -g)/@tpsdev-ai/flair/scripts/search-trace-delete.mjs" <dataDir>
-```
-
-From a source checkout, run:
+To remove the trace, run from a source checkout:
 
 ```bash
 node scripts/search-trace-delete.mjs <dataDir>

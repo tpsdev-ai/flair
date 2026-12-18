@@ -875,11 +875,3 @@ describe("flair#3405 G3 — journal content", () => {
     expect(row.reason).toBe("unknown");
   }, 60_000);
 });
-
-describe("flair#3405 G3 — the package ships the script", () => {
-  test("package.json lists the script and its typings", () => {
-    const manifest = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
-    expect(manifest.files).toContain("scripts/search-trace-delete.mjs");
-    expect(manifest.files).toContain("scripts/search-trace-delete.d.mts");
-  });
-});
