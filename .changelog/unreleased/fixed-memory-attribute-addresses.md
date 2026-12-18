@@ -1,1 +1,1 @@
-- **Memory writes and deletes reject IDs and supersession references that address a declared Memory attribute.** Over REST, Harper reads a by-id path such as `/Memory/x.meta` as an attribute of row `x`, not as row `x.meta`. Such values now answer 400 `memory_id_attribute_suffix`, and federation skips them as `memory_attribute_suffix_not_federated`.
+- **Memory rejects writes and deletes through attribute addresses.** A request to `/Memory/x.meta` can no longer change or delete row `x`. Memory also rejects attribute addresses in `supersedes` references.
