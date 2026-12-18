@@ -93,7 +93,7 @@ import { applyPromotionBinding } from "./promotion-binding.js";
 import type { PointerRow } from "./host-source-visibility.js";
 import { refuseStaleClientWrite, stripClientVersionPassthrough } from "./client-version-gate.js";
 import { refuseReservedSeedWrite, reservedSeedWriteDenial, reservedSeedSubjectDenial, isReservedSeedId, writeTargetIds } from "./seed-reservation.js";
-import { refuseContentSuffixId, refuseMemoryAttributeAddress, resolveMemoryReferenceId, supersedesTargetMissing, supersedesTargetUnreadable, memoryAttributeSuffixDenial } from "./memory-id-guard.js";
+import { refuseContentSuffixId, refuseMemoryAttributeAddress, refuseSupersedesAttributeAddress, resolveMemoryReferenceId, supersedesTargetMissing, supersedesTargetUnreadable, memoryAttributeSuffixDenial } from "./memory-id-guard.js";
 import { guardObjectBody } from "./object-body-guard.js";
 
 /** flair#1940 A1' — a named 400 for an invalid host pointer (reject, never
@@ -2342,10 +2342,13 @@ export class Memory extends (databases as any).flair.Memory {
   allowRead() { return memoryAuthGate.call(this); }
 
   /**
-   * flair#3435: a collection PUT with an array is dispatched by Harper one
-   * element at a time, so a bad LATE element would otherwise land after its
-   * predecessors were written. Preflight every element's id before any
-   * dispatch, the admission pattern resources/OrgEvent.ts uses.
+   * flair#3435: Harper dispatches a collection PUT by route. A PUT to
+   * `/Memory/` (trailing slash) enters getResource and Harper settles the array
+   * element by element, so a bad LATE element would land after its predecessors
+   * were written. Preflight every element's id — the `.content` reservation
+   * first, then declared-attribute addressing — and every element's
+   * `supersedes` before any dispatch. Bare `/Memory` goes to put() with the
+   * whole array instead.
    */
   static getResource(target: any, request: any, options?: any): any {
     const admitted = super.getResource(target, request, options);
@@ -2356,7 +2359,7 @@ export class Memory extends (databases as any).flair.Memory {
         // flair#3435: the ids are computed once; the `.content` reservation
         // answers first with its own code, as in post() and put().
         const ids = body.map((record) => (record && typeof record === "object" ? (record as { id?: unknown }).id : undefined));
-        const denial = refuseContentSuffixId(ids) ?? refuseMemoryAttributeAddress(ids);
+        const denial = refuseContentSuffixId(ids) ?? refuseMemoryAttributeAddress(ids) ?? refuseSupersedesAttributeAddress(body);
         if (denial) throw denial;
       }
       return resource;

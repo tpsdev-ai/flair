@@ -64,6 +64,17 @@ export function refuseMemoryAttributeAddress(ids: unknown[], target?: { pathname
 }
 
 /**
+ * Refuse a write when any record's `supersedes` reference addresses a declared
+ * Memory attribute. Same predicate as put()'s per-record refusal.
+ */
+export function refuseSupersedesAttributeAddress(records: readonly unknown[]): Response | null {
+  const offending = records.find((record) =>
+    record !== null && typeof record === "object"
+      && addressesDeclaredMemoryAttribute((record as { supersedes?: unknown }).supersedes));
+  return offending === undefined ? null : memoryAttributeSuffixDenial("supersedes");
+}
+
+/**
  * The record id a Memory reference resolves to, the way Harper resolves a
  * by-id path: decode it once. A reference whose remainder after the FIRST dot
  * exactly names a declared attribute — at the string as sent or any of up to

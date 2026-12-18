@@ -170,6 +170,41 @@ describe("flair#3435 — ids that address a declared attribute are refused", () 
     expect(body.error).toBe("memory_id_content_suffix");
     expect((await readRows(["maa-batch-content-good", "maa-batch-content.content"])).size).toBe(0);
   }, 30_000);
+
+  it("an admin trailing-slash collection PUT with a late supersedes attribute writes no element", async () => {
+    const res = await adminHttp("PUT", "/Memory/", [
+      { id: "maa-slash-sup-good", agentId: owner.id, content: "trailing-slash batch first element long enough for the gate" },
+      { id: "maa-slash-sup-bad", agentId: owner.id, content: "trailing-slash batch late element long enough for the gate", supersedes: "maa-slash-sup-good.meta" },
+    ]);
+    const { status, body } = await refusal(res);
+    expect(status).toBe(400);
+    expect(body.error).toBe("memory_id_attribute_suffix");
+    expect(body.message).toContain("supersedes");
+    expect(body.message).not.toContain("maa-slash-sup-good.meta");
+    expect((await readRows(["maa-slash-sup-good", "maa-slash-sup-bad"])).size).toBe(0);
+  }, 30_000);
+
+  it("an admin trailing-slash collection PUT with a late attribute id writes no element", async () => {
+    const res = await adminHttp("PUT", "/Memory/", [
+      { id: "maa-slash-id-good", agentId: owner.id, content: "trailing-slash batch first element long enough for the gate" },
+      { id: "maa-slash-id-bad.meta", agentId: owner.id, content: "trailing-slash batch late element long enough for the gate" },
+    ]);
+    const { status, body } = await refusal(res);
+    expect(status).toBe(400);
+    expect(body.error).toBe("memory_id_attribute_suffix");
+    expect((await readRows(["maa-slash-id-good", "maa-slash-id-bad.meta"])).size).toBe(0);
+  }, 30_000);
+
+  it("an admin trailing-slash collection PUT with a late .content id writes no element", async () => {
+    const res = await adminHttp("PUT", "/Memory/", [
+      { id: "maa-slash-content-good", agentId: owner.id, content: "trailing-slash batch first element long enough for the gate" },
+      { id: "maa-slash-content.content", agentId: owner.id, content: "trailing-slash batch late element long enough for the gate" },
+    ]);
+    const { status, body } = await refusal(res);
+    expect(status).toBe(400);
+    expect(body.error).toBe("memory_id_content_suffix");
+    expect((await readRows(["maa-slash-content-good", "maa-slash-content.content"])).size).toBe(0);
+  }, 30_000);
 });
 
 describe("flair#3435 — delete refuses an addressed attribute for owner and Basic admin", () => {

@@ -1,10 +1,11 @@
 /**
  * mcp-memory-attribute-3435.test.ts — flair#3435 item 2.
  *
- * MCP tools call Memory in-process (`coll.post(record)`, `Cls.delete(id)`), so
- * the attribute-address refusal travels with the resource methods they call.
- * These cases pin that the tool hands the ambiguous value to the resource and
- * surfaces the resource's refusal unchanged.
+ * MCP tools call Memory in-process (`coll.post(record)`, `Cls.delete(id)`).
+ * `memory_delete` and `memory_update` with `preserveHistory: true` delegate to
+ * Memory.delete / Memory.post and surface their refusal; `memory_update`
+ * (default), `memory_basement` and `memory_restore` refuse the caller's id
+ * before any read or PUT.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { TOOLS, __setHandlers } from "../../resources/mcp-tools.ts";
