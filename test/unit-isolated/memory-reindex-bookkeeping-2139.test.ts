@@ -70,7 +70,7 @@ mock.module("harper", () => ({
   server: { http: () => {}, getUser: async () => null },
 }));
 
-const { Memory } = await import("../../resources/Memory.ts");
+const { Memory, buildReindexRow } = await import("../../resources/Memory.ts");
 
 (globalThis as any).transaction = (ctx: any, cb: (txn: any) => any) => {
   if (ctx?.transaction && ctx.transaction.open === 1) return cb(ctx.transaction);
@@ -227,6 +227,52 @@ describe("_reindex declared fields", () => {
     });
   }
 
+  const bookkeepingFields = new Set(["embedding", "embeddingModel", "contentHash", "retrievalCount", "lastRetrieved", "usageCount"]);
+  const inheritedFieldValue = (field: string): any => {
+    switch (field) {
+      case "id": return "pm";
+      case "agentId": return "alice";
+      case "content": return "a note";
+      case "visibility": return "private";
+      case "durability": return "standard";
+      case "tags": return ["note"];
+      case "derivedFrom": return ["pm"];
+      case "entities": return ["entity"];
+      case "_safetyFlags": return ["flag"];
+      case "archived": return true;
+      case "metadata": return '{"k":"v"}';
+      case "meta": return { seq: 1 };
+      case "createdAt":
+      case "updatedAt":
+      case "lastReflected":
+      case "archivedAt":
+      case "expiresAt":
+      case "validFrom":
+      case "validTo":
+      case "promotedAt":
+      case "_syncedAt": return PAST;
+      default: return "value";
+    }
+  };
+
+  for (const field of DECLARED_MEMORY_ATTRIBUTES) {
+    if (bookkeepingFields.has(field)) continue;
+    test(`a body repeating an inherited ${field} is refused`, () => {
+      const value = inheritedFieldValue(field);
+      const owned: any = { ...plain() };
+      delete owned[field];
+      const stored = Object.assign(Object.create({ [field]: value }), owned);
+      expect(field in stored).toBe(true);
+      expect(Object.hasOwn(stored, field)).toBe(false);
+      const result = buildReindexRow({ ...plain(), [field]: value, _reindex: true }, stored);
+      expect(result).toEqual({
+        status: 409,
+        error: "reindex_would_change_row",
+        message: `the _reindex re-PUT may not change '${field}'`,
+      });
+    });
+  }
+
   test("bookkeeping changes return 200", async () => {
     const bookkeeping = { embedding: [1, 0, 0, 0], embeddingModel: "mock-embedding-model", contentHash: "hash", retrievalCount: 2, lastRetrieved: FUTURE, usageCount: 3 };
     expect(status(await reindex({ ...plain(), ...bookkeeping }))).toBe(200);
@@ -358,6 +404,30 @@ describe("_reindex field presence", () => {
     const result = await reindex({ ...plain(), meta: { seq: 1, sessionId: "s" } });
     expect(status(result)).toBe(200);
     expect(memoryStore.get("pm")).toMatchObject(stored);
+  });
+});
+
+describe("_reindex keeps an omitted non-null protected value", () => {
+  test("a body that omits an own meta keeps the stored nested value", async () => {
+    const stored = { ...plain(), meta: { a: { b: [1, 2] }, c: "x" } };
+    const snapshot = structuredClone(stored.meta);
+    memoryStore.set("pm", stored);
+    const result = await reindex(plain());
+    expect(status(result)).toBe(200);
+    const after = memoryStore.get("pm");
+    expect(Object.hasOwn(after, "meta")).toBe(true);
+    expect(after.meta).toEqual(snapshot);
+  });
+
+  test("a body that omits an own metadata keeps the stored serialized value", async () => {
+    const stored = { ...plain(), metadata: '{"k":"v","n":[1,2]}' };
+    const snapshot = structuredClone(stored.metadata);
+    memoryStore.set("pm", stored);
+    const result = await reindex(plain());
+    expect(status(result)).toBe(200);
+    const after = memoryStore.get("pm");
+    expect(Object.hasOwn(after, "metadata")).toBe(true);
+    expect(after.metadata).toEqual(snapshot);
   });
 });
 
