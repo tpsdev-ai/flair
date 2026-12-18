@@ -15,9 +15,10 @@
 //
 // The reachability wait and the probes all set `redirect: "manual"` (flair#3358)
 // and stdout is forced non-TTY so the preAction version handshake makes no
-// `/Health` request. That leaves three `/Health` requests in order:
+// `/Health` request. The three stages run in order.
 //   1. gatherDaemonEvidence's probe (simulated ECONNREFUSED)
-//   2. waitForHealth's reachability wait (real fetch → fixture HTTP 200)
+//   2. waitForHealth's reachability wait (real fetch → fixture HTTP 200,
+//      preceded by a simulated HTTP 503 in the redirect case)
 //   3. recordManagedStartSidecar's confirmation probe (`outcome`)
 // In the redirect case the confirmation probe is served by the real fetch
 // against the local server, so that case exercises the real `probeHealth`/`fetch`
