@@ -215,6 +215,44 @@ function pausePoints(point: string) {
   };
 }
 
+/**
+ * Run `work` with `point` armed in `dir`, releasing the pause whenever its
+ * marker appears. `staged` is whether the pause marker (written by the handler
+ * after it stages its update) exists when the request settles. The arm is
+ * removed and the pause released even when `work` throws. Fails when the
+ * request settles after `deadlineMs`, or when an unstaged request's marker
+ * appears within `lateWindowMs` after it settled.
+ */
+async function stagedAtIn<R>(
+  dir: string, point: string, work: () => Promise<R>, { deadlineMs = 20_000, lateWindowMs = 300 } = {},
+): Promise<{ result: R; staged: boolean }> {
+  const marker = (name: string) => join(dir, `${name}.${point}`);
+  for (const name of ["claimed", "paused", "go", "released"]) rmSync(marker(name), { force: true });
+  writeFileSync(marker("arm"), "");
+  try {
+    const deadline = Date.now() + deadlineMs;
+    let outcome: { value?: R; error?: unknown; at: number; staged: boolean } | undefined;
+    (async () => work())().then(
+      (value) => { outcome = { value, at: Date.now(), staged: existsSync(marker("paused")) }; },
+      (error) => { outcome = { error, at: Date.now(), staged: existsSync(marker("paused")) }; },
+    );
+    while (outcome === undefined && Date.now() <= deadline) {
+      if (existsSync(marker("paused"))) writeFileSync(marker("go"), "");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    if (outcome === undefined || outcome.at > deadline) throw new Error(`${point}: the request did not settle within ${deadlineMs} ms`);
+    if ("error" in outcome) throw outcome.error;
+    if (!outcome.staged) {
+      await new Promise((r) => setTimeout(r, lateWindowMs));
+      if (existsSync(marker("paused"))) throw new Error(`${point}: the pause marker appeared after the request settled`);
+    }
+    return { result: outcome.value as R, staged: outcome.staged };
+  } finally {
+    writeFileSync(marker("go"), "");
+    rmSync(marker("arm"), { force: true });
+  }
+}
+
 async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -818,35 +856,7 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
   });
   const keyFile = (id: string) => join(cliHome, "keys", `${id}.key`);
 
-  /**
-   * Run `work` with `point` armed. `staged` is true when the pause marker
-   * appeared before the request finished; the handler writes it after staging
-   * its update. The pause is always released. Fails when neither happens
-   * within 20 s, or when the marker appears after the request finished.
-   */
-  async function stagedAt<R>(point: string, work: () => Promise<R>): Promise<{ result: R; staged: boolean }> {
-    const p = pausePoints(point);
-    for (const marker of ["claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
-    writeFileSync(p.arm, "");
-    let finished = false;
-    const pending = work().finally(() => { finished = true; });
-    pending.catch(() => undefined);
-    try {
-      const deadline = Date.now() + 20_000;
-      while (!finished && !existsSync(p.paused)) {
-        if (Date.now() > deadline) throw new Error(`${point}: the request neither finished nor paused within 20 s`);
-        await new Promise((r) => setTimeout(r, 25));
-      }
-      const staged = existsSync(p.paused);
-      writeFileSync(p.go, "");
-      const result = await pending;
-      if (!staged && existsSync(p.paused)) throw new Error(`${point}: the pause marker appeared after the request finished`);
-      return { result, staged };
-    } finally {
-      writeFileSync(p.go, "");
-      rmSync(p.arm, { force: true });
-    }
-  }
+  const stagedAt = <R>(point: string, work: () => Promise<R>) => stagedAtIn(pauseDir, point, work);
 
   test("agent-patch:self-reject-surface", async () => {
     const agent = mkAgent(`kind-self-r-${k}`);
@@ -1043,7 +1053,9 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
     expect(row.kind).toBeUndefined();
   }, 30_000);
 
-  // A supplied "human" passes the input check; only the home is stamped.
+  // A supplied "human" passes the input check. The stamp writes
+  // originatorInstanceId and updatedAt, preserving the supplied-kind and
+  // display-name fields' previous stored values.
   test("agent-home:stamp-with-supplied-human", async () => {
     const id = `kind-home-human-c-${k}`;
     await insertAgent(id);
@@ -1056,7 +1068,7 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
     expect(after.originatorInstanceId).toBe(LOCAL_ID);
     const unstamped = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row)
       .filter(([key]) => !key.startsWith("__") && key !== "originatorInstanceId" && key !== "updatedAt"));
-    expect(unstamped(after), "the stamp wrote more than the home").toEqual(unstamped(before));
+    expect(unstamped(after), "the stamp wrote a field other than originatorInstanceId and updatedAt").toEqual(unstamped(before));
   }, 30_000);
 
   test("principal-add:reject-surface-before-keys", async () => {
@@ -1100,4 +1112,35 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
     expect(row.kind).toBe("agent");
     expect(row.displayName).toBe(id);
   }, 60_000);
+});
+
+// The staging helper with a simulated handler in place of a Harper request.
+describe("stagedAtIn", () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const at = (point: string, name: string) => join(pauseDir, `${name}.${point}`);
+
+  test("staged-at:releases-after-a-synchronous-throw", async () => {
+    const work = (): Promise<never> => { throw new Error("thrown before a promise"); };
+    await expect(stagedAtIn(pauseDir, "helper-throw", work)).rejects.toThrow("thrown before a promise");
+    expect([existsSync(at("helper-throw", "arm")), existsSync(at("helper-throw", "go"))]).toEqual([false, true]);
+  });
+
+  test("staged-at:fails-on-a-late-marker", async () => {
+    const work = async () => { setTimeout(() => writeFileSync(at("helper-late", "paused"), ""), 30); return 1; };
+    await expect(stagedAtIn(pauseDir, "helper-late", work)).rejects.toThrow("the pause marker appeared after the request settled");
+  });
+
+  test("staged-at:fails-past-the-deadline", async () => {
+    await expect(stagedAtIn(pauseDir, "helper-slow", async () => { await sleep(150); return 1; }, { deadlineMs: 50 }))
+      .rejects.toThrow("the request did not settle within 50 ms");
+  });
+
+  test("staged-at:staged-when-the-marker-precedes-settlement", async () => {
+    const work = async () => {
+      writeFileSync(at("helper-staged", "paused"), "");
+      while (!existsSync(at("helper-staged", "go"))) await sleep(5);
+      return "released";
+    };
+    expect(await stagedAtIn(pauseDir, "helper-staged", work)).toEqual({ result: "released", staged: true });
+  });
 });
