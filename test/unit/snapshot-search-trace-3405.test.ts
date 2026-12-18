@@ -182,6 +182,10 @@ describe("createDataSnapshot and the search trace", () => {
     const journalBefore = readFileSync(join(dataDir, DELETION_JOURNAL));
     const modeBefore = statSync(join(dataDir, DELETION_JOURNAL)).mode & 0o777;
 
+    mkdirSync(join(dataDir, SEARCH_TRACE_DIR), { recursive: true, mode: 0o700 });
+    writeFileSync(join(dataDir, SEARCH_TRACE_DIR, "1700000000000-2.jsonl"), '{"schemaVersion":1}\n', { mode: 0o600 });
+    writeFileSync(join(dataDir, SEARCH_TRACE_MARKER), "", { mode: 0o600 });
+
     const { path: snapshotPath } = await createDataSnapshot(dataDir, snapshotRoot);
     await extractSnapshotSafely({ file: snapshotPath, targetDir: extractDir });
 

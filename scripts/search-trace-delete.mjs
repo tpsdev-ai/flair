@@ -2,24 +2,33 @@
 /**
  * Remove a search trace (flair#3405). The command can end an active capture.
  *
- * It removes the switch first, then waits until two consecutive samples of
- * the trace directory match, validates every immediate child, unlinks the
- * children and removes the directory. It records the deletion in
- * `<dataDir>/search-trace-deletions.jsonl`, outside the trace directory.
+ * On the normal deletion path it removes the switch after checking it is a
+ * regular file; journal validation precedes switch removal. It then waits until
+ * two consecutive samples of the trace directory match, validates every
+ * immediate child, unlinks the children and removes the directory. It records
+ * the deletion in `<dataDir>/search-trace-deletions.jsonl`, outside the trace
+ * directory.
  *
  * A validation refusal removes no trace child in that pass; a later pass can
  * refuse after earlier passes deleted children. A child that is a symbolic
  * link, a directory or an unknown name is refused and named. A symbolic link
  * at the trace directory is refused.
  *
+ * When the last journal entry is pending and the trace directory is absent, the
+ * next run records the missing completion from that entry's validated fields
+ * and then continues the normal path: an absent directory ends the run after
+ * the switch is removed. A missing directory does not establish a crash or a
+ * previous successful deletion.
+ *
  * node scripts/search-trace-delete.mjs <data-dir>
  *
  * Exit 0 when the trace is removed or was absent, or 2 for a usage or input
- * error. The journal never holds query text, query hashes (`qh`), ids or key
- * bytes; it does hold git build commits. If a run is interrupted after deleting
- * and before its completion entry, the next run records what was present when
- * the interrupted run started; files that appeared and were removed in its
- * later passes are not counted.
+ * error. The journal holds counts, schema versions, build commits, cap
+ * observations and an observed reason (`cap`, `total` or `unknown`), never query
+ * text, query hashes (`qh`), ids or key bytes. If a run is interrupted after
+ * deleting and before its completion entry, the next run records what was
+ * present when the interrupted run started; files that appeared and were
+ * removed in its later passes are not counted.
  */
 import {
   closeSync,
@@ -132,8 +141,9 @@ function summarizeEntries(entries) {
       }
       counts.lines += 1;
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-      // Build metadata comes only from a writer line record of the known
-      // schema version with a commit in the writer's own format.
+      // A line record contributes build metadata when it is a version-1 object
+      // with a 40-hex `buildCommit` string; this does not establish that the
+      // object is a genuine writer record.
       if (parsed.schemaVersion !== JOURNAL_SCHEMA_VERSION) continue;
       schemaVersions.add(parsed.schemaVersion);
       if (typeof parsed.buildCommit === "string" && COMMIT_PATTERN.test(parsed.buildCommit)) {

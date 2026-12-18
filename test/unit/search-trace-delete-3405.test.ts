@@ -4,8 +4,8 @@
  * CLI cases spawn `nodeBin()` so the documented `node` command is the one
  * under test. In-process cases call `deleteSearchTrace` for the grace and
  * post-delete races, and inject short journal writes and sync failures through
- * `journalIo`. The journal cases seed the trace with the real writer
- * (`resources/search-trace.ts`).
+ * `journalIo`. Only the real-writer content case seeds its trace through
+ * `resources/search-trace.ts`; the other journal cases use synthetic files.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -201,7 +201,7 @@ test("the declaration requires both constructor strings", () => {
 });
 
 describe("flair#3405 G3 — refusals leave the trace intact", () => {
-  test("a link child is refused by name and nothing is deleted", () => {
+  test("a link child is refused by name and no trace child is deleted in that pass", () => {
     const root = dataDir();
     const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
@@ -216,9 +216,10 @@ describe("flair#3405 G3 — refusals leave the trace intact", () => {
     expect(readFileSync(kept, "utf8")).toBe('{"schemaVersion":1}\n');
     expect(readFileSync(outside, "utf8")).toBe("keep me");
     expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
+    expect(existsSync(join(root, SEARCH_TRACE_SWITCH))).toBe(false);
   }, 60_000);
 
-  test("an unknown entry is refused by name and nothing is deleted", () => {
+  test("an unknown entry is refused by name and no trace child is deleted in that pass", () => {
     const root = dataDir();
     const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     tracePath(root, "notes.txt", "do not delete");
@@ -674,7 +675,7 @@ describe("flair#3405 G3 — journal writes are complete before any deletion", ()
     expect(journalRows(root).map((row) => row.status)).toEqual(["pending", "completed"]);
   }, 60_000);
 
-  test("a failed pending write stops before the first unlink", async () => {
+  test("a failed pending write stops before the first trace-child unlink", async () => {
     const root = dataDir();
     const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
@@ -739,7 +740,7 @@ describe("flair#3405 G3 — journal writes are complete before any deletion", ()
     expect(existsSync(kept)).toBe(true);
   }, 60_000);
 
-  test("a failed journal directory sync stops before the first unlink", async () => {
+  test("a failed journal directory sync stops before the first trace-child unlink", async () => {
     const root = dataDir();
     const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
@@ -756,7 +757,7 @@ describe("flair#3405 G3 — journal writes are complete before any deletion", ()
     expect(journalRows(root).map((row) => row.status)).toEqual(["pending"]);
   }, 60_000);
 
-  test("a failed pending sync stops before the first unlink", async () => {
+  test("a failed pending sync stops before the first trace-child unlink", async () => {
     const root = dataDir();
     const kept = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
@@ -773,7 +774,7 @@ describe("flair#3405 G3 — journal writes are complete before any deletion", ()
     expect(journalRows(root).map((row) => row.status)).toEqual(["pending"]);
   }, 60_000);
 
-  test("a failed completed write exits 2 and the next run reconciles it", async () => {
+  test("a failed completed write fails with JOURNAL_WRITE_FAILED and the next run reconciles it", async () => {
     const root = dataDir();
     tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
@@ -884,7 +885,7 @@ describe("flair#3405 G3 — grace and retry passes", () => {
     expect(Date.now() - changed).toBeGreaterThanOrEqual(20);
   }, 60_000);
 
-  test("the grace sleep never runs past the remaining budget", async () => {
+  test("a refused grace with a 5 ms bound returns before 100 ms", async () => {
     const root = dataDir();
     tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
@@ -920,7 +921,7 @@ describe("flair#3405 G3 — grace and retry passes", () => {
     expect(existsSync(join(root, DELETION_JOURNAL))).toBe(false);
   }, 60_000);
 
-  test("a directory that never settles fails with the named error within the bound", async () => {
+  test("a busy directory fails with the named error and retains its children", async () => {
     const root = dataDir();
     const busy = tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
@@ -1194,7 +1195,7 @@ describe("flair#3405 G3 — journal content", () => {
     }
   }, 60_000);
 
-  test("the threshold parser matches the writer for 0001 as one byte", async () => {
+  test("the deletion parser's 0001 case reads one byte", async () => {
     const root = dataDir();
     tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);

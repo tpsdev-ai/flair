@@ -98,25 +98,34 @@ To remove the trace, run from a source checkout:
 node scripts/search-trace-delete.mjs <dataDir>
 ```
 
-The script removes the switch after checking it is a regular file, then waits
-until two consecutive samples of the trace directory match, validates every
-child, unlinks the files and removes the directory. A validation refusal
-removes no trace child in that pass; a later pass can refuse after earlier
-passes deleted children. A symbolic link, a directory or an unknown entry is
-refused by name. Restart Flair before enabling another capture.
+On the normal deletion path the script removes the switch after checking it is
+a regular file; journal validation precedes switch removal. It then waits until
+two consecutive samples of the trace directory match, validates every child,
+unlinks the files and removes the directory. A validation refusal removes no
+trace child in that pass; a later pass can refuse after earlier passes deleted
+children. A symbolic link, a directory or an unknown entry is refused by name.
+Restart Flair before enabling another capture.
 
 Never delete a link target.
 
-Each deletion is recorded in `<dataDir>/search-trace-deletions.jsonl`, outside
-`search-trace/`: a `pending` entry before the first trace-child unlink, a
-`completed` entry after removal. The journal holds counts, schema versions,
-build commits and the observed deletion reason, never query text, query hashes
-(`qh`), ids or key bytes. Physical snapshots archive it on purpose, so a restore
+Each normal deletion is recorded in `<dataDir>/search-trace-deletions.jsonl`,
+outside `search-trace/`: a `pending` entry before the first trace-child unlink,
+a `completed` entry after removal. A failed or interrupted completion can leave
+only a pending entry or an incomplete final row. The journal holds counts,
+schema versions, build commits, cap observations and an observed reason (`cap`,
+`total` or `unknown`), never query text, query hashes (`qh`), ids or key bytes.
+`cap` and `total` are observations; the writer's actual reason for stopping is
+not recorded. Physical snapshots archive the journal on purpose, so a restore
 keeps the deletion record.
 
-If a run is interrupted after deleting and before its completion entry, the
-next run records what was present when the interrupted run started; files that
-appeared and were removed in its later passes are not counted.
+When the last journal entry is pending and the trace directory is absent, the
+next run records the missing completion from the pending entry's validated
+fields and then continues the normal path: an absent directory ends that run
+after the switch is removed. A missing directory does not establish a crash or
+a previous successful deletion. If a run is interrupted after deleting and
+before its completion entry, that record describes what was present when the
+interrupted run started; files that appeared and were removed in its later
+passes are not counted.
 
 ## Exclusions
 
