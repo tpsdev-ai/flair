@@ -2534,6 +2534,7 @@
         "RETRY_BOUNDS",
         "RETRY_RESOLUTIONS"
       ],
+      "dist/resources/feed-delivery.js": [],
       "dist/resources/flair-agent-role-boot.js": [],
       "dist/resources/grant-visibility.js": [],
       "dist/resources/harper-routing.js": [],
