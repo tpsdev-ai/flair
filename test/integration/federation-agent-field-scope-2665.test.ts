@@ -32,6 +32,7 @@ import nacl from "tweetnacl";
 import { HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
 import { keystore } from "../../src/keystore";
 import { signBodyFresh } from "../../resources/federation-crypto";
+import { SKIP_REASON_CLASS } from "../../resources/federation-classify";
 
 const sfx = Date.now().toString(36);
 const RECEIVER_ID = `flair_hub_a_${sfx}`;
@@ -363,4 +364,74 @@ describe("flair#2665 — which Agent fields an inbound federation record may cha
     expect(await adminReadAs(SPOKE_ADMIN, spokeAdminKp.secretKey)).toBeGreaterThanOrEqual(400);
     expect(await adminReadAs(PEER_NEW, peerNewKp.secretKey)).toBeGreaterThanOrEqual(400);
   }, 180_000);
+});
+
+// flair#2084: federation receipt refuses an inbound Agent record supplying
+// a kind other than absent, "agent" or "human", and an update to a receiver
+// row whose stored kind may not act. Each refusal is a non-retryable skip with
+// its own refused entry; the paired control writes.
+describe("flair#2084 — federation receipt refuses an Agent kind that may not act", () => {
+  const newRow = (id: string, kp: nacl.SignKeyPair, kind?: string) => ({
+    id,
+    data: { name: id, role: "agent", status: "active", publicKey: b64url(kp.publicKey), originatorInstanceId: OTHER_SPOKE_ID, createdAt: iso(), ...(kind === undefined ? {} : { kind }) },
+  });
+
+  it("federation-agent:create-reject-surface", async () => {
+    const id = `fed2084-create-r-${sfx}`;
+    const out = await peerBatch(OTHER_SPOKE_ID, otherSpokeKp.secretKey, [newRow(id, nacl.sign.keyPair(), "surface")]);
+    expect(out.merged, JSON.stringify(out)).toBe(0);
+    expect(out.skipped).toBe(1);
+    expect(out.refused).toEqual([{ table: "Agent", id, reason: "invalid_agent_kind" }]);
+    expect(await readAgent(receiver, id), "a refused record created a row").toBeNull();
+  }, 60_000);
+
+  it("federation-agent:create-human", async () => {
+    const id = `fed2084-create-c-${sfx}`;
+    const out = await peerBatch(OTHER_SPOKE_ID, otherSpokeKp.secretKey, [newRow(id, nacl.sign.keyPair(), "human")]);
+    expect(out.merged, JSON.stringify(out)).toBe(1);
+    expect(out.refused).toEqual([]);
+    expect((await readAgent(receiver, id))?.kind).toBe("human");
+  }, 60_000);
+
+  const storedRow = (id: string, kind?: string) => ops(receiver, {
+    operation: "insert", table: "Agent",
+    records: [{ id, name: id, role: "agent", admin: false, status: "active", displayName: "stored", publicKey: b64url(nacl.sign.keyPair().publicKey), originatorInstanceId: OTHER_SPOKE_ID, createdAt: iso(-60_000), updatedAt: iso(-60_000), ...(kind === undefined ? {} : { kind }) }],
+  });
+
+  it("federation-agent:update-reject-surface-target", async () => {
+    const id = `fed2084-update-r-${sfx}`;
+    await storedRow(id, "surface");
+    const out = await peerBatch(OTHER_SPOKE_ID, otherSpokeKp.secretKey, [{ id, data: { displayName: "federated" } }]);
+    expect(out.merged, JSON.stringify(out)).toBe(0);
+    expect(out.skipped).toBe(1);
+    expect(out.refused).toEqual([{ table: "Agent", id, reason: "invalid_agent_kind" }]);
+    const row = await readAgent(receiver, id);
+    expect(row.kind).toBe("surface");
+    expect(row.displayName, "the refused update landed").toBe("stored");
+  }, 60_000);
+
+  // An otherwise eligible receiver row (no stored kind) and an incoming
+  // update supplying "surface": a non-retryable refusal, the row unchanged.
+  it("federation-agent:update-reject-surface-input", async () => {
+    const id = `fed2084-update-input-r-${sfx}`;
+    await storedRow(id);
+    const before = await readAgent(receiver, id);
+    const out = await peerBatch(OTHER_SPOKE_ID, otherSpokeKp.secretKey, [{ id, data: { displayName: "federated", kind: "surface" } }]);
+    expect(out.merged, JSON.stringify(out)).toBe(0);
+    expect(out.skipped).toBe(1);
+    expect(out.refused).toEqual([{ table: "Agent", id, reason: "invalid_agent_kind" }]);
+    expect(SKIP_REASON_CLASS.invalid_agent_kind).toBe("non_retryable");
+    expect(await readAgent(receiver, id), "the refused update changed the receiver row").toEqual(before);
+  }, 60_000);
+
+  it("federation-agent:update-absent-kind", async () => {
+    const id = `fed2084-update-c-${sfx}`;
+    await storedRow(id);
+    const out = await peerBatch(OTHER_SPOKE_ID, otherSpokeKp.secretKey, [{ id, data: { displayName: "federated" } }]);
+    expect(out.merged, JSON.stringify(out)).toBe(1);
+    expect(out.refused).toEqual([]);
+    const row = await readAgent(receiver, id);
+    expect(row.kind).toBeUndefined();
+    expect(row.displayName).toBe("federated");
+  }, 60_000);
 });
