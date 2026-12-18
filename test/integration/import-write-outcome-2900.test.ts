@@ -12,11 +12,13 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import nacl from "tweetnacl";
 import { nodeBin } from "../helpers/node-runtime";
 import { tempDir } from "../helpers/temp-dir";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
@@ -117,6 +119,8 @@ const soulRow = async (id: string): Promise<any> =>
   (await op({ operation: "search_by_id", database: "flair", table: "Soul", ids: [id], get_attributes: ["*"] }))[0];
 const memoryRow = async (id: string): Promise<any> =>
   (await op({ operation: "search_by_id", database: "flair", table: "Memory", ids: [id], get_attributes: ["*"] }))[0];
+const agentRow = async (id: string): Promise<any> =>
+  (await op({ operation: "search_by_id", database: "flair", table: "Agent", ids: [id], get_attributes: ["*"] }))[0];
 
 function writeExport(name: string, data: Record<string, unknown>): string {
   const path = join(tempDir("flair-2900-export-"), name);
@@ -380,5 +384,109 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
     expect(result.stdout).not.toMatch(/Failed/);
     expect(result.stderr).toBe("");
     expect(await soulRow(soulId)).toBeUndefined();
+  }, 300_000);
+
+  test("round-trips a 32-byte seed with high bytes and trailing 0x0a across export and import", async () => {
+    const agent = "import-roundtrip-key-a";
+    const sourceHome = tempDir("flair-3138-src-home-");
+    const sourceKeysDir = join(sourceHome, "keys");
+    mkdirSync(sourceKeysDir, { recursive: true, mode: 0o700 });
+
+    const seed = Buffer.from(Array.from({ length: 32 }, (_, i) => (i === 31 ? 0x0a : 0x80 + i)));
+    writeFileSync(join(sourceKeysDir, `${agent}.key`), seed, { mode: 0o600 });
+    const expectedPubKey = Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(seed)).publicKey).toString("base64url");
+
+    // Seed the agent via import first so it exists on Harper for export.
+    const seedExportPath = writeExport("seed-roundtrip.json", {
+      agent: { id: agent, name: agent, role: "agent", createdAt: CREATED_AT },
+    });
+    const seedResult = await importFile(seedExportPath, sourceHome, {}, harper.httpURL, harper.opsURL);
+    expect(seedResult.code, `${seedResult.stdout}${seedResult.stderr}`).toBe(0);
+    expect(await agentRow(agent)).toMatchObject({ id: agent, publicKey: expectedPubKey });
+
+    const exportedPath = join(sourceHome, "roundtrip-export.json");
+    const exportResult = await runCli(
+      ["export", agent, "--url", harper.httpURL, "--admin-pass", harper.admin.password, "--output", exportedPath, "--include-key", "--keys-dir", sourceKeysDir],
+      sourceHome,
+    );
+    expect(exportResult.code, `${exportResult.stdout}${exportResult.stderr}`).toBe(0);
+
+    await op({ operation: "delete", database: "flair", table: "Agent", ids: [agent] });
+    expect(await agentRow(agent)).toBeUndefined();
+
+    const targetHome = tempDir("flair-3138-dst-home-");
+    const targetKeysDir = join(targetHome, "keys");
+    const restoreResult = await runCli(
+      ["import", exportedPath, "--url", harper.httpURL, "--ops-target", harper.opsURL, "--admin-pass", harper.admin.password, "--keys-dir", targetKeysDir],
+      targetHome,
+    );
+    expect(restoreResult.code, `${restoreResult.stdout}${restoreResult.stderr}`).toBe(0);
+
+    const restoredPath = join(targetKeysDir, `${agent}.key`);
+    expect(readFileSync(restoredPath)).toEqual(seed);
+    expect(statSync(restoredPath).mode & 0o777).toBe(0o600);
+    expect(await agentRow(agent)).toMatchObject({ id: agent, publicKey: expectedPubKey });
+  }, 300_000);
+
+  test("import accepts existing base64 seed, base64 PKCS8 DER, and PEM key files and refuses a corrupt existing key file", async () => {
+    const home = tempDir("flair-3138-existing-home-");
+    const keysDir = join(home, "keys");
+    mkdirSync(keysDir, { recursive: true, mode: 0o700 });
+
+    const b64Seed = Buffer.alloc(32, 0x7f);
+    const pkcs8Pair = generateKeyPairSync("ed25519");
+    const pemPair = generateKeyPairSync("ed25519");
+
+    const fixtures: Array<{ label: string; agent: string; contents: string; expectedPubKey: string }> = [
+      {
+        label: "b64-seed",
+        agent: "import-existing-b64-a",
+        contents: `${b64Seed.toString("base64")}\n`,
+        expectedPubKey: Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(b64Seed)).publicKey).toString("base64url"),
+      },
+      {
+        label: "pkcs8-b64",
+        agent: "import-existing-pkcs8-b64-a",
+        contents: `${pkcs8Pair.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64")}\n`,
+        expectedPubKey: pkcs8Pair.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url"),
+      },
+      {
+        label: "pem",
+        agent: "import-existing-pem-a",
+        contents: pemPair.privateKey.export({ format: "pem", type: "pkcs8" }) as string,
+        expectedPubKey: pemPair.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url"),
+      },
+    ];
+
+    for (const fixture of fixtures) {
+      const keyPath = join(keysDir, `${fixture.agent}.key`);
+      writeFileSync(keyPath, fixture.contents, { mode: 0o600 });
+      const exportPath = writeExport(`existing-${fixture.label}.json`, {
+        agent: { id: fixture.agent, name: fixture.agent, role: "agent", createdAt: CREATED_AT },
+      });
+      const okResult = await runCli(
+        ["import", exportPath, "--url", harper.httpURL, "--ops-target", harper.opsURL, "--admin-pass", harper.admin.password, "--keys-dir", keysDir],
+        home,
+      );
+      expect(okResult.code, `${okResult.stdout}${okResult.stderr}`).toBe(0);
+      expect(okResult.stdout).toContain(`Using existing key: ${keyPath}`);
+      expect((await agentRow(fixture.agent))?.publicKey).toBe(fixture.expectedPubKey);
+      expect(readFileSync(keyPath, "utf8")).toBe(fixture.contents);
+    }
+
+    const badAgent = "import-existing-bad-a";
+    const badKeyPath = join(keysDir, `${badAgent}.key`);
+    writeFileSync(badKeyPath, "not-a-valid-key\n", { mode: 0o600 });
+    const badExportPath = writeExport("existing-bad.json", {
+      agent: { id: badAgent, name: badAgent, role: "agent", createdAt: CREATED_AT },
+    });
+    const badResult = await runCli(
+      ["import", badExportPath, "--url", harper.httpURL, "--ops-target", harper.opsURL, "--admin-pass", harper.admin.password, "--keys-dir", keysDir],
+      home,
+    );
+    expect(badResult.code, `${badResult.stdout}${badResult.stderr}`).toBe(1);
+    expect(badResult.stderr).toContain(`Error: existing private key file ${badKeyPath} is not a valid Ed25519 key`);
+    expect(readFileSync(badKeyPath, "utf8")).toBe("not-a-valid-key\n");
+    expect(await agentRow(badAgent)).toBeUndefined();
   }, 300_000);
 });

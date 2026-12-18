@@ -135,11 +135,11 @@ describe("flair export: default output is created exclusively (#3136)", () => {
   test("with --include-key a new default file is created at mode 0600", async () => {
     const home = tempDir("flair-3136-home-");
     mkdirSync(join(home, "keys"), { recursive: true });
-    writeFileSync(join(home, "keys", `${AGENT}.key`), "fixture-key-material\n");
+    writeFileSync(join(home, "keys", `${AGENT}.key`), Buffer.alloc(32, 0x42));
     const result = await runCli(exportArgs(home, ["--include-key"]), home);
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
     const parsed = JSON.parse(readFileSync(defaultPath(home), "utf8"));
-    expect(parsed.privateKey).toBe("fixture-key-material");
+    expect(parsed.privateKey).toBe(Buffer.alloc(32, 0x42).toString("base64"));
     expect(statSync(defaultPath(home)).mode & 0o777).toBe(0o600);
   }, 60_000);
 });
