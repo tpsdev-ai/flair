@@ -14,22 +14,23 @@
  * link, a directory or an unknown name is refused and named. A symbolic link
  * at the trace directory is refused.
  *
- * When the last journal entry is pending and the trace directory is absent, the
- * next run records a completion from that entry's validated fields and then
- * continues the normal path: an absent directory ends the run after the switch
- * is removed. Reconciliation excludes later-pass additions: its counts come
- * from the first validated inventory, which can include files that arrived
- * during the initial settling, and files added after it and removed in later
- * passes are not counted.
+ * When the trace directory is absent and the journal's last entry is a valid
+ * pending entry, the next run records a completion from that entry's validated
+ * fields and then continues the normal path: an absent directory ends the run
+ * after the switch is removed. Reconciliation excludes later-pass additions:
+ * its counts come from the first validated inventory, which can include files
+ * that arrived during the initial settling, and files added after it and
+ * removed in later passes are not counted.
  *
  * node scripts/search-trace-delete.mjs <data-dir>
  *
  * Exit 0 when the trace is removed or was absent, or 2 for a usage or input
- * error. The journal holds counts, schema versions, build commits, cap
- * observations and an observed reason (`cap`, `total` or `unknown`), and no
- * field the script writes from trace content: no query text, query hashes
- * (`qh`), search, agent or result ids, or key bytes. It does hold the run's own
- * `runId`, and recovery copies that field. Existing rows are not rewritten.
+ * error. The journal holds counts, the schema versions and build commits
+ * selected from trace records, cap observations and an observed reason (`cap`,
+ * `total` or `unknown`). It excludes query text, query hashes (`qh`), search,
+ * agent and result ids and key bytes from the fields it writes from trace
+ * records. It does hold the run's own `runId`, and recovery copies that field.
+ * Existing rows are not rewritten.
  */
 import {
   closeSync,
@@ -693,8 +694,9 @@ export async function deleteSearchTrace(options) {
   let pass = 0;
 
   while (true) {
-    // Every retry pass checks the directory's own state before sampling, so a
-    // link is refused without sampling through it, and re-checks it after.
+    // Every retry pass checks the directory's own state before and after
+    // retry settling, so a link present before settling is refused without
+    // sampling through it.
     if (wrotePending) {
       if (traceDirectoryState(dirPath) === null) break;
       const settle = await waitForStable(

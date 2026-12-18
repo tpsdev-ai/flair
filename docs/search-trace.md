@@ -101,9 +101,9 @@ node scripts/search-trace-delete.mjs <dataDir>
 On the normal deletion path the script removes the switch after checking it is
 a regular file; journal validation precedes switch removal. It then waits until
 two consecutive samples of the trace directory match, validates every child,
-unlinks the files and removes the directory. Before each retry pass it checks
-the directory's own state, so a link is refused without sampling through it,
-and it re-checks after sampling. A validation refusal removes no trace child in
+unlinks the files and removes the directory. Before and after retry settling it
+checks the directory's own state, so a link present before settling is refused
+without sampling through it. A validation refusal removes no trace child in
 that pass; a later pass can refuse after earlier passes deleted children. A
 symbolic link, a directory or an unknown entry is refused by name. Restart
 Flair before enabling another capture.
@@ -114,23 +114,26 @@ Each normal deletion is recorded in `<dataDir>/search-trace-deletions.jsonl`,
 outside `search-trace/`: a `pending` entry before the first trace-child unlink,
 a `completed` entry after removal. A failed or interrupted completion can leave
 only a pending entry, a completed row whose sync failed, or an incomplete final
-row. The journal holds counts, schema versions, build commits, cap observations
-and an observed reason (`cap`, `total` or `unknown`), and no field the script
-writes from trace content: no query text, query hashes (`qh`), search, agent or
-result ids, or key bytes. It does hold the run's own `runId`, and recovery copies
-that field. Existing rows are not rewritten. `cap` and `total` are observations;
+row. The journal holds counts, the schema versions and build commits selected
+from trace records, cap observations and an observed reason (`cap`, `total` or
+`unknown`). It excludes query text, query hashes (`qh`), search, agent and
+result ids and key bytes from the fields it writes from trace records. It does
+hold the run's own `runId`, and recovery copies that field. Existing rows are
+not rewritten. `cap` and `total` are observations;
 the writer's actual reason for stopping is not recorded. Physical snapshots
 archive the journal on purpose, so a restore keeps the deletion record.
 
-When the last journal entry is pending and the trace directory is absent, the
-next run records a completion from that pending entry's validated fields and
-then continues the normal path: an absent directory ends that run after the
-switch is removed. The completion's counts come from the first validated
-inventory, which can include files that arrived during the initial settling;
-files added after it and removed in later passes are not counted.
+When the trace directory is absent and the journal's last entry is a valid
+pending entry, the next run records a completion from that entry's validated
+fields and then continues the normal path: an absent directory ends that run
+after the switch is removed. The completion's counts come from the first
+validated inventory, which can include files that arrived during the initial
+settling; files added after it and removed in later passes are not counted.
 
-When the script refuses for a journal error, capture is still on: remove
-`<dataDir>/search-trace.on` by hand to stop it, then fix the journal and rerun.
+A journal validation or reconciliation failure before deletion can leave an
+existing switch in place: remove `<dataDir>/search-trace.on` if present, repair
+the journal and rerun. Capture also requires the environment setting and an
+active window.
 
 ## Exclusions
 
@@ -146,4 +149,5 @@ The trace trusts the process user. Symbolic links at the switch and the trace
 directory are refused, and only output files must have exactly one link; a
 hard-linked switch and the published key are accepted. A concurrent change by
 the same user, and a hard link made to an output file afterwards, are outside
-what it guards.
+what it guards. A directory replaced between individual retry samples can be
+read, never modified, before the post-settle or final check refuses it.

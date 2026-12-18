@@ -589,8 +589,13 @@ describe("flair#3405 G3 — journal validation and reconciliation", () => {
   test("every validated field of the last pending entry is refused by name", async () => {
     const base = JSON.parse(pendingRow());
     const mutations: [string, (row: any) => void][] = [
+      ["schemaVersion", (row) => { row.schemaVersion = 2; }],
       ["startedAt", (row) => { row.startedAt = "2026-01-01T00:00:00Z"; }],
       ["runId", (row) => { row.runId = "NOT-A-RUN-ID"; }],
+      ["switchRemoved", (row) => { row.switchRemoved = "true"; }],
+      ["reason", (row) => { row.reason = "time"; }],
+      ["capMarker", (row) => { row.capMarker = 0; }],
+      ["capMarkerRecords", (row) => { row.capMarkerRecords = -1; }],
       ["counts.files", (row) => { row.counts.files = -1; }],
       ["counts.bytes", (row) => { row.counts.bytes = 1.5; }],
       ["counts.lines", (row) => { row.counts.lines = "1"; }],
@@ -598,6 +603,9 @@ describe("flair#3405 G3 — journal validation and reconciliation", () => {
       ["totalThresholdBytes", (row) => { row.totalThresholdBytes = "2GiB"; }],
       ["schemaVersions", (row) => { row.schemaVersions = [1, "1"]; }],
       ["buildCommits", (row) => { row.buildCommits = ["not-a-commit"]; }],
+      ["counts", (row) => { row.counts = null; }],
+      ["schemaVersions", (row) => { row.schemaVersions = null; }],
+      ["buildCommits", (row) => { row.buildCommits = null; }],
     ];
     for (const [field, mutate] of mutations) {
       const root = dataDir();
@@ -864,7 +872,7 @@ describe("flair#3405 G3 — complete pending writes precede trace-child deletion
     expect(journalRows(root).map((row) => row.status)).toEqual(["pending"]);
   }, 60_000);
 
-  test("a failed completed write fails with JOURNAL_WRITE_FAILED and the next run reconciles it", async () => {
+  test("a failed completed write before any completion bytes are written fails with JOURNAL_WRITE_FAILED and the next run reconciles it", async () => {
     const root = dataDir();
     tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
@@ -1063,7 +1071,7 @@ describe("flair#3405 G3 — later passes", () => {
     expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(false);
   }, 60_000);
 
-  test("a file created during the first pass waits for a settle check before the retry pass", async () => {
+  test("a file created after the first pass waits for a settle check before the retry pass", async () => {
     const root = dataDir();
     tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
@@ -1184,6 +1192,131 @@ describe("flair#3405 G3 — later passes", () => {
       expect(retrySamples).toBe(0);
       if (kept !== null) expect(readFileSync(kept, "utf8")).toBe("keep\n");
     }
+  }, 60_000);
+
+  test("a retry directory recreated as a directory after an absent sample is refused before completion", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const dir = join(root, SEARCH_TRACE_DIR);
+    const child = join(dir, "1700000000000-7.jsonl");
+    let inRetry = false;
+    let recreated = false;
+
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 10,
+        hooks: {
+          afterPass: ({ pass }) => {
+            if (pass === 0) {
+              inRetry = true;
+              tracePath(root, "1700000000000-8.jsonl", "{}\n");
+            }
+          },
+          onSample: ({ count }) => {
+            if (!inRetry) return;
+            if (count === 1) {
+              rmSync(dir, { recursive: true });
+              return;
+            }
+            if (count === 2 && !recreated) {
+              recreated = true;
+              mkdirSync(dir, { mode: 0o700 });
+              chmodSync(dir, 0o700);
+              writeFileSync(child, "keep\n", { mode: 0o600 });
+              chmodSync(child, 0o600);
+            }
+          },
+        },
+      }),
+    );
+
+    expect(err.code).toBe("TRACE_DIRECTORY_NOT_REMOVED");
+    expect(readFileSync(child, "utf8")).toBe("keep\n");
+    expect(lstatSync(dir).isDirectory()).toBe(true);
+    expect(journalRows(root).map((row) => row.status)).toEqual(["pending"]);
+  }, 60_000);
+
+  test("a retry directory recreated as a dangling link after an absent sample is refused before completion", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const dir = join(root, SEARCH_TRACE_DIR);
+    const target = join(root, "missing-target");
+    let inRetry = false;
+    let recreated = false;
+
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 10,
+        hooks: {
+          afterPass: ({ pass }) => {
+            if (pass === 0) {
+              inRetry = true;
+              tracePath(root, "1700000000000-8.jsonl", "{}\n");
+            }
+          },
+          onSample: ({ count }) => {
+            if (!inRetry) return;
+            if (count === 1) {
+              rmSync(dir, { recursive: true });
+              return;
+            }
+            if (count === 2 && !recreated) {
+              recreated = true;
+              symlinkSync(target, dir);
+            }
+          },
+        },
+      }),
+    );
+
+    expect(err.code).toBe("TRACE_DIRECTORY_IS_LINK");
+    expect(lstatSync(dir).isSymbolicLink()).toBe(true);
+    expect(journalRows(root).map((row) => row.status)).toEqual(["pending"]);
+  }, 60_000);
+
+  test("a retry directory replaced by a link during settling is refused before the retry pass", async () => {
+    const root = dataDir();
+    tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
+    switchFile(root);
+    const dir = join(root, SEARCH_TRACE_DIR);
+    const outside = join(root, "outside-target");
+    mkdirSync(outside, { mode: 0o700 });
+    chmodSync(outside, 0o700);
+    const kept = join(outside, "kept.jsonl");
+    writeFileSync(kept, "keep\n", { mode: 0o600 });
+    chmodSync(kept, 0o600);
+    let inRetry = false;
+    let replaced = false;
+
+    const err = await refusal(
+      deleteSearchTrace({
+        dataDir: root,
+        graceIntervalMs: 10,
+        hooks: {
+          afterPass: ({ pass }) => {
+            if (pass === 0) {
+              inRetry = true;
+              tracePath(root, "1700000000000-8.jsonl", "{}\n");
+            }
+          },
+          onSample: ({ count }) => {
+            if (!inRetry || count !== 1 || replaced) return;
+            replaced = true;
+            rmSync(dir, { recursive: true });
+            symlinkSync(outside, dir);
+          },
+        },
+      }),
+    );
+
+    expect(err.code).toBe("TRACE_DIRECTORY_IS_LINK");
+    expect(lstatSync(dir).isSymbolicLink()).toBe(true);
+    expect(readFileSync(kept, "utf8")).toBe("keep\n");
+    expect(journalRows(root).map((row) => row.status)).toEqual(["pending"]);
   }, 60_000);
 
   test("the default limit is four passes", async () => {
