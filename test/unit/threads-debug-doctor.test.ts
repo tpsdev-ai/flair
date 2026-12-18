@@ -399,11 +399,11 @@ describe("fixThreadsDebug", () => {
         events.push(`fchown:${uid}:${gid}`);
         stagedGid = gid;
       },
-      fstatSync: (fd) => {
+      fstatSync: ((fd: number) => {
         const st = fstatSync(fd);
         events.push(`fstat:${st.uid}:${stagedGid}`);
-        return { ...st, uid: targetStat.uid, gid: stagedGid } as ReturnType<typeof fstatSync>;
-      },
+        return { ...st, uid: targetStat.uid, gid: stagedGid };
+      }) as unknown as typeof fstatSync,
       fchmodSync: (fd, mode) => {
         events.push(`fchmod:${(Number(mode) & 0o777).toString(8)}`);
         return fchmodSync(fd, mode);
@@ -426,10 +426,10 @@ describe("fixThreadsDebug", () => {
     let renameCalled = false;
     setThreadsDebugFsForTests({
       fchownSync: () => {},
-      fstatSync: (fd) => {
+      fstatSync: ((fd: number) => {
         const st = fstatSync(fd);
-        return { ...st, uid: targetStat.uid, gid: targetStat.gid + 1 } as ReturnType<typeof fstatSync>;
-      },
+        return { ...st, uid: targetStat.uid, gid: targetStat.gid + 1 };
+      }) as unknown as typeof fstatSync,
       fchmodSync: () => {
         chmodCalled = true;
       },
