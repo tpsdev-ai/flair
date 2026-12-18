@@ -32,7 +32,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
-import { FlairClient, FlairError, type FlairClientConfig, type BootstrapResult } from "@tpsdev-ai/flair-client";
+import { FlairClient, FlairError, authorityFieldRefused, type FlairClientConfig, type BootstrapResult } from "@tpsdev-ai/flair-client";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -143,6 +143,12 @@ export function classifyError(err: unknown, flairUrl: string): string {
   if (err instanceof FlairError) {
     const { status, body } = err;
     if (status === 400) return `validation_error: ${body}`;
+    // flair#3397: a refusal from the server's authority guard names the field,
+    // matching the stdio MCP classifier in @tpsdev-ai/flair-mcp.
+    const refusedField = authorityFieldRefused(status, body);
+    if (refusedField !== null) {
+      return `field_refused: ${body}\nThe server refused a write involving the server-managed field '${refusedField}'.`;
+    }
     if (status === 401 || status === 403) return `auth_error: ${body}`;
     if (status === 413) return `payload_too_large: ${body}`;
     if (status === 429) return "rate_limited — retry after a moment";
