@@ -114,6 +114,10 @@ build commits and the observed deletion reason, never query text, query hashes
 (`qh`), ids or key bytes. Physical snapshots archive it on purpose, so a restore
 keeps the deletion record.
 
+If a run is interrupted after deleting and before its completion entry, the
+next run records what was present when the interrupted run started; files that
+appeared and were removed in its later passes are not counted.
+
 ## Exclusions
 
 Flair's own snapshots, `flair backup`, the agent export and the migration

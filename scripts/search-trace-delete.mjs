@@ -16,7 +16,10 @@
  *
  * Exit 0 when the trace is removed or was absent, or 2 for a usage or input
  * error. The journal never holds query text, query hashes (`qh`), ids or key
- * bytes; it does hold git build commits.
+ * bytes; it does hold git build commits. If a run is interrupted after deleting
+ * and before its completion entry, the next run records what was present when
+ * the interrupted run started; files that appeared and were removed in its
+ * later passes are not counted.
  */
 import {
   closeSync,

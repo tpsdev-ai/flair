@@ -454,6 +454,20 @@ describe("flair#3405 G3 — the journal is refused, not altered", () => {
     expect(rows[3].startedAt).toBe(startedAt);
   }, 60_000);
 
+  test("a reconciliation continues the normal path and removes an existing switch", () => {
+    const root = dataDir();
+    const sw = switchFile(root);
+    writeJournal(root, [pendingRow().trimEnd()]);
+
+    const result = run([root]);
+    expect(result.status).toBe(0);
+    expect(existsSync(sw)).toBe(false);
+    const rows = journalRows(root);
+    expect(rows.map((row) => row.status)).toEqual(["pending", "completed"]);
+    expect(rows[1].reconciled).toBe(true);
+    expect(rows[1].inventory).toBe("pending");
+  }, 60_000);
+
   test("a further run after a reconciliation appends nothing", () => {
     const root = dataDir();
     writeJournal(root, [
