@@ -531,6 +531,15 @@ async function maintainAsAdmin(agentId, body, undefinedKeys) {
   return { sent, reply: await run(() => h.post(request)) };
 }
 
+// flair#2084: one of these handlers' post, called in-process as
+// `adminContext(id)` (asAdmin true) or `agentContext(id)`.
+const IN_PROCESS_POST_HANDLERS = new Set(["ReflectMemories", "AutoPromoteCandidates", "ConsolidateMemories"]);
+async function postInProcess(handler, agentId, asAdmin, body) {
+  if (!IN_PROCESS_POST_HANDLERS.has(handler)) throw new Error(`no such in-process handler '${handler}'`);
+  const h = await collectionResource(flair(handler), actingAs(agentId, asAdmin));
+  return h.post(body ?? {});
+}
+
 // ─── flair#2837 — the admin-only gate through Harper's resource lifecycle ────
 //
 // A static get() whose target sets `checkPermission` makes Harper call the
@@ -590,7 +599,7 @@ async function run(fn) {
   } catch (err) {
     // Surfaced rather than thrown so a failing assertion in the test reads as
     // the real cause instead of an opaque 500.
-    return { ok: false, error: String(err?.message ?? err), errorName: err?.name };
+    return { ok: false, error: String(err?.message ?? err), errorName: err?.name, code: err?.code ?? null, statusCode: err?.statusCode ?? null };
   }
 }
 
@@ -613,6 +622,34 @@ export class AgentFleet extends Resource {
         return run(async () => {
           const h = await collectionResource(flair("Agent"), internalContext());
           return h.put(body.record);
+        });
+      case "facadeInternalAgentPut":
+        // flair#2084 — the facade's raw Agent provisioning call, which posts
+        // the whole record through the Agent resource.
+        return run(() => new Flair(server).internal.agentTable.put(body.record));
+      case "agentWriteInput":
+        // flair#2084 — an Agent write whose record has a given shape: "changing"
+        // gives `kind` an enumerable getter answering `first` on its first read
+        // and `later` after; "hidden" makes `id` and `kind` non-enumerable own
+        // properties; "inherited" puts them on the prototype; "plain" is an
+        // ordinary object. The handler is invoked on a resolved resource (bound
+        // for patch), then `after` is assigned to the record before the call is
+        // awaited.
+        return run(async () => {
+          const { id, kind, ...rest } = body.record;
+          const record = body.shape === "inherited" ? Object.assign(Object.create({ id, kind }), rest) : { ...rest };
+          if (body.shape !== "inherited") {
+            const enumerable = body.shape !== "hidden";
+            Object.defineProperty(record, "id", { value: id, writable: true, enumerable, configurable: true });
+            let reads = 0;
+            if (body.shape === "changing") Object.defineProperty(record, "kind", { enumerable, configurable: true, get: () => (reads++ === 0 ? body.first : body.later) });
+            else if (kind !== undefined) Object.defineProperty(record, "kind", { value: kind, writable: true, enumerable, configurable: true });
+          }
+          const Agent = flair("Agent");
+          const h = body.verb === "patch" ? await Agent.getResource({ id }, internalContext(), {}) : await collectionResource(Agent, internalContext());
+          const pending = h[body.verb](record);
+          if (body.after) Object.assign(record, body.after);
+          return await pending;
         });
       case "seedAgent":
         // flair#2696 — AgentSeed called in-process through a collection
@@ -653,6 +690,19 @@ export class AgentFleet extends Resource {
         return run(() => semanticRecallUnscoped(body.q, body.limit));
       case "recallUnscoped":
         return run(() => recallUnscoped());
+      case "resetSearchHitStats":
+        return run(async () => {
+          const { liveHitTracker, resetLiveHitTracker } = await import("../node_modules/@tpsdev-ai/flair/dist/resources/hit-tracking.js");
+          // Drain the old tracker's pending writes before dropping it, so a
+          // late flush cannot recreate a row after the caller deletes them.
+          await liveHitTracker().whenIdle();
+          resetLiveHitTracker();
+        });
+      case "traceFlush":
+        return run(async () => {
+          const { _searchTraceFlushForTests } = await import("../node_modules/@tpsdev-ai/flair/dist/resources/search-trace.js");
+          await _searchTraceFlushForTests();
+        });
       case "bootstrapViaMcp":
         return run(() => bootstrapViaMcp(body.agentId, body.args));
       case "mcpTool":
@@ -667,6 +717,8 @@ export class AgentFleet extends Resource {
         return run(() => recallWithRawMissingId());
       case "maintainAsAdmin":
         return run(() => maintainAsAdmin(body.agentId, body.body, body.undefinedKeys));
+      case "postInProcess":
+        return run(() => postInProcess(body.handler, body.agentId, body.asAdmin, body.body));
       case "adminGate":
         return run(() => adminGate(body.context));
       case "facadeRecall":

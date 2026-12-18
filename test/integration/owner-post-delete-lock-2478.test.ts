@@ -127,8 +127,7 @@ describe("flair#2478 — owner POST (real Harper)", () => {
   // resolveMemoryReferenceId), the id the POST reads and closes.
   for (const [form, spell] of [
     ["plain", (id: string) => id],
-    ["a `.agentId` selector", (id: string) => `${id}.agentId`],
-    ["percent-encoded", (id: string) => `${id}%2EagentId`],
+    ["percent-encoded hyphen", (id: string) => id.replace(/-/g, "%2D")],
   ] as const) {
     it(`an owner PUT of a row, held after its commit, refuses a POST whose supersedes names that row (${form}) memory_busy; then the POST closes it`, async () => {
       const slug = form.split(" ").at(-1)!.replace(/[^a-z]/g, "");

@@ -119,3 +119,27 @@ describe("flair#2696 — AgentSeed called in-process through a collection resour
     expect(await rowIn("Soul", `${agentId}:role`), "a refused seed wrote a Soul row").toBeNull();
   }, 60_000);
 });
+
+// flair#2084: the in-process seed refuses a supplied kind that may not act
+// before it writes; an absent kind (legacy) still seeds.
+describe("flair#2084 — AgentSeed in-process refuses a kind that may not act", () => {
+  test("inproc-agent-seed:reject-surface", async () => {
+    const agentId = `seed2084-r-${randomUUID().slice(0, 8)}`;
+    const result = await seedInProcess(true, { agentId, displayName: "Kind seed", kind: "surface", soulTemplate: { role: "Kind seeded role" } });
+    expect(result.ok, `the seed with kind surface succeeded: ${JSON.stringify(result)}`).toBe(false);
+    expect(result.status, JSON.stringify(result)).toBe(400);
+    expect(JSON.parse(String(result.body)).error).toBe("invalid_agent_kind");
+    expect(await rowIn("Agent", agentId), "a refused seed wrote an Agent row").toBeNull();
+    expect(await rowIn("Soul", `${agentId}:role`), "a refused seed wrote a Soul row").toBeNull();
+  }, 60_000);
+
+  test("inproc-agent-seed:create-legacy", async () => {
+    const agentId = `seed2084-c-${randomUUID().slice(0, 8)}`;
+    const result = await seedInProcess(true, { agentId, displayName: "Kind seed", soulTemplate: { role: "Kind seeded role" } });
+    expect(result.ok, `the legacy seed did not succeed: ${JSON.stringify(result)}`).toBe(true);
+    const agent = await rowIn("Agent", agentId);
+    expect(agent?.name).toBe("Kind seed");
+    expect(agent?.kind).toBeUndefined();
+    expect((await rowIn("Soul", `${agentId}:role`))?.value).toBe("Kind seeded role");
+  }, 60_000);
+});

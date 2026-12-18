@@ -248,7 +248,7 @@ describe("team directory on Harper", () => {
   test("the stdio binding resolves the directory in-process against the same Harper", async () => {
     const result: any = await STDIO_TOOL_HANDLERS.team_directory(
       { id: subject.id },
-      { flair: readerClient, agentId: reader.id, heartbeat: () => {}, rememberTask: () => {} },
+      { flair: readerClient, agentId: reader.id, heartbeat: () => {}, rememberTask: () => {}, presencePoster: readerClient },
     );
     expect(result.isError).not.toBe(true);
     const structured = result.structuredContent as any;

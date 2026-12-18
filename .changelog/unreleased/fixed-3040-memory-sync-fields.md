@@ -1,0 +1,1 @@
+- **Declare the Memory fields federation sync reads.** The Memory schema now declares `meta`, `kind`, `_originatorInstanceId`, `_syncedFrom` and `_syncedAt`, so the sender's narrow projection names declared attributes on Harper 5.4.

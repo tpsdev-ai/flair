@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Resource, databases } from "harper";
 import { allowVerified, resolveAgentAuth } from "./agent-auth.js";
 import { subscribeInProcess } from "./table-subscription-policy.js";
+import { feedStream, signedFeedSubscriber, type FeedHandle, type FeedStream } from "./feed-delivery.js";
 import { computeContentHash, findExistingMemoryByContentHash } from "./memory-feed-lib.js";
 import { FORBIDDEN, UNAUTH, stampAttribution } from "./record-type-kit.js";
 import { guardAuthorityFields, stripAuthorityFields } from "./authority-field-guard.js";
@@ -22,7 +23,7 @@ import { REDACTION_RULES, WRITE_RESPONSE_WITHHELD, buildFromAllowlist, feedRespo
 import { applyFederationBookkeeping, applyOriginatorInstanceId, resolveStoredRow } from "./originator-instance.js";
 import { resolveReadScope } from "./memory-read-scope.js";
 import { reservedSeedFeedWriteDenial, reservedSeedSubjectDenial, writeTargetIds } from "./seed-reservation.js";
-import { refuseContentSuffixId } from "./memory-id-guard.js";
+import { refuseContentSuffixId, refuseMemoryAttributeAddress, refuseSupersedesAttributeAddress } from "./memory-id-guard.js";
 import { WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
@@ -73,6 +74,12 @@ export class FeedMemories extends Resource {
     if (seedDenial) return seedDenial;
     const contentSuffixDenial = refuseContentSuffixId(writeTargetIds(this, content));
     if (contentSuffixDenial) return contentSuffixDenial;
+    // flair#3435: the feed's bound/body ids and its `supersedes` reference are
+    // checked before either write site persists anything.
+    const attributeAddressDenial = refuseMemoryAttributeAddress(writeTargetIds(this, content));
+    if (attributeAddressDenial) return attributeAddressDenial;
+    const supersedesDenial = refuseSupersedesAttributeAddress([content]);
+    if (supersedesDenial) return supersedesDenial;
 
     // No-forge attribution: use the kit's stampAttribution to stamp agentId
     // from the authenticated principal, never from the body.
@@ -233,6 +240,11 @@ export class FeedMemories extends Resource {
       const successorId = addressed
         ? `${agentId}-${randomUUID()}`
         : String(content.id ?? `${agentId}-${Date.now()}-${randomUUID()}`);
+      // flair#3435: the computed successor id is the string this branch writes;
+      // an array body id (["x.meta"]) passes the per-field predicate as an
+      // array, so both id reservations apply to the successor id here.
+      const successorIdDenial = refuseContentSuffixId([successorId]) ?? refuseMemoryAttributeAddress([successorId]);
+      if (successorIdDenial) return successorIdDenial;
       const subjectId = deriveSkillSubjectId({ newPhysicalId: successorId, storedHead: addressed, predecessor });
       const seedLineageDenial = reservedSeedSubjectDenial("Memory", [subjectId], ctx, auth);
       if (seedLineageDenial) return seedLineageDenial;
@@ -356,6 +368,16 @@ export class FeedMemories extends Resource {
       if (locked.kind !== "done") return memoryLockRefusal(locked, agentId)!;
       if (locked.value === HEAD_MOVED) return skillWriteConflict("skill_head_moved");
       return locked.value.response;
+    }
+
+    // flair#3435: Harper stores a non-string body id (an array such as
+    // ["x.meta"]) under its string form, and the writeTargetIds checks above
+    // saw the raw value. Both id reservations apply to the key this create
+    // persists, as the skill branch applies them to `successorId`.
+    if (content?.id != null) {
+      const persistedId = [String(content.id)];
+      const persistedIdDenial = refuseContentSuffixId(persistedId) ?? refuseMemoryAttributeAddress(persistedId);
+      if (persistedIdDenial) return persistedIdDenial;
     }
 
     const now = new Date().toISOString();
@@ -588,42 +610,54 @@ export class FeedMemories extends Resource {
    *    subscription asked for `startTime` or `previousCount`, every event also
    *    needs the record's current stored row, re-read by id, to be readable
    *    (see storedRowReadable()).
+   *
+   * Before each event is delivered, a subscriber admitted through a
+   * TPS-Ed25519 signature is checked again, and a refusal ends the stream
+   * (feedStream() and checkFeedSubscriber() in resources/feed-delivery.ts).
    */
-  async *connect(target: any, incomingMessages: any) {
-    const auth = await resolveAgentAuth((this as any).getContext?.());
-    if (auth.kind === "anonymous") {
-      // allowRead() refuses anonymous HTTP before connect() runs; this is the
-      // in-process backstop.
-      throw Object.assign(new Error("authentication required"), { statusCode: 401 });
-    }
+  connect(target: any, incomingMessages: any): FeedStream<any> {
+    const context = (this as any).getContext?.();
+    const loadAsInstance = (this.constructor as any).loadAsInstance;
+    return feedStream(context, (feed) => memoryFeedEvents(feed, context, loadAsInstance, target, incomingMessages));
+  }
+}
 
-    if (auth.kind === "internal" || auth.isAdmin) {
-      const subscription = await subscribeInProcess((databases as any).flair.Memory, target);
+/** FeedMemories.connect()'s events, each one allowed by its record checks, before the delivery check. */
+async function* memoryFeedEvents(feed: FeedHandle, context: any, loadAsInstance: unknown, target: any, incomingMessages: any) {
+  const auth = await resolveAgentAuth(context);
+  if (auth.kind === "anonymous") {
+    // allowRead() refuses anonymous HTTP before connect() runs; this is the
+    // in-process backstop.
+    throw Object.assign(new Error("authentication required"), { statusCode: 401 });
+  }
+  feed.bind(signedFeedSubscriber(context, auth));
 
-      if (!incomingMessages) {
-        return subscription;
-      }
+  if (auth.kind === "internal" || auth.isAdmin) {
+    const subscription = feed.track(await subscribeInProcess((databases as any).flair.Memory, target));
 
-      for await (const event of subscription) {
-        yield promotionBoundEvent(event);
-      }
+    if (!incomingMessages) {
       return;
     }
 
-    const scope = await resolveReadScope(auth.agentId);
-    // The caller's subscription request is connect()'s second argument in
-    // instance mode and its first when loadAsInstance is false, the same choice
-    // Harper's own Resource.connect() makes.
-    const callerRequest = (this.constructor as any).loadAsInstance === false ? target : incomingMessages;
-    const request = scopedSubscriptionRequest(callerRequest, (record: any) => scope.isAllowed(record));
-    const subscription = await subscribeInProcess((databases as any).flair.Memory, request);
-    const readStored = (id: any) => (databases as any).flair.Memory.get(id);
-    const replaysHistory = request.startTime !== undefined || request.previousCount !== undefined;
     for await (const event of subscription) {
-      if (!(await readableRowEvent(event, auth.agentId, scope.isAllowed, readStored))) continue;
-      if (replaysHistory && !(await storedRowReadable(event?.id, auth.agentId, scope.isAllowed, readStored))) continue;
       yield promotionBoundEvent(event);
     }
+    return;
+  }
+
+  const scope = await resolveReadScope(auth.agentId);
+  // The caller's subscription request is connect()'s second argument in
+  // instance mode and its first when loadAsInstance is false, the same choice
+  // Harper's own Resource.connect() makes.
+  const callerRequest = loadAsInstance === false ? target : incomingMessages;
+  const request = scopedSubscriptionRequest(callerRequest, (record: any) => scope.isAllowed(record));
+  const subscription = feed.track(await subscribeInProcess((databases as any).flair.Memory, request));
+  const readStored = (id: any) => (databases as any).flair.Memory.get(id);
+  const replaysHistory = request.startTime !== undefined || request.previousCount !== undefined;
+  for await (const event of subscription) {
+    if (!(await readableRowEvent(event, auth.agentId, scope.isAllowed, readStored))) continue;
+    if (replaysHistory && !(await storedRowReadable(event?.id, auth.agentId, scope.isAllowed, readStored))) continue;
+    yield promotionBoundEvent(event);
   }
 }
 
@@ -884,3 +918,7 @@ async function repairDeduplicatedExpiryLocked(ctx: unknown, match: any, id: stri
   }
   return feedDedupTargetChanged(id);
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(FeedMemories);

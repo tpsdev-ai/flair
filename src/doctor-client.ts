@@ -1210,8 +1210,10 @@ export interface PiFlairWiringReport {
   /** User-scope settings path (~/.pi/agent/settings.json or the
    *  PI_CODING_AGENT_DIR override) — reported even when absent. */
   settingsPath: string;
-  /** Every settings file consulted, with existence — user scope always,
-   *  project scope (<cwd>/.pi/settings.json) when a cwd was given. */
+  /** Every settings file consulted that could be read (or is absent), with
+   *  existence — user scope always, project scope (<cwd>/.pi/settings.json)
+   *  when a cwd was given. A file that failed to read appears only in
+   *  `unreadable`, never here as missing. */
   checked: Array<{ path: string; exists: boolean }>;
   wired: boolean;
   /** How it is wired: a `packages` npm source (canonical) or a file-path
@@ -1234,9 +1236,10 @@ export interface PiFlairWiringReport {
    *  does not launder a decoy that will mislead the next editor. */
   misconfigured: Array<{ path: string; entry: string }>;
   /** Settings files that EXIST but cannot be read or parsed as a JSON
-   *  object. The wiring was not checked for these — reported, never silently
+   *  object, or failed to read with a non-ENOENT error (e.g. EACCES / EPERM).
+   *  The wiring was not checked for these — reported, never silently
    *  treated as "not wired". */
-  unreadable: Array<{ path: string }>;
+  unreadable: Array<{ path: string; code?: string }>;
 }
 
 export function checkPiFlairWiring(homeDir: string, cwd?: string): PiFlairWiringReport {
@@ -1259,8 +1262,17 @@ export function checkPiFlairWiring(homeDir: string, cwd?: string): PiFlairWiring
   };
 
   for (const file of files) {
-    const exists = existsSync(file.path);
-    const raw = readTextFile(file.path);
+    let raw: string | null = null;
+    try {
+      raw = readFileSync(file.path, "utf-8");
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code ?? "UNKNOWN";
+      if (code !== "ENOENT") {
+        report.unreadable.push({ path: file.path, code });
+        continue;
+      }
+    }
+    const exists = raw !== null;
     report.checked.push({ path: file.path, exists });
     const scan: PiSettingsScan = scanPiSettings(raw);
     if (exists && (raw === null || !scan.parsed)) {

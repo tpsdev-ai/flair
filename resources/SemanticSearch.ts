@@ -24,6 +24,7 @@ import { retrieveCandidates, DEFAULT_SELECT } from "./semantic-retrieval-core.js
 import { projectRowsThroughPointers } from "./memory-host-source.js";
 import { attachTrust } from "./trust-block.js";
 import { bestSemanticSimilarity, evaluateAbstention } from "./abstention.js";
+import { startSearchTrace, QUERY_TEXT_MAX_CHARS, type SearchTraceSession } from "./search-trace.js";
 
 // Candidate multiplier: fetch more candidates than needed from the HNSW index
 // so composite re-ranking has enough headroom to reorder results.
@@ -146,7 +147,7 @@ export class SemanticSearch extends Resource {
       // flair#504 Phase 2: 'query' — this is a search query, not stored content.
       // bm25-only: skipped — that arm ranks on the lexical leg alone and must
       // perform NO embedding call (the core ignores any qEmb it is handed).
-      try { qEmb = await getEmbedding(String(q).slice(0, 8000), "query"); } catch {}
+      try { qEmb = await getEmbedding(String(q).slice(0, QUERY_TEXT_MAX_CHARS), "query"); } catch {}
     }
 
     // ─── Vector-space uniformity guard (embedding-space-guard slice 1) ────────
@@ -296,11 +297,44 @@ export class SemanticSearch extends Resource {
 
     const ctx = (this as any).getContext?.();
 
-    let legs: { hnsw: string[]; bm25: string[]; fused: string[] } | undefined;
     // flair#2530: when the refused query embedding was the request's only
     // ranking signal (no `q`), retrieve nothing. Calling retrieveCandidates with
     // neither signal would return its unranked corpus listing.
-    const filteredResults = spaceGuardVerdict && !q ? [] : await retrieveCandidates({
+    const emptySignal = Boolean(spaceGuardVerdict && !q);
+
+    // Trace setup follows the explain and empty-signal decisions. It requires a
+    // non-admin agent, a truthy query and nonempty text. A failed trace-only
+    // conversion skips tracing.
+    const tracePath: "mcp" | "rest" | "skill" = (() => {
+      const p = (this as any).getContext?.()?.request?.tpsTracePath;
+      return p === "mcp" || p === "skill" ? p : "rest";
+    })();
+    let trace: SearchTraceSession | null = null;
+    if (q && auth.kind === "agent" && !callerIsAdmin && authenticatedAgent) {
+      let qText = "";
+      try { qText = String(q); } catch { qText = ""; }
+      if (qText !== "") {
+        trace = startSearchTrace({
+          path: tracePath,
+          agentId: authenticatedAgent,
+          q: qText,
+          mode,
+          filters: {
+            limit,
+            tag: tag ?? null,
+            subjects: subjectFilter ? [...subjectFilter] : [],
+            since: since ?? null,
+            asOf: asOf ?? null,
+            minScore,
+            includeSuperseded,
+            mode,
+          },
+        });
+      }
+    }
+
+    let legs: { hnsw: string[]; bm25: string[]; fused: string[] } | undefined;
+    const filteredResults = emptySignal ? [] : await retrieveCandidates({
       queryEmbedding: qEmb,
       q,
       conditions,
@@ -316,6 +350,7 @@ export class SemanticSearch extends Resource {
       mode: spaceGuardVerdict && mode === "vector-only" ? "bm25-only" : mode,
       ctx,
       onLegs: includeLegs ? (l) => { legs = l; } : undefined,
+      onTraceLegs: trace ? (l) => { trace.captureLegs(l); } : undefined,
       // flair#744 slice 1: the trust block needs `provenance`, which the
       // default projection omits. Widen the select ONLY when the caller opts
       // in — passing undefined otherwise keeps the default (no `provenance`)
@@ -372,6 +407,7 @@ export class SemanticSearch extends Resource {
     if (abstain) {
       abstention = evaluateAbstention(bestSemanticSimilarity(filteredResults));
       if (abstention.abstained) {
+        trace?.record({ returned: [], abstained: true, guarded: spaceGuardVerdict !== null });
         return {
           abstained: true,
           reason: abstention.reason,
@@ -455,6 +491,18 @@ export class SemanticSearch extends Resource {
     // `results` slice is unchanged either way — this is observation only.
     if (includeLegs && legs) response.legs = legs;
 
+    // Record the returned ids where this path assembles its response, after
+    // abstention and projection. The call is synchronous and never throws.
+    trace?.record({
+      returned: results.map((r: any) => r.id),
+      abstained: abstention?.abstained === true,
+      guarded: spaceGuardVerdict !== null,
+    });
+
     return response;
   }
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(SemanticSearch);

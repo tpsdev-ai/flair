@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import { recordVersion, readHead, readVersionRecord, readVersionRecordAfter, skillRefReadable, SKILL_SUBJECT_TYPE, type RecordVersionOutcome } from "./instruction-version-record.js";
 import { SKILL_TAG, enforceSkillDurability, skillEmbedText, skillMetadataHasDuplicateKey } from "./skill-write.js";
 import { stripUndeclaredMemoryAttributes } from "./memory-declared-attributes.js";
+import { stripAuthorityFields } from "./authority-field-guard.js";
 import { skillWriteSource } from "./skill-write-policy.js";
 import type { AgentAuthVerdict } from "./agent-auth.js";
 import { keepsSuppliedVector } from "./memory-supplied-vector.js";
@@ -128,6 +129,9 @@ export function buildSkillSuccessorRow(args: {
     row.visibility = requestedVisibility as any;
     stampCreateVisibility(row, predecessorRow);
   }
+  // flair#3397: a successor under a new id does not inherit the predecessor's
+  // authority fields.
+  if (predecessorRow && !samePhysicalId) stripAuthorityFields(row, "Memory");
   stripUndeclaredMemoryAttributes(row);
   return row;
 }

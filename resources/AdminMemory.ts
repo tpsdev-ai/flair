@@ -378,3 +378,7 @@ export class AdminMemory extends Resource {
     `;
   }
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(AdminMemory);

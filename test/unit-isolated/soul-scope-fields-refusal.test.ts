@@ -82,6 +82,7 @@ mock.module("harper", () => ({
   Resource: class {},
   databases: {
     flair: {
+      Agent: { get: async (id: string) => ({ id }) }, // the principal policy reads the caller's legacy Agent row (flair#2084)
       Soul: BaseSoul,
       MemoryCandidate: { search: () => search(candidateStore) },
       Memory: { search: () => search(memoryStore) },
