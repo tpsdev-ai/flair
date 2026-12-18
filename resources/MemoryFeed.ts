@@ -370,6 +370,16 @@ export class FeedMemories extends Resource {
       return locked.value.response;
     }
 
+    // flair#3435: Harper stores a non-string body id (an array such as
+    // ["x.meta"]) under its string form, and the writeTargetIds checks above
+    // saw the raw value. Both id reservations apply to the key this create
+    // persists, as the skill branch applies them to `successorId`.
+    if (content?.id != null) {
+      const persistedId = [String(content.id)];
+      const persistedIdDenial = refuseContentSuffixId(persistedId) ?? refuseMemoryAttributeAddress(persistedId);
+      if (persistedIdDenial) return persistedIdDenial;
+    }
+
     const now = new Date().toISOString();
     const contentHash = computeContentHash(agentId, body);
 

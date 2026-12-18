@@ -2672,6 +2672,15 @@ export class Memory extends (databases as any).flair.Memory {
       (typeof postUrlTargetId === "string" || typeof postUrlTargetId === "number")) {
       content.id = postUrlTargetId;
     }
+    // flair#3435: Harper stores a non-string body id (an array such as
+    // ["x.meta"]) under its string form, and the writeTargetIds checks above
+    // saw the raw value. Both id reservations apply to the key this create
+    // persists, as the skill branch applies them to `successorId`.
+    if (content && typeof content === "object" && content.id != null) {
+      const persistedId = [String(content.id)];
+      const persistedIdDenial = refuseContentSuffixId(persistedId, context) ?? refuseMemoryAttributeAddress(persistedId, context);
+      if (persistedIdDenial) return persistedIdDenial;
+    }
     const postSnapshot = content.id ? await (databases as any).flair.Memory.get(content.id) : null;
     // The in-place predicate the skill plan uses, a reserved seed id named by
     // the body or the URL: an in-place POST supersedes nothing, so it keeps the

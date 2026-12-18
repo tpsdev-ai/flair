@@ -405,6 +405,42 @@ describe("flair#3435 — supersession references that address an attribute creat
     expect((await versionsOf(goodId)).map((row) => row.kind)).toEqual(["create"]);
   }, 30_000);
 
+  it("a non-skill Memory POST whose array body id stringifies to an attribute address is refused, and a plain string id is created", async () => {
+    const badId = "maa-post-arr.meta";
+    const bad = await refusal(await signed(owner, "POST", "/Memory", {
+      id: [badId], agentId: owner.id, content: "memory array id body long enough for the gate",
+    }));
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toBe("memory_id_attribute_suffix");
+    expect(bad.body.message).toContain("id");
+    expect((await readRows([badId])).has(badId)).toBe(false);
+
+    const goodId = "maa-post-arr-plain";
+    const good = await signed(owner, "POST", "/Memory", {
+      id: goodId, agentId: owner.id, content: "memory plain id body long enough for the gate",
+    });
+    expect([200, 201]).toContain(good.status);
+    expect((await readRows([goodId])).get(goodId)?.id).toBe(goodId);
+  }, 30_000);
+
+  it("a non-skill Feed POST whose array body id stringifies to an attribute address is refused, and a plain string id is created", async () => {
+    const badId = "maa-feed-arr.meta";
+    const bad = await refusal(await signed(owner, "POST", "/FeedMemories", {
+      id: [badId], agentId: owner.id, content: "feed array id body long enough for the gate",
+    }));
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toBe("memory_id_attribute_suffix");
+    expect(bad.body.message).toContain("id");
+    expect((await readRows([badId])).has(badId)).toBe(false);
+
+    const goodId = "maa-feed-arr-plain";
+    const good = await signed(owner, "POST", "/FeedMemories", {
+      id: goodId, agentId: owner.id, content: "feed plain id body long enough for the gate",
+    });
+    expect([200, 201]).toContain(good.status);
+    expect((await readRows([goodId])).get(goodId)?.id).toBe(goodId);
+  }, 30_000);
+
   it("a skill-tagged Feed POST with an attribute id or an attribute reference creates no successor or version, and an accepted skill control is created", async () => {
     await rawRow("maa-feed-skill-base", skillOwner.id, { tags: ["skill"], trigger: "when the test asks", durability: "persistent" });
     const before = (await readRows(["maa-feed-skill-base"])).get("maa-feed-skill-base");
