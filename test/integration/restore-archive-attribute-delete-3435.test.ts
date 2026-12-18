@@ -5,8 +5,8 @@
  * Archive admission refuses a Memory row whose id addresses a declared Memory
  * attribute, including an encoded dot (`m-3%2Emeta`), before the replace
  * preflight runs. The archive's LAST Memory row carries the bad id, so a
- * check that ran only on `supersedes` (or only before the loop) would let the
- * earlier rows' deletes run first. The CLI talks through a recording proxy:
+ * check that ran only on `supersedes` would let the earlier rows' deletes run
+ * first. The CLI talks through a recording proxy:
  * the case asserts the refusal, that no DELETE or PUT reached the server, and
  * that the seeded rows are unchanged.
  *

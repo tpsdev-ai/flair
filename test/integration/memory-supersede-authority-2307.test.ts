@@ -94,9 +94,12 @@ beforeAll(async () => {
   for (const id of ["msw-victim", "msw-victim-b", "msw-victim-c"]) {
     await insertRow(harper, id, owner.id, "VICTIM BODY");
   }
-  // Rows the attacker owns, under the literal decoded reference the cases use.
+  // Rows the attacker owns, each beside a raw-table row (owned by `owner`) whose
+  // id is the literal encoded reference, where that raw key differs from the
+  // decoded one.
   for (const [own, literal] of CANONICAL_CASES) {
     await insertRow(harper, own, attacker.id, "ATTACKER OWN BODY");
+    if (literal !== own) await insertRow(harper, literal, owner.id, "OWNER LITERAL BODY");
   }
 }, 240_000);
 
@@ -138,9 +141,13 @@ describe("flair#2307 — one canonical id is decoded once and stored", () => {
         id: successor, agentId: attacker.id, content: `successor of ${own}, long enough for the gate`, supersedes: literal,
       });
       expect(res.status, (await res.text()).slice(0, 300)).toBeLessThan(300);
-      const rows = await readRows(harper, [own, successor]);
+      const rows = await readRows(harper, [own, literal, successor]);
       expect(rows.get(successor)?.supersedes).toBe(own);
       expect(rows.get(own)?.validTo, `${own} was not closed`).toBeTruthy();
+      if (literal !== own) {
+        expect(rows.get(literal)?.validTo ?? null, `${literal} (owned by another agent) was closed`).toBeNull();
+        expect(rows.get(literal)?.agentId).toBe(owner.id);
+      }
     }, 30_000);
   }
 

@@ -668,8 +668,7 @@ export function createEmbeddingStampMigration(
         // batch that does not wrap its outcome loses the id.
         let unconfirmed = false;
         // flair#3435: a stored row whose id addresses a declared attribute
-        // (`x.meta`) is the same case: the loopback PATCH would act on row `x`,
-        // so refresh the literal row through the exact-key fallback.
+        // uses the same exact-key fallback.
         if (endsWithContentSelectorSuffix(id) || addressesDeclaredMemoryAttribute(id)) {
           // flair#2656: the commit is not proof the update landed. A newer write
           // committing after the confirm read can make the commit resolve while

@@ -941,18 +941,20 @@ describe("supersede transaction (write-new-before-close-old fix)", () => {
 describe("flair#2307: a supersede authorizes, stores and closes one target", () => {
   const SUCCESSOR = "Successor text for the canonical target, long enough for the gate.";
 
-  for (const [reference, resolved] of [
-    ["sup-own", "sup-own"],
-    ["sup-own%2Eunknown", "sup-own.unknown"],
+  for (const [reference, resolved, rawRowId] of [
+    ["sup-own", "sup-own", undefined],
+    ["sup-own%2Eunknown", "sup-own.unknown", "sup-own%2Eunknown"],
   ] as const) {
     it(`a reference written as ${JSON.stringify(reference)} stores and closes the row it was authorized against`, async () => {
       memoryStore.set(resolved, { id: resolved, agentId: "agent-1", content: "Own row, long enough for the gate." });
+      if (rawRowId) memoryStore.set(rawRowId, { id: rawRowId, agentId: "agent-other", content: "Another agent's row, long enough for the gate." });
 
       const res: any = await makeMemory(agentCtx("agent-1")).post({ agentId: "agent-1", content: SUCCESSOR, supersedes: reference });
 
       expect(res instanceof Response).toBe(false);
       expect(memoryStore.get(res.id).supersedes).toBe(resolved);
       expect(memoryStore.get(resolved).validTo).toBeDefined();
+      if (rawRowId) expect(memoryStore.get(rawRowId).validTo).toBeUndefined(); // the raw key differs, so its row is not closed
     });
   }
 

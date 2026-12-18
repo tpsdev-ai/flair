@@ -50,7 +50,7 @@ describe("addressesDeclaredMemoryAttribute — split at the first dot, exact and
     expect(addressesDeclaredMemoryAttribute("x%2Fmeta")).toBe(false);
   });
 
-  test("a non-string is not an id", () => {
+  test("non-string values return false", () => {
     for (const value of [undefined, null, 42, {}, ["x.meta"]]) {
       expect(addressesDeclaredMemoryAttribute(value)).toBe(false);
     }
@@ -70,8 +70,8 @@ describe("addressesDeclaredMemoryAttribute — every decode layer counts, bounde
     expect(addressesDeclaredMemoryAttribute("x%ZZ.unknown")).toBe(false);
   });
 
-  test("the bound stops the walk at four decodes", () => {
-    // Four decodes leave `x%2Emeta`, whose remainder is not declared.
+  test("four decodes match and five do not", () => {
+    expect(addressesDeclaredMemoryAttribute("x%2525252Emeta")).toBe(true);
     expect(addressesDeclaredMemoryAttribute("x%252525252Emeta")).toBe(false);
   });
 

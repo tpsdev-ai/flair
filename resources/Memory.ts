@@ -2342,13 +2342,10 @@ export class Memory extends (databases as any).flair.Memory {
   allowRead() { return memoryAuthGate.call(this); }
 
   /**
-   * flair#3435: Harper dispatches a collection PUT by route. A PUT to
-   * `/Memory/` (trailing slash) enters getResource and Harper settles the array
-   * element by element, so a bad LATE element would land after its predecessors
-   * were written. Preflight every element's id — the `.content` reservation
-   * first, then declared-attribute addressing — and every element's
-   * `supersedes` before any dispatch. Bare `/Memory` goes to put() with the
-   * whole array instead.
+   * flair#3435: a collection PUT to `/Memory/` enters here; check every
+   * element's id — the `.content` reservation first, then declared-attribute
+   * addressing — and every element's `supersedes`. Bare `/Memory` goes to
+   * put() with the whole array instead.
    */
   static getResource(target: any, request: any, options?: any): any {
     const admitted = super.getResource(target, request, options);
@@ -2356,8 +2353,7 @@ export class Memory extends (databases as any).flair.Memory {
     return Promise.resolve(admitted).then(async (resource: any) => {
       const body = await request?.data;
       if (Array.isArray(body)) {
-        // flair#3435: the ids are computed once; the `.content` reservation
-        // answers first with its own code, as in post() and put().
+        // flair#3435: the ids are computed once.
         const ids = body.map((record) => (record && typeof record === "object" ? (record as { id?: unknown }).id : undefined));
         const denial = refuseContentSuffixId(ids) ?? refuseMemoryAttributeAddress(ids) ?? refuseSupersedesAttributeAddress(body);
         if (denial) throw denial;
@@ -2563,11 +2559,10 @@ export class Memory extends (databases as any).flair.Memory {
     // a concurrent commit can land in between (flair#3170).
     const targetReadPause = txnPausePoint("memory-post-target-read");
     if (targetReadPause) await targetReadPause;
-    // flair#2307: resolve the `supersedes` reference to its canonical id once,
-    // before lock selection (some POSTs take no lock), so the predecessor read,
-    // the close and any lock taken name that id (a selector or encoded
-    // spelling resolves to it). flair#3435: an ambiguous reference is refused
-    // here, before any lock or read.
+    // flair#2307: resolve the `supersedes` reference to its canonical id, so
+    // the predecessor read, the close and any lock taken name that id (a
+    // selector or encoded spelling resolves to it). flair#3435: an ambiguous
+    // reference is refused with memory_id_attribute_suffix.
     const supersedesDenial = canonicalizeSupersedes(content);
     if (supersedesDenial) return supersedesDenial;
     // flair#2858: release an ordinary superseding POST's predecessor lock
@@ -3179,9 +3174,7 @@ export class Memory extends (databases as any).flair.Memory {
     if (contentSuffixDenial) return contentSuffixDenial;
     const attributeAddressDenial = refuseMemoryAttributeAddress(writeTargetIds(this, content), query);
     if (attributeAddressDenial) return attributeAddressDenial;
-    // flair#3435: a PATCH body's `supersedes` reference is checked (and stored
-    // once-decoded) before it is persisted.
-    const supersedesDenial = canonicalizeSupersedes(content);
+    const supersedesDenial = refuseSupersedesAttributeAddress([content]);
     if (supersedesDenial) return supersedesDenial;
     // flair#1383 — patch() routes past put(), so it needs its own refuse.
     {
@@ -3562,7 +3555,8 @@ export class Memory extends (databases as any).flair.Memory {
   async put(content: any, query?: any) {
     // Resolve a selector/encoded `supersedes` spelling once, before the lock
     // plan reads the predecessor (flair#2950); putLocked keeps the same id.
-    // flair#3435: an ambiguous reference is refused here, before any lock.
+    // flair#3435: an ambiguous reference is refused with
+    // memory_id_attribute_suffix.
     const supersedesDenial = canonicalizeSupersedes(content);
     if (supersedesDenial) return supersedesDenial;
     const ids = putLockIds(this, content);
@@ -3647,6 +3641,8 @@ export class Memory extends (databases as any).flair.Memory {
     if (contentSuffixDenial) return contentSuffixDenial;
     const attributeAddressDenial = refuseMemoryAttributeAddress(writeTargetIds(this, content), query);
     if (attributeAddressDenial) return attributeAddressDenial;
+    const supersedesDenial = Array.isArray(content) ? refuseSupersedesAttributeAddress(content) : null;
+    if (supersedesDenial) return supersedesDenial;
     // Reindex bypass: an admin-only escape hatch that re-PUTs declared and named
     // retained fields (no updatedAt bump, no embedding regen, no safety rescan)
     // so Harper repopulates secondary indices. The row is built by
@@ -4380,10 +4376,8 @@ export class Memory extends (databases as any).flair.Memory {
     );
     if (contentSuffixDenial) return contentSuffixDenial;
     // flair#3435: an id that addresses a declared Memory attribute is refused
-    // for every caller, Basic administrators included, before Memory.delete's
-    // own head or ownership reads. Over HTTP the auth middleware reads
-    // ownership first for a signed non-owner. A non-owner on a plain id keeps
-    // its 403.
+    // for every caller, Basic administrators included. A non-owner on a plain
+    // id keeps its 403.
     const attributeAddressDenial = refuseMemoryAttributeAddress(
       [id, ...writeTargetIds(this, id && typeof id === "object" ? id : undefined)], id,
     );

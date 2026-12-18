@@ -25,7 +25,6 @@ import {
   type InstanceEndpoints,
 } from "../lib/instance-credential-send.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
-import { addressesDeclaredMemoryAttribute } from "../lib/memory-attribute-address.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { SOUL_SCOPE_FIELDS_REFUSAL, suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
 import * as render from "../render.js";
@@ -54,7 +53,6 @@ const WRITE_GUARD_ERROR_NAMES = new Set([
   "invalid_visibility",
   "invalid_visibility_for_durability",
   "memory_id_required",
-  "memory_id_attribute_suffix",
   "owner_lookup_failed",
   "reembed_no_text",
   "reembed_row_changed",
@@ -134,16 +132,6 @@ async function writeRow(
 function failureText(row: { status: number | undefined; error: string | undefined }): string {
   if (row.status === undefined) return row.error ?? "no response";
   return `HTTP ${row.status}${row.error ? ` ${row.error}` : ""}`;
-}
-
-/** True when an exported Memory row's id or `supersedes` reference addresses a
- *  declared Memory attribute. `flair import` checks the whole list with this
- *  before its first mutating request (flair#3435). */
-export function refusesImportedMemoryRow(memories: readonly unknown[]): boolean {
-  return memories.some((mem) => {
-    const row = mem as { id?: unknown; supersedes?: unknown } | null | undefined;
-    return addressesDeclaredMemoryAttribute(row?.id) || addressesDeclaredMemoryAttribute(row?.supersedes);
-  });
 }
 
 export type ImportCli = {
@@ -246,17 +234,6 @@ addAdminPassOptions(
     // or any key file is written, and before any `fetch` call made by the command action.
     if (!isValidAgentId(agentId)) {
       console.error(`Error: ${invalidAgentIdMessage(agentId)}`);
-      process.exit(1);
-    }
-
-    // flair#3435: preflight every Memory id and `supersedes` reference before
-    // the first mutating request (the agent seed below), so one refused entry
-    // sends nothing.
-    const refusedRow = refusesImportedMemoryRow(data.memories ?? []);
-    if (refusedRow) {
-      console.error(
-        "Error: the export contains a Memory row whose id or supersedes reference addresses a declared Memory attribute; nothing was imported.",
-      );
       process.exit(1);
     }
 

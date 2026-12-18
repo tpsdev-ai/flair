@@ -54,7 +54,6 @@
  * Prod: first tool call loads the real classes against a fully-real Harper.
  */
 import { AUTHORITY_FIELDS } from "./authority-field-guard.js";
-import { MEMORY_ATTRIBUTE_SUFFIX_ERROR, addressesDeclaredMemoryAttribute } from "../src/lib/memory-attribute-address.js";
 import type { RecordTypeName } from "./record-types.js";
 import { resolveVersion } from "./version.js";
 import { agentContext, adminContext, collectionResource } from "./in-process.js";
@@ -166,16 +165,6 @@ async function unwrap(value: any): Promise<any> {
     }
   }
   return value;
-}
-
-/** flair#3435: the refusal a caller id that addresses a declared Memory
- *  attribute gets, shaped as unwrap() reports a resource refusal. */
-function attributeAddressRefusal(): { error: string; message: string; status: number } {
-  return {
-    error: MEMORY_ATTRIBUTE_SUFFIX_ERROR,
-    message: "Memory id must not address a declared Memory attribute.",
-    status: 400,
-  };
 }
 
 /**
@@ -554,11 +543,6 @@ async function memoryUpdate(agent: ResolvedAgent, args: any) {
   const content = args?.content;
   const preserveHistory = args?.preserveHistory === true;
 
-  // flair#3435: the default path reads with the CALLER's id and then PUTs the
-  // row the read returned. Over REST, `x.meta` addresses an attribute of row
-  // `x`; this tool refuses such an id before the read, as the REST paths do.
-  if (!preserveHistory && addressesDeclaredMemoryAttribute(id)) return attributeAddressRefusal();
-
   // flair#1181 — the existing-record fetch is a by-id READ and must use the
   // STATIC `Cls.get(id, context)` form (see memoryGet). The instance
   // `new Cls(undefined, ctx).get(id)` returned `undefined` for the caller's own
@@ -666,8 +650,6 @@ async function memoryUpdate(agent: ResolvedAgent, args: any) {
 async function memoryBasement(agent: ResolvedAgent, args: any) {
   const Cls = await handler("Memory");
   const id = args?.id;
-  // flair#3435: same read-then-PUT hazard as memory_update's default path.
-  if (addressesDeclaredMemoryAttribute(id)) return attributeAddressRefusal();
   const existing = await unwrap(await Cls.get(id, delegationContext(agent)));
   if (!existing || (existing as any).error != null || (existing as any).status === 404) {
     return { error: "memory not found", status: 404 };
@@ -692,8 +674,6 @@ async function memoryBasement(agent: ResolvedAgent, args: any) {
 async function memoryRestore(agent: ResolvedAgent, args: any) {
   const Cls = await handler("Memory");
   const id = args?.id;
-  // flair#3435: same read-then-PUT hazard as memory_update's default path.
-  if (addressesDeclaredMemoryAttribute(id)) return attributeAddressRefusal();
   const existing = await unwrap(await Cls.get(id, delegationContext(agent)));
   if (!existing || (existing as any).error != null || (existing as any).status === 404) {
     return { error: "memory not found", status: 404 };

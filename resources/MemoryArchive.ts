@@ -57,8 +57,7 @@ import { withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import { memoryBusyResponse, memoryLockUnavailableResponse, withMemoryWriteLock, writeOutcomeUnknownResponse } from "./memory-write-lock.js";
 import { lockedTransactionContext, withLockedMemoryTransaction } from "./memory-write-transaction.js";
-import { memoryAttributeSuffixDenial, resolveMemoryReferenceId } from "./memory-id-guard.js";
-import { addressesDeclaredMemoryAttribute } from "../src/lib/memory-attribute-address.js";
+import { resolveMemoryReferenceId } from "./memory-id-guard.js";
 import { rowIsSkill } from "./skill-version-write.js";
 import { memoryPrimaryStore } from "./promotion-stamp.js";
 
@@ -150,9 +149,6 @@ export class MemoryArchive extends Resource {
   async post(data: any) {
     const { id, action } = data || {};
     if (!id) return json(400, { error: "id required" });
-    // flair#3435: the archive takes its id from the body, so the path guard
-    // cannot see it; refuse an ambiguous body id before any read.
-    if (addressesDeclaredMemoryAttribute(id)) return memoryAttributeSuffixDenial("id");
     if (action !== "basement" && action !== "restore") {
       return json(400, { error: "action must be 'basement' or 'restore'" });
     }
@@ -202,12 +198,9 @@ export class MemoryArchive extends Resource {
     const targetId = String(persistedBasis.id);
     const lockIds = [targetId];
     if (typeof persistedBasis.supersedes === "string") {
-      // flair#3435: the stored reference is resolved once, before lock
-      // planning; one that addresses a declared attribute refuses the archive
-      // and leaves the row unchanged.
+      lockIds.push(persistedBasis.supersedes);
       const canonical = resolveMemoryReferenceId(persistedBasis.supersedes);
-      if (canonical === undefined) return memoryAttributeSuffixDenial("supersedes");
-      lockIds.push(persistedBasis.supersedes, canonical);
+      if (canonical !== undefined) lockIds.push(canonical);
     }
     const outcome = await withMemoryWriteLock(memoryPrimaryStore(), lockIds, (held) =>
       withLockedMemoryTransaction(held, ctx, async (tx) => {

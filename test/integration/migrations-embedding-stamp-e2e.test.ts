@@ -239,7 +239,7 @@ describe("zero-touch migrations — embedding-stamp end-to-end (real Harper, alw
     expect(row.embeddedContentHash).toBe(computeContentHash(AGENT_ID, "embedding-stamp-e2e-marker-delta"));
   }, 120_000);
 
-  test("flair#3435: a stale literal dotted id is refreshed by exact key, and its base row is unchanged", async () => {
+  test("flair#3435: a stale literal dotted id is refreshed and its base keeps its content, vector and model", async () => {
     const read = async (id: string) => {
       const record = await opsCall({
         operation: "search_by_value",

@@ -74,19 +74,8 @@ export function refuseSupersedesAttributeAddress(records: readonly unknown[]): R
   return offending === undefined ? null : memoryAttributeSuffixDenial("supersedes");
 }
 
-/**
- * The record id a Memory reference resolves to, the way Harper resolves a
- * by-id path: decode it once. A reference whose remainder after the FIRST dot
- * exactly names a declared attribute — at the string as sent or any of up to
- * four single decodes — would address the base row over REST, so it is treated
- * as ambiguous and resolves to undefined
- * (the caller refuses with `memory_id_attribute_suffix`). A reference that
- * carries no such suffix resolves to its once-decoded form; a non-string
- * resolves to undefined. Memory.ts resolves a `supersedes` reference with this
- * once, before lock planning and the predecessor read, and uses the result for
- * the reserved-id check, the authorization read (non-admin agents only), the
- * stored reference and the close (flair#2307, flair#3435).
- */
+/** The once-decoded record id a `supersedes` reference resolves to, or undefined
+ *  when it addresses a declared attribute. */
 export function resolveMemoryReferenceId(ref: unknown): string | undefined {
   if (typeof ref !== "string") return undefined;
   if (addressesDeclaredMemoryAttribute(ref)) return undefined;
