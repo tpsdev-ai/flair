@@ -3,8 +3,8 @@
   home stamping), AgentSeed, federation receipt, `flair principal add`,
   `flair restore`, and the kind input of the `flair mcp enable` provisioning
   flow and the IdP provisioner. Agent PUT and PATCH, AgentSeed, federation
-  receipt, `flair principal add` and `flair restore --replace` also refuse to
-  change a principal whose stored kind is disallowed. AgentSeed does not store
+  receipt, `flair principal add` and `flair restore --replace` also refuse a
+  principal whose stored kind is disallowed. AgentSeed does not store
   a supplied kind. Omitting the kind still works on eligible principals.
   `flair import` now refuses an export whose agent kind is anything other than
   absent or `agent`; register a human principal with
