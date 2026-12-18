@@ -51,6 +51,8 @@ const SEEDED = { agentId: "agent-a-3293", content: "standard note stored with no
 //   skips the table's record cache): whether the store returned a row, the
 //   row's own property names, and its content and agentId when they are own
 //   properties.
+// The assertions compare the rewritten row's own property names, content and
+// agentId; they do not compare the values of its other fields.
 const SEED_MODULE_SRC = `import { Resource, databases } from "harper";
 const entryFields = (entry) => {
   const fields = {};
@@ -111,13 +113,14 @@ export class SeedRowWithoutId3293 extends Resource {
 type RawRead = { found?: boolean; ownKeys?: unknown; content?: unknown; agentId?: unknown };
 
 /**
- * Why a raw read is not the seeded row stored with no `id`, or null when it is.
+ * Why a raw read lacks the seeded content and agentId or has an own `id`, or null
+ * when it has both values and no own `id`. Other fields are not compared.
  * A read that found no decoded row, a row with other content or agentId, and a
  * row with an own `id` property each return a reason.
  */
 function rawRowWithoutIdProblem(read: RawRead | null | undefined, seeded: { content: string; agentId: string }): string | null {
   if (read?.found !== true || !Array.isArray(read.ownKeys)) return "the primary store returned no decoded row for the key";
-  if (read.content !== seeded.content || read.agentId !== seeded.agentId) return "the decoded row is not the seeded row";
+  if (read.content !== seeded.content || read.agentId !== seeded.agentId) return "the decoded row does not have the seeded content and agentId";
   if (read.ownKeys.includes("id")) return "the decoded row has an own id property";
   return null;
 }
@@ -271,25 +274,25 @@ describe("flair#3293: the visibility backfill on a row stored with no id attribu
   }, 120_000);
 });
 
-describe("flair#3293: the raw-row check refuses rows that are not the seeded row without an id", () => {
+describe("flair#3293: the raw-row check refuses rows without the seeded content and agentId, or with an own id", () => {
   const seededRead = { found: true, ownKeys: ["agentId", "content", "durability", "archived", "createdAt"], ...SEEDED };
 
-  test("it accepts the seeded row with no own id property", () => {
+  test("it accepts the seeded content and agentId with no own id property", () => {
     expect(rawRowWithoutIdProblem(seededRead, SEEDED)).toBeNull();
   });
 
   test("it fails for a missing key, an unrelated row and an id-bearing row", () => {
     expect(rawRowWithoutIdProblem({ found: false }, SEEDED)).toBe("the primary store returned no decoded row for the key");
     expect(rawRowWithoutIdProblem(undefined, SEEDED)).toBe("the primary store returned no decoded row for the key");
-    expect(rawRowWithoutIdProblem({ ...seededRead, content: "decoy note with a stored visibility" }, SEEDED)).toBe("the decoded row is not the seeded row");
-    expect(rawRowWithoutIdProblem({ ...seededRead, agentId: "agent-b-3293" }, SEEDED)).toBe("the decoded row is not the seeded row");
+    expect(rawRowWithoutIdProblem({ ...seededRead, content: "decoy note with a stored visibility" }, SEEDED)).toBe("the decoded row does not have the seeded content and agentId");
+    expect(rawRowWithoutIdProblem({ ...seededRead, agentId: "agent-b-3293" }, SEEDED)).toBe("the decoded row does not have the seeded content and agentId");
     expect(rawRowWithoutIdProblem({ ...seededRead, ownKeys: ["id", ...seededRead.ownKeys] }, SEEDED)).toBe("the decoded row has an own id property");
   });
 
   test("through the real read: a key never written and a row inserted with its id both fail", async () => {
     expect(rawRowWithoutIdProblem(await rawRead("absent-3293"), SEEDED)).toBe("the primary store returned no decoded row for the key");
     const keyedRead = await rawRead(KEYED_ID);
-    expect(rawRowWithoutIdProblem(keyedRead, SEEDED), JSON.stringify(keyedRead)).toBe("the decoded row is not the seeded row");
+    expect(rawRowWithoutIdProblem(keyedRead, SEEDED), JSON.stringify(keyedRead)).toBe("the decoded row does not have the seeded content and agentId");
     expect(
       rawRowWithoutIdProblem(keyedRead, { content: "standard note keyed by its id", agentId: "agent-a-3293" }),
       JSON.stringify(keyedRead),
