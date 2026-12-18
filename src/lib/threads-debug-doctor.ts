@@ -12,7 +12,7 @@
  * remedy, and `--fix` refuses.
  */
 import { randomBytes } from "node:crypto";
-import { closeSync, fchmodSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { load as parseYaml } from "js-yaml";
 
@@ -214,20 +214,46 @@ function ownerLabelForUid(uid: number): string {
   return `uid ${uid}`;
 }
 
-export interface FixThreadsDebugOptions {
-  /** Override the current process uid (used in unit tests to simulate another owner). */
-  currentUid?: number;
+export interface ThreadsDebugFsOps {
+  openSync: typeof openSync;
+  fchownSync: typeof fchownSync;
+  fstatSync: typeof fstatSync;
+  fchmodSync: typeof fchmodSync;
+  writeFileSync: typeof writeFileSync;
+  fsyncSync: typeof fsyncSync;
+  closeSync: typeof closeSync;
+  renameSync: typeof renameSync;
+  unlinkSync: typeof unlinkSync;
+}
+
+const defaultFsOps: ThreadsDebugFsOps = {
+  openSync,
+  fchownSync,
+  fstatSync,
+  fchmodSync,
+  writeFileSync,
+  fsyncSync,
+  closeSync,
+  renameSync,
+  unlinkSync,
+};
+
+let fsOps: ThreadsDebugFsOps = defaultFsOps;
+
+/** @internal Test hook to override filesystem write operations for group/ownership tests. */
+export function setThreadsDebugFsForTests(overrides: Partial<ThreadsDebugFsOps> | null): void {
+  fsOps = overrides ? { ...defaultFsOps, ...overrides } : defaultFsOps;
 }
 
 /**
  * Set `threads.debug` to `false` in `dataDir`'s Harper configuration. The
  * edit rewrites only a `debug:` key at the `threads` section's direct child
- * indent; in a UTF-8 file every other byte is unchanged. When no such key can be
- * rewritten in place — the section is inline, empty, or the key is absent or
- * nested — the fix refuses and the file is left byte-for-byte as it was: it
- * never appends a second `debug:` key.
+ * indent; for valid UTF-8 configuration files, every other byte is unchanged.
+ * When no such key can be rewritten in place — the section is inline, empty, or
+ * the key is absent or nested — the fix refuses and the file is left
+ * byte-for-byte as it was: it never appends a second `debug:` key.
  */
-export function fixThreadsDebug(dataDir: string, opts?: FixThreadsDebugOptions): ThreadsDebugFixResult {
+export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   const path = threadsDebugConfigPath(dataDir);
   const parsed = parseThreadsDebugConfig(dataDir);
   if (parsed.kind === "unreadable") {
@@ -270,7 +296,7 @@ export function fixThreadsDebug(dataDir: string, opts?: FixThreadsDebugOptions):
   } catch {
     return { changed: false, path, message: `${path} could not be written`, error: "write-failed" };
   }
-  const currentUid = opts?.currentUid ?? (typeof process.getuid === "function" ? process.getuid() : undefined);
+  const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
   if (currentUid !== undefined && targetStat.uid !== currentUid) {
     const owner = ownerLabelForUid(targetStat.uid);
     return {
@@ -286,21 +312,27 @@ export function fixThreadsDebug(dataDir: string, opts?: FixThreadsDebugOptions):
     let fd: number | undefined;
     let created = false;
     try {
-      fd = openSync(tempPath, "wx", mode || 0o600);
+      // Create owner-only first, copy and confirm UID/GID, then enable group/other bits.
+      fd = fsOps.openSync(tempPath, "wx", 0o600);
       created = true;
-      fchmodSync(fd, mode);
-      writeFileSync(fd, next, "utf-8");
-      fsyncSync(fd);
+      fsOps.fchownSync(fd, targetStat.uid, targetStat.gid);
+      const cur = fsOps.fstatSync(fd);
+      if (cur.uid !== targetStat.uid || cur.gid !== targetStat.gid) {
+        throw new Error(`cannot preserve owner/group ${targetStat.uid}:${targetStat.gid}`);
+      }
+      fsOps.fchmodSync(fd, mode);
+      fsOps.writeFileSync(fd, next, "utf-8");
+      fsOps.fsyncSync(fd);
       const openFd = fd;
       fd = undefined;
-      closeSync(openFd);
-      renameSync(tempPath, targetPath);
+      fsOps.closeSync(openFd);
+      fsOps.renameSync(tempPath, targetPath);
     } catch (writeErr) {
       if (fd !== undefined) {
-        try { closeSync(fd); } catch { /* preserve write error */ }
+        try { fsOps.closeSync(fd); } catch { /* preserve write error */ }
       }
       if (created) {
-        try { unlinkSync(tempPath); } catch { /* best effort */ }
+        try { fsOps.unlinkSync(tempPath); } catch { /* best effort */ }
       }
       throw writeErr;
     }

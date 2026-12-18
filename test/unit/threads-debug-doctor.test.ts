@@ -10,14 +10,15 @@
  * key in place; anything it cannot place is refused with the file's bytes
  * unchanged.
  */
-import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, closeSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { chmodSync, closeSync, fchmodSync, fchownSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   fixThreadsDebug,
   readThreadsDebug,
   runThreadsDebugFix,
+  setThreadsDebugFsForTests,
   threadsDebugCheck,
   threadsDebugConfigPath,
 } from "../../src/lib/threads-debug-doctor.ts";
@@ -33,6 +34,7 @@ function fixture(config?: string): { dir: string; file: string } {
 }
 
 afterEach(() => {
+  setThreadsDebugFsForTests(null);
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -332,8 +334,7 @@ describe("fixThreadsDebug", () => {
     const before = "threads:\n  debug: true\n";
     const { dir, file } = fixture(before);
     const beforeIno = statSync(file).ino;
-    // Windows prevents renaming over an open file descriptor, so only hold an
-    // open fd on POSIX to verify the descriptor keeps reading the old inode.
+    // Windows can reject replacement of an open destination. Hold the old descriptor only on POSIX.
     const fd = process.platform === "win32" ? undefined : openSync(file, "r");
     try {
       const fix = fixThreadsDebug(dir);
@@ -348,27 +349,100 @@ describe("fixThreadsDebug", () => {
     }
   });
 
-  test.skipIf(process.platform === "win32")("atomic fix preserves 0644 mode even under umask 077 (#3357)", () => {
-    const { dir, file } = fixture("threads:\n  debug: true\n");
-    chmodSync(file, 0o644);
+  test.skipIf(process.platform === "win32")("atomic fix keeps 0644 and 0600 permission bits even under umask 077 (#3357)", () => {
     const prevUmask = process.umask(0o077);
     try {
-      const fix = fixThreadsDebug(dir);
-      expect(fix.changed).toBe(true);
-      expect(statSync(file).mode & 0o777).toBe(0o644);
+      for (const expectedMode of [0o644, 0o600] as const) {
+        const { dir, file } = fixture("threads:\n  debug: true\n");
+        chmodSync(file, expectedMode);
+        const fix = fixThreadsDebug(dir);
+        expect(fix.changed).toBe(true);
+        expect(statSync(file).mode & 0o777).toBe(expectedMode);
+      }
     } finally {
       process.umask(prevUmask);
     }
   });
 
-  test("refuses with write-failed and names the owner when uid does not match (#3357)", () => {
+  test.skipIf(typeof process.getuid !== "function")("runThreadsDebugFix refuses with warn and owner-labelled remedy when process.getuid does not match (#3357)", () => {
     const before = "threads:\n  debug: true\n";
     const { dir, file } = fixture(before);
     const fileUid = statSync(file).uid;
-    const fix = fixThreadsDebug(dir, { currentUid: fileUid + 1 });
+    const getuidSpy = spyOn(process, "getuid").mockReturnValue(fileUid + 1);
+    try {
+      const step = runThreadsDebugFix(dir);
+      expect(step.changed).toBe(false);
+      expect(step.error).toBe("write-failed");
+      expect(step.print).toBe("warn");
+      expect(step.message).toContain(`uid ${fileUid}`);
+      expect(step.message).toContain("run flair doctor --fix as");
+      expect(readFileSync(file, "utf-8")).toBe(before);
+      const leftover = readdirSync(dir).filter((name) => name.startsWith(".harper-config.yaml.tmp-"));
+      expect(leftover).toEqual([]);
+    } finally {
+      getuidSpy.mockRestore();
+    }
+  });
+
+  test("creates temp file owner-only, copies and confirms original uid/gid before enabling group bits (#3357)", () => {
+    const before = "threads:\n  debug: true\n";
+    const { dir, file } = fixture(before);
+    const targetStat = statSync(file);
+    const events: string[] = [];
+    let stagedGid = targetStat.gid + 99;
+    setThreadsDebugFsForTests({
+      openSync: (path, flags, mode) => {
+        events.push(`open:${Number(mode).toString(8)}`);
+        return openSync(path, flags, mode);
+      },
+      fchownSync: (_fd, uid, gid) => {
+        events.push(`fchown:${uid}:${gid}`);
+        stagedGid = gid;
+      },
+      fstatSync: (fd) => {
+        const st = fstatSync(fd);
+        events.push(`fstat:${st.uid}:${stagedGid}`);
+        return { ...st, uid: targetStat.uid, gid: stagedGid } as ReturnType<typeof fstatSync>;
+      },
+      fchmodSync: (fd, mode) => {
+        events.push(`fchmod:${(Number(mode) & 0o777).toString(8)}`);
+        return fchmodSync(fd, mode);
+      },
+    });
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(true);
+    expect(events[0]).toBe("open:600");
+    expect(events[1]).toBe(`fchown:${targetStat.uid}:${targetStat.gid}`);
+    expect(events[2]).toBe(`fstat:${targetStat.uid}:${targetStat.gid}`);
+    expect(events[3]?.startsWith("fchmod:")).toBe(true);
+    expect(readFileSync(file, "utf-8")).toBe("threads:\n  debug: false\n");
+  });
+
+  test("refuses to publish and cleans up temp file when original gid cannot be preserved (#3357)", () => {
+    const before = "threads:\n  debug: true\n";
+    const { dir, file } = fixture(before);
+    const targetStat = statSync(file);
+    let chmodCalled = false;
+    let renameCalled = false;
+    setThreadsDebugFsForTests({
+      fchownSync: () => {},
+      fstatSync: (fd) => {
+        const st = fstatSync(fd);
+        return { ...st, uid: targetStat.uid, gid: targetStat.gid + 1 } as ReturnType<typeof fstatSync>;
+      },
+      fchmodSync: () => {
+        chmodCalled = true;
+      },
+      renameSync: (from, to) => {
+        renameCalled = true;
+        return renameSync(from, to);
+      },
+    });
+    const fix = fixThreadsDebug(dir);
     expect(fix.changed).toBe(false);
     expect(fix.error).toBe("write-failed");
-    expect(fix.message).toContain(String(fileUid));
+    expect(chmodCalled).toBe(false);
+    expect(renameCalled).toBe(false);
     expect(readFileSync(file, "utf-8")).toBe(before);
     const leftover = readdirSync(dir).filter((name) => name.startsWith(".harper-config.yaml.tmp-"));
     expect(leftover).toEqual([]);
