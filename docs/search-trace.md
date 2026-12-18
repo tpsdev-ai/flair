@@ -101,31 +101,36 @@ node scripts/search-trace-delete.mjs <dataDir>
 On the normal deletion path the script removes the switch after checking it is
 a regular file; journal validation precedes switch removal. It then waits until
 two consecutive samples of the trace directory match, validates every child,
-unlinks the files and removes the directory. A validation refusal removes no
-trace child in that pass; a later pass can refuse after earlier passes deleted
-children. A symbolic link, a directory or an unknown entry is refused by name.
-Restart Flair before enabling another capture.
+unlinks the files and removes the directory. Before each retry pass it checks
+the directory's own state, so a link is refused without sampling through it,
+and it re-checks after sampling. A validation refusal removes no trace child in
+that pass; a later pass can refuse after earlier passes deleted children. A
+symbolic link, a directory or an unknown entry is refused by name. Restart
+Flair before enabling another capture.
 
 Never delete a link target.
 
 Each normal deletion is recorded in `<dataDir>/search-trace-deletions.jsonl`,
 outside `search-trace/`: a `pending` entry before the first trace-child unlink,
 a `completed` entry after removal. A failed or interrupted completion can leave
-only a pending entry or an incomplete final row. The journal holds counts,
-schema versions, build commits, cap observations and an observed reason (`cap`,
-`total` or `unknown`), never query text, query hashes (`qh`), ids or key bytes.
-`cap` and `total` are observations; the writer's actual reason for stopping is
-not recorded. Physical snapshots archive the journal on purpose, so a restore
-keeps the deletion record.
+only a pending entry, a completed row whose sync failed, or an incomplete final
+row. The journal holds counts, schema versions, build commits, cap observations
+and an observed reason (`cap`, `total` or `unknown`), and no field the script
+writes from trace content: no query text, query hashes (`qh`), search, agent or
+result ids, or key bytes. It does hold the run's own `runId`, and recovery copies
+that field. Existing rows are not rewritten. `cap` and `total` are observations;
+the writer's actual reason for stopping is not recorded. Physical snapshots
+archive the journal on purpose, so a restore keeps the deletion record.
 
 When the last journal entry is pending and the trace directory is absent, the
-next run records the missing completion from the pending entry's validated
-fields and then continues the normal path: an absent directory ends that run
-after the switch is removed. A missing directory does not establish a crash or
-a previous successful deletion. If a run is interrupted after deleting and
-before its completion entry, that record describes what was present when the
-interrupted run started; files that appeared and were removed in its later
-passes are not counted.
+next run records a completion from that pending entry's validated fields and
+then continues the normal path: an absent directory ends that run after the
+switch is removed. The completion's counts come from the first validated
+inventory, which can include files that arrived during the initial settling;
+files added after it and removed in later passes are not counted.
+
+When the script refuses for a journal error, capture is still on: remove
+`<dataDir>/search-trace.on` by hand to stop it, then fix the journal and rerun.
 
 ## Exclusions
 

@@ -15,20 +15,21 @@
  * at the trace directory is refused.
  *
  * When the last journal entry is pending and the trace directory is absent, the
- * next run records the missing completion from that entry's validated fields
- * and then continues the normal path: an absent directory ends the run after
- * the switch is removed. A missing directory does not establish a crash or a
- * previous successful deletion.
+ * next run records a completion from that entry's validated fields and then
+ * continues the normal path: an absent directory ends the run after the switch
+ * is removed. Reconciliation excludes later-pass additions: its counts come
+ * from the first validated inventory, which can include files that arrived
+ * during the initial settling, and files added after it and removed in later
+ * passes are not counted.
  *
  * node scripts/search-trace-delete.mjs <data-dir>
  *
  * Exit 0 when the trace is removed or was absent, or 2 for a usage or input
  * error. The journal holds counts, schema versions, build commits, cap
- * observations and an observed reason (`cap`, `total` or `unknown`), never query
- * text, query hashes (`qh`), ids or key bytes. If a run is interrupted after
- * deleting and before its completion entry, the next run records what was
- * present when the interrupted run started; files that appeared and were
- * removed in its later passes are not counted.
+ * observations and an observed reason (`cap`, `total` or `unknown`), and no
+ * field the script writes from trace content: no query text, query hashes
+ * (`qh`), search, agent or result ids, or key bytes. It does hold the run's own
+ * `runId`, and recovery copies that field. Existing rows are not rewritten.
  */
 import {
   closeSync,
@@ -431,7 +432,11 @@ function syncDirectory(path) {
   }
 }
 
-/** Append one entry completely, sync it, and refuse an unsafe existing journal. */
+/**
+ * Append one entry completely, sync it, and refuse an unsafe existing journal.
+ * Every pending append also syncs the journal's directory, whether the file
+ * was just created or already existed, before any trace child is unlinked.
+ */
 function appendJournal(journalPath, entry, io) {
   const write = io?.write ?? writeSync;
   const sync = io?.sync ?? fsyncSync;
@@ -500,14 +505,22 @@ function appendJournal(journalPath, entry, io) {
         `cannot sync the ${entry.status} entry: ${err.message}`,
       );
     }
-    if (created) {
+    if (entry.status === "pending") {
+      let syncedDir;
       try {
-        syncParent(dirname(journalPath));
+        syncedDir = syncParent(dirname(journalPath));
       } catch (err) {
         throw refuse(
           "JOURNAL_DIRECTORY_SYNC_FAILED",
           journalPath,
           `cannot sync the journal's directory: ${err.message}`,
+        );
+      }
+      if (isThenable(syncedDir)) {
+        throw refuse(
+          "JOURNAL_IO_IS_ASYNC",
+          journalPath,
+          "journalIo.syncDirectory returned a thenable; the override must be synchronous",
         );
       }
     }
@@ -599,8 +612,9 @@ function pendingCompletion(journalPath, entry) {
 }
 
 /**
- * Record a completion that a crash lost. Only the journal's last entry can be
- * outstanding: an earlier completion never closes a later pending run.
+ * Record a completion for a valid last pending entry when the trace directory
+ * is absent. Only the journal's last entry can be outstanding: an earlier
+ * completion never closes a later pending run.
  */
 function reconcileLostCompletion(journalPath, state, dirPath, io) {
   if (!state.exists) return null;
@@ -679,8 +693,10 @@ export async function deleteSearchTrace(options) {
   let pass = 0;
 
   while (true) {
-    // Every retry pass waits for a settled directory before validating it.
+    // Every retry pass checks the directory's own state before sampling, so a
+    // link is refused without sampling through it, and re-checks it after.
     if (wrotePending) {
+      if (traceDirectoryState(dirPath) === null) break;
       const settle = await waitForStable(
         dirPath,
         graceIntervalMs,
@@ -689,6 +705,7 @@ export async function deleteSearchTrace(options) {
         options.clock,
       );
       if (settle.absent) break;
+      if (traceDirectoryState(dirPath) === null) break;
     }
     // The directory is re-checked before every pass, retries included.
     traceDirectoryState(dirPath);
@@ -749,6 +766,15 @@ export async function deleteSearchTrace(options) {
       reconciled: reconciledNow,
       switchRemoved: removedSwitch,
     };
+  }
+
+  // The completion entry is written only after lstat confirms the path absent.
+  if (traceDirectoryState(dirPath) !== null) {
+    throw refuse(
+      "TRACE_DIRECTORY_NOT_REMOVED",
+      dirPath,
+      "the trace directory still exists when the run ends",
+    );
   }
 
   const reason = deletionReason(accounting, threshold);
