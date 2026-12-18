@@ -786,8 +786,10 @@ program
         const code = (error as NodeJS.ErrnoException).code ?? "read failed";
         if (code === "ENOENT") {
           try {
-            lstatSync(pidPath);
-            return { kind: "unreadable", code: "ENOENT (dangling symlink)" };
+            const st = lstatSync(pidPath);
+            return st.isSymbolicLink()
+              ? { kind: "unreadable", code: "ENOENT (dangling symlink)" }
+              : { kind: "unreadable", code: "ENOENT (changed during read)" };
           } catch (lstatError) {
             const lstatCode = (lstatError as NodeJS.ErrnoException).code ?? code;
             if (lstatCode === "ENOENT") return { kind: "missing" };
@@ -837,7 +839,7 @@ program
       console.log(`  ${render.icons.ok} Harper responding on port ${render.wrap(render.c.bold, String(port))}`);
       harperResponding = true;
     } else {
-      // Port didn't respond — if PID is alive, try to find the real port
+      // Port did not answer as healthy, readiness-503, or multi-worker-503 — if PID is alive, try to find the real port
       let discoveredPort: number | null = null;
       if (pidAlive) {
         discoveredPort = await discoverPortFromPid(pidValue);
@@ -868,10 +870,11 @@ program
           issues++;
         }
       } else if (pidStateUnknown) {
-        // PID unreadable in step 1: process state is unknown, so report what
-        // probing the configured port found (HTTP status vs refused connection,
-        // and listener lookup result) without claiming Harper is not running or
-        // running `flair restart` under --fix in this step.
+        // PID unreadable in step 1 and /Health did not answer as healthy,
+        // readiness-503, or multi-worker-503: process state is unknown, so
+        // report what probing the configured port found (HTTP status vs no HTTP
+        // response, and listener lookup result) without claiming Harper is not
+        // running or running `flair restart` under --fix in this step.
         let occupiedBy: string | null = null;
         let listenerLookupAvailable = true;
         try {
@@ -883,7 +886,7 @@ program
         }
         const probeSummary = configuredProbe.status > 0
           ? `HTTP ${configuredProbe.status} on port ${port}`
-          : `connection refused on port ${port}`;
+          : `no HTTP response on port ${port}`;
         const listenerSummary = occupiedBy
           ? `port occupied by PID ${occupiedBy}`
           : listenerLookupAvailable
@@ -1630,8 +1633,8 @@ program
       }
     }
 
-    // 5. Stale PID file (read fresh here, and recheck identity and contents
-    // right before unlinking so a mid-run replacement or disappearance is not unlinked).
+    // 5. Stale PID file (detects changes observed during step 5 before
+    // unlinking; a replacement after the final check can still be removed).
     const dataDir = defaultDataDir();
     const pidFile = join(dataDir, "hdb.pid");
     const step5PidRead = await readDoctorPidFile(pidFile);
@@ -1664,8 +1667,8 @@ program
             if (dryRun) {
               console.log(`     ${render.wrap(render.c.dim, "Would remove:")} ${pidFile}`);
             } else {
-              // Recheck identity and contents right before unlinking so a
-              // replaced, disappeared, or newly unreadable file is left alone.
+              // Recheck before unlinking to detect changes observed during step 5;
+              // skip cleanup if the final stat or reread fails or shows a change.
               let afterStat: ReturnType<typeof lstatSync> | null = null;
               try { afterStat = lstatSync(pidFile); } catch { afterStat = null; }
               const recheck = await readDoctorPidFile(pidFile);
@@ -1684,7 +1687,7 @@ program
                   if ((unlinkErr as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkErr;
                 }
               } else {
-                console.log(`     ${render.wrap(render.c.dim, "Skipped removing PID file (changed or missing)")}`);
+                console.log(`     ${render.wrap(render.c.dim, "Skipped removing PID file (could not be confirmed unchanged)")}`);
               }
             }
           } else {
