@@ -83,7 +83,7 @@ function resolveTarget(rawUrl: string | undefined): { baseUrl: string; opsUrl: s
   const opsPort = httpPort - 1;
   return {
     baseUrl: trimmed,
-    opsUrl: `${u.protocol}//${u.hostname || "127.0.0.1"}:${opsPort}`,
+    opsUrl: `http://127.0.0.1:${opsPort}`,
   };
 }
 

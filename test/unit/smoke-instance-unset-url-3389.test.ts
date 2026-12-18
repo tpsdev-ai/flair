@@ -44,7 +44,7 @@ describe("flair#3389 — smoke helper refuses to fall back to the default port w
     expect(requests).toBe(0);
   });
 
-  test("preserves non-loopback host and https scheme on opsUrl for an accepted URL", async () => {
+  test("uses loopback opsUrl for an accepted URL", async () => {
     process.env.FLAIR_TEST_URL = "https://flair.test:19926";
     const requestedUrls: string[] = [];
     const fetchImpl = (async (input: RequestInfo | URL) => {
@@ -57,7 +57,7 @@ describe("flair#3389 — smoke helper refuses to fall back to the default port w
 
     const instance = await resolveFlairInstance({ fetchImpl });
     expect(instance.baseUrl).toBe("https://flair.test:19926");
-    expect(instance.opsUrl).toBe("https://flair.test:19925");
+    expect(instance.opsUrl).toBe("http://127.0.0.1:19925");
     expect(requestedUrls).toEqual(["https://flair.test:19926/Health"]);
   });
 });
