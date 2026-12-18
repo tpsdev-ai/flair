@@ -81,12 +81,25 @@ function lstatOrNull(path) {
   }
 }
 
+/** The writer's terminal cap marker, as `markerLine` writes it into either output. */
+function isCapMarkerRecord(parsed) {
+  return (
+    parsed !== null &&
+    typeof parsed === "object" &&
+    !Array.isArray(parsed) &&
+    parsed.schemaVersion === JOURNAL_SCHEMA_VERSION &&
+    parsed.kind === "cap" &&
+    parsed.marker === "byte-cap-reached"
+  );
+}
+
 /** Counts and metadata only: no line, query entry or key byte is copied out. */
 function summarizeEntries(entries) {
-  const counts = { files: entries.length, bytes: 0, lines: 0, queryEntries: 0, markers: 0 };
+  const counts = { files: entries.length, bytes: 0, lines: 0, queryEntries: 0 };
   const schemaVersions = new Set();
   const buildCommits = new Set();
   let capMarker = false;
+  let capMarkerRecords = 0;
   for (const entry of entries) {
     counts.bytes += entry.size;
     if (entry.kind === "key") continue;
@@ -95,23 +108,26 @@ function summarizeEntries(entries) {
     if (text.endsWith("\n")) rows.pop();
     for (const row of rows) {
       if (row.trim() === "") continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(row);
+      } catch {
+        parsed = null;
+      }
+      // The writer attempts a cap marker in both output files; neither
+      // counts as a query entry or a line.
+      if (isCapMarkerRecord(parsed)) {
+        capMarker = true;
+        capMarkerRecords += 1;
+        continue;
+      }
       if (entry.kind === "query") {
         // Query records hold text and `qh`; none of it is copied out.
         counts.queryEntries += 1;
         continue;
       }
       counts.lines += 1;
-      let parsed;
-      try {
-        parsed = JSON.parse(row);
-      } catch {
-        continue;
-      }
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-      if (typeof parsed.kind === "string") {
-        counts.markers += 1;
-        if (parsed.kind === "cap") capMarker = true;
-      }
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
       // Build metadata comes only from a writer line record of the known
       // schema version with a commit in the writer's own format.
       if (parsed.schemaVersion !== JOURNAL_SCHEMA_VERSION) continue;
@@ -126,15 +142,17 @@ function summarizeEntries(entries) {
     schemaVersions: [...schemaVersions].sort((a, b) => a - b),
     buildCommits: [...buildCommits].sort(),
     capMarker,
+    capMarkerRecords,
   };
 }
 
 function emptySummary() {
   return {
-    counts: { files: 0, bytes: 0, lines: 0, queryEntries: 0, markers: 0 },
+    counts: { files: 0, bytes: 0, lines: 0, queryEntries: 0 },
     schemaVersions: [],
     buildCommits: [],
     capMarker: false,
+    capMarkerRecords: 0,
   };
 }
 
@@ -149,6 +167,7 @@ function addSummary(total, pass) {
     if (!total.buildCommits.includes(commit)) total.buildCommits.push(commit);
   }
   total.buildCommits.sort();
+  total.capMarkerRecords += pass.capMarkerRecords;
   if (pass.capMarker) total.capMarker = true;
 }
 
@@ -554,6 +573,7 @@ export async function deleteSearchTrace(options) {
           switchRemoved: removedSwitch,
           reason: deletionReason(summary, threshold),
           capMarker: summary.capMarker,
+          capMarkerRecords: summary.capMarkerRecords,
           totalThresholdBytes: threshold,
           counts: summary.counts,
           schemaVersions: summary.schemaVersions,
@@ -609,6 +629,7 @@ export async function deleteSearchTrace(options) {
       switchRemoved: removedSwitch,
       reason,
       capMarker: accounting.capMarker,
+      capMarkerRecords: accounting.capMarkerRecords,
       totalThresholdBytes: threshold,
       counts: accounting.counts,
       schemaVersions: accounting.schemaVersions,

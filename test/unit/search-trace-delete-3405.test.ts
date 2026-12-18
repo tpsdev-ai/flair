@@ -39,6 +39,7 @@ import {
   _resetSearchTraceForTests,
   _searchTraceFlushForTests,
   _searchTracePathsForTests,
+  _setSearchTraceWriteForTests,
   SEARCH_TRACE_MARKER,
   startSearchTrace,
 } from "../../resources/search-trace";
@@ -99,6 +100,37 @@ async function refusal(promise: Promise<unknown>): Promise<SearchTraceDeleteErro
     return err as SearchTraceDeleteError;
   }
   throw new Error("expected a refusal");
+}
+
+/** Seed a trace with the real writer under the given settings, then restore env. */
+async function seedWriterTrace(
+  root: string,
+  env: Record<string, string>,
+  act: () => void,
+): Promise<void> {
+  const names = [
+    "ROOTPATH",
+    "FLAIR_SEARCH_TRACE",
+    "FLAIR_SEARCH_TRACE_MAX_BYTES",
+    "FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES",
+  ];
+  const saved: Record<string, string | undefined> = {};
+  for (const name of names) saved[name] = process.env[name];
+  process.env.ROOTPATH = root;
+  process.env.FLAIR_SEARCH_TRACE = "1";
+  for (const [name, value] of Object.entries(env)) process.env[name] = value;
+  writeFileSync(join(root, SEARCH_TRACE_MARKER), "", { mode: 0o600 });
+  _resetSearchTraceForTests();
+  try {
+    act();
+    await _searchTraceFlushForTests();
+  } finally {
+    _resetSearchTraceForTests();
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 }
 
 afterEach(() => {
@@ -280,7 +312,7 @@ describe("flair#3405 G3 — the journal is refused, not altered", () => {
       reason: "unknown",
       capMarker: false,
       totalThresholdBytes: 2 * 1024 * 1024 * 1024,
-      counts: { files: 1, bytes: 10, lines: 1, queryEntries: 0, markers: 0 },
+      counts: { files: 1, bytes: 10, lines: 1, queryEntries: 0 },
       schemaVersions: [1],
       buildCommits: [],
     })}\n`;
@@ -792,8 +824,8 @@ describe("flair#3405 G3 — journal content", () => {
           bytes: lineBytes + queryBytes + keyBytes,
           lines: 1,
           queryEntries: 1,
-          markers: 0,
         });
+        expect(row.capMarkerRecords).toBe(0);
         expect(row.schemaVersions).toEqual([1]);
         expect(row.buildCommits).toEqual(expectedCommits);
       }
@@ -823,21 +855,63 @@ describe("flair#3405 G3 — journal content", () => {
     expect(existsSync(join(root, SEARCH_TRACE_DIR))).toBe(false);
   }, 60_000);
 
-  test("a cap marker is recorded as its own field and the reason is cap", async () => {
+  test("the real writer's two cap markers count as markers, not queries", async () => {
     const root = dataDir();
-    tracePath(
+    await seedWriterTrace(
       root,
-      "1700000000000-0.jsonl",
-      `{"schemaVersion":1,"kind":"cap","marker":"byte-cap-reached"}\n{"schemaVersion":1,"buildCommit":"${COMMIT_A}"}\n`,
+      { FLAIR_SEARCH_TRACE_MAX_BYTES: "1", FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES: "1048576" },
+      () => {
+        const trace = startSearchTrace({
+          path: "rest",
+          agentId: "agent-a",
+          q: "cap-query",
+          mode: "hybrid",
+          filters: { limit: 1, tag: null },
+        });
+        trace!.record({ returned: [], abstained: true, guarded: false });
+      },
     );
     switchFile(root);
-    const result = await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
-    expect(result.reason).toBe("cap");
+    await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
     const row = journalRows(root)[1];
+    expect(row.counts.queryEntries).toBe(0);
+    expect(row.capMarkerRecords).toBe(2);
     expect(row.capMarker).toBe(true);
     expect(row.reason).toBe("cap");
-    expect(row.counts.markers).toBe(1);
-    expect(row.counts.lines).toBe(2);
+    expect(row.counts.lines).toBe(0);
+  }, 60_000);
+
+  test("a surviving query-file cap marker is counted when the line marker write fails", async () => {
+    const root = dataDir();
+    let markerWrites = 0;
+    await seedWriterTrace(
+      root,
+      { FLAIR_SEARCH_TRACE_MAX_BYTES: "1", FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES: "1048576" },
+      () => {
+        _setSearchTraceWriteForTests((fd, buffer, offset, length) => {
+          if (Buffer.from(buffer).toString("utf8").includes("byte-cap-reached")) {
+            markerWrites += 1;
+            if (markerWrites === 1) throw new Error("line marker refused");
+          }
+          return writeSync(fd, buffer, offset, length);
+        });
+        const trace = startSearchTrace({
+          path: "rest",
+          agentId: "agent-a",
+          q: "cap-query",
+          mode: "hybrid",
+          filters: { limit: 1, tag: null },
+        });
+        trace!.record({ returned: [], abstained: true, guarded: false });
+      },
+    );
+    switchFile(root);
+    await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
+    const row = journalRows(root)[1];
+    expect(markerWrites).toBe(2);
+    expect(row.counts.queryEntries).toBe(0);
+    expect(row.capMarkerRecords).toBe(1);
+    expect(row.reason).toBe("cap");
   }, 60_000);
 
   test("build metadata comes only from line records with a 40-hex commit", async () => {
@@ -869,7 +943,7 @@ describe("flair#3405 G3 — journal content", () => {
     await deleteSearchTrace({ dataDir: root, graceIntervalMs: 5 });
     const row = journalRows(root)[1];
     expect(row.counts.lines).toBe(3);
-    expect(row.counts.markers).toBe(0);
+    expect(row.capMarkerRecords).toBe(0);
     expect(row.schemaVersions).toEqual([]);
     expect(row.buildCommits).toEqual([]);
     expect(row.reason).toBe("unknown");
