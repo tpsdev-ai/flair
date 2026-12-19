@@ -120,8 +120,9 @@ export function sameStoredRow(row: any, basis: any): boolean {
  * absent `row` against a non-null `basis` is a change.
  *
  * A writer that re-PUTs a whole row verifies this at each of its pre-commit
- * checks: a field it does not carry from its own read is otherwise overwritten
- * from a read taken before its transaction (Memory.put's `_reindex` branch).
+ * checks. Memory.put's `_reindex` branch does: before flair#3476 it was built
+ * from a read taken before its transaction and overwrote a concurrent `meta`
+ * or `metadata` change.
  */
 export function sameFullStoredRow(row: any, basis: any): boolean {
   if (row == null || basis == null) return row == null && basis == null;
@@ -135,9 +136,9 @@ export function sameFullStoredRow(row: any, basis: any): boolean {
  * such as the incarnation token, differs; Memory.put's `_reindex` branch refuses
  * on a difference in any stored field, through {@link sameFullStoredRow}).
  * Nothing was written when the refusal comes from a pre-commit check; a
- * post-commit verification refusal can follow a committed write. Harper has no
- * atomic compare-and-set, so a change committed after the final confirmation is
- * not covered.
+ * post-commit verification refusal can follow a committed write. A writer's
+ * final confirmation and its commit are separate operations, so a change
+ * after the final confirmation is not covered.
  */
 export function storedRowChangedRefusal(tableName: string): Response {
   return new Response(

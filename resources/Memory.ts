@@ -3702,11 +3702,13 @@ export class Memory extends (databases as any).flair.Memory {
       // The URL-bound target id is the row this re-PUT lands on; stamp it when
       // the body omits it (the same carry the ordinary put path performs).
       const reindexTargetId = (this as any).getId?.();
-      // Once the initial validation below succeeds, the body is built into a
-      // row again from the row this write's transaction reads (flair#3476). Each
-      // build gets its own copy, so neither sees the other's stamps. The target
-      // id is carried only when the body OMITS it: an explicit `null` keeps that
-      // value, so the protected-field validation refuses it as main does.
+      // Once the initial validation below and the first transactional
+      // comparison succeed, the body is built into a row again from the row this
+      // write's transaction reads (flair#3476). Each build gets its own copy, so
+      // neither sees the other's stamps. The target id is carried only when the
+      // body OMITS it: an explicit `null` keeps that value, so a request that
+      // otherwise passes validation is refused by the protected-field
+      // validation, as on main.
       const reindexBody: any = { ...content };
       if (!Object.hasOwn(reindexBody, "id") && (typeof reindexTargetId === "string" || typeof reindexTargetId === "number")) {
         reindexBody.id = reindexTargetId;
@@ -3728,8 +3730,9 @@ export class Memory extends (databases as any).flair.Memory {
       // flair#3476 compares every stored field, not only identity. The rebuild
       // read joins this transaction (`c`); the final confirmation uses an
       // explicit fresh context, never a contextless one (see
-      // resources/write-back.ts). Harper has no atomic compare-and-set, so a
-      // change committed after the final confirmation read is not covered.
+      // resources/write-back.ts). This re-PUT's final confirmation and its
+      // commit are separate operations, so a change after the final
+      // confirmation is not covered.
       // flair#2656: the re-PUT owns its transaction even when the request
       // carries one (it writes one row and no pointer), so its commit has
       // settled when withOwnedTransaction returns and the read-back below runs
@@ -3745,10 +3748,11 @@ export class Memory extends (databases as any).flair.Memory {
           // transaction's callback, as the batch reindex builds through
           // writeBackCommittedRow, and any stored field that differs from the
           // row this request was validated against (sameFullStoredRow —
-          // identity, meta, metadata, everything) refuses the write. A field the
-          // body does not carry is otherwise overwritten from a read taken
-          // before this transaction. The read joins this transaction (`c`), so
-          // it is ordered with the write it shapes.
+          // identity, meta, metadata, everything) refuses the write. Before
+          // flair#3476 it was built from the read taken before this transaction
+          // and overwrote a concurrent `meta` or `metadata` change. The read
+          // joins this transaction (`c`), so it is ordered with the write it
+          // shapes.
           const confirmed = await (databases as any).flair.Memory.get(reindexExisting!.id, c);
           if (!sameFullStoredRow(confirmed, reindexExisting)) return storedRowChangedRefusal("Memory");
           const rebuilt = buildReindexRow({ ...reindexBody }, confirmed);

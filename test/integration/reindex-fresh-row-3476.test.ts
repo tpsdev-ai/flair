@@ -12,10 +12,10 @@
  * field differs from the row the request was validated against, at either
  * pre-commit check: before the row is built and staged, and again before the
  * commit. "Nothing was written" holds for a pre-commit refusal; a refusal by the
- * post-commit verification can follow a committed write. Harper has no atomic
- * compare-and-set, so a change committed after the final confirmation is not
- * covered. The competitor below is a raw operations-API `update`, which takes
- * no Memory write lock.
+ * post-commit verification can follow a committed write. This re-PUT's final
+ * confirmation and its commit are separate operations, so a change after the
+ * final confirmation is not covered. The competitor below is a raw
+ * operations-API `update`, which takes no Memory write lock.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -203,7 +203,7 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     expect(row?.metadata, "the concurrently added metadata was removed by the re-PUT").toBe("v");
   }, 90_000);
 
-  it("a competitor that changes ONLY `metadata` before staging is refused before the staged write", async () => {
+  it("a competitor that changes ONLY `metadata` before staging refuses the re-PUT before its staged write", async () => {
     const id = `frr2-metadata-${Date.now()}`;
     await seed(id, { metadata: "v1", retrievalCount: 3 });
     // Arm the points after the refusal with a pre-written go: if the re-PUT
@@ -224,13 +224,14 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     const row = await readRow("Memory", id);
     expect(row?.metadata, "the competitor's metadata change was undone").toBe("v2");
     expect(row?.retrievalCount, "the refused re-PUT's bookkeeping change was stored").toBe(3);
-    expect(existsSync(join(pauseDir, "paused.memory-reindex-staged")), "the run reached the staged pause after the refusal").toBe(false);
-    expect(existsSync(join(pauseDir, "paused.memory-reindex-confirmed")), "the run reached the final confirmation after the refusal").toBe(false);
+    expect(existsSync(join(pauseDir, "paused.memory-reindex-staged")), "the re-PUT reached the staged pause, beyond its expected refusal point").toBe(false);
+    expect(existsSync(join(pauseDir, "paused.memory-reindex-confirmed")), "the re-PUT reached the final-confirmation pause, beyond its expected refusal point").toBe(false);
   }, 90_000);
 
-  it("a non-identity change at the staged pause is refused, stands, and the re-PUT's bookkeeping is discarded", async () => {
+  it("a non-identity change at the staged pause refuses the re-PUT, stands, and the re-PUT's bookkeeping is discarded", async () => {
     const id = `frr2-staged-${Date.now()}`;
     await seed(id, { metadata: "v1", retrievalCount: 3 });
+    rmSync(join(pauseDir, "claimed.memory-reindex-confirmed"), { force: true });
     rmSync(join(pauseDir, "paused.memory-reindex-confirmed"), { force: true });
     rmSync(join(pauseDir, "released.memory-reindex-confirmed"), { force: true });
     writeFileSync(join(pauseDir, "arm.memory-reindex-confirmed"), "");
@@ -245,7 +246,7 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     const row = await readRow("Memory", id);
     expect(row?.metadata, "the competitor's metadata change was undone").toBe("v2");
     expect(row?.retrievalCount, "the aborted re-PUT's bookkeeping change was stored").toBe(3);
-    expect(existsSync(join(pauseDir, "paused.memory-reindex-confirmed")), "the run reached the final confirmation after the refusal").toBe(false);
+    expect(existsSync(join(pauseDir, "paused.memory-reindex-confirmed")), "the re-PUT reached the final-confirmation pause, beyond its expected refusal point").toBe(false);
   }, 90_000);
 
   it("an omitted id succeeds; an explicit null id keeps main's 409 and leaves storage unchanged", async () => {
@@ -264,7 +265,7 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     expect(JSON.parse(text).error).toBe("reindex_would_change_row");
     const after = await readRow("Memory", explicit);
     expect(after?.metadata, "the refused explicit-null re-PUT changed storage").toBe("keep");
-    expect(after?.retrievalCount, "the refused explicit-null re-PUT stored its bookkeeping change").toBe(before?.retrievalCount);
+    expect(after, "the refused explicit-null re-PUT changed the stored row").toEqual(before);
   }, 90_000);
 
   it("a sparse reindex re-PUT keeps the row's lexical entry (held feed)", async () => {

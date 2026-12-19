@@ -6,8 +6,8 @@
  * pre-transaction read returns one `meta` object; the in-transaction rebuild
  * read returns a DIFFERENT object with the SAME value. The re-PUT body omits
  * `meta`, so the row it writes can only carry the second object if that read
- * joined the write's transaction. A read in a fresh context returns the first
- * object, which is what the pre-fix code passed.
+ * joined the write's transaction. A fresh-context read during the rebuild
+ * returns the first object, which is what the pre-fix code passed.
  */
 import { beforeEach, expect, mock, test } from "bun:test";
 import { memoryLockDouble } from "../helpers/memory-lock-double";
@@ -27,6 +27,18 @@ let getCalls: Array<{ id: string; ctx: any }>;
 let putCalls: Array<{ row: any; ctx: any }>;
 let preRow: any;
 let inRow: any;
+// Every row handed to the lexical index hook, with the number of reads made
+// before it; the reads made before the commit; whether the commit is discarded.
+let lexicalUpserts: Array<{ row: any; readsBefore: number }>;
+let readsAtCommit: number;
+let discardCommit: boolean;
+
+mock.module("../../resources/bm25-index-service.ts", () => ({
+  noteMemoryDelete: () => {},
+  noteMemoryUpsert: (row: any) => {
+    lexicalUpserts.push({ row, readsBefore: getCalls.length });
+  },
+}));
 
 class BaseMemory {
   static primaryStore = memoryLockDouble();
@@ -83,7 +95,11 @@ const { Memory } = await import("../../resources/Memory.ts");
   const txn: any = {
     open: 1, saveCommits: false, staged: new Map<string, any>(),
     abort() { this.open = 0; },
-    commit() { this.open = 0; for (const [id, row] of this.staged) memoryStore.set(id, row); },
+    commit() {
+      this.open = 0;
+      readsAtCommit = getCalls.length;
+      if (!discardCommit) for (const [id, row] of this.staged) memoryStore.set(id, row);
+    },
   };
   const c = ctx && typeof ctx === "object" ? ctx : {};
   c.transaction = txn;
@@ -98,6 +114,9 @@ beforeEach(() => {
   memoryStore = new Map();
   getCalls = [];
   putCalls = [];
+  lexicalUpserts = [];
+  readsAtCommit = -1;
+  discardCommit = false;
   preRow = { id: "mr", agentId: "alice", content: "note", meta: { a: 1, b: 2 }, retrievalCount: 3 };
   // A distinct object with the same value (key order differs; deep equality holds).
   inRow = { ...preRow, meta: { b: 2, a: 1 } };
@@ -122,4 +141,29 @@ test("the rebuild read joins the write's transaction and the staged row carries 
   expect(getCalls[1].ctx).not.toBe(getCalls[0].ctx);
   // The committed row carries the in-transaction object too.
   expect(memoryStore.get("mr").meta).toEqual(inRow.meta);
+  // The lexical hook is called once, with the staged row, after the
+  // post-commit verification read (the one read after the commit).
+  expect(readsAtCommit).toBeGreaterThanOrEqual(2);
+  expect(getCalls.length - readsAtCommit).toBe(1);
+  expect(lexicalUpserts).toHaveLength(1);
+  expect(lexicalUpserts[0].row).toBe(putCalls[0].row);
+  expect(lexicalUpserts[0].readsBefore).toBe(getCalls.length);
+});
+
+test("a refused post-commit verification does not call the lexical hook", async () => {
+  // The commit resolves, but the stored row stays the one read before it.
+  discardCommit = true;
+  const resource: any = new (Memory as any)();
+  resource.id = "mr";
+  resource.getContext = () => undefined; // internal caller: the admin gate passes
+  const result: any = await resource.put({ id: "mr", _reindex: true, retrievalCount: 5 });
+
+  expect(result instanceof Response).toBe(true);
+  expect(result.status).toBe(409);
+  expect((await result.json()).error).toBe("stored_row_changed");
+  expect(putCalls).toHaveLength(1);
+  // The verification read ran after the commit, and refused.
+  expect(readsAtCommit).toBeGreaterThanOrEqual(2);
+  expect(getCalls.length - readsAtCommit).toBe(1);
+  expect(lexicalUpserts).toHaveLength(0);
 });

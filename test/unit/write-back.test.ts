@@ -19,6 +19,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HARPER_MANAGED_FIELDS, WRITE_BACK_ATTEMPTS, WRITE_BACK_IDENTITY_FIELDS, WriteBackConflictError, sameFullStoredRow, verifyCommittedFields, withoutHarperManagedFields, writeBackCommittedRow, writeBackIdentity } from "../../resources/write-back";
+import { DECLARED_MEMORY_ATTRIBUTES } from "../../src/lib/memory-attributes.js";
 
 type Row = { id: string } & Record<string, unknown>;
 
@@ -566,21 +567,42 @@ describe("sameFullStoredRow — every stored field, not only identity (flair#347
     }
   });
 
-  test("a non-identity stored field differing alone is a change", () => {
-    for (const row of [
-      { ...base, content: "y" },
-      { ...base, meta: { a: 2 } },
-      { ...base, metadata: "other" },
-    ]) {
-      expect(sameFullStoredRow(row, base)).toBe(false);
+  // A row carrying every declared Memory field, and a second, unequal value for
+  // each field (the embedding differs in one element).
+  const declaredValue = (field: string, second: boolean): unknown => {
+    switch (field) {
+      case "embedding": return new Float32Array([0.5, second ? 0.75 : 0.25]);
+      case "tags": return second ? ["t1", "t2"] : ["t1"];
+      case "meta": return { a: second ? 2 : 1 };
+      case "retrievalCount": case "usageCount": return second ? 4 : 3;
+      case "archived": return second;
+      default: return `${field}-${second ? 2 : 1}`;
+    }
+  };
+  const fullRow = (): Record<string, unknown> => {
+    const row: Record<string, unknown> = {};
+    for (const field of DECLARED_MEMORY_ATTRIBUTES) row[field] = declaredValue(field, false);
+    return row;
+  };
+
+  test("each declared Memory field differing alone is a change", () => {
+    expect(sameFullStoredRow(fullRow(), fullRow())).toBe(true);
+    for (const field of DECLARED_MEMORY_ATTRIBUTES) {
+      const row = { ...fullRow(), [field]: declaredValue(field, true) };
+      expect(sameFullStoredRow(row, fullRow()), `${field} differing alone compared equal`).toBe(false);
     }
   });
 
-  test("a field present on one side and absent on the other is a change", () => {
-    const absent = { ...base };
-    delete absent.meta;
-    expect(sameFullStoredRow(absent, base)).toBe(false);
-    expect(sameFullStoredRow(base, absent)).toBe(false);
+  test("each declared Memory field absent on one side, against a value or an explicit null, is a change", () => {
+    for (const field of DECLARED_MEMORY_ATTRIBUTES) {
+      const absent = fullRow();
+      delete absent[field];
+      const nulled = { ...fullRow(), [field]: null };
+      expect(sameFullStoredRow(absent, fullRow()), `${field} absent against a value compared equal`).toBe(false);
+      expect(sameFullStoredRow(fullRow(), absent), `${field} a value against absent compared equal`).toBe(false);
+      expect(sameFullStoredRow(nulled, absent), `${field} null against absent compared equal`).toBe(false);
+      expect(sameFullStoredRow(absent, nulled), `${field} absent against null compared equal`).toBe(false);
+    }
   });
 
   test("equal typed values compare equal", () => {
@@ -589,9 +611,11 @@ describe("sameFullStoredRow — every stored field, not only identity (flair#347
     expect(sameFullStoredRow(row, basis)).toBe(true);
   });
 
-  test("the null branches: both null equal; a present row against a null basis (either way) is a change", () => {
+  test("the nullish branches: null and undefined, in each pairing, compare equal; a present row against a null basis (either way) is a change", () => {
     expect(sameFullStoredRow(null, null)).toBe(true);
     expect(sameFullStoredRow(undefined, undefined)).toBe(true);
+    expect(sameFullStoredRow(undefined, null)).toBe(true);
+    expect(sameFullStoredRow(null, undefined)).toBe(true);
     expect(sameFullStoredRow(base, null)).toBe(false);
     expect(sameFullStoredRow(null, base)).toBe(false);
   });
