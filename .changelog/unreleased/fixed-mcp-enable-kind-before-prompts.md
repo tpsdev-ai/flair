@@ -1,0 +1,1 @@
+- **`flair mcp enable` checks the principal kind before it prompts.** In an interactive run, an unsupported `--principal-kind` is refused before the IdP client id, secret and login prompts, so nothing is asked for a run that cannot succeed.
