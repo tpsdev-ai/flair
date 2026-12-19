@@ -30,6 +30,11 @@ function writeProbeFile(out: string, name: string, obj: unknown): void {
   writeFileSync(join(out, name), JSON.stringify(obj));
 }
 
+function writeProbeFileRaw(out: string, name: string, text: string): void {
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, name), text);
+}
+
 function startedInstance(dir: string) {
   return { installDir: dir, process: { pid: OWN_PID, exitCode: null } };
 }
@@ -83,4 +88,43 @@ describe("waitForProbeResult reads only the started instance's probe output (fla
     );
     expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
   }, 10_000);
+
+  test("a current result.json with a stale done.json stays pending until done.json carries the started pid", async () => {
+    const dir = scratch();
+    const out = join(dir, OUT);
+    writeProbeFile(out, "result.json", { probePid: OWN_PID, codeCrossWorker: ["current-result"] });
+    writeProbeFile(out, "done.json", { probePid: OTHER_PID, ok: true });
+    const waited = waitForProbeResult(startedInstance(dir), { out: OUT, deadlineMs: 10_000, label: "probe" });
+    const early = await Promise.race([waited, sleep(500)]);
+    expect(early).toBeUndefined(); // still pending: the stale done.json is not accepted
+    writeProbeFile(out, "done.json", { probePid: OWN_PID, ok: true });
+    const result = await waited;
+    expect(result.codeCrossWorker).toEqual(["current-result"]);
+  }, 20_000);
+
+  test("a current done.json with a stale result.json stays pending until result.json carries the started pid", async () => {
+    const dir = scratch();
+    const out = join(dir, OUT);
+    writeProbeFile(out, "done.json", { probePid: OWN_PID, ok: true });
+    writeProbeFile(out, "result.json", { probePid: OTHER_PID, codeCrossWorker: ["stale-result"] });
+    const waited = waitForProbeResult(startedInstance(dir), { out: OUT, deadlineMs: 10_000, label: "probe" });
+    const early = await Promise.race([waited, sleep(500)]);
+    expect(early).toBeUndefined(); // still pending: the stale result.json is not accepted
+    writeProbeFile(out, "result.json", { probePid: OWN_PID, codeCrossWorker: ["current-result"] });
+    const result = await waited;
+    expect(result.codeCrossWorker).toEqual(["current-result"]);
+  }, 20_000);
+
+  test("truncated JSON caught mid-write does not throw and the wait returns the completed result", async () => {
+    const dir = scratch();
+    const out = join(dir, OUT);
+    writeProbeFileRaw(out, "done.json", '{"probePid":');
+    writeProbeFileRaw(out, "result.json", '{"probePid":');
+    const waited = waitForProbeResult(startedInstance(dir), { out: OUT, deadlineMs: 10_000, label: "probe" });
+    await sleep(300);
+    writeProbeFile(out, "result.json", { probePid: OWN_PID, ok: true, codeCrossWorker: ["completed"] });
+    writeProbeFile(out, "done.json", { probePid: OWN_PID, ok: true });
+    const result = await waited;
+    expect(result.codeCrossWorker).toEqual(["completed"]);
+  }, 20_000);
 });
