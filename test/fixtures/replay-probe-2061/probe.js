@@ -36,7 +36,7 @@ const LATENCY_CALLS = Number(process.env.REPLAY_PROBE_LATENCY_CALLS || 2000);
 const log = (...a) => console.log(`[replay-probe-2061 w${idx}/${cnt} t${threadId}]`, ...a);
 const write = (name, obj) => {
   mkdirSync(OUT, { recursive: true });
-  writeFileSync(join(OUT, name), JSON.stringify(obj, null, 1));
+  writeFileSync(join(OUT, name), JSON.stringify({ ...obj, probePid: process.pid }, null, 1));
 };
 
 // ── version-appropriate entry points ────────────────────────────────────────
