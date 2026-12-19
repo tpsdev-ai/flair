@@ -10,7 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { signBodyFresh } from "../../resources/federation-crypto";
 import { HARPER_STARTUP_BUDGET_MS, HARPER_STOP_BUDGET_MS, stopHarper } from "../helpers/harper-lifecycle";
-import { assertOwnInstance, basicAuthOf } from "../helpers/own-harper-instance";
+import { basicAuthOf } from "../helpers/own-harper-instance";
 import { MqttClient, MQTT_REASON } from "../helpers/mqtt-client";
 import {
   ALL_SCOPES, DORMANT_BODY, DORMANT_MESSAGE, ISSUER, observeUpgradedSocket, sessionCookieName, startBarrierFixture,
