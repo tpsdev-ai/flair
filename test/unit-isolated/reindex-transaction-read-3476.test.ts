@@ -54,8 +54,8 @@ class BaseMemory {
     // is ordered after. Any other context is a separate read of committed state.
     if (getCalls.length === 1) return preRow;
     if (ctx && ctx === (globalThis as any).__theTransactionContext) return inRow;
-    // A separate context reads committed state: before the commit that is the
-    // pre-existing row, after it the row this write landed.
+    // A separate context reads committed state. It sees `preRow` until the
+    // staged write lands and continues to see `preRow` if the commit is discarded.
     return memoryStore.get(key) ?? preRow;
   }
   static async put(content: any, ctx?: any) {

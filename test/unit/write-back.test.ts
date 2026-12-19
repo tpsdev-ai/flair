@@ -623,4 +623,12 @@ describe("sameFullStoredRow — every stored field, not only identity (flair#347
   test("an unchanged deep copy compares equal", () => {
     expect(sameFullStoredRow({ ...base, meta: { a: 1 } }, base)).toBe(true);
   });
+
+  test("an undeclared stored attribute changing, appearing or disappearing alone is a change", () => {
+    // Harper also stores attributes the schema does not declare.
+    const extra: Row = { ...base, undeclaredReindexProbe: "v1" };
+    expect(sameFullStoredRow({ ...extra, undeclaredReindexProbe: "v2" }, extra), "an undeclared attribute changing alone compared equal").toBe(false);
+    expect(sameFullStoredRow(extra, base), "an undeclared attribute appearing compared equal").toBe(false);
+    expect(sameFullStoredRow(base, extra), "an undeclared attribute disappearing compared equal").toBe(false);
+  });
 });

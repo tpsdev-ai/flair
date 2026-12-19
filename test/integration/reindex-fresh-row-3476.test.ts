@@ -323,8 +323,9 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     const text = await res.clone().text();
     expect(res.status, text.slice(0, 200)).toBe(204);
     const row = await readRow("Memory", id);
-    // The four stored fields this case checks: content, instanceToken, meta and
-    // metadata. The sparse re-PUT does not preserve the seed's contentHash.
+    // Check that four seed values survive (content, instanceToken, meta,
+    // metadata) and that the supplied retrievalCount lands. The sparse re-PUT
+    // does not preserve the seed's contentHash.
     expect(row?.content, "the re-PUT changed the stored content").toBe(`reindex ${id}`);
     expect(row?.instanceToken, "the re-PUT did not preserve the stored token").toBe(TOKEN);
     expect(row?.meta, "the re-PUT dropped the stored meta").toEqual({ v: 1 });
