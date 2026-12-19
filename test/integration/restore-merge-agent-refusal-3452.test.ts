@@ -7,7 +7,9 @@
  * PUT is answered 403 `surface_principal_dormant`. A second archive refuses its
  * Agent PUT with 400 because the archived id is 65 characters. A refused
  * principal's Soul and Memory rows must not be written; the other principal's
- * rows are written. The command exits 1 after verification.
+ * rows are written. The Agent refusal does not stop the remaining attempts.
+ * Restore exits 1 after verification unless its credential guard terminates
+ * the command earlier.
  *
  * Replace mode: an Agent turns `surface` after the preflight reads and the
  * replace's deletes, inside the Agent PUT's own race window. Its PUT is
@@ -22,11 +24,13 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { nodeBin } from "../helpers/node-runtime";
 import { tempDir } from "../helpers/temp-dir";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
 
 const CLI = join(process.cwd(), "dist", "cli.js");
+const FETCH_LOG_PRELOAD = join(process.cwd(), "test", "helpers", "fetch-request-log-preload.ts");
 const CREATED_AT = "2026-10-01T00:00:00.000Z";
 
 let harper: HarperInstance;
@@ -51,11 +55,34 @@ function assertOwnInstance(h: HarperInstance): void {
   if (!h.process?.pid || !h.installDir.startsWith(tmpdir())) throw new Error("refusing to run: not an instance this test started");
 }
 
-function runCli(args: string[], home: string): Promise<RunResult> {
+interface RequestEntry { method: string; host: string; path: string }
+
+function readRequests(logPath: string): RequestEntry[] {
+  return readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as RequestEntry);
+}
+
+function countRequests(entries: RequestEntry[], method: string, path: string): number {
+  return entries.filter((entry) => entry.method === method && entry.path === path).length;
+}
+
+/** Each listed request must appear, in that order, after the one before it. */
+function expectOrdered(entries: RequestEntry[], expected: Array<[string, string]>): void {
+  let cursor = -1;
+  for (const [method, path] of expected) {
+    const at = entries.findIndex((entry, index) => index > cursor && entry.method === method && entry.path === path);
+    expect(at, `${method} ${path} did not follow the request before it`).toBeGreaterThan(cursor);
+    cursor = at;
+  }
+}
+
+function runCli(args: string[], home: string, fetchLog?: string): Promise<RunResult> {
   const ambient = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
   const env = { ...ambient, HOME: home, USERPROFILE: home, NO_COLOR: "1" } as Record<string, string>;
+  // Set after the filter above so the preload's log path is not dropped with the other FLAIR_ variables.
+  if (fetchLog !== undefined) env.FLAIR_TEST_FETCH_LOG = fetchLog;
+  const preload = fetchLog === undefined ? [] : ["--import", pathToFileURL(FETCH_LOG_PRELOAD).href];
   return new Promise((resolve, reject) => {
-    const child = spawn(nodeBin({ env }), [CLI, ...args], { env, timeout: 90_000 });
+    const child = spawn(nodeBin({ env }), [...preload, CLI, ...args], { env, timeout: 90_000 });
     let stdout = "";
     let stderr = "";
     child.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });
@@ -87,13 +114,14 @@ async function runCliWithLateRefusal(
   args: string[],
   home: string,
   compete: () => Promise<void>,
+  fetchLog?: string,
 ): Promise<{ result: RunResult; paused: boolean }> {
   const point = AGENT_PUT_PRE_PAUSE_POINT;
   for (const marker of ["claimed", "paused", "go", "released"]) {
     rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
   }
   writeFileSync(join(pauseDir, `arm.${point}`), "");
-  const result = runCli(args, home);
+  const result = runCli(args, home, fetchLog);
   const paused = await waitForFile(join(pauseDir, `paused.${point}`), 15_000);
   try {
     if (paused) await compete();
@@ -163,7 +191,7 @@ afterAll(async () => {
   if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
 }, HARPER_STOP_BUDGET_MS);
 
-describe("merge-mode restore skips a principal whose Agent PUT is refused (flair#3452)", () => {
+describe("merge-mode restore skips a principal whose Agent PUT returns HTTP 400 or 403 (flair#3452)", () => {
   test("403: the refused principal gets no Soul or Memory row; the other principal's rows are written", async () => {
     const refused = "restore-refused-a";
     const other = "restore-other-b";
@@ -181,27 +209,52 @@ describe("merge-mode restore skips a principal whose Agent PUT is refused (flair
         { id: other, name: other, role: "agent", kind: "agent", displayName: otherDisplayName, publicKey: `pk-${other}`, createdAt: CREATED_AT },
       ],
       souls: [
-        { id: `${refused}:identity`, agentId: refused, key: "identity", value: "refused identity" },
-        { id: `${other}:identity`, agentId: other, key: "identity", value: "other identity" },
+        { id: "soul-archived-a", agentId: other, key: "identity", value: "other identity" },
+        { id: "soul-archived-b", agentId: refused, key: "identity", value: "refused identity" },
       ],
       memories: [
-        { id: "m-refused-1", agentId: refused, content: "refused memory", durability: "persistent", createdAt: CREATED_AT },
         { id: "m-other-1", agentId: other, content: "other memory", durability: "persistent", createdAt: CREATED_AT },
+        { id: "m-refused-1", agentId: refused, content: "refused memory", durability: "persistent", createdAt: CREATED_AT },
       ],
     });
     const passFile = join(scratchRoot, "admin-pass");
     writeFileSync(passFile, `${harper.admin.password}\n`, { mode: 0o600 });
 
     const home = tempDir("flair-3452-real-home-");
-    const result = await runCli(["restore", archive, "--url", harper.httpURL, "--admin-pass-file", passFile], home);
+    const fetchLog = join(scratchRoot, "requests-403.log");
+    const result = await runCli(["restore", archive, "--url", harper.httpURL, "--admin-pass-file", passFile], home, fetchLog);
 
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
     expect(result.stderr).toBe(`Error: Agent ${refused} (agent ${refused}): PUT failed (HTTP 403)\n`);
     expect(result.stdout).not.toContain("Restore complete");
 
-    const aSoul = await row("Soul", `${refused}:identity`);
+    const requests = readRequests(fetchLog);
+    const dependentWrites: Array<[string, string]> = [
+      ["PUT", "/Soul/soul-archived-a"],
+      ["PUT", "/Memory/m-other-1"],
+    ];
+    const verifications: Array<[string, string]> = [
+      ["GET", `/Agent/${refused}`],
+      ["GET", `/Agent/${other}`],
+      ["GET", "/Soul/soul-archived-a"],
+      ["GET", "/Memory/m-other-1"],
+    ];
+    for (const [method, path] of [...dependentWrites, ...verifications]) {
+      expect(countRequests(requests, method, path), `${method} ${path}`).toBe(1);
+    }
+    expectOrdered(requests, [...dependentWrites, ...verifications]);
+    for (const [method, path] of [
+      ["PUT", "/Soul/soul-archived-b"],
+      ["PUT", "/Memory/m-refused-1"],
+      ["GET", "/Soul/soul-archived-b"],
+      ["GET", "/Memory/m-refused-1"],
+    ] as Array<[string, string]>) {
+      expect(countRequests(requests, method, path), `${method} ${path}`).toBe(0);
+    }
+
+    const aSoul = await row("Soul", "soul-archived-b");
     const aMem = await row("Memory", "m-refused-1");
-    const bSoul = await row("Soul", `${other}:identity`);
+    const bSoul = await row("Soul", "soul-archived-a");
     const bMem = await row("Memory", "m-other-1");
     expect(aSoul?.id ?? null).toBeNull();
     expect(aMem?.id ?? null).toBeNull();
@@ -214,6 +267,9 @@ describe("merge-mode restore skips a principal whose Agent PUT is refused (flair
   test("400: an archived Agent id the server refuses leaves no Soul or Memory row for that principal", async () => {
     const refused = LONG_ID;
     const other = "restore-long-id-other";
+    // Seeded before the restore so the verification GET finds this row: only
+    // the 65-character id's PUT is refused.
+    await seedAgent(refused, "agent");
     await seedAgent(other, "agent");
 
     const archive = writeArchive("long-agent-id.json", {
@@ -225,27 +281,57 @@ describe("merge-mode restore skips a principal whose Agent PUT is refused (flair
         { id: other, name: other, role: "agent", kind: "agent", publicKey: `pk-${other}`, createdAt: CREATED_AT },
       ],
       souls: [
-        { id: `${refused}:identity`, agentId: refused, key: "identity", value: "long identity" },
-        { id: `${other}:identity`, agentId: other, key: "identity", value: "other identity" },
+        { id: "soul-long-a", agentId: other, key: "identity", value: "other identity" },
+        { id: "soul-long-b", agentId: refused, key: "identity", value: "long identity" },
       ],
       memories: [
-        { id: "m-long-refused", agentId: refused, content: "long memory", durability: "persistent", createdAt: CREATED_AT },
         { id: "m-long-other", agentId: other, content: "other memory", durability: "persistent", createdAt: CREATED_AT },
+        { id: "m-long-refused", agentId: refused, content: "long memory", durability: "persistent", createdAt: CREATED_AT },
       ],
     });
     const passFile = join(scratchRoot, "admin-pass-long");
     writeFileSync(passFile, `${harper.admin.password}\n`, { mode: 0o600 });
 
     const home = tempDir("flair-3452-long-home-");
-    const result = await runCli(["restore", archive, "--url", harper.httpURL, "--admin-pass-file", passFile], home);
+    const fetchLog = join(scratchRoot, "requests-400.log");
+    const result = await runCli(["restore", archive, "--url", harper.httpURL, "--admin-pass-file", passFile], home, fetchLog);
 
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
-    expect(result.stderr).toBe(`Error: Agent ${refused} (agent ${refused}): PUT failed (HTTP 400)\nError: Agent ${refused} (agent ${refused}): GET failed (HTTP 404): verification failed\n`);
+    expect(result.stderr).toBe(`Error: Agent ${refused} (agent ${refused}): PUT failed (HTTP 400)\n`);
     expect(result.stdout).not.toContain("Restore complete");
 
-    expect((await row("Soul", `${refused}:identity`))?.id ?? null).toBeNull();
+    const requests = readRequests(fetchLog);
+    expect(countRequests(requests, "PUT", `/Agent/${refused}`), "the refused Agent PUT").toBe(1);
+    const dependentWrites: Array<[string, string]> = [
+      ["PUT", "/Soul/soul-long-a"],
+      ["PUT", "/Memory/m-long-other"],
+    ];
+    const verifications: Array<[string, string]> = [
+      ["GET", `/Agent/${refused}`],
+      ["GET", `/Agent/${other}`],
+      ["GET", "/Soul/soul-long-a"],
+      ["GET", "/Memory/m-long-other"],
+    ];
+    for (const [method, path] of [...dependentWrites, ...verifications]) {
+      expect(countRequests(requests, method, path), `${method} ${path}`).toBe(1);
+    }
+    expectOrdered(requests, [
+      ["PUT", `/Agent/${refused}`],
+      ...dependentWrites,
+      ...verifications,
+    ]);
+    for (const [method, path] of [
+      ["PUT", "/Soul/soul-long-b"],
+      ["PUT", "/Memory/m-long-refused"],
+      ["GET", "/Soul/soul-long-b"],
+      ["GET", "/Memory/m-long-refused"],
+    ] as Array<[string, string]>) {
+      expect(countRequests(requests, method, path), `${method} ${path}`).toBe(0);
+    }
+
+    expect((await row("Soul", "soul-long-b"))?.id ?? null).toBeNull();
     expect((await row("Memory", "m-long-refused"))?.id ?? null).toBeNull();
-    expect((await row("Soul", `${other}:identity`))?.agentId).toBe(other);
+    expect((await row("Soul", "soul-long-a"))?.agentId).toBe(other);
     expect((await row("Memory", "m-long-other"))?.agentId).toBe(other);
   }, 120_000);
 
@@ -278,17 +364,38 @@ describe("merge-mode restore skips a principal whose Agent PUT is refused (flair
     writeFileSync(passFile, `${harper.admin.password}\n`, { mode: 0o600 });
 
     const home = tempDir("flair-3452-late-home-");
+    const fetchLog = join(scratchRoot, "requests-replace.log");
+    const soulPath = `/Soul/${encodeURIComponent(`${refused}:identity`)}`;
     const { result, paused } = await runCliWithLateRefusal(
       ["restore", archive, "--replace", "--url", harper.httpURL, "--admin-pass-file", passFile],
       home,
       async () => {
+        // The deletes have run by the pause point: the seeded rows are gone
+        // before the Agent PUT that the late refusal answers.
+        expect((await row("Soul", `${refused}:identity`))?.id ?? null).toBeNull();
+        expect((await row("Memory", "m-late-refused"))?.id ?? null).toBeNull();
         await op({ operation: "update", table: "Agent", records: [{ id: refused, kind: "surface" }] });
       },
+      fetchLog,
     );
 
     expect(paused, `the CLI's Agent PUT never reached its pause: ${result.stdout}${result.stderr}`).toBe(true);
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
     expect(result.stderr).toBe(`Error: Agent ${refused} (agent ${refused}): PUT failed (HTTP 403)\n`);
+
+    const requests = readRequests(fetchLog);
+    const dependentRequests: Array<[string, string]> = [
+      ["DELETE", "/Memory/m-late-refused"],
+      ["DELETE", soulPath],
+      ["PUT", soulPath],
+      ["PUT", "/Memory/m-late-refused"],
+      ["GET", soulPath],
+      ["GET", "/Memory/m-late-refused"],
+    ];
+    for (const [method, path] of dependentRequests) {
+      expect(countRequests(requests, method, path), `${method} ${path}`).toBe(1);
+    }
+    expectOrdered(requests, dependentRequests);
     expect((await row("Soul", `${refused}:identity`))?.value).toBe("archived identity");
     expect((await row("Memory", "m-late-refused"))?.content).toBe("archived memory");
   }, 180_000);

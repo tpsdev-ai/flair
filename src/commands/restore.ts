@@ -132,7 +132,9 @@ addAdminPassOptions(
     // flair#3452 — in merge mode an Agent PUT answered 400 or 403 marks that
     // principal as refused, so restore skips the Soul and Memory writes and
     // verification reads whose archived agentId matches that Agent's ID.
-    // Restore keeps attempting the remaining rows and exits 1 after verification.
+    // The Agent refusal does not stop the remaining attempts. Restore exits 1
+    // after verification unless its credential guard terminates the command
+    // earlier.
     const refusedPrincipals = new Set<string>();
     function fail(): void {
       for (const failure of failures) console.error(`Error: ${failure}`);
