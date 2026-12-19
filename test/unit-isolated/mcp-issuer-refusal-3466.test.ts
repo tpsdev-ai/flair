@@ -189,6 +189,24 @@ test("revoke refuses before the metadata probe and names the parts", async () =>
   expect(requests).toEqual([]);
 });
 
+test("grant refuses an issuer from FLAIR_MCP_ISSUER before the metadata probe", async () => {
+  process.env.FLAIR_MCP_ISSUER = badIssuer();
+  const { code, output } = await runCli(["mcp", "grant", "agent-a"]);
+  expect(code).toBe(1);
+  expectNoMarker(output);
+  expectPartsNamed(output);
+  expect(requests).toEqual([]);
+});
+
+test("revoke refuses an issuer from FLAIR_PUBLIC_URL before the metadata probe", async () => {
+  process.env.FLAIR_PUBLIC_URL = badIssuer();
+  const { code, output } = await runCli(["mcp", "revoke", "agent-a"]);
+  expect(code).toBe(1);
+  expectNoMarker(output);
+  expectPartsNamed(output);
+  expect(requests).toEqual([]);
+});
+
 test("token refuses before reading a key and names the parts", async () => {
   const { code, output } = await runCli([
     "mcp", "token", "--agent-id", "agent-a", "--issuer", badIssuer(), "--dry-run",
