@@ -18,7 +18,7 @@ import { isDeepStrictEqual } from "node:util";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HARPER_MANAGED_FIELDS, WRITE_BACK_ATTEMPTS, WRITE_BACK_IDENTITY_FIELDS, WriteBackConflictError, verifyCommittedFields, withoutHarperManagedFields, writeBackCommittedRow, writeBackIdentity } from "../../resources/write-back";
+import { HARPER_MANAGED_FIELDS, WRITE_BACK_ATTEMPTS, WRITE_BACK_IDENTITY_FIELDS, WriteBackConflictError, sameFullStoredRow, verifyCommittedFields, withoutHarperManagedFields, writeBackCommittedRow, writeBackIdentity } from "../../resources/write-back";
 
 type Row = { id: string } & Record<string, unknown>;
 
@@ -550,5 +550,53 @@ describe("writeBackIdentity — the expectedRow a selecting caller retains (flai
     await expect(writeBackCommittedRow(replaced.table, "m1", (row: Row) => ({ idempotent: true, write: row }),
       { label: "identity", expectedRow: writeBackIdentity(full) })).rejects.toBeInstanceOf(WriteBackConflictError);
     expect(replaced.store.get("m1")?.instanceToken).toBe("t2");
+  });
+});
+
+describe("sameFullStoredRow — every stored field, not only identity (flair#3476)", () => {
+  const base: Row = {
+    id: "m1", agentId: "agent-a", instanceToken: "t1", contentHash: "h1",
+    createdAt: "2026-01-01T00:00:00.000Z", content: "x", meta: { a: 1 }, metadata: "m",
+  };
+
+  test("each identity field differing alone is a change", () => {
+    for (const field of WRITE_BACK_IDENTITY_FIELDS) {
+      const row = { ...base, [field]: `${base[field]}-other` };
+      expect(sameFullStoredRow(row, base), `${field} differing alone compared equal`).toBe(false);
+    }
+  });
+
+  test("a non-identity stored field differing alone is a change", () => {
+    for (const row of [
+      { ...base, content: "y" },
+      { ...base, meta: { a: 2 } },
+      { ...base, metadata: "other" },
+    ]) {
+      expect(sameFullStoredRow(row, base)).toBe(false);
+    }
+  });
+
+  test("a field present on one side and absent on the other is a change", () => {
+    const absent = { ...base };
+    delete absent.meta;
+    expect(sameFullStoredRow(absent, base)).toBe(false);
+    expect(sameFullStoredRow(base, absent)).toBe(false);
+  });
+
+  test("equal typed values compare equal", () => {
+    const row = { ...base, embedding: new Float32Array([0.5, 0.25]), at: new Date("2026-02-03T04:05:06.000Z") };
+    const basis = { ...base, embedding: new Float32Array([0.5, 0.25]), at: new Date("2026-02-03T04:05:06.000Z") };
+    expect(sameFullStoredRow(row, basis)).toBe(true);
+  });
+
+  test("the null branches: both null equal; a present row against a null basis (either way) is a change", () => {
+    expect(sameFullStoredRow(null, null)).toBe(true);
+    expect(sameFullStoredRow(undefined, undefined)).toBe(true);
+    expect(sameFullStoredRow(base, null)).toBe(false);
+    expect(sameFullStoredRow(null, base)).toBe(false);
+  });
+
+  test("an unchanged deep copy compares equal", () => {
+    expect(sameFullStoredRow({ ...base, meta: { a: 1 } }, base)).toBe(true);
   });
 });

@@ -3702,12 +3702,13 @@ export class Memory extends (databases as any).flair.Memory {
       // The URL-bound target id is the row this re-PUT lands on; stamp it when
       // the body omits it (the same carry the ordinary put path performs).
       const reindexTargetId = (this as any).getId?.();
-      // The body is built into a row twice: once here, to answer a refusal
-      // before the write transaction opens, and again from the row that
-      // transaction reads (flair#3476). Each build gets its own copy, so neither
-      // sees the other's stamps.
+      // Once the initial validation below succeeds, the body is built into a
+      // row again from the row this write's transaction reads (flair#3476). Each
+      // build gets its own copy, so neither sees the other's stamps. The target
+      // id is carried only when the body OMITS it: an explicit `null` keeps that
+      // value, so the protected-field validation refuses it as main does.
       const reindexBody: any = { ...content };
-      if (reindexBody.id == null && (typeof reindexTargetId === "string" || typeof reindexTargetId === "number")) {
+      if (!Object.hasOwn(reindexBody, "id") && (typeof reindexTargetId === "string" || typeof reindexTargetId === "number")) {
         reindexBody.id = reindexTargetId;
       }
       const built = buildReindexRow({ ...reindexBody }, reindexExisting);
@@ -3722,10 +3723,13 @@ export class Memory extends (databases as any).flair.Memory {
       // Inside the write's transaction, confirm the row this transaction reads is
       // still that one — before the row is built and staged, and again before the
       // commit (confirmCommittedRow: the transaction is aborted and the staged
-      // row discarded). A missing row or a change seen by either read is refused
-      // with the named 409 stored_row_changed; flair#3476 compares every stored
-      // field, not only identity. The pre-commit read uses an explicit fresh
-      // context, never a contextless one (see resources/write-back.ts).
+      // row discarded). A missing row or a stored-field difference seen by
+      // either pre-commit check is refused with the named 409 stored_row_changed;
+      // flair#3476 compares every stored field, not only identity. The rebuild
+      // read joins this transaction (`c`); the final confirmation uses an
+      // explicit fresh context, never a contextless one (see
+      // resources/write-back.ts). Harper has no atomic compare-and-set, so a
+      // change committed after the final confirmation read is not covered.
       // flair#2656: the re-PUT owns its transaction even when the request
       // carries one (it writes one row and no pointer), so its commit has
       // settled when withOwnedTransaction returns and the read-back below runs
@@ -3743,9 +3747,9 @@ export class Memory extends (databases as any).flair.Memory {
           // row this request was validated against (sameFullStoredRow —
           // identity, meta, metadata, everything) refuses the write. A field the
           // body does not carry is otherwise overwritten from a read taken
-          // before this transaction. The read uses a fresh context so it sees
-          // the committed row, not this transaction's snapshot.
-          const confirmed = await (databases as any).flair.Memory.get(reindexExisting!.id, {});
+          // before this transaction. The read joins this transaction (`c`), so
+          // it is ordered with the write it shapes.
+          const confirmed = await (databases as any).flair.Memory.get(reindexExisting!.id, c);
           if (!sameFullStoredRow(confirmed, reindexExisting)) return storedRowChangedRefusal("Memory");
           const rebuilt = buildReindexRow({ ...reindexBody }, confirmed);
           if (!("row" in rebuilt)) {
@@ -3800,7 +3804,7 @@ export class Memory extends (databases as any).flair.Memory {
       );
       if (committedVerdict === "unreadable") return writeOutcomeUnknownFor(reindexRow.id);
       if (committedVerdict !== "shown") return storedRowChangedRefusal("Memory");
-      noteMemoryUpsert(content);
+      noteMemoryUpsert(reindexRow);
       return rowWriteResponse(reindexed, reindexRow?.id, 0);
     }
     // flair#2441 + flair#2478 slice 1: a test-only pause of this PUT before its
