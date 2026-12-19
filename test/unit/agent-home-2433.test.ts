@@ -204,6 +204,24 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
     });
   }
 
+  test("a re-read of the string id \"42\" that answers the number 42 is unreadable, not a row to stamp", async () => {
+    const asked: unknown[] = [];
+    const writes: string[] = [];
+    const fetchImpl = (async (_url: any, opts: any) => {
+      const body = JSON.parse(String(opts.body));
+      if (body.operation === "search_by_value") return jsonResponse([{ id: "42" }]);
+      if (body.operation === "search_by_id") {
+        asked.push(body.ids);
+        return jsonResponse([{ id: 42 }]);
+      }
+      writes.push(opts.method ?? body.operation);
+      return jsonResponse({ stamped: true });
+    }) as unknown as typeof fetch;
+    await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("re-read agent '42'");
+    expect(asked).toEqual([["42"]]);
+    expect(writes).toEqual([]);
+  });
+
   for (const [label, answer] of [
     ["an empty list", []],
     ["a matching row", [{ id: "a" }]],
@@ -286,8 +304,8 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
           res.end(JSON.stringify([{ id: "a" }]));
           return;
         }
-        res.writeHead(307, { location: "/agent-row" });
-        res.end();
+        res.writeHead(307, { location: "/agent-row", "content-type": "application/json" });
+        res.end(JSON.stringify([{ id: "a" }]));
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -330,8 +348,8 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
             res.end(JSON.stringify([{ id: "a" }]));
             return;
           }
-          res.writeHead(307, { location: "/agent-row" });
-          res.end();
+          res.writeHead(307, { location: "/agent-row", "content-type": "application/json" });
+          res.end(JSON.stringify([{ id: "a", originatorInstanceId: "inst-local" }]));
           return;
         }
         if (req.method === "PATCH") {
@@ -692,6 +710,17 @@ describe("readStoredAgentHome — absent / found / unreadable are distinct", () 
     }
   });
 
+  test("the number 42 answering the string id \"42\" → unreadable, never that row's home", async () => {
+    const f = installOpsFetch({ search_by_id: () => jsonResponse([{ id: 42 }]) });
+    try {
+      const read = await readStoredAgentHome({ ...args, id: "42" });
+      expect(f.calls.map((c) => c.body.ids)).toEqual([["42"]]);
+      expect(read.state).toBe("unreadable");
+    } finally {
+      f.restore();
+    }
+  });
+
   test("more than one row for the id → unreadable", async () => {
     const f = installOpsFetch({ search_by_id: () => jsonResponse([{ id: "agent-a", originatorInstanceId: "inst-x" }, { id: "agent-a", originatorInstanceId: "inst-y" }]) });
     try {
@@ -764,8 +793,8 @@ describe("readStoredAgentHome — absent / found / unreadable are distinct", () 
           res.end(JSON.stringify([{ id: "agent-a", originatorInstanceId: "inst-x" }]));
           return;
         }
-        res.writeHead(307, { location: "/found" });
-        res.end();
+        res.writeHead(307, { location: "/found", "content-type": "application/json" });
+        res.end(JSON.stringify([{ id: "agent-a", originatorInstanceId: "inst-x" }]));
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -823,6 +852,22 @@ describe("readStoredAgentRow — the whole row, and an absent kind is eligible w
     expect(read.state).toBe("unreadable");
   });
 
+  test("the number 42 answering the string id \"42\" is unreadable, never that row", async () => {
+    const orig = globalThis.fetch;
+    const asked: unknown[] = [];
+    globalThis.fetch = (async (_url: any, opts: any) => {
+      asked.push(JSON.parse(String(opts?.body)).ids);
+      return jsonResponse([{ id: 42 }]);
+    }) as any;
+    try {
+      const read = await readStoredAgentRow({ ...args, id: "42" });
+      expect(asked).toEqual([["42"]]);
+      expect(read.state).toBe("unreadable");
+    } finally {
+      globalThis.fetch = orig;
+    }
+  });
+
   test("no row → absent", async () => {
     const { read } = await readWith([]);
     expect(read).toEqual({ state: "absent" });
@@ -860,8 +905,8 @@ describe("readStoredAgentRow — the whole row, and an absent kind is eligible w
           res.end(JSON.stringify([{ id: "agent-a", kind: "agent" }]));
           return;
         }
-        res.writeHead(307, { location: "/agent-row" });
-        res.end();
+        res.writeHead(307, { location: "/agent-row", "content-type": "application/json" });
+        res.end(JSON.stringify([{ id: "agent-a", kind: "agent" }]));
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
