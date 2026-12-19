@@ -41,6 +41,14 @@
  * for all of them, which is one more thing to rot. A file that does not carry
  * the monorepo version is a file the release must not touch.
  *
+ * When a file legitimately declares a constant whose name matches the version
+ * pattern (e.g. a minimum server version capability) and whose value happens to
+ * match the target release, it can be listed in NON_RELEASE_VERSION_CONSTANTS
+ * with a documented rationale so it is not treated as a release declaration site.
+ * An entry passes only when its file is readable, included in discovery, has a
+ * supported extension, and discovery without the allowlist finds that identifier
+ * at the expected version in it.
+ *
  * Usage:
  *   node scripts/check-version-sync.mjs             verify against root package.json
  *   node scripts/check-version-sync.mjs 0.31.0      verify everything is at 0.31.0
@@ -53,8 +61,8 @@
  *   1 — a mismatch, an unknown declaration site, or the check could not run
  */
 
-import { readFileSync, writeFileSync, statSync, readdirSync } from "node:fs";
-import { join, dirname, resolve, relative, sep } from "node:path";
+import { readFileSync, writeFileSync, statSync, readdirSync, realpathSync } from "node:fs";
+import { join, dirname, resolve, relative, sep, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import {
@@ -73,8 +81,11 @@ import {
 // falls back to a recursive walk of the root — every file of the candidate.
 const ARGV = process.argv.slice(2);
 function argValue(name) {
-  const i = ARGV.indexOf(name);
-  return i >= 0 ? ARGV[i + 1] : undefined;
+  for (let i = 0; i < ARGV.length; i++) {
+    if (ARGV[i] === name) return ARGV[i + 1];
+    if (ARGV[i].startsWith(`${name}=`)) return ARGV[i].slice(name.length + 1);
+  }
+  return undefined;
 }
 const ROOT_ARG = argValue("--root") ?? process.env.VERSION_SYNC_ROOT;
 const LIST_ONLY = ARGV.includes("--list");
@@ -125,6 +136,23 @@ const SOURCE_VERSION_FILES = [
 
 const INVENTORY = new Set([...PACKAGE_JSONS, ...SOURCE_VERSION_FILES.map((f) => f.path)]);
 
+// --- Non-release version constants -------------------------------------------
+
+/**
+ * Constants whose names look like version declarations (matching
+ * VERSION_DECLARATION) but are not release version declarations — e.g. a
+ * minimum server version capability or protocol minimum.
+ *
+ * Each entry names:
+ *   - file: repo-relative path (forward slashes)
+ *   - identifier: the exact constant/variable name
+ *   - reason: documented rationale explaining why this is not a release site
+ *
+ * The same matcher used by discovery determines whether an entry is stale.
+ * Files excluded from discovery and unsupported file types fail closed.
+ */
+export const NON_RELEASE_VERSION_CONSTANTS = [];
+
 // --- Discovery scope ---------------------------------------------------------
 
 // Excluded from the scan, with the reason each is not a declaration site:
@@ -147,7 +175,8 @@ const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 /**
  * A version *declaration*: an identifier ending in "version" (case-insensitive,
  * so both `version` and `TOOL_VERSION` match), optionally quoted, then `:` or
- * `=`, then a semver. Capture group 1 is the declared version.
+ * `=`, then a semver. Capture group 1 is the identifier name; capture group 2
+ * is the declared version.
  *
  * This is a fixed literal rather than a pattern built around the version we are
  * looking for. Interpolating the version would mean escaping it, and would
@@ -156,12 +185,37 @@ const MAX_SCAN_BYTES = 2 * 1024 * 1024;
  * and more exact: no escaping, no regex metacharacter surface, and no chance of
  * "0.30.0" matching inside "0.30.01".
  */
-const VERSION_DECLARATION =
-  /(?:^|\W)['"]?[\w$]*version[\w$]*['"]?\s*[:=]\s*['"]?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)(?![\d.])/gi;
+export const VERSION_DECLARATION =
+  /(?:^|\W)['"]?([\w$]*version[\w$]*)['"]?\s*[:=]\s*['"]?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)(?![\d.])/gi;
 
-function declaresVersion(text, expected) {
-  for (const m of text.matchAll(VERSION_DECLARATION)) {
-    if (m[1] === expected) return true;
+function expectedVersionIdentifiers(text, expected) {
+  const identifiers = [];
+  for (const match of text.matchAll(VERSION_DECLARATION)) {
+    if (match[2] === expected) identifiers.push(match[1]);
+  }
+  return identifiers;
+}
+
+export function declaresVersion(path, text, expected, nonReleaseConstants = NON_RELEASE_VERSION_CONSTANTS) {
+  const normPath = path.replace(/\\/g, "/");
+  const allowed = nonReleaseConstants.filter(
+    (entry) => entry.file.replace(/\\/g, "/") === normPath,
+  );
+
+  // Track available exemptions: one entry exempts at most one matching declaration.
+  const availableExemptions = new Map();
+  for (const entry of allowed) {
+    availableExemptions.set(entry.identifier, (availableExemptions.get(entry.identifier) ?? 0) + 1);
+  }
+
+  for (const identifier of expectedVersionIdentifiers(text, expected)) {
+    // A documented non-release constant in this file is skipped once per entry.
+    const remaining = availableExemptions.get(identifier) ?? 0;
+    if (remaining > 0) {
+      availableExemptions.set(identifier, remaining - 1);
+    } else {
+      return true;
+    }
   }
   return false;
 }
@@ -308,7 +362,20 @@ function write(version) {
   }
 }
 
-function verify(expected) {
+const SUPPORTED_DISCOVERY_EXTENSIONS = new Set([
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".json",
+]);
+
+export function verify(expected, customNonReleaseConstants) {
+  const nonReleaseConstants = customNonReleaseConstants ?? NON_RELEASE_VERSION_CONSTANTS;
   const problems = [];
 
   // 1. Inventory: every listed declaration must be at `expected`.
@@ -327,13 +394,54 @@ function verify(expected) {
     }
   }
 
-  // 2. Discovery: nothing off-inventory may declare `expected`.
   const files = trackedFiles();
   if (files.length === 0) {
     console.error("❌ git ls-files returned nothing — this check cannot run, and must not pass silently.");
     process.exit(1);
   }
+  const discoveryFiles = new Set(files);
 
+  // 2. Non-release constants: staleness guard.
+  // An entry passes only when its file is readable, included in discovery, has a
+  // supported extension, and discovery without the allowlist finds that
+  // identifier at the expected version in it.
+  for (const entry of nonReleaseConstants) {
+    const normFile = entry.file.replace(/\\/g, "/");
+    const absPath = join(REPO_ROOT, normFile);
+    const text = readTextOrNull(absPath);
+    if (text === null) {
+      problems.push(
+        `non-release constant "${entry.identifier}" in ${normFile} could not be read or does not exist (${entry.reason})`,
+      );
+      continue;
+    }
+    const ext = extname(normFile).toLowerCase();
+    if (isExcluded(normFile)) {
+      problems.push(
+        `non-release constant "${entry.identifier}" in ${normFile} is excluded from discovery (${entry.reason})`,
+      );
+      continue;
+    }
+    if (!discoveryFiles.has(normFile)) {
+      problems.push(
+        `non-release constant "${entry.identifier}" in ${normFile} is not in discovery's file list (${entry.reason})`,
+      );
+      continue;
+    }
+    if (!SUPPORTED_DISCOVERY_EXTENSIONS.has(ext)) {
+      problems.push(
+        `non-release constant "${entry.identifier}" in ${normFile}: unsupported file type "${ext}" for non-release version constants (${entry.reason})`,
+      );
+      continue;
+    }
+    if (!expectedVersionIdentifiers(text, expected).includes(entry.identifier)) {
+      problems.push(
+        `stale non-release constant: discovery found no ${expected} declaration for "${entry.identifier}" in ${normFile} (${entry.reason})`,
+      );
+    }
+  }
+
+  // 3. Discovery: nothing off-inventory may declare `expected`.
   const hits = [];
   const skipped = [];
   for (const path of files) {
@@ -346,7 +454,7 @@ function verify(expected) {
       skipped.push(path);
       continue;
     }
-    if (declaresVersion(text, expected)) hits.push(path);
+    if (declaresVersion(path, text, expected, nonReleaseConstants)) hits.push(path);
   }
 
   // Positive control. The inventory files themselves declare `expected`, so a
@@ -407,24 +515,41 @@ for (let i = 0; i < ARGV.length; i++) {
     i++;
     continue;
   }
+  if (ARGV[i].startsWith("--root=")) {
+    continue;
+  }
   if (ARGV[i] === "--list") continue;
   argv.push(ARGV[i]);
 }
 
-if (LIST_ONLY) {
-  // The inventory, one path per line. Condition 7b uses it as the allowed set
-  // for the release PR's changed files; condition 6 no longer materialises from
-  // it — the whole candidate tree is extracted as data and walked.
-  for (const path of [...PACKAGE_JSONS, ...SOURCE_VERSION_FILES.map((f) => f.path)]) console.log(path);
-  process.exit(0);
-} else if (argv[0] === "--write") {
-  const version = argv[1];
-  if (!version) {
-    console.error("Usage: check-version-sync.mjs --write <version>");
-    process.exit(1);
+function safeRealpath(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
   }
-  write(version);
-} else {
-  const expected = argv[0] ?? JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).version;
-  verify(expected);
+}
+
+const thisFile = safeRealpath(fileURLToPath(import.meta.url));
+const invokedAs = process.argv[1] ? safeRealpath(process.argv[1]) : null;
+const isMain = invokedAs !== null && thisFile === invokedAs;
+
+if (isMain) {
+  if (LIST_ONLY) {
+    // The inventory, one path per line. Condition 7b uses it as the allowed set
+    // for the release PR's changed files; condition 6 no longer materialises from
+    // it — the whole candidate tree is extracted as data and walked.
+    for (const path of [...PACKAGE_JSONS, ...SOURCE_VERSION_FILES.map((f) => f.path)]) console.log(path);
+    process.exit(0);
+  } else if (argv[0] === "--write") {
+    const version = argv[1];
+    if (!version) {
+      console.error("Usage: check-version-sync.mjs --write <version>");
+      process.exit(1);
+    }
+    write(version);
+  } else {
+    const expected = argv[0] ?? JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).version;
+    verify(expected);
+  }
 }
