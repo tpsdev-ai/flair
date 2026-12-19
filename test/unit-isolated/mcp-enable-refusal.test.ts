@@ -33,9 +33,9 @@ for (const [instance, issuer, fabric, refusal] of [
   ...NON_CANONICAL_TARGETS.map(([instance, canonical]) => [instance, "https://mcp.example.com", false, `Use ${canonical}`] as const),
   ["https://acme.harperfabric.com", "https://[fd00::1]", false, "Issuer refused:"],
   ["https://acme.harperfabric.com", "https://[fe80::1]", false, "Issuer refused:"],
-  ["https://acme.harperfabric.com", "https://[::ffff:192.168.1.1]", false, "Issuer refused:"],
+  ["https://acme.harperfabric.com", "https://[::ffff:192.168.1.1]", false, "--issuer must be an absolute http(s) origin"],
   ["https://acme.harperfabric.com", "https://0.1.2.3", false, "Issuer refused: local hostname or loopback, unspecified, reserved 0.0.0.0/8, private or link-local IP literal."],
-  ["https://acme.harperfabric.com", "not a url", false, "Issuer refused: invalid URL"],
+  ["https://acme.harperfabric.com", "not a url", false, "got <unparseable value>"],
 ] as const) {
   test.each([false, true])(`CLI refuses ${instance}, issuer=${issuer}, fabric=${fabric} before prompts or writes (dryRun=%s)`, async (dryRun) => {
     const dir = tempDir("flair-enable-refusal-");
