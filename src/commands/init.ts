@@ -526,12 +526,12 @@ export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, o
 /**
  * flair#2084 — the error lines before unverifiedRegistrationRecovery's, or
  * undefined when `err` is neither an unverified nor an unknown registration.
- * A stored-row read the instance guard refused is named by its reason, not
- * its remedy, which says to run this command again: here that would
- * provision again. When the recovery prints a resume command and the guard
- * refused while sending (a proxy variable, or the local listener check), the
- * lines say to correct that before resuming. An endpoint refusal's
- * correction is the recovery's own.
+ * The guard's remedy for a refused stored-row read is never printed: it says
+ * to run this command again, which here would provision again. When the
+ * recovery prints a resume command, the refusal is named by its reason, and a
+ * refusal raised while sending (a proxy variable, or the local listener
+ * check) is to be corrected before resuming. When it prints none, its own
+ * endpoint refusal and correction stand in for the reason.
  */
 export function unverifiedRegistrationError(
   err: unknown,

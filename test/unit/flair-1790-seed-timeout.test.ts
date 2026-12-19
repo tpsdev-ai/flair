@@ -474,9 +474,9 @@ describe("flair#2084 — a duplicate or an unconfirmed insert success requires t
 });
 
 // flair#2084: an attempt that timed out, before any answer or while reading a
-// success body, may have landed. A failure on the retry stays the error, with
-// its status, but marks the registration unknown and names each attempt; a
-// confirmed retry resolves. A single refused attempt is not unknown.
+// success body, may have landed. A failure on the retry stays the error,
+// keeping any HTTP status, but marks the registration unknown and names each
+// attempt; a confirmed retry resolves. A single refused attempt is not unknown.
 describe("flair#2084 — a failed retry leaves the Agent registration unknown", () => {
   const id = "retry-2084";
   const firsts = [

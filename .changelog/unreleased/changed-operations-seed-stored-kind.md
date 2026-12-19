@@ -7,9 +7,10 @@
   > **Heads-up:** With only `--ops-target`, `flair agent add` asks for
   > `--target` when it needs to verify the stored row. The insert may already
   > have landed. If Fabric provisioning leaves Agent registration unverified or
-  > unknown, `flair init` exits 1. A failed retry after a timed-out insert
-  > attempt counts as unknown. Init then prints a command to resume without
-  > provisioning again, after saying what to correct if a check refused the
-  > stored-row read, or explains which endpoints to correct. Recovery uses
-  > `~/.tps/secrets/flair-fabric-hdb` for a created or updated `admin`, or the
-  > reused cluster administrator's own password file.
+  > unknown, including after a failed retry of a timed-out insert, `flair init`
+  > exits 1. It prints a command to resume without provisioning again, or
+  > explains which endpoints to correct. It names the reason a check refused
+  > the stored-row read, and a proxy variable or local listener problem to fix
+  > before resuming. Recovery uses `~/.tps/secrets/flair-fabric-hdb` for a
+  > created or updated `admin`, or the reused cluster administrator's own
+  > password file.

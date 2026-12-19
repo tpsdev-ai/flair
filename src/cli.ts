@@ -3844,8 +3844,9 @@ async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<{ outcome: "
     ...(req.auth ? { Authorization: `Basic ${req.auth}` } : {}),
   };
   const overallStart = Date.now();
-  // flair#2084 — each retried attempt, which may have landed. A later answer
-  // does not settle it: the Agent seed then throws the answer marked unknown.
+  // flair#2084 — each retried attempt, which may have landed. A later
+  // failure does not settle it: the Agent seed then throws that failure marked
+  // unknown. A later confirmation or duplicate is handled as usual.
   const retried: AgentInsertAttempt[] = [];
   const earlierNote = () =>
     `\nAn earlier attempt ${retried.map((a) => a.outcome).join("; ")}, so that insert may have landed.`;
@@ -3916,8 +3917,9 @@ async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<{ outcome: "
     } catch (err) {
       // Auth / HTTP / other network errors are answers, not stalls: never retried.
       if (!isOwnedSeedTimeout(err, signal)) {
-        // flair#2084 — after a retried attempt this answer stays terminal and
-        // keeps its message, but leaves the registration unknown.
+        // flair#2084 — after a retried attempt this failure stays terminal
+        // and keeps its status and message, with the earlier attempt noted, but
+        // leaves the registration unknown.
         if (req.storedRowDecides && retried.length > 0 && (err as { insertOutcomeUnknown?: unknown }).insertOutcomeUnknown !== true) {
           const marked = insertOutcomeUnknown(err, [...retried, status === undefined
             ? { answered: false, outcome: "was refused before it was sent" }
