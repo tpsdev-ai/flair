@@ -46,10 +46,25 @@ if (!Number.isInteger(ownerPid) || ownerPid <= 1 || !Number.isInteger(maxLifetim
 const root = process.env.ROOTPATH;
 const port = Number(((process.env.HTTP_PORT ?? "0").match(/(\\d+)$/) ?? [])[1] ?? 0);
 if (process.env.STUB_START_LOG) appendFileSync(process.env.STUB_START_LOG, process.pid + "\\n");
-const http = createServer((_q, r) => {
+const opsStatus = Number(process.env.STUB_OPS_STATUS ?? 0);
+const http = createServer((q, r) => {
+  if (opsStatus > 0 && q.url?.startsWith("/FederationPeers")) {
+    r.writeHead(opsStatus, { "content-type": "application/json" });
+    r.end(JSON.stringify({ error: "stubbed_ops_error" }));
+    return;
+  }
   r.writeHead(200, { "content-type": "application/json" });
   r.end('{"ok":true,"version":"0.57.0","buildCommit":null,"searchReady":true}');
 });
+const opsHttp = opsStatus > 0 ? createServer((q, r) => {
+  if (q.url?.startsWith("/FederationPeers")) {
+    r.writeHead(opsStatus, { "content-type": "application/json" });
+    r.end(JSON.stringify({ error: "stubbed_ops_error" }));
+    return;
+  }
+  r.writeHead(200, { "content-type": "application/json" });
+  r.end("[]");
+}) : null;
 // A real Harper takes seconds to boot: STUB_START_DELAY_MS holds the bind and
 // the hdb.pid write back while the process itself is already running.
 // STUB_PIDFILE_FIRST writes hdb.pid AND opens the operations socket at once,
@@ -65,6 +80,7 @@ if (process.env.STUB_PIDFILE_FIRST) {
   appendFileSync(join(root, "stub-events.log"), "pidfile\\n");
 }
 const serve = () => http.listen(port, "127.0.0.1", () => {
+  if (opsHttp) opsHttp.listen(port + 1, "127.0.0.1");
   if (process.env.STUB_PIDFILE_FIRST) appendFileSync(join(root, "stub-events.log"), "bound\\n");
   if (!process.env.STUB_NO_PIDFILE) writeFileSync(join(root, "hdb.pid"), String(process.pid));
   writeFileSync(join(root, "stub-port"), String(http.address().port));

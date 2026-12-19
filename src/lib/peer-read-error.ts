@@ -5,7 +5,9 @@ import { ApiHttpError } from "./auth-resolve.js";
  * Omit error text, which can carry a server body or local path (flair#2921).
  */
 export function formatPeerReadError(err: unknown): string {
-  if (err instanceof ApiHttpError) return `HTTP ${err.status}`;
+  if (err instanceof ApiHttpError) {
+    return Number.isInteger(err.status) ? `HTTP ${err.status}` : "Error";
+  }
   if (err instanceof TypeError) return "TypeError";
   if (err instanceof RangeError) return "RangeError";
   if (err instanceof SyntaxError) return "SyntaxError";

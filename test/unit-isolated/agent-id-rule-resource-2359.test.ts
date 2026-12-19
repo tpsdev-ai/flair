@@ -252,3 +252,41 @@ describe("guarded home refusal messages", () => {
     });
   });
 });
+
+// flair#2084: in the guarded home stamp and principal write-back, a kind
+// refusal found on the initial transaction read or the input check comes
+// before staging: table.update is never entered. A confirmation-read refusal
+// comes after staging, by design.
+describe("guarded Agent PATCH paths refuse a kind before staging", () => {
+  async function attempt(stored: Record<string, unknown>, body: Record<string, unknown>) {
+    agentStore.set(String(stored.id), stored);
+    const table = databasesMock.flair.Agent as any;
+    let updates = 0;
+    table.update = async () => { updates++; };
+    const globals = globalThis as any;
+    const saved = globals.transaction;
+    globals.transaction = async (_ctx: unknown, fn: () => Promise<unknown>) => fn();
+    try {
+      const res = await makeAgent(undefined).patch({ id: stored.id, ...body });
+      return { status: res.status, error: (await res.json()).error, updates };
+    } finally {
+      globals.transaction = saved;
+      delete table.update;
+    }
+  }
+
+  for (const flag of ["flairStampHome", "flairPrincipalWriteBack"]) {
+    for (const [name, storedKind, suppliedKind, status, error] of [
+      ["a stored surface", "surface", undefined, 403, "surface_principal_dormant"],
+      ["a supplied surface", undefined, "surface", 400, "invalid_agent_kind"],
+      ["a stored surface and a supplied service", "surface", "service", 403, "surface_principal_dormant"],
+    ] as const) {
+      it(`${flag}: ${name} is refused with nothing staged`, async () => {
+        const stored = { id: "known-id", name: "Known", publicKey: "pk", createdAt: "2026-01-01T00:00:00.000Z", ...(storedKind ? { kind: storedKind } : {}) };
+        const outcome = await attempt(stored, { [flag]: true, ...(suppliedKind ? { kind: suppliedKind } : {}) });
+        expect(outcome).toEqual({ status, error, updates: 0 });
+        expect(agentStore.get("known-id")).toEqual(stored);
+      });
+    }
+  }
+});

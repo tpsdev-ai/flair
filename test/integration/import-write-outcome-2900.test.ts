@@ -22,7 +22,7 @@ import nacl from "tweetnacl";
 import { nodeBin } from "../helpers/node-runtime";
 import { tempDir } from "../helpers/temp-dir";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
-import { harperShapedFronts } from "../helpers/harper-shaped-instance";
+import { harperShapedFronts, startHarperShapedFront, type RecordedRequest } from "../helpers/harper-shaped-instance";
 
 const CLI = join(process.cwd(), "dist", "cli.js");
 const CREATED_AT = "2026-10-01T00:00:00.000Z";
@@ -488,5 +488,96 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
     expect(badResult.stderr).toContain(`Error: existing private key file ${badKeyPath} is not a valid Ed25519 key`);
     expect(readFileSync(badKeyPath, "utf8")).toBe("not-a-valid-key\n");
     expect(await agentRow(badAgent)).toBeUndefined();
+  }, 300_000);
+});
+// flair#2084: import registers an agent principal, so an exported kind
+// other than absent or "agent" is refused with exit 1 before any key file is
+// prepared and before the command action sends any request; an absent or
+// "agent" exported kind registers.
+describe("flair#2084 — import accepts only an absent or \"agent\" exported kind", () => {
+  const agentRow = async (id: string): Promise<any> =>
+    (await op({ operation: "search_by_id", database: "flair", table: "Agent", ids: [id], get_attributes: ["*"] }))[0];
+  const exportWith = (agent: string, kind?: string) => writeExport(`${agent}.json`, {
+    agent: { id: agent, name: agent, role: "agent", createdAt: CREATED_AT, ...(kind === undefined ? {} : { kind }) },
+  });
+  /** Import through a front that relays to this Harper and records every REST and operations request. */
+  async function importRecorded(path: string, home: string): Promise<{ result: RunResult; requests: RecordedRequest[] }> {
+    const front = await startHarperShapedFront(tempDir("flair-2084-import-front-"), harper.httpURL, harper.opsURL);
+    try {
+      const result = await importFile(path, home, {}, front.url, front.opsUrl);
+      return { result, requests: front.requests() };
+    } finally {
+      await front.stop();
+    }
+  }
+
+  for (const [name, kind] of [["import:reject-surface-before-keys", "surface"], ["import:reject-human-export", "human"]] as const) {
+    test(name, async () => {
+      const agent = `import-kind-${kind}-r`;
+      const home = tempDir("flair-2084-import-home-");
+      const { result, requests } = await importRecorded(exportWith(agent, kind), home);
+      expect(requests, "the refused import sent a request").toEqual([]);
+      expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
+      expect(result.stderr).toContain(`agent '${agent}' was exported with kind "${kind}"`);
+      expect(result.stderr).toContain(`importing a human principal's export is not supported. Nothing was imported. \`flair principal add --kind human -- ${agent}\``);
+      expect(result.stdout).not.toContain("Importing agent");
+      expect(existsSync(join(home, "keys")), "a keys directory was prepared").toBe(false);
+      expect(await agentRow(agent), "a refused import registered the agent").toBeUndefined();
+    }, 300_000);
+  }
+
+  // The printed registration command, run as printed after the connection
+  // options, reaches principal add for an id with a leading hyphen.
+  test("import:human-advice-registers-leading-hyphen-id", async () => {
+    const agent = "-import-human-advice";
+    const home = tempDir("flair-2084-import-home-");
+    const refused = await importFile(exportWith(agent, "human"), home);
+    expect(refused.code, `${refused.stdout}${refused.stderr}`).toBe(1);
+    const printed = refused.stderr.match(/`(flair principal add [^`]+)`/)?.[1] ?? "";
+    const words = printed.split(" ");
+    expect(words.slice(0, 3)).toEqual(["flair", "principal", "add"]);
+    const connection = ["--port", new URL(harper.httpURL).port, "--ops-port", new URL(harper.opsURL).port, "--keys-dir", join(home, "keys")];
+    const added = await runCli(["principal", "add", ...connection, ...words.slice(3)], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+    expect(added.code, `${printed}\n${added.stdout}${added.stderr}`).toBe(0);
+    expect((await agentRow(agent))?.kind).toBe("human");
+  }, 300_000);
+
+  // A structured exported kind is described without its own coercion: an
+  // array is not an empty string, and an object whose toString is not a
+  // function does not throw before the guidance is printed.
+  test("import:reject-malformed-kind-before-keys", async () => {
+    for (const [suffix, kind, shown] of [["array", [], "an array"], ["object", { toString: "x" }, "an object"]] as const) {
+      const agent = `import-kind-${suffix}-r`;
+      const home = tempDir("flair-2084-import-home-");
+      const path = writeExport(`${agent}.json`, { agent: { id: agent, name: agent, role: "agent", createdAt: CREATED_AT, kind } });
+      const { result, requests } = await importRecorded(path, home);
+      expect(requests, "the refused import sent a request").toEqual([]);
+      expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
+      expect(result.stderr).toContain(`agent '${agent}' was exported with kind ${shown};`);
+      expect(result.stderr).toContain(`importing a human principal's export is not supported. Nothing was imported. \`flair principal add --kind human -- ${agent}\``);
+      expect(result.stdout).not.toContain("Importing agent");
+      expect(existsSync(join(home, "keys")), "a keys directory was prepared").toBe(false);
+      expect(await agentRow(agent), "a refused import registered the agent").toBeUndefined();
+    }
+  }, 300_000);
+
+  test("import:register-legacy-agent", async () => {
+    const agent = "import-kind-absent-c";
+    const home = tempDir("flair-2084-import-home-");
+    const result = await importFile(exportWith(agent), home);
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain(`Importing agent '${agent}'`);
+    expect(existsSync(join(home, "keys")), "the keys directory was prepared").toBe(true);
+    expect(await agentRow(agent)).toMatchObject({ id: agent });
+  }, 300_000);
+
+  test("import:register-explicit-agent-kind", async () => {
+    const agent = "import-kind-agent-c";
+    const home = tempDir("flair-2084-import-home-");
+    const result = await importFile(exportWith(agent, "agent"), home);
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain("New key generated:");
+    expect(existsSync(join(home, "keys")), "the keys directory was prepared").toBe(true);
+    expect(await agentRow(agent)).toMatchObject({ id: agent, kind: "agent" });
   }, 300_000);
 });
