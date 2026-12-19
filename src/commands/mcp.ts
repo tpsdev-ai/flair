@@ -55,6 +55,7 @@ import {
 } from "../lib/mcp-enable.js";
 import { resolveHome } from "../lib/home.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
+import { isAgentKindInput } from "../lib/principal-kind.js";
 import { AgentKeyPathRefusal } from "../lib/key-dir.js";
 import { agentHomeEndpoint, resolveTargetInstanceId } from "../lib/agent-home.js";
 import { createAgentKeyFile, ensureAgentKeysDir, type KeyFileIdentity } from "../lib/agent-key-file.js";
@@ -1305,7 +1306,11 @@ export function register(program: Command): void {
       let idpClientId: string | undefined = opts.idpClientId;
       let idpClientSecret: string | undefined = opts.idpClientSecret;
       let idpSubject: string | undefined = opts.idpSubject;
-      if (!dryRun && process.stdin.isTTY) {
+      // flair#3452: an unsupported --principal-kind skips the IdP prompts; the
+      // run then reaches enableMcp's own kind check (flair#2084) unless an
+      // option check refuses it first, as on main. --refresh-flag runs return
+      // above, as on main.
+      if (!dryRun && process.stdin.isTTY && isAgentKindInput(opts.principalKind)) {
         if (!idpClientId) idpClientId = await promptText(`${opts.idpProvider} OAuth app client id: `);
         if (!idpClientSecret) idpClientSecret = await promptText(`${opts.idpProvider} OAuth app client secret: `);
         if (!idpSubject) idpSubject = await promptText(`Your expected ${opts.idpProvider} login/sub: `);

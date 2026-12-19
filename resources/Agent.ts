@@ -688,7 +688,7 @@ export class Agent extends (databases as any).flair.Agent {
    * The guarded write-back (flair#2473), the ONE write `flair principal add`
    * sends when its create-only `insert` was SKIPPED because the row already
    * exists. It runs inside a FRESH OWNED transaction, never from the request's
-   * pinned read snapshot, and it refuses by name in two cases:
+   * pinned read snapshot, and it refuses by name in these cases:
    *
    *   - the row is ABSENT (at the owned read before staging, or at the
    *     confirmation read): Harper's `table.update` would INSERT a missing row,
@@ -696,7 +696,12 @@ export class Agent extends (databases as any).flair.Agent {
    *     than re-creating it home-less (404, `agent_principal_write_back_no_row`);
    *   - a non-empty string stored home differs from the resolved local ID
    *     (`localInstanceId()`, cached after its first success, or null):
-   *     the write is refused (`originator_instance_immutable`).
+   *     the write is refused (`originator_instance_immutable`);
+   *   - the stored row's kind may not act (403, the principal policy's code),
+   *     at the owned read before staging or at the confirmation read, where
+   *     it aborts the staged write; and a supplied kind that is not a
+   *     supported input (400, `invalid_agent_kind`), before staging
+   *     (flair#2084).
    *
    * The body this path writes is the EXPLICIT ALLOW-LIST
    * (`pickPrincipalWriteBackFields`) plus the write key — never a home and never

@@ -200,9 +200,9 @@ addAdminPassOptions(
   .action(async (importPath, opts) => {
     const baseUrl: string = opts.url ?? `http://127.0.0.1:${resolveHttpPort(opts)}`;
     const opsPort = resolveOpsPort(opts);
-    // Resolve where the Agent record is seeded. The Agent goes through the ops
-    // API (the REST surface has no Agent POST handler), so a remote --url import
-    // must NOT silently seed on localhost (#514 — split import). Precedence:
+    // Resolve where the Agent record is seeded. The Agent is seeded through the
+    // ops API, so a remote --url import must NOT silently seed on localhost
+    // (#514 — split import). Precedence:
     //   1. --ops-target / FLAIR_OPS_TARGET → use directly
     //   2. --url given → derive ops URL from it (port-1 convention)
     //   3. neither → localhost opsPort (preserves local default)
