@@ -5,6 +5,7 @@ import * as harper from "harper";
 import { randomUUID } from "node:crypto";
 import { isOperatorSeedPut, redactMemoryWrite, redactSkillWrite, storedMemoryText, suppliedMemoryTextFields, suppliedStoredTextFields, type StoredMemoryText, type StoredTextField } from "./memory-redaction.js";
 import { REDACTION_RULES, buildFromAllowlist, storageResult, withheldWriteResult, writeResultResponse, type FieldRules } from "./memory-write-response.js";
+import { DELETE_APPLY_ATTEMPTS, logDroppedRemoval } from "./memory-delete-diagnostics.js";
 import { isDeepStrictEqual } from "node:util";
 import { patchRecord, withDetachedTxn } from "./table-helpers.js";
 import { annotatedCallerIsAdmin, resolveAgentAuth, type AgentAuthVerdict } from "./agent-auth.js";
@@ -505,8 +506,7 @@ async function verifyWrittenRow(
   return { row };
 }
 
-/** Attempts of an ordinary, non-skill Memory DELETE whose removal did not land. */
-const DELETE_APPLY_ATTEMPTS = 3;
+// DELETE_APPLY_ATTEMPTS and logDroppedRemoval live in ./memory-delete-diagnostics.js.
 
 /**
  * flair#2632 — 409 when an ordinary, non-skill Memory DELETE exhausts its
@@ -529,38 +529,6 @@ function deleteCompensationFailure(message: string): Response {
     JSON.stringify({ error: "delete_compensation_failed", message }),
     { status: 500, headers: { "content-type": "application/json" } },
   );
-}
-
-/**
- * Attempts to log the diagnostic evidence a dropped removal carries for the next occurrence:
- * the attempt transaction's timestamp, the stored entry's version and whether
- * an uncached read of the id still finds the row. Diagnostics only — it decides
- * nothing and a failed read must not change the delete's outcome.
- */
-async function logDroppedRemoval(id: string, attempt: number, txnTime: number | null): Promise<void> {
-  let storedVersion: number | null = null;
-  let uncached = "unreadable";
-  const store = (databases as any).flair?.Memory?.primaryStore;
-  if (typeof store?.getEntry === "function") {
-    try {
-      // PrimaryRocksDatabase.getEntry with uncachedRead reads the store directly;
-      // Memory.get(id, {}) is a fresh CONTEXT and can still answer from the cache.
-      const entry = await store.getEntry(id, { uncachedRead: true });
-      const version = entry?.version;
-      storedVersion = typeof version === "number" && Number.isFinite(version) ? version : null;
-      uncached = entry ? "present" : "absent";
-    } catch {
-      // keep the unknown values; the deletion proceeds as it would without this line.
-    }
-  }
-  const logger = (harper as { logger?: { warn?: (message: string) => void } }).logger;
-  const line = `Memory delete not applied: id=${id} attempt=${attempt}/${DELETE_APPLY_ATTEMPTS} ` +
-    `txnTime=${txnTime ?? "unknown"} storedVersion=${storedVersion ?? "unknown"} uncached=${uncached}`;
-  try {
-    logger?.warn?.(line);
-  } catch {
-    // a throwing logger must not stop the delete.
-  }
 }
 
 function sameDeleteTarget(
@@ -1059,6 +1027,12 @@ function reindexDrift(content: any, existing: Record<string, any>): string | nul
     if (!Object.prototype.hasOwnProperty.call(content, field)) continue;
     const submitted = content[field];
     const stored = existing[field];
+    // flair#3435: check each submitted protected field reached by this loop for
+    // own presence on the stored row before comparing its value. Otherwise the
+    // `meta` and `metadata` comparisons would accept `null` for an absent field.
+    // On ordinary Harper rows, an omitted `meta` or `metadata` keeps the stored
+    // JSON value or its absence.
+    if (!Object.prototype.hasOwnProperty.call(existing, field)) return field;
     if (submitted === stored) continue;
     if (field === "meta") {
       if (sameDeclaredField(stored ?? null, submitted ?? null)) continue;
@@ -4512,11 +4486,16 @@ export class Memory extends (databases as any).flair.Memory {
         break;
       }
       // Still stored: the removal was dropped while this attempt's history and
-      // pointer writes landed. Record diagnostic evidence before undoing them,
-      // then undo.
-      await logDroppedRemoval(targetId, attempt, attemptTxnTime);
+      // pointer writes landed. Undo them before recording diagnostic evidence so
+      // this attempt's cleanup and any `delete_compensation_failed` refusal do
+      // not wait on diagnostics (the final `409 delete_not_applied` still runs
+      // after the last attempt's diagnostics).
       const compensation = await compensateDroppedRemoval(targetId, historyId, pointerBefore, ctx);
       if (compensation) return compensation;
+      await logDroppedRemoval(targetId, attempt, attemptTxnTime, {
+        primaryStore: (databases as any).flair?.Memory?.primaryStore,
+        logger: (harper as { logger?: { warn?: (message: string) => void } }).logger,
+      });
       if (attempt < DELETE_APPLY_ATTEMPTS) {
         // Test-only: holds a delete whose removal did not land between attempts.
         const retry = txnPausePoint("memory-delete-retry");
