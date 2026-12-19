@@ -1,0 +1,1 @@
+- **Merge-mode restore writes no rows for a principal whose Agent write the server refuses.** That principal's Soul and Memory rows are skipped; the other principals' rows are still written, and the refusal still ends the command with exit status 1.
