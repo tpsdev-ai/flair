@@ -417,6 +417,49 @@ describe("flair#2084 — the operations seed decides on the stored row unless th
     expect(s.ops).toEqual(["insert", "search_by_id"]);
   });
 
+  // An exact inserted id with no skips is still not a confirmation when the
+  // result carries an error: the stored row decides.
+  test("ops-seed:reject-confirmation-with-error", async () => {
+    const outcomes: { body: string; message: string; ops: string[] }[] = [];
+    for (const body of [{ inserted_hashes: [id], skipped_hashes: [], error: "partial failure" }, { inserted_hashes: [id], error: "partial failure" }]) {
+      const s = seedWith(() => Response.json(body), surfaceRow);
+      const message = await s.run().then(() => "resolved", (err: Error) => err.message);
+      outcomes.push({ body: JSON.stringify(body), message, ops: s.ops });
+    }
+    expect(outcomes.map((o) => o.ops)).toEqual([["insert", "search_by_id"], ["insert", "search_by_id"]]);
+    expect(outcomes.map((o) => o.message)).toEqual([expect.stringContaining(refusal), expect.stringContaining(refusal)]);
+  });
+
+  // An absent skip list is no skip: the exact inserted id confirms the insert.
+  test("ops-seed:accept-confirmation-without-skips", async () => {
+    const s = seedWith(() => Response.json({ message: "inserted 1 of 1 records", inserted_hashes: [id] }), surfaceRow);
+    await s.run();
+    expect(s.ops).toEqual(["insert"]);
+  });
+
+  // A skipped insert whose one stored row is a human may act.
+  test("ops-seed:accept-stored-human", async () => {
+    const s = seedWith(
+      () => Response.json({ message: "inserted 0 of 1 records", inserted_hashes: [], skipped_hashes: [id] }),
+      () => Response.json([{ id, kind: "human" }]),
+    );
+    await s.run();
+    expect(s.ops).toEqual(["insert", "search_by_id"]);
+  });
+
+  // A stored kind that is neither absent, agent nor human may not act: not
+  // only a surface.
+  for (const kind of [null, "service"]) {
+    test(`ops-seed:reject-stored-invalid-kind (${JSON.stringify(kind)})`, async () => {
+      const s = seedWith(
+        () => Response.json({ message: "inserted 0 of 1 records", inserted_hashes: [], skipped_hashes: [id] }),
+        () => Response.json([{ id, kind }]),
+      );
+      expect(await messageOf(s.run)).toBe(`agent '${id}' already exists with a stored kind that may not act (principal_policy_invalid), so the seed was refused.`);
+      expect(s.ops).toEqual(["insert", "search_by_id"]);
+    });
+  }
+
   test("ops-seed:accept-confirmed-insert", async () => {
     const s = seedWith(() => Response.json({ message: "inserted 1 of 1 records", inserted_hashes: [id], skipped_hashes: [] }), surfaceRow);
     await s.run();
