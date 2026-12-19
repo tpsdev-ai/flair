@@ -134,8 +134,9 @@ test("mcp-enable:reject-invalid-principal-kind", async () => {
   expect(result.prompts).toBe(0);
 });
 
-// flair#3452: with an unsupported principal kind, an enable run on a terminal
-// (with or without --json, with or without the IdP flags) or without one calls
+// flair#3452: in these four ordinary enable cases with otherwise valid options,
+// an unsupported principal kind on a terminal (with or without --json, with or
+// without the three prompted IdP values supplied by flag) or without one calls
 // enableMcp once and gets its kind refusal, with no prompt, no fetch from the
 // command and no change.
 async function enableUnsupportedKind(tty: boolean, extra: string[]) {
