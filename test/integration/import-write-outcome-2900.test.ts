@@ -561,6 +561,33 @@ describe("flair#2084 — import accepts only an absent or \"agent\" exported kin
     }
   }, 300_000);
 
+  // An existing Agent row whose stored kind may not act: the insert is
+  // skipped, the stored-row read refuses it, and no Soul or Memory is
+  // imported after the refusal.
+  test("import:refuse-existing-surface-row", async () => {
+    const agent = "import-stored-surface-r";
+    await op({ operation: "insert", database: "flair", table: "Agent", records: [{
+      id: agent, name: agent, role: "agent", admin: false, status: "active", displayName: "stored", kind: "surface", publicKey: "stored-key", createdAt: CREATED_AT,
+    }] });
+    const home = tempDir("flair-2084-import-home-");
+    const soulId = `${agent}:identity`;
+    const memId = `${agent}:mem-refused`;
+    const path = writeExport(`${agent}.json`, {
+      agent: { id: agent, name: agent, role: "agent", createdAt: CREATED_AT },
+      souls: [{ id: soulId, agentId: agent, key: "identity", value: "a soul after the refusal", durability: "permanent", createdAt: CREATED_AT }],
+      memories: [{ id: memId, agentId: agent, content: "a memory after the refusal", visibility: "private", durability: "standard", createdAt: CREATED_AT }],
+    });
+    const { result, requests } = await importRecorded(path, home);
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
+    expect(result.stderr).toContain(`agent '${agent}' already exists with a stored kind that may not act (surface_principal_dormant), so the seed was refused.`);
+    expect(requests.filter((r) => r.path.startsWith("/Soul") || r.path.startsWith("/Memory"))).toEqual([]);
+    expect(result.stdout).not.toContain("Souls");
+    expect(result.stdout).not.toContain("Memories");
+    expect(await soulRow(soulId), "a Soul was imported after the refusal").toBeUndefined();
+    expect(await memoryRow(memId), "a Memory was imported after the refusal").toBeUndefined();
+    expect(await agentRow(agent)).toMatchObject({ id: agent, kind: "surface", publicKey: "stored-key" });
+  }, 300_000);
+
   test("import:register-legacy-agent", async () => {
     const agent = "import-kind-absent-c";
     const home = tempDir("flair-2084-import-home-");
