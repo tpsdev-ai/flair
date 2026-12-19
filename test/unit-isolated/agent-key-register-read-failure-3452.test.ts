@@ -4,14 +4,20 @@
  * A first `table.get` that throws during POST /AgentKeyRegister is an
  * unreadable row, so the handler answers 503 `registration_unavailable` and
  * leaves the Agent row (still pending), the audit table and the OrgEvent table
- * untouched. Isolated: `harper` and the surrounding collaborators are mocked,
- * and the handler is driven directly.
+ * untouched. The fixture records every id `table.get` is asked for and the read
+ * count, throws once on that first read, returns a copy of the pending row on
+ * any later read, and applies an `update` to the row this test observes. The
+ * handler must ask exactly once, for `agent-a`, and stage no write.
+ * Isolated: `harper` and the surrounding collaborators are mocked, and the
+ * handler is driven directly.
  */
 import { describe, expect, test, mock } from "bun:test";
 
 /** Everything the handler touches, observable. */
+const SENTINEL = "table read failed (sentinel)";
 const state = {
   row: { id: "agent-a", publicKey: "pending", status: "active", kind: "agent" },
+  reads: [] as string[],
   updates: [] as unknown[],
   auditPuts: [] as unknown[],
   eventPuts: [] as unknown[],
@@ -19,8 +25,15 @@ const state = {
 
 const table = {
   primaryStore: {},
-  get: async (): Promise<never> => { throw new Error("table read failed"); },
-  update: async (...args: unknown[]) => { state.updates.push(args); },
+  get: async (id: string): Promise<Record<string, unknown>> => {
+    state.reads.push(String(id));
+    if (state.reads.length === 1) throw new Error(SENTINEL);
+    return { ...state.row };
+  },
+  update: async (id: string, patch: Record<string, unknown>) => {
+    state.updates.push([id, patch]);
+    Object.assign(state.row, patch);
+  },
 };
 const audit = {
   put: async (...args: unknown[]) => { state.auditPuts.push(args); },
@@ -52,8 +65,9 @@ const { PENDING_PUBLIC_KEY, REGISTRATION_UNAVAILABLE } = await import("../../src
 const KEY = Buffer.from(new Uint8Array(32).fill(7)).toString("base64url");
 
 describe("flair#3452 — a failed first registration read changes nothing", () => {
-  test("a thrown table.get answers 503 registration_unavailable and stages no write", async () => {
+  test("a thrown first table.get answers 503 registration_unavailable and stages no write", async () => {
     const before = { ...state.row };
+    state.reads = [];
     const route = new AgentKeyRegister();
     (route as any).getContext = () => ({
       request: {
@@ -74,6 +88,7 @@ describe("flair#3452 — a failed first registration read changes nothing", () =
     expect(response.status).toBe(503);
     const body = await response.json() as any;
     expect(body.error).toBe(REGISTRATION_UNAVAILABLE);
+    expect(state.reads).toEqual(["agent-a"]);
     expect(state.row).toEqual(before);
     expect(state.row.publicKey).toBe(PENDING_PUBLIC_KEY);
     expect(state.updates).toEqual([]);

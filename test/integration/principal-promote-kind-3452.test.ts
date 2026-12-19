@@ -1,9 +1,10 @@
 // principal-promote-kind-3452.test.ts — flair#3452, against a REAL Harper.
 //
 // `flair principal promote` classifies the STORED Agent row before the ops
-// update. Two otherwise identical rows pin the absent-versus-null distinction
-// through the real reader and the real CLI: an omitted `kind` is eligible, an
-// explicit null is refused `principal_policy_invalid` and the row is unchanged.
+// update. Two rows sharing the same base fields pin the absent-versus-null
+// distinction through the real reader and the real CLI: an omitted `kind` is
+// eligible, an explicit null is refused `principal_policy_invalid` and the row
+// is unchanged.
 //
 // Build prerequisite: dist/cli.js and dist/resources/*.js
 // (`bun run build && bun run build:cli`).
@@ -129,14 +130,14 @@ describe("flair#3452 — promote classifies the stored Agent kind before the upd
   }, 30_000);
 
   test("promote on the omitted-kind row succeeds and persists the new tier", async () => {
-    const r = await runCli(["principal", "promote", OMITTED, "endorsed", "--ops-port", String(opsPort()), "--admin-pass", adminPass()]);
+    const r = await runCli(["principal", "promote", OMITTED, "endorsed", "--ops-port", String(opsPort()), "--admin-pass", adminPass(), "--admin-user", harper.admin.username]);
     expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(0);
     expect((await rawRow(OMITTED)).defaultTrustTier).toBe("endorsed");
   }, 60_000);
 
   test("promote on the null-kind row exits 1 principal_policy_invalid and leaves the row unchanged", async () => {
     const before = await rawRow(NULL_KIND);
-    const r = await runCli(["principal", "promote", NULL_KIND, "endorsed", "--ops-port", String(opsPort()), "--admin-pass", adminPass()]);
+    const r = await runCli(["principal", "promote", NULL_KIND, "endorsed", "--ops-port", String(opsPort()), "--admin-pass", adminPass(), "--admin-user", harper.admin.username]);
     expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(1);
     expect(r.stderr).toContain("principal_policy_invalid");
     expect(await rawRow(NULL_KIND)).toEqual(before);

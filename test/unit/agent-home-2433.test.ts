@@ -535,6 +535,12 @@ describe("readStoredAgentRow — the whole row, and an absent kind is eligible w
     expect(read.state === "unreadable" && read.reason).toContain("answered 200 with no row list");
   });
 
+  test("a 202 with no row list names the status it answered", async () => {
+    const read = await readAnswering(() => jsonResponse({ ok: true }, 202));
+    expect(read.state).toBe("unreadable");
+    expect(read.state === "unreadable" && read.reason).toContain("answered 202 with no row list");
+  });
+
   test("Harper's per-id error shape is unreadable", async () => {
     const read = await readAnswering(() => jsonResponse([{ message: "no such row" }]));
     expect(read.state).toBe("unreadable");
