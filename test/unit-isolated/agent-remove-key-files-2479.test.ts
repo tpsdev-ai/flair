@@ -157,6 +157,7 @@ describe("removeAgentKeyFiles (flair#2479)", () => {
         resolveEffectiveOpsUrl: unused,
         seedAgentViaOpsApi: unused,
         seedAgentWithLocalHome: unused,
+        resolveTarget: unused,
         agentRecordIsAdmin: unused,
       } satisfies AgentCli);
       const cmd = new Command();

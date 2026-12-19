@@ -120,14 +120,16 @@ beforeEach(async () => {
       if (body.operation === "insert" && body.table === "Agent") {
         ops.push("insert");
         const rec = body.records?.[0];
-        if (!skipInsert && rec && typeof rec.id === "string" && typeof rec.publicKey === "string" && !table.has(rec.id)) {
-          table.set(rec.id, {
-            id: rec.id,
-            name: typeof rec.name === "string" ? rec.name : rec.id,
-            publicKey: storePublicKey ?? rec.publicKey,
+        const wrote = !skipInsert && rec && typeof rec.id === "string" && typeof rec.publicKey === "string" && !table.has(rec.id);
+        if (wrote) {
+          table.set(rec.id!, {
+            id: rec.id!,
+            name: typeof rec.name === "string" ? rec.name : rec.id!,
+            publicKey: storePublicKey ?? rec.publicKey!,
           });
         }
-        return json(res, 200, { ok: true });
+        // Harper's insert result: the written id in inserted_hashes, a skipped one in skipped_hashes.
+        return json(res, 200, { inserted_hashes: wrote ? [rec!.id] : [], skipped_hashes: wrote ? [] : [rec?.id] });
       }
       if (body.operation === "sql") {
         // flair#2433 — the create path resolves the instance's own id from the
@@ -235,14 +237,18 @@ describe("flair#2126 — agent add does not claim a registration it did not stor
     const id = "skipped-2126";
     skipInsert = true;
 
-    const result = await agentAdd(id);
+    // flair#2084: the seed reads the stored row after an insert Harper did not
+    // confirm, and an --ops-target alone gives the credential guard no HTTP
+    // endpoint, so the seed throws its named refusal (the CLI prints it and
+    // exits 1) before agent add's own read-back or success message.
+    const failure = await agentAdd(id).then(() => null, (err: Error) => err);
 
-    expect(result.code).toBe(1);
-    expect(ops).toEqual(["search_by_value", "sql", "insert", "search_by_value"]);
+    expect(failure?.message).toContain(`agent '${id}' was not confirmed as inserted`);
+    expect(failure?.message).toContain("Re-run with --target");
+    expect(failure?.message).toContain(`may already have landed, so the re-run can find agent '${id}' already present`);
+    expect((failure as { flairFriendly?: boolean } | null)?.flairFriendly).toBe(true);
+    expect(ops).toEqual(["search_by_value", "sql", "insert"]);
     expect(table.has(id)).toBe(false);
-    expect(result.stderr).toContain(`Agent '${id}'`);
-    expect(result.stderr).toContain(`no Agent row for '${id}'`);
-    expect(outputHasRegistered(result.stdout, result.stderr)).toBe(false);
   });
 
   test("an insert that stores a different public key cannot produce a success message", async () => {

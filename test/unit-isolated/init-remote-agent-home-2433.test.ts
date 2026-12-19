@@ -112,3 +112,299 @@ describe("flair init --remote stamps the hub's own id on the first agent (flair#
     expect(statSync(join(home, "keys", "hub-first.key")).mode & 0o777).toBe(0o600);
   }, 60_000);
 });
+
+// flair#2084: on the provisioning leg, an agent registration init could neither
+// confirm nor read back (the insert is skipped or its success body stalls, and
+// the guard refuses the provisioning credential's read of a remote instance),
+// or whose insert got no answer, is refused with a recovery for the
+// administrator provisioning selected. Running the printed recovery through a
+// shell, with the cluster variables still set, resumes against the existing
+// instance without provisioning and registers the agent with the same key.
+describe("flair#2084 — remote init refuses an unverified registration with a recovery for the selected administrator", () => {
+  const INIT = pathToFileURL(join(import.meta.dir, "../../src/commands/init.ts")).href;
+  const AUTH = pathToFileURL(join(import.meta.dir, "../../src/lib/auth-resolve.ts")).href;
+  const agentId = "resume-agent";
+  const outcomes = [
+    { name: "created", principal: { username: "admin", password: "generated-admin-pass", created: true } },
+    { name: "reused", principal: { username: "cluster-root", password: "cluster-root-pass", created: false } },
+  ] as const;
+  /** How the instance answers the provisioning run's Agent insert. */
+  const answers = ["duplicate", "stalled-body", "exhausted-timeout", "lost-transport"] as const;
+  type Answer = (typeof answers)[number] | "http-refusal";
+  /** Operations only the provisioning leg sends. */
+  const PROVISIONING_OPERATIONS = ["list_users", "add_user", "alter_user", "list_roles", "add_role", "alter_role", "deploy_component"];
+
+  /** A child script whose fetch is an in-memory instance at https://hub.invalid; it logs each operation to `log`. */
+  function fixtureScript(log: string, answer: Answer, body: string): string {
+    return `
+      const { appendFileSync } = await import("node:fs");
+      const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+      const answer = ${JSON.stringify(answer)};
+      // A stalled answer outlasts the seed's 10 s attempt deadline, shortened here.
+      if (answer === "stalled-body" || answer === "exhausted-timeout") {
+        const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+        AbortSignal.timeout = (ms) => realTimeout(ms === 10000 ? 200 : ms);
+      }
+      let instances = [];
+      const rest = new Map();
+      globalThis.fetch = async (input, init = {}) => {
+        const url = new URL(String(input));
+        const body = typeof init.body === "string" && init.body.startsWith("{") ? JSON.parse(init.body) : undefined;
+        if (body?.operation) {
+          appendFileSync(${JSON.stringify(log)}, JSON.stringify({ operation: body.operation, table: body.table, authorization: new Headers(init.headers).get("authorization"), publicKey: body.records?.[0]?.publicKey }) + "\\n");
+          if (body.operation === "list_roles" || body.operation === "list_users") return json([]);
+          if (body.operation === "sql") return json(instances);
+          if (body.operation === "insert" && body.table === "Instance") { instances = [...instances, ...body.records]; return json({ inserted_hashes: [] }); }
+          if (body.operation === "insert") {
+            const signal = init.signal;
+            if (answer === "stalled-body") {
+              return new Response(new ReadableStream({ start(c) { signal.addEventListener("abort", () => c.error(signal.reason), { once: true }); } }), { status: 200 });
+            }
+            if (answer === "exhausted-timeout") return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+            if (answer === "lost-transport") throw new TypeError("fetch failed");
+            if (answer === "http-refusal") return json({ error: "invalid record" }, 400);
+            // The Agent insert is skipped: an earlier attempt may have landed.
+            return json({ message: "inserted 0 of 1 records", inserted_hashes: [], skipped_hashes: [${JSON.stringify(agentId)}] });
+          }
+          if (body.operation === "search_by_id") return json([{ id: ${JSON.stringify(agentId)}, name: ${JSON.stringify(agentId)} }]);
+          return json({});
+        }
+        if (url.pathname === "/Health") return json({ ok: true });
+        const method = init.method ?? "GET";
+        if (method === "PUT") {
+          // The resource stores the id the URL binds (resources/OrgSkillAssignment.ts).
+          const stored = { ...body, id: decodeURIComponent(url.pathname.split("/").at(-1)) };
+          rest.set(url.pathname, stored);
+          return json(stored);
+        }
+        if (method === "GET" && rest.has(url.pathname)) return json(rest.get(url.pathname));
+        return json({}, method === "GET" ? 404 : 200);
+      };
+      await import(${JSON.stringify(CLI)});
+      ${body}
+    `;
+  }
+
+  /** The environment without the operator's Flair, Harper or Fabric variables. */
+  function cleanEnv(home: string): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      !/^(FLAIR_|HARPER_|HDB_|FABRIC_|TPS_TEST_ROOT$|ROOTPATH$)/.test(key)));
+    return { ...env, HOME: home, USERPROFILE: home, NO_COLOR: "1" };
+  }
+
+  function opsOf(log: string): Array<{ operation: string; table?: string; authorization: string | null; publicKey?: string }> {
+    return existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+  }
+
+  // A keys directory whose name holds a space and a single quote, so the
+  // printed command is runnable only if it quotes its arguments.
+  const keysDirOf = (home: string) => join(home, "agent's keys");
+
+  type Principal = (typeof outcomes)[number]["principal"];
+
+  /** The provisioning leg's registration as finishRemoteInit runs it; its operations go to ops-provisioning.jsonl. */
+  function refuse(home: string, principal: Principal, answer: Answer,
+    endpoints: { baseUrl: string; opsUrl: string } = { baseUrl: "https://hub.invalid:9926", opsUrl: "https://hub.invalid:9925" },
+    explicit?: "--admin-pass-file" | "--admin-pass") {
+    const log = join(home, "ops-provisioning.jsonl");
+    // The run's own flag also gave the password provisioning selected, as the
+    // CLI's --admin-pass-file / --admin-pass registration records it.
+    let applyFlag = "";
+    if (explicit === "--admin-pass-file") {
+      const file = join(home, "selected-admin.pass");
+      writeFileSync(file, principal.password, { mode: 0o600 });
+      applyFlag = `(await import(${JSON.stringify(AUTH)})).applyAdminPassFile({ adminPassFile: ${JSON.stringify(file)} });`;
+    } else if (explicit === "--admin-pass") {
+      applyFlag = `(await import(${JSON.stringify(AUTH)})).applyAdminPassFile({ adminPass: ${JSON.stringify(principal.password)} });`;
+    }
+    const script = fixtureScript(log, answer, `
+      const init = await import(${JSON.stringify(INIT)});
+      ${applyFlag}
+      await init.finishRemoteInit(${JSON.stringify(principal)}, { baseUrl: ${JSON.stringify(endpoints.baseUrl)}, opsUrl: ${JSON.stringify(endpoints.opsUrl)},
+        remote: false, provisioningLeg: true, agentId: ${JSON.stringify(agentId)}, keysDir: ${JSON.stringify(keysDirOf(home))} });
+    `);
+    const result = spawnSync(process.execPath, ["-e", script], { cwd: home, env: cleanEnv(home), encoding: "utf8", timeout: 30_000 });
+    return { ...result, ops: opsOf(log) };
+  }
+
+  /**
+   * Run the printed recovery line through a POSIX shell that still holds the
+   * cluster variables. `flair` on the shell's PATH runs the CLI against an
+   * in-memory instance whose Agent insert is a duplicate; its operations go to
+   * ops-recovery.jsonl.
+   */
+  function resume(home: string, printed: string, principal: Principal, passwordFile?: string) {
+    const log = join(home, "ops-recovery.jsonl");
+    const script = join(home, "recovery.mjs");
+    writeFileSync(script, fixtureScript(log, "duplicate", `
+      const { program } = await import(${JSON.stringify(CLI)});
+      await program.parseAsync([...process.argv.slice(2), "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"], { from: "user" });
+    `));
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "flair"), '#!/bin/sh\nexec "$FIXTURE_BUN" "$FIXTURE_SCRIPT" "$@"\n', { mode: 0o755 });
+    // The operator sets cluster_admin_password_file as a shell variable, not in the environment.
+    const shell = spawnSync("sh", ["-c",
+      'PATH="$FIXTURE_BIN:$PATH"; if [ -n "$FIXTURE_PASSWORD_FILE" ]; then cluster_admin_password_file="$FIXTURE_PASSWORD_FILE"; fi; eval "$FLAIR_RECOVERY_COMMAND_2084"'], {
+      cwd: home,
+      encoding: "utf8",
+      timeout: 30_000,
+      env: {
+        ...cleanEnv(home),
+        FLAIR_CLUSTER_ADMIN_USER: principal.username,
+        FLAIR_CLUSTER_ADMIN_PASS: "cluster-fixture-pass",
+        FIXTURE_BIN: bin,
+        FIXTURE_BUN: process.execPath,
+        FIXTURE_SCRIPT: script,
+        FIXTURE_PASSWORD_FILE: passwordFile ?? "",
+        FLAIR_RECOVERY_COMMAND_2084: printed,
+        FLAIR_TEST_ALLOW_BUN_HARPER: "Run the printed init recovery command through the POSIX shell",
+      },
+    });
+    return { ...shell, ops: opsOf(log) };
+  }
+
+  const RECOVERY_PREFIX = "    FLAIR_CLUSTER_ADMIN_USER= FLAIR_CLUSTER_ADMIN_PASS= flair init ";
+
+  for (const { name, principal } of outcomes) {
+    for (const answer of answers) {
+      const outcomeUnknown = answer === "exhausted-timeout" || answer === "lost-transport";
+
+      test(`remote-init:refuse-unverified-registration (${name} administrator, ${answer} insert)`, () => {
+        const home = tempDir(`irh-refuse-${name}-`);
+        const result = refuse(home, principal, answer);
+        const err = result.stderr;
+        expect(result.status, result.stdout + err).toBe(1);
+        expect(err).toContain(outcomeUnknown
+          ? `Error: the registration of agent '${agentId}' is unknown: its operations API insert got no answer, so it may have landed.`
+          : `agent '${agentId}' was not confirmed as inserted, and its stored row could not be read`);
+        expect(err).not.toContain("rerun the same init command");
+        expect(err).toContain("Fabric provisioning may already have completed");
+        const quotedKeysDir = `'${join(home, "agent")}'\\''s keys'`;
+        expect(err).toContain(`${RECOVERY_PREFIX}--target https://hub.invalid:9926 --ops-target https://hub.invalid:9925 --agent-id ${agentId} --keys-dir ${quotedKeysDir} --force --admin-user ${principal.username} --admin-pass-file `);
+        expect(err).toContain("Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS.");
+        if (!outcomeUnknown) {
+          // The guard's refusal names the credential the recovery selects, not the local admin-pass file.
+          expect(err).toContain(principal.created
+            ? `the admin credential from administrator '${principal.username}' (~/.tps/secrets/flair-fabric-hdb) was not given on this command`
+            : `the admin credential from cluster administrator '${principal.username}' (a file holding its own password) was not given on this command`);
+        }
+        expect(err).not.toContain("~/.flair/admin-pass");
+        if (principal.created) {
+          expect(err).toContain(`--admin-pass-file ${join(home, ".tps", "secrets", "flair-fabric-hdb")}`);
+        } else {
+          expect(err).toContain('--admin-pass-file "${cluster_admin_password_file:?set the password file path}"');
+          expect(err).toContain(`Set the shell variable cluster_admin_password_file to the path of a file (mode 0600) holding the password of cluster administrator '${principal.username}' itself`);
+          expect(err).not.toContain("flair-fabric-hdb");
+        }
+        // A timed-out first attempt is retried once; a duplicate or a lost answer is not.
+        const inserts = answer === "stalled-body" || answer === "exhausted-timeout" ? 2 : 1;
+        expect(result.ops.filter((op) => op.operation === "insert" && op.table === "Agent")).toHaveLength(inserts);
+        // The refused read was never sent.
+        expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
+      }, 60_000);
+
+      test(`remote-init:resume-registration (${name} administrator, ${answer} insert)`, () => {
+        const home = tempDir(`irh-resume-${name}-`);
+        const refused = refuse(home, principal, answer);
+        // Found without its prefix, so the shell run below is what proves the prefix works.
+        const printed = refused.stderr.split("\n").find((line) => line.includes(" flair init --target "));
+        expect(printed, refused.stderr).toBeDefined();
+        const keyPath = join(keysDirOf(home), `${agentId}.key`);
+        const key = readFileSync(keyPath);
+        // Provisioning saved the created administrator's password; the operator
+        // holds the reused one's, here in a file whose name needs quoting.
+        const passwordFile = principal.created ? join(home, ".tps", "secrets", "flair-fabric-hdb") : join(home, "cluster root's password");
+        mkdirSync(join(passwordFile, ".."), { recursive: true });
+        writeFileSync(passwordFile, principal.password, { mode: 0o600 });
+        const resumed = resume(home, printed!.trim(), principal, principal.created ? undefined : passwordFile);
+        expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
+        expect(resumed.stdout).toContain(`Reusing existing key: ${keyPath}`);
+        expect(resumed.stdout).toContain(`Agent '${agentId}' registered on remote instance ✓`);
+        expect(resumed.stdout).toContain("✅ Remote Flair initialized");
+        expect(resumed.stdout).toContain(`Private key: ${keyPath}`);
+        expect(readFileSync(keyPath).equals(key)).toBe(true);
+        const agentKey = (ops: typeof resumed.ops) => ops.find((op) => op.operation === "insert" && op.table === "Agent")?.publicKey;
+        expect(typeof agentKey(refused.ops)).toBe("string");
+        expect(agentKey(resumed.ops)).toBe(agentKey(refused.ops));
+        // No provisioning, though the shell still holds the cluster variables.
+        expect(resumed.ops.filter((op) => PROVISIONING_OPERATIONS.includes(op.operation))).toEqual([]);
+        const read = resumed.ops.find((op) => op.operation === "search_by_id");
+        expect(read?.authorization).toBe(`Basic ${Buffer.from(`${principal.username}:${principal.password}`).toString("base64")}`);
+      }, 60_000);
+    }
+
+    test(`remote-init:refused-insert-prints-no-recovery (${name} administrator)`, () => {
+      const home = tempDir(`irh-refused-${name}-`);
+      const result = refuse(home, principal, "http-refusal");
+      const out = result.stdout + result.stderr;
+      expect(result.status, out).toBe(1);
+      expect(out).toContain("Operations API insert failed (400)");
+      expect(out).not.toContain("Fabric provisioning may already have completed");
+      expect(out).not.toContain(RECOVERY_PREFIX.trim());
+    }, 60_000);
+  }
+
+  // Endpoints the guard refuses for --admin-pass-file, with the endpoint
+  // correction init prints for them.
+  const ineligible = [
+    { name: "split-host https", baseUrl: "https://hub.invalid:9926", opsUrl: "https://ops.invalid:9925",
+      remedy: "Point the ops endpoint at the HTTP endpoint's host." },
+    { name: "non-loopback http", baseUrl: "http://hub.invalid:9926", opsUrl: "http://hub.invalid:9925",
+      remedy: "Use the instance's https URLs, or its loopback endpoints from the instance's own host." },
+  ];
+  for (const endpoints of ineligible) {
+    for (const { name, principal } of outcomes) {
+      for (const answer of answers) {
+        test(`remote-init:recovery-endpoint-remedy (${endpoints.name}, ${name} administrator, ${answer} insert)`, () => {
+          const home = tempDir(`irh-remedy-${name}-`);
+          const result = refuse(home, principal, answer, endpoints);
+          const err = result.stderr;
+          expect(result.status, result.stdout + err).toBe(1);
+          expect(err).toContain("Fabric provisioning may already have completed");
+          expect(err).toContain(`  No resume command is printed: flair would refuse to send the --admin-pass-file password to ${endpoints.baseUrl} (ops ${endpoints.opsUrl}): `);
+          expect(err).toContain(`  Do not repeat provisioning. ${endpoints.remedy}\n`);
+          // The resume it describes: the existing instance, --force, this run's
+          // agent, keys and --remote setting, and the selected administrator's
+          // own password file.
+          const quotedKeysDir = `'${join(home, "agent")}'\\''s keys'`;
+          const passwordFile = principal.created
+            ? join(home, ".tps", "secrets", "flair-fabric-hdb")
+            : `naming a file (mode 0600) holding the password of cluster administrator '${principal.username}' itself, not a saved Flair administrator password`;
+          expect(err).toContain(`  After correcting the endpoints, resume against the existing instance: run flair init with --target and --ops-target naming them, --force, ` +
+            `the same --agent-id ${agentId}, --keys-dir ${quotedKeysDir} and no --remote as this run, --admin-user ${principal.username} and --admin-pass-file ${passwordFile}.\n`);
+          expect(err).toContain("  Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS.");
+          // No instruction to run the provisioning command again, and no runnable command.
+          expect(err).not.toContain("run this command");
+          expect(err).not.toContain("rerun the same init command");
+          expect(err).not.toContain(RECOVERY_PREFIX.trim());
+          expect(err).not.toContain("flair init --");
+          expect(err).not.toContain("cluster_admin_password_file");
+        }, 60_000);
+      }
+    }
+  }
+
+  // A run whose own --admin-pass-file or --admin-pass gave the password
+  // provisioning selected: the stored read is refused for these endpoints
+  // with the guard's generic remedy, which init leaves out of its first error.
+  for (const explicit of ["--admin-pass-file", "--admin-pass"] as const) {
+    for (const endpoints of ineligible) {
+      for (const { name, principal } of outcomes) {
+        for (const answer of ["duplicate", "stalled-body"] as const) {
+          test(`remote-init:recovery-endpoint-remedy-explicit-flag (${explicit}, ${endpoints.name}, ${name} administrator, ${answer} insert)`, () => {
+            const home = tempDir(`irh-flag-${name}-`);
+            const result = refuse(home, principal, answer, endpoints, explicit);
+            const err = result.stderr;
+            expect(result.status, result.stdout + err).toBe(1);
+            expect(err).toContain(`Error: agent '${agentId}' was not confirmed as inserted, and its stored row could not be read; the seed was refused.\n`);
+            expect(err).not.toContain("re-run this command");
+            expect(err).not.toContain("run this command");
+            expect(err).toContain(`  Do not repeat provisioning. ${endpoints.remedy}\n`);
+            expect(err).not.toContain(RECOVERY_PREFIX.trim());
+          }, 60_000);
+        }
+      }
+    }
+  }
+});

@@ -116,6 +116,7 @@ beforeEach(() => {
     resolveEffectiveOpsUrl: () => undefined,
     seedAgentViaOpsApi: async () => {},
     seedAgentWithLocalHome: async () => {},
+    resolveTarget: () => undefined,
     agentRecordIsAdmin: () => false,
   } satisfies AgentCli);
 });
