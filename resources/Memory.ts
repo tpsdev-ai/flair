@@ -439,13 +439,7 @@ function memoryIdRequiredResponse(): Response {
 const COLLECTION_ELEMENT_PUT: unique symbol = Symbol("collection-element-put");
 
 function throwIfRefused(result: any): void {
-  if (result instanceof Response) {
-    if (!result.ok) throw result;
-    return;
-  }
-  if (result && typeof result === "object" && typeof result.status === "number" && result.status >= 400 &&
-    typeof result.error === "string")
-    throw Response.json({ error: result.error, message: result.message }, { status: result.status });
+  if (result instanceof Response && !result.ok) throw result;
 }
 
 /**
@@ -2347,11 +2341,14 @@ export class Memory extends (databases as any).flair.Memory {
    */
   static getResource(target: any, request: any, options?: any): any {
     const admitted = super.getResource(target, request, options);
-    // flair#3457: the collection PUT's per-element lookup carries `{ async:
-    // true }` and no method; tag that instance so its refusal leaves as one.
-    if (this === Memory && options?.async === true && options?.method === undefined)
+    // flair#3457: only Harper's collection PUT loop resolves an element with
+    // `{ async: true }` and no method, from the collection request itself.
+    // Every other caller gets `admitted` unchanged.
+    const collectionPut = typeof request?.method === "string" && request.method.toUpperCase() === "PUT";
+    if (this === Memory && options?.async === true && options?.method === undefined && collectionPut)
       return Promise.resolve(admitted).then((resource: any) => {
-        resource[COLLECTION_ELEMENT_PUT] = true;
+        if (resource && (typeof resource === "object" || typeof resource === "function"))
+          resource[COLLECTION_ELEMENT_PUT] = true;
         return resource;
       });
     if (this !== Memory || options?.method !== "put" || options?.isCollection !== true) return admitted;
@@ -3567,40 +3564,39 @@ export class Memory extends (databases as any).flair.Memory {
    * refused 503 `memory_lock_unavailable`. See resources/memory-write-lock.ts.
    */
   async put(content: any, query?: any) {
-    const result = await this.putResult(content, query);
+    const write = async (): Promise<any> => {
+      // Resolve a selector/encoded `supersedes` spelling once, before the lock
+      // plan reads the predecessor (flair#2950); putLocked keeps the same id.
+      // flair#3435: an ambiguous reference is refused with
+      // memory_id_attribute_suffix.
+      const supersedesDenial = canonicalizeSupersedes(content);
+      if (supersedesDenial) return supersedesDenial;
+      const ids = putLockIds(this, content);
+      if (ids.length === 0) return memoryIdRequiredResponse();
+      // Citation-on-write, queued by putLocked, runs after this lock is released:
+      // it tries each cited id's lock, and the target id's lock is not held then.
+      const afterRelease: Array<() => Promise<void>> = [];
+      // One acquisition of the ids this verb can name before its authoritative
+      // read. A skill write that names an id it does not hold returns it from
+      // putLocked, and putSkillLocked re-acquires with it (flair#2950).
+      const uncloneable = uncloneableWriteBodyResponse(content);
+      if (uncloneable) return uncloneable;
+      const pristine = replayWriteBody(content);
+      const outcome = await withMemoryWriteLock(memoryWriteLockStore(), ids, async (held) => {
+        const result = await this.putLocked(content, query, afterRelease, undefined, { ids: memoryWriteLockTokenIds(held) });
+        await this.afterPutBody();
+        return result;
+      }, { phase: "put" });
+      if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
+      const extend = skillLockExtension(outcome.value);
+      if (extend) return this.putSkillLocked(pristine, query, afterRelease, this.skillLockIds(ids, outcome.value));
+      await this.drainAfterRelease(afterRelease);
+      const then = skillThen(outcome.value);
+      return then ? await then() : outcome.value;
+    };
+    const result = await write();
     if ((this as any)[COLLECTION_ELEMENT_PUT] === true) throwIfRefused(result);
     return result;
-  }
-
-  private async putResult(content: any, query?: any) {
-    // Resolve a selector/encoded `supersedes` spelling once, before the lock
-    // plan reads the predecessor (flair#2950); putLocked keeps the same id.
-    // flair#3435: an ambiguous reference is refused with
-    // memory_id_attribute_suffix.
-    const supersedesDenial = canonicalizeSupersedes(content);
-    if (supersedesDenial) return supersedesDenial;
-    const ids = putLockIds(this, content);
-    if (ids.length === 0) return memoryIdRequiredResponse();
-    // Citation-on-write, queued by putLocked, runs after this lock is released:
-    // it tries each cited id's lock, and the target id's lock is not held then.
-    const afterRelease: Array<() => Promise<void>> = [];
-    // One acquisition of the ids this verb can name before its authoritative
-    // read. A skill write that names an id it does not hold returns it from
-    // putLocked, and putSkillLocked re-acquires with it (flair#2950).
-    const uncloneable = uncloneableWriteBodyResponse(content);
-    if (uncloneable) return uncloneable;
-    const pristine = replayWriteBody(content);
-    const outcome = await withMemoryWriteLock(memoryWriteLockStore(), ids, async (held) => {
-      const result = await this.putLocked(content, query, afterRelease, undefined, { ids: memoryWriteLockTokenIds(held) });
-      await this.afterPutBody();
-      return result;
-    }, { phase: "put" });
-    if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
-    const extend = skillLockExtension(outcome.value);
-    if (extend) return this.putSkillLocked(pristine, query, afterRelease, this.skillLockIds(ids, outcome.value));
-    await this.drainAfterRelease(afterRelease);
-    const then = skillThen(outcome.value);
-    return then ? await then() : outcome.value;
   }
 
   /** A skill PUT that needs an id it did not hold retries under one acquisition

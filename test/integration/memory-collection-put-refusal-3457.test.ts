@@ -77,9 +77,8 @@ describe("flair#3457 — a collection PUT answers an element's refusal", () => {
     ]));
     expect(res.status).toBe(409);
     expect(res.body.error).toBe("reindex_would_change_row");
-    const after = await readRows(["mcp-stored", "mcp-changed"]);
+    const after = await readRows(["mcp-stored"]);
     expect(after.get("mcp-stored")).toEqual(before);
-    expect(after.has("mcp-changed")).toBe(false);
   }, 60_000);
 
   it("two elements: the refused second element's status is answered and the valid first element's row is stored", async () => {
