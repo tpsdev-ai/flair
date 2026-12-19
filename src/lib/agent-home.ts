@@ -313,6 +313,33 @@ export type StoredAgentHomeRead =
   | { state: "found"; home: string | null }
   | { state: "unreadable"; reason: string };
 
+/** The outcome of one Agent row answer that asked for exactly one id. */
+type OneAgentRowAnswer =
+  | { state: "absent" }
+  | { state: "found"; row: Record<string, unknown> }
+  | { state: "unreadable"; reason: string };
+
+/**
+ * Classify a `search_by_id` answer for exactly one Agent id. Only an empty row
+ * list is absent: a non-list body, more than one row, a malformed row or a row
+ * for another id is unreadable, never "no row" and never "that row".
+ */
+function classifyOneAgentRowAnswer(data: unknown, status: number, id: string): OneAgentRowAnswer {
+  const rows = Array.isArray(data) ? data : Array.isArray((data as any)?.results) ? (data as any).results : null;
+  if (rows === null) return { state: "unreadable", reason: `the read answered ${status} with no row list` };
+  if (rows.length === 0) return { state: "absent" };
+  if (rows.length !== 1) return { state: "unreadable", reason: `the read answered ${rows.length} rows for Agent '${id}'` };
+  const row = rows[0];
+  if (row === null || typeof row !== "object" || Array.isArray(row)) {
+    return { state: "unreadable", reason: "the read returned a malformed Agent row" };
+  }
+  const answerId = (row as { id?: unknown }).id;
+  if (answerId !== id) {
+    return { state: "unreadable", reason: `the read did not answer Agent '${id}'` };
+  }
+  return { state: "found", row: row as Record<string, unknown> };
+}
+
 /**
  * Read one Agent row's stored home (`originatorInstanceId`) through the ops API.
  * An unreadable read is its OWN state, never "absent": a write that would decide
@@ -350,10 +377,10 @@ export async function readStoredAgentHome(args: {
   } catch (err) {
     return { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
   }
-  const rows = Array.isArray(data) ? data : Array.isArray((data as any)?.results) ? (data as any).results : null;
-  if (rows === null) return { state: "unreadable", reason: "the read answered 200 with no row list" };
-  if (rows.length === 0) return { state: "absent" };
-  const home = (rows[0] as Record<string, unknown>)?.originatorInstanceId;
+  const rows = classifyOneAgentRowAnswer(data, res.status, args.id);
+  if (rows.state === "unreadable") return rows;
+  if (rows.state === "absent") return { state: "absent" };
+  const home = rows.row.originatorInstanceId;
   return { state: "found", home: typeof home === "string" && home.length > 0 ? home : null };
 }
 
@@ -408,14 +435,10 @@ export async function readStoredAgentRow(args: {
   } catch (err) {
     return { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
   }
-  const rows = Array.isArray(data) ? data : Array.isArray((data as any)?.results) ? (data as any).results : null;
-  if (rows === null) return { state: "unreadable", reason: `the read answered ${res.status} with no row list` };
-  if (rows.length === 0) return { state: "absent" };
-  const row = rows[0];
-  if (row === null || typeof row !== "object" || Array.isArray(row) || (row as { id?: unknown }).id !== args.id) {
-    return { state: "unreadable", reason: "the read did not answer this Agent's row" };
-  }
-  return { state: "found", row: row as Record<string, unknown>, kindRefusal: storedAgentKindRefusal((row as { kind?: unknown }).kind) };
+  const answer = classifyOneAgentRowAnswer(data, res.status, args.id);
+  if (answer.state === "unreadable") return answer;
+  if (answer.state === "absent") return { state: "absent" };
+  return { state: "found", row: answer.row, kindRefusal: storedAgentKindRefusal(answer.row.kind) };
 }
 
 /** What a create-or-upsert Agent write may do, given the row already stored. */
@@ -489,9 +512,10 @@ async function readAgentRowForStamp(args: {
     });
     if (!res.ok) return "unreadable";
     const data = await res.json();
-    const rows = Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : null;
-    if (rows === null) return "unreadable";
-    return rows.length > 0 && rows[0] && typeof rows[0] === "object" ? (rows[0] as Record<string, unknown>) : null;
+    const answer = classifyOneAgentRowAnswer(data, res.status, args.id);
+    if (answer.state === "unreadable") return "unreadable";
+    if (answer.state === "absent") return null;
+    return answer.row;
   } catch {
     return "unreadable";
   }

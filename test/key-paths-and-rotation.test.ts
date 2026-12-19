@@ -409,6 +409,20 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expectNothingDurable(oldSeed, before);
   });
 
+  it("refuses an absent target before generating, backing up, staging a key or sending an update", async () => {
+    const oldSeed = seedCurrentKey();
+    storedRowPresent = false;
+    const genSpy = spyOn(nacl.sign, "keyPair");
+    restoreFixture = () => genSpy.mockRestore();
+    const before = readdirSync(keysDir).sort();
+    const result = await runRotate({ id, keysDir, opsPort: opsServer.port, httpPort: httpServer.port });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("no agent 'agent-a' exists");
+    expect(result.stdout).not.toContain("Generating new keypair");
+    expect(genSpy.mock.calls.length, "an absent target generated a keypair").toBe(0);
+    expectNothingDurable(oldSeed, before);
+  });
+
   it("rotates without hard links and preserves occupied backups", async () => {
     const oldSeed = seedCurrentKey();
     const legacy = `${privPath}.bak`;
@@ -831,7 +845,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(updateBodies).toHaveLength(0);
   });
 
-  it("a staging failure leaves the current key and backup and sends no request", async () => {
+  it("a staging failure leaves the current key and backup and sends no update", async () => {
     const oldSeed = seedCurrentKey();
     let writes = 0;
     setAgentKeyFileTestHooks({ beforeFirstWrite: () => {

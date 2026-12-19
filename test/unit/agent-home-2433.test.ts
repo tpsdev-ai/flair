@@ -180,6 +180,25 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
     expect(writes).toEqual([]);
   });
 
+  for (const [label, answer] of [
+    ["another id", [{ id: "b" }]],
+    ["two rows", [{ id: "a" }, { id: "a" }]],
+    ["Harper's per-id error shape", [{ message: "no such row" }]],
+  ] as const) {
+    test(`a re-read that answers ${label} is unreadable, not a row to stamp`, async () => {
+      const writes: string[] = [];
+      const fetchImpl = (async (_url: any, opts: any) => {
+        const body = JSON.parse(String(opts.body));
+        if (body.operation === "search_by_value") return jsonResponse([{ id: "a" }]);
+        if (body.operation === "search_by_id") return jsonResponse(answer as unknown);
+        writes.push(opts.method ?? body.operation);
+        return jsonResponse({ stamped: true });
+      }) as unknown as typeof fetch;
+      await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("re-read agent 'a'");
+      expect(writes).toEqual([]);
+    });
+  }
+
   test("a stamp the resource refuses (row gone) is reported vanished", async () => {
     // The row is present at the CLI's re-read but gone when the resource runs
     // (a 404): a stamp never creates, so it is vanished, not stamped.
@@ -455,6 +474,47 @@ describe("readStoredAgentHome — absent / found / unreadable are distinct", () 
       globalThis.fetch = orig;
     }
   });
+
+  test("a row for another id → unreadable, never that row's home", async () => {
+    const f = installOpsFetch({ search_by_id: () => jsonResponse([{ id: "agent-b", originatorInstanceId: "inst-x" }]) });
+    try {
+      const read = await readStoredAgentHome(args);
+      expect(read.state).toBe("unreadable");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("more than one row for the id → unreadable", async () => {
+    const f = installOpsFetch({ search_by_id: () => jsonResponse([{ id: "agent-a", originatorInstanceId: "inst-x" }, { id: "agent-a", originatorInstanceId: "inst-y" }]) });
+    try {
+      const read = await readStoredAgentHome(args);
+      expect(read.state).toBe("unreadable");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("Harper's per-id error shape → unreadable, not a row with no home", async () => {
+    const f = installOpsFetch({ search_by_id: () => jsonResponse([{ message: "no such row" }]) });
+    try {
+      const read = await readStoredAgentHome(args);
+      expect(read.state).toBe("unreadable");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a malformed answer names the HTTP status it answered", async () => {
+    const f = installOpsFetch({ search_by_id: () => jsonResponse({ ok: true }, 202) });
+    try {
+      const read = await readStoredAgentHome(args);
+      expect(read.state).toBe("unreadable");
+      expect(read.state === "unreadable" && read.reason).toContain("answered 202 with no row list");
+    } finally {
+      f.restore();
+    }
+  });
 });
 
 describe("readStoredAgentRow — the whole row, and an absent kind is eligible while null is not", () => {
@@ -543,6 +603,11 @@ describe("readStoredAgentRow — the whole row, and an absent kind is eligible w
 
   test("Harper's per-id error shape is unreadable", async () => {
     const read = await readAnswering(() => jsonResponse([{ message: "no such row" }]));
+    expect(read.state).toBe("unreadable");
+  });
+
+  test("more than one row for the id is unreadable", async () => {
+    const read = await readAnswering(() => jsonResponse([{ id: "agent-a", kind: "agent" }, { id: "agent-a", kind: "agent" }]));
     expect(read.state).toBe("unreadable");
   });
 });

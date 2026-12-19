@@ -158,4 +158,17 @@ describe("principal disable/enable read the principal first (#2127)", () => {
     expect(result.stderr).not.toContain("secret-response-token");
     expect(stub.seen.map((x) => x.operation)).toEqual(["search_by_value"]);
   }, 25_000);
+
+  test("promote: an absent target refuses by name before reporting success or sending an update", async () => {
+    stub.seen.length = 0;
+    stub.setMode("missing");
+    const result = await runCli(
+      ["principal", "promote", "carol", "endorsed", "--ops-port", String(stub.port), "--admin-pass", "local-pass-2127"],
+      { HOME: scratch },
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("no principal 'carol' exists");
+    expect(result.stdout).not.toContain("trust tier set");
+    expect(stub.seen.map((x) => x.operation)).toEqual(["search_by_id"]);
+  }, 25_000);
 });
