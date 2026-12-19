@@ -1,9 +1,8 @@
 /**
  * flair-instance.ts — Smoke test helper for Flair instance lifecycle.
  *
- * Supports two modes:
- *   1. FLAIR_TEST_URL env → use external Flair (CI-friendly, Docker)
- *   2. Auto-detect at http://127.0.0.1:9926 (local dev, already running)
+ * Supports external Flair via FLAIR_TEST_URL (CI, Docker, or a dedicated local instance).
+ * Refuses to run when FLAIR_TEST_URL is unset instead of falling back to 127.0.0.1:9926.
  *
  * Returns a handle with {baseUrl, opsUrl, adminUser, adminPass, cleanup()}.
  * cleanup() deletes any agents/memories/souls created during the test.
@@ -65,28 +64,42 @@ export interface ResolveFlairInstanceOptions {
   budgetMs?: number;
 }
 
-function resolvePorts(): { httpPort: number; opsPort: number } {
-  if (process.env.FLAIR_TEST_URL) {
-    const u = new URL(process.env.FLAIR_TEST_URL);
-    const hp = parseInt(u.port || "9926", 10);
-    return { httpPort: hp, opsPort: hp - 1 };
+function resolveTarget(rawUrl: string | undefined): { baseUrl: string; opsUrl: string } {
+  const trimmed = rawUrl?.trim();
+  if (trimmed?.includes("\\")) {
+    throw new Error("FLAIR_TEST_URL must not contain a backslash.");
   }
-  return { httpPort: 9926, opsPort: 9925 };
+  const portMatch = trimmed?.match(/^[a-zA-Z][a-zA-Z\d+.-]*:\/\/(?:[^@/?#]+@)?(?:\[[^\]]+\]|[^:/?#]+):(\d+)(?:[/?#]|$)/);
+  if (!trimmed || !portMatch) {
+    throw new Error(
+      "FLAIR_TEST_URL must be set with an explicit port (e.g. FLAIR_TEST_URL=http://127.0.0.1:19926) rather than falling back to the default port.",
+    );
+  }
+  const u = new URL(trimmed);
+  if (u.username || u.password) {
+    throw new Error("FLAIR_TEST_URL must not contain a username or password.");
+  }
+  if (u.hostname !== "127.0.0.1" && u.hostname.toLowerCase() !== "localhost" && u.hostname !== "[::1]") {
+    throw new Error(
+      "FLAIR_TEST_URL must name a loopback host (127.0.0.1, localhost or [::1]); the smoke suite's operations calls go to loopback.",
+    );
+  }
+  const httpPort = parseInt(portMatch[1], 10);
+  const opsPort = httpPort - 1;
+  return {
+    baseUrl: trimmed,
+    opsUrl: `http://127.0.0.1:${opsPort}`,
+  };
 }
 
 /**
- * Resolve a Flair instance for smoke testing.
+ * Resolve a Flair instance for smoke testing from FLAIR_TEST_URL.
  *
- * Priority:
- *   1. FLAIR_TEST_URL env (CI / Docker)
- *   2. Auto-detect at http://127.0.0.1:9926 (local dev)
- *
+ * Refuses before making any request if FLAIR_TEST_URL is unset or blank.
  * Admin credentials: FLAIR_ADMIN_PASS env > "admin123" (Docker default)
  */
 export async function resolveFlairInstance(opts: ResolveFlairInstanceOptions = {}): Promise<FlairInstance> {
-  const { httpPort, opsPort } = resolvePorts();
-  const baseUrl = process.env.FLAIR_TEST_URL ?? `http://127.0.0.1:${httpPort}`;
-  const opsUrl = `http://127.0.0.1:${opsPort}`;
+  const { baseUrl, opsUrl } = resolveTarget(process.env.FLAIR_TEST_URL);
   const adminUser = process.env.FLAIR_ADMIN_USER ?? "admin";
   const adminPass = process.env.FLAIR_ADMIN_PASS ?? "admin123";
   const authHeader = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
