@@ -92,15 +92,57 @@ refused one.
 Removing `<dataDir>/search-trace.on` stops new records. It does not remove the
 files already written, or any copy already taken.
 
-To remove the trace:
+To remove the trace, run from a source checkout:
 
-1. Remove the switch.
-2. Wait until nothing in `<dataDir>/search-trace` changes.
-3. Check that `search-trace` is a real directory and not a link.
-4. Remove it.
-5. Restart Flair before enabling another capture.
+```bash
+node scripts/search-trace-delete.mjs <dataDir>
+```
+
+On the normal deletion path the script removes the switch after checking it is
+a regular file; journal validation precedes switch removal. It then waits until
+two consecutive samples of the trace directory match, validates every child,
+unlinks the files and removes the directory. Before and after retry settling it
+checks the directory's own state, so a link present before settling is refused
+without sampling through it. A validation refusal removes no trace child in
+that pass; a later pass can refuse after earlier passes deleted children. A
+symbolic link, a directory or an unknown entry is refused by name. Restart
+Flair before enabling another capture.
 
 Never delete a link target.
+
+Each normal deletion is recorded in `<dataDir>/search-trace-deletions.jsonl`,
+outside `search-trace/`: a `pending` entry before the first trace-child unlink,
+a `completed` entry after removal. A failed or interrupted completion can leave
+only a pending entry, a completed row whose sync failed, or an incomplete final
+row. The `completed` entry is synced; the removal it records is not, so after a
+host crash a `completed` entry can sit beside a trace directory that is still
+present. Rerun the script to remove it. A run interrupted during removal keeps
+its `pending` entry without a completion; while the trace directory is present
+the next run does not reconcile it and performs a normal deletion. The journal
+holds counts, the schema versions and build commits selected from trace
+records, cap observations and an observed reason (`cap`, `total` or
+`unknown`). It excludes query text, query hashes (`qh`), search, agent and
+result ids and key bytes from the fields it writes from trace records. It does
+hold the run's own `runId`, and recovery copies that field. Existing rows are
+not rewritten. `cap` and `total` are observations;
+the writer's actual reason for stopping is not recorded. Physical snapshots
+archive the journal on purpose, so a restore keeps the deletion record.
+
+When the trace directory is absent and the journal's last entry is a valid
+pending entry, the next run records a completion from that entry's validated
+fields and then continues the normal path: an absent directory ends that run
+after the switch is removed. The completion's counts come from the first
+validated inventory, which can include files that arrived during the initial
+settling; files added after it and removed in later passes are not counted.
+Such a completion records that the trace directory was absent from this data
+directory when the run checked. In a data directory restored from one of
+Flair's snapshots, which leave the trace out, it is not evidence that the
+source trace was deleted.
+
+A journal validation or reconciliation failure before deletion can leave an
+existing switch in place: remove `<dataDir>/search-trace.on` if present, repair
+the journal and rerun. Capture also requires the environment setting and an
+active window.
 
 ## Exclusions
 
@@ -116,4 +158,6 @@ The trace trusts the process user. Symbolic links at the switch and the trace
 directory are refused, and only output files must have exactly one link; a
 hard-linked switch and the published key are accepted. A concurrent change by
 the same user, and a hard link made to an output file afterwards, are outside
-what it guards.
+what it guards. If a symbolic link to a directory replaces the trace directory
+between retry samples and remains in place, sampling can read the target's
+entries before the script refuses the link without modifying the target.
