@@ -741,6 +741,9 @@ describe("flair#2433 — `flair principal add` over an existing row (real subpro
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
     expect(result.stderr).toContain("originator_instance_immutable");
     expect(result.stderr).toContain("the stored home differs from the resolved local ID");
+    expect(result.stderr).toContain("The keypair this run attempted to create was removed.");
+    expect(existsSync(join(cliHome, "keys", `${id}.key`)), "a private key file was left behind").toBe(false);
+    expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "a public key file was left behind").toBe(false);
     const row = await rowIn("Agent", id);
     expect(row.originatorInstanceId, "the stored home was overwritten").toBe(PEER_ID);
     expect(row.publicKey, "the aborted write-back still changed the row").toBe("pk-pa-race-2433");

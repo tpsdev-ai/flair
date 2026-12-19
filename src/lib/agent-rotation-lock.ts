@@ -67,6 +67,8 @@ export interface AgentRotationLockOptions {
   /** Explicit lock path (default `<keysDir>/<id>.rotate-key.lock`). */
   lockPath?: string;
   retry?: { attempts: number; delayMs: number };
+  /** What the holder is doing; named in a refusal (default `rotate`). */
+  action?: "rotate" | "add";
 }
 
 /** Open flags for the diagnostic holder read; `fs.constants` is the default. */
@@ -127,10 +129,11 @@ function lockPathKind(lockPath: string): string {
   }
 }
 
-function nonRegularLockRefusal(lockPath: string, id: string, kind: string): string {
+function nonRegularLockRefusal(lockPath: string, id: string, kind: string, action: "rotate" | "add"): string {
+  const remaining = action === "add" ? "no add or rotation of that agent is" : "no rotation of that agent is";
   return (
-    `refusing to rotate agent '${id}': ${kind.startsWith("could not check") ? `${kind}: ${lockPath}` : `the rotation lock path ${lockPath} is not a regular file (lstat reports ${kind})`}. ` +
-    `Remove ${lockPath} only once no rotation of that agent is running.`
+    `refusing to ${action === "add" ? "add principal" : "rotate agent"} '${id}': ${kind.startsWith("could not check") ? `${kind}: ${lockPath}` : `the rotation lock path ${lockPath} is not a regular file (lstat reports ${kind})`}. ` +
+    `Remove ${lockPath} only once ${remaining} running.`
   );
 }
 
@@ -169,14 +172,15 @@ function readLockHolder(lockPath: string, flags: Partial<HolderOpenFlags> = cons
   }
 }
 
-function refusalLine(lockPath: string, id: string, holder: string | null): string {
+function refusalLine(lockPath: string, id: string, holder: string | null, action: "rotate" | "add"): string {
   const parsed = parseLockHolder(holder);
   const who = parsed
     ? `recorded holder pid ${parsed.pid} since ${parsed.timestamp} on host ${parsed.host}`
     : "an unreadable or malformed lock record";
+  const remaining = action === "add" ? "no add or rotation of that agent is" : "no rotation of that agent is";
   return (
-    `an existing lock at ${lockPath} (${who}); refusing to rotate agent '${id}' without the lock. ` +
-    `Remove ${lockPath} only once no rotation of that agent is running.`
+    `an existing lock at ${lockPath} (${who}); refusing to ${action === "add" ? "add principal" : "rotate agent"} '${id}' without the lock. ` +
+    `Remove ${lockPath} only once ${remaining} running.`
   );
 }
 
@@ -207,6 +211,7 @@ function makeHandle(lockPath: string, identity: { dev: bigint; ino: bigint }): A
 export function acquireAgentRotationLock(opts: AgentRotationLockOptions): AgentRotationLockResult {
   const lockPath = opts.lockPath ?? agentRotationLockPath(opts.keysDir, opts.id);
   const retry = { ...AGENT_ROTATION_LOCK_RETRY, ...opts.retry };
+  const action = opts.action ?? "rotate";
   for (let i = 0; i < retry.attempts; i++) {
     let fd: number;
     try {
@@ -220,7 +225,7 @@ export function acquireAgentRotationLock(opts: AgentRotationLockOptions): AgentR
       }
       const kind = lockPathKind(lockPath);
       if (kind !== "regular" && kind !== "missing") {
-        return { ok: false, message: nonRegularLockRefusal(lockPath, opts.id, kind) };
+        return { ok: false, message: nonRegularLockRefusal(lockPath, opts.id, kind, action) };
       }
       if (i < retry.attempts - 1) sleepSync(retry.delayMs);
       continue;
@@ -246,12 +251,12 @@ export function acquireAgentRotationLock(opts: AgentRotationLockOptions): AgentR
   }
   const kind = lockPathKind(lockPath);
   if (kind !== "regular" && kind !== "missing") {
-    return { ok: false, message: nonRegularLockRefusal(lockPath, opts.id, kind) };
+    return { ok: false, message: nonRegularLockRefusal(lockPath, opts.id, kind, action) };
   }
   const hookResult = kind === "regular" ? beforeHolderOpen?.(lockPath) : undefined;
   const hookFlags = typeof hookResult === "object" ? hookResult : undefined;
   const holder = kind === "regular" ? readLockHolder(lockPath, hookFlags ?? constants) : null;
-  return { ok: false, message: refusalLine(lockPath, opts.id, holder) };
+  return { ok: false, message: refusalLine(lockPath, opts.id, holder, action) };
 }
 
 /**

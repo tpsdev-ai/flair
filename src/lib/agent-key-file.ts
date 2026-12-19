@@ -1025,6 +1025,7 @@ export function replaceAgentKeyFile(privateKeyPath: string, stagedPath: string):
 export function readOrCreateAgentKey(
   privateKeyPath: string,
   create: () => string | Uint8Array,
+  onCreated?: (path: string, identity: KeyFileIdentity) => void,
 ): AgentKeyFileContents {
   const keyPath = WIN32
     ? privateKeyPath
@@ -1037,7 +1038,7 @@ export function readOrCreateAgentKey(
 
   const data = create();
   try {
-    createAgentKeyFile(keyPath, data);
+    createAgentKeyFile(keyPath, data, onCreated);
   } catch (error) {
     if (errnoCode(error) === "EEXIST") {
       const raced = readExistingAgentKey(keyPath);

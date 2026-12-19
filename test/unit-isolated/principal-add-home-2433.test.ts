@@ -296,7 +296,8 @@ describe("flair#3077 — principal add checks the existing key file before reuse
       setAgentKeyFileTestHooks(undefined);
     }
     expect(code).toBe(0);
-    expect(observed).toEqual([0o600]);
+    // The private key and then the public key file are each written at 0600.
+    expect(observed).toEqual([0o600, 0o600]);
     expect(statSync(keyPath).mode & 0o777).toBe(0o600);
   });
 });

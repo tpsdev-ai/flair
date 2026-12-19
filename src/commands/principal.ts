@@ -22,15 +22,16 @@
  */
 import { Command } from "commander";
 import nacl from "tweetnacl";
-import { unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import * as render from "../render.js";
 import { defaultKeysDir,
   resolveLocalAdminPass,
   resolveAdminUser,
   addAdminPassOptions,
 } from "../lib/auth-resolve.js";
-import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
+import { ensureAgentKeysDir, createAgentKeyFile, readOrCreateAgentKey } from "../lib/agent-key-file.js";
+import { acquireAgentRotationLock } from "../lib/agent-rotation-lock.js";
 import { resolveOpsUrl } from "../lib/mcp-enable.js";
 import { writeConfirmed } from "../lib/instance-identity-row.js";
 import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, readStoredAgentRow, resolveTargetInstanceId, AGENT_HOME_IMMUTABLE_ERROR, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR, type StoredAgentHomeRead } from "../lib/agent-home.js";
@@ -78,22 +79,91 @@ const PRINCIPAL_OPS_TIMEOUT_MS = 10_000;
 
 /**
  * flair#3452 — an `add` over an existing row that then refuses must not leave
- * the keypair THIS run created behind: a later run would reuse it and print its
- * public key while the stored row keeps its old one. Only files this run
- * created are named here; a reused key is never touched.
- *
- * Returns true when nothing this run created is left on disk.
+ * the keypair THIS run attempted to create behind: a later run could reuse it
+ * and print its public key while the stored row keeps its old one. Only files
+ * this run created are tracked; a reused key is never touched.
  */
-function discardKeyPairCreatedByThisRun(privPath: string, pubPath: string): boolean {
-  let removedAll = true;
-  for (const path of [privPath, pubPath]) {
+interface CreatedKeyFile {
+  /** The resolved path the file was published at. */
+  path: string;
+  /** Descriptor-derived identity of the file this run wrote. */
+  dev: number;
+  ino: number;
+  /** Identity of the resolved keys directory that held it at publication. */
+  dirDev: number;
+  dirIno: number;
+  role: "private" | "public";
+}
+
+function errnoCode(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException).code;
+}
+
+/** Record a file this run created, with the identity a later unlink must match. */
+function trackCreatedKeyFile(
+  files: CreatedKeyFile[],
+  role: "private" | "public",
+  path: string,
+  identity: { dev: number; ino: number },
+): void {
+  let dirDev = -1;
+  let dirIno = -1;
+  try {
+    const dir = lstatSync(dirname(path));
+    if (dir.isDirectory()) {
+      dirDev = dir.dev;
+      dirIno = dir.ino;
+    }
+  } catch {
+    // Unknown directory identity: cleanup reports the file as not removed.
+  }
+  files.push({ path, dev: identity.dev, ino: identity.ino, dirDev, dirIno, role });
+}
+
+/**
+ * Remove only the tracked files whose keys directory and file identity still
+ * match what this run wrote. Returns the entries left in place, each with its
+ * reason; an occupied public path is named by the caller.
+ */
+function removeCreatedKeyFiles(files: CreatedKeyFile[]): string[] {
+  const leftBehind: string[] = [];
+  // Test-only seam: a child process cannot inject an unlink failure otherwise.
+  const injectedFailure = process.env.FLAIR_TEST_PRINCIPAL_ADD_UNLINK_FAIL;
+  for (const file of files) {
     try {
-      unlinkSync(path);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") removedAll = false;
+      const dir = lstatSync(dirname(file.path));
+      if (!dir.isDirectory() || dir.dev !== file.dirDev || dir.ino !== file.dirIno) {
+        leftBehind.push(`${file.path} (the keys directory no longer names the directory this run wrote to)`);
+        continue;
+      }
+    } catch (err) {
+      leftBehind.push(`${file.path} (the keys directory could not be checked: ${errnoCode(err) ?? "lstat failed"})`);
+      continue;
+    }
+    try {
+      const st = lstatSync(file.path);
+      if (!st.isFile() || st.dev !== file.dev || st.ino !== file.ino) {
+        leftBehind.push(`${file.path} (the path no longer names the file this run created)`);
+        continue;
+      }
+    } catch (err) {
+      const code = errnoCode(err);
+      if (code === "ENOENT") continue;
+      leftBehind.push(`${file.path} (not removed: could not check it (${code ?? "lstat failed"}))`);
+      continue;
+    }
+    if (injectedFailure === file.path) {
+      leftBehind.push(`${file.path} (not removed: the unlink failed)`);
+      continue;
+    }
+    try {
+      unlinkSync(file.path);
+    } catch (err) {
+      const code = errnoCode(err);
+      if (code !== "ENOENT") leftBehind.push(`${file.path} (not removed: ${code ?? "unlink failed"})`);
     }
   }
-  return removedAll;
+  return leftBehind;
 }
 
 /** Only a principal that exists, a confirmed update for it, and a read-back of the requested status are success. */
@@ -393,28 +463,75 @@ export function register(program: Command): void {
       }
 
       // Reuse an existing seed or create one for either kind and derive its public key.
-      const privPath = privKeyPath(id, keysDir);
-      const pubPath = pubKeyPath(id, keysDir);
-      let pubKeyB64url: string;
-      let keyCreated = false;
-
       try {
         ensureAgentKeysDir(keysDir);
-        const keyFile = readOrCreateAgentKey(privPath, () => {
-          const kp = nacl.sign.keyPair();
-          return Buffer.from(kp.secretKey.slice(0, 32));
-        });
+      } catch (err: unknown) {
+        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        process.exit(1);
+      }
+      // The lock serializes this add with every other add or rotation for this
+      // agent that uses this keys directory, from before key acquisition
+      // through registration and cleanup.
+      const lockResult = acquireAgentRotationLock({ id, keysDir, action: "add" });
+      if (lockResult.ok === false) {
+        console.error(`Error: ${lockResult.message}`);
+        process.exit(1);
+      }
+      const privPath = privKeyPath(id, keysDir);
+      const pubPath = pubKeyPath(id, keysDir);
+      const createdKeyFiles: CreatedKeyFile[] = [];
+      let pubKeyB64url: string;
+      let keyCreated = false;
+      let occupiedPublicPath: string | null = null;
+
+      try {
+        const keyFile = readOrCreateAgentKey(
+          privPath,
+          () => {
+            const kp = nacl.sign.keyPair();
+            return Buffer.from(kp.secretKey.slice(0, 32));
+          },
+          (path, identity) => trackCreatedKeyFile(createdKeyFiles, "private", path, identity),
+        );
         keyCreated = keyFile.created;
         const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
         pubKeyB64url = b64url(kp.publicKey);
         if (keyFile.created) {
-          writeFileSync(pubPath, Buffer.from(kp.publicKey));
-          console.log(`Keypair written: ${privPath}`);
+          try {
+            createAgentKeyFile(pubPath, Buffer.from(kp.publicKey), (path, identity) =>
+              trackCreatedKeyFile(createdKeyFiles, "public", path, identity),
+            );
+            console.log(`Keypair written: ${privPath}`);
+          } catch (err: unknown) {
+            // An occupied public path is never overwritten; its occupant is left
+            // in place and named by the cleanup report below.
+            if (errnoCode(err) !== "EEXIST") throw err;
+            occupiedPublicPath = pubPath;
+          }
         } else {
           console.log(`Reusing existing key: ${privPath}`);
         }
       } catch (err: unknown) {
-        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        const message = `Error: ${err instanceof Error ? err.message : String(err)}`;
+        if (keyCreated) {
+          const leftBehind = removeCreatedKeyFiles(createdKeyFiles);
+          console.error(
+            leftBehind.length === 0
+              ? `${message} The keypair this run attempted to create was removed.`
+              : `${message} Cleanup was incomplete; these files were left in place: ${leftBehind.join(", ")}.`,
+          );
+        } else {
+          console.error(message);
+        }
+        process.exit(1);
+      }
+      if (occupiedPublicPath !== null) {
+        const leftBehind = removeCreatedKeyFiles(createdKeyFiles);
+        leftBehind.push(`${occupiedPublicPath} (occupied before this run could publish the public key; left in place)`);
+        console.error(
+          `Error: public key file ${occupiedPublicPath} already exists; refusing to replace it. ` +
+            `Cleanup was incomplete; these files were left in place: ${leftBehind.join(", ")}.`,
+        );
         process.exit(1);
       }
 
@@ -453,30 +570,42 @@ export function register(program: Command): void {
         process.exit(1);
       }
       const createBody = (await createRes.json().catch(() => null)) as
-        | { inserted_hashes?: unknown[]; skipped_hashes?: unknown[] }
+        | { inserted_hashes?: unknown; skipped_hashes?: unknown; error?: unknown }
         | null;
-      const inserted = Array.isArray(createBody?.inserted_hashes) && createBody.inserted_hashes.map(String).includes(id);
-      const createSkipped = Array.isArray(createBody?.skipped_hashes) && createBody.skipped_hashes.map(String).includes(id);
+      const insertedHashes = Array.isArray(createBody?.inserted_hashes) ? createBody.inserted_hashes : null;
+      const skippedHashes = Array.isArray(createBody?.skipped_hashes) ? createBody.skipped_hashes : null;
+      const inserted = (insertedHashes ?? []).map(String).includes(id);
+      // An UNAMBIGUOUS skip is exactly one skipped id, this one, as a string,
+      // with no inserted ids and no error. Anything else is uncertain: the row
+      // may or may not have been written, so the key files are kept.
+      const unambiguousSkip =
+        skippedHashes !== null &&
+        skippedHashes.length === 1 &&
+        skippedHashes[0] === id &&
+        (insertedHashes === null || insertedHashes.length === 0) &&
+        createBody?.error === undefined;
       if (!inserted) {
-        if (!createSkipped) {
+        if (!unambiguousSkip) {
           console.error(
-            `Error: the create for principal '${id}' was not confirmed by the operations API (${JSON.stringify(createBody)}); no row is known to have been written.`,
+            `Error: the create for principal '${id}' was not confirmed by the operations API (${JSON.stringify(createBody)}); the registration outcome is uncertain and the key files this run created were kept.`,
           );
           process.exit(1);
         }
         // The row already exists — the one this read found, or one that APPEARED
-        // since. Its stored home STANDS. Every exit below is a refusal on this
-        // branch, where the new key is never stored, so a keypair THIS run
-        // created is discarded first (flair#3452); a reused key stays put.
+        // since. Its stored home STANDS. Every refusal below happens only after
+        // an UNAMBIGUOUS skipped insert, where the new key is never stored: the
+        // files THIS run created are removed first (flair#3452); a reused key
+        // stays put.
         const refuseSkippedInsert = (message: string): never => {
-          if (keyCreated) {
-            if (discardKeyPairCreatedByThisRun(privPath, pubPath)) {
-              console.error(`${message} No keypair was kept.`);
-            } else {
-              console.error(`${message} The keypair this run created could not be removed.`);
-            }
-          } else {
+          if (!keyCreated) {
             console.error(message);
+            process.exit(1);
+          }
+          const leftBehind = removeCreatedKeyFiles(createdKeyFiles);
+          if (leftBehind.length === 0) {
+            console.error(`${message} The keypair this run attempted to create was removed.`);
+          } else {
+            console.error(`${message} Cleanup was incomplete; these files were left in place: ${leftBehind.join(", ")}.`);
           }
           process.exit(1);
         };
@@ -502,25 +631,36 @@ export function register(program: Command): void {
         // compare-and-set, so a change committed after that confirmation read and
         // before the commit is not seen: this narrows the race rather than closing
         // it (per-id serialization: flair#2478).
-        const writeBackRes = await fetch(`${httpUrl}Agent/${encodeURIComponent(id)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json", Authorization: auth },
-          body: JSON.stringify({ ...record, [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true }),
-        });
+        let writeBackRes: Response;
+        try {
+          writeBackRes = await fetch(`${httpUrl}Agent/${encodeURIComponent(id)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json", Authorization: auth },
+            body: JSON.stringify({ ...record, [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true }),
+          });
+        } catch (err) {
+          return refuseSkippedInsert(
+            `Error: the write-back for principal '${id}' did not complete (${fetchErrorLabel(err)}); the PATCH outcome is uncertain. Re-run 'flair principal add ${id}'.`,
+          );
+        }
         if (!writeBackRes.ok) {
           const body = (await writeBackRes.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
+          // Only a string message is printed; an object body here is malformed.
+          const bodyMessage = typeof body?.message === "string" && body.message.length > 0 ? body.message : "";
           if (body?.error === AGENT_HOME_IMMUTABLE_ERROR) {
-            refuseSkippedInsert(`Error: ${typeof body.message === "string" && body.message.length > 0 ? body.message : AGENT_HOME_IMMUTABLE_ERROR}`);
+            refuseSkippedInsert(`Error: ${bodyMessage.length > 0 ? bodyMessage : AGENT_HOME_IMMUTABLE_ERROR}`);
           } else if (body?.error === "surface_principal_dormant" || body?.error === "principal_policy_invalid") {
             // flair#2084 — the resource refused the write-back: the stored principal's kind may not act.
-            refuseSkippedInsert(`Error: principal '${id}' was not changed (${body.error}): ${typeof body.message === "string" ? body.message : ""}`);
+            refuseSkippedInsert(
+              `Error: principal '${id}' was not changed (${body.error})${bodyMessage.length > 0 ? `: ${bodyMessage}` : ""}`,
+            );
           } else if (body?.error === AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR) {
             refuseSkippedInsert(
               `Error: the write-back for principal '${id}' was refused: could not confirm a stored agent row, so it was not changed and not re-created. Re-run 'flair principal add ${id}' to create it afresh.`,
             );
           } else {
             refuseSkippedInsert(
-              `Error: the write-back for principal '${id}' failed (${writeBackRes.status}${body?.message ? `: ${String(body.message)}` : ""}); no row is known to have been changed. Re-run 'flair principal add ${id}'.`,
+              `Error: the write-back for principal '${id}' failed (${writeBackRes.status}${bodyMessage.length > 0 ? `: ${bodyMessage}` : ""}); the PATCH outcome is uncertain. Re-run 'flair principal add ${id}'.`,
             );
           }
         }
