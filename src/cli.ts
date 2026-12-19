@@ -4134,7 +4134,11 @@ async function requireActingStoredAgent(
     });
     text = await res.text();
   } catch (err) {
-    throw fail(`${unconfirmed}, and its stored row could not be read (${err instanceof Error ? err.message : String(err)}); the seed was refused.`);
+    const failure = fail(`${unconfirmed}, and its stored row could not be read (${err instanceof Error ? err.message : String(err)}); the seed was refused.`);
+    // A guard refusal, which sent nothing, stays whole for a caller that words
+    // its own recovery (flair init's provisioning leg).
+    if (err instanceof InstanceGuardRefusal) Object.assign(failure, { guardRefusal: err });
+    throw failure;
   }
   if (!res.ok) throw fail(`${unconfirmed}, and reading its stored row failed (${res.status}); the seed was refused.`);
   const rows = parsedJsonOrNull(text);

@@ -520,6 +520,43 @@ export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, o
 }
 
 /**
+ * flair#2084 — the error lines before unverifiedRegistrationRecovery's, or
+ * undefined when `err` is neither an unverified nor an unknown registration.
+ * A stored-row read the instance guard refused is named by its reason, not
+ * its remedy, which says to run this command again: here that would
+ * provision again. When the recovery prints a resume command and the guard
+ * refused while sending (a proxy variable, or the local listener check), the
+ * lines say to correct that before resuming. An endpoint refusal's
+ * correction is the recovery's own.
+ */
+export function unverifiedRegistrationError(
+  err: unknown,
+  agentId: string,
+  endpoints: { baseUrl: string; opsUrl: string },
+  adminPass: string,
+): string[] | undefined {
+  const flags = err as { seedUnverified?: unknown; insertOutcomeUnknown?: unknown; insertAttempts?: AgentInsertAttempt[]; guardRefusal?: unknown } | null;
+  if (flags?.insertOutcomeUnknown === true) {
+    const attempts = flags.insertAttempts ?? [];
+    return [attempts.some((a) => a.answered)
+      ? `Error: the registration of agent '${agentId}' is unknown: its operations API insert was inconclusive ` +
+        `(${attempts.map((a, i) => `attempt ${i + 1} ${a.outcome}`).join("; ")}), so it may have landed.`
+      : `Error: the registration of agent '${agentId}' is unknown: its operations API insert got no answer, so it may have landed.`];
+  }
+  if (flags?.seedUnverified !== true) return undefined;
+  const refusal = flags.guardRefusal;
+  if (!(refusal instanceof InstanceGuardRefusal)) return [`Error: ${(err as Error).message}`];
+  const lines = [`Error: agent '${agentId}' was not confirmed as inserted, and its stored row could not be read; the seed was refused.`];
+  const destination = { httpUrl: endpoints.baseUrl, opsUrl: endpoints.opsUrl };
+  if (decideCredentialDestination("--admin-pass-file", destination).kind === "refused") return lines;
+  lines.push(`  That read was refused before it was sent: ${refusal.actor} ${refusal.state}.`);
+  if (decideCredentialDestination(adminPassSource(adminPass), destination).kind !== "refused") {
+    lines.push("  Correct that before resuming: the resume command reads the stored row under the same check.");
+  }
+  return lines;
+}
+
+/**
  * The calls a `flair init` run makes after provisioning. On the provisioning
  * leg they are the flair_agent role and shared agent user (plus the
  * flair_pair_initiator role and the federation-instance reconcile with
@@ -645,26 +682,9 @@ export async function finishRemoteInit(
         // neither confirm nor read back, or whose insert outcome is unknown (no
         // answer, or a failed retry after an attempt that may have landed), is
         // refused with the recovery for the administrator this run selected.
-        const flags = err as { seedUnverified?: unknown; insertOutcomeUnknown?: unknown; insertAttempts?: AgentInsertAttempt[] } | null;
-        const outcomeUnknown = flags?.insertOutcomeUnknown === true;
-        const attempts = flags?.insertAttempts ?? [];
-        if (!provisioningLeg || (!outcomeUnknown && flags?.seedUnverified !== true)) throw err;
-        // The stored read's own credential source: when the guard refused it
-        // for these endpoints, its generic remedy is left out here and the
-        // recovery below gives the endpoint correction.
-        const readDecision = outcomeUnknown ? undefined
-          : decideCredentialDestination(adminPassSource(adminPass), {
-              httpUrl: baseUrl, opsUrl,
-            });
-        console.error(outcomeUnknown
-          ? attempts.some((a) => a.answered)
-            ? `Error: the registration of agent '${agentId}' is unknown: its operations API insert was inconclusive ` +
-              `(${attempts.map((a, i) => `attempt ${i + 1} ${a.outcome}`).join("; ")}), so it may have landed.`
-            : `Error: the registration of agent '${agentId}' is unknown: its operations API insert got no answer, so it may have landed.`
-          : readDecision?.kind === "refused" && readDecision.endpointRemedy !== undefined
-            ? `Error: agent '${agentId}' was not confirmed as inserted, and its stored row could not be read; the seed was refused.`
-            : `Error: ${(err as Error).message}`);
-        for (const line of unverifiedRegistrationRecovery(principal, opts)) console.error(line);
+        const lines = provisioningLeg ? unverifiedRegistrationError(err, agentId, opts, adminPass) : undefined;
+        if (lines === undefined) throw err;
+        for (const line of [...lines, ...unverifiedRegistrationRecovery(principal, opts)]) console.error(line);
         process.exit(1);
       }
       console.log(`Agent '${agentId}' registered on remote instance ✓`);
