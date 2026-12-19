@@ -431,6 +431,18 @@ function memoryIdRequiredResponse(): Response {
 }
 
 /**
+ * flair#3457: Harper's collection PUT resolves each element's resource with
+ * `{ async: true }` and collects every element's return value into the batch's
+ * 200 array. An element resource tagged here throws its refusal instead, so the
+ * batch answers that refusal's own status and body.
+ */
+const COLLECTION_ELEMENT_PUT: unique symbol = Symbol("collection-element-put");
+
+function throwIfRefused(result: any): void {
+  if (result instanceof Response && !result.ok) throw result;
+}
+
+/**
  * The durable fields a PUT's post-commit read must still find at the value the
  * write declared (flair#2478). A field the write did not declare is not compared
  * — the stored value stands for it. `archived` is not compared: the maintenance
@@ -2329,6 +2341,17 @@ export class Memory extends (databases as any).flair.Memory {
    */
   static getResource(target: any, request: any, options?: any): any {
     const admitted = super.getResource(target, request, options);
+    // flair#3457: Harper's collection PUT loop resolves each element with
+    // `{ async: true }` and no method, for the PUT request. A Memory lookup
+    // with exactly those arguments is tagged; every other lookup falls
+    // through to the handling below unchanged.
+    const collectionPut = typeof request?.method === "string" && request.method.toUpperCase() === "PUT";
+    if (this === Memory && options?.async === true && options?.method === undefined && collectionPut)
+      return Promise.resolve(admitted).then((resource: any) => {
+        if (resource && (typeof resource === "object" || typeof resource === "function"))
+          resource[COLLECTION_ELEMENT_PUT] = true;
+        return resource;
+      });
     if (this !== Memory || options?.method !== "put" || options?.isCollection !== true) return admitted;
     return Promise.resolve(admitted).then(async (resource: any) => {
       const body = await request?.data;
@@ -3542,34 +3565,39 @@ export class Memory extends (databases as any).flair.Memory {
    * refused 503 `memory_lock_unavailable`. See resources/memory-write-lock.ts.
    */
   async put(content: any, query?: any) {
-    // Resolve a selector/encoded `supersedes` spelling once, before the lock
-    // plan reads the predecessor (flair#2950); putLocked keeps the same id.
-    // flair#3435: an ambiguous reference is refused with
-    // memory_id_attribute_suffix.
-    const supersedesDenial = canonicalizeSupersedes(content);
-    if (supersedesDenial) return supersedesDenial;
-    const ids = putLockIds(this, content);
-    if (ids.length === 0) return memoryIdRequiredResponse();
-    // Citation-on-write, queued by putLocked, runs after this lock is released:
-    // it tries each cited id's lock, and the target id's lock is not held then.
-    const afterRelease: Array<() => Promise<void>> = [];
-    // One acquisition of the ids this verb can name before its authoritative
-    // read. A skill write that names an id it does not hold returns it from
-    // putLocked, and putSkillLocked re-acquires with it (flair#2950).
-    const uncloneable = uncloneableWriteBodyResponse(content);
-    if (uncloneable) return uncloneable;
-    const pristine = replayWriteBody(content);
-    const outcome = await withMemoryWriteLock(memoryWriteLockStore(), ids, async (held) => {
-      const result = await this.putLocked(content, query, afterRelease, undefined, { ids: memoryWriteLockTokenIds(held) });
-      await this.afterPutBody();
-      return result;
-    }, { phase: "put" });
-    if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
-    const extend = skillLockExtension(outcome.value);
-    if (extend) return this.putSkillLocked(pristine, query, afterRelease, this.skillLockIds(ids, outcome.value));
-    await this.drainAfterRelease(afterRelease);
-    const then = skillThen(outcome.value);
-    return then ? await then() : outcome.value;
+    const write = async (): Promise<any> => {
+      // Resolve a selector/encoded `supersedes` spelling once, before the lock
+      // plan reads the predecessor (flair#2950); putLocked keeps the same id.
+      // flair#3435: an ambiguous reference is refused with
+      // memory_id_attribute_suffix.
+      const supersedesDenial = canonicalizeSupersedes(content);
+      if (supersedesDenial) return supersedesDenial;
+      const ids = putLockIds(this, content);
+      if (ids.length === 0) return memoryIdRequiredResponse();
+      // Citation-on-write, queued by putLocked, runs after this lock is released:
+      // it tries each cited id's lock, and the target id's lock is not held then.
+      const afterRelease: Array<() => Promise<void>> = [];
+      // One acquisition of the ids this verb can name before its authoritative
+      // read. A skill write that names an id it does not hold returns it from
+      // putLocked, and putSkillLocked re-acquires with it (flair#2950).
+      const uncloneable = uncloneableWriteBodyResponse(content);
+      if (uncloneable) return uncloneable;
+      const pristine = replayWriteBody(content);
+      const outcome = await withMemoryWriteLock(memoryWriteLockStore(), ids, async (held) => {
+        const result = await this.putLocked(content, query, afterRelease, undefined, { ids: memoryWriteLockTokenIds(held) });
+        await this.afterPutBody();
+        return result;
+      }, { phase: "put" });
+      if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
+      const extend = skillLockExtension(outcome.value);
+      if (extend) return this.putSkillLocked(pristine, query, afterRelease, this.skillLockIds(ids, outcome.value));
+      await this.drainAfterRelease(afterRelease);
+      const then = skillThen(outcome.value);
+      return then ? await then() : outcome.value;
+    };
+    const result = await write();
+    if ((this as any)[COLLECTION_ELEMENT_PUT] === true) throwIfRefused(result);
+    return result;
   }
 
   /** A skill PUT that needs an id it did not hold retries under one acquisition
