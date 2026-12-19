@@ -176,6 +176,12 @@ type DoctorProbedTarget = {
 };
 
 let cli: DoctorCli;
+let pidLstatOverrideForTests: ((path: string) => import("node:fs").Stats) | null = null;
+
+/** Test hook to override lstatSync when inspecting hdb.pid in doctor. */
+export function setDoctorPidLstatForTests(fn: ((path: string) => import("node:fs").Stats) | null): void {
+  pidLstatOverrideForTests = fn;
+}
 
 /** Bind the cli-locals this module depends on. */
 export function bindCli(fns: DoctorCli): void {
@@ -786,12 +792,12 @@ program
         const code = (error as NodeJS.ErrnoException).code ?? "read failed";
         if (code === "ENOENT") {
           try {
-            const st = lstatSync(pidPath);
+            const st = pidLstatOverrideForTests ? pidLstatOverrideForTests(pidPath) : lstatSync(pidPath);
             return st.isSymbolicLink()
-              ? { kind: "unreadable", code: "ENOENT (dangling symlink)" }
+              ? { kind: "unreadable", code: "ENOENT (symlink observed)" }
               : { kind: "unreadable", code: "ENOENT (changed during read)" };
           } catch (lstatError) {
-            const lstatCode = (lstatError as NodeJS.ErrnoException).code ?? code;
+            const lstatCode = (lstatError as NodeJS.ErrnoException).code ?? "lstat failed";
             if (lstatCode === "ENOENT") return { kind: "missing" };
             return { kind: "unreadable", code: lstatCode };
           }
@@ -870,11 +876,7 @@ program
           issues++;
         }
       } else if (pidStateUnknown) {
-        // PID unreadable in step 1 and /Health did not answer as healthy,
-        // readiness-503, or multi-worker-503: process state is unknown, so
-        // report what probing the configured port found (HTTP status vs no HTTP
-        // response, and listener lookup result) without claiming Harper is not
-        // running or running `flair restart` under --fix in this step.
+        // Report the probe result and available listener PIDs without restarting here.
         let occupiedBy: string | null = null;
         let listenerLookupAvailable = true;
         try {
@@ -885,8 +887,8 @@ program
           listenerLookupAvailable = false;
         }
         const probeSummary = configuredProbe.status > 0
-          ? `HTTP ${configuredProbe.status} on port ${port}`
-          : `no HTTP response on port ${port}`;
+          ? `probe starting at port ${port} returned HTTP ${configuredProbe.status}`
+          : `probe starting at port ${port} returned no HTTP response`;
         const listenerSummary = occupiedBy
           ? `port occupied by PID ${occupiedBy}`
           : listenerLookupAvailable
@@ -1667,8 +1669,7 @@ program
             if (dryRun) {
               console.log(`     ${render.wrap(render.c.dim, "Would remove:")} ${pidFile}`);
             } else {
-              // Recheck before unlinking to detect changes observed during step 5;
-              // skip cleanup if the final stat or reread fails or shows a change.
+              // Recheck the PID file before unlinking.
               let afterStat: ReturnType<typeof lstatSync> | null = null;
               try { afterStat = lstatSync(pidFile); } catch { afterStat = null; }
               const recheck = await readDoctorPidFile(pidFile);
