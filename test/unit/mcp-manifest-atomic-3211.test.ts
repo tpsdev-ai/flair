@@ -512,6 +512,31 @@ describe("MCP manifest atomic replacement", () => {
     expect(existsSync(join(openAncestor, "nested"))).toBe(false);
   });
 
+  test("grant into a manifest parent that does not exist yet creates the directory and writes the manifest (#3329)", async () => {
+    const freshDir = join(root, "fresh-parent");
+    const freshManifest = join(freshDir, "mcp-clients.json");
+    expect(existsSync(freshDir)).toBe(false);
+    const ops = operations();
+    const { entry } = await grantMcpClient({ ...params("fresh-parent-client"), manifestPath: freshManifest }, { fetchImpl: ops.fetchImpl });
+    expect(statSync(freshDir).isDirectory()).toBe(true);
+    expect(readMcpClientManifest(freshManifest)).toEqual([entry]);
+    expect([...ops.committed]).toEqual(["fresh-parent-client"]);
+  });
+
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: grant accepts a 0o1777 root-owned ancestor above a user-owned manifest directory (#3329)", async () => {
+    const stickyAncestor = join(root, "sticky-ancestor");
+    const userDir = join(stickyAncestor, "user-dir");
+    mkdirSync(userDir, { recursive: true, mode: 0o700 });
+    chmodSync(stickyAncestor, 0o1777);
+    expect(statSync(stickyAncestor).mode & 0o7777).toBe(0o1777);
+    setManifestComponentOwnerForTests((p) => (p === stickyAncestor || p === realpathSync.native(stickyAncestor) ? 0 : undefined));
+    const stickyManifest = join(userDir, "mcp-clients.json");
+    const ops = operations();
+    const { entry } = await grantMcpClient({ ...params("sticky-accept"), manifestPath: stickyManifest }, { fetchImpl: ops.fetchImpl });
+    expect(readMcpClientManifest(stickyManifest)).toEqual([entry]);
+    expect([...ops.committed]).toEqual(["sticky-accept"]);
+  });
+
   test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: refuses a manifest directory owned by another user before any ops call or key write (#3329)", async () => {
     const foreignDir = join(root, "foreign-dir");
     mkdirSync(foreignDir, { mode: 0o700 });
