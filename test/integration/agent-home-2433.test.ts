@@ -741,9 +741,11 @@ describe("flair#2433 — `flair principal add` over an existing row (real subpro
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
     expect(result.stderr).toContain("originator_instance_immutable");
     expect(result.stderr).toContain("the stored home differs from the resolved local ID");
-    expect(result.stderr).toContain("The keypair this run attempted to create was removed.");
-    expect(existsSync(join(cliHome, "keys", `${id}.key`)), "a private key file was left behind").toBe(false);
-    expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "a public key file was left behind").toBe(false);
+    // flair#3452 — the files this run created are REPORTED and kept.
+    expect(result.stderr).toContain(`This run created \`${join(cliHome, "keys", `${id}.key`)}\` and \`${join(cliHome, "keys", `${id}.pub`)}\`.`);
+    expect(result.stderr).toContain("Before removing these files, stop competing key operations.");
+    expect(existsSync(join(cliHome, "keys", `${id}.key`)), "the private key file this run created was not kept").toBe(true);
+    expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "the public key file this run created was not kept").toBe(true);
     const row = await rowIn("Agent", id);
     expect(row.originatorInstanceId, "the stored home was overwritten").toBe(PEER_ID);
     expect(row.publicKey, "the aborted write-back still changed the row").toBe("pk-pa-race-2433");

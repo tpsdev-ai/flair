@@ -1,7 +1,6 @@
-- **A `flair principal add` over an existing row removes only the key files it attempted to create.** When the
-  create-only insert is skipped for exactly this principal, each refusal deletes the private and public key files
-  this run created, after checking that each path still names the file it wrote, and reports whether removal
-  completed. A key the run reused is left untouched; an occupied or replaced path is left in place with an
-  incomplete-cleanup report, and an ambiguous insert outcome keeps the files and reports that the registration is
-  uncertain. Previously the new local keypair stayed on disk, and a later run could reuse it and print a public key
-  the stored row did not hold.
+- **If `flair principal add` fails after a confirmed skipped insert, it names any key files it created.**
+  It stops on ambiguous insert replies and no longer follows redirects on writes.
+  When creating a keypair, it refuses to overwrite an existing public key file. (#3452)
+
+  > **Heads-up:** A later run can reuse the private key. Keep both files unless
+  > all writers are idle, both files still match this run, and no instance uses the key.
