@@ -767,6 +767,29 @@ describe("readStoredAgentRow — the whole row, and an absent kind is eligible w
     expect(read.state === "unreadable" && read.reason).toBe("HTTP 503");
   });
 
+  test("a 307 is not followed: the whole-row read reports unreadable", async () => {
+    const seen: string[] = [];
+    const server = createServer((req, res) => {
+      seen.push(req.url ?? "/");
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(307, { location: "/agent-row" });
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      const read = await readStoredAgentRow({ opsUrl: `http://127.0.0.1:${port}/`, authHeader: "Basic x", id: "agent-a" });
+      expect(read.state).toBe("unreadable");
+      expect(seen).toEqual(["/"]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15_000);
+
   test("malformed JSON is unreadable", async () => {
     const read = await readAnswering(() => new Response("not json", { status: 200 }));
     expect(read.state).toBe("unreadable");
