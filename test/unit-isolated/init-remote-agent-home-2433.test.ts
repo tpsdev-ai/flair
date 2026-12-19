@@ -555,4 +555,82 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
       expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
     }, 60_000);
   }
+
+  const hub = { baseUrl: "https://hub.invalid:9926", opsUrl: "https://hub.invalid:9925" };
+  const registered = `Agent '${agentId}' registered on remote instance`;
+  const sourceOf = (principal: Principal) => principal.created
+    ? `administrator '${principal.username}' (~/.tps/secrets/flair-fabric-hdb)`
+    : `cluster administrator '${principal.username}' (a file holding its own password)`;
+  const provisionedRefusal = (principal: Principal) =>
+    `  That read was refused before it was sent: the admin credential from ${sourceOf(principal)} was not supplied through --admin-pass or --admin-pass-file, and https://hub.invalid:9926 is not a loopback address.`;
+
+  // A hub run (--remote): the printed resume command keeps --remote, and the
+  // endpoint correction names it as this run's setting.
+  for (const { name, principal } of outcomes) {
+    test(`remote-init:recovery-keeps-remote (resume command, ${name} administrator)`, () => {
+      const home = tempDir(`irh-remote-${name}-`);
+      const result = refuse(home, principal, "duplicate", hub, undefined, { remote: true });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toBe([unconfirmedLine, provisionedRefusal(principal), ...resumeLines(home, principal, hub, true)].join("\n") + "\n");
+      expect(result.stdout + result.stderr).not.toContain(registered);
+    }, 60_000);
+
+    test(`remote-init:recovery-keeps-remote (endpoint correction, ${name} administrator)`, () => {
+      const home = tempDir(`irh-remote-fix-${name}-`);
+      const result = refuse(home, principal, "duplicate", { baseUrl: "https://hub.invalid:9926", opsUrl: "https://ops.invalid:9925" }, undefined, { remote: true });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      const quotedKeysDir = `'${join(home, "agent")}'\\''s keys'`;
+      expect(result.stderr).toContain(`the same --agent-id ${agentId}, --keys-dir ${quotedKeysDir} and --remote as this run, --admin-user ${principal.username} and --admin-pass-file `);
+      expect(result.stderr).not.toContain("no --remote");
+      expect(result.stdout + result.stderr).not.toContain(registered);
+    }, 60_000);
+  }
+
+  // A reused super_user that happens to be named admin keeps its own password
+  // file: the saved Flair password is only for an administrator this run
+  // created or updated. The printed command resumes as it.
+  test("remote-init:recovery-reused-admin-named-admin", () => {
+    const principal = { username: "admin", password: "reused-admin-pass", created: false };
+    const home = tempDir("irh-reused-admin-");
+    const refused = refuse(home, principal, "duplicate");
+    expect(refused.status, refused.stdout + refused.stderr).toBe(1);
+    expect(refused.stderr).toBe([unconfirmedLine, provisionedRefusal(principal), ...resumeLines(home, principal, hub)].join("\n") + "\n");
+    expect(refused.stdout + refused.stderr).not.toContain(registered);
+    const passwordFile = join(home, "admin's own password");
+    writeFileSync(passwordFile, principal.password, { mode: 0o600 });
+    const printed = refused.stderr.split("\n").find((line) => line.includes(" flair init --target "))!.trim();
+    const resumed = resume(home, printed, principal, passwordFile);
+    expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
+    expect(resumed.ops.filter((op) => PROVISIONING_OPERATIONS.includes(op.operation))).toEqual([]);
+    expect(resumed.ops.find((op) => op.operation === "search_by_id")?.authorization).toBe(`Basic ${Buffer.from("admin:reused-admin-pass").toString("base64")}`);
+  }, 60_000);
+
+  // With the run's own --admin-pass-file the guard sends the read; a 500
+  // answer leaves the registration unverified, so the recovery follows. A
+  // stored kind that may not act is a definite answer: no recovery.
+  for (const { name, principal } of outcomes) {
+    test(`remote-init:recovery-after-failed-read (${name} administrator)`, () => {
+      const home = tempDir(`irh-read500-${name}-`);
+      const result = refuse(home, principal, "duplicate", hub, "--admin-pass-file", { read: "http-500" });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toBe([
+        "Notice: this command sends the admin credential given with --admin-pass-file to https://hub.invalid:9925, which is not a loopback address.",
+        `Error: agent '${agentId}' was not confirmed as inserted, and reading its stored row failed (500); the seed was refused.`,
+        ...resumeLines(home, principal, hub),
+      ].join("\n") + "\n");
+      expect(result.ops.filter((op) => op.operation === "search_by_id")).toHaveLength(1);
+      expect(result.stdout + result.stderr).not.toContain(registered);
+    }, 60_000);
+
+    test(`remote-init:stored-kind-refusal-prints-no-recovery (${name} administrator)`, () => {
+      const home = tempDir(`irh-surface-${name}-`);
+      const result = refuse(home, principal, "duplicate", hub, "--admin-pass-file", { read: "surface" });
+      const out = result.stdout + result.stderr;
+      expect(result.status, out).toBe(1);
+      expect(result.stderr).toContain(`agent '${agentId}' already exists with a stored kind that may not act (surface_principal_dormant), so the seed was refused.`);
+      expect(out).not.toContain("Fabric provisioning may already have completed");
+      expect(out).not.toContain(RECOVERY_PREFIX.trim());
+      expect(out).not.toContain(registered);
+    }, 60_000);
+  }
 });
