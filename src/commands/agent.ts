@@ -766,8 +766,9 @@ export function register(program: Command): void {
 
         // flair#3452 — classify the STORED row under this rotation lock, after the
         // current key's safety checks and before a new key is generated or the old
-        // one is backed up. A principal whose stored kind may not act is refused
-        // with nothing durable written; an unreadable read refuses too.
+        // one is backed up. A preflight refusal generates no new key, creates no
+        // backup or staged key, and sends no Agent update; an unreadable read
+        // refuses too.
         const opsUrl = `http://127.0.0.1:${opsPort}/`;
         const auth = Buffer.from(`${adminUser}:${adminPass}`).toString("base64");
         const storedRow = await readStoredAgentRow({ opsUrl, authHeader: `Basic ${auth}`, id });

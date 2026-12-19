@@ -502,6 +502,43 @@ describe("readStoredAgentRow — the whole row, and an absent kind is eligible w
     const { read } = await readWith([]);
     expect(read).toEqual({ state: "absent" });
   });
+
+  async function readAnswering(answer: () => Response): Promise<Awaited<ReturnType<typeof readStoredAgentRow>>> {
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async () => answer()) as any;
+    try {
+      return await readStoredAgentRow(args);
+    } finally {
+      globalThis.fetch = orig;
+    }
+  }
+
+  test("a thrown fetch is unreadable", async () => {
+    const read = await readAnswering(() => { throw new TypeError("connect ECONNREFUSED"); });
+    expect(read.state).toBe("unreadable");
+  });
+
+  test("a non-OK status is unreadable", async () => {
+    const read = await readAnswering(() => jsonResponse({ error: "unavailable" }, 503));
+    expect(read.state).toBe("unreadable");
+    expect(read.state === "unreadable" && read.reason).toBe("HTTP 503");
+  });
+
+  test("malformed JSON is unreadable", async () => {
+    const read = await readAnswering(() => new Response("not json", { status: 200 }));
+    expect(read.state).toBe("unreadable");
+  });
+
+  test("a successful non-list response is unreadable", async () => {
+    const read = await readAnswering(() => jsonResponse({ ok: true }));
+    expect(read.state).toBe("unreadable");
+    expect(read.state === "unreadable" && read.reason).toContain("answered 200 with no row list");
+  });
+
+  test("Harper's per-id error shape is unreadable", async () => {
+    const read = await readAnswering(() => jsonResponse([{ message: "no such row" }]));
+    expect(read.state).toBe("unreadable");
+  });
 });
 
 describe("readAgentHomeRows", () => {

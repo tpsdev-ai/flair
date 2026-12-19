@@ -332,9 +332,9 @@ export function register(program: Command): void {
 
       // flair#3452 — the stored row is read and classified BEFORE any key file
       // is written: a row whose stored kind may not act is refused here, so this
-      // command leaves no fresh keypair behind. The same read supplies the home
-      // preflight below, so the row is read once. An unreadable read refuses too:
-      // no evidence is not "no row".
+      // command leaves no fresh keypair behind. This one read supplies the kind
+      // check and the home preflight below; a skipped insert rereads the home
+      // separately. An unreadable read refuses too: no evidence is not "no row".
       const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
 
       // flair#2433 / flair#2473 — the HOME ASSIGNMENT on a create is THIS
@@ -373,7 +373,7 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
-      // Generate Ed25519 keypair (agents always get one; humans get one for instance-attestation)
+      // Reuse an existing seed or create one for either kind and derive its public key.
       const privPath = privKeyPath(id, keysDir);
       const pubPath = pubKeyPath(id, keysDir);
       let pubKeyB64url: string;

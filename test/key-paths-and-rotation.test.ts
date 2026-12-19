@@ -269,6 +269,12 @@ describe("agent rotate-key (real command, POSIX)", () => {
   let storedKind: unknown;
   let storedRowPresent: boolean;
   let storedReadFailure: boolean;
+  /** True when a beforeKeyRead hook has fired; only asserted when orderingProbe is set. */
+  let currentKeyRead: boolean;
+  /** Set by the refusal cases so the preflight read checks its own ordering. */
+  let orderingProbe: boolean;
+  /** One entry per stored-row read: what the key read and the lock looked like then. */
+  let orderingReads: Array<{ keyRead: boolean; lock: boolean }>;
 
   beforeEach(async () => {
     tmpDir = makeTmpDir();
@@ -287,6 +293,9 @@ describe("agent rotate-key (real command, POSIX)", () => {
     storedKind = undefined;
     storedRowPresent = true;
     storedReadFailure = false;
+    currentKeyRead = false;
+    orderingProbe = false;
+    orderingReads = [];
 
     stagedInode = 0;
     stagedBytes = Buffer.alloc(0);
@@ -315,6 +324,11 @@ describe("agent rotate-key (real command, POSIX)", () => {
         return Response.json({ updated_hashes: opsMode === "update-no-change" ? 0 : 1 });
       }
       if (parsed.operation === "search_by_id") {
+        if (orderingProbe) {
+          // Record, rather than assert here: the reader catches a thrown fetch,
+          // so an assertion inside this mock would be swallowed.
+          orderingReads.push({ keyRead: currentKeyRead, lock: existsSync(join(keysDir, `${id}.rotate-key.lock`)) });
+        }
         // The preflight read of the stored row (flair#3452).
         if (storedReadFailure) return Response.json({ error: "unavailable" }, { status: 503 });
         return Response.json(storedRowPresent ? [{ id: parsed.ids[0], kind: storedKind, publicKey: storedPublicKey }] : []);
@@ -361,23 +375,37 @@ describe("agent rotate-key (real command, POSIX)", () => {
     it(`refuses a ${label} stored kind before generating, backing up or updating`, async () => {
       const oldSeed = seedCurrentKey();
       storedKind = kind;
+      orderingProbe = true;
+      setAgentKeyFileTestHooks({ beforeKeyRead: () => { currentKeyRead = true; } });
+      const genSpy = spyOn(nacl.sign, "keyPair");
+      restoreFixture = () => genSpy.mockRestore();
       const before = readdirSync(keysDir).sort();
       const result = await runRotate({ id, keysDir, opsPort: opsServer.port, httpPort: httpServer.port });
       expect(result.code).toBe(1);
       expect(result.stderr).toContain(code);
-      expect(result.stdout).not.toContain("Generating");
+      expect(genSpy.mock.calls.length, "a refused kind generated a keypair").toBe(0);
+      expect(orderingReads.length, "the preflight read did not run exactly once").toBe(1);
+      expect(orderingReads.every((r) => r.keyRead), "the stored-row classification ran before the current key was read").toBe(true);
+      expect(orderingReads.every((r) => r.lock), "the stored-row classification ran before the rotation lock").toBe(true);
       expectNothingDurable(oldSeed, before);
     });
   }
 
-  it("refuses when the stored row cannot be read, with nothing durable written", async () => {
+  it("refuses when the stored row cannot be read: no new key, backup, staged key or Agent update", async () => {
     const oldSeed = seedCurrentKey();
     storedReadFailure = true;
+    orderingProbe = true;
+    setAgentKeyFileTestHooks({ beforeKeyRead: () => { currentKeyRead = true; } });
+    const genSpy = spyOn(nacl.sign, "keyPair");
+    restoreFixture = () => genSpy.mockRestore();
     const before = readdirSync(keysDir).sort();
     const result = await runRotate({ id, keysDir, opsPort: opsServer.port, httpPort: httpServer.port });
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("could not read principal 'agent-a'");
-    expect(result.stdout).not.toContain("Generating");
+    expect(genSpy.mock.calls.length, "a refused read generated a keypair").toBe(0);
+    expect(orderingReads.length, "the preflight read did not run exactly once").toBe(1);
+    expect(orderingReads.every((r) => r.keyRead), "the stored-row classification ran before the current key was read").toBe(true);
+    expect(orderingReads.every((r) => r.lock), "the stored-row classification ran before the rotation lock").toBe(true);
     expectNothingDurable(oldSeed, before);
   });
 
@@ -567,7 +595,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
 
     expect(result.code).toBe(1);
     expect(syncs).toBe(1);
-    expect(writeRequests).toBe(0);
+    expect(requestCount).toBe(0);
     expect(updateBodies).toHaveLength(0);
     expect(readFileSync(privPath).equals(oldSeed)).toBe(true);
     expect(stagedOf(keysDir)).toEqual([]);
@@ -592,7 +620,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
 
     expect(result.code).toBe(1);
     expect(syncs).toBe(1);
-    expect(writeRequests).toBe(0);
+    expect(requestCount).toBe(0);
     expect(updateBodies).toHaveLength(0);
     expect(existsSync(privPath)).toBe(false);
     expect(result.stderr).toContain(`flair could not sync parent directory ${fs.realpathSync(tmpDir)}`);
@@ -781,7 +809,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(result.stderr).toContain("is a symlink");
     expect(readFileSync(target).equals(pair.seed)).toBe(true);
     expect(stagedOf(keysDir).length).toBe(0);
-    expect(writeRequests).toBe(0);
+    expect(requestCount).toBe(0);
   });
   it("refuses the backup name selected by a fixed UTC clock", async () => {
     const oldSeed = seedCurrentKey();
@@ -936,7 +964,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(result.stderr).toContain("is a symlink");
     expect(readFileSync(privPath).equals(oldSeed)).toBe(true);
     expect(readdirSync(realKeysDir)).toEqual([`${id}.key`]);
-    expect(writeRequests).toBe(0);
+    expect(requestCount).toBe(0);
   });
 
   it.skipIf(process.platform === "win32")("refuses a keys directory under an ancestor another user can change before the lock and the backup", async () => {
@@ -956,7 +984,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(backupsOf(keysDir, id)).toEqual([]);
     expect(existsSync(join(keysDir, `${id}.rotate-key.lock`))).toBe(false);
     expect(readdirSync(keysDir)).toEqual([`${id}.key`]);
-    expect(writeRequests).toBe(0);
+    expect(requestCount).toBe(0);
   });
 
   it("refuses a non-regular current key before a request", async () => {
@@ -966,7 +994,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(result.stderr).toContain("not a regular file");
     expect(statSync(privPath).isDirectory()).toBe(true);
     expect(stagedOf(keysDir)).toEqual([]);
-    expect(writeRequests).toBe(0);
+    expect(requestCount).toBe(0);
   });
 
   it("refuses a foreign owner from the opened descriptor before a request", async () => {
@@ -984,7 +1012,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(result.stderr).toContain("owned by another user");
     expect(readFileSync(privPath).equals(oldSeed)).toBe(true);
     expect(stagedOf(keysDir)).toEqual([]);
-    expect(writeRequests).toBe(0);
+    expect(requestCount).toBe(0);
   });
 
   it("releases the lock when the update fails and the process exits 1, so the next rotation succeeds", async () => {
@@ -1048,7 +1076,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(readFileSync(privPath).equals(oldSeed)).toBe(true);
     expect(stagedOf(keysDir)).toEqual([]);
     expect(backupsOf(keysDir, id)).toEqual([]);
-    expect(writeRequests).toBe(0);
+    expect(requestCount).toBe(0);
     // A leftover lock is never reclaimed.
     expect(existsSync(lockPath)).toBe(true);
   }, 20_000);
@@ -1066,7 +1094,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(result.stderr).toContain("an existing lock");
     expect(result.stderr).toContain(lockPath);
     expect(keyRead).toBe(false);
-    expect(writeRequests).toBe(0);
+    expect(requestCount).toBe(0);
     expect(readFileSync(privPath).equals(oldSeed)).toBe(true);
     expect(stagedOf(keysDir)).toEqual([]);
     expect(backupsOf(keysDir, id)).toEqual([]);

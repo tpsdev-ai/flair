@@ -1,5 +1,1 @@
-- **Principal writes refuse a stored kind that may not act.** `flair principal promote`,
-  `flair principal add` and `flair agent rotate-key` read the target row first and
-  refuse, before any key, backup or write, when its stored kind is not `agent` or
-  `human`; `POST /AgentKeyRegister` refuses the same rows with the principal
-  policy's 403 before consuming a pending key.
+- **Principal writes refuse a stored kind that may not act.** `principal promote`, `principal add` and `agent rotate-key` check the stored Agent kind before updating the tier or generating a new key. An omitted kind, `agent` and `human` pass this check. `surface` is refused with `surface_principal_dormant`. Other present values, including null, are refused with `principal_policy_invalid`. An unreadable initial Agent lookup stops the command. For otherwise eligible local, active, pending rows, `POST /AgentKeyRegister` returns the corresponding 403 before staging registration.

@@ -409,7 +409,7 @@ export async function readStoredAgentRow(args: {
     return { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
   }
   const rows = Array.isArray(data) ? data : Array.isArray((data as any)?.results) ? (data as any).results : null;
-  if (rows === null) return { state: "unreadable", reason: "the read answered 200 with no row list" };
+  if (rows === null) return { state: "unreadable", reason: `the read answered ${res.status} with no row list` };
   if (rows.length === 0) return { state: "absent" };
   const row = rows[0];
   if (row === null || typeof row !== "object" || Array.isArray(row) || (row as { id?: unknown }).id !== args.id) {
