@@ -1,0 +1,1 @@
+- **`flair mcp` shows an issuer without its userinfo, query or fragment.** The enable refusal names the parts that make a value invalid, and grant and revoke show only its origin.

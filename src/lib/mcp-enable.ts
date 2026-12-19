@@ -211,6 +211,60 @@ export function checkLocalOriginRefusal(url: string):
   return { refused: false };
 }
 
+/** Show only the origin of an issuer value: scheme, host and port. The
+ *  display is built without interpolating the raw input, so its userinfo,
+ *  path, query and fragment cannot appear in it. Parsed components can match
+ *  input text. Use the placeholder for a non-string, a parse error or an
+ *  empty hostname. */
+export function showIssuerOrigin(value: unknown): string {
+  if (typeof value !== "string") return "<unparseable value>";
+  try {
+    const u = new URL(value);
+    if (!u.hostname) return "<unparseable value>";
+    return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ""}`;
+  } catch {
+    return "<unparseable value>";
+  }
+}
+
+/** Name the parts of an issuer value that keep it from being an origin, in the
+ *  order the refusal lists them, without showing any of them. */
+function issuerInvalidParts(issuer: string): string[] {
+  let u: URL;
+  try {
+    u = new URL(issuer);
+  } catch {
+    return [];
+  }
+  const parts: string[] = [];
+  if (u.protocol !== "http:" && u.protocol !== "https:") parts[parts.length] = "a non-http(s) scheme";
+  if (u.username || u.password) parts[parts.length] = "userinfo";
+  if (u.pathname.replace(/\/$/, "") !== "") parts[parts.length] = "a path";
+  if (u.search !== "") parts[parts.length] = "a query";
+  if (u.hash !== "") parts[parts.length] = "a fragment";
+  return parts;
+}
+
+function joinIssuerParts(parts: string[]): string {
+  if (parts.length <= 1) return parts.join("");
+  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
+/** Show a URL built from an issuer. A value that carries userinfo, a query or a
+ *  fragment is shown at its origin only; any other value is shown as it is, so
+ *  a legitimate token endpoint keeps its path. */
+function showIssuerUrl(value: unknown): string {
+  if (typeof value !== "string") return "<unparseable value>";
+  let u: URL;
+  try {
+    u = new URL(value);
+  } catch {
+    return "<unparseable value>";
+  }
+  if (u.username || u.password || u.search || u.hash) return showIssuerOrigin(u.href);
+  return value;
+}
+
 export function issuerOriginRefusal(issuer: string): string | null {
   let valid = false;
   try {
@@ -221,8 +275,10 @@ export function issuerOriginRefusal(issuer: string): string | null {
     valid = false;
   }
   if (valid) return null;
+  const parts = issuerInvalidParts(issuer);
+  const withParts = parts.length === 0 ? "" : ` with ${joinIssuerParts(parts)}`;
   return (
-    `--issuer must be an absolute http(s) origin with no path (got: ${JSON.stringify(issuer)}); ` +
+    `--issuer must be an absolute http(s) origin with no path (got ${showIssuerOrigin(issuer)}${withParts}); ` +
     `set it to the instance's public origin, e.g. https://flair.example.com. Nothing was changed.`
   );
 }
@@ -1220,14 +1276,7 @@ const IDENTITY_MAPPING_TARGET_FORMS =
  *  userinfo, path, query and fragment. Parsed components can match input text.
  *  Use the placeholder for a non-string, a parse error or an empty hostname. */
 function showOpsTarget(value: unknown): string {
-  if (typeof value !== "string") return "<unparseable value>";
-  try {
-    const u = new URL(value);
-    if (!u.hostname) return "<unparseable value>";
-    return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ""}`;
-  } catch {
-    return "<unparseable value>";
-  }
+  return showIssuerOrigin(value);
 }
 
 /** A URL string is accepted only when parsing leaves its origin spelling
@@ -2141,6 +2190,11 @@ async function fetchOAuthMetadata(
   deps: { fetchImpl?: typeof fetch; redirect?: RequestRedirect } = {},
 ): Promise<{ ok: true; url: string; status: number; body: any } | { ok: false; detail: string; unreachable?: true; status?: number }> {
   const url = `${origin.replace(/\/+$/, "")}/.well-known/oauth-authorization-server`;
+  // Displayed form: the origin this URL was derived from plus the fixed path, so
+  // an unvalidated issuer's userinfo, path, query and fragment are not echoed.
+  const shownOrigin = showIssuerOrigin(origin);
+  const shownUrl =
+    shownOrigin === "<unparseable value>" ? shownOrigin : `${shownOrigin}/.well-known/oauth-authorization-server`;
   const fetchImpl = deps.fetchImpl ?? fetch;
   let res: Response;
   try {
@@ -2149,18 +2203,18 @@ async function fetchOAuthMetadata(
       ...(deps.redirect ? { redirect: deps.redirect } : {}),
     });
   } catch (err: any) {
-    return { ok: false, unreachable: true, detail: `could not reach ${url}: ${err?.message ?? err}` };
+    return { ok: false, unreachable: true, detail: `could not reach ${shownUrl}: ${err?.message ?? err}` };
   }
   if (deps.redirect === "manual" && (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400))) {
     return { ok: false, status: res.status, detail: "--instance answered with a redirect; point --instance at the instance itself." };
   }
   if (!res.ok) {
-    return { ok: false, status: res.status, detail: `${url} returned HTTP ${res.status} — is FLAIR_MCP_OAUTH actually set on the restarted instance?` };
+    return { ok: false, status: res.status, detail: `${shownUrl} returned HTTP ${res.status} — is FLAIR_MCP_OAUTH actually set on the restarted instance?` };
   }
   try {
-    return { ok: true, url, status: res.status, body: await res.json() };
+    return { ok: true, url: shownUrl, status: res.status, body: await res.json() };
   } catch {
-    return { ok: false, status: res.status, detail: `${url} did not return JSON` };
+    return { ok: false, status: res.status, detail: `${shownUrl} did not return JSON` };
   }
 }
 
@@ -2194,12 +2248,12 @@ async function verifyTargetIssuer(
   deps: { fetchImpl?: typeof fetch } = {},
 ): Promise<{ ok: boolean; detail: string }> {
   const target = await fetchOAuthMetadata(instance, { ...deps, redirect: "manual" });
-  const remedy = `Check the OAuth authorization-server metadata served by --instance (${instance}), make sure the target's FLAIR_MCP_ISSUER is ${issuer}, then re-run \`flair mcp enable\`.`;
+  const remedy = `Check the OAuth authorization-server metadata served by --instance (${instance}), make sure the target's FLAIR_MCP_ISSUER is ${showIssuerOrigin(issuer)}, then re-run \`flair mcp enable\`.`;
   if (target.ok === false) return { ok: false, detail: `Cannot confirm the target's configured issuer: ${target.detail} ${remedy}` };
   if (target.body?.issuer !== issuer) {
     const actual = target.body?.issuer;
     const found = typeof actual === "string" ? `names issuer=${JSON.stringify(actual)}` : `has no string issuer (got ${JSON.stringify(actual)})`;
-    return { ok: false, detail: `The target's own metadata at ${target.url} ${found}; expected ${issuer}. ${remedy}` };
+    return { ok: false, detail: `The target's own metadata at ${target.url} ${found}; expected ${showIssuerOrigin(issuer)}. ${remedy}` };
   }
   if (target.body?.token_endpoint !== mcpTokenEndpoint(issuer)) {
     return {
@@ -2207,7 +2261,7 @@ async function verifyTargetIssuer(
       detail: `The target's metadata at ${target.url} has token_endpoint=${JSON.stringify(target.body?.token_endpoint)}, not the MCP authorization server's token endpoint. Check FLAIR_MCP_OAUTH and the @harperfast/oauth component on the target, then re-run \`flair mcp enable\`.`,
     };
   }
-  return { ok: true, detail: `Issuer ${issuer} matched the target's own OAuth authorization-server metadata at ${target.url}` };
+  return { ok: true, detail: `Issuer ${showIssuerOrigin(issuer)} matched the target's own OAuth authorization-server metadata at ${target.url}` };
 }
 
 // ─── The discovery discriminator (flair#2283) ─────────────────────────────────
@@ -2326,22 +2380,22 @@ export async function discriminateMcpOAuthDiscovery(
     return {
       ...common,
       state: "plugin-live",
-      detail: `${read.url} advertises token_endpoint=${JSON.stringify(tokenEndpoint)}, the MCP token endpoint of the caller-known issuer ${JSON.stringify(bound)}`,
+      detail: `${read.url} advertises token_endpoint=${JSON.stringify(showIssuerUrl(tokenEndpoint))}, the MCP token endpoint of the caller-known issuer ${JSON.stringify(showIssuerOrigin(bound))}`,
     };
   }
   if (owner === "flair-own") {
     return {
       ...common,
       state: "plugin-absent",
-      detail: `${read.url} advertises token_endpoint=${JSON.stringify(tokenEndpoint)}, flair's own authorization server for the caller-known issuer ${JSON.stringify(bound)}`,
+      detail: `${read.url} advertises token_endpoint=${JSON.stringify(showIssuerUrl(tokenEndpoint))}, flair's own authorization server for the caller-known issuer ${JSON.stringify(showIssuerOrigin(bound))}`,
     };
   }
   const named =
     docIssuer === undefined
       ? "the document names no issuer"
       : candidates.includes(docIssuer)
-        ? `the document names issuer=${JSON.stringify(body?.issuer)}, whose token endpoint ${JSON.stringify(tokenEndpoint)} is neither authorization server`
-        : `the document names issuer=${JSON.stringify(body?.issuer)}, which is not an issuer this caller knows (known: ${candidates.map((c) => JSON.stringify(c)).join(", ")})`;
+        ? `the document names issuer=${JSON.stringify(body?.issuer)}, whose token endpoint ${JSON.stringify(showIssuerUrl(tokenEndpoint))} is neither authorization server`
+        : `the document names issuer=${JSON.stringify(body?.issuer)}, which is not an issuer this caller knows (known: ${candidates.map((c) => JSON.stringify(showIssuerOrigin(c))).join(", ")})`;
   return {
     ...common,
     state: "unrecognized",
@@ -2352,7 +2406,7 @@ export async function discriminateMcpOAuthDiscovery(
 /** The detail `flair mcp enable`'s self-verify prints for a `plugin-absent` observation. */
 function mcpAbsentDetail(url: string, tokenEndpoint: unknown): string {
   return (
-    `${url} advertises flair's own token endpoint (token_endpoint=${tokenEndpoint}). ` +
+    `${url} advertises flair's own token endpoint (token_endpoint=${showIssuerUrl(tokenEndpoint)}). ` +
     `Is FLAIR_MCP_OAUTH actually set on the restarted instance, and is the '@harperfast/oauth' ` +
     `component declared in its config.yaml?`
   );
@@ -2528,6 +2582,9 @@ export async function selfVerifyMcpMetadata(
   // (mcpTokenEndpoint). The flair's-own-server and CIMD checks above run
   // first, so those cases keep their specific remedies.
   if (body.token_endpoint !== mcpTokenEndpoint(normalizedIssuer)) {
+    const shownIssuer = showIssuerOrigin(normalizedIssuer);
+    const shownTokenEndpoint =
+      shownIssuer === "<unparseable value>" ? shownIssuer : `${shownIssuer}/oauth/mcp/token`;
     return {
       ok: false,
       issuer: body.issuer,
@@ -2535,9 +2592,9 @@ export async function selfVerifyMcpMetadata(
       tokenEndpoint: body.token_endpoint,
       cimdSupported: true,
       detail:
-        `Found token_endpoint=${JSON.stringify(body.token_endpoint)} in ${url}, not the MCP authorization server's ` +
-        `expected token_endpoint=${mcpTokenEndpoint(normalizedIssuer)}. This metadata cannot verify the MCP endpoint. ` +
-        `Check the public OAuth authorization-server metadata or proxy for ${normalizedIssuer}, then re-run \`flair mcp enable\`.`,
+        `Found token_endpoint=${JSON.stringify(showIssuerUrl(body.token_endpoint))} in ${url}, not the MCP authorization server's ` +
+        `expected token_endpoint=${shownTokenEndpoint}. This metadata cannot verify the MCP endpoint. ` +
+        `Check the public OAuth authorization-server metadata or proxy for ${shownIssuer}, then re-run \`flair mcp enable\`.`,
     };
   }
 
@@ -2825,7 +2882,7 @@ export async function enableMcp(params: EnableMcpParams, deps: EnableMcpDeps = {
     push(false, localCheck.message);
     return { ok: false, dryRun, refused: { reason: localCheck.reason, message: localCheck.message }, steps, failedStep: "local-origin-check" };
   }
-  push(true, `${issuer}: URL parsed; hostname/IP-literal check passed (no DNS lookup)`);
+  push(true, `${showIssuerOrigin(issuer)}: URL parsed; hostname/IP-literal check passed (no DNS lookup)`);
 
   const idpProvider = params.idpProvider ?? "github";
   const principal = params.principal ?? "self";
@@ -2861,7 +2918,7 @@ export async function enableMcp(params: EnableMcpParams, deps: EnableMcpDeps = {
       push(false, issuerIssue);
       return { ok: false, dryRun, refused: { message: issuerIssue }, steps, failedStep: "issuer-origin-check" };
     }
-    push(true, `issuer ${issuer} is an absolute http(s) origin`);
+    push(true, `issuer ${showIssuerOrigin(issuer)} is an absolute http(s) origin`);
     if (!dryRun && !fabricTarget && !isLoopbackUrl(params.instance)) {
       currentStep = "target-shape-check";
       const message =
@@ -3542,7 +3599,7 @@ export async function refreshMcpOAuthFlag(
     currentStep = "self-verify";
     const observation = await discriminateMcpOAuthDiscovery(issuer, { fetchImpl: deps.fetchImpl, expectedIssuers: [issuer] });
     if (observation.state !== "plugin-live") {
-      push(false, `refused: the public document at ${issuer} did not confirm the MCP authorization server for the verified issuer ${issuer} — ${observation.detail}`);
+      push(false, `refused: the public document at ${showIssuerOrigin(issuer)} did not confirm the MCP authorization server for the verified issuer ${showIssuerOrigin(issuer)} — ${observation.detail}`);
       return { ok: false, dryRun, steps, failedStep: "self-verify" };
     }
     push(true, observation.detail);

@@ -47,6 +47,7 @@ import {
   fabricLoopbackRefusal,
   targetOriginRefusal,
   selfVerifyMcpMetadata,
+  showIssuerOrigin,
   cimdAllowedHostsFromFlag,
   claudeAiExcludedNote,
   type EnableMcpResult,
@@ -1041,7 +1042,7 @@ export function register(program: Command): void {
       // instance legitimately can't satisfy).
       const gate = await selfVerifyMcpMetadata(issuer);
       if (!gate.ok) {
-        console.error(`Error: the /mcp OAuth surface isn't answering at ${issuer} (${gate.detail}). Run \`flair mcp enable\` first.`);
+        console.error(`Error: the /mcp OAuth surface isn't answering at ${showIssuerOrigin(issuer)} (${gate.detail}). Run \`flair mcp enable\` first.`);
         process.exit(1);
       }
 
@@ -1112,7 +1113,7 @@ export function register(program: Command): void {
         console.log(`\n${render.wrap(render.c.bold, `✅ Machine client '${name}' granted`)}\n`);
         console.log(render.kv("client_id", entry.clientId));
         console.log(render.kv("key file", render.wrap(render.c.dim, entry.keyFile)));
-        console.log(render.kv("issuer", entry.issuer));
+        console.log(render.kv("issuer", showIssuerOrigin(entry.issuer)));
         console.log(`\n${render.wrap(render.c.dim, "Ready-to-paste MCP config (references the key file, never inline key material):")}\n`);
         console.log(render.asJSON(config));
         console.log("");
@@ -1144,7 +1145,7 @@ export function register(program: Command): void {
       // Workflow gate — see the matching comment on `grant` above.
       const gate = await selfVerifyMcpMetadata(issuer);
       if (!gate.ok) {
-        console.error(`Error: the /mcp OAuth surface isn't answering at ${issuer} (${gate.detail}). Run \`flair mcp enable\` first.`);
+        console.error(`Error: the /mcp OAuth surface isn't answering at ${showIssuerOrigin(issuer)} (${gate.detail}). Run \`flair mcp enable\` first.`);
         process.exit(1);
       }
 
