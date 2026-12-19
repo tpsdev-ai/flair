@@ -371,7 +371,7 @@ describe("fixThreadsDebug", () => {
     }
   });
 
-  test("refuses with write-failed and leaves newer file unchanged when target changes after first read (#3357)", () => {
+  test("refuses with write-failed after an in-place edit during temp creation (#3357)", () => {
     const { dir, file } = fixture("threads:\n  debug: true\n");
     const newer = "threads:\n  debug: true\n  workers: 4\n";
     let replaced = false;
@@ -390,6 +390,59 @@ describe("fixThreadsDebug", () => {
     expect(fix.error).toBe("write-failed");
     expect(readFileSync(file, "utf-8")).toBe(newer);
     if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o640);
+    const leftover = readdirSync(dir).filter((name) => name.startsWith(".harper-config.yaml.tmp-"));
+    expect(leftover).toEqual([]);
+  });
+
+  test.skipIf(process.platform === "win32")("refuses when permissions change during the initial read (#3357)", () => {
+    const { dir, file } = fixture("threads:\n  debug: true\n");
+    chmodSync(file, 0o644);
+    const duringRead = "threads:\n  debug: true\n# marker\n";
+    let openCalls = 0;
+    setThreadsDebugFsForTests({
+      readConfigText: (fd) => {
+        chmodSync(file, 0o600);
+        writeFileSync(file, duringRead, "utf-8");
+        return readFileSync(fd, "utf-8");
+      },
+      openSync: (path, flags, mode) => {
+        openCalls += 1;
+        return openSync(path, flags, mode);
+      },
+    });
+    const fix = fixThreadsDebug(dir);
+    expect(fix.changed).toBe(false);
+    expect(fix.error).toBe("write-failed");
+    expect(readFileSync(file, "utf-8")).toBe(duringRead);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(openCalls).toBe(0);
+  });
+
+  test.skipIf(process.platform === "win32")("keeps 0600 staging permissions when the path is replaced during the read (#3357)", () => {
+    const original = "threads:\n  debug: true\n# marker\n";
+    const replacement = "threads:\n  debug: true\n";
+    const { dir, file } = fixture(original);
+    chmodSync(file, 0o600);
+    const replacementFile = join(dir, "replacement.yaml");
+    writeFileSync(replacementFile, replacement, "utf-8");
+    chmodSync(replacementFile, 0o644);
+    const stagedModes: number[] = [];
+    setThreadsDebugFsForTests({
+      readConfigText: (fd) => {
+        renameSync(replacementFile, file);
+        return readFileSync(fd, "utf-8");
+      },
+      fchmodSync: (fd, mode) => {
+        stagedModes.push(mode & 0o777);
+        fchmodSync(fd, mode);
+      },
+    });
+    const fix = fixThreadsDebug(dir);
+    expect(stagedModes).toEqual([0o600]);
+    expect(fix.changed).toBe(false);
+    expect(fix.error).toBe("write-failed");
+    expect(readFileSync(file, "utf-8")).toBe(replacement);
+    expect(statSync(file).mode & 0o777).toBe(0o644);
     const leftover = readdirSync(dir).filter((name) => name.startsWith(".harper-config.yaml.tmp-"));
     expect(leftover).toEqual([]);
   });

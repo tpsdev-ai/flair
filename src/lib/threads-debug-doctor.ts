@@ -62,18 +62,24 @@ function describeValue(value: unknown): string {
 
 type ParsedConfigRead =
   | { kind: "unreadable"; reason: string }
-  | { kind: "ok"; config: Record<string, unknown>; text: string; stat: Stats };
+  | { kind: "ok"; config: Record<string, unknown>; text: string; stat: Stats; metadataChangedDuringRead: boolean };
 
-/** Read and parse `dataDir`'s Harper configuration, keeping the raw mapping and open-fd stat. */
+/** Read and parse `dataDir`'s Harper configuration, keeping the raw mapping. */
 function parseThreadsDebugConfig(dataDir: string): ParsedConfigRead {
   const path = threadsDebugConfigPath(dataDir);
   let text: string;
   let stat: Stats;
+  let metadataChangedDuringRead = false;
   try {
     const readFd = openSync(path, "r");
     try {
       stat = fstatSync(readFd);
-      text = readFileSync(readFd, "utf-8");
+      text = fsOps.readConfigText(readFd);
+      const postReadStat = fstatSync(readFd);
+      metadataChangedDuringRead =
+        postReadStat.mode !== stat.mode ||
+        postReadStat.uid !== stat.uid ||
+        postReadStat.gid !== stat.gid;
     } finally {
       closeSync(readFd);
     }
@@ -89,7 +95,7 @@ function parseThreadsDebugConfig(dataDir: string): ParsedConfigRead {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { kind: "unreadable", reason: `${path} did not parse to a configuration object` };
   }
-  return { kind: "ok", config: parsed as Record<string, unknown>, text, stat };
+  return { kind: "ok", config: parsed as Record<string, unknown>, text, stat, metadataChangedDuringRead };
 }
 
 /** Read the saved `threads.debug` from `dataDir`'s Harper configuration. */
@@ -222,6 +228,7 @@ function ownerLabelForUid(uid: number): string {
 }
 
 export interface ThreadsDebugFsOps {
+  readConfigText: (fd: number) => string;
   openSync: typeof openSync;
   fchownSync: typeof fchownSync;
   fstatSync: typeof fstatSync;
@@ -234,6 +241,7 @@ export interface ThreadsDebugFsOps {
 }
 
 const defaultFsOps: ThreadsDebugFsOps = {
+  readConfigText: (fd) => readFileSync(fd, "utf-8"),
   openSync,
   fchownSync,
   fstatSync,
@@ -247,7 +255,7 @@ const defaultFsOps: ThreadsDebugFsOps = {
 
 let fsOps: ThreadsDebugFsOps = defaultFsOps;
 
-/** @internal Test hook to override filesystem write operations for group/ownership tests. */
+/** @internal Test hook to override filesystem operations. */
 export function setThreadsDebugFsForTests(overrides: Partial<ThreadsDebugFsOps> | null): void {
   fsOps = overrides ? { ...defaultFsOps, ...overrides } : defaultFsOps;
 }
@@ -294,6 +302,9 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
       : undefined;
   if (reparsedSpelling) {
     return { changed: false, path, message: spellingDetail(path, reparsedSpelling), error: "not-located" };
+  }
+  if (parsed.metadataChangedDuringRead) {
+    return { changed: false, path, message: `${path} could not be written`, error: "write-failed" };
   }
   let targetPath: string;
   const targetStat = parsed.stat;
