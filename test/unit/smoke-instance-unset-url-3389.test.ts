@@ -29,7 +29,6 @@ describe("flair#3389 — smoke helper refuses to fall back to the default port w
   });
 
   test.each([
-    ["backslash", "http://flair.test\\:19926"],
     ["username-only credentials", "http://admin@127.0.0.1:19926"],
     ["password-only credentials", "http://:pw@127.0.0.1:19926"],
     ["non-loopback host", "https://flair.test:19926"],
@@ -42,6 +41,18 @@ describe("flair#3389 — smoke helper refuses to fall back to the default port w
     }) as unknown as typeof fetch;
 
     await expect(resolveFlairInstance({ fetchImpl })).rejects.toThrow(/FLAIR_TEST_URL/);
+    expect(requests).toBe(0);
+  });
+
+  test("stops before any request when FLAIR_TEST_URL contains a backslash", async () => {
+    process.env.FLAIR_TEST_URL = "http://127.0.0.1:19926/path\\probe";
+    let requests = 0;
+    const fetchImpl = (async () => {
+      requests += 1;
+      throw new Error("unexpected network request");
+    }) as unknown as typeof fetch;
+
+    await expect(resolveFlairInstance({ fetchImpl })).rejects.toThrow(/must not contain a backslash/);
     expect(requests).toBe(0);
   });
 
