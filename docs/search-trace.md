@@ -117,10 +117,11 @@ only a pending entry, a completed row whose sync failed, or an incomplete final
 row. The `completed` entry is synced; the removal it records is not, so after a
 host crash a `completed` entry can sit beside a trace directory that is still
 present. Rerun the script to remove it. A run interrupted during removal keeps
-its `pending` entry without a completion; the next run starts a new `runId` and
-counts the files that remain. The journal holds counts, the schema versions
-and build commits selected from trace records, cap observations and an observed
-reason (`cap`, `total` or `unknown`). It excludes query text, query hashes (`qh`), search, agent and
+its `pending` entry without a completion; while the trace directory is present
+the next run does not reconcile it and performs a normal deletion. The journal
+holds counts, the schema versions and build commits selected from trace
+records, cap observations and an observed reason (`cap`, `total` or
+`unknown`). It excludes query text, query hashes (`qh`), search, agent and
 result ids and key bytes from the fields it writes from trace records. It does
 hold the run's own `runId`, and recovery copies that field. Existing rows are
 not rewritten. `cap` and `total` are observations;
