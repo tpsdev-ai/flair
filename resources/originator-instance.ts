@@ -269,6 +269,8 @@ export async function resolveStoredRow(
   content: unknown,
   getUrlBound: () => unknown,
   context?: any,
+  /** Test-only: when it returns true, the read fails as a thrown read does. */
+  readFault?: () => boolean,
 ): Promise<{ row: Record<string, any> | null; denial?: Response }> {
   const targetId = urlTargetId(resource);
   const bodyId = isPlainObject(content) && content.id != null ? content.id : undefined;
@@ -282,6 +284,7 @@ export async function resolveStoredRow(
   if (id == null) return { row: null };
 
   try {
+    if (readFault?.()) throw new Error("injected stored-row read failure");
     const table = (databases as any).flair?.[tableName];
     if (table && typeof table.get === "function") {
       const row = await table.get(id, context ?? (resource as any)?.getContext?.());

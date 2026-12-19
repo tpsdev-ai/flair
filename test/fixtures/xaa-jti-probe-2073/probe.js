@@ -36,7 +36,7 @@ const FORBIDDEN_PORTS = new Set([9925, 9926]);
 const log = (...a) => console.log(`[xaa-jti-probe-2073 w${idx}/${cnt} t${threadId}]`, ...a);
 const write = (name, obj) => {
   mkdirSync(OUT, { recursive: true });
-  writeFileSync(join(OUT, name), JSON.stringify(obj, null, 1));
+  writeFileSync(join(OUT, name), JSON.stringify({ ...obj, probePid: process.pid }, null, 1));
 };
 
 function replayTable() {

@@ -812,6 +812,35 @@ describe("flair#3232 — doctor --fix proves the environment credential through 
     },
     60_000,
   );
+
+  async function assertPeerReadHttpRefusesRepair(status: 403 | 503, expectedPhrase: string): Promise<void> {
+    const plistBytes = passFilePlist(fx.label);
+    writeFileSync(fx.plistPath, plistBytes);
+    const pid = await startDirectStub({ STUB_OPS_STATUS: String(status) });
+    rmSync(join(fx.home, ".flair", "admin-pass"));
+    const { result } = await drive("repair", { dataDir: fx.dataDir, port: fx.port }, { FLAIR_ADMIN_PASS: ADMIN_PASS });
+    expect(result).toMatchObject({ kind: "refused", reason: "missing-credential" });
+    expect(result.detail).toContain(`HTTP ${status}`);
+    expect(result.detail).toContain(expectedPhrase);
+    expect(existsSync(join(fx.home, ".flair", "admin-pass"))).toBe(false);
+    expect(alive(pid)).toBe(true);
+    expect(hdbPid()).toBe(pid);
+    expect(signals()).toBe("");
+    expect(readFileSync(fx.plistPath, "utf-8")).toBe(plistBytes);
+    expect(mutatingCalls()).toEqual([]);
+  }
+
+  test.skipIf(!isDarwin)(
+    "same-process listeners returning HTTP 403 on /FederationPeers: repair is refused; no pass file, no stop, and plist stays byte-identical",
+    () => assertPeerReadHttpRefusesRepair(403, "rejected"),
+    60_000,
+  );
+
+  test.skipIf(!isDarwin)(
+    "same-process listeners returning HTTP 503 on /FederationPeers: repair is refused; no pass file, no stop, and plist stays byte-identical",
+    () => assertPeerReadHttpRefusesRepair(503, "could not be completed"),
+    60_000,
+  );
 });
 
 // ─── init: registerInitLaunchdService ─────────────────────────────────────

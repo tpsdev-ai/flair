@@ -941,19 +941,42 @@ describe("supersede transaction (write-new-before-close-old fix)", () => {
 describe("flair#2307: a supersede authorizes, stores and closes one target", () => {
   const SUCCESSOR = "Successor text for the canonical target, long enough for the gate.";
 
-  for (const reference of ["sup-own.agentId", "sup-own%2EagentId"]) {
+  for (const [reference, resolved, rawRowId] of [
+    ["sup-own", "sup-own", undefined],
+    ["sup-own%2Eunknown", "sup-own.unknown", "sup-own%2Eunknown"],
+  ] as const) {
     it(`a reference written as ${JSON.stringify(reference)} stores and closes the row it was authorized against`, async () => {
-      memoryStore.set("sup-own", { id: "sup-own", agentId: "agent-1", content: "Own row, long enough for the gate." });
-      memoryStore.set(reference, { id: reference, agentId: "agent-other", content: "Another agent's row, long enough for the gate." });
+      memoryStore.set(resolved, { id: resolved, agentId: "agent-1", content: "Own row, long enough for the gate." });
+      if (rawRowId) memoryStore.set(rawRowId, { id: rawRowId, agentId: "agent-other", content: "Another agent's row, long enough for the gate." });
 
       const res: any = await makeMemory(agentCtx("agent-1")).post({ agentId: "agent-1", content: SUCCESSOR, supersedes: reference });
 
       expect(res instanceof Response).toBe(false);
-      expect(memoryStore.get(res.id).supersedes).toBe("sup-own");
-      expect(memoryStore.get("sup-own").validTo).toBeDefined();
-      expect(memoryStore.get(reference).validTo).toBeUndefined(); // assertion: the other agent's row is not closed
+      expect(memoryStore.get(res.id).supersedes).toBe(resolved);
+      expect(memoryStore.get(resolved).validTo).toBeDefined();
+      if (rawRowId) expect(memoryStore.get(rawRowId).validTo).toBeUndefined(); // the raw key differs, so its row is not closed
     });
   }
+
+  it("an allowed encoded reference is decoded once, not twice", async () => {
+    const literal = "sup-once%41";
+    memoryStore.set(literal, { id: literal, agentId: "agent-1", content: "Own row, long enough for the gate." });
+    const res: any = await makeMemory(agentCtx("agent-1")).post({ agentId: "agent-1", content: SUCCESSOR, supersedes: "sup-once%2541" });
+    expect(res instanceof Response).toBe(false);
+    expect(memoryStore.get(res.id).supersedes).toBe(literal);
+    expect(memoryStore.get(literal).validTo).toBeDefined();
+  });
+
+  it("a PUT resolves the reference once, not again inside the verb body", async () => {
+    const literal = "sup-put%41";
+    memoryStore.set(literal, { id: literal, agentId: "agent-1", content: "Own row, long enough for the gate." });
+    const res: any = await makeMemory(agentCtx("agent-1")).put({
+      id: "sup-put-once", agentId: "agent-1", content: SUCCESSOR, supersedes: "sup-put%2541",
+    });
+    expect(res instanceof Response).toBe(false);
+    expect(memoryStore.get("sup-put-once").supersedes).toBe(literal);
+    expect(memoryStore.get(literal).validTo).toBeDefined();
+  });
 
   for (const failingRead of [1, 2]) {
     it(`a failed target read (read #${failingRead}) refuses the write with supersedes_target_unreadable and writes nothing`, async () => {

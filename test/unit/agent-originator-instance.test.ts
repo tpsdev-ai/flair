@@ -212,7 +212,9 @@ describe("flair#1965 r2 — Agent PUT resolves the URL-bound target; PATCH creat
     agentStore.set("agent-real", { id: "agent-real", name: "Real", originatorInstanceId: "instance-B" });
     const a: any = makeAgent(agentCtx("agent-admin", true));
     a._targetId = "agent-real";
-    const res: any = await a.put({ id: "agent-decoy", name: "Decoy", originatorInstanceId: "instance-attacker" });
+    // The denial is thrown, so a transport that reads the promise sees a rejection.
+    const res: any = await a.put({ id: "agent-decoy", name: "Decoy", originatorInstanceId: "instance-attacker" })
+      .then(() => { throw new Error("the refused PUT was fulfilled"); }, (thrown: unknown) => thrown);
     expect(res instanceof Response).toBe(true);
     expect(res.status).toBe(400);
     expect(agentStore.get("agent-decoy")).toBeUndefined(); // nothing landed on the body id
@@ -248,9 +250,11 @@ describe("flair#1965 r2 — Agent PUT resolves the URL-bound target; PATCH creat
         return original.call(BaseAgent, id, ...rest);
       };
       const a: any = makeAgent(agentCtx("agent-admin", true));
-      const res: any = await a.put({ id: "agent-readfail", name: "X" });
+      const res: any = await a.put({ id: "agent-readfail", name: "X" })
+        .then(() => { throw new Error("the refused PUT was fulfilled"); }, (thrown: unknown) => thrown);
       expect(res instanceof Response).toBe(true);
       expect(res.status).toBe(500);
+      expect((await res.json()).error).toBe("stored_row_lookup_failed");
       expect(agentStore.get("agent-readfail")).toBeUndefined(); // nothing written
     } finally {
       (BaseAgent as any).get = original;

@@ -18,10 +18,13 @@
 // chosen worker over Harper's thread mesh.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
-import { componentWithReplayProbe, OAUTH_SINGLE_USE_PROBE, type ProbeComponent } from "../helpers/component-with-replay-probe";
+import {
+  componentWithReplayProbe,
+  OAUTH_SINGLE_USE_PROBE,
+  type ProbeComponent,
+  waitForProbeResult,
+} from "../helpers/component-with-replay-probe";
 
 const WORKERS = 2;
 // resources/OAuth.ts: OAUTH_SINGLE_USE_RETENTION_S.
@@ -33,21 +36,6 @@ const FORBIDDEN_PORTS = new Set([9925, 9926]);
 let harper: HarperInstance | undefined;
 let composed: ProbeComponent | undefined;
 let result: any;
-
-async function awaitProbe(inst: HarperInstance): Promise<any> {
-  const out = join(inst.installDir, OAUTH_SINGLE_USE_PROBE.out);
-  const deadline = Date.now() + PROBE_DEADLINE_MS;
-  while (Date.now() < deadline) {
-    if (existsSync(join(out, "fatal.json"))) {
-      throw new Error(`OAuth single-use probe failed: ${readFileSync(join(out, "fatal.json"), "utf8")}`);
-    }
-    if (existsSync(join(out, "done.json"))) return JSON.parse(readFileSync(join(out, "result.json"), "utf8"));
-    if (inst.process && inst.process.exitCode !== null) throw new Error(`Harper exited (${inst.process.exitCode}) before the probe finished`);
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  const tail = (inst.getLog?.() ?? "").split("\n").slice(-60).join("\n");
-  throw new Error(`OAuth single-use probe did not finish within ${PROBE_DEADLINE_MS / 1000}s. Harper log tail:\n${tail}`);
-}
 
 const CODE_USED = { ok: false, status: 400, error: "invalid_grant", description: "code already used" };
 const TOKEN_REVOKED = { ok: false, status: 400, error: "invalid_grant", description: "token revoked" };
@@ -64,7 +52,11 @@ describe(`OAuth single-use records are instance-shared across ${WORKERS} Harper 
       expect(new URL(u).hostname).toBe("127.0.0.1");
       expect(FORBIDDEN_PORTS.has(Number(new URL(u).port))).toBe(false);
     }
-    result = await awaitProbe(harper);
+    result = await waitForProbeResult(harper, {
+      out: OAUTH_SINGLE_USE_PROBE.out,
+      deadlineMs: PROBE_DEADLINE_MS,
+      label: "OAuth single-use probe",
+    });
     const histogram = (xs: unknown) =>
       Array.isArray(xs) ? xs.reduce((h: Record<number, number>, n: number) => ((h[n] = (h[n] ?? 0) + 1), h), {}) : xs;
     const failedSteps = Object.entries(result).filter(([, v]: [string, any]) => v && typeof v === "object" && "error" in v);

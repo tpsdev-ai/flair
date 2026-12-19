@@ -125,7 +125,7 @@ export const BRANCHES: Record<string, Branch> = {
     tests: [
       u("boundary:in-process-agent"), u("boundary:in-process-admin"), u("policy:in-process-unregistered"), u("policy:in-process-lookup-failed"),
       u("fault:resolver-annotated, resolver-harper-user (in-process and stream actions)"),
-      r("barrier:ws:session-recheck"), r("barrier:mqtt:table-subscribe-recheck"), r("fault:rest:resolver-annotated (a read and a guarded write)"),
+      r("barrier:mqtt:table-subscribe-recheck"), r("fault:rest:resolver-annotated (a read and a guarded write)"),
     ],
   },
   "resolver-harper-user": {
