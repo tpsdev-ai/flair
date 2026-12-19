@@ -114,9 +114,13 @@ Each normal deletion is recorded in `<dataDir>/search-trace-deletions.jsonl`,
 outside `search-trace/`: a `pending` entry before the first trace-child unlink,
 a `completed` entry after removal. A failed or interrupted completion can leave
 only a pending entry, a completed row whose sync failed, or an incomplete final
-row. The journal holds counts, the schema versions and build commits selected
-from trace records, cap observations and an observed reason (`cap`, `total` or
-`unknown`). It excludes query text, query hashes (`qh`), search, agent and
+row. The `completed` entry is synced; the removal it records is not, so after a
+host crash a `completed` entry can sit beside a trace directory that is still
+present. Rerun the script to remove it. A run interrupted during removal keeps
+its `pending` entry without a completion; the next run starts a new `runId` and
+counts the files that remain. The journal holds counts, the schema versions
+and build commits selected from trace records, cap observations and an observed
+reason (`cap`, `total` or `unknown`). It excludes query text, query hashes (`qh`), search, agent and
 result ids and key bytes from the fields it writes from trace records. It does
 hold the run's own `runId`, and recovery copies that field. Existing rows are
 not rewritten. `cap` and `total` are observations;
@@ -129,6 +133,10 @@ fields and then continues the normal path: an absent directory ends that run
 after the switch is removed. The completion's counts come from the first
 validated inventory, which can include files that arrived during the initial
 settling; files added after it and removed in later passes are not counted.
+Such a completion records that the trace directory was absent from this data
+directory when the run checked. In a data directory restored from one of
+Flair's snapshots, which leave the trace out, it is not evidence that the
+source trace was deleted.
 
 A journal validation or reconciliation failure before deletion can leave an
 existing switch in place: remove `<dataDir>/search-trace.on` if present, repair
