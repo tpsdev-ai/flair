@@ -22,6 +22,7 @@ import {
   planAgentHomeWrite,
   readAgentHomeRows,
   readStoredAgentHome,
+  readStoredAgentRow,
   resolveTargetInstanceId,
   runAgentHomeStamp,
   stampLeftoverLines,
@@ -453,6 +454,96 @@ describe("readStoredAgentHome — absent / found / unreadable are distinct", () 
     } finally {
       globalThis.fetch = orig;
     }
+  });
+});
+
+describe("readStoredAgentRow — the whole row, and an absent kind is eligible while null is not", () => {
+  const args = { opsUrl: "http://127.0.0.1:19925/", authHeader: "Basic x", id: "agent-a" };
+
+  async function readWith(row: unknown): Promise<{ body: any; read: Awaited<ReturnType<typeof readStoredAgentRow>> }> {
+    const orig = globalThis.fetch;
+    let body: any;
+    globalThis.fetch = (async (_url: any, opts: any) => {
+      body = JSON.parse(String(opts?.body));
+      return jsonResponse(row);
+    }) as any;
+    try {
+      const read = await readStoredAgentRow(args);
+      return { body, read };
+    } finally {
+      globalThis.fetch = orig;
+    }
+  }
+
+  test("asks for [\"*\"] so a missing kind stays absent, not null", async () => {
+    const { body, read } = await readWith([{ id: "agent-a", name: "agent-a" }]);
+    expect(body.get_attributes).toEqual(["*"]);
+    expect(read).toEqual({ state: "found", row: { id: "agent-a", name: "agent-a" }, kindRefusal: null });
+  });
+
+  test("an explicit null kind is refused principal_policy_invalid", async () => {
+    const { read } = await readWith([{ id: "agent-a", kind: null }]);
+    expect(read.state).toBe("found");
+    expect(read.state === "found" && read.kindRefusal).toBe("principal_policy_invalid");
+  });
+
+  test("a surface kind is refused surface_principal_dormant", async () => {
+    const { read } = await readWith([{ id: "agent-a", kind: "surface" }]);
+    expect(read.state).toBe("found");
+    expect(read.state === "found" && read.kindRefusal).toBe("surface_principal_dormant");
+  });
+
+  test("a row for another id is unreadable, never that row", async () => {
+    const { read } = await readWith([{ id: "agent-b", kind: "agent" }]);
+    expect(read.state).toBe("unreadable");
+  });
+
+  test("no row → absent", async () => {
+    const { read } = await readWith([]);
+    expect(read).toEqual({ state: "absent" });
+  });
+
+  async function readAnswering(answer: () => Response): Promise<Awaited<ReturnType<typeof readStoredAgentRow>>> {
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async () => answer()) as any;
+    try {
+      return await readStoredAgentRow(args);
+    } finally {
+      globalThis.fetch = orig;
+    }
+  }
+
+  test("a thrown fetch is unreadable", async () => {
+    const read = await readAnswering(() => { throw new TypeError("connect ECONNREFUSED"); });
+    expect(read.state).toBe("unreadable");
+  });
+
+  test("a non-OK status is unreadable", async () => {
+    const read = await readAnswering(() => jsonResponse({ error: "unavailable" }, 503));
+    expect(read.state).toBe("unreadable");
+    expect(read.state === "unreadable" && read.reason).toBe("HTTP 503");
+  });
+
+  test("malformed JSON is unreadable", async () => {
+    const read = await readAnswering(() => new Response("not json", { status: 200 }));
+    expect(read.state).toBe("unreadable");
+  });
+
+  test("a successful non-list response is unreadable", async () => {
+    const read = await readAnswering(() => jsonResponse({ ok: true }));
+    expect(read.state).toBe("unreadable");
+    expect(read.state === "unreadable" && read.reason).toContain("answered 200 with no row list");
+  });
+
+  test("a 202 with no row list names the status it answered", async () => {
+    const read = await readAnswering(() => jsonResponse({ ok: true }, 202));
+    expect(read.state).toBe("unreadable");
+    expect(read.state === "unreadable" && read.reason).toContain("answered 202 with no row list");
+  });
+
+  test("Harper's per-id error shape is unreadable", async () => {
+    const read = await readAnswering(() => jsonResponse([{ message: "no such row" }]));
+    expect(read.state).toBe("unreadable");
   });
 });
 
