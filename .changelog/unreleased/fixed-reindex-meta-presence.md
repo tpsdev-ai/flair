@@ -1,0 +1,1 @@
+- **An otherwise valid admin PUT to `/Memory/<id>` with `_reindex: true` and `meta: null` or `metadata: null` returns 409 `reindex_would_change_row` if the row lacks it.** The row remains unchanged.

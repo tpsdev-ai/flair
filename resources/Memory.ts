@@ -1027,6 +1027,12 @@ function reindexDrift(content: any, existing: Record<string, any>): string | nul
     if (!Object.prototype.hasOwnProperty.call(content, field)) continue;
     const submitted = content[field];
     const stored = existing[field];
+    // flair#3435: check each submitted protected field reached by this loop for
+    // own presence on the stored row before comparing its value. Otherwise the
+    // `meta` and `metadata` comparisons would accept `null` for an absent field.
+    // On ordinary Harper rows, an omitted `meta` or `metadata` keeps the stored
+    // JSON value or its absence.
+    if (!Object.prototype.hasOwnProperty.call(existing, field)) return field;
     if (submitted === stored) continue;
     if (field === "meta") {
       if (sameDeclaredField(stored ?? null, submitted ?? null)) continue;

@@ -8,11 +8,12 @@
 // exact root list. The name filter leaves otherwise eligible matching entries
 // beneath other roots unchanged.
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { extract as tarExtract } from "tar";
 import { createDataSnapshot } from "../../src/cli";
+import { extractSnapshotSafely } from "../../src/lib/safe-snapshot-extract";
 import { SEARCH_TRACE_DIR, SEARCH_TRACE_MARKER } from "../../src/lib/search-trace-names";
 import {
   SEARCH_TRACE_DIR as RESOURCE_SEARCH_TRACE_DIR,
@@ -169,4 +170,28 @@ describe("createDataSnapshot and the search trace", () => {
     expect(readdirSync(extractDir).sort()).toEqual(["harper-config.yaml"]);
     expect(readFileSync(join(extractDir, "harper-config.yaml"), "utf8")).toBe("some: config\n");
   });
+
+  test("a deletion journal survives the snapshot with its bytes and mode while the trace stays out", async () => {
+    mkdirSync(join(dataDir, SEARCH_TRACE_DIR), { recursive: true, mode: 0o700 });
+    writeFileSync(join(dataDir, SEARCH_TRACE_DIR, "1700000000000-1.jsonl"), '{"schemaVersion":1}\n', { mode: 0o600 });
+    writeFileSync(join(dataDir, SEARCH_TRACE_MARKER), "", { mode: 0o600 });
+    writeFileSync(join(dataDir, "notes.txt"), "ordinary notes\n", { mode: 0o600 });
+
+    const { deleteSearchTrace, DELETION_JOURNAL } = await import("../../scripts/search-trace-delete.mjs");
+    await deleteSearchTrace({ dataDir, graceIntervalMs: 5 });
+    const journalBefore = readFileSync(join(dataDir, DELETION_JOURNAL));
+    const modeBefore = statSync(join(dataDir, DELETION_JOURNAL)).mode & 0o777;
+
+    mkdirSync(join(dataDir, SEARCH_TRACE_DIR), { recursive: true, mode: 0o700 });
+    writeFileSync(join(dataDir, SEARCH_TRACE_DIR, "1700000000000-2.jsonl"), '{"schemaVersion":1}\n', { mode: 0o600 });
+    writeFileSync(join(dataDir, SEARCH_TRACE_MARKER), "", { mode: 0o600 });
+
+    const { path: snapshotPath } = await createDataSnapshot(dataDir, snapshotRoot);
+    await extractSnapshotSafely({ file: snapshotPath, targetDir: extractDir });
+
+    expect(readdirSync(extractDir).sort()).toEqual(["notes.txt", DELETION_JOURNAL]);
+    expect(readFileSync(join(extractDir, DELETION_JOURNAL)).equals(journalBefore)).toBe(true);
+    expect(statSync(join(extractDir, DELETION_JOURNAL)).mode & 0o777).toBe(modeBefore);
+    expect(statSync(join(extractDir, DELETION_JOURNAL)).mode & 0o777).toBe(0o600);
+  }, 60_000);
 });
