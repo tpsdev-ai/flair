@@ -1,1 +1,1 @@
-- **A collection `PUT /Memory/` answers an element's refusal.** A collection put whose element is refused now answers that refusal's status and body instead of `200` with an empty result; a single-record put is unchanged.
+- **A collection `PUT /Memory/` answers an element's refusal.** When an element of an array put to `/Memory/` is refused, the request now answers that refusal's status and body instead of `200`; other elements of the request may already have been written. A single-record put is unchanged.

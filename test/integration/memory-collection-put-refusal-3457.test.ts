@@ -48,13 +48,9 @@ async function readRows(ids: string[]): Promise<Map<string, any>> {
   }) as any[];
   return new Map(rows.map((row) => [String(row.id), row]));
 }
-async function refusal(res: Response): Promise<{ status: number; body: any }> {
-  const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null };
-}
-
 let harper: HarperInstance;
 const admin = mkAgent("agent-admin");
+let singleRefusal: { status: number; text: string } | null = null;
 
 beforeAll(async () => {
   harper = await startHarper();
@@ -72,11 +68,19 @@ describe("flair#3457 — a collection PUT answers an element's refusal", () => {
     await rawRow("mcp-stored", "agent-a");
     const before = (await readRows(["mcp-stored"])).get("mcp-stored");
     expect(before?.content).toBe("RAW mcp-stored");
-    const res = await refusal(await signed(admin, "PUT", "/Memory/", [
-      { id: "mcp-stored", _reindex: true, content: "changed text long enough for the gate" },
-    ]));
-    expect(res.status).toBe(409);
-    expect(res.body.error).toBe("reindex_would_change_row");
+    const element = { id: "mcp-stored", _reindex: true, content: "changed text long enough for the gate" };
+    const single = await signed(admin, "PUT", `/Memory/${element.id}`, element);
+    const singleText = await single.text();
+    expect(single.status).toBe(409);
+    expect(JSON.parse(singleText)).toEqual({
+      error: "reindex_would_change_row",
+      message: "the _reindex re-PUT may not change 'content'",
+    });
+    const res = await signed(admin, "PUT", "/Memory/", [element]);
+    const text = await res.text();
+    expect(res.status).toBe(single.status);
+    expect(text).toBe(singleText);
+    singleRefusal = { status: single.status, text: singleText };
     const after = await readRows(["mcp-stored"]);
     expect(after.get("mcp-stored")).toEqual(before);
   }, 60_000);
@@ -84,14 +88,17 @@ describe("flair#3457 — a collection PUT answers an element's refusal", () => {
   it("two elements: the refused second element's status is answered and the valid first element's row is stored", async () => {
     await rawRow("mcp-two-stored", "agent-a");
     const before = (await readRows(["mcp-two-stored"])).get("mcp-two-stored");
-    const res = await refusal(await signed(admin, "PUT", "/Memory/", [
+    const res = await signed(admin, "PUT", "/Memory/", [
       { id: "mcp-two-first", agentId: "agent-a", content: "first element text long enough for the gate" },
       { id: "mcp-two-stored", _reindex: true, content: "changed text long enough for the gate" },
-    ]));
-    expect(res.status).toBe(409);
-    expect(res.body.error).toBe("reindex_would_change_row");
+    ]);
+    const text = await res.text();
+    expect(singleRefusal).not.toBeNull();
+    expect(res.status).toBe(singleRefusal!.status);
+    expect(text).toBe(singleRefusal!.text);
     const rows = await readRows(["mcp-two-first", "mcp-two-stored"]);
     expect(rows.get("mcp-two-first")?.content).toBe("first element text long enough for the gate");
+    expect(rows.get("mcp-two-stored")).toBeDefined();
     expect(rows.get("mcp-two-stored")).toEqual(before);
   }, 60_000);
 });

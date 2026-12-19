@@ -2341,9 +2341,10 @@ export class Memory extends (databases as any).flair.Memory {
    */
   static getResource(target: any, request: any, options?: any): any {
     const admitted = super.getResource(target, request, options);
-    // flair#3457: only Harper's collection PUT loop resolves an element with
-    // `{ async: true }` and no method, from the collection request itself.
-    // Every other caller gets `admitted` unchanged.
+    // flair#3457: Harper's collection PUT loop resolves each element with
+    // `{ async: true }` and no method, for the PUT request. A Memory lookup
+    // with exactly those arguments is tagged; every other lookup falls
+    // through to the handling below unchanged.
     const collectionPut = typeof request?.method === "string" && request.method.toUpperCase() === "PUT";
     if (this === Memory && options?.async === true && options?.method === undefined && collectionPut)
       return Promise.resolve(admitted).then((resource: any) => {
