@@ -4,8 +4,8 @@
  *
  * Merge mode: the archive holds two principals. The first principal's LIVE
  * Agent row carries a stored kind the server refuses (`surface`), so its Agent
- * PUT is answered 403 `surface_principal_dormant`. A second archive refuses its
- * Agent PUT with 400 because the archived id is 65 characters. A refused
+ * PUT is answered 403 `surface_principal_dormant`. In the second archive, the
+ * Agent ID is 65 characters, so the server refuses its PUT with HTTP 400. A refused
  * principal's Soul and Memory rows must not be written; the other principal's
  * rows are written. The Agent refusal does not stop the remaining attempts.
  * Restore exits 1 after verification unless its credential guard terminates
@@ -229,6 +229,10 @@ describe("merge-mode restore skips a principal whose Agent PUT returns HTTP 400 
     expect(result.stdout).not.toContain("Restore complete");
 
     const requests = readRequests(fetchLog);
+    const agentWrites: Array<[string, string]> = [
+      ["PUT", `/Agent/${refused}`],
+      ["PUT", `/Agent/${other}`],
+    ];
     const dependentWrites: Array<[string, string]> = [
       ["PUT", "/Soul/soul-archived-a"],
       ["PUT", "/Memory/m-other-1"],
@@ -239,10 +243,10 @@ describe("merge-mode restore skips a principal whose Agent PUT returns HTTP 400 
       ["GET", "/Soul/soul-archived-a"],
       ["GET", "/Memory/m-other-1"],
     ];
-    for (const [method, path] of [...dependentWrites, ...verifications]) {
+    for (const [method, path] of [...agentWrites, ...dependentWrites, ...verifications]) {
       expect(countRequests(requests, method, path), `${method} ${path}`).toBe(1);
     }
-    expectOrdered(requests, [...dependentWrites, ...verifications]);
+    expectOrdered(requests, [...agentWrites, ...dependentWrites, ...verifications]);
     for (const [method, path] of [
       ["PUT", "/Soul/soul-archived-b"],
       ["PUT", "/Memory/m-refused-1"],
@@ -267,10 +271,12 @@ describe("merge-mode restore skips a principal whose Agent PUT returns HTTP 400 
   test("400: an archived Agent id the server refuses leaves no Soul or Memory row for that principal", async () => {
     const refused = LONG_ID;
     const other = "restore-long-id-other";
+    const otherDisplayName = "long-id-other-display-name";
     // Seeded before the restore so the verification GET finds this row: only
     // the 65-character id's PUT is refused.
     await seedAgent(refused, "agent");
     await seedAgent(other, "agent");
+    const refusedBefore = await row("Agent", refused);
 
     const archive = writeArchive("long-agent-id.json", {
       version: 1,
@@ -278,7 +284,7 @@ describe("merge-mode restore skips a principal whose Agent PUT returns HTTP 400 
       source: "flair-3452-test",
       agents: [
         { id: refused, name: "long", role: "agent", kind: "agent", publicKey: "pk-long", createdAt: CREATED_AT },
-        { id: other, name: other, role: "agent", kind: "agent", publicKey: `pk-${other}`, createdAt: CREATED_AT },
+        { id: other, name: other, role: "agent", kind: "agent", displayName: otherDisplayName, publicKey: `pk-${other}`, createdAt: CREATED_AT },
       ],
       souls: [
         { id: "soul-long-a", agentId: other, key: "identity", value: "other identity" },
@@ -301,7 +307,10 @@ describe("merge-mode restore skips a principal whose Agent PUT returns HTTP 400 
     expect(result.stdout).not.toContain("Restore complete");
 
     const requests = readRequests(fetchLog);
-    expect(countRequests(requests, "PUT", `/Agent/${refused}`), "the refused Agent PUT").toBe(1);
+    const agentWrites: Array<[string, string]> = [
+      ["PUT", `/Agent/${refused}`],
+      ["PUT", `/Agent/${other}`],
+    ];
     const dependentWrites: Array<[string, string]> = [
       ["PUT", "/Soul/soul-long-a"],
       ["PUT", "/Memory/m-long-other"],
@@ -312,14 +321,10 @@ describe("merge-mode restore skips a principal whose Agent PUT returns HTTP 400 
       ["GET", "/Soul/soul-long-a"],
       ["GET", "/Memory/m-long-other"],
     ];
-    for (const [method, path] of [...dependentWrites, ...verifications]) {
+    for (const [method, path] of [...agentWrites, ...dependentWrites, ...verifications]) {
       expect(countRequests(requests, method, path), `${method} ${path}`).toBe(1);
     }
-    expectOrdered(requests, [
-      ["PUT", `/Agent/${refused}`],
-      ...dependentWrites,
-      ...verifications,
-    ]);
+    expectOrdered(requests, [...agentWrites, ...dependentWrites, ...verifications]);
     for (const [method, path] of [
       ["PUT", "/Soul/soul-long-b"],
       ["PUT", "/Memory/m-long-refused"],
@@ -333,6 +338,8 @@ describe("merge-mode restore skips a principal whose Agent PUT returns HTTP 400 
     expect((await row("Memory", "m-long-refused"))?.id ?? null).toBeNull();
     expect((await row("Soul", "soul-long-a"))?.agentId).toBe(other);
     expect((await row("Memory", "m-long-other"))?.agentId).toBe(other);
+    expect((await row("Agent", other))?.displayName).toBe(otherDisplayName);
+    expect(await row("Agent", refused)).toEqual(refusedBefore);
   }, 120_000);
 
   test("replace: a late 403 still attempts the refused principal's Soul and Memory write-backs", async () => {
@@ -399,4 +406,52 @@ describe("merge-mode restore skips a principal whose Agent PUT returns HTTP 400 
     expect((await row("Soul", `${refused}:identity`))?.value).toBe("archived identity");
     expect((await row("Memory", "m-late-refused"))?.content).toBe("archived memory");
   }, 180_000);
+
+  test("replace: an Agent PUT answered 400 still writes back and verifies that principal's Soul and Memory rows", async () => {
+    const refused = `late-${"x".repeat(60)}`;
+    await seedAgent(refused, "agent");
+    await seedRow("Soul", { id: "soul-late-long", agentId: refused, key: "identity", value: "live long identity", createdAt: CREATED_AT });
+    await seedRow("Memory", { id: "m-late-long", agentId: refused, content: "live long memory", durability: "persistent", createdAt: CREATED_AT });
+
+    const archive = writeArchive("late-long-agent-id.json", {
+      version: 1,
+      createdAt: CREATED_AT,
+      source: "flair-3452-test",
+      agents: [
+        { id: refused, name: "late-long", role: "agent", kind: "agent", publicKey: "pk-late-long", createdAt: CREATED_AT },
+      ],
+      souls: [
+        { id: "soul-late-long", agentId: refused, key: "identity", value: "archived long identity" },
+      ],
+      memories: [
+        { id: "m-late-long", agentId: refused, content: "archived long memory", durability: "persistent", createdAt: CREATED_AT },
+      ],
+    });
+    const passFile = join(scratchRoot, "admin-pass-late-long");
+    writeFileSync(passFile, `${harper.admin.password}\n`, { mode: 0o600 });
+
+    const home = tempDir("flair-3452-late-long-home-");
+    const fetchLog = join(scratchRoot, "requests-replace-400.log");
+    const result = await runCli(["restore", archive, "--replace", "--url", harper.httpURL, "--admin-pass-file", passFile], home, fetchLog);
+
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
+    expect(result.stderr).toBe(`Error: Agent ${refused} (agent ${refused}): PUT failed (HTTP 400)\n`);
+
+    const requests = readRequests(fetchLog);
+    const replaceRequests: Array<[string, string]> = [
+      ["DELETE", "/Memory/m-late-long"],
+      ["DELETE", "/Soul/soul-late-long"],
+      ["PUT", `/Agent/${refused}`],
+      ["PUT", "/Soul/soul-late-long"],
+      ["PUT", "/Memory/m-late-long"],
+      ["GET", "/Soul/soul-late-long"],
+      ["GET", "/Memory/m-late-long"],
+    ];
+    for (const [method, path] of replaceRequests) {
+      expect(countRequests(requests, method, path), `${method} ${path}`).toBe(1);
+    }
+    expectOrdered(requests, replaceRequests);
+    expect((await row("Soul", "soul-late-long"))?.value).toBe("archived long identity");
+    expect((await row("Memory", "m-late-long"))?.content).toBe("archived long memory");
+  }, 120_000);
 });
