@@ -5,16 +5,20 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { load as loadYaml } from "js-yaml";
 
 const ROOT = join(import.meta.dir, "..", "..");
 const WORKFLOW_DIR = join(ROOT, ".github", "workflows");
 const ACTION = "./.github/actions/socket-firewall";
 const TIMEOUT_MINUTES = 4;
-// A step can run after the firewall step failed when its if: names always(),
-// failure(), cancelled() or !cancelled(). The allowlist below is the gate; the
-// package-install pattern is only an explanatory second check.
-const FAIL_OPEN_IF = /always\(\)|failure\(\)|cancelled\(\)/;
+// Without an if:, a later step runs under GitHub's implicit success(), so a
+// failed firewall step skips it unless that firewall step continues on error.
+// The rule is deliberately conservative and reads no expression: every later
+// step with an explicit if:, whatever its condition, and every later step in
+// the fail-closed self-test job, whose setup step continues on error, must be a
+// reviewed step below. The allowlist is the gate; the package-install pattern
+// is only an explanatory second check.
 const PACKAGE_RUN = /\b(?:bun|npm|pnpm|yarn)\s+(?:install|i|ci|add|x)\b|\bbunx\b|\bnpx\b/;
 
 type Step = {
@@ -29,58 +33,157 @@ type Step = {
 type Workflow = { jobs?: Record<string, { steps?: Step[] }> };
 type FirewallStep = { file: string; jobId: string; index: number; steps: Step[]; step: Step };
 
-// Every step that can run after a firewall step fails, enumerated from the
-// real tree and reviewed: workflow file, job id, and step name (or uses when
-// the step has no name), with a one-line reason. An unlisted such step fails.
-export const ALLOWLIST: { file: string; job: string; step: string; reason: string }[] = [
+// A run: | block as js-yaml parses it: its lines joined by newlines, plus the
+// final newline.
+const script = (...lines: string[]): string => `${lines.join("\n")}\n`;
+
+// The reviewed steps, enumerated from the real tree: today, every later step
+// with an explicit if: and every later step in the fail-closed self-test job.
+// Each entry names the workflow file, job id and step name (or uses when the
+// step has no name), gives a one-line reason, and pins the step's definition:
+// every key except name, compared exactly. A later step under a reviewed name
+// fails when its definition differs or when another step in its job has the
+// same name.
+export const ALLOWLIST: {
+  file: string;
+  job: string;
+  step: string;
+  reason: string;
+  definition: Record<string, unknown>;
+}[] = [
   {
     file: "migration-ci-lanes.yml",
     job: "downgrade-and-revert",
     step: "Upload diagnostics (failure only)",
-    reason: "posts workspace files with upload-artifact; installs or runs no packages",
+    reason: "Attempts to upload diagnostics if files exist.",
+    definition: {
+      if: "failure()",
+      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      with: {
+        name: "downgrade-and-revert-diagnostics",
+        path: "diagnostics/downgrade-and-revert/",
+        "retention-days": 7,
+        "if-no-files-found": "ignore",
+      },
+    },
   },
   {
     file: "migration-ci-lanes.yml",
     job: "snapshot-restore-drill",
     step: "Upload diagnostics (failure only)",
-    reason: "posts workspace files with upload-artifact; installs or runs no packages",
+    reason: "Attempts to upload diagnostics if files exist.",
+    definition: {
+      if: "failure()",
+      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      with: {
+        name: "snapshot-restore-drill-diagnostics",
+        path: "diagnostics/snapshot-restore-drill/",
+        "retention-days": 7,
+        "if-no-files-found": "ignore",
+      },
+    },
   },
   {
     file: "smoke.yml",
     job: "smoke",
     step: "Cleanup Docker",
-    reason: "stops and removes the job's smoke container with docker; installs or runs no packages",
+    reason: "Attempts to stop and remove the smoke container, ignoring errors.",
+    definition: {
+      if: "always()",
+      run: script(
+        "docker stop harper-flair-smoke 2>/dev/null || true",
+        "docker rm harper-flair-smoke 2>/dev/null || true",
+      ),
+    },
   },
   {
     file: "socket-firewall-action.yml",
     job: "fail-closed",
     step: "Assert a failed setup is retried and fails closed",
     reason: "reads the setup outcome and retry marker with shell tests; installs or runs no packages",
+    definition: {
+      if: "always()",
+      env: { SETUP_OUTCOME: "${{ steps.setup.outcome }}" },
+      run: script(
+        'if [ "$SETUP_OUTCOME" != "failure" ]; then',
+        "  echo \"::error::Fail-closed property broken: setup outcome was '$SETUP_OUTCOME', expected failure\"",
+        "  exit 1",
+        "fi",
+        'if [ "${SOCKET_FIREWALL_RETRIED:-}" != "true" ]; then',
+        '  echo "::error::Retry property broken: no retry marker after a failed setup"',
+        "  exit 1",
+        "fi",
+      ),
+    },
   },
   {
     file: "test.yml",
     job: "test-integration",
     step: "Upload Harper logs on failure",
-    reason: "posts Harper log files with upload-artifact; installs or runs no packages",
+    reason: "Attempts to upload archived Harper logs if present.",
+    definition: {
+      if: "failure()",
+      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      with: {
+        name: "harper-logs-shard-${{ matrix.shard }}",
+        path: "${{ runner.temp }}/harper-logs",
+        "if-no-files-found": "ignore",
+        "retention-days": 7,
+      },
+    },
   },
   {
     file: "test.yml",
     job: "pack-smoke",
     step: "Dump daemon logs (flair#1790)",
-    reason: "copies daemon log files into the workspace with mkdir and cp; installs or runs no packages",
+    reason:
+      "Creates `daemon-logs/` and saves the last 400 lines of each existing daemon log using `tail` and `tee`.",
+    definition: {
+      if: "failure()",
+      run: script(
+        "set -u",
+        "mkdir -p daemon-logs",
+        "for f in system.log hdb.log; do",
+        '  src="$HOME/.flair/data/log/$f"',
+        '  if [ -f "$src" ]; then',
+        '    echo "===== $f (last 400 lines) ====="',
+        '    tail -n 400 "$src" | tee "daemon-logs/$f.tail"',
+        "  else",
+        '    echo "===== $f: not found at $src ====="',
+        "  fi",
+        "done",
+      ),
+    },
   },
   {
     file: "test.yml",
     job: "pack-smoke",
     step: "Upload daemon logs (flair#1790)",
-    reason: "posts the copied daemon logs with upload-artifact; installs or runs no packages",
+    reason: "Attempts to upload the saved daemon-log tails.",
+    definition: {
+      if: "failure()",
+      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      with: {
+        name: "pack-smoke-daemon-logs-node${{ matrix.node-version }}",
+        path: "daemon-logs/",
+        "if-no-files-found": "warn",
+        "retention-days": 7,
+      },
+    },
   },
 ];
 
-const ALLOWED_KEYS = new Set(ALLOWLIST.map((e) => `${e.file} :: ${e.job} :: ${e.step}`));
+const REVIEWED = new Map<string, (typeof ALLOWLIST)[number]>(
+  ALLOWLIST.map((e) => [`${e.file} :: ${e.job} :: ${e.step}`, e]),
+);
 
 function stepLabel(step: Step): string {
   return typeof step.name === "string" ? step.name : String(step.uses ?? "");
+}
+
+// A step's definition: every key except name, the key it is listed under.
+function definitionOf(step: Step): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(step).filter(([key]) => key !== "name"));
 }
 
 function readWorkflow(file: string): Workflow {
@@ -100,7 +203,8 @@ export function firewallSteps(file: string, workflow: Workflow): FirewallStep[] 
 
 // The fail-closed job's own setup step is the one step allowed to continue on
 // error, so the next step can assert the expected failure and retry marker
-// without failing the job; the composite itself retries a failed first attempt.
+// without failing the job. The composite retries a failed first attempt if the
+// warning step succeeds and the setup timeout has not expired.
 function isFailClosedSetup(entry: FirewallStep): boolean {
   return (
     entry.file === "socket-firewall-action.yml" &&
@@ -126,13 +230,25 @@ export function workflowViolations(file: string, workflow: Workflow, text: strin
     }
     const failClosedJob = isFailClosedSetup(entry);
     for (const later of entry.steps.slice(entry.index + 1)) {
-      const failOpen = typeof later.if === "string" && FAIL_OPEN_IF.test(later.if);
-      if (!failOpen && !failClosedJob) continue;
       const label = stepLabel(later);
-      if (!ALLOWED_KEYS.has(`${file} :: ${entry.jobId} :: ${label}`)) {
-        const text = typeof later.run === "string" && PACKAGE_RUN.test(later.run) ? " and its run text matches a package-install pattern" : "";
-        violations.push(`${where}: later step (${label}) can run after a failed firewall step, is not on the reviewed allowlist${text}`);
+      const reviewed = REVIEWED.get(`${file} :: ${entry.jobId} :: ${label}`);
+      const pattern =
+        typeof later.run === "string" && PACKAGE_RUN.test(later.run)
+          ? " and its run text matches a package-install pattern"
+          : "";
+      if (reviewed) {
+        const named = entry.steps.filter((step) => stepLabel(step) === label).length;
+        if (named !== 1) {
+          violations.push(`${where}: reviewed name (${label}) is used by ${named} steps in the job, expected 1`);
+        }
+        if (!isDeepStrictEqual(definitionOf(later), reviewed.definition)) {
+          violations.push(`${where}: later step (${label}) differs from its reviewed definition${pattern}`);
+        }
+        continue;
       }
+      if (later.if === undefined && !failClosedJob) continue;
+      const why = failClosedJob ? "follows the fail-closed self-test's setup step" : "has an explicit if:";
+      violations.push(`${where}: later step (${label}) ${why}, is not on the reviewed allowlist${pattern}`);
     }
   }
   return violations;
@@ -163,8 +279,13 @@ describe("flair#3463 — socket-firewall workflow steps", () => {
     expect(tree.filter((v) => v.includes("continue-on-error"))).toEqual([]);
   });
 
-  test("every later step that can run after a failed firewall step is on the reviewed allowlist", () => {
+  test("every later step with an explicit if:, and every later step in the fail-closed self-test, is on the reviewed allowlist", () => {
     expect(tree.filter((v) => v.includes("not on the reviewed allowlist"))).toEqual([]);
+  });
+
+  test("the allowlist has no duplicate keys, and each later step under a reviewed name keeps its pinned definition and is its job's only step with that name", () => {
+    expect(REVIEWED.size).toBe(ALLOWLIST.length);
+    expect(tree.filter((v) => v.includes("reviewed definition") || v.includes("reviewed name"))).toEqual([]);
   });
 });
 
@@ -173,6 +294,8 @@ describe("flair#3463 — fixtures", () => {
     `jobs:\n  ${job}:\n    steps:\n${steps}`;
   const firewall = (extra = "", indent = "      ") =>
     `${indent}- uses: ./.github/actions/socket-firewall\n${indent}  timeout-minutes: 4\n${extra}`;
+  const cleanup = (extra = "") =>
+    `      - name: Cleanup Docker\n        if: always()\n        run: |\n          docker stop harper-flair-smoke 2>/dev/null || true\n          docker rm harper-flair-smoke 2>/dev/null || true\n${extra}`;
 
   test("a workflow missing the timeout key fails", () => {
     const text = wrap("      - uses: ./.github/actions/socket-firewall\n");
@@ -194,7 +317,7 @@ describe("flair#3463 — fixtures", () => {
       `${firewall()}      - name: Install native binary\n        if: always()\n        run: node scripts/ci/install-llama-native.mjs\n`,
     );
     expect(check("fixture.yml", text).join("\n")).toContain(
-      "later step (Install native binary) can run after a failed firewall step, is not on the reviewed allowlist",
+      "later step (Install native binary) has an explicit if:, is not on the reviewed allowlist",
     );
   });
 
@@ -203,13 +326,13 @@ describe("flair#3463 — fixtures", () => {
       `${firewall()}      - name: Upload logs\n        if: failure()\n        uses: actions/upload-artifact@v4\n`,
     );
     expect(check("fixture.yml", text).join("\n")).toContain(
-      "(Upload logs) can run after a failed firewall step, is not on the reviewed allowlist",
+      "(Upload logs) has an explicit if:, is not on the reviewed allowlist",
     );
   });
 
   test("a listed failure-only log upload passes", () => {
     const text = wrap(
-      `${firewall()}      - name: Upload daemon logs (flair#1790)\n        if: failure()\n        uses: actions/upload-artifact@v4\n`,
+      `${firewall()}      - name: Upload daemon logs (flair#1790)\n        if: failure()\n        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2\n        with:\n          name: pack-smoke-daemon-logs-node\${{ matrix.node-version }}\n          path: daemon-logs/\n          if-no-files-found: warn\n          retention-days: 7\n`,
       "pack-smoke",
     );
     expect(check("test.yml", text)).toEqual([]);
@@ -221,7 +344,36 @@ describe("flair#3463 — fixtures", () => {
       "fail-closed",
     );
     expect(check("socket-firewall-action.yml", text).join("\n")).toContain(
-      "(Retry setup) can run after a failed firewall step, is not on the reviewed allowlist",
+      "(Retry setup) follows the fail-closed self-test's setup step, is not on the reviewed allowlist",
+    );
+  });
+
+  test("a reviewed cleanup step that gains an install command fails", () => {
+    const text = wrap(`${firewall()}${cleanup("          bun install\n")}`, "smoke");
+    expect(check("smoke.yml", text).join("\n")).toContain(
+      "later step (Cleanup Docker) differs from its reviewed definition and its run text matches a package-install pattern",
+    );
+  });
+
+  test("a reviewed cleanup step passes alone and fails when a second step reuses its name", () => {
+    expect(check("smoke.yml", wrap(`${firewall()}${cleanup()}`, "smoke"))).toEqual([]);
+    const text = wrap(`${firewall()}${cleanup()}${cleanup()}`, "smoke");
+    expect(check("smoke.yml", text).join("\n")).toContain(
+      "reviewed name (Cleanup Docker) is used by 2 steps in the job, expected 1",
+    );
+  });
+
+  test("an unlisted later step with a spaced always( ) condition fails", () => {
+    const text = wrap(`${firewall()}      - name: Install packages\n        if: always( )\n        run: bun install\n`);
+    expect(check("fixture.yml", text).join("\n")).toContain(
+      "later step (Install packages) has an explicit if:, is not on the reviewed allowlist",
+    );
+  });
+
+  test("an unlisted later step with a negated success() condition fails", () => {
+    const text = wrap(`${firewall()}      - name: Install packages\n        if: \${{ !success() }}\n        run: bun install\n`);
+    expect(check("fixture.yml", text).join("\n")).toContain(
+      "later step (Install packages) has an explicit if:, is not on the reviewed allowlist",
     );
   });
 });
