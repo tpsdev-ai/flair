@@ -53,6 +53,17 @@ describe("issuerOriginRefusal names parts without showing them", () => {
     expect(message).not.toContain("a query");
   });
 
+  test.each([
+    "https://flair.example.com:443",
+    "https://FLAIR.example.com",
+    "https://flair.example.com/?",
+    "https://flair.example.com/#",
+  ])("%s: a value refused only for its spelling says so", (issuer) => {
+    const message = issuerOriginRefusal(issuer) ?? "";
+    expect(message).toContain("got a value spelled differently from its origin https://flair.example.com");
+    expect(message).toContain("Nothing was changed.");
+  });
+
   test("keeps accepting a plain origin", () => {
     expect(issuerOriginRefusal("https://flair.example.com")).toBeNull();
     expect(issuerOriginRefusal("https://flair.example.com/")).toBeNull();

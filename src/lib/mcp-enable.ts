@@ -276,9 +276,18 @@ export function issuerOriginRefusal(issuer: string): string | null {
   }
   if (valid) return null;
   const parts = issuerInvalidParts(issuer);
-  const withParts = parts.length === 0 ? "" : ` with ${joinIssuerParts(parts)}`;
+  const shown = showIssuerOrigin(issuer);
+  // A parseable value with no invalid part is refused only for its spelling
+  // (a default port, uppercase letters, an empty ? or #). Showing its origin
+  // alone would show an accepted value, so say that the spelling differs.
+  const got =
+    parts.length > 0
+      ? `${shown} with ${joinIssuerParts(parts)}`
+      : shown === "<unparseable value>"
+        ? shown
+        : `a value spelled differently from its origin ${shown}, e.g. with a default port, uppercase letters or an empty ? or #`;
   return (
-    `--issuer must be an absolute http(s) origin with no path (got ${showIssuerOrigin(issuer)}${withParts}); ` +
+    `--issuer must be an absolute http(s) origin with no path (got ${got}); ` +
     `set it to the instance's public origin, e.g. https://flair.example.com. Nothing was changed.`
   );
 }
