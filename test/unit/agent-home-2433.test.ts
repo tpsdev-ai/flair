@@ -5,8 +5,9 @@
  * The creation paths that write an Agent row through the operations API
  * (`seedAgentViaOpsApi`, `flair principal add`, the IdP-mapping principal insert,
  * `flair mcp grant`) bypass the Agent resource, so they must stamp the home
- * themselves. Everything here is pure or fetch-mocked: the real-Harper seam is
- * covered by test/integration/agent-home-2433.test.ts.
+ * themselves. Everything here is pure, fetch-mocked or served by a loopback
+ * node:http server; the real-Harper seam is covered by
+ * test/integration/agent-home-2433.test.ts.
  */
 import { describe, expect, test, spyOn } from "bun:test";
 import { createServer } from "node:http";
@@ -184,7 +185,7 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
   for (const [label, answer] of [
     ["another id", [{ id: "b" }]],
     ["two rows", [{ id: "a" }, { id: "a" }]],
-    ["Harper's per-id error shape", [{ message: "no such row" }]],
+    ["a one-element array whose element has no id", [{ message: "no such row" }]],
     ["a null row", [null]],
     ["a numeric row", [42]],
     ["a nested empty list", [[]]],
@@ -234,14 +235,52 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
     expect(writes).toEqual([]);
   });
 
+  for (const [label, answer] of [
+    ["a results envelope with an empty array and no error field", { results: [] }],
+    ["a results envelope with a matching row and no error field", { results: [{ id: "a" }] }],
+  ] as const) {
+    test(`a re-read answering ${label} is unreadable: no PATCH`, async () => {
+      const writes: string[] = [];
+      const fetchImpl = (async (_url: any, opts: any) => {
+        const body = JSON.parse(String(opts.body));
+        if (body.operation === "search_by_value") return jsonResponse([{ id: "a" }]);
+        if (body.operation === "search_by_id") return jsonResponse(answer as unknown);
+        writes.push(opts.method ?? body.operation);
+        return jsonResponse({});
+      }) as unknown as typeof fetch;
+      await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("re-read agent 'a'");
+      expect(writes).toEqual([]);
+    });
+  }
+
+  test("a re-read answering 200 with invalid JSON is unreadable: no PATCH", async () => {
+    const writes: string[] = [];
+    const fetchImpl = (async (_url: any, opts: any) => {
+      const body = JSON.parse(String(opts.body));
+      if (body.operation === "search_by_value") return jsonResponse([{ id: "a" }]);
+      if (body.operation === "search_by_id") return new Response("not json", { status: 200 });
+      writes.push(opts.method ?? body.operation);
+      return jsonResponse({});
+    }) as unknown as typeof fetch;
+    await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("re-read agent 'a'");
+    expect(writes).toEqual([]);
+  });
+
   test("a redirected re-read refuses before any PATCH", async () => {
     const seen: string[] = [];
+    let destination = 0;
     const server = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
         const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
         seen.push(`${req.method} ${body.operation ?? req.url}`);
+        if (req.url === "/agent-row") {
+          destination += 1;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify([{ id: "a" }]));
+          return;
+        }
         if (body.operation === "search_by_value") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify([{ id: "a" }]));
@@ -259,6 +298,7 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
         runAgentHomeStamp({ ...base, opsUrl: `http://127.0.0.1:${port}/`, httpUrl: `http://127.0.0.1:${port}`, fetchImpl: fetch }),
       ).rejects.toThrow("Could not re-read agent 'a'");
       expect(seen.some((line) => line.startsWith("PATCH"))).toBe(false);
+      expect(destination).toBe(0);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -267,11 +307,18 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
 
   test("a redirected confirmation fails as unconfirmed after an acknowledged PATCH", async () => {
     let patched = false;
+    let destination = 0;
     const server = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
         const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+        if (req.url === "/agent-row") {
+          destination += 1;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify([{ id: "a", originatorInstanceId: "inst-local" }]));
+          return;
+        }
         if (body.operation === "search_by_value") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify([{ id: "a" }]));
@@ -302,6 +349,7 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
         runAgentHomeStamp({ ...base, opsUrl: `http://127.0.0.1:${port}/`, httpUrl: `http://127.0.0.1:${port}`, fetchImpl: fetch }),
       ).rejects.toThrow("was not confirmed");
       expect(patched).toBe(true);
+      expect(destination).toBe(0);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -310,6 +358,8 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
 
   for (const [label, answer, status] of [
     ["an error envelope with an empty results array", { error: "read failed", results: [] }, 200],
+    ["a results envelope with an empty array and no error field", { results: [] }, 200],
+    ["a results envelope with this instance's row and no error field", { results: [{ id: "a", originatorInstanceId: "inst-local" }] }, 200],
     ["a successful non-list response", { ok: true }, 200],
     ["a 500 carrying a matching row", [{ id: "a" }], 500],
   ] as const) {
@@ -334,6 +384,27 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
       expect(patched).toBe(true);
     });
   }
+
+  test("a confirmation answering 200 with invalid JSON is unconfirmed after an acknowledged PATCH", async () => {
+    let patched = false;
+    let reads = 0;
+    const fetchImpl = (async (_url: any, opts: any) => {
+      const body = JSON.parse(String(opts.body));
+      if (body.operation === "search_by_value") return jsonResponse([{ id: "a" }]);
+      if (body.operation === "search_by_id") {
+        reads += 1;
+        if (reads === 1) return jsonResponse([{ id: "a" }]);
+        return new Response("not json", { status: 200 });
+      }
+      if (opts.method === "PATCH") {
+        patched = true;
+        return jsonResponse({ id: "a", stamped: true });
+      }
+      throw new Error(`unexpected ${opts.method}`);
+    }) as unknown as typeof fetch;
+    await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("was not confirmed");
+    expect(patched).toBe(true);
+  });
 
   test("a stamp the resource refuses (row gone) is reported vanished", async () => {
     // The row is present at the CLI's re-read but gone when the resource runs
@@ -631,7 +702,7 @@ describe("readStoredAgentHome — absent / found / unreadable are distinct", () 
     }
   });
 
-  test("Harper's per-id error shape → unreadable, not a row with no home", async () => {
+  test("a one-element array whose element has no id → unreadable, not a row with no home", async () => {
     const f = installOpsFetch({ search_by_id: () => jsonResponse([{ message: "no such row" }]) });
     try {
       const read = await readStoredAgentHome(args);
@@ -652,9 +723,20 @@ describe("readStoredAgentHome — absent / found / unreadable are distinct", () 
     }
   });
 
+  test("a 200 with invalid JSON → unreadable, never absent", async () => {
+    const f = installOpsFetch({ search_by_id: () => new Response("not json", { status: 200 }) });
+    try {
+      expect((await readStoredAgentHome(args)).state).toBe("unreadable");
+    } finally {
+      f.restore();
+    }
+  });
+
   for (const [label, body, status] of [
     ["an error envelope with an empty results array", { error: "read failed", results: [] }, 200],
     ["an error envelope with a matching row", { error: "read failed", results: [{ id: "agent-a", originatorInstanceId: "inst-x" }] }, 200],
+    ["a results envelope with an empty array and no error field", { results: [] }, 200],
+    ["a results envelope with a matching row and no error field", { results: [{ id: "agent-a" }] }, 200],
     ["a 500 carrying an empty list", [], 500],
     ["a 500 carrying a matching row", [{ id: "agent-a", originatorInstanceId: "inst-x" }], 500],
     ["a null row", [null], 200],
@@ -773,6 +855,11 @@ describe("readStoredAgentRow — the whole row, and an absent kind is eligible w
       seen.push(req.url ?? "/");
       req.resume();
       req.on("end", () => {
+        if (req.url === "/agent-row") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify([{ id: "agent-a", kind: "agent" }]));
+          return;
+        }
         res.writeHead(307, { location: "/agent-row" });
         res.end();
       });
@@ -810,6 +897,8 @@ describe("readStoredAgentRow — the whole row, and an absent kind is eligible w
   for (const [label, body, status] of [
     ["an error envelope with an empty results array", { error: "read failed", results: [] }, 200],
     ["an error envelope with a matching row", { error: "read failed", results: [{ id: "agent-a", kind: "agent" }] }, 200],
+    ["a results envelope with an empty array and no error field", { results: [] }, 200],
+    ["a results envelope with a matching row and no error field", { results: [{ id: "agent-a" }] }, 200],
     ["a 500 carrying an empty list", [], 500],
     ["a 500 carrying a matching row", [{ id: "agent-a", kind: "agent" }], 500],
     ["a null row", [null], 200],
@@ -822,7 +911,7 @@ describe("readStoredAgentRow — the whole row, and an absent kind is eligible w
     });
   }
 
-  test("Harper's per-id error shape is unreadable", async () => {
+  test("a one-element array whose element has no id is unreadable", async () => {
     const read = await readAnswering(() => jsonResponse([{ message: "no such row" }]));
     expect(read.state).toBe("unreadable");
   });
