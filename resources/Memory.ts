@@ -431,6 +431,24 @@ function memoryIdRequiredResponse(): Response {
 }
 
 /**
+ * flair#3457: Harper's collection PUT resolves each element's resource with
+ * `{ async: true }` and collects every element's return value into the batch's
+ * 200 array. An element resource tagged here throws its refusal instead, so the
+ * batch answers that refusal's own status and body.
+ */
+const COLLECTION_ELEMENT_PUT: unique symbol = Symbol("collection-element-put");
+
+function throwIfRefused(result: any): void {
+  if (result instanceof Response) {
+    if (!result.ok) throw result;
+    return;
+  }
+  if (result && typeof result === "object" && typeof result.status === "number" && result.status >= 400 &&
+    typeof result.error === "string")
+    throw Response.json({ error: result.error, message: result.message }, { status: result.status });
+}
+
+/**
  * The durable fields a PUT's post-commit read must still find at the value the
  * write declared (flair#2478). A field the write did not declare is not compared
  * — the stored value stands for it. `archived` is not compared: the maintenance
@@ -2329,6 +2347,13 @@ export class Memory extends (databases as any).flair.Memory {
    */
   static getResource(target: any, request: any, options?: any): any {
     const admitted = super.getResource(target, request, options);
+    // flair#3457: the collection PUT's per-element lookup carries `{ async:
+    // true }` and no method; tag that instance so its refusal leaves as one.
+    if (this === Memory && options?.async === true && options?.method === undefined)
+      return Promise.resolve(admitted).then((resource: any) => {
+        resource[COLLECTION_ELEMENT_PUT] = true;
+        return resource;
+      });
     if (this !== Memory || options?.method !== "put" || options?.isCollection !== true) return admitted;
     return Promise.resolve(admitted).then(async (resource: any) => {
       const body = await request?.data;
@@ -3542,6 +3567,12 @@ export class Memory extends (databases as any).flair.Memory {
    * refused 503 `memory_lock_unavailable`. See resources/memory-write-lock.ts.
    */
   async put(content: any, query?: any) {
+    const result = await this.putResult(content, query);
+    if ((this as any)[COLLECTION_ELEMENT_PUT] === true) throwIfRefused(result);
+    return result;
+  }
+
+  private async putResult(content: any, query?: any) {
     // Resolve a selector/encoded `supersedes` spelling once, before the lock
     // plan reads the predecessor (flair#2950); putLocked keeps the same id.
     // flair#3435: an ambiguous reference is refused with
