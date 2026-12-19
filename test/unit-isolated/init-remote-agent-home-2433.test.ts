@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tempDir } from "../helpers/temp-dir.ts";
@@ -470,5 +471,88 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
         }
       }
     }
+  }
+
+  /** The recovery lines when a resume command is printed, as unverifiedRegistrationRecovery words them. */
+  function resumeLines(home: string, principal: Principal, endpoints: { baseUrl: string; opsUrl: string }, remote = false): string[] {
+    const saved = join(home, ".tps", "secrets", "flair-fabric-hdb");
+    const quotedKeysDir = `'${join(home, "agent")}'\\''s keys'`;
+    return [
+      principal.created
+        ? `  Fabric provisioning may already have completed: this run created or updated the administrator '${principal.username}', whose password is saved at ${saved}.`
+        : `  Fabric provisioning may already have completed: this run reused the super_user cluster administrator '${principal.username}'.`,
+      ...(principal.created ? [] : [`  Set the shell variable cluster_admin_password_file to the path of a file (mode 0600) holding the password of cluster administrator '${principal.username}' itself, not a saved Flair administrator password.`]),
+      "  Resume against the existing instance, without provisioning:",
+      `${RECOVERY_PREFIX}--target ${endpoints.baseUrl} --ops-target ${endpoints.opsUrl} --agent-id ${agentId} --keys-dir ${quotedKeysDir}${remote ? " --remote" : ""} ` +
+        `--force --admin-user ${principal.username} --admin-pass-file ${principal.created ? saved : '"${cluster_admin_password_file:?set the password file path}"'}`,
+      "  Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS.",
+    ];
+  }
+
+  /** Two loopback ports no process listens on: each is bound and released. */
+  async function unheldLoopbackPorts(): Promise<[number, number]> {
+    const servers = await Promise.all([0, 1].map(() => new Promise<ReturnType<typeof createServer>>((resolve) => {
+      const server = createServer();
+      server.listen(0, "127.0.0.1", () => resolve(server));
+    })));
+    const ports = servers.map((server) => (server.address() as AddressInfo).port);
+    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+    return [ports[0], ports[1]];
+  }
+
+  const NO_PROXY_ENV = { HTTP_PROXY: "", http_proxy: "", HTTPS_PROXY: "", https_proxy: "", ALL_PROXY: "", all_proxy: "" };
+  const unconfirmedLine = `Error: agent '${agentId}' was not confirmed as inserted, and its stored row could not be read; the seed was refused.`;
+  const correctFirst = "  Correct that before resuming: the resume command reads the stored row under the same check.";
+
+  // The guard refuses the provisioning run's stored-row read: init names the
+  // refusal's reason, never its remedy (which would run init again), and when
+  // the refusal came while sending, what to correct before resuming. The
+  // whole stderr is checked, and the refused read is never sent.
+  for (const { name, principal } of outcomes) {
+    test(`remote-init:refused-read-stderr (provisioned credential, ${name} administrator)`, () => {
+      const home = tempDir(`irh-read-prov-${name}-`);
+      const endpoints = { baseUrl: "https://hub.invalid:9926", opsUrl: "https://hub.invalid:9925" };
+      const result = refuse(home, principal, "duplicate", endpoints);
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      const source = principal.created
+        ? `administrator '${principal.username}' (~/.tps/secrets/flair-fabric-hdb)`
+        : `cluster administrator '${principal.username}' (a file holding its own password)`;
+      expect(result.stderr).toBe([
+        unconfirmedLine,
+        `  That read was refused before it was sent: the admin credential from ${source} was not supplied through --admin-pass or --admin-pass-file, and https://hub.invalid:9926 is not a loopback address.`,
+        ...resumeLines(home, principal, endpoints),
+      ].join("\n") + "\n");
+      expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
+    }, 60_000);
+
+    test(`remote-init:refused-read-stderr (proxy variable, ${name} administrator)`, async () => {
+      const home = tempDir(`irh-read-proxy-${name}-`);
+      const [httpPort, opsPort] = await unheldLoopbackPorts();
+      const endpoints = { baseUrl: `http://127.0.0.1:${httpPort}`, opsUrl: `http://127.0.0.1:${opsPort}` };
+      const result = refuse(home, principal, "duplicate", endpoints, undefined, { env: { ...NO_PROXY_ENV, HTTP_PROXY: "http://proxy.invalid:3128" } });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toBe([
+        unconfirmedLine,
+        "  That read was refused before it was sent: this command's environment sets HTTP_PROXY, so fetch may send the request through a proxy.",
+        correctFirst,
+        ...resumeLines(home, principal, endpoints),
+      ].join("\n") + "\n");
+      expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
+    }, 60_000);
+
+    test(`remote-init:refused-read-stderr (listener check, ${name} administrator)`, async () => {
+      const home = tempDir(`irh-read-listener-${name}-`);
+      const [httpPort, opsPort] = await unheldLoopbackPorts();
+      const endpoints = { baseUrl: `http://127.0.0.1:${httpPort}`, opsUrl: `http://127.0.0.1:${opsPort}` };
+      const result = refuse(home, principal, "duplicate", endpoints, undefined, { env: NO_PROXY_ENV });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toBe([
+        unconfirmedLine,
+        `  That read was refused before it was sent: HTTP port ${httpPort} has no listening process this CLI can see.`,
+        correctFirst,
+        ...resumeLines(home, principal, endpoints),
+      ].join("\n") + "\n");
+      expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
+    }, 60_000);
   }
 });
