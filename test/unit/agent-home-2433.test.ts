@@ -9,6 +9,7 @@
  * covered by test/integration/agent-home-2433.test.ts.
  */
 import { describe, expect, test, spyOn } from "bun:test";
+import { createServer } from "node:http";
 import {
   AGENT_HOME_IMMUTABLE_ERROR,
   AGENT_HOME_STAMP_REMEDY,
@@ -184,6 +185,9 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
     ["another id", [{ id: "b" }]],
     ["two rows", [{ id: "a" }, { id: "a" }]],
     ["Harper's per-id error shape", [{ message: "no such row" }]],
+    ["a null row", [null]],
+    ["a numeric row", [42]],
+    ["a nested empty list", [[]]],
   ] as const) {
     test(`a re-read that answers ${label} is unreadable, not a row to stamp`, async () => {
       const writes: string[] = [];
@@ -196,6 +200,138 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
       }) as unknown as typeof fetch;
       await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("re-read agent 'a'");
       expect(writes).toEqual([]);
+    });
+  }
+
+  for (const [label, answer] of [
+    ["an empty list", []],
+    ["a matching row", [{ id: "a" }]],
+  ] as const) {
+    test(`a 500 carrying ${label} is unreadable: no PATCH`, async () => {
+      const writes: string[] = [];
+      const fetchImpl = (async (_url: any, opts: any) => {
+        const body = JSON.parse(String(opts.body));
+        if (body.operation === "search_by_value") return jsonResponse([{ id: "a" }]);
+        if (body.operation === "search_by_id") return jsonResponse(answer as unknown, 500);
+        writes.push(opts.method ?? body.operation);
+        return jsonResponse({});
+      }) as unknown as typeof fetch;
+      await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("re-read agent 'a'");
+      expect(writes).toEqual([]);
+    });
+  }
+
+  test("an error envelope re-read is unreadable: no PATCH", async () => {
+    const writes: string[] = [];
+    const fetchImpl = (async (_url: any, opts: any) => {
+      const body = JSON.parse(String(opts.body));
+      if (body.operation === "search_by_value") return jsonResponse([{ id: "a" }]);
+      if (body.operation === "search_by_id") return jsonResponse({ error: "read failed", results: [{ id: "a" }] });
+      writes.push(opts.method ?? body.operation);
+      return jsonResponse({});
+    }) as unknown as typeof fetch;
+    await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("re-read agent 'a'");
+    expect(writes).toEqual([]);
+  });
+
+  test("a redirected re-read refuses before any PATCH", async () => {
+    const seen: string[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+        seen.push(`${req.method} ${body.operation ?? req.url}`);
+        if (body.operation === "search_by_value") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify([{ id: "a" }]));
+          return;
+        }
+        res.writeHead(307, { location: "/agent-row" });
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      await expect(
+        runAgentHomeStamp({ ...base, opsUrl: `http://127.0.0.1:${port}/`, httpUrl: `http://127.0.0.1:${port}`, fetchImpl: fetch }),
+      ).rejects.toThrow("Could not re-read agent 'a'");
+      expect(seen.some((line) => line.startsWith("PATCH"))).toBe(false);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15_000);
+
+  test("a redirected confirmation fails as unconfirmed after an acknowledged PATCH", async () => {
+    let patched = false;
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+        if (body.operation === "search_by_value") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify([{ id: "a" }]));
+          return;
+        }
+        if (body.operation === "search_by_id") {
+          if (!patched) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify([{ id: "a" }]));
+            return;
+          }
+          res.writeHead(307, { location: "/agent-row" });
+          res.end();
+          return;
+        }
+        if (req.method === "PATCH") {
+          patched = true;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ id: "a", stamped: true }));
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      await expect(
+        runAgentHomeStamp({ ...base, opsUrl: `http://127.0.0.1:${port}/`, httpUrl: `http://127.0.0.1:${port}`, fetchImpl: fetch }),
+      ).rejects.toThrow("was not confirmed");
+      expect(patched).toBe(true);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15_000);
+
+  for (const [label, answer, status] of [
+    ["an error envelope with an empty results array", { error: "read failed", results: [] }, 200],
+    ["a successful non-list response", { ok: true }, 200],
+    ["a 500 carrying a matching row", [{ id: "a" }], 500],
+  ] as const) {
+    test(`a confirmation answering ${label} is unconfirmed after an acknowledged PATCH`, async () => {
+      let patched = false;
+      let reads = 0;
+      const fetchImpl = (async (_url: any, opts: any) => {
+        const body = JSON.parse(String(opts.body));
+        if (body.operation === "search_by_value") return jsonResponse([{ id: "a" }]);
+        if (body.operation === "search_by_id") {
+          reads += 1;
+          if (reads === 1) return jsonResponse([{ id: "a" }]);
+          return jsonResponse(answer as unknown, status);
+        }
+        if (opts.method === "PATCH") {
+          patched = true;
+          return jsonResponse({ id: "a", stamped: true });
+        }
+        throw new Error(`unexpected ${opts.method}`);
+      }) as unknown as typeof fetch;
+      await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("was not confirmed");
+      expect(patched).toBe(true);
     });
   }
 
@@ -505,7 +641,7 @@ describe("readStoredAgentHome — absent / found / unreadable are distinct", () 
     }
   });
 
-  test("a malformed answer names the HTTP status it answered", async () => {
+  test("a 202 response without a row list reports 202", async () => {
     const f = installOpsFetch({ search_by_id: () => jsonResponse({ ok: true }, 202) });
     try {
       const read = await readStoredAgentHome(args);
@@ -515,6 +651,53 @@ describe("readStoredAgentHome — absent / found / unreadable are distinct", () 
       f.restore();
     }
   });
+
+  for (const [label, body, status] of [
+    ["an error envelope with an empty results array", { error: "read failed", results: [] }, 200],
+    ["an error envelope with a matching row", { error: "read failed", results: [{ id: "agent-a", originatorInstanceId: "inst-x" }] }, 200],
+    ["a 500 carrying an empty list", [], 500],
+    ["a 500 carrying a matching row", [{ id: "agent-a", originatorInstanceId: "inst-x" }], 500],
+    ["a null row", [null], 200],
+    ["a numeric row", [42], 200],
+    ["a nested empty list", [[]], 200],
+  ] as const) {
+    test(`${label} is unreadable, never absent or found`, async () => {
+      const f = installOpsFetch({ search_by_id: () => jsonResponse(body as unknown, status) });
+      try {
+        expect((await readStoredAgentHome(args)).state).toBe("unreadable");
+      } finally {
+        f.restore();
+      }
+    });
+  }
+
+  test("a 307 is not followed: the read reports unreadable", async () => {
+    const seen: string[] = [];
+    const server = createServer((req, res) => {
+      seen.push(req.url ?? "/");
+      req.resume();
+      req.on("end", () => {
+        if (req.url === "/found") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify([{ id: "agent-a", originatorInstanceId: "inst-x" }]));
+          return;
+        }
+        res.writeHead(307, { location: "/found" });
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      const read = await readStoredAgentHome({ opsUrl: `http://127.0.0.1:${port}/`, authHeader: "Basic x", id: "agent-a" });
+      expect(read.state).toBe("unreadable");
+      expect(seen).toEqual(["/"]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15_000);
 });
 
 describe("readStoredAgentRow — the whole row, and an absent kind is eligible while null is not", () => {
@@ -600,6 +783,21 @@ describe("readStoredAgentRow — the whole row, and an absent kind is eligible w
     expect(read.state).toBe("unreadable");
     expect(read.state === "unreadable" && read.reason).toContain("answered 202 with no row list");
   });
+
+  for (const [label, body, status] of [
+    ["an error envelope with an empty results array", { error: "read failed", results: [] }, 200],
+    ["an error envelope with a matching row", { error: "read failed", results: [{ id: "agent-a", kind: "agent" }] }, 200],
+    ["a 500 carrying an empty list", [], 500],
+    ["a 500 carrying a matching row", [{ id: "agent-a", kind: "agent" }], 500],
+    ["a null row", [null], 200],
+    ["a numeric row", [42], 200],
+    ["a nested empty list", [[]], 200],
+  ] as const) {
+    test(`${label} is unreadable`, async () => {
+      const read = await readAnswering(() => jsonResponse(body as unknown, status));
+      expect(read.state).toBe("unreadable");
+    });
+  }
 
   test("Harper's per-id error shape is unreadable", async () => {
     const read = await readAnswering(() => jsonResponse([{ message: "no such row" }]));

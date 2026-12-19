@@ -320,13 +320,16 @@ type OneAgentRowAnswer =
   | { state: "unreadable"; reason: string };
 
 /**
- * Classify a `search_by_id` answer for exactly one Agent id. Only an empty row
- * list is absent: a non-list body, more than one row, a malformed row or a row
- * for another id is unreadable, never "no row" and never "that row".
+ * Classify a `search_by_id` answer for exactly one Agent id. The body must be a
+ * top-level array of rows; any other body (an object with a `results` field
+ * included) is unreadable. Only an empty array is absent: more than one row, a
+ * malformed row or a row for another id is unreadable, never "no row" and never
+ * "that row". A row is an object (not an array) whose `id` === the requested id;
+ * field types are not validated.
  */
 function classifyOneAgentRowAnswer(data: unknown, status: number, id: string): OneAgentRowAnswer {
-  const rows = Array.isArray(data) ? data : Array.isArray((data as any)?.results) ? (data as any).results : null;
-  if (rows === null) return { state: "unreadable", reason: `the read answered ${status} with no row list` };
+  if (!Array.isArray(data)) return { state: "unreadable", reason: `the read answered ${status} with no row list` };
+  const rows = data;
   if (rows.length === 0) return { state: "absent" };
   if (rows.length !== 1) return { state: "unreadable", reason: `the read answered ${rows.length} rows for Agent '${id}'` };
   const row = rows[0];
@@ -366,6 +369,9 @@ export async function readStoredAgentHome(args: {
         get_attributes: ["id", "originatorInstanceId"],
       }),
       signal: AbortSignal.timeout(args.timeoutMs ?? 5000),
+      // A redirect is not followed (flair#3452): a 3xx is unreadable like any
+      // other non-2xx answer.
+      redirect: "manual",
     });
   } catch (err) {
     return { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
@@ -424,6 +430,9 @@ export async function readStoredAgentRow(args: {
         get_attributes: ["*"],
       }),
       signal: AbortSignal.timeout(args.timeoutMs ?? 5000),
+      // A redirect is not followed (flair#3452): a 3xx is unreadable like any
+      // other non-2xx answer.
+      redirect: "manual",
     });
   } catch (err) {
     return { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
@@ -509,6 +518,9 @@ async function readAgentRowForStamp(args: {
       headers: { "Content-Type": "application/json", Authorization: args.authHeader },
       body: JSON.stringify({ operation: "search_by_id", database: "flair", table: "Agent", ids: [args.id], get_attributes: ["*"] }),
       signal: AbortSignal.timeout(args.timeoutMs),
+      // A redirect is not followed (flair#3452): a 3xx is unreadable like any
+      // other non-2xx answer.
+      redirect: "manual",
     });
     if (!res.ok) return "unreadable";
     const data = await res.json();
