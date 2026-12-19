@@ -44,6 +44,7 @@ import {
   disableMcp,
   mcpStatus,
   checkLocalOriginRefusal,
+  issuerOriginRefusal,
   fabricLoopbackRefusal,
   targetOriginRefusal,
   selfVerifyMcpMetadata,
@@ -887,6 +888,14 @@ export function register(program: Command): void {
     .option("--json", "Print machine-readable JSON instead of a human summary")
     .action(async (opts) => {
       const agentId: string = opts.agentId;
+      const issuerOrigin: string | undefined = opts.issuer ?? defaultMcpIssuer();
+      if (issuerOrigin !== undefined) {
+        const refusal = issuerOriginRefusal(issuerOrigin);
+        if (refusal) {
+          console.error(`Error: ${refusal}`);
+          process.exit(1);
+        }
+      }
       let keyPath: string | null;
       try {
         keyPath = resolveAgentKeyPath(agentId, opts.keysDir);
@@ -933,7 +942,6 @@ export function register(program: Command): void {
         console.error(`Error: ${err?.message ?? err}`);
         process.exit(1);
       }
-      const issuerOrigin: string | undefined = opts.issuer ?? defaultMcpIssuer();
       let audience: ClientAssertionAudience;
       try {
         audience = await resolveClientAssertionAudience({
@@ -1028,6 +1036,12 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
+      const grantIssuerRefusal = issuerOriginRefusal(issuer);
+      if (grantIssuerRefusal) {
+        console.error(`Error: ${grantIssuerRefusal}`);
+        process.exit(1);
+      }
+
       const keysDir: string = opts.keysDir ?? defaultKeysDir();
       try {
         preflightMcpGrantKeyPaths(name, keysDir);
@@ -1113,7 +1127,7 @@ export function register(program: Command): void {
         console.log(`\n${render.wrap(render.c.bold, `✅ Machine client '${name}' granted`)}\n`);
         console.log(render.kv("client_id", entry.clientId));
         console.log(render.kv("key file", render.wrap(render.c.dim, entry.keyFile)));
-        console.log(render.kv("issuer", showIssuerOrigin(entry.issuer)));
+        console.log(render.kv("issuer", entry.issuer));
         console.log(`\n${render.wrap(render.c.dim, "Ready-to-paste MCP config (references the key file, never inline key material):")}\n`);
         console.log(render.asJSON(config));
         console.log("");
@@ -1139,6 +1153,12 @@ export function register(program: Command): void {
       const issuer: string | undefined = opts.issuer ?? defaultMcpIssuer();
       if (!issuer) {
         console.error("Error: --issuer is required (or set FLAIR_MCP_ISSUER/FLAIR_PUBLIC_URL) to verify the /mcp OAuth surface before revoking.");
+        process.exit(1);
+      }
+
+      const revokeIssuerRefusal = issuerOriginRefusal(issuer);
+      if (revokeIssuerRefusal) {
+        console.error(`Error: ${revokeIssuerRefusal}`);
         process.exit(1);
       }
 
@@ -1249,6 +1269,20 @@ export function register(program: Command): void {
       const targetRefusal = targetOriginRefusal(instance) ?? fabricLoopbackRefusal(instance, Boolean(opts.fabric));
       if (targetRefusal) {
         console.error(`${render.icons.error} ${targetRefusal}`);
+        process.exit(1);
+      }
+
+      const issuerRefusal = issuerOriginRefusal(opts.issuer ?? instance);
+      if (issuerRefusal) {
+        const refused: EnableMcpResult = {
+          ok: false,
+          dryRun: Boolean(opts.dryRun),
+          refused: { message: issuerRefusal },
+          steps: [{ step: "issuer-origin-check", ok: false, detail: issuerRefusal }],
+          failedStep: "issuer-origin-check",
+        };
+        if (opts.json) console.log(render.asJSON(refused));
+        else printEnableSteps(refused);
         process.exit(1);
       }
 

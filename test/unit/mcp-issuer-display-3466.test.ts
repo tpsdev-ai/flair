@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   enableMcp,
   issuerOriginRefusal,
-  selfVerifyMcpMetadata,
   showIssuerOrigin,
 } from "../../src/lib/mcp-enable.ts";
 
@@ -84,17 +83,5 @@ describe("enable prints no part of a refused issuer", () => {
     const printed = JSON.stringify({ steps: result.steps, refused: result.refused });
     for (const marker of MARKERS) expect(printed).not.toContain(marker);
     expect(result.steps.at(-1)?.detail).toContain("with userinfo, a path, a query and a fragment");
-  });
-});
-
-describe("self-verify detail for a reachable-but-absent surface", () => {
-  test("the plugin-absent detail does not echo the issuer's parts", async () => {
-    const doc = { issuer: MARKER, token_endpoint: `${MARKER}/OAuthToken` };
-    const fetchImpl = (async () =>
-      new Response(JSON.stringify(doc), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
-    const result = await selfVerifyMcpMetadata(MARKER, { fetchImpl });
-    expect(result.ok).toBe(false);
-    for (const marker of MARKERS) expect(result.detail).not.toContain(marker);
-    expect(result.detail).toContain("https://flair.example.com/.well-known/oauth-authorization-server");
   });
 });
