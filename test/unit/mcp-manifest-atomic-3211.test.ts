@@ -379,7 +379,7 @@ describe("MCP manifest atomic replacement", () => {
     expect(existsSync(join(keysDir, `${earlier[0]}.key`))).toBe(true);
   });
 
-  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: revoke write-time recheck preserves cause and reports deleted server agent, key status, and manifest update needed (#3329)", async () => {
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: late revoke refusal preserves the cause and reports the delete acknowledgement, removed paths and pending manifest update (#3329)", async () => {
     const ops = await seed();
     const seededDir = join(root, "seeded-revoke-late");
     mkdirSync(seededDir, { recursive: true, mode: 0o700 });
@@ -400,8 +400,16 @@ describe("MCP manifest atomic replacement", () => {
     }
     expect(caught).toBeInstanceOf(Error);
     const err = caught as Error & { cause?: unknown };
-    expect(err.message).toContain(`Server deleted agent '${earlier[0]}'`);
-    expect(err.message).toContain("Removed local key files:");
+    const [entry] = JSON.parse(ops.bytes.toString()) as McpClientManifestEntry[];
+    expect(err.message).toContain(
+      `The server acknowledged the delete request for Agent '${entry.agentId}' (HTTP 200).`
+    );
+    expect(err.message).toContain(
+      `Removed local key files: ${entry.keyFile}, ${entry.pubKeyFile}.`
+    );
+    expect(readdirSync(keysDir).sort()).toEqual(
+      earlier.slice(1).flatMap(n => [`${n}.key`, `${n}.pub`]).sort()
+    );
     expect(err.message).toContain("The manifest still needs updating.");
     expect(err.cause).toBeInstanceOf(Error);
     expect((err.cause as Error).message).toContain("is not owned by the current user");

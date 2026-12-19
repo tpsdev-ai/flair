@@ -190,7 +190,6 @@ function manifestComponentOwner(path: string, st: Stats): number {
   return manifestComponentOwnerHook?.(path, st) ?? st.uid;
 }
 
-/** Check the manifest directory and its ancestors without changing permissions. */
 function checkManifestDir(manifestDir: string): void {
   if (process.platform === "win32") {
     try {
@@ -902,7 +901,7 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
         : "No local key files were removed.";
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(
-      `Server deleted agent '${name}', but updating manifest ${manifestPath} failed (${detail}). ${keyStatus} The manifest still needs updating.`,
+      `The server acknowledged the delete request for Agent '${entry.agentId}' (HTTP ${delRes.status}). Updating manifest ${manifestPath} failed (${detail}). ${keyStatus} The manifest still needs updating.`,
       { cause: err },
     );
   }
