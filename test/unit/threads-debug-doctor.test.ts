@@ -433,7 +433,7 @@ describe("fixThreadsDebug", () => {
         return readFileSync(fd, "utf-8");
       },
       fchmodSync: (fd, mode) => {
-        stagedModes.push(mode & 0o777);
+        stagedModes.push(Number(mode) & 0o777);
         fchmodSync(fd, mode);
       },
     });
