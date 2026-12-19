@@ -15,6 +15,10 @@ describe("showIssuerOrigin", () => {
     expect(showIssuerOrigin("https://host-a.example.com:8443/")).toBe("https://host-a.example.com:8443");
   });
 
+  test("shows a custom scheme with its host", () => {
+    expect(showIssuerOrigin("custom://host/SECRETPATH?q=SECRETQ#SECRETF")).toBe("custom://host");
+  });
+
   test("uses the placeholder for an unparseable value", () => {
     expect(showIssuerOrigin("not a url")).toBe("<unparseable value>");
     expect(showIssuerOrigin(undefined)).toBe("<unparseable value>");

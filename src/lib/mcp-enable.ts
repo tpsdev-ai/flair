@@ -212,9 +212,9 @@ export function checkLocalOriginRefusal(url: string):
 }
 
 /** Display only the parsed protocol, hostname and port of an issuer value.
- *  This is not `URL.origin`: a non-special scheme has a `null` origin while
- *  this displays `custom://host`, so a rejected scheme stays visible. The
- *  display is built without interpolating the raw input, so its userinfo,
+ *  This is not `URL.origin`: for example, `custom://host` has a `null` origin
+ *  and this displays `custom://host`. The display is built without
+ *  interpolating the raw input, so its userinfo,
  *  path, query and fragment cannot appear in it. Parsed components can match
  *  input text. Use the placeholder for a non-string, a parse error or an
  *  empty hostname. */

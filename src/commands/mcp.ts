@@ -899,8 +899,14 @@ export function register(program: Command): void {
       }
       // The --client-id, --token-endpoint and --resource defaults are derived
       // from the environment issuer, so a non-origin environment value is
-      // refused even when --issuer is given, unless all three are passed.
-      if (envIssuer !== undefined && (!opts.clientId || !opts.tokenEndpoint || !opts.resource)) {
+      // refused even when --issuer is given, unless all three options are
+      // present. An empty value counts as present, as in the `??` defaults
+      // below. When --issuer is absent, the environment issuer remains the
+      // primary issuer checked above.
+      if (
+        envIssuer !== undefined &&
+        (opts.clientId === undefined || opts.tokenEndpoint === undefined || opts.resource === undefined)
+      ) {
         const refusal = issuerOriginRefusal(envIssuer);
         if (refusal) {
           console.error(`Error: ${refusal}`);
