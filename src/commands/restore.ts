@@ -129,11 +129,10 @@ addAdminPassOptions(
       { name: "Memory", rows: memories },
     ];
     const failures: string[] = [];
-    // flair#3452 — merge mode writes the tables in archive order: every Agent,
-    // then every Soul, then every Memory. A refused Agent write would otherwise
-    // be followed by that principal's Soul and Memory rows. The first refusal
-    // still ends the command with status 1, but that principal's later writes
-    // are skipped; the other principals' rows are written.
+    // flair#3452 — in merge mode an Agent PUT answered 400 or 403 marks that
+    // principal as refused, so restore skips the Soul and Memory writes and
+    // verification reads whose archived agentId matches that Agent's ID.
+    // Restore keeps attempting the remaining rows and exits 1 after verification.
     const refusedPrincipals = new Set<string>();
     function fail(): void {
       for (const failure of failures) console.error(`Error: ${failure}`);
@@ -507,7 +506,7 @@ addAdminPassOptions(
           // so a learned-content 403 is named rather than read as an auth
           // failure (flair#2931, #2941).
           failures.push(`${diagnostic(name, row, "PUT", status)}${name === "Soul" && error ? `: ${error}` : ""}`);
-          if (name === "Agent" && (status === 400 || status === 403)) refusedPrincipals.add(String(row.id));
+          if (mode === "merge" && name === "Agent" && (status === 400 || status === 403)) refusedPrincipals.add(String(row.id));
         }
       }
     }
