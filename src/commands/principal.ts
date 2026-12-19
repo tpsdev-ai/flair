@@ -22,7 +22,7 @@
  */
 import { Command } from "commander";
 import nacl from "tweetnacl";
-import { writeFileSync } from "node:fs";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as render from "../render.js";
 import { defaultKeysDir,
@@ -75,6 +75,26 @@ const resolveAgentHomeTarget = (opts: { port?: string | number; opsPort?: string
   cli.resolveAgentHomeTarget(opts);
 
 const PRINCIPAL_OPS_TIMEOUT_MS = 10_000;
+
+/**
+ * flair#3452 — an `add` over an existing row that then refuses must not leave
+ * the keypair THIS run created behind: a later run would reuse it and print its
+ * public key while the stored row keeps its old one. Only files this run
+ * created are named here; a reused key is never touched.
+ *
+ * Returns true when nothing this run created is left on disk.
+ */
+function discardKeyPairCreatedByThisRun(privPath: string, pubPath: string): boolean {
+  let removedAll = true;
+  for (const path of [privPath, pubPath]) {
+    try {
+      unlinkSync(path);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") removedAll = false;
+    }
+  }
+  return removedAll;
+}
 
 /** Only a principal that exists, a confirmed update for it, and a read-back of the requested status are success. */
 async function setPrincipalStatus(id: string, status: "active" | "deactivated", opts: {
@@ -376,6 +396,7 @@ export function register(program: Command): void {
       const privPath = privKeyPath(id, keysDir);
       const pubPath = pubKeyPath(id, keysDir);
       let pubKeyB64url: string;
+      let keyCreated = false;
 
       try {
         ensureAgentKeysDir(keysDir);
@@ -383,6 +404,7 @@ export function register(program: Command): void {
           const kp = nacl.sign.keyPair();
           return Buffer.from(kp.secretKey.slice(0, 32));
         });
+        keyCreated = keyFile.created;
         const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
         pubKeyB64url = b64url(kp.publicKey);
         if (keyFile.created) {
@@ -443,14 +465,28 @@ export function register(program: Command): void {
           process.exit(1);
         }
         // The row already exists — the one this read found, or one that APPEARED
-        // since. Its stored home STANDS. Re-read it now: a row this re-read sees
+        // since. Its stored home STANDS. Every exit below is a refusal on this
+        // branch, where the new key is never stored, so a keypair THIS run
+        // created is discarded first (flair#3452); a reused key stays put.
+        const refuseSkippedInsert = (message: string): never => {
+          if (keyCreated) {
+            if (discardKeyPairCreatedByThisRun(privPath, pubPath)) {
+              console.error(`${message} No keypair was kept.`);
+            } else {
+              console.error(`${message} The keypair this run created could not be removed.`);
+            }
+          } else {
+            console.error(message);
+          }
+          process.exit(1);
+        };
+        // Re-read it now: a row this re-read sees
         // with a home that differs from this instance's is refused here, before
         // any write-back; an unreadable re-read is refused too.
         const liveHome = await readStoredAgentHome({ opsUrl, authHeader: auth, id });
         const livePlan = planAgentHomeWrite(liveHome, home, id);
         if (livePlan.refuse) {
-          console.error(`Error: ${livePlan.message}`);
-          process.exit(1);
+          refuseSkippedInsert(`Error: ${livePlan.message}`);
         }
         // Write back WITHOUT the home field, so THIS write does not change a
         // stored home; other fields are written when the write-back is admitted
@@ -474,20 +510,19 @@ export function register(program: Command): void {
         if (!writeBackRes.ok) {
           const body = (await writeBackRes.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
           if (body?.error === AGENT_HOME_IMMUTABLE_ERROR) {
-            console.error(`Error: ${typeof body.message === "string" && body.message.length > 0 ? body.message : AGENT_HOME_IMMUTABLE_ERROR}`);
+            refuseSkippedInsert(`Error: ${typeof body.message === "string" && body.message.length > 0 ? body.message : AGENT_HOME_IMMUTABLE_ERROR}`);
           } else if (body?.error === "surface_principal_dormant" || body?.error === "principal_policy_invalid") {
             // flair#2084 — the resource refused the write-back: the stored principal's kind may not act.
-            console.error(`Error: principal '${id}' was not changed (${body.error}): ${typeof body.message === "string" ? body.message : ""}`);
+            refuseSkippedInsert(`Error: principal '${id}' was not changed (${body.error}): ${typeof body.message === "string" ? body.message : ""}`);
           } else if (body?.error === AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR) {
-            console.error(
+            refuseSkippedInsert(
               `Error: the write-back for principal '${id}' was refused: could not confirm a stored agent row, so it was not changed and not re-created. Re-run 'flair principal add ${id}' to create it afresh.`,
             );
           } else {
-            console.error(
+            refuseSkippedInsert(
               `Error: the write-back for principal '${id}' failed (${writeBackRes.status}${body?.message ? `: ${String(body.message)}` : ""}); no row is known to have been changed. Re-run 'flair principal add ${id}'.`,
             );
           }
-          process.exit(1);
         }
       }
 
