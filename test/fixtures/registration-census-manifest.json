@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "bases": {
-    "table.static": "_readTxnForContext _recordRelocate _updateResource addAttributes admittingCoordinator{get} assertFullTextRecordField assertFullTextSelection assertSchemaMutable cleanup clear closeMaintenance coerceId completeFullTextIndexRetirements connect delete deleteHistory dropTable enableAuditing evict evictionMS{get} expirationMS{get} fullTextFields{get,set} getAuditSize getHistory getHistoryOfRecord getNewId getRecordCount getResidency getResidencyRecord getResource getSize getStorageStats getStructureCounts hasCurrentFullTextIndexRetirements isCaching{get} isFullTextSearchEntryCurrent lock lockCoordinator{get} operation publish put removeAttributes resumeMaintenance setComputedAttribute setDecideAttribute setEmbedAttribute setResidency setResidencyById setTTLExpiration shouldRevalidateEvents{get} sourcedFrom subscribe subscribeOnThisThread transformEntryForSelect transformToOrderedSelect updatedAttributes writeLockControlEntry writeReloadMarker",
+    "table.static": "_adoptCatalogExpiration _armCleanupScan _assertNestedReadAccess _authorizeRelatedSelection _authorizeSelectedRelationships _copyUnlistedAttributes _inReadAdmission _prepareQueryConditions _prepareRelationshipSelection _proveReadableInFull _readDenial _readTxnForContext _readableInFull _referencesRelationship _setResidencyPolicy _storeReplica _txnForContext _updateResource addAttributes admittingCoordinator{get} assertFullTextRecordField assertFullTextSelection assertSchemaMutable cleanup clear closeMaintenance coerceId completeFullTextIndexRetirements connect delete deleteHistory dropTable enableAuditing evict evictionMS{get} expirationMS{get} fullTextFields{get,set} getAuditSize getHistory getHistoryOfRecord getNewId getRecordCount getRecordResidency getReplicaStats getResidency getResidencyRecord getResidencySlot getResource getSize getStorageStats getStructureCounts hasCurrentFullTextIndexRetirements hasRelationships{get} isCaching{get} isFullTextSearchEntryCurrent lock lockCoordinator{get} operation publish put removeAttributes requiresApplicationCodeToReplicate residency{get} resumeMaintenance setComputedAttribute setDecideAttribute setEmbedAttribute setResidency setResidencyById setTTLExpiration shouldRevalidateEvents{get} sourcedFrom stripAttributeValues subscribe subscribeOnThisThread transformEntryForSelect transformToOrderedSelect unresolvedComputedIndexes updatedAttributes writeLockControlEntry writeReloadMarker",
     "Set.prototype": "add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys size{get} symmetricDifference union values",
     "Resource.prototype": "addTo allowCreate allowDelete allowRead allowUpdate connect doesExist getContext getCurrentUser getId invalidate isCollection{get} post subscribe subtractFrom",
     "Resource.static": "coerceId connect=assigned copy=assigned create delete=assigned get=assigned getNewId getResource invalidate=assigned isCollection move=assigned parsePath parseQuery patch=assigned post=assigned publish=assigned put=assigned query=assigned search=assigned subscribe=assigned update=assigned withSchema"
@@ -2677,7 +2677,7 @@
       "resources": {
         "oauth": {
           "category": "non-class",
-          "value": "object (anonymous)",
+          "value": "object Object",
           "route": "static",
           "source": "component @harperfast/oauth",
           "suppliers": [],
@@ -2685,7 +2685,9 @@
           "prototype": [
             "(anonymous) get=assigned"
           ],
-          "exportTypes": { "mcp": false },
+          "exportTypes": {
+            "mcp": false
+          },
           "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
         }
       },
@@ -2769,7 +2771,9 @@
             "Resource @Resource.prototype",
             "(anonymous)"
           ],
-          "exportTypes": { "mcp": false },
+          "exportTypes": {
+            "mcp": false
+          },
           "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
         }
       },
