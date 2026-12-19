@@ -4055,10 +4055,12 @@ export async function seedAgentViaOpsApi(
   });
   // flair#2084 — only an insert Harper CONFIRMS wrote this row: its
   // inserted_hashes is exactly this one id, its skipped_hashes is absent or
-  // empty, and it carries no error (agentInsertConfirmed). Any other answer (a
-  // skip, a duplicate, or a success whose body is unreadable or malformed)
-  // reads the stored row, which is refused unless it is exactly one row with
-  // this id whose kind may act.
+  // empty, and it carries no error (agentInsertConfirmed). A duplicate, or a
+  // success that is not that confirmation (a skip, or a body that is
+  // unreadable or malformed), requires the stored-row read. The seed is
+  // refused unless that read answers exactly one row with this id whose kind
+  // may act; a guard can refuse the read before it is sent, which refuses the
+  // seed too. An HTTP failure was already thrown above, with no read.
   if (answer.outcome === "inserted" && agentInsertConfirmed(answer.text, agentId)) return;
   await requireActingStoredAgent({ url, httpUrl, adminUser, adminPass, fetchImpl }, agentId);
 }

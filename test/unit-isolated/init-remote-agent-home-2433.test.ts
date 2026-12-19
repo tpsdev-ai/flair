@@ -117,10 +117,11 @@ describe("flair init --remote stamps the hub's own id on the first agent (flair#
 // flair#2084: on the provisioning leg, an agent registration init could neither
 // confirm nor read back (the insert is skipped or its success body stalls, and
 // the guard refuses the provisioning credential's read of a remote instance),
-// or whose insert got no answer, is refused with a recovery for the
+// or whose insert outcome is unknown (no answer, or a failed retry after an
+// attempt that may have landed), is refused with a recovery for the
 // administrator provisioning selected. Running the printed recovery through a
 // shell, with the cluster variables still set, resumes against the existing
-// instance without provisioning and registers the agent with the same key.
+// instance without provisioning and resubmits the same public key.
 describe("flair#2084 — remote init refuses an unverified registration with a recovery for the selected administrator", () => {
   const INIT = pathToFileURL(join(import.meta.dir, "../../src/commands/init.ts")).href;
   const AUTH = pathToFileURL(join(import.meta.dir, "../../src/lib/auth-resolve.ts")).href;

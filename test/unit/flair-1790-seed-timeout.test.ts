@@ -72,7 +72,11 @@ function captureConsole(): { warn: string[]; log: string[]; restore: () => void 
   return { warn, log, restore: () => { console.warn = ow; console.log = ol; } };
 }
 
-/** Harper's answer to an insert that wrote the agent "smoke" (flair#2084: the seed reads the stored row unless the insert is confirmed). */
+/**
+ * Harper's answer to an insert that wrote the agent "smoke": exactly that id
+ * inserted, no skips and no error (flair#2084: a duplicate or an unconfirmed
+ * success requires the stored-row read).
+ */
 const CONFIRMED_INSERT = JSON.stringify({ message: "inserted 1 of 1 records", inserted_hashes: ["smoke"], skipped_hashes: [] });
 
 async function messageOf(fn: () => Promise<void>): Promise<string> {
@@ -329,12 +333,13 @@ describe("flair#1790 — the same wrap on the federation-instance seed", () => {
   });
 });
 
-// flair#2084: only an insert Harper CONFIRMS (its inserted_hashes is exactly
-// this id and its skipped_hashes is absent or empty) skips the stored-row decision.
-// Any other answer reads the stored row, which must be exactly one row with
-// this id and a kind that may act. The seed's fetch is injected, so each test
-// records the operations it sent; nothing but the insert writes.
-describe("flair#2084 — the operations seed decides on the stored row unless the insert is confirmed", () => {
+// flair#2084: an insert Harper CONFIRMS (its inserted_hashes is exactly this
+// id, its skipped_hashes is absent or empty, and it carries no error) needs no
+// stored row. A duplicate or an unconfirmed success requires the stored-row
+// read, which must answer exactly one row with this id and a kind that may
+// act. The seed's fetch is injected, so each test records the operations it
+// sent; nothing but the insert writes.
+describe("flair#2084 — a duplicate or an unconfirmed insert success requires the stored row", () => {
   const id = "kind-seed-2084";
   function seedWith(insert: () => Response, read: () => Response): { ops: string[]; run: () => Promise<void> } {
     const ops: string[] = [];
@@ -371,9 +376,10 @@ describe("flair#2084 — the operations seed decides on the stored row unless th
   });
 
   // A success whose result is not exactly this one id inserted, with no
-  // skips, is not a confirmation: a nested id, a skip field that is not an
-  // array, a non-empty skip list (an object, a null, or an element whose
-  // string coercion throws), or an extra inserted id.
+  // skips and no error, is not a confirmation: a nested id, a skip field that
+  // is not an array, a non-empty skip list (an object, a null, or an element
+  // whose string coercion throws), or an extra inserted id. (An error next to
+  // an exact id is the next case.)
   // Every response is run before the assertion, so a failure names each one
   // that resolved or threw something other than the stored-kind refusal.
   test("ops-seed:reject-malformed-confirmation", async () => {

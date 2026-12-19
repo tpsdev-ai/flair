@@ -480,9 +480,13 @@ const CLUSTER_ADMIN_PASSWORD_FILE_ARG = '"${cluster_admin_password_file:?set the
  * when this run created or updated `admin`, never that file for a reused
  * cluster administrator. The command clears FLAIR_CLUSTER_ADMIN_USER and
  * FLAIR_CLUSTER_ADMIN_PASS for itself, so it cannot provision again. When the
- * instance guard would refuse that password file for these endpoints, no
- * command is printed: the guard's endpoint correction is, with how to resume
- * afterwards as the selected administrator. Nothing is retried here.
+ * guard's endpoint rule would refuse a --admin-pass-file password for these
+ * endpoints, no command is printed: the guard's endpoint correction is,
+ * without its instruction to run this command again, with how to resume
+ * afterwards as the selected administrator. A refusal that comes only when a
+ * request is sent (a proxy variable, the local listener check) still gets the
+ * command, after unverifiedRegistrationError's line saying to correct it
+ * first. Nothing is retried here.
  */
 export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, opts: RemoteInitLaterOptions): string[] {
   const savedPassFile = join(resolveHome(), ".tps", "secrets", "flair-fabric-hdb");
@@ -581,7 +585,9 @@ export async function finishRemoteInit(
   await preflightUsingFlairSkillViaRest(baseUrl, adminUser, adminPass);
 
   // flair#2084 — a credential-guard refusal names this password as
-  // unverifiedRegistrationRecovery selects it.
+  // unverifiedRegistrationRecovery selects it, unless this command's own
+  // --admin-pass or --admin-pass-file gave the same password: that flag names
+  // it then (adminPassSource).
   if (provisioningLeg) recordProvisionedAdminPass(adminPass, principal);
 
   if (provisioningLeg) {

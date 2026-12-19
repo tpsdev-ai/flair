@@ -90,8 +90,8 @@ function stubFetch(status: number, body: string | null): { captured: { url?: str
   return { captured, restore: () => { globalThis.fetch = origFetch; } };
 }
 
-// Harper's answer to an insert that wrote "some-agent" (flair#2084: the seed
-// reads the stored row unless the insert is confirmed).
+// Harper's answer to an insert that wrote "some-agent" (flair#2084: a
+// duplicate or an unconfirmed success requires the stored-row read).
 const CONFIRMED_INSERT = JSON.stringify({ message: "inserted 1 of 1 records", inserted_hashes: ["some-agent"], skipped_hashes: [] });
 
 describe("seedAgentViaOpsApi — Basic auth carries the caller's adminUser", () => {

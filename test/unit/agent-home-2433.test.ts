@@ -1000,8 +1000,8 @@ describe("agentHomeEndpoint", () => {
 });
 
 describe("seedAgentViaOpsApi stamps the home only when the caller resolved one", () => {
-  // Harper's answer to an insert that wrote "agent-a" (flair#2084: the seed
-  // reads the stored row unless the insert is confirmed).
+  // Harper's answer to an insert that wrote "agent-a" (flair#2084: a
+  // duplicate or an unconfirmed success requires the stored-row read).
   const confirmedInsert = () => Response.json({ message: "inserted 1 of 1 records", inserted_hashes: ["agent-a"], skipped_hashes: [] });
   test("the insert body carries the home instance id", async () => {
     const { seedAgentViaOpsApi } = await import("../../src/cli.js");

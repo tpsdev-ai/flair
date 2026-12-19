@@ -638,8 +638,8 @@ describe("seedFederationInstanceViaOpsApi", () => {
 // split import (memories remote, principal local). These tests pin the resolved
 // ops target and the URL seedAgentViaOpsApi actually hits.
 
-// Harper's answer to an insert that wrote "kris-agent" (flair#2084: the seed
-// reads the stored row unless the insert is confirmed).
+// Harper's answer to an insert that wrote "kris-agent" (flair#2084: a
+// duplicate or an unconfirmed success requires the stored-row read).
 const CONFIRMED_KRIS_INSERT = { message: "inserted 1 of 1 records", inserted_hashes: ["kris-agent"], skipped_hashes: [] };
 
 describe("seedAgentViaOpsApi targets remote vs localhost (#514)", () => {

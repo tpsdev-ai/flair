@@ -849,10 +849,12 @@ describe("flair#2473 — the guarded principal write-back cannot change a stored
   }, 60_000);
 });
 
-// flair#2084: the PATCH paths (ordinary, principal write-back, home stamp),
-// `flair principal add` and the operations seed refuse a supplied kind other
-// than "agent", "human" or absent, and a stored row whose kind may not act.
-describe("flair#2084 — the Agent PATCH paths, principal add and the operations seed refuse a kind that may not act", () => {
+// flair#2084: the PATCH paths (ordinary, principal write-back, home stamp) and
+// `flair principal add` refuse a supplied kind other than "agent", "human" or
+// absent, and a stored row whose kind may not act. The operations seed always
+// writes kind "agent"; when its insert needs verification, it refuses an
+// existing row whose stored kind may not act.
+describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind that may not act, and the operations seed a stored one", () => {
   const k = `${sfx}-k`;
   const insertAgent = (id: string, extra: Record<string, unknown> = {}) => ops({
     operation: "insert",
