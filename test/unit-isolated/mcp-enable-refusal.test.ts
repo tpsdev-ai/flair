@@ -131,48 +131,89 @@ test("mcp-enable:reject-invalid-principal-kind", async () => {
   expect(result.prompts).toBe(0);
 });
 
-// flair#3452: an interactive enable refuses an unsupported principal kind
-// before it prompts for the IdP credentials.
-test("mcp-enable:reject-invalid-principal-kind-before-prompts", async () => {
+// flair#3452: an unsupported principal kind skips the IdP prompts, so every
+// mode reaches enableMcp's own check with no prompt, no fetch and no change.
+async function enableUnsupportedKind(tty: boolean, extra: string[]) {
   const dir = tempDir("flair-enable-kind-tty-");
   const config = readFileSync(join(import.meta.dir, "../../config.yaml"), "utf8");
   writeFileSync(join(dir, "config.yaml"), config);
   const cwd = process.cwd();
-  const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  const ttyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
   const exit = process.exit;
   const fetch = globalThis.fetch;
   const log = console.log;
   const error = console.error;
-  const output: string[] = [];
+  const stdout: string[] = [];
+  const stderr: string[] = [];
   let calls = 0;
+  let exited: string | undefined;
   prompts = 0;
   try {
     process.chdir(dir);
-    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: tty });
     process.exit = ((code: number) => { throw new Error(`exit ${code}`); }) as typeof process.exit;
     globalThis.fetch = (async () => { calls++; throw new Error("unexpected fetch"); }) as unknown as typeof globalThis.fetch;
-    console.log = console.error = (...args) => { output.push(args.join(" ")); };
+    console.log = (...args) => { stdout.push(args.join(" ")); };
+    console.error = (...args) => { stderr.push(args.join(" ")); };
     const program = new Command();
     register(program);
-    await expect(program.parseAsync([
-      "node", "flair", "mcp", "enable", "--instance", "https://acme.harperfabric.com", "--issuer", "https://mcp.example.com",
-      "--admin-pass", "fixture", "--secrets-path", join(dir, "secrets.env"), "--principal-kind", "surface",
-    ])).rejects.toThrow("exit 1");
-    expect(output.join("\n")).toContain('principal kind: invalid_agent_kind: the supplied Agent kind "surface"');
-    expect(output.join("\n")).toContain("Nothing was changed.");
-    expect(prompts).toBe(0);
-    expect(calls).toBe(0);
-    expect(readdirSync(dir)).toEqual(["config.yaml"]);
-    expect(readFileSync(join(dir, "config.yaml"), "utf8")).toBe(config);
+    try {
+      await program.parseAsync([
+        "node", "flair", "mcp", "enable", "--instance", "https://acme.harperfabric.com", "--issuer", "https://mcp.example.com",
+        "--admin-pass", "fixture", "--secrets-path", join(dir, "secrets.env"), "--principal-kind", "surface", ...extra,
+      ]);
+    } catch (err) {
+      exited = (err as Error).message;
+    }
+    return {
+      exited, stdout: stdout.join("\n"), stderr: stderr.join("\n"), calls, prompts,
+      files: readdirSync(dir), configUnchanged: readFileSync(join(dir, "config.yaml"), "utf8") === config,
+    };
   } finally {
     process.chdir(cwd);
-    if (tty) Object.defineProperty(process.stdin, "isTTY", tty);
+    if (ttyDescriptor) Object.defineProperty(process.stdin, "isTTY", ttyDescriptor);
     else delete (process.stdin as { isTTY?: boolean }).isTTY;
     process.exit = exit;
     globalThis.fetch = fetch;
     console.log = log;
     console.error = error;
   }
+}
+
+test("mcp-enable:reject-invalid-principal-kind-before-prompts", async () => {
+  const result = await enableUnsupportedKind(true, []);
+  const output = `${result.stdout}\n${result.stderr}`;
+  expect(result.exited, output).toBe("exit 1");
+  expect(output).toContain('principal kind: invalid_agent_kind: the supplied Agent kind "surface"');
+  expect(output).toContain("Nothing was changed.");
+  expect(result.prompts).toBe(0);
+  expect(result.calls).toBe(0);
+  expect(result.files).toEqual(["config.yaml"]);
+  expect(result.configUnchanged).toBe(true);
+});
+
+test("mcp-enable:reject-invalid-principal-kind-json-on-tty", async () => {
+  const result = await enableUnsupportedKind(true, ["--json"]);
+  expect(result.exited, `${result.stdout}\n${result.stderr}`).toBe("exit 1");
+  const parsed = JSON.parse(result.stdout);
+  expect(parsed.ok).toBe(false);
+  expect(parsed.failedStep).toBe("principal-kind-check");
+  expect(result.stderr).toBe("");
+  expect(result.prompts).toBe(0);
+  expect(result.calls).toBe(0);
+  expect(result.files).toEqual(["config.yaml"]);
+  expect(result.configUnchanged).toBe(true);
+});
+
+test("mcp-enable:reject-invalid-principal-kind-non-tty", async () => {
+  const result = await enableUnsupportedKind(false, []);
+  const output = `${result.stdout}\n${result.stderr}`;
+  expect(result.exited, output).toBe("exit 1");
+  expect(output).toContain('principal kind: invalid_agent_kind: the supplied Agent kind "surface"');
+  expect(result.prompts).toBe(0);
+  expect(result.calls).toBe(0);
+  expect(result.files).toEqual(["config.yaml"]);
+  expect(result.configUnchanged).toBe(true);
 });
 
 test("mcp-enable:accept-human-default", async () => {
