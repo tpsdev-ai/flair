@@ -4089,12 +4089,14 @@ function parsedJsonOrNull(text: string): unknown {
 
 /**
  * Read the stored Agent row after an insert that was not confirmed, and throw
- * unless the read answers exactly one row with this id whose kind may act. A
- * credentialed read goes through this command's instance guard for the
- * instance's HTTP and ops endpoints (instanceOpsFetcher,
- * src/lib/instance-credential-send.ts), which sets the Authorization header;
- * a guard refusal is thrown and nothing is sent without it. A caller's fetch,
- * which carries its own credential, or a credential-free local call sends it
+ * unless the read answers exactly one row with this id whose kind may act.
+ * With `adminPass` and no caller fetch, this read's credential goes only
+ * through this command's instance guard for the instance's HTTP and ops
+ * endpoints (instanceOpsFetcher, src/lib/instance-credential-send.ts), which
+ * sets the Authorization header; when the guard refuses, or there is no HTTP
+ * endpoint to give it, the read is refused before anything is sent. (The
+ * insert before it sent Basic credentials directly.) A caller's fetch, which
+ * carries its own credential, or a credential-free local call sends it
  * directly.
  */
 async function requireActingStoredAgent(
@@ -4109,14 +4111,15 @@ async function requireActingStoredAgent(
 ): Promise<void> {
   const { url, httpUrl, adminUser, adminPass, fetchImpl } = target;
   // `seedUnverified`: the registration was neither confirmed nor read back,
-  // so it may or may not have landed (finishRemoteInit names the recovery).
+  // so it may or may not have landed (on flair init's provisioning leg,
+  // finishRemoteInit names the recovery).
   const fail = (message: string, seedUnverified = true) => Object.assign(new Error(message), { flairFriendly: true, seedUnverified });
   const unconfirmed = `agent '${agentId}' was not confirmed as inserted`;
   let send: (input: string, init: RequestInit) => Promise<Response>;
   if (fetchImpl !== undefined) send = fetchImpl;
   else if (adminPass === undefined) send = fetch;
   else if (httpUrl === undefined) {
-    throw fail(`${unconfirmed}, and its stored row was not read: the admin credential is sent only through the instance guard, which needs the instance's HTTP endpoint, and this command did not resolve one. Re-run with --target <the instance's URL>. The seed was refused. An insert that went unanswered or unconfirmed may already have landed, so the re-run can find agent '${agentId}' already present.`);
+    throw fail(`${unconfirmed}, so its stored row must be read, and that read was refused before it was sent: this command sends the admin credential for it only through the instance guard, which needs the instance's HTTP endpoint, and this command did not resolve one. Re-run with --target <the instance's URL>. The seed was refused. The insert may already have landed, so the re-run can find agent '${agentId}' already present.`);
   } else {
     send = instanceOpsFetcher(
       { httpUrl, opsUrl: url },
