@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { program } from "../../src/cli.js";
 import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.js";
+import nacl from "tweetnacl";
 
 let tmpHome: string;
 let keysDir: string;
@@ -34,6 +35,8 @@ let storedRows: Array<Record<string, unknown>>;
 let onInsert: (() => void) | undefined;
 /** When true, the mock resource answers the guarded write-back with `originator_instance_immutable` (409). */
 let writeBackRefused = false;
+/** When true, the preflight Agent read answers 500, so the row is unreadable. */
+let readFails = false;
 
 beforeEach(async () => {
   tmpHome = mkdtempSync(join(tmpdir(), "flair-2433-principal-"));
@@ -43,6 +46,7 @@ beforeEach(async () => {
   storedRows = [];
   onInsert = undefined;
   writeBackRefused = false;
+  readFails = false;
   server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(c));
@@ -64,7 +68,14 @@ beforeEach(async () => {
       const body = JSON.parse(raw);
       let answer: unknown = { ok: true };
       if (body.operation === "sql") answer = [{ id: "inst-local-2433" }];
-      else if (body.operation === "search_by_id") answer = storedRows;
+      else if (body.operation === "search_by_id") {
+        if (readFails) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "unavailable" }));
+          return;
+        }
+        answer = storedRows;
+      }
       else if (body.operation === "insert") {
         inserts.push(body);
         onInsert?.();
@@ -130,6 +141,17 @@ function opsPort(): number {
   return address.port;
 }
 
+/** Count Ed25519 keypair generations during one `principal add` run. */
+async function principalAddCountingGeneration(id: string, opsPortArg: number): Promise<{ code: number; generated: number }> {
+  const spy = spyOn(nacl.sign, "keyPair");
+  try {
+    const code = await principalAdd(id, opsPortArg);
+    return { code, generated: spy.mock.calls.length };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
 describe("flair#2433/#2473 — principal add's home assignment on insert is create-only", () => {
   test("a create (no stored row) inserts the local home", async () => {
     expect(await principalAdd("fresh-id", opsPort())).toBe(0);
@@ -177,7 +199,50 @@ describe("flair#2433/#2473 — principal add's home assignment on insert is crea
 
   test("a differing non-null stored home is refused with the named error", async () => {
     storedRows = [{ id: "known-id", originatorInstanceId: "peer-inst" }];
-    expect(await principalAdd("known-id", opsPort())).toBe(1);
+    const { code, generated } = await principalAddCountingGeneration("known-id", opsPort());
+    expect(code).toBe(1);
+    expect(generated, "a preflight refusal generated a key").toBe(0);
+    expect(inserts).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+  });
+
+  test("a surface stored kind is refused before a key is generated or a row inserted", async () => {
+    storedRows = [{ id: "known-id", kind: "surface", originatorInstanceId: null }];
+    const { code, generated } = await principalAddCountingGeneration("known-id", opsPort());
+    expect(code).toBe(1);
+    expect(lastErrors.join("\n")).toContain("has a stored kind that may not act (surface_principal_dormant)");
+    expect(generated, "a preflight refusal generated a key").toBe(0);
+    expect(inserts).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+  });
+
+  test("a service stored kind is refused before a key is generated or a row inserted", async () => {
+    storedRows = [{ id: "known-id", kind: "service", originatorInstanceId: null }];
+    const { code, generated } = await principalAddCountingGeneration("known-id", opsPort());
+    expect(code).toBe(1);
+    expect(lastErrors.join("\n")).toContain("has a stored kind that may not act (principal_policy_invalid)");
+    expect(generated, "a preflight refusal generated a key").toBe(0);
+    expect(inserts).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+  });
+
+  test("an explicit null stored kind is refused before a key is generated or a row inserted", async () => {
+    storedRows = [{ id: "known-id", kind: null, originatorInstanceId: null }];
+    const { code, generated } = await principalAddCountingGeneration("known-id", opsPort());
+    expect(code).toBe(1);
+    expect(lastErrors.join("\n")).toContain("has a stored kind that may not act (principal_policy_invalid)");
+    expect(generated, "a preflight refusal generated a key").toBe(0);
+    expect(inserts).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+  });
+
+  test("an unreadable stored row is refused before a key is generated or a row inserted", async () => {
+    storedRows = [{ id: "known-id", originatorInstanceId: null }];
+    readFails = true;
+    const { code, generated } = await principalAddCountingGeneration("known-id", opsPort());
+    expect(code).toBe(1);
+    expect(lastErrors.join("\n")).toContain("could not read agent 'known-id' before writing it");
+    expect(generated, "a preflight refusal generated a key").toBe(0);
     expect(inserts).toHaveLength(0);
     expect(updates).toHaveLength(0);
   });
@@ -202,8 +267,10 @@ describe("flair#3077 — principal add checks the existing key file before reuse
     writeFileSync(keyPath, prior);
     chmodSync(keyPath, 0o644);
 
-    expect(await principalAdd(id, opsPort())).toBe(1);
+    const { code, generated } = await principalAddCountingGeneration(id, opsPort());
 
+    expect(code).toBe(1);
+    expect(generated, "a key-reuse refusal generated a key").toBe(0);
     expect(lastErrors.join("\n")).toContain(`chmod 600 ${keyPath}`);
     expect(readFileSync(keyPath).equals(prior)).toBe(true);
     expect(inserts).toHaveLength(0);
