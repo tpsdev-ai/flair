@@ -220,7 +220,7 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
   // printed command is runnable only if it quotes its arguments.
   const keysDirOf = (home: string) => join(home, "agent's keys");
 
-  type Principal = (typeof outcomes)[number]["principal"];
+  type Principal = { readonly username: string; readonly password: string; readonly created: boolean };
 
   /** The provisioning leg's registration as finishRemoteInit runs it; its operations go to ops-provisioning.jsonl. */
   function refuse(home: string, principal: Principal, answer: Answer | readonly Answer[],
