@@ -114,10 +114,27 @@ export function sameStoredRow(row: any, basis: any): boolean {
 }
 
 /**
+ * Is `row` the same stored row as `basis` in EVERY stored field, not only the
+ * identity fields {@link sameStoredRow} compares? A `meta` or `metadata` change
+ * is caught here. A `basis` of `null` requires `row` to still be absent; an
+ * absent `row` against a non-null `basis` is a change.
+ *
+ * A writer that re-PUTs a whole row verifies this before staging: a field it
+ * does not carry from its own read is otherwise overwritten from a read taken
+ * before its transaction (Memory.put's `_reindex` branch).
+ */
+export function sameFullStoredRow(row: any, basis: any): boolean {
+  if (row == null || basis == null) return row == null && basis == null;
+  return sameStoredRow(row, basis) && isDeepStrictEqual({ ...row }, { ...basis });
+}
+
+/**
  * The named 409 for a write refused because the row it read is no longer the
  * stored one: the row is gone (a delete or a purge committed) or its identity
  * changed (a same-id replace committed: a field {@link sameStoredRow} compares,
- * such as the incarnation token, differs). Nothing was written.
+ * such as the incarnation token, differs; Memory.put's `_reindex` branch refuses
+ * on a change to any stored field, through {@link sameFullStoredRow}). Nothing
+ * was written.
  */
 export function storedRowChangedRefusal(tableName: string): Response {
   return new Response(
