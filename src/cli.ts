@@ -3978,10 +3978,9 @@ export async function seedAgentViaOpsApi(
 }
 
 // NOTE: agent records are seeded exclusively via the Harper operations API
-// (seedAgentViaOpsApi above). A former seedAgentViaRestApi() helper POSTed the
-// ops-insert body to the REST root, which Harper 405s as a collection POST to
-// /Agent (the Agent table resource has no POST handler). It was removed in the
-// #499 fix; do not reintroduce a REST-root insert path.
+// (seedAgentViaOpsApi above). The #499 fix removed seedAgentViaRestApi, which
+// POSTed an operations-API insert body to the `/Agent` collection. Keep Agent
+// seeding on the operations API.
 
 /**
  * Seed an agent through the ops API, stamping the TARGET instance's own
