@@ -1,7 +1,9 @@
-// flair#3463 — every workflow step using ./.github/actions/socket-firewall sets
-// a four-minute timeout, omits continue-on-error outside the fail-closed
-// self-test, and is followed by no fail-open step outside the reviewed
-// allowlist. Subsequent package installations must require successful setup.
+// flair#3463 — every workflow step whose `uses` is exactly
+// ./.github/actions/socket-firewall sets a four-minute timeout, omits
+// continue-on-error outside the fail-closed self-test, and is followed by no
+// fail-open step outside the reviewed allowlist. Not checked (follow-ups in
+// #3471): other spellings of that path, and workflow- or job-level defaults
+// (shell, env) that a later step inherits.
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -40,8 +42,9 @@ const script = (...lines: string[]): string => `${lines.join("\n")}\n`;
 // The reviewed steps, enumerated from the real tree: today, every later step
 // with an explicit if: and every later step in the fail-closed self-test job.
 // Each entry names the workflow file, job id and step name (or uses when the
-// step has no name), gives a one-line reason, and pins the step's definition:
-// every key except name, compared exactly. A later step under a reviewed name
+// step has no name), gives a one-line reason, and pins the step's own
+// definition: every key except name, compared exactly (inherited workflow or
+// job defaults are not compared). A later step under a reviewed name
 // fails when its definition differs or when another step in its job has the
 // same name.
 export const ALLOWLIST: {
@@ -262,7 +265,7 @@ describe("flair#3463 — socket-firewall workflow steps", () => {
   const files = readdirSync(WORKFLOW_DIR).filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"));
   const tree = files.flatMap((file) => check(file, readFileSync(join(WORKFLOW_DIR, file), "utf8")));
 
-  test("every firewall step in the real tree sets timeout-minutes: 4", () => {
+  test("every step using ./.github/actions/socket-firewall in the real tree sets timeout-minutes: 4", () => {
     expect(tree.filter((v) => v.includes("timeout-minutes"))).toEqual([]);
     let parsed = 0;
     let lines = 0;
