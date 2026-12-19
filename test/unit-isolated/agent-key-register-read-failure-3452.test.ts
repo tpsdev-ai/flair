@@ -13,7 +13,6 @@
  */
 import { describe, expect, test, mock } from "bun:test";
 
-/** Everything the handler touches, observable. */
 const SENTINEL = "table read failed (sentinel)";
 const state = {
   row: { id: "agent-a", publicKey: "pending", status: "active", kind: "agent" },
