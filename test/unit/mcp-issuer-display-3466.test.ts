@@ -49,7 +49,7 @@ describe("issuerOriginRefusal names userinfo, path, query and fragment without s
     expect(message).toContain("with userinfo, a path, a query and a fragment");
   });
 
-  test("unparseable value gets the placeholder and no part names", () => {
+  test("unparseable value gets the placeholder and names neither userinfo nor a query", () => {
     const message = issuerOriginRefusal("not a url") ?? "";
     expect(message).toContain("got <unparseable value>");
     expect(message).not.toContain("userinfo");

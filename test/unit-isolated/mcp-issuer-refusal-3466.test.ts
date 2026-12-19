@@ -8,7 +8,11 @@
  * directly. A real HTTP server on 127.0.0.1 counts only requests that reach it;
  * a recorder wrapped around globalThis.fetch records every attempt, including
  * ones Node's Request rejects before transport. Accepted enable dry runs assert
- * zero requests and zero attempts.
+ * zero requests and zero attempts. Output is captured from console.log,
+ * console.error, console.warn, process.stdout.write and process.stderr.write
+ * (console.info and console.debug are not captured). Each case pins the
+ * command, issuer source and options its title names; other source and option
+ * combinations are follow-ups in #3477.
  */
 import { afterAll, beforeAll, beforeEach, afterEach, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
@@ -306,7 +310,7 @@ test("command: enable --refresh-flag prints the issuer refusal and names the par
   expect(requests).toEqual([]);
 });
 
-test("direct: refreshMcpOAuthFlag returns the complete refusal without an attempt", async () => {
+test("direct: refreshMcpOAuthFlag returns a refusal without an attempt", async () => {
   startAttempts((async () => {
     throw new Error("unexpected request");
   }) as unknown as typeof fetch);
@@ -479,7 +483,7 @@ test("command: token refuses a bad environment issuer when a derived default is 
   }
 });
 
-test("command: token dry run sends the explicit values, not the environment defaults", async () => {
+test("command: token dry run reports the explicit values in the proposed request, not the environment defaults", async () => {
   writeFileSync(join(home, "keys", "agent-a.key"), randomBytes(32));
   const explicit = "https://host-c.example.com";
   for (const envIssuer of [localPathIssuer(), "https://host-b.example.com"]) {
