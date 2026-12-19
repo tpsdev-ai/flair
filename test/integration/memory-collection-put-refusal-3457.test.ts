@@ -50,7 +50,6 @@ async function readRows(ids: string[]): Promise<Map<string, any>> {
 }
 let harper: HarperInstance;
 const admin = mkAgent("agent-admin");
-let singleRefusal: { status: number; text: string } | null = null;
 
 beforeAll(async () => {
   harper = await startHarper();
@@ -80,7 +79,6 @@ describe("flair#3457 — a collection PUT answers an element's refusal", () => {
     const text = await res.text();
     expect(res.status).toBe(single.status);
     expect(text).toBe(singleText);
-    singleRefusal = { status: single.status, text: singleText };
     const after = await readRows(["mcp-stored"]);
     expect(after.get("mcp-stored")).toEqual(before);
   }, 60_000);
@@ -93,9 +91,11 @@ describe("flair#3457 — a collection PUT answers an element's refusal", () => {
       { id: "mcp-two-stored", _reindex: true, content: "changed text long enough for the gate" },
     ]);
     const text = await res.text();
-    expect(singleRefusal).not.toBeNull();
-    expect(res.status).toBe(singleRefusal!.status);
-    expect(text).toBe(singleRefusal!.text);
+    expect(res.status).toBe(409);
+    expect(JSON.parse(text)).toEqual({
+      error: "reindex_would_change_row",
+      message: "the _reindex re-PUT may not change 'content'",
+    });
     const rows = await readRows(["mcp-two-first", "mcp-two-stored"]);
     expect(rows.get("mcp-two-first")?.content).toBe("first element text long enough for the gate");
     expect(rows.get("mcp-two-stored")).toBeDefined();
