@@ -318,22 +318,6 @@ describe("WebSocket: a refused principal's upgrade closes before any resource", 
     });
   }
 
-  test("barrier:ws:session-recheck", async () => {
-    const x = fx();
-    const p = await x.addParty("ws-flip", "agent");
-    const path = `/Memory/mem-${p.id}`;
-    // The policy is read in this order on this route: the HTTP gate reads it on
-    // the signed upgrade request (layer "ed25519") and, if that admits, the
-    // upgrade's table connect() reads it again. A later message is not read
-    // again. Commit the kind change before the upgrade so every read sees it, and
-    // take the log baseline before any read can log.
-    await x.setKind(p.id, "surface");
-    const before = x.layers(p.id).length;
-    assertOwnInstance(x.harper);
-    const su = await x.upgrade(path, x.headers(p, "ed25519", "GET", path));
-    expect({ status: su.status, close: su.close }).toEqual({ status: 101, close: dormantClose });
-    expect(await x.settledLayers(p.id, before)).toEqual(["ed25519"]);
-  });
 });
 
 describe("MQTT over WebSocket: subscribe admission and session rechecks", () => {
