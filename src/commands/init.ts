@@ -37,7 +37,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { stageRemoteAdminPassword, type RemoteAdminPassStage } from "../lib/remote-admin-pass.js";
-import type { FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
+import type { AgentInsertAttempt, FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
 
 import { join, resolve } from "node:path";
 import { localPortState, readinessDial } from "../lib/init-tcp-probe.js";
@@ -641,11 +641,13 @@ export async function finishRemoteInit(
       try {
         await seedAgentWithLocalHome(opsUrl, agentId, pubKeyB64url, adminUser, adminPass, undefined, undefined, baseUrl);
       } catch (err) {
-        // flair#2084 — an unverified registration on the provisioning leg, or
-        // one whose insert got no answer, is refused with the recovery for the
-        // administrator this run selected.
-        const flags = err as { seedUnverified?: unknown; insertOutcomeUnknown?: unknown } | null;
+        // flair#2084 — on the provisioning leg, a registration init could
+        // neither confirm nor read back, or whose insert outcome is unknown (no
+        // answer, or a failed retry after an attempt that may have landed), is
+        // refused with the recovery for the administrator this run selected.
+        const flags = err as { seedUnverified?: unknown; insertOutcomeUnknown?: unknown; insertAttempts?: AgentInsertAttempt[] } | null;
         const outcomeUnknown = flags?.insertOutcomeUnknown === true;
+        const attempts = flags?.insertAttempts ?? [];
         if (!provisioningLeg || (!outcomeUnknown && flags?.seedUnverified !== true)) throw err;
         // The stored read's own credential source: when the guard refused it
         // for these endpoints, its generic remedy is left out here and the
@@ -655,7 +657,10 @@ export async function finishRemoteInit(
               httpUrl: baseUrl, opsUrl,
             });
         console.error(outcomeUnknown
-          ? `Error: the registration of agent '${agentId}' is unknown: its operations API insert got no answer, so it may have landed.`
+          ? attempts.some((a) => a.answered)
+            ? `Error: the registration of agent '${agentId}' is unknown: its operations API insert was inconclusive ` +
+              `(${attempts.map((a, i) => `attempt ${i + 1} ${a.outcome}`).join("; ")}), so it may have landed.`
+            : `Error: the registration of agent '${agentId}' is unknown: its operations API insert got no answer, so it may have landed.`
           : readDecision?.kind === "refused" && readDecision.endpointRemedy !== undefined
             ? `Error: agent '${agentId}' was not confirmed as inserted, and its stored row could not be read; the seed was refused.`
             : `Error: ${(err as Error).message}`);

@@ -3786,17 +3786,28 @@ interface OpsSeedRequest {
   /**
    * flair#2084 — set by the Agent seed, which decides on the stored row. The
    * last attempt's successful answer whose body read times out returns as
-   * unreadable (empty text) instead of throwing, and an insert that got no
-   * answer (both attempts timed out, or the request failed before a response)
-   * is thrown marked `insertOutcomeUnknown`.
+   * unreadable (empty text) instead of throwing. An insert whose outcome is
+   * unknown is thrown marked `insertOutcomeUnknown`, with `insertAttempts`:
+   * one that got no answer (both attempts timed out, or the request failed
+   * before a response), or any failure after a retried attempt, which may
+   * have landed.
    */
   storedRowDecides?: boolean;
 }
 
-/** Mark an Agent insert that got no answer: it may have landed. */
-function insertOutcomeUnknown(err: unknown): Error {
+/** What one Agent insert attempt got: `answered` when a response arrived. */
+export interface AgentInsertAttempt {
+  answered: boolean;
+  outcome: string;
+}
+
+/**
+ * flair#2084 — mark an Agent insert whose outcome is unknown: it may have
+ * landed. `attempts` says what each attempt got, in order.
+ */
+function insertOutcomeUnknown(err: unknown, attempts: AgentInsertAttempt[]): Error {
   const marked = err instanceof Error ? err : new Error(String(err), { cause: err });
-  (marked as { insertOutcomeUnknown?: boolean }).insertOutcomeUnknown = true;
+  Object.assign(marked, { insertOutcomeUnknown: true, insertAttempts: attempts });
   return marked;
 }
 
@@ -3833,12 +3844,18 @@ async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<{ outcome: "
     ...(req.auth ? { Authorization: `Basic ${req.auth}` } : {}),
   };
   const overallStart = Date.now();
+  // flair#2084 — each retried attempt, which may have landed. A later answer
+  // does not settle it: the Agent seed then throws the answer marked unknown.
+  const retried: AgentInsertAttempt[] = [];
+  const earlierNote = () =>
+    `\nAn earlier attempt ${retried.map((a) => a.outcome).join("; ")}, so that insert may have landed.`;
   for (let attempt = 1; attempt <= OPS_AGENT_SEED_ATTEMPTS; attempt++) {
     const attemptStart = Date.now();
     // A FRESH deadline per attempt; the response-body read runs under the SAME
     // signal, so it too is bounded by this attempt's timeout.
     const signal = AbortSignal.timeout(OPS_AGENT_SEED_TIMEOUT_MS);
     const fetchFn = req.fetchImpl ?? fetch;
+    let status: number | undefined;
     try {
       let res: Response;
       try {
@@ -3852,10 +3869,13 @@ async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<{ outcome: "
         // flair#2084 — a request that failed before any response (not our
         // timeout, not a guard refusal, which sends nothing) got no answer.
         if (req.storedRowDecides && !isOwnedSeedTimeout(e, signal) && !(e instanceof InstanceGuardRefusal)) {
-          throw insertOutcomeUnknown(e);
+          const marked = insertOutcomeUnknown(e, [...retried, { answered: false, outcome: "failed before an answer" }]);
+          if (retried.length > 0) marked.message += earlierNote();
+          throw marked;
         }
         throw e;
       }
+      status = res.status;
       let text: string;
       try {
         text = await res.text();
@@ -3895,16 +3915,31 @@ async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<{ outcome: "
       return { outcome, text };
     } catch (err) {
       // Auth / HTTP / other network errors are answers, not stalls: never retried.
-      if (!isOwnedSeedTimeout(err, signal)) throw err;
+      if (!isOwnedSeedTimeout(err, signal)) {
+        // flair#2084 — after a retried attempt this answer stays terminal and
+        // keeps its message, but leaves the registration unknown.
+        if (req.storedRowDecides && retried.length > 0 && (err as { insertOutcomeUnknown?: unknown }).insertOutcomeUnknown !== true) {
+          const marked = insertOutcomeUnknown(err, [...retried, status === undefined
+            ? { answered: false, outcome: "was refused before it was sent" }
+            : { answered: true, outcome: `was refused with HTTP ${status}` }]);
+          marked.message += earlierNote();
+          throw marked;
+        }
+        throw err;
+      }
+      const timedOut: AgentInsertAttempt = status === undefined
+        ? { answered: false, outcome: "timed out before an answer" }
+        : { answered: true, outcome: `returned HTTP ${status}, whose body did not arrive in time` };
       if (attempt < OPS_AGENT_SEED_ATTEMPTS) {
         console.warn(
           `${req.kind} seed attempt ${attempt} timed out after ${OPS_AGENT_SEED_TIMEOUT_MS} ms; retrying once. ` +
             `Target: ${sanitizedUrl} (${req.noun} '${req.id}').`,
         );
+        retried.push(timedOut);
         continue;
       }
       const exhausted = opsSeedBothAttemptsTimedOut(req, sanitizedUrl, err);
-      throw req.storedRowDecides ? insertOutcomeUnknown(exhausted) : exhausted;
+      throw req.storedRowDecides ? insertOutcomeUnknown(exhausted, [...retried, timedOut]) : exhausted;
     }
   }
   // Not reached: the last attempt returns or throws.
