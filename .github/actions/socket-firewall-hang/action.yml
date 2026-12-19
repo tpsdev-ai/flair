@@ -1,7 +1,0 @@
-name: Socket Firewall hang proof
-description: Temporary proof action that hangs so the step timeout ends it.
-runs:
-  using: composite
-  steps:
-    - shell: bash
-      run: sleep 900

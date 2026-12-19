@@ -48,7 +48,7 @@ jobs:
         with:
           node-version: "22"
 
-      - uses: ./.github/actions/socket-firewall-hang
+      - uses: ./.github/actions/socket-firewall
         timeout-minutes: 4
 
       - name: Cache bun install
