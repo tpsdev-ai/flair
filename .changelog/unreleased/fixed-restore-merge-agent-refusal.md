@@ -1,0 +1,1 @@
+- **Merge-mode restore skips a refused principal's Soul and Memory rows.** In merge mode, an Agent PUT returning HTTP 400 or 403 causes restore to skip Soul and Memory writes and verification reads whose archived `agentId` matches that Agent's ID. Restore continues attempting the remaining rows and exits 1 after verification.
