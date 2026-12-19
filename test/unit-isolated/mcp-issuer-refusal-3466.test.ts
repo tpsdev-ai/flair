@@ -1,11 +1,14 @@
 /**
  * flair#3466 — every `flair mcp` subcommand that takes an issuer refuses a
- * non-origin value before it builds a URL from it or makes a request.
+ * non-origin value before any request derived from it, and prints none of its
+ * userinfo, path, query or fragment.
  *
- * Each case runs the COMMAND (commander wiring and the `.action()` handler) in
- * this process, with a real HTTP server on 127.0.0.1. The server counts requests,
- * so the refusal cases prove zero requests reached it, and the accepted cases
- * prove the command got past the check and sent the request it makes.
+ * Cases marked "command" run the registered command (commander wiring and the
+ * `.action()` handler) in this process. Two cases call refreshMcpOAuthFlag
+ * directly. A real HTTP server on 127.0.0.1 counts only requests that reach it;
+ * a recorder wrapped around globalThis.fetch records every attempt, including
+ * ones Node's Request rejects before transport. Accepted enable dry runs assert
+ * zero requests and zero attempts.
  */
 import { afterAll, beforeAll, beforeEach, afterEach, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
@@ -29,13 +32,45 @@ let port = 0;
 let requests: string[] = [];
 let home = "";
 let savedEnv: Record<string, string | undefined> = {};
+let attempts: string[] = [];
+const realFetch = globalThis.fetch;
 
 function origin(): string {
   return `http://127.0.0.1:${port}`;
 }
 
-function badIssuer(): string {
+/** A reachable issuer value that is not an origin, carries no userinfo, and
+ *  names a path: a missing check reaches the server. */
+function localPathIssuer(): string {
+  return `${origin()}/SECRETPATH`;
+}
+
+/** A public issuer value that is not an origin and carries no userinfo. */
+function externalPathIssuer(): string {
+  return "https://host-a.example.com/SECRETPATH";
+}
+
+/** A non-origin value that carries every part the refusal names. */
+function combinedIssuer(): string {
   return MARKER.replace("PORT", String(port));
+}
+
+function attemptUrl(input: any): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  if (input && typeof input.url === "string") return input.url;
+  return String(input);
+}
+
+/** Record every fetch attempt, then delegate. A Request that rejects the
+ *  credential-bearing fixture never reaches the server, so the server count
+ *  alone cannot fail; this recorder sees the attempt. */
+function startAttempts(base: typeof fetch = realFetch): void {
+  attempts = [];
+  globalThis.fetch = (async (input: any, init?: any) => {
+    attempts.push(attemptUrl(input));
+    return base(input, init);
+  }) as typeof fetch;
 }
 
 beforeAll(async () => {
@@ -67,13 +102,14 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  globalThis.fetch = realFetch;
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
 beforeEach(() => {
   requests = [];
   home = mkdtempSync(join(tmpdir(), "flair-3466-issuer-"));
-  mkdirSync(join(home, "keys"), { recursive: true });
+  mkdirSync(join(home, "keys"), { recursive: true, mode: 0o700 });
   savedEnv = {};
   for (const name of ENV_NAMES) {
     savedEnv[name] = process.env[name];
@@ -84,6 +120,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  globalThis.fetch = realFetch;
   for (const name of ENV_NAMES) {
     if (savedEnv[name] === undefined) delete process.env[name];
     else process.env[name] = savedEnv[name];
@@ -91,18 +128,26 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function runCli(args: string[]): Promise<{ code: number | null; output: string }> {
+async function runCli(
+  args: string[],
+  base: typeof fetch = realFetch,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const exit = process.exit;
   const log = console.log;
   const error = console.error;
-  const output: string[] = [];
+  const stdout: string[] = [];
+  const stderr: string[] = [];
   let code: number | null = null;
+  startAttempts(base);
   process.exit = ((value?: number) => {
     code = value ?? 0;
     throw new Error(`exit ${code}`);
   }) as typeof process.exit;
-  console.log = console.error = (...parts: unknown[]) => {
-    output.push(parts.join(" "));
+  console.log = (...parts: unknown[]) => {
+    stdout.push(parts.join(" "));
+  };
+  console.error = (...parts: unknown[]) => {
+    stderr.push(parts.join(" "));
   };
   try {
     const program = new Command();
@@ -115,8 +160,13 @@ async function runCli(args: string[]): Promise<{ code: number | null; output: st
     process.exit = exit;
     console.log = log;
     console.error = error;
+    globalThis.fetch = realFetch;
   }
-  return { code, output: output.join("\n") };
+  return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+}
+
+function both(res: { stdout: string; stderr: string }): string {
+  return `${res.stdout}\n${res.stderr}`;
 }
 
 function expectNoMarker(output: string): void {
@@ -131,143 +181,302 @@ function expectPartsNamed(output: string): void {
   expect(output).toContain("a fragment");
 }
 
-test("enable refuses before any request and names the parts", async () => {
-  const { code, output } = await runCli([
-    "mcp", "enable", "--instance", "https://host-a.example.com", "--issuer", badIssuer(),
+function expectPathOnlyNamed(output: string): void {
+  expect(output).toContain("--issuer must be an absolute http(s) origin with no path");
+  expect(output).toContain("with a path");
+  expect(output).not.toContain("userinfo");
+}
+
+test("command: enable refuses a path-prefixed --instance at the target check", async () => {
+  const res = await runCli([
+    "mcp", "enable", "--instance", externalPathIssuer(), "--admin-pass", "fixture", "--dry-run",
+  ]);
+  expect(res.code).toBe(1);
+  expect(res.stdout).toBe("");
+  expect(res.stderr).toContain("Target must be a canonical http:// or https:// origin");
+  expectNoMarker(both(res));
+  expect(attempts).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test("command: enable --json refuses a path-prefixed FLAIR_URL on stderr", async () => {
+  process.env.FLAIR_URL = externalPathIssuer();
+  const res = await runCli(["mcp", "enable", "--admin-pass", "fixture", "--dry-run", "--json"]);
+  expect(res.code).toBe(1);
+  expect(res.stdout).toBe("");
+  expect(res.stderr).toContain("Target must be a canonical http:// or https:// origin");
+  expectNoMarker(both(res));
+  expect(attempts).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test("command: enable --refresh-flag refuses a path-prefixed --instance at the target check", async () => {
+  const res = await runCli([
+    "mcp", "enable", "--instance", externalPathIssuer(), "--refresh-flag", "--admin-pass", "fixture",
+  ]);
+  expect(res.code).toBe(1);
+  expect(res.stdout).toBe("");
+  expect(res.stderr).toContain("Target must be a canonical http:// or https:// origin");
+  expectNoMarker(both(res));
+  expect(attempts).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test("command: enable --refresh-flag --json refuses a path-prefixed FLAIR_URL on stderr", async () => {
+  process.env.FLAIR_URL = externalPathIssuer();
+  const res = await runCli(["mcp", "enable", "--refresh-flag", "--admin-pass", "fixture", "--json"]);
+  expect(res.code).toBe(1);
+  expect(res.stdout).toBe("");
+  expect(res.stderr).toContain("Target must be a canonical http:// or https:// origin");
+  expectNoMarker(both(res));
+  expect(attempts).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test("command: enable --json prints the issuer refusal as JSON", async () => {
+  const res = await runCli([
+    "mcp", "enable", "--instance", "https://host-a.example.com", "--issuer", externalPathIssuer(),
+    "--admin-pass", "fixture", "--dry-run", "--json",
+  ]);
+  expect(res.code).toBe(1);
+  expectNoMarker(both(res));
+  const body = JSON.parse(res.stdout);
+  expect(body.ok).toBe(false);
+  expect(body.dryRun).toBe(true);
+  expect(body.failedStep).toBe("issuer-origin-check");
+  expect(body.refused.message).toContain("must be an absolute http(s) origin");
+  expect(body.steps).toEqual([
+    { step: "issuer-origin-check", ok: false, detail: body.refused.message },
+  ]);
+  expect(attempts).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test("command: enable --refresh-flag --json prints the issuer refusal as JSON", async () => {
+  const res = await runCli([
+    "mcp", "enable", "--instance", "https://host-a.example.com", "--refresh-flag",
+    "--issuer", externalPathIssuer(), "--admin-pass", "fixture", "--json",
+  ]);
+  expect(res.code).toBe(1);
+  expectNoMarker(both(res));
+  const body = JSON.parse(res.stdout);
+  expect(body.failedStep).toBe("issuer-origin-check");
+  expect(body.refused.message).toContain("must be an absolute http(s) origin");
+  expect(body.steps).toEqual([
+    { step: "issuer-origin-check", ok: false, detail: body.refused.message },
+  ]);
+  expect(attempts).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test("direct: refreshMcpOAuthFlag returns the complete refusal without an attempt", async () => {
+  startAttempts((async () => {
+    throw new Error("unexpected request");
+  }) as unknown as typeof fetch);
+  const result = await refreshMcpOAuthFlag({
+    instance: "https://host-a.example.com",
+    issuer: externalPathIssuer(),
+    adminUser: "admin",
+    adminPass: "fixture",
+    fabric: false,
+    dryRun: false,
+    secretsStagingPath: join(home, "secrets.env"),
+  });
+  expect(result.ok).toBe(false);
+  expect(result.dryRun).toBe(false);
+  expect(result.failedStep).toBe("issuer-origin-check");
+  const message = result.refused?.message ?? "";
+  expect(message).toContain("--issuer must be an absolute http(s) origin with no path");
+  expectNoMarker(message);
+  expect(result.steps).toEqual([
+    { step: "target-shape-check", ok: true, detail: "https://host-a.example.com: target shape accepted" },
+    { step: "issuer-origin-check", ok: false, detail: message },
+  ]);
+  expect(attempts).toEqual([]);
+});
+
+test("direct: accepted refresh dry run reports its provisioning step", async () => {
+  startAttempts((async () => {
+    throw new Error("unexpected request");
+  }) as unknown as typeof fetch);
+  const result = await refreshMcpOAuthFlag({
+    instance: "https://host-a.example.com",
+    adminUser: "admin",
+    adminPass: "fixture",
+    fabric: false,
+    dryRun: true,
+  });
+  expect(result.ok).toBe(true);
+  expect(result.dryRun).toBe(true);
+  expect(result.steps.at(-1)?.step).toBe("secrets-provisioning");
+  expect(result.steps.at(-1)?.detail).toContain("would attempt an encrypted FLAIR_MCP_OAUTH=true update");
+  expect(attempts).toEqual([]);
+});
+
+test("command: grant prints its refusal to stderr and nothing to stdout", async () => {
+  const res = await runCli(["mcp", "grant", "agent-a", "--issuer", externalPathIssuer()]);
+  expect(res.code).toBe(1);
+  expect(res.stdout).toBe("");
+  expectPathOnlyNamed(res.stderr);
+  expectNoMarker(both(res));
+  expect(attempts).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test("command: revoke refuses an issuer from FLAIR_PUBLIC_URL before any attempt", async () => {
+  process.env.FLAIR_PUBLIC_URL = externalPathIssuer();
+  const res = await runCli(["mcp", "revoke", "agent-a"]);
+  expect(res.code).toBe(1);
+  expect(res.stdout).toBe("");
+  expectPathOnlyNamed(res.stderr);
+  expectNoMarker(both(res));
+  expect(attempts).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test("command: token refuses a non-origin environment issuer before any attempt", async () => {
+  writeFileSync(join(home, "keys", "agent-a.key"), randomBytes(32));
+  process.env.FLAIR_MCP_ISSUER = localPathIssuer();
+  const res = await runCli(["mcp", "token", "--agent-id", "agent-a", "--keys-dir", join(home, "keys")]);
+  expect(res.code).toBe(1);
+  expect(res.stdout).toBe("");
+  expectPathOnlyNamed(res.stderr);
+  expectNoMarker(both(res));
+  expect(attempts).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test("command: enable refuses a combined-marker issuer and names every part", async () => {
+  const res = await runCli([
+    "mcp", "enable", "--instance", "https://host-a.example.com", "--issuer", combinedIssuer(),
     "--admin-pass", "fixture", "--dry-run",
   ]);
-  expect(code).toBe(1);
-  expectNoMarker(output);
-  expectPartsNamed(output);
+  expect(res.code).toBe(1);
+  expectNoMarker(both(res));
+  expectPartsNamed(res.stdout);
+  expect(attempts).toEqual([]);
   expect(requests).toEqual([]);
 });
 
-test("enable --refresh-flag refuses before any request and names the parts", async () => {
-  const { code, output } = await runCli([
-    "mcp", "enable", "--instance", "https://host-a.example.com", "--refresh-flag",
-    "--issuer", badIssuer(), "--admin-pass", "fixture",
+test("command: token refuses a bad environment issuer when a derived default is not passed", async () => {
+  writeFileSync(join(home, "keys", "agent-a.key"), randomBytes(32));
+  const explicit: Array<[string, string[]]> = [
+    ["--client-id", ["--client-id", `${origin()}/MCPClientMetadata/agent-a`]],
+    ["--token-endpoint", ["--token-endpoint", `${origin()}/oauth/mcp/token`]],
+    ["--resource", ["--resource", `${origin()}/mcp`]],
+  ];
+  for (const [omit] of explicit) {
+    process.env.FLAIR_MCP_ISSUER = localPathIssuer();
+    const flags = explicit.filter(([flag]) => flag !== omit).flatMap(([, pair]) => pair);
+    const res = await runCli([
+      "mcp", "token", "--agent-id", "agent-a", "--keys-dir", join(home, "keys"),
+      "--issuer", origin(), "--dry-run", ...flags,
+    ]);
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expectPathOnlyNamed(res.stderr);
+    expectNoMarker(both(res));
+    expect(attempts).toEqual([]);
+    expect(requests).toEqual([]);
+  }
+});
+
+test("command: token accepts all three explicit values despite a bad environment issuer", async () => {
+  writeFileSync(join(home, "keys", "agent-a.key"), randomBytes(32));
+  process.env.FLAIR_MCP_ISSUER = localPathIssuer();
+  const res = await runCli([
+    "mcp", "token", "--agent-id", "agent-a", "--keys-dir", join(home, "keys"),
+    "--issuer", origin(),
+    "--client-id", `${origin()}/MCPClientMetadata/agent-a`,
+    "--token-endpoint", `${origin()}/oauth/mcp/token`,
+    "--resource", `${origin()}/mcp`,
+    "--dry-run",
   ]);
-  expect(code).toBe(1);
-  expectNoMarker(output);
-  expectPartsNamed(output);
-  expect(requests).toEqual([]);
+  expect(res.code).toBe(null);
+  expect(res.stderr).toBe("");
+  expect(res.stdout).not.toContain("must be an absolute http(s) origin");
+  expect(res.stdout).toContain("client_assertion");
 });
 
-test("refreshMcpOAuthFlag refuses a non-origin issuer before any request", async () => {
-  let calls = 0;
-  const result = await refreshMcpOAuthFlag(
-    {
-      instance: "https://host-a.example.com",
-      issuer: badIssuer(),
-      adminUser: "admin",
-      adminPass: "fixture",
-      fabric: false,
-      dryRun: false,
-      secretsStagingPath: join(home, "secrets.env"),
-    },
-    { fetchImpl: (async () => { calls++; throw new Error("unexpected request"); }) as unknown as typeof fetch },
-  );
-  expect(result.ok).toBe(false);
-  expect(result.failedStep).toBe("issuer-origin-check");
-  expect(result.steps.at(-1)?.detail).toContain("userinfo");
-  expect(calls).toBe(0);
-});
-
-test("grant refuses before the metadata probe and names the parts", async () => {
-  const { code, output } = await runCli(["mcp", "grant", "agent-a", "--issuer", badIssuer()]);
-  expect(code).toBe(1);
-  expectNoMarker(output);
-  expectPartsNamed(output);
-  expect(requests).toEqual([]);
-});
-
-test("revoke refuses before the metadata probe and names the parts", async () => {
-  const { code, output } = await runCli(["mcp", "revoke", "agent-a", "--issuer", badIssuer()]);
-  expect(code).toBe(1);
-  expectNoMarker(output);
-  expectPartsNamed(output);
-  expect(requests).toEqual([]);
-});
-
-test("grant refuses an issuer from FLAIR_MCP_ISSUER before the metadata probe", async () => {
-  process.env.FLAIR_MCP_ISSUER = badIssuer();
-  const { code, output } = await runCli(["mcp", "grant", "agent-a"]);
-  expect(code).toBe(1);
-  expectNoMarker(output);
-  expectPartsNamed(output);
-  expect(requests).toEqual([]);
-});
-
-test("revoke refuses an issuer from FLAIR_PUBLIC_URL before the metadata probe", async () => {
-  process.env.FLAIR_PUBLIC_URL = badIssuer();
-  const { code, output } = await runCli(["mcp", "revoke", "agent-a"]);
-  expect(code).toBe(1);
-  expectNoMarker(output);
-  expectPartsNamed(output);
-  expect(requests).toEqual([]);
-});
-
-test("token refuses before reading a key and names the parts", async () => {
-  const { code, output } = await runCli([
-    "mcp", "token", "--agent-id", "agent-a", "--issuer", badIssuer(), "--dry-run",
-  ]);
-  expect(code).toBe(1);
-  expectNoMarker(output);
-  expectPartsNamed(output);
-  expect(requests).toEqual([]);
-});
-
-test("enable accepts an origin issuer in a dry run", async () => {
-  const { code, output } = await runCli([
+test("command: enable accepts an origin issuer in a dry run", async () => {
+  const res = await runCli([
     "mcp", "enable", "--instance", "https://host-a.example.com", "--issuer", "https://host-a.example.com",
     "--idp-client-id", "fixture-id", "--idp-client-secret", "fixture-secret", "--idp-subject", "fixture-subject",
     "--admin-pass", "fixture", "--dry-run",
   ]);
-  expect(code).toBe(null);
-  expect(output).toContain("issuer https://host-a.example.com is an absolute http(s) origin");
+  expect(res.code).toBe(null);
+  expect(res.stdout).toContain("issuer https://host-a.example.com is an absolute http(s) origin");
+  expect(attempts).toEqual([]);
   expect(requests).toEqual([]);
 });
 
-test("enable --refresh-flag accepts an origin issuer in a dry run", async () => {
-  const { code, output } = await runCli([
+test("command: enable --refresh-flag accepts an origin issuer in a dry run", async () => {
+  const res = await runCli([
     "mcp", "enable", "--instance", "https://host-a.example.com", "--refresh-flag",
     "--issuer", "https://host-a.example.com", "--admin-pass", "fixture", "--dry-run",
   ]);
-  expect(code).toBe(null);
-  expect(output).not.toContain("must be an absolute http(s) origin");
+  expect(res.code).toBe(null);
+  expect(res.stdout).not.toContain("must be an absolute http(s) origin");
+  expect(attempts).toEqual([]);
   expect(requests).toEqual([]);
 });
 
-test("grant accepts an origin issuer and probes its metadata", async () => {
-  const { code, output } = await runCli([
+test("command: accepted grant --json prints parseable entry and config", async () => {
+  const fake = (async (input: any, init?: any) => {
+    if (attemptUrl(input).endsWith("/.well-known/oauth-authorization-server")) {
+      return new Response(
+        JSON.stringify({
+          issuer: origin(),
+          token_endpoint: `${origin()}/oauth/mcp/token`,
+          client_id_metadata_document_supported: true,
+          token_endpoint_auth_methods_supported: ["none"],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.operation === "search_by_value") return new Response("[]", { status: 200 });
+    if (body.operation === "sql") return new Response(JSON.stringify([{ id: "inst-a" }]), { status: 200 });
+    if (body.operation === "insert") {
+      const ids = (body.records ?? []).map((record: { id: string }) => record.id);
+      return new Response(JSON.stringify({ inserted_hashes: ids, skipped_hashes: [] }), { status: 200 });
+    }
+    return new Response("{}", { status: 200 });
+  }) as unknown as typeof fetch;
+  const res = await runCli([
     "mcp", "grant", "agent-a", "--issuer", origin(), "--admin-pass", "fixture",
-    "--keys-dir", join(home, "keys"), "--manifest", join(home, "clients.json"), "--ops-port", String(port),
-  ]);
-  expect(code).toBe(1);
-  expect(output).not.toContain("must be an absolute http(s) origin");
-  expect(requests[0]).toBe("GET /.well-known/oauth-authorization-server");
+    "--keys-dir", join(home, "keys"), "--manifest", join(home, "clients.json"),
+    "--ops-port", String(port), "--json",
+  ], fake);
+  expect(res.code).toBe(null);
+  expect(res.stderr).toBe("");
+  const body = JSON.parse(res.stdout);
+  expect(body.entry.name).toBe("agent-a");
+  expect(body.entry.clientId).toBe(`${origin()}/MCPClientMetadata/agent-a`);
+  expect(body.config).toBeDefined();
+  expect(attempts[0]).toBe(`${origin()}/.well-known/oauth-authorization-server`);
 });
 
-test("revoke accepts an origin issuer and probes its metadata", async () => {
-  const { code, output } = await runCli([
+test("command: revoke accepts an origin issuer and probes its metadata", async () => {
+  const res = await runCli([
     "mcp", "revoke", "agent-a", "--issuer", origin(), "--admin-pass", "fixture",
     "--manifest", join(home, "clients.json"), "--ops-port", String(port),
   ]);
-  expect(code).toBe(1);
-  expect(output).not.toContain("must be an absolute http(s) origin");
+  expect(res.code).toBe(1);
+  expect(res.stdout + res.stderr).not.toContain("must be an absolute http(s) origin");
   expect(requests[0]).toBe("GET /.well-known/oauth-authorization-server");
 });
 
-test("token accepts an origin issuer and reads its metadata", async () => {
+test("command: token accepts an origin issuer and reads its metadata", async () => {
   writeFileSync(join(home, "keys", "agent-a.key"), randomBytes(32));
-  const { code, output } = await runCli([
+  const res = await runCli([
     "mcp", "token", "--agent-id", "agent-a", "--issuer", origin(),
     "--client-id", `${origin()}/MCPClientMetadata/agent-a`,
     "--token-endpoint", `${origin()}/oauth/mcp/token`,
     "--assertion-audience", "issuer", "--keys-dir", join(home, "keys"), "--dry-run",
   ]);
-  expect(code).toBe(null);
-  expect(output).not.toContain("must be an absolute http(s) origin");
-  expect(output).toContain("client_assertion");
+  expect(res.code).toBe(null);
+  expect(res.stdout + res.stderr).not.toContain("must be an absolute http(s) origin");
+  expect(res.stdout).toContain("client_assertion");
   expect(requests[0]).toBe("GET /.well-known/oauth-authorization-server");
 });

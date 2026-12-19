@@ -888,9 +888,20 @@ export function register(program: Command): void {
     .option("--json", "Print machine-readable JSON instead of a human summary")
     .action(async (opts) => {
       const agentId: string = opts.agentId;
-      const issuerOrigin: string | undefined = opts.issuer ?? defaultMcpIssuer();
+      const envIssuer: string | undefined = defaultMcpIssuer();
+      const issuerOrigin: string | undefined = opts.issuer ?? envIssuer;
       if (issuerOrigin !== undefined) {
         const refusal = issuerOriginRefusal(issuerOrigin);
+        if (refusal) {
+          console.error(`Error: ${refusal}`);
+          process.exit(1);
+        }
+      }
+      // The --client-id, --token-endpoint and --resource defaults are derived
+      // from the environment issuer, so a non-origin environment value is
+      // refused even when --issuer is given, unless all three are passed.
+      if (envIssuer !== undefined && (!opts.clientId || !opts.tokenEndpoint || !opts.resource)) {
+        const refusal = issuerOriginRefusal(envIssuer);
         if (refusal) {
           console.error(`Error: ${refusal}`);
           process.exit(1);

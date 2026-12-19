@@ -211,7 +211,9 @@ export function checkLocalOriginRefusal(url: string):
   return { refused: false };
 }
 
-/** Show only the origin of an issuer value: scheme, host and port. The
+/** Display only the parsed protocol, hostname and port of an issuer value.
+ *  This is not `URL.origin`: a non-special scheme has a `null` origin while
+ *  this displays `custom://host`, so a rejected scheme stays visible. The
  *  display is built without interpolating the raw input, so its userinfo,
  *  path, query and fragment cannot appear in it. Parsed components can match
  *  input text. Use the placeholder for a non-string, a parse error or an
@@ -227,8 +229,9 @@ export function showIssuerOrigin(value: unknown): string {
   }
 }
 
-/** Name the parts of an issuer value that keep it from being an origin, in the
- *  order the refusal lists them, without showing any of them. */
+/** Name the parsed, nonempty components of an issuer value that keep it from
+ *  being an origin, in the order the refusal lists them, without showing any
+ *  of them. */
 function issuerInvalidParts(issuer: string): string[] {
   let u: URL;
   try {
@@ -265,6 +268,8 @@ export function issuerOriginRefusal(issuer: string): string | null {
   // A parseable value with no invalid part is refused only for its spelling
   // (a default port, uppercase letters, an empty ? or #). Showing its origin
   // alone would show an accepted value, so say that the spelling differs.
+  // Parsing can normalize a path away, so the parts list can be empty for a
+  // value that still carries one.
   const got =
     parts.length > 0
       ? `${shown} with ${joinIssuerParts(parts)}`

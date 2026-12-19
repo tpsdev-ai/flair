@@ -21,7 +21,7 @@ describe("showIssuerOrigin", () => {
   });
 });
 
-describe("issuerOriginRefusal names parts without showing them", () => {
+describe("issuerOriginRefusal names userinfo, path, query and fragment without showing them", () => {
   const cases = [
     ["https://u:SECRETUSER@flair.example.com", "userinfo"],
     ["https://flair.example.com/SECRETPATH", "a path"],
@@ -69,7 +69,7 @@ describe("issuerOriginRefusal names parts without showing them", () => {
   });
 });
 
-describe("enable prints no part of a refused issuer", () => {
+describe("enable omits userinfo, path, query and fragment of a refused issuer", () => {
   test("steps and refused.message", async () => {
     const result = await enableMcp({
       instance: "https://host-a.example.com",
