@@ -130,18 +130,26 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
   ] as const;
   /** How the instance answers the provisioning run's Agent insert. */
   const answers = ["duplicate", "stalled-body", "exhausted-timeout", "lost-transport"] as const;
-  type Answer = (typeof answers)[number] | "http-refusal";
+  type Answer = (typeof answers)[number] | "http-refusal" | "http-401" | "http-500" | "confirmed";
+  /** How the instance answers the stored-row read. */
+  type Read = "row" | "http-500" | "surface";
   /** Operations only the provisioning leg sends. */
   const PROVISIONING_OPERATIONS = ["list_users", "add_user", "alter_user", "list_roles", "add_role", "alter_role", "deploy_component"];
 
-  /** A child script whose fetch is an in-memory instance at https://hub.invalid; it logs each operation to `log`. */
-  function fixtureScript(log: string, answer: Answer, body: string): string {
+  /**
+   * A child script whose fetch is an in-memory instance at any URL; it logs
+   * each operation to `log`. `answer` is every Agent insert's answer, or one
+   * per attempt in order; `read` is the stored-row read's.
+   */
+  function fixtureScript(log: string, answer: Answer | readonly Answer[], body: string, read: Read = "row"): string {
+    const plan = typeof answer === "string" ? [answer] : answer;
     return `
       const { appendFileSync } = await import("node:fs");
       const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-      const answer = ${JSON.stringify(answer)};
+      const plan = ${JSON.stringify(plan)};
+      let agentInserts = 0;
       // A stalled answer outlasts the seed's 10 s attempt deadline, shortened here.
-      if (answer === "stalled-body" || answer === "exhausted-timeout") {
+      if (plan.includes("stalled-body") || plan.includes("exhausted-timeout")) {
         const realTimeout = AbortSignal.timeout.bind(AbortSignal);
         AbortSignal.timeout = (ms) => realTimeout(ms === 10000 ? 200 : ms);
       }
@@ -157,19 +165,29 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
           if (body.operation === "insert" && body.table === "Instance") { instances = [...instances, ...body.records]; return json({ inserted_hashes: [] }); }
           if (body.operation === "insert") {
             const signal = init.signal;
+            const answer = plan[Math.min(agentInserts++, plan.length - 1)];
             if (answer === "stalled-body") {
               return new Response(new ReadableStream({ start(c) { signal.addEventListener("abort", () => c.error(signal.reason), { once: true }); } }), { status: 200 });
             }
             if (answer === "exhausted-timeout") return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
             if (answer === "lost-transport") throw new TypeError("fetch failed");
             if (answer === "http-refusal") return json({ error: "invalid record" }, 400);
+            if (answer === "http-401") return json({ error: "login failed" }, 401);
+            if (answer === "http-500") return json({ error: "storage failed" }, 500);
+            if (answer === "confirmed") return json({ message: "inserted 1 of 1 records", inserted_hashes: [${JSON.stringify(agentId)}], skipped_hashes: [] });
             // The Agent insert is skipped: an earlier attempt may have landed.
             return json({ message: "inserted 0 of 1 records", inserted_hashes: [], skipped_hashes: [${JSON.stringify(agentId)}] });
           }
-          if (body.operation === "search_by_id") return json([{ id: ${JSON.stringify(agentId)}, name: ${JSON.stringify(agentId)} }]);
+          if (body.operation === "search_by_id") {
+            const read = ${JSON.stringify(read)};
+            if (read === "http-500") return json({ error: "storage failed" }, 500);
+            return json([{ id: ${JSON.stringify(agentId)}, name: ${JSON.stringify(agentId)}, ...(read === "surface" ? { kind: "surface" } : {}) }]);
+          }
           return json({});
         }
         if (url.pathname === "/Health") return json({ ok: true });
+        // The provisioning leg's closing connectivity check.
+        if (url.pathname === "/FederationInstance") return json(instances);
         const method = init.method ?? "GET";
         if (method === "PUT") {
           // The resource stores the id the URL binds (resources/OrgSkillAssignment.ts).
@@ -203,9 +221,10 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
   type Principal = (typeof outcomes)[number]["principal"];
 
   /** The provisioning leg's registration as finishRemoteInit runs it; its operations go to ops-provisioning.jsonl. */
-  function refuse(home: string, principal: Principal, answer: Answer,
+  function refuse(home: string, principal: Principal, answer: Answer | readonly Answer[],
     endpoints: { baseUrl: string; opsUrl: string } = { baseUrl: "https://hub.invalid:9926", opsUrl: "https://hub.invalid:9925" },
-    explicit?: "--admin-pass-file" | "--admin-pass") {
+    explicit?: "--admin-pass-file" | "--admin-pass",
+    more: { read?: Read; remote?: boolean; env?: Record<string, string> } = {}) {
     const log = join(home, "ops-provisioning.jsonl");
     // The run's own flag also gave the password provisioning selected, as the
     // CLI's --admin-pass-file / --admin-pass registration records it.
@@ -221,9 +240,9 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
       const init = await import(${JSON.stringify(INIT)});
       ${applyFlag}
       await init.finishRemoteInit(${JSON.stringify(principal)}, { baseUrl: ${JSON.stringify(endpoints.baseUrl)}, opsUrl: ${JSON.stringify(endpoints.opsUrl)},
-        remote: false, provisioningLeg: true, agentId: ${JSON.stringify(agentId)}, keysDir: ${JSON.stringify(keysDirOf(home))} });
-    `);
-    const result = spawnSync(process.execPath, ["-e", script], { cwd: home, env: cleanEnv(home), encoding: "utf8", timeout: 30_000 });
+        remote: ${more.remote === true}, provisioningLeg: true, agentId: ${JSON.stringify(agentId)}, keysDir: ${JSON.stringify(keysDirOf(home))} });
+    `, more.read);
+    const result = spawnSync(process.execPath, ["-e", script], { cwd: home, env: { ...cleanEnv(home), ...more.env }, encoding: "utf8", timeout: 30_000 });
     return { ...result, ops: opsOf(log) };
   }
 
@@ -343,6 +362,49 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
       expect(out).not.toContain("Fabric provisioning may already have completed");
       expect(out).not.toContain(RECOVERY_PREFIX.trim());
     }, 60_000);
+  }
+
+  // An insert attempt that timed out, before an answer or while its success
+  // body was read, may have landed, so a failed retry leaves the registration
+  // unknown: init names each attempt and prints the recovery. It says "no
+  // answer" only when no attempt got one. A confirmed retry registers.
+  const attemptOutcome: Record<string, string> = {
+    "exhausted-timeout": "timed out before an answer",
+    "stalled-body": "returned HTTP 200, whose body did not arrive in time",
+    "http-refusal": "was refused with HTTP 400",
+    "http-401": "was refused with HTTP 401",
+    "http-500": "was refused with HTTP 500",
+    "lost-transport": "failed before an answer",
+  };
+  const retryPlans: Array<readonly [Answer, Answer]> = [
+    ...(["http-refusal", "http-401", "http-500", "lost-transport", "confirmed"] as const).map((r) => ["exhausted-timeout", r] as const),
+    ...(["http-refusal", "http-401", "http-500", "lost-transport", "exhausted-timeout", "confirmed"] as const).map((r) => ["stalled-body", r] as const),
+  ];
+  for (const { name, principal } of outcomes) {
+    for (const plan of retryPlans) {
+      test(`remote-init:retry-outcome (${name} administrator, ${plan[0]} then ${plan[1]})`, () => {
+        const home = tempDir(`irh-retry-${name}-`);
+        const result = refuse(home, principal, plan);
+        const out = result.stdout + result.stderr;
+        expect(result.ops.filter((op) => op.operation === "insert" && op.table === "Agent")).toHaveLength(2);
+        if (plan[1] === "confirmed") {
+          expect(result.status, out).toBe(0);
+          expect(result.stdout).toContain(`Agent '${agentId}' registered on remote instance ✓`);
+          expect(out).not.toContain("Fabric provisioning may already have completed");
+          return;
+        }
+        expect(result.status, out).toBe(1);
+        const answered = plan[0] === "stalled-body" || plan[1].startsWith("http-");
+        expect(result.stderr).toContain(answered
+          ? `Error: the registration of agent '${agentId}' is unknown: its operations API insert was inconclusive ` +
+            `(attempt 1 ${attemptOutcome[plan[0]]}; attempt 2 ${attemptOutcome[plan[1]]}), so it may have landed.\n`
+          : `Error: the registration of agent '${agentId}' is unknown: its operations API insert got no answer, so it may have landed.\n`);
+        expect(result.stderr).toContain("  Fabric provisioning may already have completed");
+        expect(result.stderr).toContain(`${RECOVERY_PREFIX}--target https://hub.invalid:9926 --ops-target https://hub.invalid:9925 --agent-id ${agentId} `);
+        expect(out).not.toContain("registered on remote instance");
+        expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
+      }, 60_000);
+    }
   }
 
   // Endpoints the guard refuses for --admin-pass-file, with the endpoint

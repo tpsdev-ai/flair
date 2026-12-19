@@ -423,3 +423,93 @@ describe("flair#2084 — the operations seed decides on the stored row unless th
     expect(s.ops).toEqual(["insert"]);
   });
 });
+
+// flair#2084: an attempt that timed out, before any answer or while reading a
+// success body, may have landed. A failure on the retry stays the error, with
+// its status, but marks the registration unknown and names each attempt; a
+// confirmed retry resolves. A single refused attempt is not unknown.
+describe("flair#2084 — a failed retry leaves the Agent registration unknown", () => {
+  const id = "retry-2084";
+  const firsts = [
+    { name: "timeout before headers", attempt: { answered: false, outcome: "timed out before an answer" },
+      respond: (abort: () => void): Response => { abort(); throw timeoutError(); } },
+    { name: "stalled 200 body", attempt: { answered: true, outcome: "returned HTTP 200, whose body did not arrive in time" },
+      respond: (abort: () => void): Response => {
+        abort();
+        return { ok: true, status: 200, text: async () => { throw timeoutError(); } } as unknown as Response;
+      } },
+  ];
+  const retries = [400, 401, 500].map((status) => ({
+    name: `HTTP ${status}`, start: `Operations API insert failed (${status}): refused ${status}`,
+    respond: (): Response => new Response(`refused ${status}`, { status }),
+    attempt: { answered: true, outcome: `was refused with HTTP ${status}` },
+  })).concat([{
+    name: "lost transport", start: "fetch failed",
+    respond: (): Response => { throw new TypeError("fetch failed"); },
+    attempt: { answered: false, outcome: "failed before an answer" },
+  }]);
+  const failure = (err: unknown) => err as { message: string; insertOutcomeUnknown?: unknown; insertAttempts?: unknown };
+
+  for (const first of firsts) {
+    for (const retry of retries) {
+      test(`ops-seed:retry-unresolved (${first.name}, then ${retry.name})`, async () => {
+        const f = installFetch((_call, i, abort) => (i === 0 ? first.respond(abort) : retry.respond()));
+        const c = captureConsole();
+        try {
+          const err = failure(await seedAgentViaOpsApi(19925, id, "pk", "admin").then(() => "resolved", (e: unknown) => e));
+          expect(f.calls.length).toBe(2);
+          expect(err.message).toStartWith(retry.start);
+          expect(err.message).toEndWith(`\nAn earlier attempt ${first.attempt.outcome}, so that insert may have landed.`);
+          expect(err.insertOutcomeUnknown).toBe(true);
+          expect(err.insertAttempts).toEqual([first.attempt, retry.attempt]);
+        } finally {
+          c.restore();
+          f.restore();
+        }
+      });
+    }
+
+    test(`ops-seed:retry-confirmed (${first.name}, then a confirmed insert)`, async () => {
+      const f = installFetch((_call, i, abort) => (i === 0
+        ? first.respond(abort)
+        : Response.json({ inserted_hashes: [id], skipped_hashes: [] })));
+      const c = captureConsole();
+      try {
+        await seedAgentViaOpsApi(19925, id, "pk", "admin");
+        expect(f.calls.length).toBe(2);
+      } finally {
+        c.restore();
+        f.restore();
+      }
+    });
+
+    test(`ops-seed:retry-timed-out (${first.name}, then a timeout before headers)`, async () => {
+      const f = installFetch((_call, i, abort) => (i === 0 ? first.respond(abort) : (abort(), Promise.reject(timeoutError()))));
+      const c = captureConsole();
+      try {
+        const err = failure(await seedAgentViaOpsApi(19925, id, "pk", "admin").then(() => "resolved", (e: unknown) => e));
+        expect(f.calls.length).toBe(2);
+        expect(err.message).toContain("timed out on both attempts");
+        expect(err.insertOutcomeUnknown).toBe(true);
+        expect(err.insertAttempts).toEqual([first.attempt, { answered: false, outcome: "timed out before an answer" }]);
+      } finally {
+        c.restore();
+        f.restore();
+      }
+    });
+  }
+
+  for (const status of [400, 500]) {
+    test(`ops-seed:single-refusal-is-not-unknown (HTTP ${status})`, async () => {
+      const f = installFetch(() => new Response(`refused ${status}`, { status }));
+      try {
+        const err = failure(await seedAgentViaOpsApi(19925, id, "pk", "admin").then(() => "resolved", (e: unknown) => e));
+        expect(f.calls.length).toBe(1);
+        expect(err.message).toBe(`Operations API insert failed (${status}): refused ${status}`);
+        expect(err.insertOutcomeUnknown).toBeUndefined();
+      } finally {
+        f.restore();
+      }
+    });
+  }
+});
