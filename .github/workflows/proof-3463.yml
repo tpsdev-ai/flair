@@ -1,0 +1,18 @@
+name: proof-3463
+
+on:
+  push:
+    branches: [fix/3463-socket-firewall-timeout]
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    if: contains(github.event.head_commit.message, 'PROOF-3463')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: ./.github/proof-3463/socket-firewall
+      - shell: bash
+        run: echo "PROOF: job continued after the retry"
