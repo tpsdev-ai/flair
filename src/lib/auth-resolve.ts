@@ -2109,7 +2109,8 @@ const provisionedAdminPasses = new Map<string, ProvisionedAdminSource>();
  * Name the administrator password provisioning selected as the init recovery
  * selects it (flair#2084): a created or updated administrator with
  * ~/.tps/secrets/flair-fabric-hdb, a reused cluster administrator with a file
- * holding its own password. The name is a label only; it is not operator-supplied.
+ * holding its own password. The name is a label only: the password was not
+ * supplied through --admin-pass or --admin-pass-file.
  */
 export function recordProvisionedAdminPass(pass: string, principal: { username: string; created: boolean }): void {
   provisionedAdminPasses.set(pass, principal.created

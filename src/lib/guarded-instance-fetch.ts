@@ -59,7 +59,8 @@ export const AMBIENT_SOURCES = ["FLAIR_ADMIN_PASS", "HDB_ADMIN_PASSWORD", "FLAIR
  * The administrator password `flair init` provisioning selected, named as the
  * init recovery selects it: the created or updated administrator with the
  * saved Flair password file, or a reused cluster administrator with a file
- * holding its own password. It was not given on this command.
+ * holding its own password. It was not supplied through --admin-pass or
+ * --admin-pass-file.
  */
 export type ProvisionedAdminSource =
   | `administrator '${string}' (~/.tps/secrets/flair-fabric-hdb)`
@@ -197,7 +198,7 @@ export function decideCredentialDestination(source: AdminCredentialSource, desti
   if (!isOperatorSupplied(source)) {
     const remote = http.loopback === null ? http : ops;
     return refused(target, `the admin credential from ${source}`,
-      `was not given on this command, and ${remote.url.origin} is not a loopback address`,
+      `was not supplied through --admin-pass or --admin-pass-file, and ${remote.url.origin} is not a loopback address`,
       "Give this command the remote instance's admin password with --admin-pass-file <path>.");
   }
   if (http.loopback !== null || ops.loopback !== null || http.url.hostname !== ops.url.hostname) {

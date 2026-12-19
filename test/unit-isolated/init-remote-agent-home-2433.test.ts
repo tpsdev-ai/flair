@@ -303,10 +303,12 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
         expect(err).toContain(`${RECOVERY_PREFIX}--target https://hub.invalid:9926 --ops-target https://hub.invalid:9925 --agent-id ${agentId} --keys-dir ${quotedKeysDir} --force --admin-user ${principal.username} --admin-pass-file `);
         expect(err).toContain("Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS.");
         if (!outcomeUnknown) {
-          // The guard's refusal names the credential the recovery selects, not the local admin-pass file.
+          // The guard's refusal names the credential the recovery selects, not
+          // the local admin-pass file: provisioning selected it, and neither
+          // --admin-pass nor --admin-pass-file supplied it for this read.
           expect(err).toContain(principal.created
-            ? `the admin credential from administrator '${principal.username}' (~/.tps/secrets/flair-fabric-hdb) was not given on this command`
-            : `the admin credential from cluster administrator '${principal.username}' (a file holding its own password) was not given on this command`);
+            ? `the admin credential from administrator '${principal.username}' (~/.tps/secrets/flair-fabric-hdb) was not supplied through --admin-pass or --admin-pass-file`
+            : `the admin credential from cluster administrator '${principal.username}' (a file holding its own password) was not supplied through --admin-pass or --admin-pass-file`);
         }
         expect(err).not.toContain("~/.flair/admin-pass");
         if (principal.created) {
