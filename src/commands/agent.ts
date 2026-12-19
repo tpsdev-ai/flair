@@ -776,6 +776,10 @@ export function register(program: Command): void {
           console.error(`Error: could not read principal '${id}' before rotating its key (${storedRow.reason}); no key was generated, backed up or updated.`);
           process.exit(1);
         }
+        if (storedRow.state === "absent") {
+          console.error(`Error: no agent '${id}' exists; no key was generated, backed up or updated.`);
+          process.exit(1);
+        }
         if (storedRow.state === "found" && storedRow.kindRefusal !== null) {
           console.error(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); no key was generated, backed up or updated.`);
           process.exit(1);
@@ -805,7 +809,7 @@ export function register(program: Command): void {
         }
 
         // Stage the new private key before the update is sent. A staging failure
-        // sends nothing and leaves the current key unchanged.
+        // sends no update and leaves the current key unchanged.
         let stagedPrivPath: string;
         try {
           stagedPrivPath = stageAgentKeyFile(currentPrivPath, newSeed);

@@ -671,6 +671,10 @@ export function register(program: Command): void {
         console.error(`Error: could not read principal '${id}' before promoting it (${storedRow.reason}); the trust tier was not changed.`);
         process.exit(1);
       }
+      if (storedRow.state === "absent") {
+        console.error(`Error: no principal '${id}' exists; the trust tier was not changed.`);
+        process.exit(1);
+      }
       if (storedRow.state === "found" && storedRow.kindRefusal !== null) {
         console.error(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); the trust tier was not changed.`);
         process.exit(1);

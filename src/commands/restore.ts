@@ -129,6 +129,13 @@ addAdminPassOptions(
       { name: "Memory", rows: memories },
     ];
     const failures: string[] = [];
+    // flair#3452 — in merge mode an Agent PUT answered 400 or 403 marks that
+    // principal as refused, so restore skips the Soul and Memory writes and
+    // verification reads whose archived agentId matches that Agent's ID.
+    // The Agent refusal does not stop the remaining attempts. Restore exits 1
+    // after verification unless its credential guard terminates the command
+    // earlier.
+    const refusedPrincipals = new Set<string>();
     function fail(): void {
       for (const failure of failures) console.error(`Error: ${failure}`);
       process.exitCode = 1;
@@ -492,6 +499,7 @@ addAdminPassOptions(
     for (const { name, rows } of collections) {
       console.log(`Restoring ${name} records...`);
       for (const row of rows) {
+        if (name !== "Agent" && refusedPrincipals.has(String(row.agentId))) continue;
         const { status, error, redirected } = await adminWrite("PUT", `/${name}/${encodeRecordId(row.id)}`, row);
         if (redirected) {
           failures.push(redirectFailure(name, row, "PUT", status!));
@@ -500,12 +508,14 @@ addAdminPassOptions(
           // so a learned-content 403 is named rather than read as an auth
           // failure (flair#2931, #2941).
           failures.push(`${diagnostic(name, row, "PUT", status)}${name === "Soul" && error ? `: ${error}` : ""}`);
+          if (mode === "merge" && name === "Agent" && (status === 400 || status === 403)) refusedPrincipals.add(String(row.id));
         }
       }
     }
 
     for (const { name, rows } of collections) {
       for (const row of rows) {
+        if (name !== "Agent" && refusedPrincipals.has(String(row.agentId))) continue;
         const path = `/${name}/${encodeRecordId(row.id)}`;
         let status: number | undefined;
         let restored: any;
