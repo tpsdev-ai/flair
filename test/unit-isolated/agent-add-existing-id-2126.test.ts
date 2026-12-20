@@ -168,7 +168,7 @@ afterEach(async () => {
   forgetCommandInstanceGuards();
 });
 
-/** Collect what is written to one stream, as the operator would see it, and call any write callback. */
+/** Record the chunks written synchronously to one stream, and call any write callback. */
 function streamSink(sink: string[]): typeof process.stdout.write {
   return ((chunk: string | Uint8Array, ...rest: unknown[]) => {
     const encoding = typeof rest[0] === "string" ? (rest[0] as BufferEncoding) : "utf8";
@@ -181,11 +181,11 @@ function streamSink(sink: string[]): typeof process.stdout.write {
 
 /**
  * Run `flair agent add <id>` through the CLI's own entry (runCli), whose error
- * handler prints a refusal and exits: both streams and the exit status are
- * what the operator sees. Each stream is captured from its console methods
- * and its direct writes (process.stdout.write / process.stderr.write), in the
- * order written. `endpoints` give the instance (default: the mock as
- * --ops-target alone); `env` is set for the run.
+ * handler prints a refusal and exits. The helper records console calls (log
+ * and info as stdout, error and warn as stderr), synchronous writes to
+ * process.stdout and process.stderr in the order written, and the exit status
+ * from an intercepted process.exit. `endpoints` give the instance (default:
+ * the mock as --ops-target alone); `env` is set for the run.
  */
 async function agentAdd(
   id: string,
@@ -281,7 +281,7 @@ describe("flair#2126 — agent add does not claim a registration it did not stor
     const id = "skipped-2126";
     skipInsert = true;
 
-    // flair#2084: an insert Harper did not confirm requires the stored-row
+    // flair#2084: this skipped successful insert requires the stored-row
     // read, and an --ops-target alone gives the guard no HTTP endpoint for it,
     // so the read is refused before it is sent; the CLI's error handler prints
     // the refusal and exits 1, before agent add's read-back or success line.
@@ -480,9 +480,11 @@ describe("flair#2126 — a failed lookup is not absence", () => {
   });
 });
 
-// flair#2084: with the instance's HTTP endpoint (--target, FLAIR_TARGET, or a
-// local instance's HTTP port) a skipped insert's stored row is read through the
-// credential guard; agent add's own read-back then checks the public key.
+// flair#2084: the resolved HTTP endpoint (--target, FLAIR_TARGET, or a local
+// instance's HTTP port) allows the guard to evaluate the pair for a skipped
+// insert's stored-row read. The read occurs when the guard permits it, and
+// agent add's final key check follows successful verification. The
+// split-host and stored-surface cases are the exceptions.
 describe("flair#2084 — agent add reads the stored row after a skipped insert when it has the HTTP endpoint", () => {
   const INSTANCE = "https://agents.invalid";
   /** An ops endpoint on another host than INSTANCE: the guard refuses the stored-row read for the pair. */
@@ -562,10 +564,10 @@ describe("flair#2084 — agent add reads the stored row after a skipped insert w
     }, 60_000);
   }
 
-  // The read's credential goes only to the HTTP endpoint this command resolved
-  // (from --target or FLAIR_TARGET) paired with its ops endpoint: on different
-  // hosts the guard refuses that read before it is sent, and nothing follows
-  // the insert.
+  // The stored-row request carries the credential to the ops endpoint, after
+  // the guard checks it against the resolved HTTP endpoint (from --target or
+  // FLAIR_TARGET). Different hosts refuse the request before transmission,
+  // and nothing follows the insert.
   const splitHost = [
     { name: "--target", run: (id: string) => viaRemote(() => agentAdd(id, ["--target", `${INSTANCE}:9926`, "--ops-target", `${OTHER_OPS_HOST}:9925`])) },
     { name: "FLAIR_TARGET", run: (id: string) => viaRemote(() => agentAdd(id, ["--ops-target", `${OTHER_OPS_HOST}:9925`], { FLAIR_TARGET: `${INSTANCE}:9926` })) },

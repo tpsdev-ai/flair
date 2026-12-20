@@ -529,9 +529,9 @@ export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, o
 /**
  * flair#2084 — the error lines before unverifiedRegistrationRecovery's, or
  * undefined when `err` is neither an unverified nor an unknown registration.
- * These lines never print the guard's remedy for a refused stored-row read,
- * which says to run this command again (here, provisioning again). When the
- * recovery prints a resume command, the refusal is named by its reason, and a
+ * These error lines omit the guard's remedy, which can instruct the operator
+ * to repeat provisioning. The recovery supplies the applicable endpoint
+ * correction. When the recovery prints a resume command, the refusal is named by its reason, and a
  * refusal the send check raised during the send, before anything was
  * transmitted (a proxy variable, or the local listener check), is to be
  * corrected first. When it prints none, only the first line is returned: the

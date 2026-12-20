@@ -4063,9 +4063,10 @@ export async function seedAgentViaOpsApi(
   // unreadable or malformed), requires the stored-row read. The seed is
   // refused unless that read answers exactly one row with this id whose kind
   // may act; a guard can refuse the read before it is sent, which refuses the
-  // seed too. A non-duplicate HTTP failure was already thrown above, with no
-  // read; HTTP 409 or a recognized duplicate marker is a duplicate, which
-  // requires the read.
+  // seed too. A non-duplicate HTTP failure (and any 401, even with a duplicate
+  // marker) was already thrown above, with no read; another non-OK response
+  // with HTTP 409 or a recognized duplicate marker is treated as a duplicate,
+  // which requires the read.
   if (answer.outcome === "inserted" && agentInsertConfirmed(answer.text, agentId)) return;
   await requireActingStoredAgent({ url, httpUrl, adminUser, adminPass, fetchImpl }, agentId);
 }

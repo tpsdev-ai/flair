@@ -368,7 +368,9 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
         // A timed-out first attempt is retried once; a duplicate or a lost answer is not.
         const inserts = answer === "stalled-body" || answer === "exhausted-timeout" ? 2 : 1;
         expect(result.ops.filter((op) => op.operation === "insert" && op.table === "Agent")).toHaveLength(inserts);
-        // The refused read was never sent.
+        // No stored-row request was sent. For an unknown insert outcome,
+        // verification was never attempted. For an unconfirmed success, the
+        // guard refused the read.
         expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
       }, 60_000);
 
