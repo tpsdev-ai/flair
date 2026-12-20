@@ -268,6 +268,26 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     expect(after, "the refused explicit-null re-PUT changed the stored row").toEqual(before);
   }, 90_000);
 
+  it("an omitted-id re-PUT of a row stored with a single-element array id keeps the stored id", async () => {
+    const suffix = `${Date.now()}`;
+    const storedId = [`frr2-array-${suffix}`];
+    const address = storedId[0];
+    await insertRow("Memory", {
+      id: storedId, agentId: admin.id, content: `reindex array ${suffix}`, contentHash: address,
+      durability: "persistent", visibility: "shared", archived: false,
+      createdAt: new Date(Date.now() - 60_000).toISOString(), retrievalCount: 3,
+    });
+    const before = await readRow("Memory", address);
+    expect(before, "the array-id row was not stored").not.toBeNull();
+    expect(before?.id, "the row was not stored with the array id").toEqual(storedId);
+    const res = await reindexPutWithoutId(address, { retrievalCount: 9 });
+    const text = await res.clone().text();
+    expect(res.status, text.slice(0, 300)).toBe(204);
+    const after = await readRow("Memory", address);
+    expect(after?.id, "the re-PUT changed the stored id").toEqual(storedId);
+    expect(after?.retrievalCount, "the re-PUT's bookkeeping change was not stored").toBe(9);
+  }, 90_000);
+
   it("a sparse reindex re-PUT keeps the row's lexical entry (held feed)", async () => {
     const id = `frr2-lex-${Date.now()}`;
     const term = "zebraterm";
