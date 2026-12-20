@@ -6,9 +6,9 @@
  * The proof's rule is a listener of the endpoint's own family, bound to the
  * endpoint's address exactly, or on Linux to that family's wildcard. So a `::`
  * listener never accepts the IPv4 endpoint on any platform, and `0.0.0.0`
- * accepts it only on Linux. If Harper uses such a bind, the guard cannot prove
- * the `127.0.0.1` endpoint, and local backup at its default address is
- * refused.
+ * accepts it only on Linux. Such a bind alone cannot prove the `127.0.0.1`
+ * endpoint; if Harper has no other qualifying listener on that port, the
+ * credential guard refuses local backup at its default address.
  *
  * Pure: the caller reads the configured host (the env, then the persisted
  * `httpBind` a direct `flair start` reads) and passes the platform.
@@ -16,7 +16,7 @@
 import { HTTP_WILDCARD_HOSTS } from "./http-bind.js";
 
 export interface HttpBindProofFinding {
-  /** Why the configured bind is unusable, and the default-address backup it prevents. */
+  /** Why the configured bind cannot prove the endpoint alone, and the default-address backup that follows with no other qualifying listener. */
   message: string;
   /** What to change, by configuration source, and restart. */
   remedy: string;
@@ -47,8 +47,8 @@ export function httpBindListenerProofFinding(
   if (shown.startsWith("[") && shown.endsWith("]")) shown = shown.slice(1, -1);
   return {
     message: `configured HTTP bind ${shown} is not accepted by the listener proof on ${platform}: ` +
-      "if Harper uses this bind, the credential guard cannot prove the 127.0.0.1 endpoint, " +
-      "and local backup at its default address is refused",
+      "this HTTP bind alone cannot prove the 127.0.0.1 endpoint on this platform. " +
+      "If Harper has no other qualifying listener on that port, the credential guard refuses local backup at its default address.",
     remedy: "For direct starts, set FLAIR_HTTP_BIND=127.0.0.1, or unset it and set httpBind: 127.0.0.1 " +
       "in the active Flair configuration. If a service defines the HTTP bind, update that setting. Restart Harper.",
   };
