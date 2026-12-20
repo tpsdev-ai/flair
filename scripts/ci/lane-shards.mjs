@@ -21,7 +21,7 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 /**
  * `root unit tests`' own per-step limit (flair#2030): 450 s, 1.69x its slowest
- * measured root shard (266 s). It is set on each root unit shard step here
+ * root shard as measured 2026-10-18 (266 s). It is set on each root unit shard step here
  * because the plan is built here; scripts/test-unit.ts re-exports it so the
  * runner and its tests keep one source of truth.
  */
