@@ -3,8 +3,8 @@
  *
  * `flair doctor` reports a configured HTTP bind the credential guard's listener
  * proof cannot accept for the `127.0.0.1` endpoint: a `::` bind on every
- * platform, `0.0.0.0` off Linux. The decision is pure; one CLI case pins that
- * doctor prints the row (warning, not an issue) for the real command.
+ * platform, `0.0.0.0` off Linux. The decision is pure. CLI cases cover the
+ * warning and issue accounting with and without `--fix`, including `--dry-run`.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -88,8 +88,8 @@ describe("flair#3481 — the bind the listener proof cannot accept", () => {
         const finding = httpBindListenerProofFinding(host, platform);
         expect(finding, `${host} on ${platform}`).not.toBeNull();
         expect(finding!.message).toContain(`configured HTTP bind ${host} is not accepted by the listener proof on ${platform}`);
-        expect(finding!.message).toContain("if Harper uses this bind, the credential guard cannot prove the 127.0.0.1 endpoint");
-        expect(finding!.message).toContain("local backup at its default address is refused");
+        expect(finding!.message).toContain("this HTTP bind alone cannot prove the 127.0.0.1 endpoint on this platform");
+        expect(finding!.message).toContain("If Harper has no other qualifying listener on that port, the credential guard refuses local backup at its default address");
         expect(finding!.remedy).toBe(REMEDY);
       }
     }
@@ -113,7 +113,8 @@ describe("flair#3481 — the bind the listener proof cannot accept", () => {
   test("flair doctor prints the warning row for a :: env bind, for a persisted :: bind, and none for 127.0.0.1", () => {
     const wildcard = runDoctor({ envBind: "::" });
     expect(wildcard).toContain("⚠ HTTP bind: configured HTTP bind :: is not accepted by the listener proof on");
-    expect(wildcard).toContain("local backup at its default address is refused");
+    expect(wildcard).toContain("this HTTP bind alone cannot prove the 127.0.0.1 endpoint on this platform");
+    expect(wildcard).toContain("no other qualifying listener on that port");
     expect(wildcard).toContain("set FLAIR_HTTP_BIND=127.0.0.1");
     expect(wildcard).toContain("If a service defines the HTTP bind");
 
