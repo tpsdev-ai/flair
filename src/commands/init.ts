@@ -481,12 +481,15 @@ const CLUSTER_ADMIN_PASSWORD_FILE_ARG = '"${cluster_admin_password_file:?set the
  * cluster administrator. The command clears FLAIR_CLUSTER_ADMIN_USER and
  * FLAIR_CLUSTER_ADMIN_PASS for itself, so it cannot provision again. When the
  * guard's endpoint rule would refuse a --admin-pass-file password for these
- * endpoints, no command is printed: the guard's endpoint correction is,
- * without its instruction to run this command again, with how to resume
- * afterwards as the selected administrator. A refusal that comes only when a
- * request is sent (a proxy variable, the local listener check) still gets the
- * command, after unverifiedRegistrationError's line saying to correct it
- * first. Nothing is retried here.
+ * endpoints, no command is printed. The recovery suppresses instructions to
+ * repeat provisioning: it says "Do not repeat provisioning." and prints the
+ * guard's endpointRemedy, which leaves out the instruction to run this
+ * command again, or else the guard's remedy verbatim; then how to resume
+ * afterwards as the selected administrator. A refusal the send check raises
+ * during the send, before anything is transmitted (a proxy variable, the
+ * local listener check), still gets the command, after
+ * unverifiedRegistrationError's line saying to correct it first. Nothing is
+ * retried here.
  */
 export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, opts: RemoteInitLaterOptions): string[] {
   const savedPassFile = join(resolveHome(), ".tps", "secrets", "flair-fabric-hdb");
@@ -526,12 +529,14 @@ export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, o
 /**
  * flair#2084 — the error lines before unverifiedRegistrationRecovery's, or
  * undefined when `err` is neither an unverified nor an unknown registration.
- * The guard's remedy for a refused stored-row read is never printed: it says
- * to run this command again, which here would provision again. When the
+ * These lines never print the guard's remedy for a refused stored-row read,
+ * which says to run this command again (here, provisioning again). When the
  * recovery prints a resume command, the refusal is named by its reason, and a
- * refusal raised while sending (a proxy variable, or the local listener
- * check) is to be corrected before resuming. When it prints none, its own
- * endpoint refusal and correction stand in for the reason.
+ * refusal the send check raised during the send, before anything was
+ * transmitted (a proxy variable, or the local listener check), is to be
+ * corrected first. When it prints none, only the first line is returned: the
+ * recovery then describes the endpoint refusal a --admin-pass-file password
+ * would meet, and its correction, in place of the refusal this read met.
  */
 export function unverifiedRegistrationError(
   err: unknown,
@@ -555,7 +560,7 @@ export function unverifiedRegistrationError(
   if (decideCredentialDestination("--admin-pass-file", destination).kind === "refused") return lines;
   lines.push(`  That read was refused before it was sent: ${refusal.actor} ${refusal.state}.`);
   if (decideCredentialDestination(adminPassSource(adminPass), destination).kind !== "refused") {
-    lines.push("  Correct that before resuming: the resume command reads the stored row under the same check.");
+    lines.push("  Correct that before resuming: if verification is needed again, the same check applies.");
   }
   return lines;
 }
@@ -584,10 +589,11 @@ export async function finishRemoteInit(
   // Agent writes.
   await preflightUsingFlairSkillViaRest(baseUrl, adminUser, adminPass);
 
-  // flair#2084 — a credential-guard refusal names this password as
-  // unverifiedRegistrationRecovery selects it, unless this command's own
-  // --admin-pass or --admin-pass-file gave the same password: that flag names
-  // it then (adminPassSource).
+  // flair#2084 — record the label adminPassSource selects for this password
+  // when neither --admin-pass nor --admin-pass-file gave it: the administrator
+  // and password file unverifiedRegistrationRecovery selects. It is recorded
+  // even when a matching flag takes precedence. A guard refusal that names a
+  // credential names it by the label adminPassSource selects.
   if (provisioningLeg) recordProvisionedAdminPass(adminPass, principal);
 
   if (provisioningLeg) {

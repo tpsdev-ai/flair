@@ -382,8 +382,9 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
 
   // An insert attempt that timed out, before an answer or while its success
   // body was read, may have landed, so a failed retry leaves the registration
-  // unknown: init names each attempt and prints the recovery. It says "no
-  // answer" only when no attempt got one. A confirmed retry registers.
+  // unknown and init prints the recovery. Init lists the individual attempts
+  // when at least one received a response; otherwise it reports that the
+  // insert got no answer. A confirmed retry registers.
   const attemptOutcome: Record<string, string> = {
     "exhausted-timeout": "timed out before an answer",
     "stalled-body": "returned HTTP 200, whose body did not arrive in time",
@@ -502,7 +503,7 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
     ];
   }
 
-  /** Two loopback ports no process listens on: each is bound and released. */
+  /** Two loopback ports this fixture binds and releases; that they stay free afterwards cannot be guaranteed. */
   async function unheldLoopbackPorts(): Promise<[number, number]> {
     const servers = await Promise.all([0, 1].map(() => new Promise<ReturnType<typeof createServer>>((resolve) => {
       const server = createServer();
@@ -515,7 +516,7 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
 
   const NO_PROXY_ENV = { HTTP_PROXY: "", http_proxy: "", HTTPS_PROXY: "", https_proxy: "", ALL_PROXY: "", all_proxy: "" };
   const unconfirmedLine = `Error: agent '${agentId}' was not confirmed as inserted, and its stored row could not be read; the seed was refused.`;
-  const correctFirst = "  Correct that before resuming: the resume command reads the stored row under the same check.";
+  const correctFirst = "  Correct that before resuming: if verification is needed again, the same check applies.";
 
   // The guard refuses the provisioning run's stored-row read: init names the
   // refusal's reason, never its remedy (which would run init again), and when

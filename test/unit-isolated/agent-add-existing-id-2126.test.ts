@@ -43,7 +43,7 @@ let ops: string[];
 let storePublicKey: string | null;
 /** When set, an insert returns OK and stores nothing. */
 let skipInsert: boolean;
-/** When set, stored after the first Agent search answers: a row that appears between agent add's lookup and its insert. */
+/** When set, stored once the first Agent search has selected its answer and before that answer is sent: a row that appears between agent add's lookup and its insert. */
 let rowAfterLookup: (AgentRow & { kind?: string }) | null;
 /**
  * How Agent searches answer.

@@ -56,11 +56,13 @@ export const OPERATOR_SUPPLIED_SOURCES = ["--admin-pass", "--admin-pass-file"] a
 export const AMBIENT_SOURCES = ["FLAIR_ADMIN_PASS", "HDB_ADMIN_PASSWORD", "FLAIR_TOKEN", "~/.flair/admin-pass"] as const;
 
 /**
- * The administrator password `flair init` provisioning selected, named as the
- * init recovery selects it: the created or updated administrator with the
- * saved Flair password file, or a reused cluster administrator with a file
- * holding its own password. It was not supplied through --admin-pass or
- * --admin-pass-file.
+ * The label adminPassSource selects for the administrator password `flair
+ * init` provisioning selected, when neither --admin-pass nor
+ * --admin-pass-file gave that password: the created or updated administrator
+ * with the saved Flair password file, or a reused cluster administrator with
+ * a file holding its own password, as the init recovery selects it.
+ * Provisioning records it even when a matching flag takes precedence; a
+ * refusal need not name a credential.
  */
 export type ProvisionedAdminSource =
   | `administrator '${string}' (~/.tps/secrets/flair-fabric-hdb)`

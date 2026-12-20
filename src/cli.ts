@@ -3788,9 +3788,10 @@ interface OpsSeedRequest {
    * last attempt's successful answer whose body read times out returns as
    * unreadable (empty text) instead of throwing. An insert whose outcome is
    * unknown is thrown marked `insertOutcomeUnknown`, with `insertAttempts`:
-   * one that got no answer (both attempts timed out, or the request failed
-   * before a response), or any failure after a retried attempt, which may
-   * have landed.
+   * one whose attempts got no answer (each timed out before a response, or a
+   * request failed before one), or any failure after a retried attempt that
+   * may have landed: one that timed out before a response, or a successful
+   * response, whose headers arrived, with a body that did not arrive in time.
    */
   storedRowDecides?: boolean;
 }
@@ -4062,7 +4063,9 @@ export async function seedAgentViaOpsApi(
   // unreadable or malformed), requires the stored-row read. The seed is
   // refused unless that read answers exactly one row with this id whose kind
   // may act; a guard can refuse the read before it is sent, which refuses the
-  // seed too. An HTTP failure was already thrown above, with no read.
+  // seed too. A non-duplicate HTTP failure was already thrown above, with no
+  // read; HTTP 409 or a recognized duplicate marker is a duplicate, which
+  // requires the read.
   if (answer.outcome === "inserted" && agentInsertConfirmed(answer.text, agentId)) return;
   await requireActingStoredAgent({ url, httpUrl, adminUser, adminPass, fetchImpl }, agentId);
 }
