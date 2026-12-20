@@ -1037,12 +1037,14 @@ jobs:
             exit 1
           fi
 
-  # flair#3489 slice 1 — every held case and negative control runs on both
-  # Harper versions, so no test can pass only because the installed engine
-  # happens to keep the row. The test installs neither version itself: this job
-  # pins harper@<matrix> into an isolated prefix and points the lifecycle helper
-  # at it (`FLAIR_TEST_HARPER_BIN_DIR`), which refuses a mismatched resolved
-  # package and external-server mode (`FLAIR_TEST_EXPECT_HARPER_VERSION`).
+  # flair#3489 slice 1 — the Agent write lock integration file's real-store
+  # cases (same-id exclusion, different ids, a held registration against the
+  # helper, the component's harper link) run on both Harper versions. The test
+  # installs neither version itself: this job pins harper@<matrix> into an
+  # isolated prefix and points the lifecycle helper at it
+  # (`FLAIR_TEST_HARPER_BIN_DIR`, `FLAIR_TEST_EXPECT_HARPER_VERSION`). The step
+  # checks both variables, then requires every named case to pass in the JUnit
+  # report, with no failure or skip.
   agent-write-serialization:
     name: Agent write serialization (Harper ${{ matrix.harper }})
     runs-on: ubuntu-24.04
@@ -1087,16 +1089,17 @@ jobs:
           FLAIR_TEST_HARPER_BIN_DIR: ${{ runner.temp }}/harper-${{ matrix.harper }}
           FLAIR_TEST_EXPECT_HARPER_VERSION: ${{ matrix.harper }}
         run: |
-          log="$RUNNER_TEMP/agent-write-lock-${{ matrix.harper }}.log"
+          node scripts/ci/check-agent-write-lane.mjs env "${{ matrix.harper }}" "$RUNNER_TEMP/harper-${{ matrix.harper }}"
+          report="$RUNNER_TEMP/agent-write-lock-${{ matrix.harper }}.xml"
           set +e
-          bun test test/integration/agent-write-lock-3489.test.ts > "$log" 2>&1
+          bun test --reporter=junit --reporter-outfile="$report" test/integration/agent-write-lock-3489.test.ts
           status=$?
           set -e
-          cat "$log"
-          if grep -q "(skip)" "$log"; then
-            echo "::error::a case was skipped; the lane requires every case to run"
-            exit 1
-          fi
+          node scripts/ci/check-agent-write-lane.mjs report "$report" \
+            "two calls on the same id exclude each other" \
+            "two different ids do not exclude each other" \
+            "a registration held at its transaction pause point excludes the helper on the same id only" \
+            "the component runs this lane's harper through its own link; the checkout's harper is unchanged"
           exit $status
 
   test-integration-heavy:

@@ -1,11 +1,14 @@
 /**
  * harper-lifecycle-version-pin-3489.test.ts — flair#3489 slice 1: the two-version
- * lane's pin. `FLAIR_TEST_HARPER_BIN_DIR` supplies the default install root and
- * `FLAIR_TEST_EXPECT_HARPER_VERSION` makes startHarper refuse a mismatched
- * harper package and refuse external-server mode (whose version it cannot check).
+ * lane's pin. `FLAIR_TEST_HARPER_BIN_DIR` supplies the default install root;
+ * with either env set, startHarper refuses a missing or empty expectation, an
+ * empty bin dir, a missing binary, a binary whose owning manifest is not a
+ * harper package, a version other than `FLAIR_TEST_EXPECT_HARPER_VERSION`, and
+ * external-server mode as captured when the module loaded.
  * No Harper is spawned: every refusal happens before the spawn.
  */
 import { afterAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,42 +23,77 @@ import {
 const root = mkdtempSync(join(tmpdir(), "flair-3489-version-pin-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-/** A fake install root whose harper package declares `version`. */
-function installRoot(name: string, version: string): string {
+/** A fake install root: a harper binary file and its package's manifest (`pkgName`, `version`). */
+function installRoot(name: string, version: string, opts: { pkgName?: string; bin?: boolean } = {}): string {
   const dir = join(root, name);
   mkdirSync(join(dir, "node_modules", "harper", "dist", "bin"), { recursive: true });
-  writeFileSync(join(dir, "node_modules", "harper", "package.json"), JSON.stringify({ name: "harper", version }));
+  writeFileSync(join(dir, "node_modules", "harper", "package.json"), JSON.stringify({ name: opts.pkgName ?? "harper", version }));
+  if (opts.bin !== false) writeFileSync(join(dir, "node_modules", "harper", "dist", "bin", "harper.js"), "");
   return dir;
 }
 
 const binOf = (dir: string) => join(dir, "node_modules", "harper", "dist", "bin", "harper.js");
+const LIFECYCLE = join(import.meta.dir, "..", "helpers", "harper-lifecycle.ts");
 const OTHER_VERSION = "9.9.9";
 
 describe("assertHarperVersionExpectation", () => {
-  test("resolves the version from the package above the bin", () => {
+  test("resolves the version from the harper manifest owning the bin", () => {
     expect(resolvedHarperVersion(binOf(installRoot("resolved", "5.3.6")))).toBe("5.3.6");
   });
 
-  test("accepts a matching version and no expectation", () => {
+  test("accepts a matching version, and does nothing with neither env set", () => {
     const bin = binOf(installRoot("match", "5.3.6"));
-    expect(() => assertHarperVersionExpectation(bin, { [HARPER_EXPECT_VERSION_ENV]: "5.3.6" })).not.toThrow();
-    expect(() => assertHarperVersionExpectation(bin, {})).not.toThrow();
+    expect(() => assertHarperVersionExpectation(bin, { [HARPER_EXPECT_VERSION_ENV]: "5.3.6" }, undefined)).not.toThrow();
+    expect(() => assertHarperVersionExpectation(bin, {
+      [HARPER_EXPECT_VERSION_ENV]: "5.3.6",
+      [HARPER_BIN_DIR_ENV]: join(root, "match"),
+    }, undefined)).not.toThrow();
+    expect(() => assertHarperVersionExpectation(binOf(join(root, "absent")), {}, undefined)).not.toThrow();
+  });
+
+  test("refuses a missing or empty expectation and an empty bin dir", () => {
+    const bin = binOf(installRoot("expectation", "5.3.6"));
+    expect(() => assertHarperVersionExpectation(bin, { [HARPER_BIN_DIR_ENV]: join(root, "expectation") }, undefined))
+      .toThrow(`${HARPER_EXPECT_VERSION_ENV} is missing while ${HARPER_BIN_DIR_ENV} is set`);
+    expect(() => assertHarperVersionExpectation(bin, { [HARPER_EXPECT_VERSION_ENV]: "" }, undefined))
+      .toThrow(`${HARPER_EXPECT_VERSION_ENV} is set but empty`);
+    expect(() => assertHarperVersionExpectation(bin, { [HARPER_EXPECT_VERSION_ENV]: "5.3.6", [HARPER_BIN_DIR_ENV]: "" }, undefined))
+      .toThrow(`${HARPER_BIN_DIR_ENV} is empty`);
+  });
+
+  test("refuses a missing binary, even under a flair manifest that declares the expected version", () => {
+    const checkout = join(root, "checkout-without-harper");
+    mkdirSync(checkout, { recursive: true });
+    writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "@tpsdev-ai/flair", version: "0.64.0" }));
+    expect(() => assertHarperVersionExpectation(binOf(checkout), { [HARPER_EXPECT_VERSION_ENV]: "0.64.0" }, undefined))
+      .toThrow("harper binary not found");
+    expect(() => assertHarperVersionExpectation(binOf(installRoot("no-bin", "5.3.6", { bin: false })), { [HARPER_EXPECT_VERSION_ENV]: "5.3.6" }, undefined))
+      .toThrow("harper binary not found");
+  });
+
+  test("refuses a binary whose owning manifest is not a harper package", () => {
+    const bin = binOf(installRoot("unrelated", "5.3.6", { pkgName: "@tpsdev-ai/flair" }));
+    expect(() => assertHarperVersionExpectation(bin, { [HARPER_EXPECT_VERSION_ENV]: "5.3.6" }, undefined))
+      .toThrow("not a harper package");
+    expect(resolvedHarperVersion(bin)).toBeNull();
   });
 
   test("refuses a mismatched version, naming both", () => {
     const bin = binOf(installRoot("mismatch", OTHER_VERSION));
-    expect(() => assertHarperVersionExpectation(bin, { [HARPER_EXPECT_VERSION_ENV]: "5.3.6" }))
+    expect(() => assertHarperVersionExpectation(bin, { [HARPER_EXPECT_VERSION_ENV]: "5.3.6" }, undefined))
       .toThrow(/5\.3\.6/);
-    expect(() => assertHarperVersionExpectation(bin, { [HARPER_EXPECT_VERSION_ENV]: "5.3.6" }))
+    expect(() => assertHarperVersionExpectation(bin, { [HARPER_EXPECT_VERSION_ENV]: "5.3.6" }, undefined))
       .toThrow(/9\.9\.9/);
   });
 
-  test("refuses external-server mode under an expectation", () => {
+  test("refuses external-server mode from the dispatch snapshot, not the current env", () => {
     const bin = binOf(installRoot("external", "5.3.6"));
+    expect(() => assertHarperVersionExpectation(bin, { [HARPER_EXPECT_VERSION_ENV]: "5.3.6" }, "http://127.0.0.1:1"))
+      .toThrow(/external-server mode/);
     expect(() => assertHarperVersionExpectation(bin, {
       [HARPER_EXPECT_VERSION_ENV]: "5.3.6",
       HARPER_HTTP_URL: "http://127.0.0.1:1",
-    })).toThrow(/external-server mode/);
+    }, undefined)).not.toThrow();
   });
 });
 
@@ -79,18 +117,21 @@ describe("startHarper wiring", () => {
     }
   }, 30_000);
 
-  test("refuses external-server mode before connecting", async () => {
-    const savedExpect = process.env[HARPER_EXPECT_VERSION_ENV];
-    const savedUrl = process.env.HARPER_HTTP_URL;
-    process.env[HARPER_EXPECT_VERSION_ENV] = "5.3.6";
-    process.env.HARPER_HTTP_URL = "http://127.0.0.1:1";
-    try {
-      await expect(startHarper({ cwd: root })).rejects.toThrow(/external-server mode/);
-    } finally {
-      if (savedExpect === undefined) delete process.env[HARPER_EXPECT_VERSION_ENV];
-      else process.env[HARPER_EXPECT_VERSION_ENV] = savedExpect;
-      if (savedUrl === undefined) delete process.env.HARPER_HTTP_URL;
-      else process.env.HARPER_HTTP_URL = savedUrl;
-    }
-  }, 30_000);
+  test("refuses external-server mode set at import even after the env var is deleted", () => {
+    // HARPER_HTTP_URL is read once, when the lifecycle module loads; a fresh
+    // process loads it with the URL set, deletes the var, then calls startHarper.
+    const script = join(root, "external-snapshot-probe.mjs");
+    writeFileSync(script, [
+      "const { startHarper } = await import(process.argv[2]);",
+      "delete process.env.HARPER_HTTP_URL;",
+      "try { await startHarper({ cwd: process.argv[3] }); console.log('STARTED'); }",
+      "catch (error) { console.log('REFUSED ' + error.message); }",
+      "process.exit(0);",
+    ].join("\n"));
+    const env: NodeJS.ProcessEnv = { ...process.env, HARPER_HTTP_URL: "http://127.0.0.1:1", [HARPER_EXPECT_VERSION_ENV]: "5.3.6" };
+    delete env[HARPER_BIN_DIR_ENV];
+    const result = spawnSync(process.execPath, [script, LIFECYCLE, root], { encoding: "utf8", timeout: 30_000, env });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("REFUSED [harper-lifecycle] refused external-server mode");
+  }, 40_000);
 });
