@@ -55,6 +55,12 @@ export class AgentWriteLock3489 extends Resource {
       return { watching: true };
     }
     if (data.op === "update-count") return { updates: globalThis.__agentUpdateCount ?? 0 };
+    if (data.op === "row-version") {
+      const table = databases.flair.Agent;
+      const source = typeof table.getEntry === "function" ? table : table.primaryStore;
+      const entry = typeof source?.getEntry === "function" ? source.getEntry(String(data.id), { uncachedRead: true }) : undefined;
+      return { version: entry === undefined ? null : entry.version };
+    }
     if (data.op === "fence") return { fenced: agentWriteOutcomeUnknown(String(data.id)) };
     if (data.op === "mark") { markAgentWriteOutcomeUnknown(String(data.id)); return { marked: true }; }
     if (data.op === "clear") { clearAgentWriteOutcomeFence(String(data.id)); return { cleared: true }; }
@@ -932,6 +938,7 @@ describe("flair#3489 R4 — recheck's server contract", () => {
     const id = "agent-s2a-r4-ok";
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
     const before = await storedAgent(id);
+    const versionBefore = (await run({ op: "row-version", id })).version;
     const res = await mutate({ op: "recheck", id });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body.op).toBe("recheck");
@@ -939,7 +946,8 @@ describe("flair#3489 R4 — recheck's server contract", () => {
     expect(res.body.stored).toEqual({ id, status: "active", defaultTrustTier: "unverified", updatedAt: before.updatedAt });
     const after = await storedAgent(id);
     expect(after).toEqual(before);
-    expect(after.version).toBe(before.version);
+    expect(typeof versionBefore).toBe("number");
+    expect((await run({ op: "row-version", id })).version, "the row's version is unchanged").toBe(versionBefore);
   }, 60_000);
 
   test("a fenced recheck clears the fence and still returns the stored row", async () => {
