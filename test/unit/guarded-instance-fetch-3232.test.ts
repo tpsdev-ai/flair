@@ -26,7 +26,7 @@ import {
   decideCredentialDestination,
   type AdminCredentialSource,
 } from "../../src/lib/guarded-instance-fetch.js";
-import { proveInstanceListeners, socketAccepts, type LoopbackEndpoint } from "../../src/lib/instance-listener-proof.js";
+import { proveInstanceListeners, recheckInstanceListeners, socketAccepts, type ListenerProof, type LoopbackEndpoint } from "../../src/lib/instance-listener-proof.js";
 import { httpBind } from "../../src/lib/http-bind.js";
 import {
   LSOF_PATH,
@@ -592,6 +592,49 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
         actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
         state: `is bound to the IPv${family} wildcard (${wildcard}); this command connects to ${endpointAddress} over IPv${endpointFamily}, and the IPv${family} wildcard is not accepted for it`,
         remedy: "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.",
+      });
+    }
+  });
+
+  test("a listener on the endpoint's address beside the other family's wildcard is accepted, initially and on recheck", () => {
+    const ioFor = (host: FakeHost, platform: "linux" | "darwin") => platform === "darwin" ? host.darwin() : host.linux();
+    for (const platform of ["linux", "darwin"] as const) {
+      const mixed = new FakeHost().start(4242, HARPER)
+        .listen(4242, HTTP_PORT, "127.0.0.1", 4).listen(4242, HTTP_PORT, "::", 6)
+        .listen(4242, OPS_PORT, "127.0.0.1", 4);
+      const { http, ops } = endpoints();
+      expect(proveInstanceListeners(http, ops, ioFor(mixed, platform)).kind, `${platform}: 127.0.0.1 and ::`).toBe("proven");
+
+      const established = new FakeHost().start(4242, HARPER)
+        .listen(4242, HTTP_PORT, "127.0.0.1", 4).listen(4242, OPS_PORT, "127.0.0.1", 4);
+      const proven = proveInstanceListeners(http, ops, ioFor(established, platform));
+      expect(proven.kind, `${platform}: 127.0.0.1 alone`).toBe("proven");
+      established.listen(4242, HTTP_PORT, "::", 6);
+      expect(recheckInstanceListeners(proven as Extract<ListenerProof, { kind: "proven" }>, ioFor(established, platform)),
+        `${platform}: recheck after :: is added`).toBeNull();
+    }
+  });
+
+  test("on Linux, the IPv4 wildcard beside the IPv6 wildcard is accepted for 127.0.0.1", () => {
+    const host = new FakeHost().start(4242, HARPER)
+      .listen(4242, HTTP_PORT, "0.0.0.0", 4).listen(4242, HTTP_PORT, "::", 6)
+      .listen(4242, OPS_PORT, "127.0.0.1", 4);
+    const { http, ops } = endpoints();
+    expect(proveInstanceListeners(http, ops, host.linux()).kind).toBe("proven");
+  });
+
+  test("two processes each holding the other family's wildcard still get the multiple-process refusal, on both platforms", () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      const host = new FakeHost().start(4242, HARPER).start(5151, HARPER)
+        .listen(4242, HTTP_PORT, "::", 6).listen(5151, HTTP_PORT, "::", 6)
+        .listen(4242, OPS_PORT, "127.0.0.1", 4);
+      const { http, ops } = endpoints();
+      const io = platform === "darwin" ? host.darwin() : host.linux();
+      expect(proveInstanceListeners(http, ops, io), platform).toEqual({
+        kind: "unproven",
+        actor: `HTTP port ${HTTP_PORT}`,
+        state: "has several listening processes (4242, 5151), so the one serving it cannot be named",
+        remedy: `Stop every listener on HTTP port ${HTTP_PORT} but Harper's own, then re-run this command.`,
       });
     }
   });
