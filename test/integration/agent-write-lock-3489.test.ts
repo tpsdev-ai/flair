@@ -120,7 +120,7 @@ async function waitForText(path: string, ms: number): Promise<string | null> {
       const text = readFileSync(path, "utf8");
       if (text) return text;
     } catch {
-      // Not written yet.
+      // Retry read errors until the deadline.
     }
     await new Promise((r) => setTimeout(r, 20));
   }
