@@ -84,16 +84,14 @@ function errnoCode(err: unknown): string | undefined {
 }
 
 /**
- * flair#3452 — Escape a path for display in the key-file notice. Backslashes are
- * doubled and the markdown delimiter is escaped, then every control, format and
- * line-separator code point is rendered as a `\u{...}` escape, so no path can
- * break the line it is printed on. The path itself is printed in full.
+ * flair#3452 — Escape a path for display in the key-file notice. The path itself
+ * is printed in full.
  */
 function escapePathForMessage(path: string): string {
   return escapeTerminalText(path.replace(/\\/g, "\\\\").replace(/`/g, "\\`"));
 }
 
-/** Print the final diagnostic (bounded in its parts) and stop. */
+/** Print the final diagnostic and wait for queued stderr output before exiting. */
 async function failWithDiagnostic(message: string): Promise<never> {
   console.error(message);
   await new Promise<void>((done) => process.stderr.write("", () => done()));
@@ -425,9 +423,8 @@ export function register(program: Command): void {
       try {
         ensureAgentKeysDir(keysDir);
         const keyFile = readOrCreateAgentKey(privPath, () => {
-          // flair#3452 — an occupied public path would make a two-file creation
-          // claim false, so refuse before a seed is generated. (lstat: a symlink
-          // or directory at that path is occupied too.)
+          // Check the public path before generating a seed (lstat: a symlink or
+          // a directory at that path is occupied too).
           let occupied = true;
           try {
             lstatSync(pubPath);
@@ -446,8 +443,8 @@ export function register(program: Command): void {
         pubKeyB64url = b64url(kp.publicKey);
         if (keyFile.created) {
           try {
-            // Exclusive publication: an occupant at the public path is never
-            // replaced (a bare writeFileSync here would overwrite it).
+            // Publish the public file exclusively: a bare writeFileSync here
+            // would replace an occupant.
             createAgentKeyFile(pubPath, Buffer.from(kp.publicKey));
           } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
@@ -519,11 +516,8 @@ export function register(program: Command): void {
         );
       }
       if (outcome === "skipped") {
-        // The row already exists — the one this read found, or one that APPEARED
-        // since. Its stored home STANDS. Every refusal below is reached only
-        // after a CONFIRMED skipped insert, where this invocation did not store
-        // the new key: one handler reports the refusal, and names the pair THIS run created
-        // (flair#3452). A reused key gets the refusal alone.
+        // After a confirmed skip, append the key-file notice only if this run
+        // published the pair (flair#3452). A reused key gets the refusal alone.
         const refuseSkippedInsert = (message: string): Promise<never> =>
           failWithDiagnostic(keyCreated ? `${message}${freshKeyFilesNotice(privPath, pubPath, createdKeyFingerprint)}` : message);
         // Re-read it now: a row this re-read sees
