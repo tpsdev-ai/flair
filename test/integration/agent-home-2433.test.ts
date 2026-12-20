@@ -743,8 +743,7 @@ describe("flair#2433 — `flair principal add` over an existing row (real subpro
     expect(result.stderr).toContain("originator_instance_immutable");
     expect(result.stderr).toContain("the stored home differs from the resolved local ID");
     // flair#3452 — the files this run created are REPORTED and kept.
-    // The notice escapes each path for display (backslashes, backticks, control
-    // characters), so compare against the escaped form: a Windows temp path has backslashes.
+    // The notice escapes each path for display, so compare against the escaped form.
     expect(result.stderr).toContain(`This run created \`${escapePathForMessage(join(cliHome, "keys", `${id}.key`))}\` and \`${escapePathForMessage(join(cliHome, "keys", `${id}.pub`))}\`.`);
     expect(result.stderr).toContain("Before removing these files, stop competing key operations.");
     expect(existsSync(join(cliHome, "keys", `${id}.key`)), "the private key file this run created was not kept").toBe(true);

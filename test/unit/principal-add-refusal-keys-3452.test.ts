@@ -512,6 +512,12 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
         expect(result.stderr.length, "unexpectedly long refusal diagnostic").toBeLessThan(4096);
         expect(result.stderr).not.toContain("Re-run");
         if (reused) {
+          // The insert carries the public key derived from the retained seed, not the
+          // fixture's (deliberately different) public-file bytes.
+          const expected = Buffer.from(
+            nacl.sign.keyPair.fromSeed(new Uint8Array(prior!.privateKey)).publicKey,
+          ).toString("base64url");
+          expect(ops.inserts[0]!.publicKey).toBe(expected);
           expect(result.stderr).not.toContain(NOTICE_FIRST);
           expect(result.stderr).not.toContain(NOTICE_SECOND);
           expect(readFileSync(join(keysDir, `${ID}.key`)).toString("base64")).toBe(prior!.privateKey.toString("base64"));
