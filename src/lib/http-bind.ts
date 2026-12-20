@@ -54,11 +54,13 @@ import { harperPortValue } from "./harper-port-value.js";
 export const DEFAULT_HTTP_BIND_HOST = "127.0.0.1";
 
 /**
- * Wildcard hosts. Binding one of these reaches IPv4 loopback at the socket
- * level, but the credential guard's listener proof (instance-listener-proof.ts)
- * refuses an IPv6 wildcard for the `127.0.0.1` endpoint on every platform, and
- * any wildcard off Linux, so the hardcoded `http://127.0.0.1:<port>` self-calls
- * do not make those commands usable there.
+ * Wildcard hosts. `0.0.0.0` includes IPv4 loopback, and `::` can receive IPv4
+ * connections when it operates dual-stack. The credential guard's listener
+ * proof (instance-listener-proof.ts) applies its own rules: a socket counts
+ * only for an endpoint of its own family, and only when it is bound to that
+ * exact address or, on Linux, to that family's wildcard. An IPv6 wildcard
+ * therefore does not count for the `127.0.0.1` endpoint on any platform, and
+ * no wildcard counts off Linux.
  */
 export const HTTP_WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "0:0:0:0:0:0:0:0"]);
 

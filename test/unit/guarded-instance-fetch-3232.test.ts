@@ -27,6 +27,7 @@ import {
   type AdminCredentialSource,
 } from "../../src/lib/guarded-instance-fetch.js";
 import { proveInstanceListeners, socketAccepts, type LoopbackEndpoint } from "../../src/lib/instance-listener-proof.js";
+import { httpBind } from "../../src/lib/http-bind.js";
 import {
   LSOF_PATH,
   PS_PATH,
@@ -503,7 +504,7 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
       kind: "unproven",
       actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
       state: "is bound to the IPv6 wildcard (::); on this platform (darwin) only a listener bound to ::1 exactly is accepted, and this command connects to ::1 (IPv6)",
-      remedy: "Bind Harper's HTTP listener to ::1 and point this command at ::1, then re-run it.",
+      remedy: "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.",
     });
   });
 
@@ -520,7 +521,7 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
     }
   });
 
-  test("the other family's wildcard listener is refused on every platform, with the bind-127.0.0.1 remedy", () => {
+  test("the other family's wildcard listener is refused on every platform, with the supported 127.0.0.1 HTTP remedy", () => {
     for (const platform of ["linux", "darwin"] as const) {
       for (const [listener, listenerFamily, endpointHost, endpointFamily, address] of [
         ["::", 6, "127.0.0.1", 4, "127.0.0.1"],
@@ -532,13 +533,28 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
           kind: "unproven",
           actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
           state: `is bound to the IPv${listenerFamily} wildcard (${listener}); this command connects to ${address} over IPv${endpointFamily}, and the IPv${listenerFamily} wildcard is not accepted for it`,
-          remedy: `Bind Harper's HTTP listener to ${address} and point this command at ${address}, then re-run it.`,
+          remedy: "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.",
         });
       }
     }
   });
 
-  test("one pid on two sockets: the same-family wildcard refusal wins over the other-family one, and two non-wildcard sockets get the generic refusal", () => {
+  test("the HTTP remedy names an address the real httpBind() accepts, for both refused wildcard families", () => {
+    for (const [listener, family, endpointHost] of [["::", 6, "127.0.0.1"], ["0.0.0.0", 4, "[::1]"]] as const) {
+      const { http, ops } = endpoints(endpointHost);
+      const proof = proveInstanceListeners(http, ops, FakeHost.harper(listener, family).darwin());
+      expect(proof.kind).toBe("unproven");
+      const remedy = (proof as { remedy: string }).remedy;
+      expect(remedy).toBe("Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.");
+      const bound = httpBind("127.0.0.1", HTTP_PORT);
+      expect(bound.host).toBe("127.0.0.1");
+      expect(bound.bindValue).toBe(`127.0.0.1:${HTTP_PORT}`);
+      // An IPv6 loopback endpoint is not one Flair's HTTP bind constructs, so the endpoint-address remedy cannot be applied.
+      if (http.family === 6) expect(() => httpBind(http.address, HTTP_PORT)).toThrow();
+    }
+  });
+
+  test("one pid on two sockets: the same-family wildcard refusal wins over the other-family one, and a mixed ::/::1 listener gets the generic refusal", () => {
     const bothWildcards = new FakeHost().start(4242, HARPER)
       .listen(4242, HTTP_PORT, "0.0.0.0", 4).listen(4242, HTTP_PORT, "::", 6)
       .listen(4242, OPS_PORT, "127.0.0.1", 4);
@@ -559,6 +575,25 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
       state: `is bound to :: (IPv6), ::1 (IPv6), not to 127.0.0.1 exactly; this command connects to 127.0.0.1 (IPv4)`,
       remedy: "Point this command at an address that process listens on, or bind Harper's HTTP listener to 127.0.0.1, then re-run it.",
     });
+  });
+
+  test("one pid with two sockets of the other family's wildcard gets the wildcard refusal", () => {
+    for (const [wildcard, family, endpointHost, endpointAddress, endpointFamily] of [
+      ["::", 6, "127.0.0.1", "127.0.0.1", 4],
+      ["0.0.0.0", 4, "[::1]", "::1", 6],
+    ] as const) {
+      const opsAddress = endpointFamily === 4 ? "127.0.0.1" : "::1";
+      const host = new FakeHost().start(4242, HARPER)
+        .listen(4242, HTTP_PORT, wildcard, family).listen(4242, HTTP_PORT, wildcard, family)
+        .listen(4242, OPS_PORT, opsAddress, endpointFamily);
+      const { http, ops } = endpoints(endpointHost);
+      expect(proveInstanceListeners(http, ops, host.darwin())).toEqual({
+        kind: "unproven",
+        actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
+        state: `is bound to the IPv${family} wildcard (${wildcard}); this command connects to ${endpointAddress} over IPv${endpointFamily}, and the IPv${family} wildcard is not accepted for it`,
+        remedy: "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.",
+      });
+    }
   });
 
   test("macOS: a wildcard ops listener beside an exact HTTP listener is refused on the ops port, with the bind-and-restart remedy", () => {

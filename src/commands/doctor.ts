@@ -958,10 +958,10 @@ program
     let httpOwnerRowMustReRead = false;
 
     // flair#3481: a configured HTTP bind the listener proof cannot accept for
-    // the 127.0.0.1 endpoint leaves every command that sends the admin
-    // password refusing. Warning only — it does not increment issues, and
-    // there is no --fix for it. Same sources as `flair start`: the env, then
-    // the persisted httpBind.
+    // its default 127.0.0.1 endpoint, so a local backup at its default address
+    // is refused. Warning only — it does not increment issues, and there is no
+    // --fix for it. The host is the one a direct `flair start` resolves: the
+    // env, then the persisted httpBind; a service may define its own.
     {
       const envBind = process.env.FLAIR_HTTP_BIND?.trim();
       const configuredBind = envBind && envBind !== "" ? envBind : cli.readHttpBindFromConfig();

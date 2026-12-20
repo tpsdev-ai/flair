@@ -1,24 +1,24 @@
 /**
  * http-bind-proof.ts — `flair doctor`'s warning for a configured HTTP bind the
- * credential guard's listener proof cannot accept for the `127.0.0.1` endpoint
- * that commands sending the admin password connect to (flair#3481).
+ * credential guard's listener proof cannot accept for its default `127.0.0.1`
+ * endpoint (flair#3481).
  *
  * The proof's rule is a listener of the endpoint's own family, bound to the
  * endpoint's address exactly, or on Linux to that family's wildcard. So a `::`
  * listener never accepts the IPv4 endpoint on any platform, and `0.0.0.0`
- * accepts it only on Linux. A configured bind in either refused shape leaves every
- * command that sends the admin password to this instance — backup among them —
- * refusing with `unproven_local_instance`.
+ * accepts it only on Linux. If Harper uses such a bind, the guard cannot prove
+ * the `127.0.0.1` endpoint, and local backup at its default address is
+ * refused.
  *
- * Pure: the caller reads the configured host (the same env and persisted
- * `httpBind` `flair start` reads) and passes the platform.
+ * Pure: the caller reads the configured host (the env, then the persisted
+ * `httpBind` a direct `flair start` reads) and passes the platform.
  */
 import { HTTP_WILDCARD_HOSTS } from "./http-bind.js";
 
 export interface HttpBindProofFinding {
-  /** Why the configured bind is unusable, and what stops working. */
+  /** Why the configured bind is unusable, and the default-address backup it prevents. */
   message: string;
-  /** The one remedy that works: bind loopback. */
+  /** What to change, by configuration source, and restart. */
   remedy: string;
 }
 
@@ -46,8 +46,10 @@ export function httpBindListenerProofFinding(
   let shown = host.trim();
   if (shown.startsWith("[") && shown.endsWith("]")) shown = shown.slice(1, -1);
   return {
-    message: `configured HTTP bind ${shown} is not accepted by the listener proof on ${platform}, ` +
-      "so commands that send the admin password refuse to run — backup among them",
-    remedy: "Bind Harper's HTTP listener to 127.0.0.1 (FLAIR_HTTP_BIND=127.0.0.1, or httpBind: 127.0.0.1 in ~/.flair/config.yaml) and restart it.",
+    message: `configured HTTP bind ${shown} is not accepted by the listener proof on ${platform}: ` +
+      "if Harper uses this bind, the credential guard cannot prove the 127.0.0.1 endpoint, " +
+      "and local backup at its default address is refused",
+    remedy: "For direct starts, set FLAIR_HTTP_BIND=127.0.0.1, or unset it and set httpBind: 127.0.0.1 " +
+      "in the active Flair configuration. If a service defines the HTTP bind, update that setting. Restart Harper.",
   };
 }

@@ -203,7 +203,7 @@ describe("flair#3232: the listener proof and the guarded fetch against Harper's 
           `and the IPv${listenerSide} wildcard is not accepted for it`);
         expect((refusal as InstanceGuardRefusal).remedy).toBe(label === "ops"
           ? `Bind that instance's ops listener to ${address} and restart it, then point this command at ${address}.`
-          : `Bind Harper's HTTP listener to ${address} and point this command at ${address}, then re-run it.`);
+          : "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.");
       } else if (onPort.some((s) => s.family === other && s.address === endpointWildcard)) {
         expect((refusal as InstanceGuardRefusal).state).toContain(`is bound to the IPv${other} wildcard (${endpointWildcard});`);
       } else {
