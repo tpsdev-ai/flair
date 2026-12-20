@@ -182,8 +182,8 @@ afterAll(async () => {
     if (harper) await stopHarper(harper);
     stopped = true;
   } finally {
-    // stopHarper does not own these directories: remove both even when it
-    // rejected, and attempt each even when the other fails.
+    // stopHarper does not own these directories. Remove them here whether or
+    // not it rejected, one try per directory.
     const failures: unknown[] = [];
     for (const [dir, maxRetries] of [[appDir, 4], [pauseDir, 0]] as const) {
       if (!dir) continue;
@@ -194,7 +194,7 @@ afterAll(async () => {
       }
     }
     if (failures.length > 0) {
-      // A stop error stays the reported one; the removal failures are logged beside it.
+      // With stopHarper's error pending, log these beside it rather than replace it.
       if (stopped) throw new AggregateError(failures, "fixture directory removal failed");
       console.error("[agent-write-lock-3489] fixture directory removal failed after stopHarper rejected:", failures);
     }
