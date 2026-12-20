@@ -1,3 +1,4 @@
-- **`scripts/deploy.sh`, `scripts/harper-watchdog.sh` and the watchdog launchd template are removed.** Install and upgrade Flair from the published package.
+- **The source checkout no longer includes the deploy script, Harper watchdog or its launchd template.** ([#3387](https://github.com/tpsdev-ai/flair/pull/3387))
+  The removed files are `scripts/deploy.sh`, `scripts/harper-watchdog.sh` and `scripts/ai.tpsdev.flair-watchdog.plist`.
 
-  > **Heads-up:** A watchdog job loaded from the template runs `scripts/harper-watchdog.sh` from your checkout, so updating the checkout stops its checks, restarts and alerts. For a job loaded as a launch agent in your user's GUI domain with its plist in `~/Library/LaunchAgents`, stop it with `launchctl bootout gui/$(id -u)/ai.tpsdev.flair-watchdog` and delete that plist; a job loaded in another domain or from another location is stopped and removed with its own domain and path. Health checks and alerts need their own monitor.
+  > **Heads-up:** A watchdog job pointing at the removed script loses its checks, restarts and alerts. For the template’s label in your GUI domain, use `launchctl bootout gui/$(id -u)/ai.tpsdev.flair-watchdog` and remove its plist. Arrange separate monitoring.

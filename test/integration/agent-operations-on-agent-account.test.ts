@@ -1,7 +1,7 @@
 /**
  * The stdio MCP tools' core operations succeed for a non-admin agent under the
  * agent account that successful provisioning creates (the `flair-agent` user
- * with the `flair_agent` role, src/lib/flair-agent-role.ts): 16 of them succeed,
+ * with the `flair_agent` role, src/lib/flair-agent-role.ts): 17 of them succeed,
  * and soul_set is refused as an operator-only write.
  *
  * One real Harper (the inproc-app fixture, Flair loaded as a sub-component).
@@ -81,7 +81,7 @@ async function rowsWhere(table: string, field: string, value: string): Promise<a
   return Array.isArray(rows) ? rows : [];
 }
 
-const ctx = () => ({ flair: client, agentId: AGENT, heartbeat: () => {}, rememberTask: () => {} }) as any;
+const ctx = () => ({ flair: client, agentId: AGENT, presencePoster: client, heartbeat: () => {}, rememberTask: () => {} }) as any;
 
 /** Runs one stdio tool handler as the agent; the result, asserted not to be an error. */
 async function tool(name: string, args: Record<string, unknown>): Promise<{ text: string; structured: any }> {
@@ -107,6 +107,7 @@ const DRIVEN_HANDLERS = new Set([
   "memory_search",
   "memory_store",
   "memory_update",
+  "presence_set",
   "record_usage",
   "relationship_store",
   "skill_get",
@@ -145,7 +146,7 @@ afterAll(async () => {
   }
 }, HARPER_STOP_BUDGET_MS);
 
-describe("the stdio MCP tools' operations run under the agent account (16 succeed, soul_set refused as an operator-only write)", () => {
+describe("the stdio MCP tools' operations run under the agent account (17 succeed, soul_set refused as an operator-only write)", () => {
   let memoryId = "";
   let skillId = "";
 
@@ -283,6 +284,15 @@ describe("the stdio MCP tools' operations run under the agent account (16 succee
     // The ack advanced the watermark, so the next read starts there.
     const after = await tool("flair_catchup", {});
     expect(after.structured?.events ?? []).toEqual([]);
+  }, 60_000);
+
+  test("presence_set stores the calling agent's waiting activity", async () => {
+    const task = `census wait ${sfx}`;
+    await tool("presence_set", { activity: "waiting", task });
+    const stored = await row("Presence", AGENT);
+    expect(stored?.agentId).toBe(AGENT);
+    expect(stored?.activity).toBe("waiting");
+    expect(stored?.currentTask).toBe(task);
   }, 60_000);
 
   test("the presence heartbeat stores the agent's presence, and the agent removes its own row", async () => {

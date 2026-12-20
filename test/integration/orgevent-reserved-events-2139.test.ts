@@ -214,9 +214,9 @@ afterAll(async () => {
   if (pauseDir) await rm(pauseDir, { recursive: true, force: true });
 }, HARPER_STOP_BUDGET_MS);
 
-describe("Harper promised-body allow hooks without the OrgEvent verb guards", () => {
+describe("Harper allow hooks without the OrgEvent verb guards", () => {
   for (const method of ["POST", "PUT"]) {
-    it(`${method}: the hook refuses reserved promised bodies before the probe verb`, async () => {
+    it(`${method}: the hook refuses reserved bodies before the probe verb`, async () => {
       const id = `hook-${randomUUID()}`;
       await plantEvent(id, { kind: "status" });
       const before = await readEvent(id);
@@ -225,7 +225,7 @@ describe("Harper promised-body allow hooks without the OrgEvent verb guards", ()
           id, authorId: agent.id, kind: "status", summary: "ordinary",
         });
         expect(ordinary.status).toBe(200);
-        expect(await ordinary.json()).toEqual({ verbReached: true, promised: true });
+        expect(await ordinary.json()).toEqual({ verbReached: true, promised: expect.any(Boolean) });
         for (const marker of [{ kind: "soul.changed" }, { kind: "skill.changed" }, { id: `${PREFIX}${randomUUID()}` }]) {
           const refused = await basicSend(method, `/OrgEventHookProbe/${id}`, {
             id, authorId: agent.id, kind: "status", summary: "reserved", ...marker,

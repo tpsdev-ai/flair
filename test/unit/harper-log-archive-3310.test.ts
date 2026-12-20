@@ -136,4 +136,31 @@ describe("flair#3310 — stopHarper log archive", () => {
     expect(cpAt, "archiveHarperLogs does not copy the source").toBeGreaterThan(-1);
     expect(mkdirAt, "copy runs before the destination is created").toBeLessThan(cpAt);
   });
+
+  test("flair#3334 — stopHarper bounds the wait on a slow log archive and reserves time to remove a removable installDir", async () => {
+    const root = mkdtempSync(join(tmpdir(), "flair-archive-budget-3334-"));
+    roots.push(root);
+    const installDir = join(root, "install");
+    mkdirSync(join(installDir, "log"), { recursive: true });
+    writeFileSync(join(installDir, "log", "hdb.log"), LOG);
+    process.env[HARPER_LOG_ARCHIVE_ENV] = join(root, "archive");
+
+    let archiveCalls = 0;
+    const started = Date.now();
+    await stopHarper(
+      { external: false, installDir, ownsInstallDir: true } as any,
+      {
+        timeoutMs: 1000,
+        archiveLogs: () => {
+          archiveCalls += 1;
+          return new Promise(() => {}); // hangs forever
+        },
+      },
+    );
+    const elapsed = Date.now() - started;
+
+    expect(archiveCalls).toBe(1);
+    expect(existsSync(installDir)).toBe(false);
+    expect(elapsed).toBeLessThan(1000);
+  });
 });

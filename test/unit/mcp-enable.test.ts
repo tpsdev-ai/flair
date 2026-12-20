@@ -2588,3 +2588,86 @@ describe("enableMcp — standalone local config update (flair#1136)", () => {
         "This command did not restart the instance. Fix the cause above, then re-run `flair mcp enable`.");
   });
 });
+
+// flair#2084: a live (non-dry) run checks the principal kind before any
+// request or staged secret; the omitted kind provisions a "human" principal.
+describe("enableMcp — principal kind (flair#2084)", () => {
+  /**
+   * fullMockFetch, except that the principal is absent until the run inserts
+   * it, each Agent insert is kept, and an `sql` operation answers the instance
+   * id. `requests()` counts every fetch, whichever branch answers it.
+   */
+  function provisioningFetch() {
+    const { fetchImpl: inner, calls } = fullMockFetch();
+    const agentInserts: Record<string, any>[] = [];
+    let count = 0;
+    const fetchImpl = (async (url: any, init?: RequestInit) => {
+      count++;
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (body.table === "Agent" && body.operation === "search_by_value") {
+        calls.push("ops:search_by_value");
+        return Response.json(agentInserts.filter((row) => row.id === body.search_value).map((row) => ({ id: row.id })));
+      }
+      if (body.operation === "sql") return Response.json([{ id: "inst-local-2084" }]);
+      if (body.operation === "insert" && body.table === "Agent") {
+        const error = agentInsertSchemaError(body.records ?? []);
+        if (error) return error;
+        agentInserts.push(...body.records);
+        return Response.json({ message: "inserted" });
+      }
+      return inner(url, init);
+    }) as typeof fetch;
+    return { fetchImpl, calls, agentInserts, requests: () => count };
+  }
+
+  test("mcp-enable:live-reject-invalid-kind-before-staging", async () => {
+    const { fetchImpl, calls, agentInserts, requests } = provisioningFetch();
+    const result = await enableMcp({ ...BASE_PARAMS, ...tempPaths(), principalKind: "surface" as "human", confirmSecretsApplied: true }, { fetchImpl });
+    expect(result.ok).toBe(false);
+    expect(result.failedStep).toBe("principal-kind-check");
+    expect([calls, requests(), agentInserts]).toEqual([[], 0, []]);
+    expect(readdirSync(dir), "a refused run staged a secrets file").toEqual(["config.yaml"]);
+    expect(readFileSync(join(dir, "config.yaml"), "utf-8")).toBe(LOCAL_CONFIG_YAML);
+  });
+
+  // The kind checked is the kind used: an accessor that answers "surface"
+  // first and "human" afterwards is refused at the check.
+  test("mcp-enable:checks-the-kind-it-uses", async () => {
+    const { fetchImpl, calls, agentInserts, requests } = provisioningFetch();
+    let reads = 0;
+    const params = {
+      ...BASE_PARAMS, ...tempPaths(), confirmSecretsApplied: true,
+      get principalKind() { reads++; return (reads === 1 ? "surface" : "human") as "human"; },
+    };
+    const result = await enableMcp(params, { fetchImpl });
+    expect(result.failedStep).toBe("principal-kind-check");
+    expect([calls, requests(), agentInserts]).toEqual([[], 0, []]);
+    expect(readdirSync(dir)).toEqual(["config.yaml"]);
+  });
+
+  // An accepted kind is read once and provisioned as read, though the
+  // accessor answers differently afterwards.
+  for (const [first, later] of [["agent", "human"], ["human", "surface"]] as const) {
+    test(`mcp-enable:provisions-the-kind-it-checked (${first} then ${later})`, async () => {
+      const { fetchImpl, agentInserts } = provisioningFetch();
+      let reads = 0;
+      const params = {
+        ...BASE_PARAMS, ...tempPaths(), confirmSecretsApplied: true,
+        get principalKind() { reads++; return (reads === 1 ? first : later) as "human"; },
+      };
+      const result = await enableMcp(params, { fetchImpl });
+      expect(result.ok, JSON.stringify(result.steps.at(-1))).toBe(true);
+      expect(reads).toBe(1);
+      expect(agentInserts).toHaveLength(1);
+      expect(agentInserts[0]).toMatchObject({ id: "self", kind: first, type: first });
+    });
+  }
+
+  test("mcp-enable:live-default-kind-creates-human", async () => {
+    const { fetchImpl, agentInserts } = provisioningFetch();
+    const result = await enableMcp({ ...BASE_PARAMS, ...tempPaths(), confirmSecretsApplied: true }, { fetchImpl });
+    expect(result.ok, JSON.stringify(result.steps.at(-1))).toBe(true);
+    expect(agentInserts).toHaveLength(1);
+    expect(agentInserts[0]).toMatchObject({ id: "self", kind: "human", type: "human" });
+  });
+});

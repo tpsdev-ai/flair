@@ -1,0 +1,1 @@
+- **`flair mcp enable` skips identity provider prompts for an unsupported `--principal-kind`.** ([#3460](https://github.com/tpsdev-ai/flair/pull/3460))

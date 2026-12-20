@@ -49,6 +49,11 @@ class BaseMemory {
     async function* gen() { for (const r of memoryStore.values()) yield r; }
     return gen();
   }
+  // The admin reindex job scans the table through the class.
+  static search(_query?: any) {
+    async function* gen() { for (const r of memoryStore.values()) yield r; }
+    return gen();
+  }
 }
 
 mock.module("harper", () => ({
@@ -65,7 +70,7 @@ mock.module("harper", () => ({
   server: { http: () => {}, getUser: async () => null },
 }));
 
-const { Memory } = await import("../../resources/Memory.ts");
+const { Memory, buildReindexRow } = await import("../../resources/Memory.ts");
 
 (globalThis as any).transaction = (ctx: any, cb: (txn: any) => any) => {
   if (ctx?.transaction && ctx.transaction.open === 1) return cb(ctx.transaction);
@@ -222,6 +227,52 @@ describe("_reindex declared fields", () => {
     });
   }
 
+  const bookkeepingFields = new Set(["embedding", "embeddingModel", "contentHash", "retrievalCount", "lastRetrieved", "usageCount"]);
+  const inheritedFieldValue = (field: string): any => {
+    switch (field) {
+      case "id": return "pm";
+      case "agentId": return "alice";
+      case "content": return "a note";
+      case "visibility": return "private";
+      case "durability": return "standard";
+      case "tags": return ["note"];
+      case "derivedFrom": return ["pm"];
+      case "entities": return ["entity"];
+      case "_safetyFlags": return ["flag"];
+      case "archived": return true;
+      case "metadata": return '{"k":"v"}';
+      case "meta": return { seq: 1 };
+      case "createdAt":
+      case "updatedAt":
+      case "lastReflected":
+      case "archivedAt":
+      case "expiresAt":
+      case "validFrom":
+      case "validTo":
+      case "promotedAt":
+      case "_syncedAt": return PAST;
+      default: return "value";
+    }
+  };
+
+  for (const field of DECLARED_MEMORY_ATTRIBUTES) {
+    if (bookkeepingFields.has(field)) continue;
+    test(`a body repeating an inherited ${field} is refused`, () => {
+      const value = inheritedFieldValue(field);
+      const owned: any = { ...plain() };
+      delete owned[field];
+      const stored = Object.assign(Object.create({ [field]: value }), owned);
+      expect(field in stored).toBe(true);
+      expect(Object.hasOwn(stored, field)).toBe(false);
+      const result = buildReindexRow({ ...plain(), [field]: value, _reindex: true }, stored);
+      expect(result).toEqual({
+        status: 409,
+        error: "reindex_would_change_row",
+        message: `the _reindex re-PUT may not change '${field}'`,
+      });
+    });
+  }
+
   test("bookkeeping changes return 200", async () => {
     const bookkeeping = { embedding: [1, 0, 0, 0], embeddingModel: "mock-embedding-model", contentHash: "hash", retrievalCount: 2, lastRetrieved: FUTURE, usageCount: 3 };
     expect(status(await reindex({ ...plain(), ...bookkeeping }))).toBe(200);
@@ -249,6 +300,36 @@ test("declared schema defaults to refusal", async () => {
   }
 });
 
+describe("_reindex object meta", () => {
+  const storedMeta = () => ({ seq: 1, sessionId: "s", origin: { host: "host-a", pid: 7 } });
+
+  test("an object meta with reordered keys at both levels succeeds", async () => {
+    const stored = { ...plain(), meta: storedMeta() };
+    memoryStore.set("pm", stored);
+    const reordered = { ...plain(), meta: { origin: { pid: 7, host: "host-a" }, sessionId: "s", seq: 1 } };
+    expect(JSON.stringify(reordered.meta)).not.toBe(JSON.stringify(stored.meta));
+    expect(status(await reindex(reordered))).toBe(200);
+  });
+
+  for (const [name, meta] of [
+    ["a changed value", { ...storedMeta(), seq: 2 }],
+    ["an omitted value", { seq: 1, origin: { host: "host-a", pid: 7 } }],
+    ["a changed nested value", { ...storedMeta(), origin: { host: "host-a", pid: 8 } }],
+  ] as const) {
+    test(`an object meta with ${name} is refused and storage is unchanged`, async () => {
+      const stored = { ...plain(), meta: storedMeta() };
+      memoryStore.set("pm", stored);
+      const result = await reindex({ ...plain(), meta });
+      expect(status(result)).toBe(409);
+      expect(await result.json()).toEqual({
+        error: "reindex_would_change_row",
+        message: "the _reindex re-PUT may not change 'meta'",
+      });
+      expect(memoryStore.get("pm")).toEqual({ ...plain(), meta: storedMeta() });
+    });
+  }
+});
+
 test("partial reindex retains omitted declared fields", async () => {
   const stored = { ...plain(), summary: "summary", subject: "subject", entities: ["entity"], derivedFrom: ["source"], _safetyFlags: ["flag"], createdAt: PAST, updatedAt: PAST };
   memoryStore.set("pm", stored);
@@ -258,6 +339,107 @@ test("partial reindex retains omitted declared fields", async () => {
   expect(memoryStore.get("pm")).toMatchObject(stored);
 });
 
+
+describe("_reindex field presence", () => {
+  for (const field of ["meta", "metadata"] as const) {
+    test(`a body ${field}:null over a row with no ${field} is refused and adds none`, async () => {
+      expect(Object.hasOwn(plain(), field)).toBe(false);
+      const result = await reindex({ ...plain(), [field]: null });
+      expect(status(result)).toBe(409);
+      expect(await result.json()).toEqual({
+        error: "reindex_would_change_row",
+        message: `the _reindex re-PUT may not change '${field}'`,
+      });
+      expect(Object.hasOwn(memoryStore.get("pm"), field)).toBe(false);
+    });
+  }
+
+  for (const field of ["meta", "metadata"] as const) {
+    test(`a body ${field}:null over a row with an inherited ${field}:null is refused and adds no own ${field}`, async () => {
+      const stored = Object.assign(Object.create({ [field]: null }), plain());
+      expect(field in stored).toBe(true);
+      expect(Object.hasOwn(stored, field)).toBe(false);
+      memoryStore.set("pm", stored);
+      const result = await reindex({ ...plain(), [field]: null });
+      expect(status(result)).toBe(409);
+      expect(await result.json()).toEqual({
+        error: "reindex_would_change_row",
+        message: `the _reindex re-PUT may not change '${field}'`,
+      });
+      expect(Object.hasOwn(memoryStore.get("pm"), field)).toBe(false);
+      expect(memoryStore.get("pm")).toEqual(plain());
+    });
+
+    test(`a body ${field}:null over a row with an own ${field}:null succeeds and keeps it`, async () => {
+      const stored = { ...plain(), [field]: null };
+      memoryStore.set("pm", stored);
+      const result = await reindex({ ...plain(), [field]: null });
+      expect(status(result)).toBe(200);
+      const after = memoryStore.get("pm");
+      expect(Object.hasOwn(after, field)).toBe(true);
+      expect(after[field]).toBeNull();
+    });
+
+    test(`a body with no ${field} over a row with an own ${field}:null succeeds and keeps it`, async () => {
+      const stored = { ...plain(), [field]: null };
+      memoryStore.set("pm", stored);
+      const result = await reindex(plain());
+      expect(status(result)).toBe(200);
+      const after = memoryStore.get("pm");
+      expect(Object.hasOwn(after, field)).toBe(true);
+      expect(after[field]).toBeNull();
+    });
+  }
+
+  test("a body with no meta over a row with no meta succeeds and adds none", async () => {
+    expect(Object.hasOwn(plain(), "meta")).toBe(false);
+    const result = await reindex(plain());
+    expect(status(result)).toBe(200);
+    expect(Object.hasOwn(memoryStore.get("pm"), "meta")).toBe(false);
+  });
+
+  test("a body whose meta equals the stored one succeeds and keeps the stored meta", async () => {
+    const stored = { ...plain(), meta: { seq: 1, sessionId: "s" } };
+    memoryStore.set("pm", stored);
+    const result = await reindex({ ...plain(), meta: { seq: 1, sessionId: "s" } });
+    expect(status(result)).toBe(200);
+    expect(memoryStore.get("pm")).toMatchObject(stored);
+  });
+});
+
+describe("_reindex keeps an omitted non-null protected value", () => {
+  test("a body that omits an own meta keeps the stored nested value", async () => {
+    const stored = { ...plain(), meta: { a: { b: [1, 2] }, c: "x" } };
+    const snapshot = structuredClone(stored.meta);
+    memoryStore.set("pm", stored);
+    const result = await reindex(plain());
+    expect(status(result)).toBe(200);
+    const after = memoryStore.get("pm");
+    expect(Object.hasOwn(after, "meta")).toBe(true);
+    expect(after.meta).toEqual(snapshot);
+  });
+
+  test("a body that omits an own metadata keeps the stored serialized value", async () => {
+    const stored = { ...plain(), metadata: '{"k":"v","n":[1,2]}' };
+    const snapshot = structuredClone(stored.metadata);
+    memoryStore.set("pm", stored);
+    const result = await reindex(plain());
+    expect(status(result)).toBe(200);
+    const after = memoryStore.get("pm");
+    expect(Object.hasOwn(after, "metadata")).toBe(true);
+    expect(after.metadata).toEqual(snapshot);
+  });
+});
+
+test("the in-repo reindex job re-PUTs a row with no meta without adding one", async () => {
+  const { MemoryReindex } = await import("../../resources/MemoryReindex.ts");
+  memoryStore.set("pm", plain());
+  const job: any = new (MemoryReindex as any)();
+  job.getContext = () => ({ request: { headers: new Headers({ "x-tps-agent": "admin" }) } });
+  const result = await job.post({ batchSize: 10 });
+  expect(result.stats.reindexed).toBe(2);
+  expect(Object.hasOwn(memoryStore.get("pm"), "meta")).toBe(false);
+});
 
 test("anonymous reindex is refused", async () => {
   const resource: any = new (Memory as any)();

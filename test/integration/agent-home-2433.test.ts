@@ -168,9 +168,9 @@ function runDoctor(): Promise<{ code: number | null; stdout: string; stderr: str
 }
 
 /** Run `flair principal add <id>` as a real subprocess, with an isolated HOME. */
-function runPrincipalAdd(id: string, opsPortArg: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runPrincipalAdd(id: string, opsPortArg: string, extra: string[] = []): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const args = ["principal", "add", id, "--ops-port", opsPortArg, "--port", new URL(harper.httpURL).port, "--keys-dir", join(cliHome, "keys"), "--admin-pass", ADMIN_PASS];
+    const args = ["principal", "add", id, "--ops-port", opsPortArg, "--port", new URL(harper.httpURL).port, "--keys-dir", join(cliHome, "keys"), "--admin-pass", ADMIN_PASS, ...extra];
     const startedAt = Date.now();
     const env = { ...process.env, HOME: cliHome, FLAIR_TOKEN: "", NO_COLOR: "1" };
     const child = spawn(nodeBin({ env }), [CLI, ...args], {
@@ -213,6 +213,45 @@ function pausePoints(point: string) {
     released: join(pauseDir, `released.${point}`),
     go: join(pauseDir, `go.${point}`),
   };
+}
+
+/**
+ * Run `work` with `point` armed in `dir`, releasing the pause whenever its
+ * marker appears. `staged` is whether the pause marker (written by the handler
+ * after it stages its update) exists no later than the first poll after the
+ * request settles. The arm is removed and the pause released even when `work`
+ * throws. Fails when the request has not settled by the first poll after
+ * `deadlineMs`, and when an unstaged request's marker appears within
+ * `lateWindowMs` after the helper sees it settle.
+ */
+async function stagedAtIn<R>(
+  dir: string, point: string, work: () => Promise<R>, { deadlineMs = 20_000, lateWindowMs = 300 } = {},
+): Promise<{ result: R; staged: boolean }> {
+  const marker = (name: string) => join(dir, `${name}.${point}`);
+  for (const name of ["claimed", "paused", "go", "released"]) rmSync(marker(name), { force: true });
+  writeFileSync(marker("arm"), "");
+  try {
+    const deadline = Date.now() + deadlineMs;
+    let outcome: { value?: R; error?: unknown; at: number; staged: boolean } | undefined;
+    (async () => work())().then(
+      (value) => { outcome = { value, at: Date.now(), staged: existsSync(marker("paused")) }; },
+      (error) => { outcome = { error, at: Date.now(), staged: existsSync(marker("paused")) }; },
+    );
+    while (outcome === undefined && Date.now() <= deadline) {
+      if (existsSync(marker("paused"))) writeFileSync(marker("go"), "");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    if (outcome === undefined || outcome.at > deadline) throw new Error(`${point}: the request did not settle within ${deadlineMs} ms`);
+    if ("error" in outcome) throw outcome.error;
+    if (!outcome.staged) {
+      await new Promise((r) => setTimeout(r, lateWindowMs));
+      if (existsSync(marker("paused"))) throw new Error(`${point}: the pause marker appeared after the request settled`);
+    }
+    return { result: outcome.value as R, staged: outcome.staged };
+  } finally {
+    writeFileSync(marker("go"), "");
+    rmSync(marker("arm"), { force: true });
+  }
 }
 
 async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {
@@ -649,6 +688,8 @@ describe("flair#2433 — `flair principal add` over an existing row (real subpro
     const row = await rowIn("Agent", id);
     expect(row.originatorInstanceId, "the stored home changed").toBe(PEER_ID);
     expect(row.publicKey, "the refused write still changed the row").toBe("pk-pa-other-2433");
+    expect(existsSync(join(cliHome, "keys", `${id}.key`)), "a private key file was written").toBe(false);
+    expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "a public key file was written").toBe(false);
   }, 60_000);
 
   test("a home-less row carrying federation provenance stays home-less", async () => {
@@ -675,6 +716,8 @@ describe("flair#2433 — `flair principal add` over an existing row (real subpro
     expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(1);
     expect(r.stderr).toContain(`could not read agent '${id}'`);
     expect(await rowIn("Agent", id), "a row was written").toBeNull();
+    expect(existsSync(join(cliHome, "keys", `${id}.key`)), "a private key file was written").toBe(false);
+    expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "a public key file was written").toBe(false);
   }, 60_000);
 
   test("a stored home differing from the resolved local ID at write-back confirmation aborts it", async () => {
@@ -804,4 +847,315 @@ describe("flair#2473 — the guarded principal write-back cannot change a stored
     expect(result.raw).toContain("could not confirm a stored agent row");
     expect(await rowIn("Agent", id), "the staged write-back re-created the deleted row").toBeNull();
   }, 60_000);
+});
+
+// flair#2084: the PATCH paths (ordinary, principal write-back, home stamp)
+// and `flair principal add` refuse a supplied kind other than "agent", "human"
+// or absent, and a stored row whose kind may not act.
+describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind that may not act", () => {
+  const k = `${sfx}-k`;
+  const insertAgent = (id: string, extra: Record<string, unknown> = {}) => ops({
+    operation: "insert",
+    table: "Agent",
+    records: [{ id, name: id, role: "agent", admin: false, status: "active", displayName: "stored", publicKey: `pk-${id}`, createdAt: new Date().toISOString(), ...extra }],
+  });
+  const keyFile = (id: string) => join(cliHome, "keys", `${id}.key`);
+
+  const stagedAt = <R>(point: string, work: () => Promise<R>) => stagedAtIn(pauseDir, point, work);
+
+  test("agent-patch:self-reject-surface", async () => {
+    const agent = mkAgent(`kind-self-r-${k}`);
+    await insertAgent(agent.id, { publicKey: agent.publicKey, originatorInstanceId: LOCAL_ID });
+    const r = await sendAs(agent, "PATCH", `/Agent/${agent.id}`, { kind: "surface", displayName: "patched" });
+    expect(r.status, r.raw).toBe(400);
+    expect(JSON.parse(r.raw).error).toBe("invalid_agent_kind");
+    const row = await rowIn("Agent", agent.id);
+    expect(row.kind).toBeUndefined();
+    expect(row.displayName).toBe("stored");
+  }, 30_000);
+
+  test("agent-patch:self-write-human", async () => {
+    const agent = mkAgent(`kind-self-c-${k}`);
+    await insertAgent(agent.id, { publicKey: agent.publicKey, originatorInstanceId: LOCAL_ID });
+    const r = await sendAs(agent, "PATCH", `/Agent/${agent.id}`, { kind: "human", displayName: "patched" });
+    expect(r.status, r.raw).toBeLessThan(300);
+    const row = await rowIn("Agent", agent.id);
+    expect(row.kind).toBe("human");
+    expect(row.displayName).toBe("patched");
+  }, 30_000);
+
+  test("agent-patch:admin-reject-malformed-target", async () => {
+    const id = `kind-admin-r-${k}`;
+    await insertAgent(id, { kind: "service", originatorInstanceId: LOCAL_ID });
+    const r = await send("PATCH", `/Agent/${id}`, { displayName: "patched" });
+    expect(r.status, r.raw).toBe(403);
+    expect(JSON.parse(r.raw).error).toBe("principal_policy_invalid");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("service");
+    expect(row.displayName).toBe("stored");
+  }, 30_000);
+
+  test("agent-patch:stored-refusal-precedes-input", async () => {
+    const id = `kind-admin-both-r-${k}`;
+    await insertAgent(id, { kind: "service", originatorInstanceId: LOCAL_ID });
+    const r = await send("PATCH", `/Agent/${id}`, { kind: "surface", displayName: "patched" });
+    expect(r.status, r.raw).toBe(403);
+    expect(JSON.parse(r.raw).error).toBe("principal_policy_invalid");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("service");
+    expect(row.displayName).toBe("stored");
+  }, 30_000);
+
+  test("agent-patch:admin-update-absent-kind", async () => {
+    const id = `kind-admin-c-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const r = await send("PATCH", `/Agent/${id}`, { displayName: "patched" });
+    expect(r.status, r.raw).toBeLessThan(300);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBeUndefined();
+    expect(row.displayName).toBe("patched");
+  }, 30_000);
+
+  test("agent-writeback:reject-surface-input", async () => {
+    const id = `kind-wb-input-r-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const r = await send("PATCH", `/Agent/${id}`, { [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true, displayName: "written-back", kind: "surface" });
+    expect(r.status, r.raw).toBe(400);
+    expect(JSON.parse(r.raw).error).toBe("invalid_agent_kind");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBeUndefined();
+    expect(row.displayName).toBe("stored");
+  }, 30_000);
+
+  test("agent-writeback:stored-refusal-precedes-input", async () => {
+    const id = `kind-wb-both-r-${k}`;
+    await insertAgent(id, { kind: "surface", originatorInstanceId: LOCAL_ID });
+    const { result, staged } = await stagedAt(AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT, () =>
+      send("PATCH", `/Agent/${id}`, { [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true, displayName: "written-back", kind: "service" }));
+    expect(result.status, result.raw).toBe(403);
+    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    expect(staged, "the refused write-back was staged before it was refused").toBe(false);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.displayName).toBe("stored");
+  }, 30_000);
+
+  test("agent-writeback:write-human", async () => {
+    const id = `kind-wb-input-c-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const r = await send("PATCH", `/Agent/${id}`, { [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true, displayName: "written-back", kind: "human" });
+    expect(r.status, r.raw).toBe(200);
+    expect(JSON.parse(r.raw).writtenBack).toBe(true);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("human");
+    expect(row.displayName).toBe("written-back");
+  }, 30_000);
+
+  test("agent-writeback:reject-target-changed-to-surface", async () => {
+    const id = `kind-wb-confirm-r-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const { result, released } = await withPausedPoint(
+      AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT,
+      () => send("PATCH", `/Agent/${id}`, { [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true, displayName: "written-back", kind: "agent" }),
+      () => ops({ operation: "update", table: "Agent", records: [{ id, kind: "surface" }] }),
+    );
+    expect(released, "the write-back never reached its in-transaction pause").toBe("go");
+    expect(result.status, result.raw).toBe(403);
+    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.displayName, "the aborted write-back still changed the row").toBe("stored");
+  }, 60_000);
+
+  test("agent-writeback:confirm-legacy-target", async () => {
+    const id = `kind-wb-confirm-c-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const { result, released } = await withPausedPoint(
+      AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT,
+      () => send("PATCH", `/Agent/${id}`, { [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true, displayName: "written-back", kind: "agent" }),
+      () => ops({ operation: "update", table: "Agent", records: [{ id, runtime: "touched" }] }),
+    );
+    expect(released, "the write-back never reached its in-transaction pause").toBe("go");
+    expect(result.status, result.raw).toBe(200);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("agent");
+    expect(row.displayName).toBe("written-back");
+  }, 60_000);
+
+  test("agent-home:reject-surface-target", async () => {
+    const id = `kind-home-r-${k}`;
+    await insertAgent(id, { kind: "surface" });
+    const { result, staged } = await stagedAt(AGENT_HOME_STAMP_PAUSE_POINT, () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true }));
+    expect(result.status, result.raw).toBe(403);
+    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    expect(staged, "the refused stamp was staged before it was refused").toBe(false);
+    expect((await rowIn("Agent", id)).originatorInstanceId ?? null).toBeNull();
+  }, 30_000);
+
+  test("agent-home:reject-surface-input", async () => {
+    const id = `kind-home-input-r-${k}`;
+    await insertAgent(id);
+    const { result, staged } = await stagedAt(AGENT_HOME_STAMP_PAUSE_POINT, () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true, kind: "surface" }));
+    expect(result.status, result.raw).toBe(400);
+    expect(JSON.parse(result.raw).error).toBe("invalid_agent_kind");
+    expect(staged, "the refused stamp was staged before it was refused").toBe(false);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBeUndefined();
+    expect(row.originatorInstanceId ?? null).toBeNull();
+  }, 30_000);
+
+  test("agent-home:stored-refusal-precedes-input", async () => {
+    const id = `kind-home-both-r-${k}`;
+    await insertAgent(id, { kind: "surface" });
+    const { result, staged } = await stagedAt(AGENT_HOME_STAMP_PAUSE_POINT, () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true, kind: "service" }));
+    expect(result.status, result.raw).toBe(403);
+    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    expect(staged, "the refused stamp was staged before it was refused").toBe(false);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.originatorInstanceId ?? null).toBeNull();
+  }, 30_000);
+
+  test("agent-home:reject-target-changed-to-surface", async () => {
+    const id = `kind-home-confirm-r-${k}`;
+    await insertAgent(id);
+    const { result, released } = await withPausedStamp(
+      () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true }),
+      () => ops({ operation: "update", table: "Agent", records: [{ id, kind: "surface" }] }),
+    );
+    expect(released, "the stamp never reached its in-transaction pause").toBe("go");
+    expect(result.status, result.raw).toBe(403);
+    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.originatorInstanceId ?? null, "the aborted stamp still wrote the home").toBeNull();
+  }, 60_000);
+
+  test("agent-home:confirm-legacy-target", async () => {
+    const id = `kind-home-confirm-c-${k}`;
+    await insertAgent(id);
+    const { result, released } = await withPausedStamp(
+      () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true }),
+      () => ops({ operation: "update", table: "Agent", records: [{ id, runtime: "touched" }] }),
+    );
+    expect(released, "the stamp never reached its in-transaction pause").toBe("go");
+    expect(result.status, result.raw).toBe(200);
+    expect(JSON.parse(result.raw).stamped).toBe(true);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBeUndefined();
+    expect(row.originatorInstanceId).toBe(LOCAL_ID);
+  }, 60_000);
+
+  test("agent-home:stamp-absent-kind", async () => {
+    const id = `kind-home-c-${k}`;
+    await insertAgent(id);
+    const { result, staged } = await stagedAt(AGENT_HOME_STAMP_PAUSE_POINT, () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true }));
+    expect(result.status, result.raw).toBe(200);
+    expect(JSON.parse(result.raw).stamped).toBe(true);
+    expect(staged).toBe(true);
+    const row = await rowIn("Agent", id);
+    expect(row.originatorInstanceId).toBe(LOCAL_ID);
+    expect(row.kind).toBeUndefined();
+  }, 30_000);
+
+  // A supplied "human" passes the input check. The stamp sets the local home;
+  // every other application field except updatedAt, including the kind and
+  // the display name, keeps its previous value. Harper-managed `__*` fields
+  // (such as `__updatedtime__`) are excluded from the comparison.
+  test("agent-home:stamp-with-supplied-human", async () => {
+    const id = `kind-home-human-c-${k}`;
+    await insertAgent(id);
+    const before = await rowIn("Agent", id);
+    const { result, staged } = await stagedAt(AGENT_HOME_STAMP_PAUSE_POINT, () => send("PATCH", `/Agent/${id}`, { id, [AGENT_HOME_STAMP_FIELD]: true, kind: "human", displayName: "patched" }));
+    expect(result.status, result.raw).toBe(200);
+    expect(JSON.parse(result.raw).stamped).toBe(true);
+    expect(staged).toBe(true);
+    const after = await rowIn("Agent", id);
+    expect(after.originatorInstanceId).toBe(LOCAL_ID);
+    const unstamped = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row)
+      .filter(([key]) => !key.startsWith("__") && key !== "originatorInstanceId" && key !== "updatedAt"));
+    expect(unstamped(after), "the stamp wrote a field other than originatorInstanceId and updatedAt").toEqual(unstamped(before));
+  }, 30_000);
+
+  test("principal-add:reject-surface-before-keys", async () => {
+    const id = `kind-pa-input-r-${k}`;
+    const result = await runPrincipalAdd(id, String(opsPort()), ["--kind", "surface"]);
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
+    expect(result.stderr).toContain('invalid_agent_kind: the supplied Agent kind "surface"');
+    expect(existsSync(keyFile(id)), "a key file was written").toBe(false);
+    expect(await rowIn("Agent", id)).toBeNull();
+  }, 60_000);
+
+  test("principal-add:insert-human", async () => {
+    const id = `kind-pa-input-c-${k}`;
+    const result = await runPrincipalAdd(id, String(opsPort()), ["--kind", "human"]);
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(existsSync(keyFile(id))).toBe(true);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("human");
+    expect(row.type).toBe("human");
+  }, 60_000);
+
+  for (const [label, kind, code] of [
+    ["surface", "surface", "surface_principal_dormant"],
+    ["service", "service", "principal_policy_invalid"],
+    ["explicit-null", null, "principal_policy_invalid"],
+  ] as const) {
+    test(`principal-add:reject-existing-${label}`, async () => {
+      const id = `kind-pa-target-r-${label}-${k}`;
+      await insertAgent(id, { kind, originatorInstanceId: LOCAL_ID });
+      const before = await rowIn("Agent", id);
+      const { result, staged } = await stagedAt(AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT, () => runPrincipalAdd(id, String(opsPort())));
+      expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
+      expect(result.stderr).toContain(`principal '${id}' has a stored kind that may not act (${code})`);
+      expect(staged, "the refused write-back was staged before it was refused").toBe(false);
+      // flair#3452 — the refusal happens before the first durable change: no key
+      // or public-key file exists, and the stored row is untouched.
+      expect(existsSync(keyFile(id)), "a private key file was written").toBe(false);
+      expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "a public key file was written").toBe(false);
+      expect(await rowIn("Agent", id)).toEqual(before);
+    }, 60_000);
+  }
+
+  test("principal-add:writeback-agent", async () => {
+    const id = `kind-pa-target-c-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    const { result, staged } = await stagedAt(AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT, () => runPrincipalAdd(id, String(opsPort())));
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(staged).toBe(true);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("agent");
+    expect(row.displayName).toBe(id);
+  }, 60_000);
+});
+
+// The staging helper with a simulated handler in place of a Harper request.
+describe("stagedAtIn", () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const at = (point: string, name: string) => join(pauseDir, `${name}.${point}`);
+
+  test("staged-at:releases-after-a-synchronous-throw", async () => {
+    const work = (): Promise<never> => { throw new Error("thrown before a promise"); };
+    await expect(stagedAtIn(pauseDir, "helper-throw", work)).rejects.toThrow("thrown before a promise");
+    expect([existsSync(at("helper-throw", "arm")), existsSync(at("helper-throw", "go"))]).toEqual([false, true]);
+  });
+
+  test("staged-at:fails-on-a-late-marker", async () => {
+    const work = async () => { setTimeout(() => writeFileSync(at("helper-late", "paused"), ""), 30); return 1; };
+    await expect(stagedAtIn(pauseDir, "helper-late", work)).rejects.toThrow("the pause marker appeared after the request settled");
+  });
+
+  test("staged-at:fails-past-the-deadline", async () => {
+    await expect(stagedAtIn(pauseDir, "helper-slow", async () => { await sleep(150); return 1; }, { deadlineMs: 50 }))
+      .rejects.toThrow("the request did not settle within 50 ms");
+  });
+
+  test("staged-at:staged-when-the-marker-precedes-settlement", async () => {
+    const work = async () => {
+      writeFileSync(at("helper-staged", "paused"), "");
+      while (!existsSync(at("helper-staged", "go"))) await sleep(5);
+      return "released";
+    };
+    expect(await stagedAtIn(pauseDir, "helper-staged", work)).toEqual({ result: "released", staged: true });
+  });
 });

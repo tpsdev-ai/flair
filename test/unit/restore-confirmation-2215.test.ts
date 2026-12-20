@@ -15,7 +15,7 @@ const archive = {
 const memoryPath = "/Memory/m%2F1%3F%23%25";
 type Fault = { method: string; path: string; status?: number; body?: unknown; error?: string; raw?: string };
 
-async function run(faults: Fault[] = [], backup: unknown = archive, flags: string[] = []) {
+async function run(faults: Fault[] = [], backup: unknown = archive, flags: string[] = [], extraEnv: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "restore-2215-"));
   try {
     const bytes = Buffer.from(JSON.stringify(backup));
@@ -69,7 +69,7 @@ async function run(faults: Fault[] = [], backup: unknown = archive, flags: strin
     `);
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
     const child = Bun.spawn([process.execPath, join(dir, "driver.ts")], {
-      env: { ...env, HOME: dir, USERPROFILE: dir }, stdout: "pipe", stderr: "pipe",
+      env: { ...env, ...extraEnv, HOME: dir, USERPROFILE: dir }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
@@ -158,9 +158,9 @@ describe("restore confirms archived IDs (#2215)", () => {
     ]);
     expect(result.calls.filter(call => call.method === "DELETE")).toHaveLength(4);
     expect(result.calls.filter(call => call.method === "PUT")).toHaveLength(6);
-    // The six per-record verification reads; the replace preflight's listing
-    // reads are not per-record.
-    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(6);
+    // The six per-record verification reads, plus the replace preflight's
+    // read of each archived Agent's live row (flair#2084); the listing reads are not per-record.
+    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(8);
   });
 
   for (const method of ["DELETE", "PUT", "GET"]) {
@@ -188,10 +188,85 @@ describe("restore confirms archived IDs (#2215)", () => {
     const result = await run([{ method: "DELETE", path: memoryPath, status: 404 }], archive, ["--replace"]);
     expect(result.exitCode).toBe(0);
     expect(result.calls.filter(call => call.method === "DELETE")).toHaveLength(4);
-    // The six per-record verification reads; the replace preflight's listing
-    // reads are not per-record.
-    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(6);
+    // The six per-record verification reads, plus the replace preflight's
+    // read of each archived Agent's live row (flair#2084); the listing reads are not per-record.
+    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(8);
   });
+
+  // flair#2084: the replace preflight classifies the live row only when the
+  // read answered this Agent's row object; any other answer except a 404 stops
+  // it before a delete. The fault is on the second archived Agent.
+  for (const [name, fault] of [
+    ["restore-replace:reject-empty-live-agent", { raw: "" }],
+    ["restore-replace:reject-wrong-live-id", { body: { id: "flint", name: "flint" } }],
+    // A failed read stops it too, even when its body is this Agent's row; only 404 continues.
+    ["restore-replace:reject-failed-live-read", { status: 503, body: { id: "kern", name: "kern" } }],
+    ["restore-replace:reject-thrown-live-read", { error: "read disconnected" }],
+  ] as const) {
+    test(name, async () => {
+      const result = await run([{ method: "GET", path: "/Agent/kern", ...fault }], archive, ["--replace"]);
+      expect(result.exitCode).toBe(1);
+      refused(result, "Agent kern", "the replace stopped before any delete");
+      expect(result.calls.filter(call => call.method === "DELETE" || call.method === "PUT")).toEqual([]);
+      expect(result.calls.filter(call => call.method === "GET" && call.path === "/Agent/flint")).toHaveLength(1);
+    });
+  }
+
+  // A failed live-row read is reported by its HTTP status, or as unavailable;
+  // the server's text and the exception's message are not printed, with
+  // FLAIR_DEBUG set or not, and nothing is deleted or written.
+  const LIVE_READ_SENTINEL = "LIVE_AGENT_READ_SENTINEL_2084";
+  for (const [name, fault, answer] of [
+    ["plain-503", { status: 503, raw: LIVE_READ_SENTINEL }, "HTTP 503"],
+    ["json-503", { status: 503, body: { error: LIVE_READ_SENTINEL, message: LIVE_READ_SENTINEL } }, "HTTP 503"],
+    ["malformed-200", { raw: `{"id":"kern","note":"${LIVE_READ_SENTINEL}` }, "unavailable"],
+    ["thrown", { error: LIVE_READ_SENTINEL }, "unavailable"],
+  ] as const) {
+    for (const debug of [false, true]) {
+      test(`restore-replace:live-read-${name}-omits-server-text${debug ? "-debug" : ""}`, async () => {
+        const result = await run([{ method: "GET", path: "/Agent/kern", ...fault }], archive, ["--replace"], debug ? { FLAIR_DEBUG: "1" } : {});
+        expect(result.stdout).not.toContain(LIVE_READ_SENTINEL);
+        expect(result.stderr).not.toContain(LIVE_READ_SENTINEL);
+        refused(result, "Agent kern", `GET of the live row failed (${answer})`, "the replace stopped before any delete");
+        expect(result.calls.filter(call => call.method === "DELETE" || call.method === "PUT")).toEqual([]);
+      });
+    }
+  }
+
+  // A live row whose stored kind may not act stops the replace, dry run
+  // included, with its principal-policy code and no delete or write.
+  for (const flags of [["--replace"], ["--replace", "--dry-run"]]) {
+    for (const [kind, code] of [["surface", "surface_principal_dormant"], ["service", "principal_policy_invalid"]] as const) {
+      test(`restore-replace:reject-live-${kind}-kind ${flags.join(" ")}`, async () => {
+        const result = await run([{ method: "GET", path: "/Agent/kern", body: { id: "kern", name: "kern", kind } }], archive, flags);
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain(`Agent kern (agent kern): the live row's stored kind may not act (${code})`);
+        expect(result.stdout).not.toContain("Dry run complete");
+        expect(result.calls.filter(call => call.method === "DELETE" || call.method === "PUT")).toEqual([]);
+      });
+    }
+  }
+
+  // A 404 live-row read continues: the deletes and the Agent PUT are sent.
+  test("restore-replace:continue-on-missing-live-agent", async () => {
+    const result = await run([{ method: "GET", path: "/Agent/kern", status: 404 }], archive, ["--replace"]);
+    expect(result.stderr).not.toContain("the replace stopped before any delete");
+    expect(result.calls.filter(call => call.method === "DELETE")).toHaveLength(4);
+    expect(result.calls.filter(call => call.method === "PUT" && call.path === "/Agent/kern")).toHaveLength(1);
+  });
+
+  // An archived Agent kind other than absent, "agent" or "human" is refused in
+  // each mode before the command action sends any request.
+  for (const flags of [[], ["--replace"], ["--dry-run"], ["--replace", "--dry-run"]]) {
+    test(`restore:reject-archived-kind ${flags.join(" ") || "merge"}`, async () => {
+      const backup = { ...archive, agents: [archive.agents[0], { ...archive.agents[1], kind: "surface" }] };
+      const result = await run([], backup, flags);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('Agent kern (agent kern): invalid_agent_kind: the supplied Agent kind "surface"');
+      expect(result.stderr).toContain("a corrected archive with a matching digest or a fresh approval");
+      expect(result.calls).toEqual([]);
+    });
+  }
 
   test("dry run sends no requests", async () => {
     const result = await run([], archive, ["--dry-run"]);

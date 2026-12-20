@@ -1,0 +1,5 @@
+- **An optional search trace records candidate and returned IDs for recall evaluation.** ([#3406](https://github.com/tpsdev-ai/flair/pull/3406), [#3411](https://github.com/tpsdev-ai/flair/pull/3411), [#3413](https://github.com/tpsdev-ai/flair/pull/3413))
+  With `FLAIR_SEARCH_TRACE=1` and an active `<dataDir>/search-trace.on` file, Flair can trace non-admin agent searches. The writer rejects symbolic links at the switch and trace directory. The process user must own the trace directory (`0700`) and the key and output files (`0600`). Output files must have a single link.
+
+  > **Heads-up:** Use a local filesystem. Exclude `search-trace/` from backups and sync. The data directory must not be writable by group or others. Removing the switch stops new captures. A write in progress can finish, and plaintext query files can remain.
+  > The switch expires after 168 hours by default (`FLAIR_SEARCH_TRACE_WINDOW_HOURS`). Touch it to renew the window. Workers check the total size before starting their trace (`FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES`, default 2 GiB). Active workers can exceed the threshold. A worker refused at the threshold needs a restart.

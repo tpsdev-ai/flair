@@ -9,7 +9,7 @@ async function main() {
   const input = JSON.parse(readFileSync(0, "utf8"));
   const request = new Request({
     method: input.method ?? "GET", url: input.url ?? "/Presence", headers: input.headers, socket: { server: {} },
-  }, { on() {} });
+  }, { on() {}, prependListener() {} });
   request.user = input.user;
   const result = await authentication(request, () =>
     settleDeferredCredentialRejection(request) ?? { status: 200 });

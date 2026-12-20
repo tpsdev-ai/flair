@@ -167,8 +167,8 @@
  * and test/integration/table-subscription-mcp.test.ts checks Harper's native
  * MCP `resources/subscribe` on a Harper with that component configured.
  *
- * This module imports only resources/protocol-context.ts, which has no
- * imports, so it is unit-tested directly
+ * This module imports only resources/protocol-context.ts and
+ * resources/principal-policy.ts, which have no imports, so it is unit-tested directly
  * (test/unit/table-subscription-policy.test.ts); the dependencies it needs are
  * passed in by resources/table-subscriptions.ts.
  */
@@ -179,6 +179,7 @@ import {
   isProtocolLayerContext,
   isReleasedTransactionPlaceholder,
 } from "./protocol-context.js";
+import { isPrincipalPolicyRefusal } from "./principal-policy.js";
 
 /** The caller verdict the guard decides on (resources/agent-auth.ts's AgentAuthVerdict). */
 export type SubscriptionCaller =
@@ -396,6 +397,15 @@ export function tableSubscriptionRefusal(
   return Object.assign(new Error(`${what} need an administrator credential`), { statusCode: 401 });
 }
 
+/**
+ * A principal-policy refusal keeps its own error through the guard: a surface
+ * principal, a kind the policy does not recognise, and a failed policy read
+ * (its retryable 503).
+ */
+function isNamedPolicyRefusal(err: unknown): boolean {
+  return isPrincipalPolicyRefusal(err);
+}
+
 /** The error for a subscription or publish whose caller could not be resolved. */
 export function unverifiedSubscriberRefusal(action: TableStreamAction = "subscribe"): Error & { statusCode: number } {
   const message = action === "publish"
@@ -523,7 +533,8 @@ function guardedRetainedWrite(
           let caller: SubscriptionCaller;
           try {
             caller = await retainedPublishCaller(context, args[0], deps);
-          } catch {
+          } catch (err) {
+            if (isNamedPolicyRefusal(err)) throw err;
             throw unverifiedSubscriberRefusal("publish");
           }
           const refusal = tableSubscriptionRefusal(caller, "publish");
@@ -553,7 +564,8 @@ function guardedStatic(
         let caller: SubscriptionCaller;
         try {
           caller = subscriptionCaller(await deps.resolveAuth(context), args[0], context);
-        } catch {
+        } catch (err) {
+          if (isNamedPolicyRefusal(err)) throw err;
           throw unverifiedSubscriberRefusal(action);
         }
         const refusal = tableSubscriptionRefusal(caller, action);

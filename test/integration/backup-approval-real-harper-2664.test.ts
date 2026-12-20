@@ -347,4 +347,54 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
     expect(await row("Soul", SOUL_ID)).toMatchObject({ value: "The agent that the restore round trip brings back" });
     expect(await row("Memory", MEMORY_ID)).toMatchObject({ content: "An ordinary note kept across backup and restore" });
   }, 300_000);
+
+  test("re-creating a deleted Memory drops all three archived receiver stamps", async () => {
+    const id = "restore-2664-stamped";
+    // The stamps are written by the federation merge's raw table write; a raw
+    // upsert stands in for that writer here.
+    await op({
+      operation: "upsert", database: "flair", table: "Memory",
+      records: [{
+        id, agentId: AGENT_ID, content: "A synced note that the restore re-creates", durability: "persistent", createdAt: CREATED_AT,
+        _originatorInstanceId: "instance-peer-2664", _syncedFrom: "instance-peer-2664", _syncedAt: "2026-01-05T06:07:08.000Z",
+      }],
+    });
+    expect(await row("Memory", id)).toMatchObject({
+      _originatorInstanceId: "instance-peer-2664", _syncedFrom: "instance-peer-2664", _syncedAt: "2026-01-05T06:07:08.000Z",
+    });
+
+    // This file's absent-Agent case deleted the Agent row; restore writes an
+    // Agent only when the target has one.
+    await op({
+      operation: "upsert", database: "flair", table: "Agent",
+      records: [{ id: AGENT_ID, name: "Restore Agent", role: "agent", publicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString("base64"), createdAt: CREATED_AT }],
+    });
+    // The stamped row is the only entry in the archive's `memories` array.
+    await op({ operation: "delete", database: "flair", table: "Memory", ids: [MEMORY_ID] });
+
+    const home = tempDir("flair-2664-real-home-");
+    const archive = await backup(home, "stamped.json");
+    const archived = JSON.parse(readFileSync(archive, "utf8"));
+    expect(archived.memories.map((m: any) => m.id)).toEqual([id]);
+    expect(archived.memories[0]).toMatchObject({
+      _originatorInstanceId: "instance-peer-2664", _syncedFrom: "instance-peer-2664", _syncedAt: "2026-01-05T06:07:08.000Z",
+    });
+    rmSync(`${archive}.sha256`);
+    const digest = sha256Of(archive);
+    await op({ operation: "delete", database: "flair", table: "Memory", ids: [id] });
+    expect(await row("Memory", id)).toBeUndefined();
+
+    const admitted = await runCli(["backup-approval", "legacy-admit", archive, "--confirm-digest", digest, ...credentials()], home);
+    expect(admitted.code).toBe(0);
+    const restored = await runCli(["restore", archive, "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OPS_PORT: opsPort });
+    expect(restored.stderr).toBe("");
+    expect(restored.code).toBe(0);
+    expect(restored.stdout).toContain("Restore complete");
+
+    const back = await row("Memory", id);
+    expect(back).toMatchObject({ agentId: AGENT_ID, content: "A synced note that the restore re-creates", createdAt: CREATED_AT });
+    for (const field of ["_originatorInstanceId", "_syncedFrom", "_syncedAt"]) {
+      expect(back[field] ?? null, `the restore carried ${field}`).toBeNull();
+    }
+  }, 300_000);
 });

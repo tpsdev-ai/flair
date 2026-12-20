@@ -290,6 +290,9 @@ export const NATIVE_DISPATCH_SHAPES: readonly DispatchShape[] = [
   { id: "request-check", context: 'if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || typeof msg.method !== "string")', count: 1 },
   { id: "invalid-request-answer", context: 'return rpcError(msg?.id ?? null, -32600, "invalid request: expected JSON-RPC 2.0")', count: 1 },
   { id: "method-selector", context: "{ id, method: rpcMethod, params } = msg", count: 1 },
+  // The principal policy before dispatch (flair#2084); tools/call takes it
+  // after its scope check. A guard, not a dispatch.
+  { id: "policy-pre-dispatch-guard", context: 'if (rpcMethod !== "tools/call" && (id !== undefined || rpcMethod === "initialize" || rpcMethod === "ping"))', count: 1 },
   { id: "method-switch", context: "switch (rpcMethod)", count: 1 },
   { id: "unlisted-method-answer", context: "return rpcError(id, -32601, `method not found: ${rpcMethod}`)", count: 1 },
 ];

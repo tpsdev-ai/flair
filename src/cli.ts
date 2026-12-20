@@ -2083,7 +2083,8 @@ export function closedDirectSpawnEnv(
 ): Record<string, string> {
   const env = { ...(base as Record<string, string>) };
   for (const key of Object.keys(env)) {
-    if (HARPER_CONFIG_ENV_VARS.includes(key as (typeof HARPER_CONFIG_ENV_VARS)[number]) || key.toUpperCase() === "DEV_MODE") {
+    const upperKey = key.toUpperCase();
+    if (HARPER_CONFIG_ENV_VARS.includes(upperKey as (typeof HARPER_CONFIG_ENV_VARS)[number]) || upperKey === "DEV_MODE") {
       delete env[key];
     }
   }
@@ -3041,15 +3042,40 @@ export async function waitForHealth(httpPort: number, _adminUser: string, _admin
   let attempt = 0;
   while (Date.now() < deadline) {
     attempt++;
-    await beforeRequest?.();
+    if (beforeRequest) {
+      const remainingBeforeHook = deadline - Date.now();
+      if (remainingBeforeHook <= 0) break;
+      let hookTimer: ReturnType<typeof setTimeout> | undefined;
+      let hookTimedOut = false;
+      try {
+        const hookTimeout = new Promise<"timeout">((resolve) => {
+          hookTimer = setTimeout(() => {
+            hookTimedOut = true;
+            resolve("timeout");
+          }, remainingBeforeHook);
+        });
+        const outcome = await Promise.race([
+          beforeRequest().then(() => "done" as const),
+          hookTimeout,
+        ]);
+        if (outcome === "timeout" || hookTimedOut) break;
+      } finally {
+        if (hookTimer !== undefined) clearTimeout(hookTimer);
+      }
+    }
+    const remainingForFetch = deadline - Date.now();
+    if (remainingForFetch <= 0) break;
     try {
       const res = await fetch(url, {
-        signal: AbortSignal.timeout(2000),
+        redirect: "manual",
+        signal: AbortSignal.timeout(Math.min(2000, remainingForFetch)),
       });
       // 2xx and 401 show reachability; other responses keep polling.
       if (res.ok || res.status === 401) return;
     } catch { /* not ready yet */ }
-    await new Promise((r) => setTimeout(r, HEALTH_POLL_INTERVAL_MS));
+    const remainingForSleep = deadline - Date.now();
+    if (remainingForSleep <= 0) break;
+    await new Promise((r) => setTimeout(r, Math.min(HEALTH_POLL_INTERVAL_MS, remainingForSleep)));
   }
   throw new Error(`Harper at port ${httpPort} did not respond within ${timeoutMs}ms (${attempt} attempts)`);
 }
@@ -3952,10 +3978,9 @@ export async function seedAgentViaOpsApi(
 }
 
 // NOTE: agent records are seeded exclusively via the Harper operations API
-// (seedAgentViaOpsApi above). A former seedAgentViaRestApi() helper POSTed the
-// ops-insert body to the REST root, which Harper 405s as a collection POST to
-// /Agent (the Agent table resource has no POST handler). It was removed in the
-// #499 fix; do not reintroduce a REST-root insert path.
+// (seedAgentViaOpsApi above). The #499 fix removed seedAgentViaRestApi, which
+// POSTed an operations-API insert body to the `/Agent` collection. Keep Agent
+// seeding on the operations API.
 
 /**
  * Seed an agent through the ops API, stamping the TARGET instance's own
@@ -7099,11 +7124,13 @@ function resolveAdminPassAvailability(path: string): AdminPassAvailability {
  * (flair#3232) is thrown as `InstanceGuardRefusal`, not returned: nothing was
  * sent, so it says nothing about the credential.
  */
-export async function proveAdminPassAgainstInstance(
+export type AdminPassProofResult = { kind: "rejected" | "unverified"; detail: string };
+
+export async function proveAdminPassAgainstInstanceResult(
   port: number,
   adminPass: string,
   opsUrl?: string,
-): Promise<string | null> {
+): Promise<AdminPassProofResult | null> {
   try {
     await api("GET", "/FederationPeers", undefined, {
       baseUrl: `http://127.0.0.1:${port}`,
@@ -7116,13 +7143,28 @@ export async function proveAdminPassAgainstInstance(
     if (err instanceof InstanceGuardRefusal) throw err;
     if (err instanceof Error && err.cause instanceof ApiHttpError) err = err.cause;
     if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
-      return `the supplied admin credential was rejected (HTTP ${err.status})`;
+      return {
+        kind: "rejected",
+        detail: `the supplied admin credential was rejected (HTTP ${err.status})`,
+      };
     }
     // Each ApiHttpError sendJsonRequest raises for this request begins its
     // message with `HTTP <status>`.
     const detail = err instanceof Error ? err.message : String(err);
-    return `admin credential verification could not be completed (${detail})`;
+    return {
+      kind: "unverified",
+      detail: `admin credential verification could not be completed (${detail})`,
+    };
   }
+}
+
+export async function proveAdminPassAgainstInstance(
+  port: number,
+  adminPass: string,
+  opsUrl?: string,
+): Promise<string | null> {
+  const result = await proveAdminPassAgainstInstanceResult(port, adminPass, opsUrl);
+  return result?.detail ?? null;
 }
 
 /**
@@ -7378,9 +7420,19 @@ export async function writeInitLaunchdPlist(
             `No pass file was written to ${adminPassPath}.`,
         };
       }
-      let proof: string | null;
+      let proofResult: AdminPassProofResult | null = null;
       try {
-        proof = await prove(opts.port, candidate, recorded.opsUrl);
+        if (deps.prove) {
+          const detail = await prove(opts.port, candidate, recorded.opsUrl);
+          if (detail) {
+            proofResult = {
+              kind: detail.startsWith("admin credential verification could not be completed") ? "unverified" : "rejected",
+              detail,
+            };
+          }
+        } else {
+          proofResult = await proveAdminPassAgainstInstanceResult(opts.port, candidate, recorded.opsUrl);
+        }
       } catch (err) {
         if (!(err instanceof InstanceGuardRefusal)) throw err;
         return {
@@ -7388,13 +7440,15 @@ export async function writeInitLaunchdPlist(
           detail: `refusing to write the launchd plist: ${err.message} No pass file was written to ${adminPassPath}.`,
         };
       }
-      if (proof) {
+      if (proofResult) {
+        const detail = proofResult.kind === "unverified"
+          ? `refusing to write the launchd plist: could not verify the admin credential against the running instance (${proofResult.detail}).`
+          : "refusing to write the launchd plist: the admin credential does not authenticate against the running " +
+            `instance (${proofResult.detail}), so writing it to ${adminPassPath} would create a pass file the instance rejects. ` +
+            "Run 'flair init' with the instance's current credential.";
         return {
           kind: "refused",
-          detail:
-            "refusing to write the launchd plist: the admin credential does not authenticate against the running " +
-            `instance (${proof}), so writing it to ${adminPassPath} would create a pass file the instance rejects. ` +
-            "Run 'flair init' with the instance's current credential.",
+          detail,
         };
       }
     }
@@ -8209,9 +8263,9 @@ export async function materializeRepairAdminPass(
       plistPath: resolvedPlistPath,
     };
   }
-  let proof: string | null;
+  let proof: AdminPassProofResult | null;
   try {
-    proof = await proveAdminPassAgainstInstance(port, candidate, recorded.opsUrl);
+    proof = await proveAdminPassAgainstInstanceResult(port, candidate, recorded.opsUrl);
   } catch (err) {
     if (!(err instanceof InstanceGuardRefusal)) throw err;
     return {
@@ -8222,14 +8276,17 @@ export async function materializeRepairAdminPass(
     };
   }
   if (proof) {
+    const detail = proof.kind === "unverified"
+      ? "refusing to repair the launchd plist: could not verify the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
+        `against the running instance (${proof.detail}).`
+      : "refusing to repair the launchd plist: the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
+        `does not authenticate against the running instance (${proof.detail}), so writing it to ` +
+        `${adminPassPath} would create a pass file the instance rejects. Run 'flair init' to provision ` +
+        "the correct credential.";
     return {
       kind: "refused",
       reason: "missing-credential",
-      detail:
-        "refusing to repair the launchd plist: the credential in FLAIR_ADMIN_PASS/HDB_ADMIN_PASSWORD " +
-        `does not authenticate against the running instance (${proof}), so writing it to ` +
-        `${adminPassPath} would create a pass file the instance rejects. Run 'flair init' to provision ` +
-        "the correct credential.",
+      detail,
       plistPath: resolvedPlistPath,
     };
   }
@@ -9827,7 +9884,7 @@ if (import.meta.main) {
 }
 
 // ─── Exported for testing ─────────────────────────────────────────────────────
-export { classifyKeysDir, applyKeyPrune } from "./commands/keys.js";
+export { classifyKeysDir, applyKeyPrune, resolvePruneKeysDir } from "./commands/keys.js";
 export type { KeysPruneEntry, KeysPruneResult } from "./commands/keys.js";
 
 export {

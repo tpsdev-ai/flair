@@ -75,6 +75,7 @@
  * neither `harper` nor any resource, so the auth gate, the resources, the
  * reporters and the tests can all share it without an import cycle.
  */
+import { isSurfaceRecord } from "./principal-policy.js";
 
 /** The exact `role` value that denotes a flair administrator. */
 export const ADMIN_ROLE = "admin";
@@ -93,6 +94,7 @@ export const ADMIN_ROLE = "admin";
  * agentIsAdmin(); it names agent ids and never touches a record.
  */
 export function agentRecordIsAdmin(record: unknown): boolean {
+  if (isSurfaceRecord(record)) return false;
   return (record as { role?: unknown } | null | undefined)?.role === ADMIN_ROLE;
 }
 
@@ -118,6 +120,9 @@ export function configuredAdminAgentIds(raw: string | undefined = process.env.FL
  * resources/agent-auth.ts re-exports this same function object.
  */
 export function agentIsAdmin(agentId: string, row: unknown): boolean {
+  // A surface principal is never an administrator: this precedes the
+  // configured ids as well as the stored role.
+  if (isSurfaceRecord(row)) return false;
   return configuredAdminAgentIds().has(agentId) || agentRecordIsAdmin(row);
 }
 
