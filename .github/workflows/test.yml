@@ -1043,8 +1043,8 @@ jobs:
   # points the lifecycle helper at it (`FLAIR_TEST_HARPER_BIN_DIR`,
   # `FLAIR_TEST_EXPECT_HARPER_VERSION`). The run step calls the lane script's env
   # check, runs the file with Bun's JUnit reporter, calls its report check with
-  # the four case names, and exits with the test run's status. No test pins
-  # this job's content (follow-up).
+  # the four case names, and, if the report check succeeds, exits with Bun's
+  # saved status. No test pins this job's content (follow-up).
   agent-write-serialization:
     name: Agent write serialization (Harper ${{ matrix.harper }})
     runs-on: ubuntu-24.04
