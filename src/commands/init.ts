@@ -531,10 +531,10 @@ export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, o
  * undefined when `err` is neither an unverified nor an unknown registration.
  * These error lines omit the guard's remedy, which can instruct the operator
  * to repeat provisioning. The recovery supplies the applicable endpoint
- * correction. When the recovery prints a resume command, the refusal is named by its reason, and a
- * refusal the send check raised during the send, before anything was
- * transmitted (a proxy variable, or the local listener check), is to be
- * corrected first. When it prints none, only the first line is returned: the
+ * correction. When the recovery prints a resume command, the refusal is
+ * named by its reason, and a refusal the send check raised during the send,
+ * before anything was transmitted (a proxy variable, or the local listener
+ * check), is to be corrected first. When it prints none, only the first line is returned: the
  * recovery then describes the endpoint refusal a --admin-pass-file password
  * would meet, and its correction, in place of the refusal this read met.
  */
