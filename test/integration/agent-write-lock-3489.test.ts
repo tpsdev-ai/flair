@@ -16,9 +16,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import nacl from "tweetnacl";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   HARPER_START_BUDGET_MS,
   HARPER_STOP_BUDGET_MS,
@@ -38,7 +38,15 @@ export class AgentWriteLock3489 extends Resource {
     if (data.op === "fence") return { fenced: agentWriteOutcomeUnknown(String(data.id)) };
     if (data.op === "mark") { markAgentWriteOutcomeUnknown(String(data.id)); return { marked: true }; }
     if (data.op === "clear") { clearAgentWriteOutcomeFence(String(data.id)); return { cleared: true }; }
+    if (data.info) return { main: process.argv[1] };
     const store = databases.flair.Agent.primaryStore;
+    if (Array.isArray(data.probe)) {
+      const probe = [];
+      for (const id of data.probe) {
+        probe.push((await withAgentWriteLock(store, id, async () => String(id), { attempts: 3, waitMs: 5 })).kind);
+      }
+      return { probe };
+    }
     const a = String(data.a);
     const b = String(data.b ?? data.a);
     let aRunning = false;
@@ -107,8 +115,48 @@ function buildApp(freeLock: boolean): string {
     writeFileSync(target, patched);
     writeFileSync(join(dir, "dist", "resources", "agent-write-lock-free.js"), FREE_LOCK_SRC);
   }
-  symlinkSync(resolve("node_modules"), join(dir, "node_modules"), "dir");
+  linkComponentDependencies(dir);
   return dir;
+}
+
+/** The file's text once it is non-empty, or null at the deadline (read only: no stat). */
+async function waitForText(path: string, ms: number): Promise<string | null> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    try {
+      const text = readFileSync(path, "utf8");
+      if (text) return text;
+    } catch {
+      // Not written yet.
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return null;
+}
+
+/** The harper package this lane runs: the matrix prefix's, else the checkout's. */
+function expectedHarperRoot(): string {
+  const binDir = process.env.FLAIR_TEST_HARPER_BIN_DIR;
+  return realpathSync(join(binDir ? binDir : resolve("."), "node_modules", "harper"));
+}
+
+/**
+ * The component's own node_modules: harper linked directly to the package this
+ * lane runs, and each other runtime dependency linked by name. Harper's loader
+ * replaces a component's `node_modules/harper` that is not the running package;
+ * here that entry is the component's own link, never the checkout's.
+ */
+function linkComponentDependencies(dir: string): void {
+  const modules = join(dir, "node_modules");
+  mkdirSync(modules);
+  symlinkSync(expectedHarperRoot(), join(modules, "harper"), "dir");
+  const deps = Object.keys(JSON.parse(readFileSync(resolve("package.json"), "utf8")).dependencies ?? {});
+  for (const name of deps) {
+    if (name === "harper" || name.startsWith("@types/")) continue;
+    const target = join(modules, name);
+    mkdirSync(dirname(target), { recursive: true });
+    symlinkSync(realpathSync(resolve("node_modules", name)), target, "dir");
+  }
 }
 
 let harper: HarperInstance | undefined;
@@ -117,6 +165,9 @@ let freeHarper: HarperInstance | undefined;
 let freeAppDir: string | undefined;
 let pauseDir: string;
 let freePauseDir: string;
+let checkoutHarperReal: string;
+/** A numeric-looking id: registration and the helper both key it as the string. */
+const REGISTER_ID = "34890001";
 
 function assertOwnInstance(h: HarperInstance): void {
   for (const url of [new URL(h.httpURL), new URL(h.opsURL)]) {
@@ -146,6 +197,17 @@ async function opsAt(h: HarperInstance, body: Record<string, unknown>): Promise<
     signal: AbortSignal.timeout(15_000),
   });
   return { status: res.status, body: await res.json().catch(() => null) };
+}
+
+/** One raw POST against the main instance, keeping the status and text. */
+async function post(url: string, body: Record<string, unknown>): Promise<{ status: number; text: string }> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: adminAuth() },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20_000),
+  });
+  return { status: res.status, text: await res.text() };
 }
 
 /** One POST of the test-only lock resource against one instance. */
@@ -221,6 +283,7 @@ async function run(body: Record<string, unknown>): Promise<any> {
 }
 
 beforeAll(async () => {
+  checkoutHarperReal = realpathSync(resolve("node_modules", "harper"));
   appDir = buildApp(false);
   freeAppDir = buildApp(true);
   pauseDir = mkdtempSync(join(tmpdir(), "flair-3489-2a-pause-"));
@@ -279,6 +342,37 @@ describe("flair#3489 slice 1 — the Agent write lock on the real primaryStore",
 });
 
 describe("flair#3489 slice 2a — status, promotion and recheck on the real resource", () => {
+  test("a registration held at its transaction pause point excludes the helper on its id and not on another", async () => {
+    const point = "agent-key-register";
+    writeFileSync(join(pauseDir, `arm.${point}`), "");
+    const publicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
+    // The registration body carries the id as a JSON number; it keys the lock as the string.
+    const registration = post(`${main().httpURL}/AgentKeyRegister`, { agentId: Number(REGISTER_ID), publicKey });
+    let released = false;
+    try {
+      expect(await waitForText(join(pauseDir, `paused.${point}`), 20_000), "registration never paused").not.toBeNull();
+      const during = await run({ probe: [Number(REGISTER_ID), REGISTER_ID, "34890002"] });
+      expect(during.probe).toEqual(["busy", "busy", "done"]);
+      writeFileSync(join(pauseDir, `go.${point}`), "");
+      released = true;
+      const { status, text } = await registration;
+      expect(status, text.slice(0, 300)).toBe(200);
+      expect(await waitForText(join(pauseDir, `released.${point}`), 5_000)).toBe("go");
+      const after = await run({ probe: [REGISTER_ID, Number(REGISTER_ID)] });
+      expect(after.probe).toEqual(["done", "done"]);
+    } finally {
+      if (!released) writeFileSync(join(pauseDir, `go.${point}`), "");
+    }
+  }, 60_000);
+
+  test("the component runs this lane's harper through its own link; the checkout's harper is unchanged", async () => {
+    const expected = expectedHarperRoot();
+    expect(realpathSync(join(appDir, "node_modules", "harper"))).toBe(expected);
+    const { main: mainPath } = await run({ info: true });
+    expect(realpathSync(mainPath).startsWith(expected + "/")).toBe(true);
+    expect(realpathSync(resolve("node_modules", "harper"))).toBe(checkoutHarperReal);
+  }, 60_000);
+
   test("status deactivates the row and returns the committed fields", async () => {
     await seedAgent("agent-s2a-status", { kind: "agent", status: "active" });
     const result = await mutate({ op: "status", id: "agent-s2a-status", status: "deactivated" });

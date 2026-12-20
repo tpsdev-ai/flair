@@ -2580,6 +2580,7 @@
       ],
       "dist/resources/internal-authority.js": [],
       "dist/resources/key-lock.js": [],
+      "dist/resources/agent-write-lock.js": [],
       "dist/resources/mcp-client-metadata-fields.js": [],
       "dist/resources/mcp-handler.js": [],
       "dist/resources/mcp-oauth-env-guard.js": [],
