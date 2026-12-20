@@ -7,20 +7,24 @@
  * the helper, its admission markers and the writer census; no production write
  * path is converted yet.
  *
- * A writer that cannot take the key within {@link AGENT_LOCK_ATTEMPTS}
- * attempts spaced {@link AGENT_LOCK_WAIT_MS} ms is refused `busy` and runs
- * nothing. A store with no lock answers `unavailable` and runs nothing. There
- * is no unlocked fallback on any path.
+ * Evaluation order: a call on an id its own async call chain already holds
+ * throws first (re-entrancy, below). Otherwise each attempt checks the outcome
+ * fence (`outcome_unknown`), then administrator priority (`busy` for a
+ * non-admin while an administrator waits on the id), then the store: a store
+ * with no lock answers `unavailable`, and a held key is retried
+ * {@link AGENT_LOCK_WAIT_MS} ms later, answering `busy` after
+ * {@link AGENT_LOCK_ATTEMPTS} attempts. The callback runs only once the key is
+ * held; no refusal runs it, and there is no unlocked fallback.
  *
  * Administrator pre-emption: a non-admin principal may PATCH its own row
  * without a rate limit, so it could keep an id's key contended. While an
  * `admin` acquisition of an id is waiting, every non-admin attempt on that id
  * — including attempts already in their retry loop — answers `busy` at its
- * next attempt instead of trying the lock. The fence below takes precedence:
- * on a fenced id a non-admin attempt answers `outcome_unknown`, even while an
- * administrator waits. The mark clears when the administrator acquires the
- * key or gives up. `admin` must come from the request's authenticated
- * admission, never from the body or the stored row.
+ * next attempt instead of trying the lock. In the order above the fence comes
+ * first: on a fenced id a non-admin attempt answers `outcome_unknown`, even
+ * while an administrator waits. The mark clears when the administrator
+ * acquires the key or gives up. `admin` must come from the request's
+ * authenticated admission, never from the body or the stored row.
  *
  * Hold limit: the callback receives an `AbortSignal` whose timer is set for
  * {@link AGENT_LOCK_HOLD_LIMIT_MS} after admission, strictly under the waiters'
@@ -34,11 +38,12 @@
  * outcome refuses every write made through `withAgentWriteLock`
  * (`outcome_unknown`, nothing runs) except one with `admin: true` and
  * `establishes: true` — an administrator's DELETE, existing-row-only PUT or
- * `status` PATCH — whose callback runs; that caller
- * decides from its own fresh committed read under the lock. The exemption
- * never clears the fence. Registration takes the key through `withKeyLock`
- * directly, so it does not consult the fence; it joins the fence when slice 3
- * converts it.
+ * `status` PATCH. The exemption passes the fence check alone: that call still
+ * has to acquire the key (an unavailable or held store refuses it as above),
+ * and its callback runs only then; that caller decides from its own fresh
+ * committed read under the lock. The exemption never clears the fence.
+ * Registration takes the key through `withKeyLock` directly, so it does not
+ * consult the fence; it joins the fence when slice 3 converts it.
  *
  * Re-entrancy: acquiring an id already held in the same async call chain
  * throws (AsyncLocalStorage of held ids); it never waits on itself and never

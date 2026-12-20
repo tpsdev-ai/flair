@@ -1038,13 +1038,13 @@ jobs:
           fi
 
   # flair#3489 slice 1 — the Agent write lock integration file's real-store
-  # cases (same-id exclusion, different ids, a held registration against the
-  # helper, the component's harper link) run on both Harper versions. The test
-  # installs neither version itself: this job pins harper@<matrix> into an
-  # isolated prefix and points the lifecycle helper at it
-  # (`FLAIR_TEST_HARPER_BIN_DIR`, `FLAIR_TEST_EXPECT_HARPER_VERSION`). The step
-  # checks both variables, then requires every named case to pass in the JUnit
-  # report, with no failure or skip.
+  # cases run on both Harper versions. The test installs neither version: this
+  # job installs harper@<matrix> with `sfw npm install` into its own prefix and
+  # points the lifecycle helper at it (`FLAIR_TEST_HARPER_BIN_DIR`,
+  # `FLAIR_TEST_EXPECT_HARPER_VERSION`). The run step calls the lane script's env
+  # check, runs the file with Bun's JUnit reporter, calls its report check with
+  # the four case names, and exits with the test run's status. No test pins
+  # this job's content (follow-up).
   agent-write-serialization:
     name: Agent write serialization (Harper ${{ matrix.harper }})
     runs-on: ubuntu-24.04
@@ -1078,11 +1078,13 @@ jobs:
         run: bun run build && bun run build:cli
       - name: Pre-download embedding model
         run: bash "$GITHUB_WORKSPACE/scripts/ci/fetch-model.sh" nomic-embed-text-v1.5.Q4_K_M.gguf "$GITHUB_WORKSPACE/models"
+      # Through the firewall set up above, like the checkout's install: the
+      # exact version pins harper itself, not its dependency tree.
       - name: Install pinned harper into an isolated prefix
         run: |
           PREFIX="$RUNNER_TEMP/harper-${{ matrix.harper }}"
           mkdir -p "$PREFIX"
-          (cd "$PREFIX" && npm init -y >/dev/null && npm install --install-strategy=nested --no-save "harper@${{ matrix.harper }}")
+          (cd "$PREFIX" && npm init -y >/dev/null && sfw npm install --install-strategy=nested --no-save "harper@${{ matrix.harper }}")
           node -e 'const p=require(process.argv[1]); if (p.version !== process.argv[2]) { console.error(`harper version ${p.version} != ${process.argv[2]}`); process.exit(1); }' "$PREFIX/node_modules/harper/package.json" "${{ matrix.harper }}"
       - name: Run the Agent write lock integration file
         env:

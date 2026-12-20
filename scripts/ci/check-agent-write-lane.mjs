@@ -1,7 +1,14 @@
 #!/usr/bin/env node
-// The agent-write-serialization lane's two gates (flair#3489):
+// Two checks the agent-write-serialization job calls (flair#3489), in
+// .github/workflows/test.yml:1048-1105. No test pins the workflow's content
+// (follow-up).
 //   env <version> <bin-dir>          both lane variables are set to exactly these values
-//   report <junit.xml> <case>...     every named case ran and passed; no failure, error or skip anywhere
+//   report <junit.xml> <case>...     reads testcase child elements and the root totals:
+//                                    a named case missing from the report, a testcase with
+//                                    a <skipped>, <failure> or <error> child, no root
+//                                    <testsuites> element, or a root failures, errors or
+//                                    skipped total other than "0" is a problem.
+//                                    Inner <testsuite> counters are not read.
 // Each prints one line per problem and exits 1 when there is any.
 
 import { readFileSync } from "node:fs";

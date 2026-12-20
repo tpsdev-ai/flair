@@ -131,7 +131,7 @@ async function waitForText(path: string, ms: number): Promise<string | null> {
       const text = readFileSync(path, "utf8");
       if (text) return text;
     } catch {
-      // Not written yet.
+      // Retry read errors until the deadline.
     }
     await new Promise((r) => setTimeout(r, 20));
   }
@@ -314,14 +314,36 @@ beforeAll(async () => {
 }, HARPER_START_BUDGET_MS * 3 + 180_000);
 
 afterAll(async () => {
-  if (freeHarper) await stopHarper(freeHarper);
-  if (prodHarper) await stopHarper(prodHarper);
-  if (harper) await stopHarper(harper);
-  if (appDir) rmSync(appDir, { recursive: true, force: true, maxRetries: 4 });
-  if (freeAppDir) rmSync(freeAppDir, { recursive: true, force: true, maxRetries: 4 });
-  if (prodAppDir) rmSync(prodAppDir, { recursive: true, force: true, maxRetries: 4 });
-  if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
-  if (freePauseDir) rmSync(freePauseDir, { recursive: true, force: true });
+  let stopped = false;
+  try {
+    if (freeHarper) await stopHarper(freeHarper);
+    if (prodHarper) await stopHarper(prodHarper);
+    if (harper) await stopHarper(harper);
+    stopped = true;
+  } finally {
+    // stopHarper does not own these directories. Remove them here whether or
+    // not it rejected, one try per directory.
+    const failures: unknown[] = [];
+    for (const [dir, maxRetries] of [
+      [appDir, 4],
+      [freeAppDir, 4],
+      [prodAppDir, 4],
+      [pauseDir, 0],
+      [freePauseDir, 0],
+    ] as const) {
+      if (!dir) continue;
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries });
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0) {
+      // With stopHarper's error pending, log these beside it rather than replace it.
+      if (stopped) throw new AggregateError(failures, "fixture directory removal failed");
+      console.error("[agent-write-lock-3489] fixture directory removal failed after stopHarper rejected:", failures);
+    }
+  }
 }, HARPER_STOP_BUDGET_MS * 3);
 
 /** Poll for a marker file. */
