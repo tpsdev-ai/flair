@@ -1,7 +1,2 @@
-- **One publication rule for the daemon identity sidecar.** Every CLI writer
-  now records `flair-daemon.json` through one primitive that binds the entry to
-  the named pid's kernel birth time and to a fresh `hdb.pid` read taken
-  immediately before the atomic rename, with owner-only (0600) file
-  permissions, refusing a group- or world-writable data directory. A start's
-  final publication attempt, after the health wait, is skipped once Node has
-  reported that the spawned process exited.
+- **Flair checks the process start time and `hdb.pid` before publishing `flair-daemon.json`.** ([#3371](https://github.com/tpsdev-ai/flair/pull/3371), [#3382](https://github.com/tpsdev-ai/flair/pull/3382), [#3385](https://github.com/tpsdev-ai/flair/pull/3385))
+  The CLI and the Harper process use the same checks. They refuse a symlink at the normalized data directory or a directory writable by group or others. The Harper process can publish its identity before HTTP readiness.

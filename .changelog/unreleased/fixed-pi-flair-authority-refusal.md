@@ -1,1 +1,2 @@
-- **pi-flair reports an authority-guard refusal as a refused field.** A 403 from the server's authority guard now classifies as `field_refused`, naming the server-managed field, matching the stdio MCP classifier in `@tpsdev-ai/flair-mcp`. Other 403s remain auth errors.
+- **pi-flair and stdio MCP report `field_refused` for HTTP 403 responses from the authority guard.** ([#3442](https://github.com/tpsdev-ai/flair/pull/3442), [#3431](https://github.com/tpsdev-ai/flair/pull/3431))
+  The message names the server-managed field.

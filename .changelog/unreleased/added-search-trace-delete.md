@@ -1,10 +1,4 @@
-- **Remove a search trace with its deletion journal.** `scripts/search-trace-delete.mjs`
-  validates the journal, removes the switch on the normal deletion path, waits
-  for two matching samples of the directory, checks the directory's state
-  before and after retry settling, validates every child, unlinks the files and
-  records `pending` and `completed` entries in
-  `<dataDir>/search-trace-deletions.jsonl`. The journal holds counts, the schema
-  versions and build commits selected from trace records, cap observations and
-  an observed reason (`cap`, `total` or `unknown`), and excludes query text,
-  query hashes, search, agent and result ids and key bytes from trace-derived
-  fields.
+- **`scripts/search-trace-delete.mjs` removes a search trace and records the deletion.** ([#3453](https://github.com/tpsdev-ai/flair/pull/3453))
+  The script checks the journal, removes the switch and validates the trace files before deletion. A normal deletion records `pending` and `completed` in `<dataDir>/search-trace-deletions.jsonl`.
+
+  > **Heads-up:** From the root of a source checkout, run `node scripts/search-trace-delete.mjs <dataDir>`. Restart Flair before enabling another capture after deletion.

@@ -1,1 +1,1 @@
-- **Local `/Health` readiness polling sends no credentials.**
+- **Local `/Health` readiness polling sends no credentials.** ([#3342](https://github.com/tpsdev-ai/flair/pull/3342))

@@ -1,1 +1,2 @@
-- **A skill successor stores the body's visibility, else the predecessor's valid (private or shared) stored visibility, else the durability-keyed default.** A `null` visibility counts as none named, and the `PUT /Memory`, `POST /Memory` and `POST /FeedMemories` skill paths all store this value.
+- **A skill version created under a new ID inherits its predecessor’s valid visibility unless the request specifies `private` or `shared`.** ([#3313](https://github.com/tpsdev-ai/flair/pull/3313))
+  With visibility omitted or `null`, the new row gets the default for its durability if the predecessor lacks a valid value. A same-ID write that omits visibility preserves the stored value or its absence.

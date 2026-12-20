@@ -1,14 +1,4 @@
-- **Agent POST, PUT and PATCH, AgentSeed, federation receipt, principal add, restore, MCP enable provisioning and IdP provisioning reject unsupported principal kinds.**
-  This covers Agent POST, PUT and PATCH (including principal write-back and
-  home stamping), AgentSeed, federation receipt, `flair principal add`,
-  `flair restore`, and the kind input of the `flair mcp enable` provisioning
-  flow and the IdP provisioner. Agent PUT and PATCH, AgentSeed, federation
-  receipt, `flair principal add` and `flair restore --replace` also refuse a
-  principal whose stored kind is disallowed. AgentSeed does not store
-  a supplied kind. Omitting the kind still works on eligible principals.
+- **Agent writes reject explicit principal kinds other than `agent` and `human`.** ([#3443](https://github.com/tpsdev-ai/flair/pull/3443))
+  The same rule applies to AgentSeed, federation receipt, `flair principal add`, `flair restore` and identity provisioning through `flair mcp enable`. AgentSeed validates the supplied kind without storing it. Agent PUT and PATCH, AgentSeed, federation receipt and `flair restore --replace` also check the existing principal’s kind.
 
-  > **Heads-up:** `flair import` now refuses an export whose agent kind is
-  > anything other than absent or `agent`, and imports nothing from it:
-  > importing a human principal's export is not supported.
-  > `flair principal add --kind human -- <id>` registers the human principal
-  > without the export's data.
+  > **Heads-up:** `flair import` requires the exported agent kind to be absent or `agent`. To register a human without importing the export, use `flair principal add --kind human -- <id>`.

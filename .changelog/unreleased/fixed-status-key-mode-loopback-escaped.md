@@ -1,2 +1,2 @@
-- **On POSIX, the key-mode warning covers the whole `isLoopbackUrl` set, and key-path warnings in unreachable plain/deep status and doctor's key-directory and key-mode findings are escaped.**
-  On POSIX, `flair status` (plain and deep) reports a wide key file for `localhost` and `.localhost` names, the unspecified addresses `0.0.0.0`, `[::]` and `[::ffff:0:0]`, `::1`, and IPv4 `127.0.0.0/8` with its IPv4-mapped IPv6 forms, as it does for `127.0.0.1`. The printed `chmod 600` remedy still names the same file under bash and zsh, using `$'...'` quoting when a name contains a code point that is unsafe to print.
+- **On POSIX, `flair status` checks local key permissions across loopback addresses and localhost names.** ([#3410](https://github.com/tpsdev-ai/flair/pull/3410))
+  This includes IPv4-mapped loopback addresses. `flair status` and `flair doctor` escape unsafe characters in terminal warnings about key file permissions.
