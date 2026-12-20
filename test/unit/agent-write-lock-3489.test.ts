@@ -8,8 +8,9 @@
  * oracle can fail (a store whose tryLock always succeeds admits the second
  * writer during the hold).
  */
-import { afterEach, describe, expect, it, test } from "bun:test";
+import { afterEach, describe, expect, it, spyOn, test } from "bun:test";
 import {
+  type AgentLockOutcome,
   AGENT_LOCK_ATTEMPTS,
   AGENT_LOCK_HOLD_LIMIT_MS,
   AGENT_LOCK_WAIT_MS,
@@ -23,7 +24,10 @@ import {
 
 class FakeStore {
   readonly held = new Set<string>();
+  /** Every tryLock call, in order. */
+  probes = 0;
   tryLock(key: unknown[]): boolean {
+    this.probes++;
     const k = JSON.stringify(key);
     if (this.held.has(k)) return false;
     this.held.add(k);
@@ -58,10 +62,13 @@ test("agentLockKey is registration's exact key", () => {
   expect(agentLockKey("a")).toEqual(["flair-agent-key-register", "a"]);
 });
 
-test("the budget is Memory's and the hold limit is under it", () => {
+test("the budget is Memory's and the hold limit is under the waiters' spacing", () => {
   expect(AGENT_LOCK_ATTEMPTS).toBe(200);
   expect(AGENT_LOCK_WAIT_MS).toBe(10);
-  expect(AGENT_LOCK_HOLD_LIMIT_MS).toBeLessThan(AGENT_LOCK_ATTEMPTS * AGENT_LOCK_WAIT_MS);
+  expect(AGENT_LOCK_HOLD_LIMIT_MS).toBe(1500);
+  // 200 attempts have 199 waits between them: 1,990 ms of scheduled spacing.
+  expect((AGENT_LOCK_ATTEMPTS - 1) * AGENT_LOCK_WAIT_MS).toBe(1990);
+  expect(AGENT_LOCK_HOLD_LIMIT_MS).toBeLessThan((AGENT_LOCK_ATTEMPTS - 1) * AGENT_LOCK_WAIT_MS);
 });
 
 describe("exclusion", () => {
@@ -154,6 +161,45 @@ describe("refusals", () => {
   });
 });
 
+/** Settle a promise into a value or the rejection's message, for assertions. */
+function settled<T>(p: Promise<T>): Promise<{ ok: T } | { err: string }> {
+  return p.then((ok) => ({ ok }), (e: unknown) => ({ err: e instanceof Error ? e.message : String(e) }));
+}
+
+describe("re-entrancy ownership", () => {
+  it("the signal's abort listener is an owner: its nested same-id acquisition rejects without probing", async () => {
+    const store = new FakeStore();
+    let probesAtAbort = -1;
+    const outcome = await withAgentWriteLock(store, ID, async (signal) => {
+      return await new Promise<{ ok: unknown } | { err: string }>((resolve) => {
+        signal.addEventListener("abort", () => {
+          probesAtAbort = store.probes;
+          resolve(settled(withAgentWriteLock(store, ID, async () => "nested", { attempts: 3, waitMs: 1 })));
+        }, { once: true });
+      });
+    });
+    expect(outcome.kind).toBe("done");
+    const nested = (outcome as { value: { ok: unknown } | { err: string } }).value;
+    expect(nested).toEqual({ err: "agent write lock re-entered for id agent-a" });
+    expect(probesAtAbort).toBe(1);
+    expect(store.probes).toBe(1);
+  }, 10_000);
+
+  it("a descendant that outlives the hold is not an owner after release", async () => {
+    const store = new FakeStore();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let descendant!: Promise<{ ok: AgentLockOutcome<string> } | { err: string }>;
+    const first = await withAgentWriteLock(store, ID, async () => {
+      descendant = settled(gate.then(() => withAgentWriteLock(store, ID, async () => "late", { attempts: 1 })));
+      return "first";
+    });
+    expect(first).toEqual({ kind: "done", value: "first" });
+    release();
+    expect(await descendant).toEqual({ ok: { kind: "done", value: "late" } });
+  }, 10_000);
+});
+
 describe("administrator pre-emption", () => {
   it("admits one admin within its budget while 64 non-admin contenders are refused", async () => {
     const store = new FakeStore();
@@ -186,22 +232,68 @@ describe("hold limit", () => {
     let abortedAt = 0;
     let releaseHold!: () => void;
     const heldUntil = new Promise<void>((resolve) => (releaseHold = resolve));
-    const first = withAgentWriteLock(store, ID, async (signal) => {
-      signal.addEventListener("abort", () => { abortedAt = performance.now(); }, { once: true });
-      await heldUntil;
-      return "held";
-    });
-    const deadline = Date.now() + 6_000;
-    while (abortedAt === 0 && Date.now() < deadline) await sleep(25);
-    expect(abortedAt, "the hold-limit signal did not fire").toBeGreaterThan(0);
-    expect(abortedAt - started).toBeGreaterThanOrEqual(AGENT_LOCK_HOLD_LIMIT_MS - 100);
-    const during = await withAgentWriteLock(store, ID, async () => "second", { attempts: 1 });
-    expect(during).toEqual({ kind: "busy" });
-    releaseHold();
-    expect(await first).toEqual({ kind: "done", value: "held" });
+    const warnings: string[] = [];
+    const warn = spyOn(console, "warn").mockImplementation((...args: unknown[]) => { warnings.push(args.join(" ")); });
+    try {
+      const first = withAgentWriteLock(store, ID, async (signal) => {
+        signal.addEventListener("abort", () => { abortedAt = performance.now(); }, { once: true });
+        await heldUntil;
+        return "held";
+      });
+      const deadline = Date.now() + 6_000;
+      while (abortedAt === 0 && Date.now() < deadline) await sleep(25);
+      expect(abortedAt, "the hold-limit signal did not fire").toBeGreaterThan(0);
+      expect(abortedAt - started).toBeGreaterThanOrEqual(AGENT_LOCK_HOLD_LIMIT_MS - 100);
+      const during = await withAgentWriteLock(store, ID, async () => "second", { attempts: 1 });
+      expect(during).toEqual({ kind: "busy" });
+      releaseHold();
+      expect(await first).toEqual({ kind: "done", value: "held" });
+    } finally {
+      warn.mockRestore();
+    }
+    const lines = warnings.filter((w) => w.startsWith("[agent-write-lock] hold exceeded 1500ms:"));
+    expect(lines.length).toBe(1);
+    expect(lines[0]).toContain(" id=agent-a ");
+    const elapsed = Number(/ elapsed=(\d+)ms$/.exec(lines[0])?.[1]);
+    expect(elapsed).toBeGreaterThanOrEqual(AGENT_LOCK_HOLD_LIMIT_MS);
     const after = await withAgentWriteLock(store, ID, async () => "after", { attempts: 1 });
     expect(after).toEqual({ kind: "done", value: "after" });
-  });
+  }, 10_000);
+
+  it("a callback that holds the event loop past the limit ends with the signal aborted, as the owner", async () => {
+    const store = new FakeStore();
+    const key = JSON.stringify(agentLockKey(ID));
+    const warnings: string[] = [];
+    const warn = spyOn(console, "warn").mockImplementation((...args: unknown[]) => { warnings.push(args.join(" ")); });
+    let seen: AbortSignal | undefined;
+    let heldAtAbort: boolean | undefined;
+    let nestedAtAbort: Promise<{ ok: unknown } | { err: string }> | undefined;
+    try {
+      const outcome = await withAgentWriteLock(store, ID, async (signal) => {
+        seen = signal;
+        signal.addEventListener("abort", () => {
+          heldAtAbort = store.held.has(key);
+          nestedAtAbort = settled(withAgentWriteLock(store, ID, async () => "nested", { attempts: 1 }));
+        }, { once: true });
+        const until = performance.now() + AGENT_LOCK_HOLD_LIMIT_MS + 150;
+        while (performance.now() < until) {
+          // Hold the event loop: the hold-limit timer cannot fire.
+        }
+        return "sync";
+      });
+      expect(outcome).toEqual({ kind: "done", value: "sync" });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(seen?.aborted).toBe(true);
+    expect(heldAtAbort).toBe(true);
+    expect(await nestedAtAbort).toEqual({ err: "agent write lock re-entered for id agent-a" });
+    expect(store.held.has(key)).toBe(false);
+    const lines = warnings.filter((w) => w.startsWith("[agent-write-lock] hold exceeded 1500ms:"));
+    expect(lines.length).toBe(1);
+    expect(lines[0]).toContain(" id=agent-a ");
+    expect(Number(/ elapsed=(\d+)ms$/.exec(lines[0])?.[1])).toBeGreaterThanOrEqual(AGENT_LOCK_HOLD_LIMIT_MS + 150);
+  }, 10_000);
 });
 
 describe("outcome fence", () => {

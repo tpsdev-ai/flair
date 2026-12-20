@@ -16,20 +16,29 @@
  * without a rate limit, so it could keep an id's key contended. While an
  * `admin` acquisition of an id is waiting, every non-admin attempt on that id
  * — including attempts already in their retry loop — answers `busy` at its
- * next attempt instead of trying the lock. The mark clears when the
- * administrator acquires the key or gives up. `admin` must come from the
- * request's authenticated admission, never from the body or the stored row.
+ * next attempt instead of trying the lock. The fence below takes precedence:
+ * on a fenced id a non-admin attempt answers `outcome_unknown`, even while an
+ * administrator waits. The mark clears when the administrator acquires the
+ * key or gives up. `admin` must come from the request's authenticated
+ * admission, never from the body or the stored row.
  *
- * Hold limit: the callback receives an `AbortSignal` that fires
+ * Hold limit: the callback receives an `AbortSignal` whose timer is set for
  * {@link AGENT_LOCK_HOLD_LIMIT_MS} after admission, strictly under the waiters'
- * budget. The helper never releases the key while the callback is still
- * running; on an overrun it logs the id and elapsed time.
+ * budget. The timer fires only when the event loop gets a turn; a callback
+ * that settles past the limit before it fires has the signal aborted at
+ * settlement, before the key is released. The helper never releases the key
+ * while the callback is still running; on an overrun it logs the id and
+ * elapsed time.
  *
  * Outcome fence: an id whose last owned write settled with an unresolved
- * outcome refuses every acquisition (`outcome_unknown`, nothing runs) except
- * one with `admin: true` and `establishes: true` — an administrator's DELETE,
- * existing-row-only PUT or `status` PATCH — which proceeds and decides from a
- * fresh committed read under the lock. The exemption never clears the fence.
+ * outcome refuses every write made through `withAgentWriteLock`
+ * (`outcome_unknown`, nothing runs) except one with `admin: true` and
+ * `establishes: true` — an administrator's DELETE, existing-row-only PUT or
+ * `status` PATCH — whose callback runs; that caller
+ * decides from its own fresh committed read under the lock. The exemption
+ * never clears the fence. Registration takes the key through `withKeyLock`
+ * directly, so it does not consult the fence; it joins the fence when slice 3
+ * converts it.
  *
  * Re-entrancy: acquiring an id already held in the same async call chain
  * throws (AsyncLocalStorage of held ids); it never waits on itself and never
@@ -49,7 +58,7 @@ export const AGENT_LOCK_NAMESPACE = "flair-agent-key-register";
 /** The waiter budget: {@link AGENT_LOCK_ATTEMPTS} attempts, {@link AGENT_LOCK_WAIT_MS} ms apart. */
 export const AGENT_LOCK_ATTEMPTS = 200;
 export const AGENT_LOCK_WAIT_MS = 10;
-/** The callback's hold limit, strictly under the 2000 ms waiters' budget. */
+/** The callback's hold limit, strictly under the waiters' 1990 ms of spacing ((attempts - 1) * wait). */
 export const AGENT_LOCK_HOLD_LIMIT_MS = 1500;
 
 /** The `["flair-agent-key-register", id]` lock key for one Agent id. */
@@ -94,8 +103,14 @@ export function resetAgentWriteOutcomeUnknownForTest(id: string | number): void 
 /** The administrator acquisitions currently waiting, by id (module state). */
 const adminWaiting = new Map<string, number>();
 
-/** The ids held in the current async call chain, for the re-entrancy check. */
-const heldIds = new AsyncLocalStorage<ReadonlySet<string>>();
+/** One owned hold of an id; `live` turns false when its callback settles. */
+interface HeldToken {
+  readonly id: string;
+  live: boolean;
+}
+
+/** The holds of the current async call chain, for the re-entrancy check. */
+const heldIds = new AsyncLocalStorage<readonly HeldToken[]>();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -104,7 +119,8 @@ function sleep(ms: number): Promise<void> {
 /**
  * Run `fn` while holding `agentLockKey(id)`. `fn` receives the hold-limit
  * `AbortSignal`; the key is released only after `fn` settles. Returns `done`,
- * `busy`, `unavailable` or `outcome_unknown`; `fn` runs only for `done`.
+ * `busy`, `unavailable` or `outcome_unknown`; the three refusals never invoke
+ * `fn`. A callback that throws rejects the call instead of returning `done`.
  */
 export async function withAgentWriteLock<T>(
   store: unknown,
@@ -113,7 +129,7 @@ export async function withAgentWriteLock<T>(
   options: AgentWriteLockOptions = {},
 ): Promise<AgentLockOutcome<T>> {
   const idText = String(id);
-  if (heldIds.getStore()?.has(idText)) {
+  if (heldIds.getStore()?.some((held) => held.live && held.id === idText)) {
     throw new Error(`agent write lock re-entered for id ${idText}`);
   }
   const admin = options.admin === true;
@@ -156,32 +172,46 @@ export async function withAgentWriteLock<T>(
   }
 }
 
-/** Run `fn` with the hold-limit signal, logging an overrun by id and elapsed time. */
+/**
+ * Run `fn` with the hold-limit signal, logging an overrun by id and elapsed time.
+ * The ownership token is in the async context before the timer is created, so
+ * the timer and the signal's listeners run as owners; it goes dead when `fn`
+ * settles, so a descendant that outlives the hold no longer counts as an owner.
+ */
 async function runUnderHoldLimit<T>(
   id: string,
   fn: (signal: AbortSignal) => Promise<T>,
   admitted?: Promise<void>,
 ): Promise<T> {
-  const controller = new AbortController();
-  const startedAt = performance.now();
-  let logged = false;
-  const logHold = () => {
-    if (logged) return;
-    logged = true;
-    console.warn(`[agent-write-lock] hold exceeded ${AGENT_LOCK_HOLD_LIMIT_MS}ms: id=${id} elapsed=${Math.round(performance.now() - startedAt)}ms`);
-  };
-  const timer = setTimeout(() => {
-    controller.abort();
-    logHold();
-  }, AGENT_LOCK_HOLD_LIMIT_MS);
-  (timer as unknown as { unref?: () => void }).unref?.();
-  try {
-    if (admitted) await admitted;
-    return await heldIds.run(new Set([...(heldIds.getStore() ?? []), id]), () => fn(controller.signal));
-  } finally {
-    clearTimeout(timer);
-    if (performance.now() - startedAt > AGENT_LOCK_HOLD_LIMIT_MS) logHold();
-  }
+  const token: HeldToken = { id, live: true };
+  return heldIds.run([...(heldIds.getStore() ?? []), token], async () => {
+    const controller = new AbortController();
+    const startedAt = performance.now();
+    let logged = false;
+    const logHold = () => {
+      if (logged) return;
+      logged = true;
+      console.warn(`[agent-write-lock] hold exceeded ${AGENT_LOCK_HOLD_LIMIT_MS}ms: id=${id} elapsed=${Math.round(performance.now() - startedAt)}ms`);
+    };
+    const timer = setTimeout(() => {
+      controller.abort();
+      logHold();
+    }, AGENT_LOCK_HOLD_LIMIT_MS);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    try {
+      if (admitted) await admitted;
+      return await fn(controller.signal);
+    } finally {
+      clearTimeout(timer);
+      if (performance.now() - startedAt >= AGENT_LOCK_HOLD_LIMIT_MS) {
+        // The timer needs an event-loop turn to fire; a callback that held the
+        // loop past the limit settles first, so abort here, while still the owner.
+        if (!controller.signal.aborted) controller.abort();
+        logHold();
+      }
+      token.live = false;
+    }
+  });
 }
 
 function refusal(status: number, body: Record<string, string>): Response {
