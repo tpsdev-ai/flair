@@ -4,10 +4,10 @@
 // (follow-up).
 //   env <version> <bin-dir>          both lane variables are set to exactly these values
 //   report <junit.xml> <case>...     reads testcase child elements and the root totals:
-//                                    each named case appears once; no testcase lacks a
-//                                    name or has a <skipped>, <failure> or <error> child;
-//                                    the root <testsuites> element is present and its
-//                                    failures, errors and skipped are absent or "0".
+//                                    a named case missing from the report, a testcase with
+//                                    a <skipped>, <failure> or <error> child, no root
+//                                    <testsuites> element, or a root failures, errors or
+//                                    skipped total other than "0" is a problem.
 //                                    Inner <testsuite> counters are not read.
 // Each prints one line per problem and exits 1 when there is any.
 
