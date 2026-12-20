@@ -236,6 +236,56 @@ describe("disable's one-time fallback for a server without the route (R3)", () =
     expect(result.logs).not.toContain("Principal");
   });
 
+  test("an absent pre-read exits 1 with no update and no warning", async () => {
+    const result = await invoke(remoteArgs("disable"), (call) =>
+      call.url === REMOTE_POST ? new Response("not found", { status: 404 }) : Response.json([]));
+    expect(result.code).toBe(1);
+    expect(result.calls.slice(1).map((call) => call.body.operation)).toEqual(["search_by_value"]);
+    expect(result.errors).toContain("no principal alice");
+    expect(result.errors).not.toContain("older than this CLI");
+  });
+
+  test("an unreadable pre-read exits 1 with no update", async () => {
+    const result = await invoke(remoteArgs("disable"), (call) =>
+      call.url === REMOTE_POST ? new Response("not found", { status: 404 }) : Response.json([{ id: "mallory", status: "active" }]));
+    expect(result.code).toBe(1);
+    expect(result.calls.slice(1).map((call) => call.body.operation)).toEqual(["search_by_value"]);
+    expect(result.errors).toContain("could not read principal alice");
+    expect(result.errors).not.toContain("older than this CLI");
+  });
+
+  test("a rejected update exits 1 and performs no read-back", async () => {
+    let updateSeen = false;
+    const result = await invoke(remoteArgs("disable"), (call) => {
+      if (call.url === REMOTE_POST) return new Response("not found", { status: 404 });
+      if (call.body.operation === "update") { updateSeen = true; return new Response("boom", { status: 500 }); }
+      return Response.json([{ id: "alice", status: "active" }]);
+    });
+    expect(updateSeen).toBe(true);
+    expect(result.code).toBe(1);
+    expect(result.calls.slice(1).map((call) => call.body.operation)).toEqual(["search_by_value", "update"]);
+  });
+
+  for (const [label, readBack] of [
+    ["an absent", () => Response.json([])],
+    ["a wrong-id", () => Response.json([{ id: "mallory", status: "deactivated" }])],
+    ["an unreadable", () => Response.json({ error: "nope" })],
+  ] as const) {
+    test(`${label} read-back reports the state as unverified, never as a different status`, async () => {
+      let reads = 0;
+      const result = await invoke(remoteArgs("disable"), (call) => {
+        if (call.url === REMOTE_POST) return new Response("not found", { status: 404 });
+        if (call.body.operation === "update") return Response.json({ update_hashes: ["alice"], skipped_hashes: [] });
+        reads++;
+        return reads === 1 ? Response.json([{ id: "alice", status: "active" }]) : readBack();
+      });
+      expect(result.code).toBe(1);
+      expect(result.errors).toContain("unverified");
+      expect(result.errors).not.toContain("the stored status is not deactivated");
+      expect(result.logs).not.toContain("Principal");
+    });
+  }
+
   test("an untyped 405 takes the same one-time fallback", async () => {
     const ops = legacyAnswer();
     const result = await invoke(remoteArgs("disable"), (call) =>
@@ -423,6 +473,40 @@ describe("fallback boundaries and refusal dispatch (B3, B5)", () => {
       expect(result.errors).toContain("a deactivated principal cannot re-enable itself");
     });
   }
+});
+
+describe("the recheck CLI (B6)", () => {
+  const localArgs = ["recheck", "alice", "--ops-port", String(LOCAL_OPS_PORT), "--admin-pass", "local-pass"];
+  const configAnswer = () => Response.json({
+    http: { port: `127.0.0.1:${LOCAL_HTTP_PORT}` },
+    operationsApi: { network: { port: LOCAL_OPS_PORT } },
+  });
+  const recheckAnswer = (body: any) => (call: Call) =>
+    call.body.operation === "get_configuration" ? configAnswer() : Response.json(body);
+
+  test("a stored row without updatedAt succeeds and reports the fence verdict", async () => {
+    const result = await invoke(localArgs, recheckAnswer({ op: "recheck", fence_cleared: false, stored: { id: "alice", status: "active" } }));
+    expect(result.exited).toBe(false);
+    expect(result.logs).toContain("fence cleared: no");
+    expect(result.logs).toContain("stored status: active");
+    const agentWrites = result.calls.filter((call) => call.body.operation === "update" || call.body.operation === "upsert");
+    expect(agentWrites).toHaveLength(0);
+  });
+
+  test("an unrecognized stored status renders as unspecified", async () => {
+    const result = await invoke(localArgs, recheckAnswer({ op: "recheck", fence_cleared: true, stored: { id: "alice", status: "odd" } }));
+    expect(result.exited).toBe(false);
+    expect(result.logs).toContain("stored status: unspecified");
+  });
+
+  test("a contradictory error envelope or a nonboolean verdict is refused", async () => {
+    const badError = await invoke(localArgs, recheckAnswer({ op: "recheck", error: "failed", fence_cleared: true, stored: { id: "alice" } }));
+    expect(badError.exited).toBe(true);
+    expect(badError.logs).not.toContain("recheck complete");
+    const badVerdict = await invoke(localArgs, recheckAnswer({ op: "recheck", fence_cleared: "yes", stored: { id: "alice" } }));
+    expect(badVerdict.exited).toBe(true);
+    expect(badVerdict.logs).not.toContain("recheck complete");
+  });
 });
 
 describe("the local path proves one instance before the command", () => {
