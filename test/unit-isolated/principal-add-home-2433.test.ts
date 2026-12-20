@@ -17,7 +17,7 @@
  * up an HTTP server in place of the operations API.
  */
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { chmodSync, existsSync, fstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, existsSync, fstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { join } from "node:path";
@@ -315,7 +315,7 @@ describe("flair#3452 — a fresh key registered by a competing writer, and a rep
     return createHash("sha256").update(pubB64url).digest("hex");
   }
 
-  test("a competing registration of the newly published key is refused with the fresh warning", async () => {
+  test("A refused add preserves the seed registered by a competing writer", async () => {
     const id = "compete-id";
     // Begin with no row. The insert decision sees a row that another writer
     // created, carrying exactly the key this run published.
@@ -361,14 +361,28 @@ describe("flair#3452 — a fresh key registered by a competing writer, and a rep
   });
 });
 
-describe("flair#3452 — no keypair is generated when publication cannot proceed", () => {
-  test("an occupied public path generates no keypair", async () => {
+describe("Public-path occupancy and publication failure.", () => {
+  test("An existing public file prevents generation.", async () => {
     mkdirSync(keysDir, { recursive: true });
     writeFileSync(join(keysDir, "occupied-id.pub"), Buffer.alloc(32, 1), { mode: 0o600 });
     const { code, generated } = await principalAddCountingGeneration("occupied-id", opsPort());
     expect(code).toBe(1);
     expect(generated, "an occupied public path generated a keypair").toBe(0);
     expect(inserts).toHaveLength(0);
+  });
+
+  test("A directory at the public path prevents generation.", async () => {
+    const id = "dir-public-3452";
+    mkdirSync(keysDir, { recursive: true });
+    mkdirSync(join(keysDir, `${id}.pub`));
+    writeFileSync(join(keysDir, `${id}.pub`, "sentinel"), "keep-me", { mode: 0o600 });
+    const { code, generated } = await principalAddCountingGeneration(id, opsPort());
+    expect(code).toBe(1);
+    expect(generated, "a directory at the public path generated a keypair").toBe(0);
+    expect(readFileSync(join(keysDir, `${id}.pub`, "sentinel"), "utf8")).toBe("keep-me");
+    expect(readdirSync(keysDir), "a private key file was written beside the directory").toEqual([`${id}.pub`]);
+    expect(inserts).toHaveLength(0);
+    expect(updates).toHaveLength(0);
   });
 
   test("a dangling symlink at the public path generates no keypair", async () => {
@@ -404,8 +418,8 @@ describe("flair#3452 — no keypair is generated when publication cannot proceed
   });
 });
 
-describe("flair#3452 — a transport cause code distinct from the wrapper name", () => {
-  test("prints the exact code on both writes", async () => {
+describe("Both writes prefer the nested transport code.", () => {
+  test("prints the nested code on both writes", async () => {
     const realFetch = globalThis.fetch;
     for (const stage of ["insert", "patch"] as const) {
       const id = `transport-${stage}`;
@@ -413,13 +427,39 @@ describe("flair#3452 — a transport cause code distinct from the wrapper name",
       globalThis.fetch = (async (input: any, init?: any) => {
         const isInsert = init?.method === "POST" && typeof init.body === "string" && init.body.includes('"operation":"insert"');
         const isTarget = stage === "insert" ? isInsert : init?.method === "PATCH";
-        if (isTarget) throw Object.assign(new TypeError("socket closed"), { code: "ETRANSPORT3452" });
+        if (isTarget) throw Object.assign(new TypeError("socket closed"), { code: "EWRAPPER", cause: { code: "ETRANSPORT3452" } });
         return realFetch(input, init);
       }) as typeof fetch;
       try {
         expect(await principalAdd(id, opsPort())).toBe(1);
         expect(lastErrors.join("\n")).toContain("(ETRANSPORT3452)");
+        expect(lastErrors.join("\n")).not.toContain("EWRAPPER");
         expect(lastErrors.join("\n")).not.toContain("TypeError");
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    }
+  });
+
+  test("an unexpectedly long nested code is truncated on both writes", async () => {
+    const realFetch = globalThis.fetch;
+    const longCode = `E${"x".repeat(1024 * 1024)}`;
+    const shown = `E${"x".repeat(199)}...`;
+    for (const stage of ["insert", "patch"] as const) {
+      const id = `long-code-${stage}`;
+      storedRows = stage === "patch" ? [{ id, originatorInstanceId: null }] : [];
+      globalThis.fetch = (async (input: any, init?: any) => {
+        const isInsert = init?.method === "POST" && typeof init.body === "string" && init.body.includes('"operation":"insert"');
+        const isTarget = stage === "insert" ? isInsert : init?.method === "PATCH";
+        if (isTarget) throw Object.assign(new TypeError("socket closed"), { code: "EWRAPPER", cause: { code: longCode } });
+        return realFetch(input, init);
+      }) as typeof fetch;
+      try {
+        expect(await principalAdd(id, opsPort())).toBe(1);
+        const errors = lastErrors.join("\n");
+        expect(errors).toContain(`(${shown})`);
+        expect(errors.length, "a transport label was printed in full").toBeLessThan(4096);
+        expect(errors).not.toContain("x".repeat(300));
       } finally {
         globalThis.fetch = realFetch;
       }
