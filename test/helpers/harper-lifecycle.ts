@@ -404,6 +404,49 @@ const NODE_BIN = process.env.NODE_BIN ?? "node";
 // `@harperfast/harper` layout is still probed as a fallback because the compat
 // lanes (test/compat/*) point `harperBinDir` at an install root produced by an
 // OLDER published flair, which declared the scoped name.
+/** Env: the default install root holding `node_modules/harper` (flair#3489). */
+export const HARPER_BIN_DIR_ENV = "FLAIR_TEST_HARPER_BIN_DIR";
+/** Env: the exact harper package version a lane expects (flair#3489). */
+export const HARPER_EXPECT_VERSION_ENV = "FLAIR_TEST_EXPECT_HARPER_VERSION";
+
+/** The version of the harper package containing the bin at `harperBin`, or null. */
+export function resolvedHarperVersion(harperBin: string): string | null {
+  let dir = dirname(harperBin);
+  for (let depth = 0; depth < 6; depth++) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+      if (pkg && typeof pkg.version === "string" && pkg.version.length > 0) return pkg.version;
+    } catch {
+      // Keep walking up: the bin sits below the package root.
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+/**
+ * With `FLAIR_TEST_EXPECT_HARPER_VERSION` set, refuse when the resolved harper
+ * package's version differs, and refuse external-server mode (the external
+ * server's version cannot be checked). Two-version lanes (flair#3489).
+ */
+export function assertHarperVersionExpectation(harperBin: string, env: NodeJS.ProcessEnv = process.env): void {
+  const expected = env[HARPER_EXPECT_VERSION_ENV];
+  if (!expected) return;
+  if (env.HARPER_HTTP_URL) {
+    throw new Error(
+      `[harper-lifecycle] refused external-server mode (HARPER_HTTP_URL is set) while ${HARPER_EXPECT_VERSION_ENV}=${expected} is set: the external server's harper version cannot be checked`,
+    );
+  }
+  const actual = resolvedHarperVersion(harperBin);
+  if (actual !== expected) {
+    throw new Error(
+      `[harper-lifecycle] harper version mismatch: ${HARPER_EXPECT_VERSION_ENV}=${expected}, resolved harper package is ${actual ?? "unreadable"}`,
+    );
+  }
+}
+
 function harperBinPath(harperBinDir: string): string {
   const candidates = [
     join(harperBinDir, "node_modules", "harper", "dist", "bin", "harper.js"),
@@ -1292,8 +1335,9 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
     );
   }
   const cwd = opts.cwd ?? process.cwd();
-  const harperBinDir = opts.harperBinDir ?? cwd;
+  const harperBinDir = opts.harperBinDir ?? process.env[HARPER_BIN_DIR_ENV] ?? cwd;
   const HARPER_BIN = harperBinPath(harperBinDir);
+  assertHarperVersionExpectation(HARPER_BIN);
 
   // ── External mode: connect to Docker service ─────────────────────────────
   if (HARPER_HTTP_URL) {
