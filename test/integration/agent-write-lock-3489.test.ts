@@ -14,6 +14,8 @@
  * `FLAIR_TEST_EXPECT_HARPER_VERSION` (the `agent-write-serialization` lane).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import nacl from "tweetnacl";
+import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -29,10 +31,13 @@ const MODULE_REL = join("dist", "resources", "zz-test-agent-write-lock-3489.js")
 const PROTECTED_PORTS = new Set([9925, 9926, 19925, 19926]);
 
 const RESOURCE_SRC = `import { Resource, databases } from "harper";
-import { withAgentWriteLock } from "./agent-write-lock.js";
+import { agentWriteOutcomeUnknown, clearAgentWriteOutcomeFence, markAgentWriteOutcomeUnknown, withAgentWriteLock } from "./agent-write-lock.js";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export class AgentWriteLock3489 extends Resource {
   async post(data) {
+    if (data.op === "fence") return { fenced: agentWriteOutcomeUnknown(String(data.id)) };
+    if (data.op === "mark") { markAgentWriteOutcomeUnknown(String(data.id)); return { marked: true }; }
+    if (data.op === "clear") { clearAgentWriteOutcomeFence(String(data.id)); return { cleared: true }; }
     const store = databases.flair.Agent.primaryStore;
     const a = String(data.a);
     const b = String(data.b ?? data.a);
@@ -61,9 +66,57 @@ export class AgentWriteLock3489 extends Resource {
 }
 `;
 
-let harper: HarperInstance;
+/** A test-only build of the lock module: acquisition always succeeds, so a
+ *  second writer enters during the first's hold. Everything else is inert. */
+const FREE_LOCK_SRC = `
+import { txnPausePoint } from "./txn-pause-point.js";
+export async function withAgentWriteLock(store, id, fn) {
+  const controller = new AbortController();
+  const arrived = txnPausePoint("agent-lock-arrived");
+  if (arrived) await arrived;
+  const admitted = txnPausePoint("agent-lock-admitted");
+  if (admitted) await admitted;
+  const value = await fn(controller.signal);
+  return { kind: "done", value };
+}
+export function agentLockRefusal() { return null; }
+export function agentWriteOutcomeUnknown() { return false; }
+export function clearAgentWriteOutcomeFence() {}
+export function markAgentWriteOutcomeUnknown() {}
+`;
+
+/**
+ * A private copy of the built component. With `freeLock`, the built
+ * AgentAdminMutation imports a test-only lock module whose acquisition always
+ * succeeds (the negative-control build); nothing else changes.
+ */
+function buildApp(freeLock: boolean): string {
+  const dir = mkdtempSync(join(tmpdir(), freeLock ? "flair-3489-2a-free-" : "flair-3489-agent-write-lock-app-"));
+  for (const name of ["dist", "schemas", "config.yaml", "package.json"]) {
+    if (existsSync(resolve(name))) cpSync(resolve(name), join(dir, name), { recursive: true });
+  }
+  if (!existsSync(join(dir, "dist", "resources", "agent-write-lock.js"))) {
+    throw new Error("agent-write-lock-3489: dist/ is not built — run `bun run build` first");
+  }
+  writeFileSync(join(dir, MODULE_REL), RESOURCE_SRC);
+  if (freeLock) {
+    const target = join(dir, "dist", "resources", "AgentAdminMutation.js");
+    const source = readFileSync(target, "utf8");
+    const patched = source.replace('from "./agent-write-lock.js"', 'from "./agent-write-lock-free.js"');
+    if (patched === source) throw new Error("the control build did not find the resource's lock import");
+    writeFileSync(target, patched);
+    writeFileSync(join(dir, "dist", "resources", "agent-write-lock-free.js"), FREE_LOCK_SRC);
+  }
+  symlinkSync(resolve("node_modules"), join(dir, "node_modules"), "dir");
+  return dir;
+}
+
+let harper: HarperInstance | undefined;
 let appDir: string;
+let freeHarper: HarperInstance | undefined;
+let freeAppDir: string | undefined;
 let pauseDir: string;
+let freePauseDir: string;
 
 function assertOwnInstance(h: HarperInstance): void {
   for (const url of [new URL(h.httpURL), new URL(h.opsURL)]) {
@@ -73,13 +126,33 @@ function assertOwnInstance(h: HarperInstance): void {
   if (h.external || !h.process?.pid || !h.installDir.startsWith(tmpdir())) throw new Error("refusing: not this file's own Harper");
 }
 
-async function run(body: Record<string, unknown>): Promise<any> {
-  const res = await fetch(`${harper.httpURL}/AgentWriteLock3489`, {
+/** The running instance, or a hard failure when a hook did not start it. */
+function main(): HarperInstance {
+  if (!harper) throw new Error("the main instance is not running");
+  return harper;
+}
+
+/** The admin Basic header of one instance. */
+function adminAuthOf(h: HarperInstance): string {
+  return `Basic ${Buffer.from(`${h.admin.username}:${h.admin.password}`).toString("base64")}`;
+}
+
+/** One operations-API write/read against one instance. */
+async function opsAt(h: HarperInstance, body: Record<string, unknown>): Promise<{ status: number; body: any }> {
+  const res = await fetch(h.opsURL, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: "Basic " + Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64"),
-    },
+    headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
+  });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+
+/** One POST of the test-only lock resource against one instance. */
+async function testResourceAt(h: HarperInstance, body: Record<string, unknown>): Promise<any> {
+  const res = await fetch(`${h.httpURL}/AgentWriteLock3489`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(20_000),
   });
@@ -88,74 +161,90 @@ async function run(body: Record<string, unknown>): Promise<any> {
   return JSON.parse(text);
 }
 
-beforeAll(async () => {
-  appDir = mkdtempSync(join(tmpdir(), "flair-3489-agent-write-lock-app-"));
-  for (const name of ["dist", "schemas", "config.yaml", "package.json"]) {
-    if (existsSync(resolve(name))) cpSync(resolve(name), join(appDir, name), { recursive: true });
-  }
-  if (!existsSync(join(appDir, "dist", "resources", "agent-write-lock.js"))) {
-    throw new Error("agent-write-lock-3489: dist/ is not built — run `bun run build` first");
-  }
-  writeFileSync(join(appDir, MODULE_REL), RESOURCE_SRC);
-  symlinkSync(resolve("node_modules"), join(appDir, "node_modules"), "dir");
-  pauseDir = mkdtempSync(join(tmpdir(), "flair-3489-2a-pause-"));
-  harper = await startHarper({
-    cwd: appDir,
-    serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir },
-  });
-  assertOwnInstance(harper);
-}, HARPER_START_BUDGET_MS + 60_000);
-
-afterAll(async () => {
-  if (harper) await stopHarper(harper);
-  if (appDir) rmSync(appDir, { recursive: true, force: true, maxRetries: 4 });
-  if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
-}, HARPER_STOP_BUDGET_MS);
-
-/** The admin Basic header for this file's own instance. */
-function adminAuth(): string {
-  return `Basic ${Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64")}`;
-}
-
-/** One operations-API write/read against this instance. */
-async function ops(body: Record<string, unknown>): Promise<{ status: number; body: any }> {
-  const res = await fetch(harper.opsURL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: adminAuth() },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15_000),
-  });
-  return { status: res.status, body: await res.json().catch(() => null) };
-}
-
 /** Seed one Agent row through the operations API (the raw table, no lock). */
-async function seedAgent(id: string, fields: Record<string, unknown>): Promise<void> {
+async function seedAgentAt(h: HarperInstance, id: string, fields: Record<string, unknown>): Promise<void> {
   const now = new Date().toISOString();
   const required = { name: id, publicKey: "pending", createdAt: now, updatedAt: now };
-  const result = await ops({ operation: "upsert", database: "flair", table: "Agent", records: [{ ...required, id, ...fields }] });
+  const result = await opsAt(h, { operation: "upsert", database: "flair", table: "Agent", records: [{ ...required, id, ...fields }] });
   if (result.status >= 300) throw new Error(`seed ${id} failed: ${result.status} ${JSON.stringify(result.body)}`);
 }
 
-/** One POST of the administrator command resource. */
-async function mutate(body: Record<string, unknown>): Promise<{ status: number; body: any }> {
-  const res = await fetch(`${harper.httpURL}/AgentAdminMutation`, {
+/** One POST of the administrator command resource against one instance. */
+async function mutateAt(h: HarperInstance, body: Record<string, unknown>): Promise<{ status: number; body: any }> {
+  const res = await fetch(`${h.httpURL}/AgentAdminMutation`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: adminAuth() },
+    headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(20_000),
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
-/** The stored row, read through the operations API. */
-async function storedAgent(id: string): Promise<any> {
-  const result = await ops({
+/** The stored row of one instance, read through the operations API. */
+async function storedAgentAt(h: HarperInstance, id: string): Promise<any> {
+  const result = await opsAt(h, {
     operation: "search_by_value", database: "flair", table: "Agent",
     search_attribute: "id", search_type: "equals", search_value: id, get_attributes: ["*"],
   });
   const rows = Array.isArray(result.body) ? result.body : result.body?.results;
   return Array.isArray(rows) ? rows[0] : undefined;
 }
+
+/** The admin Basic header for this file's main instance. */
+function adminAuth(): string {
+  return adminAuthOf(main());
+}
+
+/** One operations-API write/read against the main instance. */
+async function ops(body: Record<string, unknown>): Promise<{ status: number; body: any }> {
+  return opsAt(main(), body);
+}
+
+/** Seed one Agent row on the main instance. */
+async function seedAgent(id: string, fields: Record<string, unknown>): Promise<void> {
+  return seedAgentAt(main(), id, fields);
+}
+
+/** One POST of the administrator command resource on the main instance. */
+async function mutate(body: Record<string, unknown>): Promise<{ status: number; body: any }> {
+  return mutateAt(main(), body);
+}
+
+/** The stored row on the main instance. */
+async function storedAgent(id: string): Promise<any> {
+  return storedAgentAt(main(), id);
+}
+
+/** One POST of the test-only lock resource on the main instance. */
+async function run(body: Record<string, unknown>): Promise<any> {
+  return testResourceAt(main(), body);
+}
+
+beforeAll(async () => {
+  appDir = buildApp(false);
+  freeAppDir = buildApp(true);
+  pauseDir = mkdtempSync(join(tmpdir(), "flair-3489-2a-pause-"));
+  freePauseDir = mkdtempSync(join(tmpdir(), "flair-3489-2a-free-pause-"));
+  harper = await startHarper({
+    cwd: appDir,
+    serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir },
+  });
+  assertOwnInstance(harper);
+  freeHarper = await startHarper({
+    cwd: freeAppDir,
+    serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: freePauseDir },
+  });
+  assertOwnInstance(freeHarper);
+}, HARPER_START_BUDGET_MS * 2 + 120_000);
+
+afterAll(async () => {
+  if (freeHarper) await stopHarper(freeHarper);
+  if (harper) await stopHarper(harper);
+  if (appDir) rmSync(appDir, { recursive: true, force: true, maxRetries: 4 });
+  if (freeAppDir) rmSync(freeAppDir, { recursive: true, force: true, maxRetries: 4 });
+  if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
+  if (freePauseDir) rmSync(freePauseDir, { recursive: true, force: true });
+}, HARPER_STOP_BUDGET_MS * 2);
 
 /** Poll for a marker file. */
 async function waitFor(path: string, budgetMs: number): Promise<boolean> {
@@ -256,4 +345,330 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     expect(promoted.status, JSON.stringify(promoted.body)).toBe(200);
     expect(promoted.body.stored.defaultTrustTier).toBe("endorsed");
   }, 90_000);
+});
+
+// ---- exclusion matrix, spec 2.5 -------------------------------------------
+
+type Stage = "after-read" | "before-commit" | "before-verify";
+
+/** The pause point each stage holds A at (the last is the pre-verification pause). */
+const STAGE_POINT: Record<Stage, string> = {
+  "after-read": "agent-admin-mutation-after-read",
+  "before-commit": "agent-admin-mutation-before-commit",
+  "before-verify": "agent-admin-mutation-settled",
+};
+const LOCK_ARRIVED = "agent-lock-arrived";
+const LOCK_ADMITTED = "agent-lock-admitted";
+/** How long the matrix watches for B's admission before releasing A. */
+const ADMISSION_WINDOW_MS = 800;
+
+type CaseCommand =
+  | { readonly op: "status"; readonly status: "active" | "deactivated" }
+  | { readonly op: "promote"; readonly defaultTrustTier: "endorsed" | "corroborated" };
+
+interface CaseSpec {
+  readonly key: string;
+  readonly a: CaseCommand;
+  readonly b: CaseCommand;
+  readonly stage: Stage;
+  readonly seed: Record<string, unknown>;
+}
+
+interface ExclusionObservation {
+  readonly aPaused: boolean;
+  readonly aPauseMarker: string;
+  readonly bArrived: boolean;
+  readonly bArrivalMarker: string;
+  readonly bArrivalRelease: string;
+  readonly bAdmittedDuringHold: boolean;
+  readonly aRelease: string;
+  readonly a: { status: number; body: any };
+  readonly b: { status: number; body: any };
+  readonly finalRow: any;
+}
+
+function markerPath(dir: string, name: string): string {
+  return join(dir, name);
+}
+
+function clearPoint(dir: string, point: string): void {
+  for (const kind of ["arm", "claimed", "paused", "go", "released"]) rmSync(markerPath(dir, `${kind}.${point}`), { force: true });
+}
+
+function armPoint(dir: string, point: string): void {
+  clearPoint(dir, point);
+  writeFileSync(markerPath(dir, `arm.${point}`), "");
+}
+
+/** The release marker's final content, once the pause's own poll writes it. */
+async function readReleased(dir: string, point: string, budgetMs = 5_000): Promise<string> {
+  const path = markerPath(dir, `released.${point}`);
+  const deadline = Date.now() + budgetMs;
+  while (Date.now() < deadline) {
+    try {
+      const text = readFileSync(path, "utf8");
+      if (text.length > 0) return text;
+    } catch {
+      /* not written yet */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return "";
+}
+
+/** The expected final status after A's and B's writes (the non-status op leaves it). */
+function expectedStatus(spec: CaseSpec): unknown {
+  if (spec.a.op === "status") return spec.a.status;
+  if (spec.b.op === "status") return spec.b.status;
+  return spec.seed.status;
+}
+
+/** The expected final tier after A's and B's writes (the non-promote op leaves it). */
+function expectedTier(spec: CaseSpec): unknown {
+  if (spec.a.op === "promote") return spec.a.defaultTrustTier;
+  if (spec.b.op === "promote") return spec.b.defaultTrustTier;
+  return spec.seed.defaultTrustTier;
+}
+
+/**
+ * One exclusion run: A is paused at `stage` holding the key, B's arrival and
+ * admission markers are armed only after A pauses, and A is released only after
+ * the admission window. The observation records positive evidence for every
+ * fixture step, so a missing marker, a timed-out release or a fixture failure
+ * cannot read as "excluded".
+ */
+async function runExclusionCase(h: HarperInstance, dir: string, spec: CaseSpec): Promise<ExclusionObservation> {
+  const point = STAGE_POINT[spec.stage];
+  const id = `agent-s2a-x-${spec.key}`;
+  await seedAgentAt(h, id, spec.seed);
+  for (const p of [point, LOCK_ARRIVED, LOCK_ADMITTED]) clearPoint(dir, p);
+
+  armPoint(dir, point);
+  const aPending = mutateAt(h, { ...spec.a, id });
+  const aPaused = await waitFor(markerPath(dir, `paused.${point}`), 20_000);
+  if (!aPaused) throw new Error(`fixture: A never paused at ${spec.stage} (${spec.key})`);
+  const aPauseMarker = readFileSync(markerPath(dir, `paused.${point}`), "utf8");
+
+  armPoint(dir, LOCK_ARRIVED);
+  const bPending = mutateAt(h, { ...spec.b, id });
+  const bArrived = await waitFor(markerPath(dir, `paused.${LOCK_ARRIVED}`), 10_000);
+  if (!bArrived) throw new Error(`fixture: B never reached the lock (${spec.key})`);
+  const bArrivalMarker = readFileSync(markerPath(dir, `paused.${LOCK_ARRIVED}`), "utf8");
+
+  armPoint(dir, LOCK_ADMITTED);
+  writeFileSync(markerPath(dir, `go.${LOCK_ARRIVED}`), "");
+  const bArrivalRelease = await readReleased(dir, LOCK_ARRIVED);
+
+  const bAdmittedDuringHold = await waitFor(markerPath(dir, `paused.${LOCK_ADMITTED}`), ADMISSION_WINDOW_MS);
+  if (bAdmittedDuringHold) writeFileSync(markerPath(dir, `go.${LOCK_ADMITTED}`), "");
+
+  writeFileSync(markerPath(dir, `go.${point}`), "");
+  const aRelease = await readReleased(dir, point);
+  const a = await aPending;
+
+  if (!bAdmittedDuringHold) {
+    const admittedAfterRelease = await waitFor(markerPath(dir, `paused.${LOCK_ADMITTED}`), 10_000);
+    if (!admittedAfterRelease) throw new Error(`fixture: B was neither admitted nor refused (${spec.key})`);
+    writeFileSync(markerPath(dir, `go.${LOCK_ADMITTED}`), "");
+  }
+  const b = await bPending;
+  const finalRow = await storedAgentAt(h, id);
+  return {
+    aPaused, aPauseMarker, bArrived, bArrivalMarker, bArrivalRelease,
+    bAdmittedDuringHold, aRelease, a, b, finalRow,
+  };
+}
+
+/** The exclusion assertion: true only when B did not enter during A's hold. */
+function assertExclusion(obs: ExclusionObservation, spec: CaseSpec): void {
+  expect(obs.aPaused, "fixture: A never paused").toBe(true);
+  expect(obs.aPauseMarker.length > 0, "fixture: A's pause marker is empty").toBe(true);
+  expect(obs.bArrived, "fixture: B never reached the lock").toBe(true);
+  expect(obs.bArrivalMarker.length > 0, "fixture: B's arrival marker is empty").toBe(true);
+  expect(obs.bArrivalRelease, "fixture: B's arrival was released by a timeout").toBe("go");
+  expect(obs.aRelease, "fixture: A's pause was released by a timeout").toBe("go");
+  expect(obs.bAdmittedDuringHold, "B was admitted during A's hold").toBe(false);
+  expect(obs.b.status, `B ended ${obs.b.status} ${JSON.stringify(obs.b.body)} (${spec.key})`).toBe(200);
+  expect(obs.a.status, `A ended ${obs.a.status} ${JSON.stringify(obs.a.body)} (${spec.key})`).toBe(200);
+}
+
+const MATRIX_STAGES: readonly Stage[] = ["after-read", "before-commit", "before-verify"];
+const MATRIX_COMBOS: ReadonlyArray<Omit<CaseSpec, "stage">> = [
+    {
+      key: "s-deact-p-endorse", a: { op: "status", status: "deactivated" }, b: { op: "promote", defaultTrustTier: "endorsed" },
+      seed: { kind: "agent", status: "active", defaultTrustTier: "unverified" },
+    },
+    {
+      key: "s-active-p-corroborate", a: { op: "status", status: "active" }, b: { op: "promote", defaultTrustTier: "corroborated" },
+      seed: { kind: "agent", status: "deactivated", defaultTrustTier: "unverified" },
+    },
+    {
+      key: "p-endorse-s-deact", a: { op: "promote", defaultTrustTier: "endorsed" }, b: { op: "status", status: "deactivated" },
+      seed: { kind: "agent", status: "active", defaultTrustTier: "unverified" },
+    },
+    {
+      key: "p-corroborate-s-active", a: { op: "promote", defaultTrustTier: "corroborated" }, b: { op: "status", status: "active" },
+      seed: { kind: "agent", status: "deactivated", defaultTrustTier: "unverified" },
+    },
+  ];
+
+describe("flair#3489 slice 2a — the exclusion matrix on the real primaryStore", () => {
+  for (const combo of MATRIX_COMBOS) {
+    for (const stage of MATRIX_STAGES) {
+      const spec: CaseSpec = { ...combo, stage };
+      test(`${combo.key}, A paused ${stage}: B does not enter, then sees A's change and both fields survive`, async () => {
+        const obs = await runExclusionCase(main(), pauseDir, spec);
+        assertExclusion(obs, spec);
+        // B's own confirmation passed against the row A committed, so B's basis
+        // included A's change; the shared row then holds both writes.
+        expect(obs.b.body.stored.id).toBe(`agent-s2a-x-${spec.key}`);
+        expect(obs.finalRow.status, "the final status").toBe(expectedStatus(spec));
+        expect(obs.finalRow.defaultTrustTier, "the final tier").toBe(expectedTier(spec));
+      }, 45_000);
+    }
+  }
+
+  test("the committed row is visible after unlock while A's HTTP response is paused", async () => {
+    const point = "agent-admin-mutation-after-unlock";
+    const id = "agent-s2a-x-unlock-visible";
+    await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
+    clearPoint(pauseDir, point);
+    armPoint(pauseDir, point);
+    const aPending = mutate({ op: "status", id, status: "deactivated" });
+    const paused = await waitFor(markerPath(pauseDir, `paused.${point}`), 20_000);
+    try {
+      expect(paused, "A never paused after unlocking").toBe(true);
+      // The key is free: a second command runs to completion while A's response waits.
+      const b = await mutate({ op: "promote", id, defaultTrustTier: "endorsed" });
+      expect(b.status, JSON.stringify(b.body)).toBe(200);
+      const row = await storedAgent(id);
+      expect(row.status).toBe("deactivated");
+      expect(row.defaultTrustTier).toBe("endorsed");
+    } finally {
+      writeFileSync(markerPath(pauseDir, `go.${point}`), "");
+    }
+    const a = await aPending;
+    expect(a.status, JSON.stringify(a.body)).toBe(200);
+    expect(await readReleased(pauseDir, point)).toBe("go");
+  }, 45_000);
+
+  test("two different ids progress independently while one is held", async () => {
+    const point = STAGE_POINT["after-read"];
+    const idA = "agent-s2a-x-other-a";
+    const idB = "agent-s2a-x-other-b";
+    await seedAgent(idA, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
+    await seedAgent(idB, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
+    clearPoint(pauseDir, point);
+    armPoint(pauseDir, point);
+    const aPending = mutate({ op: "status", id: idA, status: "deactivated" });
+    const paused = await waitFor(markerPath(pauseDir, `paused.${point}`), 20_000);
+    try {
+      expect(paused, "A never paused, so the hold was not observed").toBe(true);
+      const b = await mutate({ op: "promote", id: idB, defaultTrustTier: "corroborated" });
+      expect(b.status, JSON.stringify(b.body)).toBe(200);
+      const storedB = await storedAgent(idB);
+      expect(storedB.defaultTrustTier).toBe("corroborated");
+      expect(storedB.status).toBe("active");
+    } finally {
+      writeFileSync(markerPath(pauseDir, `go.${point}`), "");
+    }
+    const a = await aPending;
+    expect(a.status, JSON.stringify(a.body)).toBe(200);
+    expect((await storedAgent(idA)).status).toBe("deactivated");
+  }, 45_000);
+});
+
+describe("flair#3489 R5 — an ordinary PATCH of the same id during a status command's hold", () => {
+  test("the PATCH commits and the command refuses stored_row_changed; slice 3 makes the PATCH wait", async () => {
+    // Slice 3 converts the ordinary Agent PATCH to take this same key. Until
+    // then the PATCH does not wait: it commits during the hold, the held
+    // command's committed-basis confirmation sees the change and refuses
+    // 409 stored_row_changed instead of overwriting it.
+    const point = STAGE_POINT["after-read"];
+    const id = "agent-s2a-r5-patch";
+    await seedAgent(id, { kind: "agent", status: "active" });
+    clearPoint(pauseDir, point);
+    armPoint(pauseDir, point);
+    const aPending = mutate({ op: "status", id, status: "deactivated" });
+    const paused = await waitFor(markerPath(pauseDir, `paused.${point}`), 20_000);
+    try {
+      expect(paused, "the command never paused after its basis read").toBe(true);
+      const res = await fetch(`${main().httpURL}/Agent/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: adminAuth() },
+        body: JSON.stringify({ status: "active" }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const text = await res.text();
+      expect([200, 204], text.slice(0, 300)).toContain(res.status);
+    } finally {
+      writeFileSync(markerPath(pauseDir, `go.${point}`), "");
+    }
+    const a = await aPending;
+    expect(a.status, JSON.stringify(a.body)).toBe(409);
+    expect(a.body).toEqual({ error: "stored_row_changed" });
+    expect((await storedAgent(id)).status, "the PATCH's change stands").toBe("active");
+  }, 45_000);
+});
+
+describe("flair#3489 R4 — recheck on an absent id and a non-admin recheck", () => {
+  test("recheck on an absent id is 404 agent_not_found and does not clear its fence", async () => {
+    const id = "agent-s2a-absent-fenced";
+    expect((await run({ op: "mark", id })).marked).toBe(true);
+    const res = await mutate({ op: "recheck", id });
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "agent_not_found" });
+    expect((await run({ op: "fence", id })).fenced, "a 404 recheck cleared the fence").toBe(true);
+    // The retained fence still refuses a non-establishing promotion.
+    const refused = await mutate({ op: "promote", id, defaultTrustTier: "endorsed" });
+    expect(refused.status).toBe(503);
+    expect(refused.body.error).toBe("write_outcome_unknown");
+    await run({ op: "clear", id });
+    expect((await run({ op: "fence", id })).fenced).toBe(false);
+  }, 45_000);
+
+  test("a non-admin recheck is 403 forbidden over the wire", async () => {
+    const kp = nacl.sign.keyPair();
+    const id = "agent-s2a-r4-nonadmin";
+    await seedAgent(id, { kind: "agent", role: "agent", status: "active", publicKey: Buffer.from(kp.publicKey).toString("base64") });
+    const ts = Date.now().toString();
+    const nonce = randomUUID();
+    const path = "/AgentAdminMutation";
+    const payload = `${id}:${ts}:${nonce}:POST:${path}`;
+    const sig = nacl.sign.detached(new TextEncoder().encode(payload), kp.secretKey);
+    const res = await fetch(`${main().httpURL}${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `TPS-Ed25519 ${id}:${ts}:${nonce}:${Buffer.from(sig).toString("base64")}`,
+      },
+      body: JSON.stringify({ op: "recheck", id }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await res.text();
+    expect(res.status, text.slice(0, 300)).toBe(403);
+    expect(JSON.parse(text)).toEqual({ error: "forbidden" });
+  }, 45_000);
+});
+
+describe("flair#3489 slice 2a — negative control: the same cases against an always-free lock build", () => {
+  test("each exclusion case fails specifically because B entered during A's hold", async () => {
+    const h = freeHarper;
+    if (!h) throw new Error("fixture: the control instance did not start");
+    const wrong: string[] = [];
+    for (const combo of MATRIX_COMBOS) {
+      for (const stage of MATRIX_STAGES) {
+        const spec: CaseSpec = { ...combo, stage };
+        try {
+          const obs = await runExclusionCase(h, freePauseDir, spec);
+          assertExclusion(obs, spec);
+          wrong.push(`${spec.key}/${stage}: the exclusion assertion passed against an always-free lock`);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (!message.includes("B was admitted during A's hold")) wrong.push(`${spec.key}/${stage}: ${message}`);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  }, 180_000);
 });

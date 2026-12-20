@@ -35,6 +35,7 @@ import { adminCommandAdmission } from "../src/lib/agent-admin-admission.js";
 import { CommittedRowChanged, committedShowsFields, confirmCommittedRow, sameFullStoredRow } from "./write-back.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { WriteJournal } from "./write-journal.js";
+import { confirmingWriteEntry } from "./write-journal-confirmation.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import {
   agentLockRefusal,
@@ -261,6 +262,10 @@ async function executeHeld(
           if (kindRefusal !== null) return { kind: "refused" as const, status: 403, code: kindRefusal };
         }
 
+        // Test-only: holds the command after its basis read and classification,
+        // before any confirmation or staging (the exclusion matrix arms this).
+        const afterReadPause = txnPausePoint("agent-admin-mutation-after-read");
+        if (afterReadPause) await afterReadPause;
         const updatedAt = new Date().toISOString();
         const stagedFields: Record<string, unknown> =
           command.op === "status"
@@ -270,6 +275,10 @@ async function executeHeld(
         // The basis must still be the committed row immediately before staging.
         await confirmCommittedRow(table, id, (current) => sameFullStoredRow(current, freshBasis));
         assertHeld(signal);
+        // Test-only: holds the command between the last confirmation and its one
+        // staged write (the exclusion matrix arms this).
+        const beforeCommitPause = txnPausePoint("agent-admin-mutation-before-commit");
+        if (beforeCommitPause) await beforeCommitPause;
         await table.update(id, stagedFields, c);
         assertHeld(signal);
         await confirmCommittedRow(table, id, (current) => sameFullStoredRow(current, freshBasis));
@@ -296,8 +305,8 @@ async function executeHeld(
   // test can commit a competing change in that window and assert the fence.
   const settledPause = txnPausePoint("agent-admin-mutation-settled");
   if (settledPause) await settledPause;
-  const entry = journal.entries.find((item) => item.operation?.store === table.primaryStore);
-  if (!entry || entry.applied !== true || entry.operation.skipped === true || entry.operation.superseded === true) {
+  const entry = confirmingWriteEntry(journal.entries, table.primaryStore, id);
+  if (entry === null) {
     markAgentWriteOutcomeUnknown(id);
     return { kind: "unknown" };
   }
@@ -370,6 +379,12 @@ export class AgentAdminMutation extends Resource {
 
     const acquisitionRefusal = lockRefusal(outcome);
     if (acquisitionRefusal !== null) return acquisitionRefusal;
+
+    // Test-only: the key is released here and the transaction is committed; this
+    // pause holds the HTTP response so a test can observe the committed row and
+    // run another command meanwhile (the exclusion matrix arms this).
+    const afterUnlockPause = txnPausePoint("agent-admin-mutation-after-unlock");
+    if (afterUnlockPause) await afterUnlockPause;
 
     const value = (outcome as { kind: "done"; value: HeldOutcome }).value;
     if (value.kind === "refused") return refusal(value.status, value.code);

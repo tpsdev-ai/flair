@@ -19,6 +19,7 @@ import {
   resetAgentWriteOutcomeUnknownForTest,
 } from "../../resources/agent-write-lock.js";
 import { adminCommandAdmission } from "../../src/lib/agent-admin-admission.js";
+import { confirmingWriteEntry } from "../../resources/write-journal-confirmation.js";
 
 const CONFIG = readFileSync(join(import.meta.dir, "..", "..", "config.yaml"), "utf8");
 
@@ -33,6 +34,30 @@ function authenticationValue(key: string): string | null {
 describe("AgentAdminMutation admission (R2)", () => {
   test("the shipped config.yaml sets authentication.authorizeLocal to false", () => {
     expect(authenticationValue("authorizeLocal")).toBe("false");
+  });
+});
+
+describe("the journal confirmation (m1)", () => {
+  const store = { name: "agent-store" };
+  const entry = (over: Record<string, unknown> = {}) => ({ operation: { store, key: "agent-a" }, applied: true, ...over });
+
+  test("one applied write for this store and id confirms it", () => {
+    expect(confirmingWriteEntry([entry()], store, "agent-a")).not.toBeNull();
+  });
+
+  test("a write whose commit did not apply is not confirmed", () => {
+    expect(confirmingWriteEntry([entry({ applied: false })], store, "agent-a")).toBeNull();
+  });
+
+  test("a skipped or superseded journal entry is not confirmed", () => {
+    expect(confirmingWriteEntry([entry({ operation: { store, key: "agent-a", skipped: true } })], store, "agent-a")).toBeNull();
+    expect(confirmingWriteEntry([entry({ operation: { store, key: "agent-a", superseded: true } })], store, "agent-a")).toBeNull();
+  });
+
+  test("an absent entry, another store or another id does not confirm this one", () => {
+    expect(confirmingWriteEntry([], store, "agent-a")).toBeNull();
+    expect(confirmingWriteEntry([entry()], { name: "other" }, "agent-a")).toBeNull();
+    expect(confirmingWriteEntry([entry()], store, "agent-b")).toBeNull();
   });
 });
 
