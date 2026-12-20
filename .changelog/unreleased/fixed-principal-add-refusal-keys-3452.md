@@ -1,6 +1,7 @@
-- **If `flair principal add` fails after a confirmed skipped insert, it names any key files it created.**
-  It stops on ambiguous insert replies and no longer follows redirects on writes.
-  When creating a keypair, it refuses to overwrite an existing public key file. (#3452)
+- **After a confirmed skipped insert, `flair principal add` names newly created key files if the home check blocks the update or the write-back fails.** (#3452)
+  An ambiguous insert reply stops the command. Neither write follows redirects.
+  When creating a pair, the command refuses to overwrite an existing public key file.
 
   > **Heads-up:** A later run can reuse the private key. Keep both files unless
-  > all writers are idle, both files still match this run, and no instance uses the key.
+  > key operations have stopped, both files match the reported fingerprint,
+  > and no instance uses the key or has a registration pending.
