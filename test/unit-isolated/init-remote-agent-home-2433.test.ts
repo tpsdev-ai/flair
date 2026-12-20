@@ -5,6 +5,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tempDir } from "../helpers/temp-dir.ts";
+import { ensureCliBuild } from "../helpers/build-cli-once.ts";
 
 const CLI = pathToFileURL(join(import.meta.dir, "../../src/cli.ts")).href;
 
@@ -125,6 +126,27 @@ describe("flair init --remote stamps the hub's own id on the first agent (flair#
 describe("flair#2084 — remote init refuses an unverified registration with a recovery for the selected administrator", () => {
   const INIT = pathToFileURL(join(import.meta.dir, "../../src/commands/init.ts")).href;
   const AUTH = pathToFileURL(join(import.meta.dir, "../../src/lib/auth-resolve.ts")).href;
+  /** The built modules, for a run under node. */
+  const BUILT = {
+    cli: pathToFileURL(join(import.meta.dir, "../../dist/cli.js")).href,
+    init: pathToFileURL(join(import.meta.dir, "../../dist/commands/init.js")).href,
+    auth: pathToFileURL(join(import.meta.dir, "../../dist/lib/auth-resolve.js")).href,
+  };
+  /**
+   * A node preload that holds each synchronous burst of stderr writes until
+   * the next turn of the event loop. Node drops writes still held when
+   * process.exit runs, so a message arrives only if the command waits for
+   * stderr before exiting.
+   */
+  const HOLD_STDERR = [
+    "const stderr = process.stderr;",
+    "const write = stderr.write;",
+    "stderr.write = function (...args) {",
+    "  if (stderr.writableCorked === 0) { stderr.cork(); setImmediate(() => stderr.uncork()); }",
+    "  return write.apply(this, args);",
+    "};",
+    "",
+  ].join("\n");
   const agentId = "resume-agent";
   const outcomes = [
     { name: "created", principal: { username: "admin", password: "generated-admin-pass", created: true } },
@@ -148,7 +170,7 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
    * each operation to `log`. `answer` is every Agent insert's answer, or one
    * per attempt in order; `read` is the stored-row read's.
    */
-  function fixtureScript(log: string, answer: Answer | readonly Answer[], body: string, read: Read = "row"): string {
+  function fixtureScript(log: string, answer: Answer | readonly Answer[], body: string, read: Read = "row", cli = CLI): string {
     const plan = typeof answer === "string" ? [answer] : answer;
     return `
       const { appendFileSync } = await import("node:fs");
@@ -212,7 +234,7 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
         if (method === "GET" && rest.has(url.pathname)) return json(rest.get(url.pathname));
         return json({}, method === "GET" ? 404 : 200);
       };
-      await import(${JSON.stringify(CLI)});
+      await import(${JSON.stringify(cli)});
       ${body}
     `;
   }
@@ -238,7 +260,7 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
   function refuse(home: string, principal: Principal, answer: Answer | readonly Answer[],
     endpoints: { baseUrl: string; opsUrl: string } = { baseUrl: "https://hub.invalid:9926", opsUrl: "https://hub.invalid:9925" },
     explicit?: "--admin-pass-file" | "--admin-pass",
-    more: { read?: Read; remote?: boolean; env?: Record<string, string> } = {}) {
+    more: { read?: Read; remote?: boolean; env?: Record<string, string>; heldStderrUnderNode?: boolean } = {}) {
     const log = join(home, "ops-provisioning.jsonl");
     // The run's own flag also gave the password provisioning selected, as the
     // CLI's --admin-pass-file / --admin-pass registration records it.
@@ -250,13 +272,24 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
     } else if (explicit === "--admin-pass") {
       applyFlag = `(await import(${JSON.stringify(AUTH)})).applyAdminPassFile({ adminPass: ${JSON.stringify(principal.password)} });`;
     }
+    const node = more.heldStderrUnderNode === true;
     const script = fixtureScript(log, answer, `
-      const init = await import(${JSON.stringify(INIT)});
-      ${applyFlag}
+      const init = await import(${JSON.stringify(node ? BUILT.init : INIT)});
+      ${node ? applyFlag.replace(AUTH, BUILT.auth) : applyFlag}
       await init.finishRemoteInit(${JSON.stringify(principal)}, { baseUrl: ${JSON.stringify(endpoints.baseUrl)}, opsUrl: ${JSON.stringify(endpoints.opsUrl)},
         remote: ${more.remote === true}, provisioningLeg: true, agentId: ${JSON.stringify(agentId)}, keysDir: ${JSON.stringify(keysDirOf(home))} });
-    `, more.read);
-    const result = spawnSync(process.execPath, ["-e", script], { cwd: home, env: { ...cleanEnv(home), ...more.env }, encoding: "utf8", timeout: 30_000 });
+    `, more.read, node ? BUILT.cli : CLI);
+    let runtime = process.execPath;
+    let args = ["-e", script];
+    if (node) {
+      // The built CLI under node with stderr held (HOLD_STDERR): bun flushes a
+      // held write at process.exit, node does not.
+      const preload = join(home, "hold-stderr.cjs");
+      writeFileSync(preload, HOLD_STDERR);
+      runtime = "node";
+      args = ["-r", preload, "--input-type=module", "-e", script];
+    }
+    const result = spawnSync(runtime, args, { cwd: home, env: { ...cleanEnv(home), ...more.env }, encoding: "utf8", timeout: 30_000 });
     return { ...result, ops: opsOf(log) };
   }
 
@@ -618,6 +651,20 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
     expect(resumed.ops.filter((op) => PROVISIONING_OPERATIONS.includes(op.operation))).toEqual([]);
     expect(resumed.ops.find((op) => op.operation === "search_by_id")?.authorization).toBe(`Basic ${Buffer.from("admin:reused-admin-pass").toString("base64")}`);
   }, 60_000);
+
+  // The recovery is several lines written just before init exits. Under node
+  // with stderr held until the next turn of the event loop, all of it arrives
+  // only because init waits for stderr before exiting.
+  for (const { name, principal } of outcomes) {
+    test(`remote-init:recovery-reaches-held-stderr (${name} administrator)`, () => {
+      ensureCliBuild();
+      const home = tempDir(`irh-held-${name}-`);
+      const result = refuse(home, principal, "duplicate", hub, undefined, { heldStderrUnderNode: true });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toBe([unconfirmedLine, provisionedRefusal(principal), ...resumeLines(home, principal, hub)].join("\n") + "\n");
+      expect(result.stdout + result.stderr).not.toContain(registered);
+    }, 180_000);
+  }
 
   // With the run's own --admin-pass-file or --admin-pass giving the password
   // provisioning selected, the flag names it, so the guard sends the read

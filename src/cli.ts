@@ -10058,6 +10058,11 @@ async function runCli(): Promise<void> {
     // naming the actor, state and remedy; print it without the undici stack.
     if (err && typeof err === "object" && err.flairFriendly === true) {
       console.error(err.message);
+      // flair#2084 — let the message (such as the Agent seed's refusal and its
+      // remedy) reach a piped or backpressured stderr before exiting.
+      await new Promise<void>((resolve) => {
+        process.stderr.write("", () => resolve());
+      });
       process.exit(1);
     }
     throw err;

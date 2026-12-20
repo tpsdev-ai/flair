@@ -18,6 +18,7 @@ import { runCli } from "../../src/cli.js";
 import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.js";
 import { forgetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.js";
 import { startHarperShapedFront } from "../helpers/harper-shaped-instance.ts";
+import { ensureCliBuild, spawnCli } from "../helpers/build-cli-once.ts";
 
 interface AgentRow {
   id: string;
@@ -297,6 +298,47 @@ describe("flair#2126 — agent add does not claim a registration it did not stor
     expect(ops).toEqual(["search_by_value", "sql", "insert"]);
     expect(table.has(id)).toBe(false);
   });
+
+  // The refusal is written just before the CLI exits. Under node, with each
+  // synchronous burst of stderr writes held until the next turn of the event
+  // loop, it arrives only because the CLI waits for stderr before exiting.
+  test("agent-add:refusal-reaches-held-stderr", async () => {
+    ensureCliBuild();
+    const id = "held-stderr-2084";
+    skipInsert = true;
+    const preload = join(tmpHome, "hold-stderr.cjs");
+    writeFileSync(preload, [
+      "const stderr = process.stderr;",
+      "const write = stderr.write;",
+      "stderr.write = function (...args) {",
+      "  if (stderr.writableCorked === 0) { stderr.cork(); setImmediate(() => stderr.uncork()); }",
+      "  return write.apply(this, args);",
+      "};",
+      "",
+    ].join("\n"));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
+    const child = spawnCli(
+      ["agent", "add", id, "--ops-target", baseUrl, "--admin-pass", "throwaway-admin-pass-not-a-secret", "--keys-dir", keysDir],
+      { env: { ...env, HOME: tmpHome }, cwd: tmpHome, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, preload },
+    );
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
+    const code = await new Promise<number | null>((resolve) => child.on("close", (status) => resolve(status)));
+    const stdout = Buffer.concat(out).toString("utf8");
+    const stderr = Buffer.concat(err).toString("utf8");
+
+    expect(code, stdout + stderr).toBe(1);
+    expect(outputHasRegistered(stdout, stderr)).toBe(false);
+    expect(stderr).toBe(
+      `agent '${id}' was not confirmed as inserted, so its stored row must be read, and that read was refused before it was sent: ` +
+        "this command sends the admin credential for it only through the instance guard, which needs the instance's HTTP endpoint, " +
+        "and this command did not resolve one. Re-run with --target <the instance's URL>. The seed was refused. " +
+        `The insert may already have landed, so the re-run can find agent '${id}' already present.\n`,
+    );
+    expect(ops).toEqual(["search_by_value", "sql", "insert"]);
+  }, 180_000);
 
   test("an insert that stores a different public key cannot produce a success message", async () => {
     const id = "mismatch-2126";

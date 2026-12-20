@@ -697,6 +697,10 @@ export async function finishRemoteInit(
         const lines = provisioningLeg ? unverifiedRegistrationError(err, agentId, opts, adminPass) : undefined;
         if (lines === undefined) throw err;
         for (const line of [...lines, ...unverifiedRegistrationRecovery(principal, opts)]) console.error(line);
+        // Let the recovery reach a piped or backpressured stderr before exiting.
+        await new Promise<void>((resolve) => {
+          process.stderr.write("", () => resolve());
+        });
         process.exit(1);
       }
       console.log(`Agent '${agentId}' registered on remote instance ✓`);
