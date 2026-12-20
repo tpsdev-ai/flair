@@ -112,33 +112,73 @@ async function search(q: string): Promise<string[]> {
   expect(res.status, `SemanticSearch returned ${res.status}: ${text.slice(0, 300)}`).toBe(200);
   return JSON.parse(text).legs?.bm25 ?? [];
 }
-async function indexState(): Promise<{ state?: string; size?: number; threadsCount?: number }> {
+async function indexState(): Promise<{
+  state?: string; size?: number; built?: number; startedAt?: number | null;
+  workerThreadId?: number; threadsCount?: number;
+}> {
   const res = await fetch(`${harper.httpURL}/HealthDetail`, { headers: { Authorization: basicAuth() } });
   expect(res.status).toBe(200);
   return (await res.json()).bm25 ?? {};
 }
 
-/** Write a fresh string-id Memory row the raw way, then wait until a search
- *  finds it and the index reports `ready`. The change feed is ordered, so that
- *  proves every earlier feed event (including one an earlier case left behind)
- *  was consumed and the index rebuilt before the next case starts. */
+/** Insert a fresh string-id Memory row and wait until the change feed has
+ *  APPLIED it to an index that was already `ready`. Ready alone does not prove
+ *  the feed was drained: a rebuild by table scan admits a row whose feed event
+ *  is still queued. Acceptance requires the same ready worker, unchanged
+ *  `startedAt` and `built`, a larger index, and the row in the search results
+ *  — properties of an incremental apply, not of a scan. A rebuild or an
+ *  invalidation restarts the barrier with a fresh marker. */
 async function drainFeed(term: string): Promise<void> {
-  const id = `frr2-drain-${Date.now()}-${randomUUID().slice(0, 8)}`;
-  await insertRow("Memory", {
-    id, agentId: owner.id, content: `${term} ${id}`, contentHash: id,
-    durability: "persistent", visibility: "shared", archived: false,
-    createdAt: new Date().toISOString(),
-  });
-  const deadline = Date.now() + 60_000;
-  let ids: string[] = [];
-  let state: { state?: string } = {};
-  while (Date.now() < deadline) {
-    ids = await search(term);
-    state = await indexState();
-    if (state.state === "ready" && ids.includes(id)) return;
-    await new Promise((r) => setTimeout(r, 100));
+  const deadline = Date.now() + 90_000;
+  for (;;) {
+    // Ready BEFORE the marker insert, so the marker can only enter through the
+    // feed; a scan rebuild admits it in `built` and is rejected below.
+    let before = await indexState();
+    while (Date.now() < deadline && (before.state !== "ready" || before.startedAt == null)) {
+      await search(term); // a query is what starts a rebuild of an empty index
+      before = await indexState();
+      if (before.state !== "ready") await new Promise((r) => setTimeout(r, 100));
+    }
+    if (before.state !== "ready" || before.startedAt == null) {
+      throw new Error(`the lexical index did not become ready: state ${JSON.stringify(before)}`);
+    }
+    const id = `frr2-drain-${Date.now()}-${randomUUID().slice(0, 8)}`;
+    await insertRow("Memory", {
+      id, agentId: owner.id, content: `${term} ${id}`, contentHash: id,
+      durability: "persistent", visibility: "shared", archived: false,
+      createdAt: new Date().toISOString(),
+    });
+    let seen = before;
+    let found = false;
+    while (Date.now() < deadline) {
+      const ids = await search(term);
+      const after = await indexState();
+      found = ids.includes(id);
+      if (after.state === "ready" && found &&
+        after.workerThreadId === before.workerThreadId &&
+        after.startedAt === before.startedAt &&
+        after.built === before.built &&
+        (after.size ?? 0) > (before.size ?? 0)) return;
+      seen = after;
+      // Any rebuild or invalidation since the snapshot: start over with a
+      // fresh marker under the same deadline.
+      if (after.state !== "ready" ||
+        after.workerThreadId !== before.workerThreadId ||
+        after.startedAt !== before.startedAt ||
+        after.built !== before.built) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`the lexical feed did not drain: state ${JSON.stringify(seen)}, barrier row found ${found}`);
+    }
   }
-  throw new Error(`the lexical feed did not drain: state ${JSON.stringify(state)}, barrier row found ${ids.includes(id)}`);
+}
+
+/** Remove every marker a pause point may have left, so the next hold arms. */
+function clearPause(point: string): void {
+  for (const marker of ["arm", "claimed", "paused", "released", "go"]) {
+    rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
+  }
 }
 
 async function waitFor(path: string, timeoutMs: number): Promise<boolean> {
@@ -310,9 +350,54 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     expect(after?.id, "the re-PUT changed the stored id").toEqual(storedId);
     expect(after?.retrievalCount, "the re-PUT's bookkeeping change was not stored").toBe(9);
     // This row's non-string id makes the feed consumer drop the index to
-    // `empty`; drain that event here so it cannot land during the next case.
+    // `empty`; drain it here — this row's events can invalidate the next case's
+    // index — before the next case starts.
     await drainFeed("zebradrain");
   }, 120_000);
+
+  it("a held re-PUT's queued feed event cannot be drained by a poll", async () => {
+    const suffix = `${Date.now()}`;
+    const storedId = [`frr2-barrier-${suffix}`];
+    const address = storedId[0];
+    const term = "zebrabarrier";
+    await insertRow("Memory", {
+      id: storedId, agentId: admin.id, content: `${term} barrier ${suffix}`, contentHash: address,
+      durability: "persistent", visibility: "shared", archived: false,
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    // The non-string id drops the index to `empty` once the feed applies the
+    // insert. With the index empty, a marker insert followed by a query would
+    // be admitted by a table-scan rebuild even though the feed has not
+    // delivered anything.
+    const emptyDeadline = Date.now() + 30_000;
+    let st = await indexState();
+    while (Date.now() < emptyDeadline && st.state !== "empty") {
+      await new Promise((r) => setTimeout(r, 100));
+      st = await indexState();
+    }
+    expect(st.state, `index state ${JSON.stringify(st)}`).toBe("empty");
+
+    clearPause("lexical-feed-apply");
+    writeFileSync(join(pauseDir, "arm.lexical-feed-apply"), "");
+    const held = reindexPutWithoutId(address, { retrievalCount: 4 });
+    expect(await waitFor(join(pauseDir, "paused.lexical-feed-apply"), 15_000),
+      "the change feed consumer was not held before the re-PUT's event").toBe(true);
+
+    const drain = drainFeed(term).then(() => "drained");
+    const early = await Promise.race([
+      drain,
+      new Promise((r) => setTimeout(() => r("pending"), 6_000)),
+    ]);
+    try {
+      expect(early, "a completed poll discharged the barrier while the re-PUT's feed event was held").toBe("pending");
+    } finally {
+      writeFileSync(join(pauseDir, "go.lexical-feed-apply"), "");
+    }
+    const res = await held;
+    expect(res.status, (await res.clone().text()).slice(0, 200)).toBe(204);
+    expect(await drain, "the barrier did not recover after the held event was released").toBe("drained");
+    clearPause("lexical-feed-apply");
+  }, 150_000);
 
   it("a sparse reindex re-PUT keeps the row's lexical entry (held feed)", async () => {
     const id = `frr2-lex-${Date.now()}`;
@@ -344,6 +429,9 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     };
     rmSync(hold.paused, { force: true });
     rmSync(hold.released, { force: true });
+    // Every other marker a previous hold may have left: a claimed or paused
+    // file makes this arm inert, a go file releases it at once.
+    clearPause("lexical-feed-apply");
     writeFileSync(hold.arm, "");
     try {
       const res = await reindexPut(id, { retrievalCount: 2 });

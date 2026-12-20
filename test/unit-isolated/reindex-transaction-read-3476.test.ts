@@ -167,3 +167,24 @@ test("a refused post-commit verification does not call the lexical hook", async 
   expect(getCalls.length - readsAtCommit).toBe(1);
   expect(lexicalUpserts).toHaveLength(0);
 });
+
+// The stored row below carries no id of its own (a synthetic row), so an
+// omitted-id re-PUT can only protect the row by supplying the URL-bound
+// address. A build without that id writes a row with no id: it is refused by
+// the protected-field check, one read, no write.
+for (const bound of ["mr", 0] as const) {
+  test(`an omitted-id re-PUT of an id-less stored row is refused at address ${JSON.stringify(bound)}`, async () => {
+    preRow = { agentId: "alice", content: "note", meta: { a: 1, b: 2 }, retrievalCount: 3 };
+    memoryStore.set(String(bound), preRow);
+    const resource: any = new (Memory as any)();
+    resource.id = bound;
+    resource.getContext = () => undefined; // internal caller: the admin gate passes
+    const result: any = await resource.put({ _reindex: true, retrievalCount: 5 });
+
+    expect(result instanceof Response).toBe(true);
+    expect(result.status).toBe(409);
+    expect((await result.json()).error).toBe("reindex_would_change_row");
+    expect(getCalls).toHaveLength(1);
+    expect(putCalls).toHaveLength(0);
+  });
+}
