@@ -133,8 +133,13 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
   /** How the instance answers the provisioning run's Agent insert. */
   const answers = ["duplicate", "stalled-body", "exhausted-timeout", "lost-transport"] as const;
   type Answer = (typeof answers)[number] | "http-refusal" | "http-401" | "http-500" | "confirmed";
-  /** How the instance answers the stored-row read. */
-  type Read = "row" | "http-500" | "surface";
+  /**
+   * How the instance answers the stored-row read: its row, a stored surface
+   * kind, or a failure (HTTP 500, no rows, a body that is not JSON, another
+   * id's row, a request that fails before any response, a body that breaks
+   * off while it is read).
+   */
+  type Read = "row" | "http-500" | "surface" | "empty" | "malformed" | "wrong-id" | "transport" | "unreadable";
   /** Operations only the provisioning leg sends. */
   const PROVISIONING_OPERATIONS = ["list_users", "add_user", "alter_user", "list_roles", "add_role", "alter_role", "deploy_component"];
 
@@ -183,6 +188,13 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
           if (body.operation === "search_by_id") {
             const read = ${JSON.stringify(read)};
             if (read === "http-500") return json({ error: "storage failed" }, 500);
+            if (read === "empty") return json([]);
+            if (read === "malformed") return new Response("[{not json", { status: 200, headers: { "content-type": "application/json" } });
+            if (read === "wrong-id") return json([{ id: ${JSON.stringify(`${agentId}-other`)}, name: ${JSON.stringify(`${agentId}-other`)} }]);
+            if (read === "transport") throw new TypeError("fetch failed");
+            if (read === "unreadable") {
+              return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("[")); c.error(new TypeError("body stream broke off")); } }), { status: 200 });
+            }
             return json([{ id: ${JSON.stringify(agentId)}, name: ${JSON.stringify(agentId)}, ...(read === "surface" ? { kind: "surface" } : {}) }]);
           }
           return json({});
@@ -606,22 +618,54 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
     expect(resumed.ops.find((op) => op.operation === "search_by_id")?.authorization).toBe(`Basic ${Buffer.from("admin:reused-admin-pass").toString("base64")}`);
   }, 60_000);
 
-  // With the run's own --admin-pass-file the guard sends the read; a 500
-  // answer leaves the registration unverified, so the recovery follows. A
-  // stored kind that may not act is a definite answer: no recovery.
+  // With the run's own --admin-pass-file or --admin-pass giving the password
+  // provisioning selected, the flag names it, so the guard sends the read
+  // with that credential; a 500 answer leaves the registration unverified,
+  // so the recovery follows. A stored kind that may not act is a definite
+  // answer: no recovery.
+  const basicOf = (principal: Principal) => `Basic ${Buffer.from(`${principal.username}:${principal.password}`).toString("base64")}`;
   for (const { name, principal } of outcomes) {
-    test(`remote-init:recovery-after-failed-read (${name} administrator)`, () => {
-      const home = tempDir(`irh-read500-${name}-`);
-      const result = refuse(home, principal, "duplicate", hub, "--admin-pass-file", { read: "http-500" });
-      expect(result.status, result.stdout + result.stderr).toBe(1);
-      expect(result.stderr).toBe([
-        "Notice: this command sends the admin credential given with --admin-pass-file to https://hub.invalid:9925, which is not a loopback address.",
-        `Error: agent '${agentId}' was not confirmed as inserted, and reading its stored row failed (500); the seed was refused.`,
-        ...resumeLines(home, principal, hub),
-      ].join("\n") + "\n");
-      expect(result.ops.filter((op) => op.operation === "search_by_id")).toHaveLength(1);
-      expect(result.stdout + result.stderr).not.toContain(registered);
-    }, 60_000);
+    for (const flag of ["--admin-pass-file", "--admin-pass"] as const) {
+      test(`remote-init:recovery-after-failed-read (${flag}, ${name} administrator)`, () => {
+        const home = tempDir(`irh-read500-${name}-`);
+        const result = refuse(home, principal, "duplicate", hub, flag, { read: "http-500" });
+        expect(result.status, result.stdout + result.stderr).toBe(1);
+        expect(result.stderr).toBe([
+          `Notice: this command sends the admin credential given with ${flag} to https://hub.invalid:9925, which is not a loopback address.`,
+          `Error: agent '${agentId}' was not confirmed as inserted, and reading its stored row failed (500); the seed was refused.`,
+          ...resumeLines(home, principal, hub),
+        ].join("\n") + "\n");
+        expect(result.ops.filter((op) => op.operation === "search_by_id").map((op) => op.authorization)).toEqual([basicOf(principal)]);
+        expect(result.stdout + result.stderr).not.toContain(registered);
+      }, 60_000);
+    }
+
+    // A stored-row read that answers no rows, a body that is not JSON or
+    // another id's row, or that fails before a response or while its body is
+    // read, is not a definite answer: the registration is unverified and the
+    // recovery follows, after one authenticated read.
+    const notOneRow = `agent '${agentId}' was not confirmed as inserted, and the stored-row read did not answer exactly one row for it; the seed was refused.`;
+    const unanswered = {
+      empty: notOneRow,
+      malformed: notOneRow,
+      "wrong-id": notOneRow,
+      transport: `agent '${agentId}' was not confirmed as inserted, and its stored row could not be read (fetch failed); the seed was refused.`,
+      unreadable: `agent '${agentId}' was not confirmed as inserted, and its stored row could not be read (body stream broke off); the seed was refused.`,
+    } as const;
+    for (const read of Object.keys(unanswered) as Array<keyof typeof unanswered>) {
+      test(`remote-init:recovery-after-unanswered-read (${read}, ${name} administrator)`, () => {
+        const home = tempDir(`irh-read-${read}-${name}-`);
+        const result = refuse(home, principal, "duplicate", hub, "--admin-pass-file", { read });
+        expect(result.status, result.stdout + result.stderr).toBe(1);
+        expect(result.stderr).toBe([
+          "Notice: this command sends the admin credential given with --admin-pass-file to https://hub.invalid:9925, which is not a loopback address.",
+          `Error: ${unanswered[read]}`,
+          ...resumeLines(home, principal, hub),
+        ].join("\n") + "\n");
+        expect(result.ops.filter((op) => op.operation === "search_by_id").map((op) => op.authorization)).toEqual([basicOf(principal)]);
+        expect(result.stdout + result.stderr).not.toContain(registered);
+      }, 60_000);
+    }
 
     test(`remote-init:stored-kind-refusal-prints-no-recovery (${name} administrator)`, () => {
       const home = tempDir(`irh-surface-${name}-`);
