@@ -1,1 +1,1 @@
-- **A verified Memory `PATCH` passes its stored row to the lexical index hook before it returns.**
+- **A verified Memory `PATCH` passes the stored row to the lexical index hook before returning.** ([#3304](https://github.com/tpsdev-ai/flair/pull/3304))

@@ -1,1 +1,2 @@
-- **Startup readiness polling no longer follows HTTP redirects.** `waitForHealth` limits each pre-request wait, HTTP request and polling delay to the time remaining before its deadline (flair#3358).
+- **Startup readiness polling does not follow HTTP redirects.** ([#3361](https://github.com/tpsdev-ai/flair/pull/3361))
+  Pre-request waits, HTTP requests and polling delays use the remaining time before the startup deadline.

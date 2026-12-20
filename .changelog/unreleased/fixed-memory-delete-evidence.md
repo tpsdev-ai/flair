@@ -1,4 +1,2 @@
-- **A Memory DELETE that exhausts its attempts tries to log diagnostic evidence for each dropped removal.**
-  The line names the row id, the attempt, the attempt transaction's timestamp,
-  the stored entry's version and whether an uncached read still finds the row.
-  The two version fields can read `unknown`. It changes no outcome.
+- **Flair attempts to undo partial writes from a dropped non-skill Memory deletion before logging diagnostics.** ([#3311](https://github.com/tpsdev-ai/flair/pull/3311), [#3404](https://github.com/tpsdev-ai/flair/pull/3404))
+  If cleanup fails, the delete returns HTTP 500 `delete_compensation_failed`. After successful cleanup, Flair tries to log the row ID, attempt number and version information. If no attempts remain, it returns HTTP 409 `delete_not_applied`.

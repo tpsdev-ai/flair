@@ -1,7 +1,2 @@
-- **The single-row reindex refuses a stored-field difference observed at
-  either pre-commit check.** A `_reindex` re-PUT builds its row from the row
-  read inside its write transaction, and answers 409 `stored_row_changed` when
-  that row is missing or a stored field differs from the row the request was
-  validated against at either pre-commit check. A concurrent change to `meta`
-  or `metadata` in that window is no longer overwritten. A change committed
-  after the final confirmation is not covered.
+- **Single-row Memory reindexing returns HTTP 409 `stored_row_changed` if a pre-commit check detects a changed or missing row.** ([#3478](https://github.com/tpsdev-ai/flair/pull/3478))
+  Both checks include `meta` and `metadata`. Changes after the final check are outside this protection.
