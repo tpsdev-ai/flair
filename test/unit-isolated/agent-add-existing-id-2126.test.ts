@@ -485,7 +485,7 @@ describe("flair#2126 — a failed lookup is not absence", () => {
 // insert's stored-row read. The read occurs when the guard permits it, and
 // agent add's final key check follows successful verification. The
 // split-host and stored-surface cases are the exceptions.
-describe("flair#2084 — agent add reads the stored row after a skipped insert when it has the HTTP endpoint", () => {
+describe("flair#2084 — after a skipped insert, agent add reads the stored row only when the instance guard permits it", () => {
   const INSTANCE = "https://agents.invalid";
   /** An ops endpoint on another host than INSTANCE: the guard refuses the stored-row read for the pair. */
   const OTHER_OPS_HOST = "https://ops.invalid";
