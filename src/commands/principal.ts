@@ -87,7 +87,7 @@ function errnoCode(err: unknown): string | undefined {
  * flair#3452 — Escape a path for display in the key-file notice. The path itself
  * is printed in full.
  */
-function escapePathForMessage(path: string): string {
+export function escapePathForMessage(path: string): string {
   return escapeTerminalText(path.replace(/\\/g, "\\\\").replace(/`/g, "\\`"));
 }
 
