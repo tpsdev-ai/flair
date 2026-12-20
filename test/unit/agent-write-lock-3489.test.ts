@@ -220,9 +220,15 @@ describe("per-id scope", () => {
     const store = new FakeStore();
     store.holdForTest(agentLockKey(ID));
     const admin = withAgentWriteLock(store, ID, async () => "admin", { admin: true, establishes: true, attempts: 3, waitMs: 20 });
-    expect(await withAgentWriteLock(store, OTHER, async () => "other", { attempts: 1 })).toEqual({ kind: "done", value: "other" });
-    expect(await withAgentWriteLock(store, ID, async () => "x", { attempts: 1 })).toEqual({ kind: "busy" });
-    expect(await admin).toEqual({ kind: "busy" });
+    let adminOutcome: AgentLockOutcome<string> | undefined;
+    try {
+      expect(await withAgentWriteLock(store, OTHER, async () => "other", { attempts: 1 })).toEqual({ kind: "done", value: "other" });
+      expect(await withAgentWriteLock(store, ID, async () => "x", { attempts: 1 })).toEqual({ kind: "busy" });
+    } finally {
+      // Settle the administrator even when an assertion failed, so its mark does not outlive this test.
+      adminOutcome = await admin;
+    }
+    expect(adminOutcome).toEqual({ kind: "busy" });
   }, 10_000);
 
   it("inside one id's callback another id is acquired while same-id re-entry still throws", async () => {
@@ -310,19 +316,26 @@ describe("administrator pre-emption", () => {
       await adminGate;
       return "admin";
     }, { admin: true, establishes: false, attempts: 20, waitMs: 100 });
-    expect(store.probes).toBe(1);
-    // Free the key while the admin waits out its spacing: the non-admin is refused without probing.
-    store.releaseForTest(agentLockKey(ID));
-    expect(await withAgentWriteLock(store, ID, async () => "non-admin", { attempts: 1 })).toEqual({ kind: "busy" });
-    expect(store.probes).toBe(1);
-    const deadline = Date.now() + 5_000;
-    while (!adminRunning && Date.now() < deadline) await sleep(5);
-    expect(adminRunning).toBe(true);
-    const probes = store.probes;
-    expect(await withAgentWriteLock(store, ID, async () => "during", { attempts: 1 })).toEqual({ kind: "busy" });
-    expect(store.probes - probes).toBe(1);
-    releaseAdmin();
-    expect(await admin).toEqual({ kind: "done", value: "admin" });
+    let adminOutcome: AgentLockOutcome<string> | undefined;
+    try {
+      expect(store.probes).toBe(1);
+      // Free the key while the admin waits out its spacing: the non-admin is refused without probing.
+      store.releaseForTest(agentLockKey(ID));
+      expect(await withAgentWriteLock(store, ID, async () => "non-admin", { attempts: 1 })).toEqual({ kind: "busy" });
+      expect(store.probes).toBe(1);
+      const deadline = Date.now() + 5_000;
+      while (!adminRunning && Date.now() < deadline) await sleep(5);
+      expect(adminRunning).toBe(true);
+      // Admitted: the mark is gone, so an ordinary attempt probes again (and finds the key held).
+      const probes = store.probes;
+      expect(await withAgentWriteLock(store, ID, async () => "during", { attempts: 1 })).toEqual({ kind: "busy" });
+      expect(store.probes - probes).toBe(1);
+    } finally {
+      // Settle the administrator even when an assertion failed, so its mark does not outlive this test.
+      releaseAdmin();
+      adminOutcome = await admin;
+    }
+    expect(adminOutcome).toEqual({ kind: "done", value: "admin" });
   }, 10_000);
 
   it("clears the mark when the admin gives up, so ordinary attempts probe and acquire", async () => {
