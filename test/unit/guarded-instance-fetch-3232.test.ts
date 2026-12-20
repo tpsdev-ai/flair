@@ -393,7 +393,10 @@ describe("a send connects to exactly the address the proof covered", () => {
       const { calls, fetchImpl } = recorder();
       const send = createGuardedInstanceFetch("--admin-pass-file", local(url), { fetchImpl, io: host.darwin() });
       const refusal = await refusalOf(send(`http://${url}:${HTTP_PORT}/Agent`, AUTH));
-      expect(refusal.state).toContain(family === 4 ? "not to ::1 exactly" : "not to 127.0.0.1 exactly");
+      expect(refusal.code).toBe("unproven_local_instance");
+      expect(refusal.state).toContain(family === 4
+        ? "is bound to the IPv4 wildcard (0.0.0.0); this command connects to ::1 over IPv6, and the IPv4 wildcard is not accepted for it"
+        : "is bound to ::1 (IPv6), not to 127.0.0.1 exactly");
       expect(calls).toEqual([]);
     }
   });
@@ -424,9 +427,7 @@ describe("a send connects to exactly the address the proof covered", () => {
         const host = FakeHost.harper("::", 6);
         const v4 = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(name), { fetchImpl, io: platform === "darwin" ? host.darwin() : host.linux() });
         const refusal = await refusalOf(v4(`http://${name}:${HTTP_PORT}/Agent`, AUTH));
-        expect(refusal.state).toBe(platform === "linux"
-          ? "is bound to :: (IPv6), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)"
-          : "is bound to :: (IPv6), not to 127.0.0.1 exactly; this command connects to 127.0.0.1 (IPv4)");
+        expect(refusal.state).toBe("is bound to the IPv6 wildcard (::); this command connects to 127.0.0.1 over IPv4, and the IPv6 wildcard is not accepted for it");
       }
     }
     expect(calls.length).toBe(1);
@@ -458,9 +459,7 @@ describe("a send connects to exactly the address the proof covered", () => {
       const ep = (label: "HTTP" | "ops", port: number, address: string, family: 4 | 6): LoopbackEndpoint =>
         ({ label, origin: `http://${family === 6 ? `[${address}]` : address}:${port}`, port, address, family });
       const v4 = proveInstanceListeners(ep("HTTP", httpPort, "127.0.0.1", 4), ep("ops", opsPort, "127.0.0.1", 4));
-      expect(v4.kind === "unproven" && v4.state).toBe(process.platform === "linux"
-        ? "is bound to :: (IPv6), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)"
-        : "is bound to :: (IPv6), not to 127.0.0.1 exactly; this command connects to 127.0.0.1 (IPv4)");
+      expect(v4.kind === "unproven" && v4.state).toBe("is bound to the IPv6 wildcard (::); this command connects to 127.0.0.1 over IPv4, and the IPv6 wildcard is not accepted for it");
       // For [::1], on Linux the same sockets pass the address rule and this test process, not Harper, is refused by
       // the command-line check; on every other platform the address rule refuses the wildcard first.
       const v6 = proveInstanceListeners(ep("HTTP", httpPort, "::1", 6), ep("ops", opsPort, "::1", 6));
@@ -518,6 +517,24 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
         state: `is bound to the IPv4 wildcard (0.0.0.0); on this platform (${platform}) only a listener bound to 127.0.0.1 exactly is accepted, and this command connects to 127.0.0.1 (IPv4)`,
         remedy: "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.",
       });
+    }
+  });
+
+  test("the other family's wildcard listener is refused on every platform, with the bind-127.0.0.1 remedy", () => {
+    for (const platform of ["linux", "darwin"] as const) {
+      for (const [listener, listenerFamily, endpointHost, endpointFamily, address] of [
+        ["::", 6, "127.0.0.1", 4, "127.0.0.1"],
+        ["0.0.0.0", 4, "[::1]", 6, "::1"],
+      ] as const) {
+        const { http, ops } = endpoints(endpointHost);
+        const proof = proveInstanceListeners(http, ops, FakeHost.harper(listener, listenerFamily)[platform]());
+        expect(proof).toEqual({
+          kind: "unproven",
+          actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
+          state: `is bound to the IPv${listenerFamily} wildcard (${listener}); this command connects to ${address} over IPv${endpointFamily}, and the IPv${listenerFamily} wildcard is not accepted for it`,
+          remedy: `Bind Harper's HTTP listener to ${address} and point this command at ${address}, then re-run it.`,
+        });
+      }
     }
   });
 

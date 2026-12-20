@@ -256,6 +256,7 @@ function bindings(): DoctorCli {
       : { plan: { kind: "no-op", reason: "already-managed", detail: "fixture" }, config: null },
     probeFlairReachable: async () => false,
     readHarperConfig: () => null,
+    readHttpBindFromConfig: () => null,
     readPortFromConfig: () => FINAL,
     relativeTime: () => "now",
     repairLaunchdManagement: async () => {

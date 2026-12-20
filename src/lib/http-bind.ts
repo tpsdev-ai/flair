@@ -54,11 +54,13 @@ import { harperPortValue } from "./harper-port-value.js";
 export const DEFAULT_HTTP_BIND_HOST = "127.0.0.1";
 
 /**
- * Wildcard hosts. Binding one of these includes IPv4 loopback, so the
- * hardcoded `http://127.0.0.1:<port>` self-calls still land — this is why a
- * wildcard is the only widening the constructor will produce.
+ * Wildcard hosts. Binding one of these reaches IPv4 loopback at the socket
+ * level, but the credential guard's listener proof (instance-listener-proof.ts)
+ * refuses an IPv6 wildcard for the `127.0.0.1` endpoint on every platform, and
+ * any wildcard off Linux, so the hardcoded `http://127.0.0.1:<port>` self-calls
+ * do not make those commands usable there.
  */
-const WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "0:0:0:0:0:0:0:0"]);
+export const HTTP_WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "0:0:0:0:0:0:0:0"]);
 
 
 /** A resolved Harper HTTP bind: the qualified string plus its two halves. */
@@ -100,7 +102,7 @@ function stripBrackets(host: string): string {
  */
 export function guaranteesIpv4Loopback(host: string): boolean {
   const h = stripBrackets(host.trim());
-  return h === DEFAULT_HTTP_BIND_HOST || WILDCARD_HOSTS.has(h);
+  return h === DEFAULT_HTTP_BIND_HOST || HTTP_WILDCARD_HOSTS.has(h);
 }
 
 function isIpv6Literal(host: string): boolean {

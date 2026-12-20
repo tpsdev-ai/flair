@@ -139,6 +139,13 @@ function soleAcceptingListener(sockets: ListenerSocket[], endpoint: LoopbackEndp
   }
   if (!onPort.some((s) => socketAccepts(s, endpoint, platform))) {
     const wildcard = wildcardOf(endpoint.family);
+    const otherFamily = endpoint.family === 4 ? 6 : 4;
+    const otherWildcard = wildcardOf(otherFamily);
+    if (onPort.every((s) => s.family === otherFamily && s.address === otherWildcard)) {
+      return refusal(`process ${pids[0]}, listening on ${where}`,
+        `is bound to the IPv${otherFamily} wildcard (${otherWildcard}); this command connects to ${endpoint.address} over IPv${endpoint.family}, and the IPv${otherFamily} wildcard is not accepted for it`,
+        bindExactlyRemedy(endpoint));
+    }
     if (onPort.some((s) => s.family === endpoint.family && s.address === wildcard)) {
       return refusal(`process ${pids[0]}, listening on ${where}`,
         `is bound to the IPv${endpoint.family} wildcard (${wildcard}); on this platform (${platform}) only a listener bound to ${endpoint.address} exactly is accepted, and this command connects to ${endpoint.address} (IPv${endpoint.family})`,
