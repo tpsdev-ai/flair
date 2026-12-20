@@ -81,9 +81,34 @@ function errnoCode(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException).code;
 }
 
-/** flair#3452 — a path shown in a one-line diagnostic: no line break can split it. */
+/**
+ * flair#3452 — a path shown in a one-line diagnostic. Backslashes, the markdown
+ * delimiter and every line-breaking character are escaped, so two distinct
+ * paths never display the same and no line break can split the message.
+ */
 function escapePathForMessage(path: string): string {
-  return path.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
+  return path
+    .replace(/\\/g, "\\\\")
+    .replace(/`/g, "\\`")
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n")
+    .replace(/\u0085/g, "\\u0085")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+/** Server-controlled text in a diagnostic: one bounded line, never a whole body. */
+const MAX_SERVER_TEXT = 200;
+function boundedServerText(text: string): string {
+  const flat = text.replace(/[\r\n\u0085\u2028\u2029]+/g, " ").trim();
+  const chars = [...flat];
+  return chars.length > MAX_SERVER_TEXT ? `${chars.slice(0, MAX_SERVER_TEXT).join("")}…` : flat;
+}
+
+/** Print the final diagnostic (bounded) and stop. */
+function failWithDiagnostic(message: string): never {
+  console.error(message);
+  process.exit(1);
 }
 
 /** The advice appended to a refusal, and only for a pair THIS run published. */
@@ -447,7 +472,7 @@ export function register(program: Command): void {
             const message = err instanceof Error ? err.message : String(err);
             console.error(
               `Error: ${message} This run created the private key file \`${escapePathForMessage(privPath)}\`; ` +
-                `no insert was sent, and that file was left in place.`,
+                `no insert was sent, and this command did not remove it.`,
             );
             process.exit(1);
           }
@@ -494,39 +519,34 @@ export function register(program: Command): void {
           body: JSON.stringify({ operation: "insert", database: "flair", table: "Agent", records: [createRecord] }),
         });
       } catch (err) {
-        console.error(
+        failWithDiagnostic(
           `Error: the insert for principal '${id}' did not complete (${fetchErrorLabel(err)}); ` +
-            `the registration outcome is uncertain and any key files this run created were left in place.`,
+            `the registration outcome is uncertain and this command did not remove any key files this run created.`,
         );
-        process.exit(1);
       }
       if (!createRes.ok) {
-        const text = await createRes.text().catch(() => "");
-        console.error(
+        const text = boundedServerText(await createRes.text().catch(() => ""));
+        failWithDiagnostic(
           `Error: the insert for principal '${id}' failed (${createRes.status}${text.length > 0 ? `: ${text}` : ""}); ` +
-            `the registration outcome is uncertain and any key files this run created were left in place.`,
+            `the registration outcome is uncertain and this command did not remove any key files this run created.`,
         );
-        process.exit(1);
       }
       const createBody: unknown = await createRes.json().catch(() => null);
       const outcome = classifyPrincipalInsert(createBody, id);
       if (outcome === "uncertain") {
-        console.error(
-          `Error: the insert for principal '${id}' was not confirmed by the operations API (${JSON.stringify(createBody)}); ` +
-            `the registration outcome is uncertain and any key files this run created were left in place.`,
+        failWithDiagnostic(
+          `Error: the insert for principal '${id}' was not confirmed by the operations API (unexpected reply shape); ` +
+            `the registration outcome is uncertain and this command did not remove any key files this run created.`,
         );
-        process.exit(1);
       }
       if (outcome === "skipped") {
         // The row already exists — the one this read found, or one that APPEARED
         // since. Its stored home STANDS. Every refusal below is reached only
-        // after a CONFIRMED skipped insert, where the new key is not stored:
-        // one handler reports the refusal, and names the pair THIS run created
+        // after a CONFIRMED skipped insert, where this invocation did not store
+        // the new key: one handler reports the refusal, and names the pair THIS run created
         // (flair#3452). A reused key gets the refusal alone.
-        const refuseSkippedInsert = (message: string): never => {
-          console.error(keyCreated ? `${message}${freshKeyFilesNotice(privPath, pubPath, createdKeyFingerprint)}` : message);
-          process.exit(1);
-        };
+        const refuseSkippedInsert = (message: string): never =>
+          failWithDiagnostic(keyCreated ? `${message}${freshKeyFilesNotice(privPath, pubPath, createdKeyFingerprint)}` : message);
         // Re-read it now: a row this re-read sees
         // with a home that differs from this instance's is refused here, before
         // any write-back; an unreadable re-read is refused too.
@@ -564,8 +584,8 @@ export function register(program: Command): void {
         }
         if (!writeBackRes.ok) {
           const body = (await writeBackRes.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
-          // Only a nonempty string message is printed; an object body here is malformed.
-          const bodyMessage = typeof body?.message === "string" && body.message.length > 0 ? body.message : "";
+          // Only a nonempty string message is printed; an object-valued message is ignored.
+          const bodyMessage = typeof body?.message === "string" && body.message.length > 0 ? boundedServerText(body.message) : "";
           if (body?.error === AGENT_HOME_IMMUTABLE_ERROR) {
             refuseSkippedInsert(`Error: ${bodyMessage.length > 0 ? bodyMessage : AGENT_HOME_IMMUTABLE_ERROR}`);
           } else if (body?.error === "surface_principal_dormant" || body?.error === "principal_policy_invalid") {

@@ -17,7 +17,8 @@
  * up an HTTP server in place of the operations API.
  */
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { chmodSync, fstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, fstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -35,6 +36,8 @@ let storedRows: Array<Record<string, unknown>>;
 let onInsert: (() => void) | undefined;
 /** When true, the mock resource answers the guarded write-back with `originator_instance_immutable` (409). */
 let writeBackRefused = false;
+/** Runs inside the mock's response to the guarded PATCH, before it answers. */
+let duringPatch: (() => void) | undefined;
 /** When true, the preflight Agent read answers 500, so the row is unreadable. */
 let readFails = false;
 
@@ -46,6 +49,7 @@ beforeEach(async () => {
   storedRows = [];
   onInsert = undefined;
   writeBackRefused = false;
+  duringPatch = undefined;
   readFails = false;
   server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
@@ -58,6 +62,7 @@ beforeEach(async () => {
       if (req.method === "PATCH" && (req.url ?? "").startsWith("/Agent/")) {
         const record = JSON.parse(raw);
         updates.push({ records: [record] });
+        duringPatch?.();
         const answer = writeBackRefused
           ? { error: "originator_instance_immutable", message: "originator_instance_immutable: the stored home differs from the resolved local ID; refusing to change it" }
           : { writtenBack: true };
@@ -143,7 +148,10 @@ function opsPort(): number {
 
 /** Count Ed25519 keypair generations during one `principal add` run. */
 async function principalAddCountingGeneration(id: string, opsPortArg: number): Promise<{ code: number; generated: number }> {
+  const realKeyPair = nacl.sign.keyPair;
   const spy = spyOn(nacl.sign, "keyPair");
+  // The spy replaces the function object; the command also calls its fromSeed.
+  (nacl.sign.keyPair as typeof realKeyPair).fromSeed = realKeyPair.fromSeed;
   try {
     const code = await principalAdd(id, opsPortArg);
     return { code, generated: spy.mock.calls.length };
@@ -299,5 +307,122 @@ describe("flair#3077 — principal add checks the existing key file before reuse
     // The private key and then the public key file are each written at 0600.
     expect(observed).toEqual([0o600, 0o600]);
     expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("flair#3452 — a fresh key registered by a competing writer, and a replaced public file", () => {
+  function fingerprintOfB64(pubB64url: string): string {
+    return createHash("sha256").update(pubB64url).digest("hex");
+  }
+
+  test("a competing registration of the newly published key is refused with the fresh warning", async () => {
+    const id = "compete-id";
+    // Begin with no row. The insert decision sees a row that another writer
+    // created, carrying exactly the key this run published.
+    onInsert = () => {
+      const pub = readFileSync(join(keysDir, `${id}.pub`)).toString("base64url");
+      storedRows = [{ id, kind: "agent", originatorInstanceId: "inst-local-2433", publicKey: pub }];
+    };
+    writeBackRefused = true;
+
+    expect(await principalAdd(id, opsPort())).toBe(1);
+
+    const published = readFileSync(join(keysDir, `${id}.pub`)).toString("base64url");
+    expect(storedRows[0].publicKey).toBe(published);    // The guarded PATCH carries no public key, so it cannot have registered one.
+    expect(updates).toHaveLength(1);
+    expect("publicKey" in updates[0].records[0]).toBe(false);
+    const errors = lastErrors.join("\n");
+    expect(errors).toContain("This run created");
+    expect(errors).toContain(`(fingerprint \`${fingerprintOfB64(published)}\`)`);
+    // The retained seed still derives the key the competing row holds.
+    const derived = Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(readFileSync(join(keysDir, `${id}.key`)))).publicKey).toString("base64url");
+    expect(derived).toBe(String(storedRows[0].publicKey));
+  });
+
+  test("a public file replaced during the PATCH survives and the warning names the original fingerprint", async () => {
+    const id = "replace-id";
+    const replacement = Buffer.alloc(32, 11);
+    // An existing row makes the insert skip and reach the guarded PATCH.
+    storedRows = [{ id, originatorInstanceId: null }];
+    duringPatch = () => writeFileSync(join(keysDir, `${id}.pub`), replacement, { mode: 0o600 });
+    writeBackRefused = true;
+
+    expect(await principalAdd(id, opsPort())).toBe(1);
+
+    expect(readFileSync(join(keysDir, `${id}.pub`)).equals(replacement)).toBe(true);
+    expect(readFileSync(join(keysDir, `${id}.key`)).length).toBe(32);
+    // The warning describes the fingerprint of the key this run published,
+    // derived from its seed, not whatever now occupies the path.
+    const derived = Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(readFileSync(join(keysDir, `${id}.key`)))).publicKey).toString("base64url");
+    const errors = lastErrors.join("\n");
+    expect(errors).toContain("This run created");
+    expect(errors).toContain(`(fingerprint \`${fingerprintOfB64(derived)}\`)`);
+    expect(errors).not.toContain(fingerprintOfB64(replacement.toString("base64url")));
+  });
+});
+
+describe("flair#3452 — no keypair is generated when publication cannot proceed", () => {
+  test("an occupied public path generates no keypair", async () => {
+    mkdirSync(keysDir, { recursive: true });
+    writeFileSync(join(keysDir, "occupied-id.pub"), Buffer.alloc(32, 1), { mode: 0o600 });
+    const { code, generated } = await principalAddCountingGeneration("occupied-id", opsPort());
+    expect(code).toBe(1);
+    expect(generated, "an occupied public path generated a keypair").toBe(0);
+    expect(inserts).toHaveLength(0);
+  });
+
+  test("a dangling symlink at the public path generates no keypair", async () => {
+    mkdirSync(keysDir, { recursive: true });
+    symlinkSync(join(tmpHome, "missing-public-target"), join(keysDir, "dangling-id.pub"));
+    const { code, generated } = await principalAddCountingGeneration("dangling-id", opsPort());
+    expect(code).toBe(1);
+    expect(generated, "a dangling public symlink generated a keypair").toBe(0);
+    expect(inserts).toHaveLength(0);
+  });
+
+  test("a failed public-key byte write keeps the published seed and the original error", async () => {
+    const id = "write-fail-id";
+    let fileIndex = 0;
+    setAgentKeyFileTestHooks({
+      beforeFirstWrite: () => { fileIndex += 1; },
+      writeSeedFile: (fd, bytes) => {
+        if (fileIndex === 2) throw new Error("simulated public-key byte write failure");
+        return writeSync(fd, bytes);
+      },
+    });
+    try {
+      const { code, generated } = await principalAddCountingGeneration(id, opsPort());
+      expect(code).toBe(1);
+      expect(generated, "the publication failure generated more than one keypair").toBe(1);
+      expect(lastErrors.join("\n")).toContain("simulated public-key byte write failure");
+      expect(readFileSync(join(keysDir, `${id}.key`)).length).toBe(32);
+      expect(existsSync(join(keysDir, `${id}.pub`))).toBe(false);
+      expect(inserts).toHaveLength(0);
+    } finally {
+      setAgentKeyFileTestHooks(undefined);
+    }
+  });
+});
+
+describe("flair#3452 — a transport cause code distinct from the wrapper name", () => {
+  test("prints the exact code on both writes", async () => {
+    const realFetch = globalThis.fetch;
+    for (const stage of ["insert", "patch"] as const) {
+      const id = `transport-${stage}`;
+      storedRows = stage === "patch" ? [{ id, originatorInstanceId: null }] : [];
+      globalThis.fetch = (async (input: any, init?: any) => {
+        const isInsert = init?.method === "POST" && typeof init.body === "string" && init.body.includes('"operation":"insert"');
+        const isTarget = stage === "insert" ? isInsert : init?.method === "PATCH";
+        if (isTarget) throw Object.assign(new TypeError("socket closed"), { code: "ETRANSPORT3452" });
+        return realFetch(input, init);
+      }) as typeof fetch;
+      try {
+        expect(await principalAdd(id, opsPort())).toBe(1);
+        expect(lastErrors.join("\n")).toContain("(ETRANSPORT3452)");
+        expect(lastErrors.join("\n")).not.toContain("TypeError");
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    }
   });
 });

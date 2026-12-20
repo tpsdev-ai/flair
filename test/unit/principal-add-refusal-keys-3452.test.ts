@@ -2,9 +2,11 @@
  * flair#3452 — `flair principal add` REPORTS the keypair a refused add created
  * and never deletes it; an ambiguous insert reply stops registration; writes
  * never follow redirects; a fresh keypair refuses an occupied public key file.
- * A reused key gets the refusal alone. Local path only: explicit ephemeral
- * `--ops-port` / `--port` point at this file's stubs on 127.0.0.1, and the
- * child HOME is a scratch dir.
+ * The report follows a CONFIRMED skipped insert or a fresh publication; an
+ * ambiguous insert outcome gets its own uncertainty advice instead. A reused
+ * key gets the refusal alone. Local path only: explicit ephemeral `--ops-port` /
+ * `--port` point at this file's stubs on 127.0.0.1, and the child HOME is a
+ * scratch dir.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -37,7 +39,9 @@ type Refusal =
   | "patch-redirect"
   | "immutable-empty-message"
   | "dormant-object-message"
-  | "other-malformed";
+  | "other-malformed"
+  | "array-message"
+  | "other-oversized";
 
 function runCli(
   args: string[],
@@ -74,10 +78,12 @@ interface InsertAnswer {
 }
 
 const SKIP_INSERT: InsertAnswer = { status: 200, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: [ID] }) };
+const skipInsertFor = (id: string): InsertAnswer => ({ status: 200, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: [id] }) });
 
 /** Ops API stub: one Instance row, an existing Agent row, and a settable insert answer. */
 async function startOpsStub() {
   let mode: Refusal = "home-immutable";
+  let currentId = ID;
   let firstReadUnreadable = false;
   let insertAnswer: InsertAnswer = SKIP_INSERT;
   let searches = 0;
@@ -107,7 +113,7 @@ async function startOpsStub() {
         }
         if (searches === 1) {
           res.writeHead(200);
-          res.end(JSON.stringify([{ id: ID, kind: "agent", originatorInstanceId: HOME_ID }]));
+          res.end(JSON.stringify([{ id: currentId, kind: "agent", originatorInstanceId: HOME_ID }]));
           return;
         }
         if (mode === "unreadable-reread") {
@@ -117,7 +123,7 @@ async function startOpsStub() {
         }
         const home = mode === "differing-home-reread" ? OTHER_HOME_ID : HOME_ID;
         res.writeHead(200);
-        res.end(JSON.stringify([{ id: ID, kind: "agent", originatorInstanceId: home }]));
+        res.end(JSON.stringify([{ id: currentId, kind: "agent", originatorInstanceId: home }]));
         return;
       }
       if (body.operation === "insert") {
@@ -144,7 +150,8 @@ async function startOpsStub() {
     operations,
     inserts,
     get requests() { return requests; },
-    setMode: (m: Refusal) => { mode = m; searches = 0; firstReadUnreadable = false; operations.length = 0; inserts.length = 0; insertAnswer = SKIP_INSERT; requests = 0; },
+    setMode: (m: Refusal) => { mode = m; searches = 0; firstReadUnreadable = false; operations.length = 0; inserts.length = 0; insertAnswer = skipInsertFor(currentId); requests = 0; },
+    setId: (id: string) => { currentId = id; insertAnswer = skipInsertFor(id); },
     setFirstReadUnreadable: () => { firstReadUnreadable = true; },
     setInsert: (answer: InsertAnswer) => { insertAnswer = answer; },
   };
@@ -188,6 +195,16 @@ async function startWriteBackStub() {
         res.end('{"error":"internal_error","message":{"toString":0}}');
         return;
       }
+      if (mode === "array-message") {
+        res.writeHead(500);
+        res.end(JSON.stringify({ error: "internal_error", message: ["array message"] }));
+        return;
+      }
+      if (mode === "other-oversized") {
+        res.writeHead(500);
+        res.end(JSON.stringify({ error: "internal_error", message: "y".repeat(1024 * 1024) }));
+        return;
+      }
       if (mode === "malformed-message") {
         res.writeHead(409);
         res.end('{"error":"originator_instance_immutable","message":{"toString":0}}');
@@ -229,8 +246,8 @@ async function startWriteBackStub() {
   };
 }
 
-/** Names in the keys directory for this principal (read, never a stat before a later read). */
-function keyFilesIn(keysDir: string): string[] {
+/** Names in the keys directory for one principal (read, never a stat before a later read). */
+function keyFilesIn(keysDir: string, id: string = ID): string[] {
   let names: string[];
   try {
     names = readdirSync(keysDir);
@@ -238,7 +255,7 @@ function keyFilesIn(keysDir: string): string[] {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw err;
   }
-  const wanted = new Set([`${ID}.key`, `${ID}.pub`]);
+  const wanted = new Set([`${id}.key`, `${id}.pub`]);
   return names.filter((name) => wanted.has(name)).sort();
 }
 
@@ -251,14 +268,15 @@ let ops: Awaited<ReturnType<typeof startOpsStub>>;
 let writeBack: Awaited<ReturnType<typeof startWriteBackStub>>;
 let scratch: string;
 
-const addArgs = (keysDir: string) => [
-  "principal", "add", ID,
+const addOptions = (keysDir: string) => [
   "--ops-port", String(ops.port),
   "--port", String(writeBack.port),
   "--admin-pass", "local-pass-3452",
   "--admin-user", "admin",
   "--keys-dir", keysDir,
 ];
+
+const addArgs = (keysDir: string, id: string = ID) => ["principal", "add", id, ...addOptions(keysDir)];
 
 /** A prior pair on disk: a valid 32-byte seed and a distinct public key. */
 function writeReusedPair(keysDir: string): { privateKey: Buffer; publicKey: Buffer } {
@@ -287,8 +305,18 @@ const INSERT_CASES: Array<{ name: string; answer: InsertAnswer; outcome: "insert
   { name: "extra id", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: [ID, "dave"] }) }, outcome: "uncertain" },
   { name: "duplicate id", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: [ID, ID] }) }, outcome: "uncertain" },
   { name: "nested id", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: [[ID]] }) }, outcome: "uncertain" },
-  { name: "numeric equivalent", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: [0] }) }, outcome: "uncertain" },
+  { name: "numeric id instead of the string id", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: [0] }) }, outcome: "uncertain" },
   { name: "conversion object", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: [{ toString: 0 }] }) }, outcome: "uncertain" },
+  { name: "inserted wrong id", answer: { status: 200, body: JSON.stringify({ inserted_hashes: ["dave"], skipped_hashes: [] }) }, outcome: "uncertain" },
+  { name: "inserted extra id", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [ID, "dave"], skipped_hashes: [] }) }, outcome: "uncertain" },
+  { name: "inserted duplicate id", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [ID, ID], skipped_hashes: [] }) }, outcome: "uncertain" },
+  { name: "inserted nested id", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [[ID]], skipped_hashes: [] }) }, outcome: "uncertain" },
+  { name: "inserted conversion object", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [{ toString: 0 }], skipped_hashes: [] }) }, outcome: "uncertain" },
+  { name: "inserted array-like object", answer: { status: 200, body: JSON.stringify({ inserted_hashes: { "0": ID, length: 1 }, skipped_hashes: [] }) }, outcome: "uncertain" },
+  { name: "skipped array-like object", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: { "0": ID, length: 1 } }) }, outcome: "uncertain" },
+  { name: "inserted shape with a null error", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [ID], skipped_hashes: [], error: null }) }, outcome: "uncertain" },
+  { name: "inserted shape with a false error", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [ID], skipped_hashes: [], error: false }) }, outcome: "uncertain" },
+  { name: "malformed inserted field beside a valid skip", answer: { status: 200, body: JSON.stringify({ inserted_hashes: ID, skipped_hashes: [ID] }) }, outcome: "uncertain" },
   { name: "inserted with an error", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [ID], skipped_hashes: [], error: { code: "x" } }) }, outcome: "uncertain" },
   { name: "skipped with an error", answer: { status: 200, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: [ID], error: "boom" }) }, outcome: "uncertain" },
   { name: "empty object", answer: { status: 200, body: "{}" }, outcome: "uncertain" },
@@ -298,6 +326,18 @@ const INSERT_CASES: Array<{ name: string; answer: InsertAnswer; outcome: "insert
 ];
 
 const slug = (name: string) => name.replace(/[^a-z0-9]+/gi, "-");
+
+/** The production escaping, mirrored so a test can name the exact displayed path. */
+function escapeForMessage(path: string): string {
+  return path
+    .replace(/\\/g, "\\\\")
+    .replace(/`/g, "\\`")
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n")
+    .replace(/\u0085/g, "\\u0085")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
 
 describe("principal add: insert classification, refusals and reporting (#3452)", () => {
   beforeAll(async () => {
@@ -351,6 +391,10 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     { name: "redirect", answer: { status: 302, body: "" } },
     { name: "non-2xx", answer: { status: 500, body: '{"error":"internal_error"}' } },
     { name: "unreadable json", answer: { status: 200, body: "{" } },
+    { name: "503 with a valid inserted shape", answer: { status: 503, body: JSON.stringify({ inserted_hashes: [ID], skipped_hashes: [] }) } },
+    { name: "503 with a valid skipped shape", answer: { status: 503, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: [ID] }) } },
+    { name: "deeply nested json", answer: { status: 200, body: `${["[".repeat(12_000), "]".repeat(12_000)].join("")}` } },
+    { name: "oversized body", answer: { status: 500, body: "x".repeat(1024 * 1024) } },
   ];
 
   for (const { name, answer } of ROUTES) {
@@ -364,6 +408,9 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
         const result = await runCli(addArgs(keysDir), { HOME: scratch });
         expect(result.code, result.stderr).toBe(1);
         expect(result.stderr).toContain(UNCERTAIN_MARK);
+        // Every insert route names its stage: a cause label, an HTTP status, or the reply shape.
+        expect(result.stderr).toMatch(/did not complete \([A-Za-z0-9_]+\)|failed \(\d+|was not confirmed by the operations API/);
+        expect(result.stderr.length, "the insert diagnostic included a whole reply body").toBeLessThan(4096);
         expect(result.stderr).not.toContain(NOTICE_FIRST);
         expect(result.stderr).not.toContain("Re-run");
         expect(result.stderr).not.toContain("the PATCH outcome");
@@ -379,7 +426,7 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     }
   }
 
-  const REFUSALS: Array<{ mode: Refusal | "other-malformed"; text: string; patch: boolean }> = [
+  const REFUSALS: Array<{ mode: Refusal; text: string; patch: boolean }> = [
     { mode: "differing-home-reread", text: `already has a home instance (${OTHER_HOME_ID})`, patch: false },
     { mode: "unreadable-reread", text: `could not read agent '${ID}' before writing it (HTTP 500)`, patch: false },
     { mode: "home-immutable", text: `already has a home instance (${OTHER_HOME_ID})`, patch: true },
@@ -387,6 +434,9 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     { mode: "policy-invalid", text: "was not changed (principal_policy_invalid): the stored principal's kind is not valid", patch: true },
     { mode: "no-row", text: "could not confirm a stored agent row, so it was not changed and not re-created", patch: true },
     { mode: "other", text: "failed (500: the stored row write failed); the PATCH outcome is uncertain", patch: true },
+    { mode: "other-malformed", text: "failed (500); the PATCH outcome is uncertain", patch: true },
+    { mode: "array-message", text: "failed (500); the PATCH outcome is uncertain", patch: true },
+    { mode: "other-oversized", text: "failed (500:", patch: true },
     { mode: "transport", text: "the PATCH outcome is uncertain", patch: true },
     { mode: "patch-redirect", text: "failed (307); the PATCH outcome is uncertain", patch: true },
   ];
@@ -401,6 +451,7 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
         const result = await runCli(addArgs(keysDir), { HOME: scratch });
         expect(result.code, result.stderr).toBe(1);
         expect(result.stderr).toContain(text);
+        expect(result.stderr.length, "a server-controlled message was printed in full").toBeLessThan(4096);
         expect(result.stderr).not.toContain("Re-run");
         if (reused) {
           expect(result.stderr).not.toContain(NOTICE_FIRST);
@@ -447,17 +498,19 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     const keysDir = join(scratch, "message-object-policy");
     const result = await runCli(addArgs(keysDir), { HOME: scratch });
     expect(result.code).toBe(1);
+    // The object-valued message is discarded; the policy error code is preserved.
     expect(result.stderr).toContain(`Error: principal '${ID}' was not changed (surface_principal_dormant)`);
     expect(result.stderr).not.toContain("Error: principal 'carol' was not changed (surface_principal_dormant): ");
     expect(result.stderr).not.toContain("TypeError");
   }, 25_000);
 
-  test("a disconnected PATCH reports its cause label and PATCH uncertainty", async () => {
+  test("a disconnected PATCH reports a non-empty cause label", async () => {
     ops.setMode("home-immutable");
     writeBack.setMode("transport");
     const keysDir = join(scratch, "message-transport-label");
     const result = await runCli(addArgs(keysDir), { HOME: scratch });
     expect(result.code).toBe(1);
+    // The fixture establishes a label is present, not which code it carries.
     expect(result.stderr).toMatch(/did not complete \([A-Za-z0-9_]+\)/);
     expect(result.stderr).not.toContain("did not complete ()");
     expect(result.stderr).not.toContain("undefined");
@@ -483,7 +536,7 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     return hookPath;
   }
 
-  test("an occupied public path refuses before a seed is generated", async () => {
+  test("an occupied public path publishes no private key file", async () => {
     ops.setMode("home-immutable");
     writeBack.setMode("ok");
     const keysDir = join(scratch, "pub-occupied");
@@ -494,13 +547,14 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(`public key file ${join(keysDir, `${ID}.pub`)} already exists; refusing to replace it`);
     expect(result.stderr).not.toContain(NOTICE_FIRST);
-    expect(existsSync(join(keysDir, `${ID}.key`)), "a seed was generated over an occupied public path").toBe(false);
+    // This fixture observes publication only; B6's counting fixture observes generation.
+    expect(existsSync(join(keysDir, `${ID}.key`)), "a private key file was published over an occupied public path").toBe(false);
     expect(readFileSync(join(keysDir, `${ID}.pub`)).toString("base64")).toBe(occupant.toString("base64"));
     expect(ops.operations).toEqual(["sql", "search_by_id"]);
     expect(writeBack.targets).toEqual([]);
   }, 25_000);
 
-  test("a symlink at the public path refuses before a seed is generated", async () => {
+  test("a symlink at the public path publishes no private key file", async () => {
     ops.setMode("home-immutable");
     writeBack.setMode("ok");
     const keysDir = join(scratch, "pub-symlink");
@@ -511,7 +565,7 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     const result = await runCli(addArgs(keysDir), { HOME: scratch });
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("already exists; refusing to replace it");
-    expect(existsSync(join(keysDir, `${ID}.key`)), "a seed was generated over a symlinked public path").toBe(false);
+    expect(existsSync(join(keysDir, `${ID}.key`)), "a private key file was published over a symlinked public path").toBe(false);
     expect(readFileSync(target).toString("base64")).toBe(Buffer.alloc(32, 3).toString("base64"));
     expect(ops.operations).toEqual(["sql", "search_by_id"]);
   }, 25_000);
@@ -525,7 +579,7 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     const result = await runCli(addArgs(keysDir), { HOME: scratch, FLAIR_3452_PUB_HOOK: "occupy", FLAIR_3452_OCCUPANT: occupant }, ["--import", hook]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(`This run created the private key file \`${join(keysDir, `${ID}.key`)}\``);
-    expect(result.stderr).toContain("no insert was sent, and that file was left in place.");
+    expect(result.stderr).toContain("no insert was sent, and this command did not remove it.");
     expect(result.stderr).not.toContain(`and \`${join(keysDir, `${ID}.pub`)}\``);
     expect(result.stderr).not.toContain("fingerprint");
     expect(readFileSync(join(keysDir, `${ID}.pub`), "utf8")).toBe(occupant);
@@ -534,7 +588,7 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     expect(writeBack.targets).toEqual([]);
   }, 25_000);
 
-  test("a public-write failure after private creation keeps the seed and stops before insert", async () => {
+  test("a publication failure after private creation keeps the seed and stops before insert", async () => {
     ops.setMode("home-immutable");
     writeBack.setMode("ok");
     const keysDir = join(scratch, "pub-write-failure");
@@ -543,7 +597,7 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("simulated public-key publication failure");
     expect(result.stderr).toContain(`This run created the private key file \`${join(keysDir, `${ID}.key`)}\``);
-    expect(result.stderr).toContain("no insert was sent, and that file was left in place.");
+    expect(result.stderr).toContain("no insert was sent, and this command did not remove it.");
     expect(keyFilesIn(keysDir)).toEqual([`${ID}.key`]);
     expect(ops.operations).toEqual(["sql", "search_by_id"]);
     expect(writeBack.targets).toEqual([]);
@@ -561,6 +615,9 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     expect(result.stderr).toContain(`This run created \`${privPath}\` and \`${pubPath}\`.`);
     expect(result.stderr).toContain(`Its insert was skipped and this run did not register the public key (fingerprint \`${fingerprint}\`).`);
     expect(result.stderr).toContain("Another command may have registered it. A later run can reuse it.");
+    expect(result.stderr).toContain(
+      "Verify that both files still match this fingerprint and that no instance uses the key or has a registration pending.",
+    );
     expect(result.stderr).toContain("Remove only that verified pair. If unsure, keep both.");
     // The retained pair still matches: the public key derives from the seed on disk.
     const derived = Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(readFileSync(privPath))).publicKey);
@@ -568,7 +625,27 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     expect(result.stderr.split("\n").some((line) => line.trimStart().startsWith("rm "))).toBe(false);
   }, 25_000);
 
-  test("a reused pair and a replaced public file survive without ownership or removal claims", async () => {
+  test("paths with line breaks, separators and delimiter characters stay distinguishable", async () => {
+    const names = ["line\nbreak", "back\\slash", "back`tick", "next\u0085line", "para\u2028sep", "para\u2029sep"];
+    const displayed: string[] = [];
+    for (const name of names) {
+      ops.setMode("home-immutable");
+      writeBack.setMode("home-immutable");
+      const keysDir = join(scratch, `escape-${name}`);
+      const result = await runCli(addArgs(keysDir), { HOME: scratch });
+      expect(result.code, result.stderr).toBe(1);
+      const pair = `\`${escapeForMessage(join(keysDir, `${ID}.key`))}\` and \`${escapeForMessage(join(keysDir, `${ID}.pub`))}\``;
+      // The displayed text carries no raw separator or delimiter, so two distinct
+      // paths never render the same line.
+      expect(result.stderr).toContain(`This run created ${pair}.`);
+      expect(result.stderr).toContain("Verify that both files still match this fingerprint");
+      expect(result.stderr).toContain(NOTICE_SECOND);
+      displayed.push(escapeForMessage(join(keysDir, `${ID}.key`)));
+    }
+    expect(new Set(displayed).size).toBe(names.length);
+  }, 120_000);
+
+  test("a reused pair and a pre-existing replaced public file survive without ownership or removal claims", async () => {
     ops.setMode("differing-home-reread");
     writeBack.setMode("ok");
     const keysDir = join(scratch, "report-reused");
@@ -614,35 +691,48 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     expect(ops.inserts).toEqual([]);
   }, 25_000);
 
-  test("a competing registration of the same key leaves its matching seed untouched", async () => {
+  test("a requested id '0' is not matched by a numeric 0 in the reply", async () => {
+    ops.setId("0");
     ops.setMode("home-immutable");
     writeBack.setMode("ok");
-    const keysDir = join(scratch, "registration-competitor");
-    const first = await runCli(addArgs(keysDir), { HOME: scratch });
-    expect(first.code, first.stderr).toBe(0);
-    const privateKey = readFileSync(join(keysDir, `${ID}.key`));
-    const publicKey = readFileSync(join(keysDir, `${ID}.pub`));
-    const registered = publicKey.toString("base64url");
-    expect(ops.inserts[0]!.publicKey).toBe(registered);
-
-    // Another command registered exactly this key before this run's skip.
-    ops.setMode("differing-home-reread");
-    const second = await runCli(addArgs(keysDir), { HOME: scratch });
-    expect(second.code).toBe(1);
-    expect(second.stderr).toContain(`already has a home instance (${OTHER_HOME_ID})`);
-    expect(second.stderr).not.toContain(NOTICE_FIRST);
-    expect(ops.inserts[0]!.publicKey).toBe(registered);
-    expect(readFileSync(join(keysDir, `${ID}.key`)).toString("base64")).toBe(privateKey.toString("base64"));
-    expect(readFileSync(join(keysDir, `${ID}.pub`)).toString("base64")).toBe(publicKey.toString("base64"));
+    ops.setInsert({ status: 200, body: JSON.stringify({ inserted_hashes: [], skipped_hashes: [0] }) });
+    const keysDir = join(scratch, "numeric-string-id");
+    const result = await runCli(addArgs(keysDir, "0"), { HOME: scratch });
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain("was not confirmed by the operations API");
+    expect(result.stderr).toContain(UNCERTAIN_MARK);
+    expect(writeBack.targets).toEqual([]);
+    expect(keyFilesIn(keysDir, "0")).toEqual(["0.key", "0.pub"]);
   }, 25_000);
 
-  test("--help and a malformed -carol argument never print broken retry advice", async () => {
+  for (const id of ["-carol", "--carol"]) {
+    test(`an accepted leading-hyphen id ${id} reaches the refusal without retry advice`, async () => {
+      ops.setId(id);
+      ops.setMode("home-immutable");
+      writeBack.setMode("home-immutable");
+      const keysDir = join(scratch, `hyphen-${slug(id)}`);
+      const result = await runCli(["principal", "add", ...addOptions(keysDir), "--", id], { HOME: scratch });
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain(`already has a home instance (${OTHER_HOME_ID})`);
+      expect(result.stderr).not.toContain("Re-run");
+      expect(ops.inserts[0]!.id).toBe(id);
+      expect(ops.operations).toEqual(["sql", "search_by_id", "insert", "search_by_id"]);
+      expect(writeBack.targets).toEqual([`PATCH /Agent/${id}`]);
+      expect(keyFilesIn(keysDir, id)).toEqual([`${id}.key`, `${id}.pub`]);
+    }, 25_000);
+  }
+
+  test("--help displays usage and a malformed leading-hyphen argument is refused by option parsing", async () => {
+    ops.setMode("home-immutable");
     const help = await runCli(["principal", "add", "--help"], { HOME: scratch });
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("Usage:");
     expect(help.stdout).not.toContain("Re-run");
+    expect(ops.operations).toEqual([]);
+    ops.setMode("home-immutable");
     const malformed = await runCli(["principal", "add", "-carol"], { HOME: scratch });
     expect(malformed.code).not.toBe(0);
     expect(malformed.stdout + malformed.stderr).not.toContain("Re-run");
+    expect(ops.operations).toEqual([]);
   }, 25_000);
 });
