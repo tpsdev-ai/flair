@@ -118,6 +118,29 @@ async function indexState(): Promise<{ state?: string; size?: number; threadsCou
   return (await res.json()).bm25 ?? {};
 }
 
+/** Write a fresh string-id Memory row the raw way, then wait until a search
+ *  finds it and the index reports `ready`. The change feed is ordered, so that
+ *  proves every earlier feed event (including one an earlier case left behind)
+ *  was consumed and the index rebuilt before the next case starts. */
+async function drainFeed(term: string): Promise<void> {
+  const id = `frr2-drain-${Date.now()}-${randomUUID().slice(0, 8)}`;
+  await insertRow("Memory", {
+    id, agentId: owner.id, content: `${term} ${id}`, contentHash: id,
+    durability: "persistent", visibility: "shared", archived: false,
+    createdAt: new Date().toISOString(),
+  });
+  const deadline = Date.now() + 60_000;
+  let ids: string[] = [];
+  let state: { state?: string } = {};
+  while (Date.now() < deadline) {
+    ids = await search(term);
+    state = await indexState();
+    if (state.state === "ready" && ids.includes(id)) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`the lexical feed did not drain: state ${JSON.stringify(state)}, barrier row found ${ids.includes(id)}`);
+}
+
 async function waitFor(path: string, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -286,7 +309,10 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     const after = await readRow("Memory", address);
     expect(after?.id, "the re-PUT changed the stored id").toEqual(storedId);
     expect(after?.retrievalCount, "the re-PUT's bookkeeping change was not stored").toBe(9);
-  }, 90_000);
+    // This row's non-string id makes the feed consumer drop the index to
+    // `empty`; drain that event here so it cannot land during the next case.
+    await drainFeed("zebradrain");
+  }, 120_000);
 
   it("a sparse reindex re-PUT keeps the row's lexical entry (held feed)", async () => {
     const id = `frr2-lex-${Date.now()}`;
