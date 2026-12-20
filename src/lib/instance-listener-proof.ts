@@ -113,8 +113,7 @@ function describeSockets(sockets: ListenerSocket[]): string {
  * The remedy for a listener that is not bound to `endpoint`'s exact address.
  * An ops listener can be bound to the endpoint's address; Flair's own HTTP
  * bind accepts only `127.0.0.1` or a wildcard (http-bind.ts), so the HTTP
- * remedy names that default and the address it serves. An instance configured
- * outside Flair keeps the generic exact-address advice in the fallback refusal.
+ * remedy names that default and the address it serves.
  */
 function bindExactlyRemedy(endpoint: LoopbackEndpoint): string {
   const a = endpoint.address;
