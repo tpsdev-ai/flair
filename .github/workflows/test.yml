@@ -1098,7 +1098,7 @@ jobs:
           node scripts/ci/check-agent-write-lane.mjs report "$report" \
             "two calls on the same id exclude each other" \
             "two different ids do not exclude each other" \
-            "a registration held at its transaction pause point excludes the helper on the same id only" \
+            "a registration held at its transaction pause point excludes the helper on its id and not on another" \
             "the component runs this lane's harper through its own link; the checkout's harper is unchanged"
           exit $status
 

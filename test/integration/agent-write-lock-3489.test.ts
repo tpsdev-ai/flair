@@ -203,7 +203,7 @@ describe("flair#3489 slice 1 — the Agent write lock on the real primaryStore",
     expect(result.after).toBe("done");
   }, 60_000);
 
-  test("a registration held at its transaction pause point excludes the helper on the same id only", async () => {
+  test("a registration held at its transaction pause point excludes the helper on its id and not on another", async () => {
     const point = "agent-key-register";
     writeFileSync(join(pauseDir, `arm.${point}`), "");
     const publicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");

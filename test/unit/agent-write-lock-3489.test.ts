@@ -442,7 +442,7 @@ async function waitForText(path: string, label: string, ms = 5_000): Promise<str
 }
 
 describe("admission markers (real pause points)", () => {
-  it("pauses at arrival before acquisition and at admission with the key held; a competitor never reaches admission", async () => {
+  it("pauses at arrival before acquisition and at admission with the key held; a competitor does not reach admission during the hold", async () => {
     const saved = [TEST_FAULT_INJECTION_ENV, TEST_PAUSE_DIR_ENV, TEST_PAUSE_LIMIT_ENV].map((k) => [k, process.env[k]] as const);
     const holderDir = mkdtempSync(join(tmpdir(), "flair-3489-markers-holder-"));
     const competitorDir = mkdtempSync(join(tmpdir(), "flair-3489-markers-competitor-"));
