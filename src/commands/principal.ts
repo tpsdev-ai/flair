@@ -507,8 +507,8 @@ export function register(program: Command): void {
 
       // 1) Create-only. The home AND the public key ride on THIS insert (so a
       //    row the insert creates at write time carries both), and the guarded
-      //    write-back below carries neither: whether this key was registered is
-      //    decided by the insert's own outcome, not by a later PATCH.
+      //    write-back below carries neither: whether this invocation's insert
+      //    registered the key is decided by its own outcome, not by a later PATCH.
       const createRecord = { ...record, publicKey: pubKeyB64url, originatorInstanceId: home };
       let createRes: Response;
       try {
