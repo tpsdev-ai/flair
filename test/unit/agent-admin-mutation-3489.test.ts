@@ -21,7 +21,7 @@ import {
   resetAgentWriteOutcomeUnknownForTest,
 } from "../../resources/agent-write-lock.js";
 import { adminCommandAdmission } from "../../src/lib/agent-admin-admission.js";
-import { journalMayHaveCommitted, soleAgentEntry } from "../../resources/write-journal-confirmation.js";
+import { soleAgentEntry } from "../../resources/write-journal-confirmation.js";
 
 const CONFIG = readFileSync(join(import.meta.dir, "..", "..", "config.yaml"), "utf8");
 
@@ -68,12 +68,6 @@ describe("the journal confirmation (m1)", () => {
     expect(soleAgentEntry([], store, "agent-a")).toBeNull();
     expect(soleAgentEntry([entry()], { name: "other" }, "agent-a")).toBeNull();
     expect(soleAgentEntry([entry()], store, "agent-b")).toBeNull();
-  });
-
-  test("an applied entry means the commit may have run", () => {
-    expect(journalMayHaveCommitted([entry()])).toBe(true);
-    expect(journalMayHaveCommitted([entry({ applied: false })])).toBe(false);
-    expect(journalMayHaveCommitted([])).toBe(false);
   });
 });
 

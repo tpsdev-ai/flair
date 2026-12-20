@@ -42,7 +42,7 @@ import { adminCommandAdmission } from "../src/lib/agent-admin-admission.js";
 import { CommittedRowChanged, committedShowsFields, confirmCommittedRow, sameFullStoredRow } from "./write-back.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { WriteJournal } from "./write-journal.js";
-import { journalMayHaveCommitted, soleAgentEntry } from "./write-journal-confirmation.js";
+import { soleAgentEntry } from "./write-journal-confirmation.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import {
   agentLockRefusal,
@@ -54,7 +54,8 @@ import {
 } from "./agent-write-lock.js";
 
 /** The remedy every write_outcome_unknown refusal from this resource carries (R4). */
-const WRITE_OUTCOME_REMEDY = "read the principal's state, then run `flair principal recheck <id>`";
+const WRITE_OUTCOME_REMEDY =
+  `inspect the principal's state, then send an authenticated POST /AgentAdminMutation {"op":"recheck","id":"<id>"} to the worker that answered`;
 
 const STATUS_VALUES = ["active", "deactivated"] as const;
 const TIER_VALUES = ["endorsed", "corroborated", "unverified"] as const;
@@ -243,13 +244,13 @@ async function recheckHeld(table: any, id: string): Promise<HeldOutcome> {
   if (row == null) return { kind: "refused", status: 404, code: "agent_not_found" };
   const stored = asRow(row);
   if (stored === null || stored.id !== id) throw new LookupFailed();
+  // Read the response fields before the fence is cleared: an unreadable or
+  // mismatched row keeps the marker, so a success answer never covers a row
+  // this handler could not read.
+  const answer = { id, status: stored.status, defaultTrustTier: stored.defaultTrustTier, updatedAt: stored.updatedAt };
   const fenceCleared = agentWriteOutcomeUnknown(id);
   clearAgentWriteOutcomeFence(id);
-  return {
-    kind: "rechecked",
-    fenceCleared,
-    stored: { id, status: stored.status, defaultTrustTier: stored.defaultTrustTier, updatedAt: stored.updatedAt },
-  };
+  return { kind: "rechecked", fenceCleared, stored: answer };
 }
 
 /**
@@ -278,6 +279,7 @@ async function confirmBasis(table: any, id: string, basis: Record<string, any>):
  */
 async function executeHeld(
   table: any,
+  store: unknown,
   command: Extract<ParsedCommand, { op: "status" | "promote" }>,
   ctx: any,
   signal: AbortSignal,
@@ -285,6 +287,13 @@ async function executeHeld(
   const id = command.id;
   assertHeld(signal);
   const journal = new WriteJournal();
+  // Set as the last statement of this handler's own transaction callback, once
+  // the staged write and every pre-commit check have returned. Every later
+  // unresolved exception fences the id, including a settlement rejection, a
+  // lost journal entry, a coverage failure, a late CommittedRowChanged and a
+  // verification exception. A throw inside the callback before this assignment
+  // is a proven abort and leaves the fence clear.
+  let commitMayHaveBegun = false;
   let staged:
     | { kind: "refused"; status: number; code: string }
     | {
@@ -299,6 +308,7 @@ async function executeHeld(
     staged = await journal.run(() =>
       withOwnedTransaction(ctx, async (c: any) => {
         assertHeld(signal);
+        if (table.primaryStore !== store) throw new Error("write journal: the Agent store changed before staging");
         // Fresh, unprojected read joined to the owned transaction.
         let read: any;
         try {
@@ -350,34 +360,34 @@ async function executeHeld(
         // settlement can require the same entry and operation, not merely one
         // that names the same key. Application is recorded when the commit
         // runs, so only key and cardinality are settled facts here.
-        const agentEntries = journal.entries.filter((item) => item?.operation?.store === table.primaryStore);
+        if (table.primaryStore !== store) throw new Error("write journal: the Agent store changed during staging");
+        const agentEntries = journal.entries.filter((item) => item?.operation?.store === store);
         const entry = agentEntries.length === 1 ? agentEntries[0] : undefined;
         if (!entry || typeof entry.operation.key !== "string" || entry.operation.key !== id) {
           throw new Error("write journal: the Agent write is not exactly one operation for the requested id");
         }
+        if (entry.operation.store !== store) throw new Error("write journal: the staged write named another store");
+        // Evidence that was already skipped or superseded is rejected before
+        // settlement: the write will not apply, so this is a proven abort.
+        if (entry.operation.skipped === true || entry.operation.superseded === true) {
+          throw new Error("write journal: the staged Agent write was skipped or superseded");
+        }
         assertHeld(signal);
+        commitMayHaveBegun = true;
         return { kind: "staged" as const, basis: freshBasis, delta: stagedFields, entry, operation: entry.operation };
       }),
     );
     if (staged.kind === "refused") return staged;
   } catch (err) {
-    if (err instanceof HoldLimitAborted || err instanceof LookupFailed || err instanceof CommittedRowChanged) throw err;
-    // A rejection after the staged write's commit ran is a completion or
-    // settlement failure, not a proven abort: Harper permits a write to land
-    // and its settlement to reject afterwards. The journal keeps the applied
-    // entry only in that case (it discards entries when the callback itself
-    // threw). Such an outcome is unknown, so fence it before the key is
-    // released rather than reporting a definite failure.
-    // The journal keeps an entry only when the callback completed, so a kept
-    // entry means settlement had begun. `applied` records an observed commit;
-    // its absence does not prove the row did not change.
-    const settlementBegan = journal.entries.length > 0;
-    const applicationObserved = journalMayHaveCommitted(journal.entries);
-    if (settlementBegan || applicationObserved) {
+    // Checked before any exception-type dispatch: once the callback reached its
+    // last statement, no exception type — settlement rejection, a lost journal
+    // entry, a coverage failure, a late CommittedRowChanged — is evidence that
+    // the write did not land.
+    if (commitMayHaveBegun) {
       markAgentWriteOutcomeUnknown(id);
       return { kind: "unknown" };
     }
-    throw new Error("the Agent mutation transaction failed", { cause: err });
+    throw err;
   }
 
   // The owned transaction settled. Every step below is covered: any throw
@@ -393,12 +403,13 @@ async function executeHeld(
 
     // The journal must still hold this attempt's entry: the same object, the
     // same operation reference, one Agent entry for this strict key.
-    const entry = soleAgentEntry(journal.entries, table.primaryStore, id);
+    const entry = soleAgentEntry(journal.entries, store, id);
     if (
       entry === null ||
       entry !== stagedEntry ||
       entry.operation !== stagedOperation ||
-      entry.operation.store !== table.primaryStore
+      entry.operation.store !== store ||
+      table.primaryStore !== store
     ) {
       markAgentWriteOutcomeUnknown(id);
       return { kind: "unknown" };
@@ -450,17 +461,21 @@ export class AgentAdminMutation extends Resource {
     if (command instanceof Response) return command;
 
     const table = (databases as any).flair?.Agent;
-    if (!table || typeof table.get !== "function" || typeof table.update !== "function" || !table.primaryStore) {
+    if (!table || typeof table.get !== "function" || typeof table.update !== "function") {
       return refusal(503, "agent_write_unavailable");
     }
+    // Captured once, before acquisition: the lock, both journal checks and the
+    // post-settlement verification must all see this store.
+    const store = table.primaryStore;
+    if (!store) return refusal(503, "agent_write_unavailable");
 
     let outcome: AgentLockOutcome<HeldOutcome>;
     try {
       outcome = await withAgentWriteLock(
-        table.primaryStore,
+        store,
         command.id,
         (signal) =>
-          command.op === "recheck" ? recheckHeld(table, command.id) : executeHeld(table, command, ctx, signal),
+          command.op === "recheck" ? recheckHeld(table, command.id) : executeHeld(table, store, command, ctx, signal),
         { admin: true, establishes: command.op !== "promote" },
       );
     } catch (err) {

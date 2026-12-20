@@ -31,11 +31,30 @@ import { assertProductionAuth, withProductionAuth } from "../helpers/production-
 const MODULE_REL = join("dist", "resources", "zz-test-agent-write-lock-3489.js");
 const PROTECTED_PORTS = new Set([9925, 9926, 19925, 19926]);
 
+/** The remedy every unknown-outcome refusal from the command resource carries. */
+const OUTCOME_REMEDY =
+  'inspect the principal\'s state, then send an authenticated POST /AgentAdminMutation {"op":"recheck","id":"<id>"} to the worker that answered';
+
 const RESOURCE_SRC = `import { Resource, databases } from "harper";
 import { agentWriteOutcomeUnknown, clearAgentWriteOutcomeFence, markAgentWriteOutcomeUnknown, withAgentWriteLock } from "./agent-write-lock.js";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export class AgentWriteLock3489 extends Resource {
   async post(data) {
+    if (data.op === "watch-updates") {
+      const table = databases.flair.Agent;
+      if (!globalThis.__agentUpdateWatch) {
+        const original = table.update;
+        globalThis.__agentUpdateCount = 0;
+        table.update = function (...args) {
+          globalThis.__agentUpdateCount += 1;
+          return original.apply(this, args);
+        };
+        globalThis.__agentUpdateWatch = true;
+      }
+      globalThis.__agentUpdateCount = 0;
+      return { watching: true };
+    }
+    if (data.op === "update-count") return { updates: globalThis.__agentUpdateCount ?? 0 };
     if (data.op === "fence") return { fenced: agentWriteOutcomeUnknown(String(data.id)) };
     if (data.op === "mark") { markAgentWriteOutcomeUnknown(String(data.id)); return { marked: true }; }
     if (data.op === "clear") { clearAgentWriteOutcomeFence(String(data.id)); return { cleared: true }; }
@@ -248,14 +267,24 @@ async function mutateAt(h: HarperInstance, body: Record<string, unknown>): Promi
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
-/** The stored row of one instance, read through the operations API. */
-async function storedAgentAt(h: HarperInstance, id: string): Promise<any> {
+/**
+ * Every stored row of one id on one instance, read through the operations API.
+ * A failed or ill-formed lookup throws rather than reading as an absent row.
+ */
+async function storedAgentRows(h: HarperInstance, id: string): Promise<any[]> {
   const result = await opsAt(h, {
     operation: "search_by_value", database: "flair", table: "Agent",
     search_attribute: "id", search_type: "equals", search_value: id, get_attributes: ["*"],
   });
+  if (result.status >= 300) throw new Error(`the Agent lookup for ${id} answered ${result.status}`);
   const rows = Array.isArray(result.body) ? result.body : result.body?.results;
-  return Array.isArray(rows) ? rows[0] : undefined;
+  if (!Array.isArray(rows)) throw new Error(`the Agent lookup for ${id} was not a row array`);
+  return rows;
+}
+
+/** The stored row of one instance, read through the operations API. */
+async function storedAgentAt(h: HarperInstance, id: string): Promise<any> {
+  return (await storedAgentRows(h, id))[0];
 }
 
 /** The admin Basic header for this file's main instance. */
@@ -468,11 +497,12 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     expect(paused, "the command was not paused after settlement").toBe(true);
     expect(response.status).toBe(503);
     expect(response.body.error).toBe("write_outcome_unknown");
-    expect(response.body.remedy).toContain("flair principal recheck");
+    expect(response.body.remedy).toBe(OUTCOME_REMEDY);
 
     const refused = await mutate({ op: "promote", id: "agent-s2a-fence", defaultTrustTier: "endorsed" });
     expect(refused.status).toBe(503);
     expect(refused.body.error).toBe("write_outcome_unknown");
+    expect(refused.body.remedy, "the refusal carries the same available remedy").toBe(OUTCOME_REMEDY);
 
     const cleared = await mutate({ op: "recheck", id: "agent-s2a-fence" });
     expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
@@ -535,6 +565,15 @@ describe("flair#3489 slice 2a — admission under the production authentication 
     const badTier = await postWith({ Authorization: adminAuth() }, { op: "promote", id: "agent-s2a-anon", defaultTrustTier: "trusted" });
     expect(badTier.status).toBe(400);
   }, 60_000);
+
+  test("a deactivated administrator's own Basic credential cannot re-enable it", async () => {
+    const username = prod().admin.username;
+    await seedAgentAt(prod(), username, { kind: "human", role: "admin", status: "deactivated" });
+    const response = await postWith({ Authorization: adminAuthOf(prod()) }, { op: "status", id: username, status: "active" });
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({ error: "authentication required" });
+    expect((await storedAgentAt(prod(), username)).status, "the deactivated administrator was not re-enabled").toBe("deactivated");
+  }, 60_000);
 });
 
 describe("flair#3489 slice 2a — a competing change at each precommit confirmation", () => {
@@ -542,6 +581,7 @@ describe("flair#3489 slice 2a — a competing change at each precommit confirmat
     const point = "agent-admin-mutation-after-read";
     for (const marker of ["claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
     await seedAgent("agent-s2a-delete", { kind: "agent", status: "active" });
+    expect((await run({ op: "watch-updates" })).watching).toBe(true);
     writeFileSync(join(pauseDir, `arm.${point}`), "");
     const held = mutate({ op: "status", id: "agent-s2a-delete", status: "deactivated" });
     try {
@@ -553,7 +593,9 @@ describe("flair#3489 slice 2a — a competing change at each precommit confirmat
     const response = await held;
     expect(response.status).toBe(409);
     expect(response.body.error).toBe("stored_row_changed");
-    expect(await storedAgent("agent-s2a-delete"), "the deleted row was not recreated").toBeUndefined();
+    expect((await run({ op: "update-count" })).updates, "the deleted id was never staged").toBe(0);
+    const rows = await storedAgentRows(main(), "agent-s2a-delete");
+    expect(rows, "the deleted row was not recreated").toEqual([]);
   }, 90_000);
 
   test("an unrelated field changed after staging answers 409, keeps the change and rolls back the staged field", async () => {
@@ -883,6 +925,49 @@ describe("flair#3489 R4 — recheck on an absent id and a non-admin recheck", ()
     expect(res.status, text.slice(0, 300)).toBe(403);
     expect(JSON.parse(text)).toEqual({ error: "forbidden" });
   }, 45_000);
+});
+
+describe("flair#3489 R4 — recheck's server contract", () => {
+  test("an unfenced recheck returns the stored row and changes nothing", async () => {
+    const id = "agent-s2a-r4-ok";
+    await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
+    const before = await storedAgent(id);
+    const res = await mutate({ op: "recheck", id });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.op).toBe("recheck");
+    expect(res.body.fence_cleared).toBe(false);
+    expect(res.body.stored).toEqual({ id, status: "active", defaultTrustTier: "unverified", updatedAt: before.updatedAt });
+    const after = await storedAgent(id);
+    expect(after).toEqual(before);
+    expect(after.version).toBe(before.version);
+  }, 60_000);
+
+  test("a fenced recheck clears the fence and still returns the stored row", async () => {
+    const id = "agent-s2a-r4-fenced-ok";
+    await seedAgent(id, { kind: "agent", status: "deactivated", defaultTrustTier: "corroborated" });
+    const before = await storedAgent(id);
+    expect((await run({ op: "mark", id })).marked).toBe(true);
+    const res = await mutate({ op: "recheck", id });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.fence_cleared).toBe(true);
+    expect(res.body.stored).toEqual({ id, status: "deactivated", defaultTrustTier: "corroborated", updatedAt: before.updatedAt });
+    expect((await run({ op: "fence", id })).fenced).toBe(false);
+    const after = await storedAgent(id);
+    expect(after).toEqual(before);
+  }, 60_000);
+
+  test("a row without the optional timestamp answers without one", async () => {
+    const id = "agent-s2a-r4-no-timestamp";
+    const seeded = await ops({
+      operation: "insert", database: "flair", table: "Agent",
+      records: [{ id, name: id, publicKey: "pending", kind: "agent", status: "active", createdAt: "2000-01-01T00:00:00.000Z" }],
+    });
+    expect(seeded.status, JSON.stringify(seeded.body)).toBeLessThan(300);
+    const res = await mutate({ op: "recheck", id });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(Object.prototype.hasOwnProperty.call(res.body.stored, "updatedAt")).toBe(false);
+    expect(res.body.stored).toEqual({ id, status: "active", defaultTrustTier: undefined });
+  }, 60_000);
 });
 
 describe("flair#3489 slice 2a — negative control: the same cases against an always-free lock build", () => {
