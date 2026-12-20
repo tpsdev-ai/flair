@@ -177,9 +177,28 @@ beforeAll(async () => {
 }, HARPER_START_BUDGET_MS + 60_000);
 
 afterAll(async () => {
-  if (harper) await stopHarper(harper);
-  if (appDir) rmSync(appDir, { recursive: true, force: true, maxRetries: 4 });
-  if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
+  let stopped = false;
+  try {
+    if (harper) await stopHarper(harper);
+    stopped = true;
+  } finally {
+    // stopHarper does not own these directories: remove both even when it
+    // rejected, and attempt each even when the other fails.
+    const failures: unknown[] = [];
+    for (const [dir, maxRetries] of [[appDir, 4], [pauseDir, 0]] as const) {
+      if (!dir) continue;
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries });
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0) {
+      // A stop error stays the reported one; the removal failures are logged beside it.
+      if (stopped) throw new AggregateError(failures, "fixture directory removal failed");
+      console.error("[agent-write-lock-3489] fixture directory removal failed after stopHarper rejected:", failures);
+    }
+  }
 }, HARPER_STOP_BUDGET_MS);
 
 describe("flair#3489 slice 1 — the Agent write lock on the real primaryStore", () => {
