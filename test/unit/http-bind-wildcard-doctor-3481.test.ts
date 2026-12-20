@@ -56,7 +56,7 @@ function fixedCount(output: string): number {
 }
 
 /** `doctor --fix` against a persisted bind, with the configuration left in the returned home. */
-function runDoctorFix(configBind: string, extra: string[] = []): { output: string; home: string } {
+function runDoctorFix(configBind: string, extra: readonly string[] = []): { output: string; home: string } {
   const home = tempDir("flair-3481-doctor-fix-home-");
   const cwd = tempDir("flair-3481-doctor-fix-cwd-");
   mkdirSync(join(home, ".flair"), { recursive: true });
