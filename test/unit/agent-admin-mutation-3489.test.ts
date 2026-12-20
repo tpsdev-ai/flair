@@ -2,14 +2,13 @@
  * flair#3489 slice 2a: the facts the new command resource depends on that a
  * pure test can pin without Harper.
  *
- * 1. R2: admission is safe only while the shipped config.yaml keeps
- *    `authentication.authorizeLocal: false`. The credential-evidence check is
- *    presence-only, and Harper forges a credential-less loopback request to
- *    super_user when authorizeLocal is true, so a header check would admit it.
- *    The file is parsed with js-yaml, as the real loader does.
+ * 1. R2: the presence-only credential check is safe only while the shipped
+ *    config.yaml keeps `authentication.authorizeLocal: false`. The file is
+ *    parsed here with js-yaml; Harper 5.4.6's component loader uses `yaml`, so
+ *    this pins the shipped value, not the loader's parse.
  * 2. The journal confirmation predicate and outcome fence clearing. These
- *    exercise the marker functions only; they do not establish the HTTP
- *    `fence_cleared` response, which the real-Harper integration file covers.
+ *    exercise the marker functions only; the real-Harper integration file
+ *    establishes the HTTP `fence_cleared` answer and the fenced refusals.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -22,7 +21,6 @@ import {
   resetAgentWriteOutcomeUnknownForTest,
 } from "../../resources/agent-write-lock.js";
 import { adminCommandAdmission } from "../../src/lib/agent-admin-admission.js";
-import { verifyAgentAdminMutationBody } from "../../src/lib/agent-admin-mutation.js";
 import { journalMayHaveCommitted, soleAgentEntry } from "../../resources/write-journal-confirmation.js";
 
 const CONFIG = readFileSync(join(import.meta.dir, "..", "..", "config.yaml"), "utf8");
@@ -100,25 +98,6 @@ describe("the outcome fence's clear path (R4)", () => {
   });
 });
 
-describe("the recheck response validator (B6)", () => {
-  const command = { op: "recheck", id: "agent-a" } as const;
-
-  test("a strict id, boolean verdict and no timestamp is accepted", () => {
-    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: false, stored: { id: "agent-a", status: "active" } }, command).ok).toBe(true);
-  });
-
-  test("a missing or nonboolean fence verdict is refused", () => {
-    expect(verifyAgentAdminMutationBody({ op: "recheck", stored: { id: "agent-a" } }, command).ok).toBe(false);
-    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: "no", stored: { id: "agent-a" } }, command).ok).toBe(false);
-  });
-
-  test("a contradictory error envelope, a wrong id and a wrong op are refused", () => {
-    expect(verifyAgentAdminMutationBody({ op: "recheck", error: "failed", fence_cleared: true, stored: { id: "agent-a" } }, command).ok).toBe(false);
-    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: true, stored: { id: "agent-b" } }, command).ok).toBe(false);
-    expect(verifyAgentAdminMutationBody({ op: "status", fence_cleared: true, stored: { id: "agent-a" } }, command).ok).toBe(false);
-  });
-});
-
 describe("the public command's admission (m5)", () => {
   test("only the admin verdict admits", () => {
     expect(adminCommandAdmission("admin")).toEqual({ kind: "admit" });
@@ -129,7 +108,7 @@ describe("the public command's admission (m5)", () => {
     expect(adminCommandAdmission("internal", "internal")).toEqual({ kind: "refuse", status: 403, code: "forbidden" });
   });
 
-  test("an anonymous or undefined verdict is 401", () => {
+  test("an anonymous verdict, and a deny with no caller kind, are 401", () => {
     expect(adminCommandAdmission("deny", "anonymous")).toEqual({ kind: "refuse", status: 401, code: "authentication required" });
     expect(adminCommandAdmission("deny")).toEqual({ kind: "refuse", status: 401, code: "authentication required" });
   });

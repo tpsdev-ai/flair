@@ -2,7 +2,7 @@
 # Byte-identical gate for src/cli.ts modularization. Do not edit by hand.
 # Refresh: UPDATE_CLI_SURFACE_SNAPSHOT=1 bun test test/unit-isolated/cli-surface-snapshot.test.ts
 # helpWidth=80 (pinned; TTY columns must not affect this file)
-# commands=150 options=709
+# commands=149 options=705
 #
 # TREE is registration order: every command/subcommand + declared options/args.
 # HELP is each command's outputHelp() (--help, including addHelpText).
@@ -581,7 +581,7 @@ flair principal
   description: Manage principals (humans and agents)
   usage: [options] [command]
   options: (none)
-  subcommands: add, list, show, disable, enable, promote, recheck, link, unlink, links
+  subcommands: add, list, show, disable, enable, promote, link, unlink, links
 
 flair principal add
   description: Create a new principal
@@ -710,25 +710,6 @@ flair principal promote
   arguments:
     id (required)
     tier (required)
-  options:
-    --admin-pass <pass>
-      description: Admin password
-      attr: adminPass
-    --admin-pass-file <path>
-      description: Read the admin password from an owner-only file (group and world permission bits are refused; an owner-only mode such as 0600 or 0400 is accepted), keeping it out of shell history and the process list. An explicit option (this or --admin-pass) overrides FLAIR_ADMIN_PASS; combining it with --admin-pass is a usage error.
-      attr: adminPassFile
-    --admin-user <name>
-      description: Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)
-      attr: adminUser
-    --ops-port <port>
-      description: Harper operations API port
-      attr: opsPort
-
-flair principal recheck
-  description: Clear an unknown-outcome write fence for a principal after reading its state
-  usage: [options] <id>
-  arguments:
-    id (required)
   options:
     --admin-pass <pass>
       description: Admin password
@@ -3747,8 +3728,6 @@ Commands:
   enable [options] <id>          Reactivate a principal
   promote [options] <id> <tier>  Change a principal's trust tier (endorsed,
                                  corroborated, unverified)
-  recheck [options] <id>         Clear an unknown-outcome write fence for a
-                                 principal after reading its state
   link [options] <principal>     Map one IdP login to an existing principal on
                                  an already-enabled instance — the
                                  identity-mapping step `flair mcp enable` runs,
@@ -3896,28 +3875,6 @@ Global Options:
 Usage: flair principal promote [options] <id> <tier>
 
 Change a principal's trust tier (endorsed, corroborated, unverified)
-
-Options:
-  --admin-pass <pass>       Admin password
-  --admin-pass-file <path>  Read the admin password from an owner-only file
-                            (group and world permission bits are refused; an
-                            owner-only mode such as 0600 or 0400 is accepted),
-                            keeping it out of shell history and the process
-                            list. An explicit option (this or --admin-pass)
-                            overrides FLAIR_ADMIN_PASS; combining it with
-                            --admin-pass is a usage error.
-  --admin-user <name>       Admin username for Basic auth (env:
-                            FLAIR_ADMIN_USER; default: admin)
-  --ops-port <port>         Harper operations API port
-  -h, --help                display help for command
-
-Global Options:
-  -v, --version             output the version number
-
------ flair principal recheck -----
-Usage: flair principal recheck [options] <id>
-
-Clear an unknown-outcome write fence for a principal after reading its state
 
 Options:
   --admin-pass <pass>       Admin password

@@ -6,8 +6,8 @@
  * `admitPrincipalWrite` (resources/agent-status-guard.ts) is the ONE classifier
  * the Agent resource's PUT/PATCH already use. This command admits ONLY its
  * `admin` verdict: a trusted internal call is refused on a public route, a
- * verified non-administrator gets 403, and an anonymous or undefined verdict
- * gets 401.
+ * verified non-administrator gets 403, and an anonymous verdict — or a `deny`
+ * whose caller kind is undefined — gets 401.
  *
  * Dependency-free: the credential-evidence check and the policy refusals stay
  * in the resource, because both need the request and the auth resolver.

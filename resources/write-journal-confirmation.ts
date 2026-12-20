@@ -5,10 +5,12 @@
  */
 
 /**
- * Did the journal's staged write's commit run at all? True when any entry was
- * applied. A journal discards its entries when the transaction callback itself
- * threw (a proven abort); it keeps them when the callback completed and the
- * settlement failed afterwards, which is an unresolved outcome, not a failure.
+ * Did the journal observe a staged write's commit apply? True when any entry
+ * was applied. An applied entry records observed application; it does not
+ * establish every point at which a commit began or failed. A journal discards
+ * its entries when the transaction callback itself threw (a proven abort); it
+ * keeps them when the callback completed and the settlement failed afterwards,
+ * which is an unresolved outcome, not a failure.
  */
 export function journalMayHaveCommitted(entries: readonly any[]): boolean {
   return entries.some((entry) => entry?.applied === true);

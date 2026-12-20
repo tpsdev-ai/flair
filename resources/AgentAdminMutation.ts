@@ -17,16 +17,18 @@
  *   {"op":"recheck","id":"alice"}                          — clear the fence
  *
  * `recheck` writes nothing: it reads the row and clears an outcome-unknown
- * fence (R4), which is otherwise permanent.
+ * fence (R4), which is otherwise permanent, through recheck. The fence lives in
+ * one worker's memory (resources/agent-write-lock.ts).
  *
  * ADMISSION DEPENDENCY (flair#3489 R2): the credential-evidence check is
  * presence-only, and the super_user branch trusts
  * `user.role.permission.super_user` whenever a credential header is present
- * (resources/agent-auth.ts). That is safe only while config.yaml keeps
- * `authentication.authorizeLocal: false`; with it true, a credential-less
- * loopback request is forged to super_user and suppresses nothing — the header
- * check would then admit it. The header check itself still refuses a headerless
- * request, even one carrying ambient loopback elevation. A unit test parses the
+ * (resources/agent-auth.ts). A request with no credential header is refused
+ * here before that resolution, with or without ambient loopback elevation.
+ * The presence-only check is safe only while config.yaml keeps
+ * `authentication.authorizeLocal: false`: with it true, any credential-shaped
+ * header can pair with ambient elevation, and a Basic user outside the
+ * admitted paths reaches the anonymous handling. A unit test parses the
  * shipped config.yaml and fails if `authentication.authorizeLocal` is not
  * `false`.
  */
@@ -67,7 +69,11 @@ type ParsedCommand =
 
 const JSON_HEADERS = { "content-type": "application/json" };
 
-/** The exact `{"error":"CODE"}` refusal every new handler refusal uses. */
+/**
+ * A code-only refusal body. A lock's unknown outcome carries the recheck
+ * remedy instead, and a principal-policy refusal carries `error` and
+ * `message` (plus `Retry-After` when the read failed).
+ */
 function refusal(status: number, code: string): Response {
   return new Response(JSON.stringify({ error: code }), { status, headers: JSON_HEADERS });
 }
@@ -111,7 +117,12 @@ function readHeader(reqLike: any, name: string): string {
   return reqLike?.headers?.get?.(name) ?? reqLike?.headers?.asObject?.[name] ?? "";
 }
 
-/** The URL-bound target id (`getId()`), or null when the request has none. */
+/**
+ * The URL-bound target id (`getId()`), or null when the request has none. A
+ * `getId()` that throws lands here too, so this decides only whether an
+ * addressed POST is refused as a collection command; it is not evidence that
+ * the request was unaddressed.
+ */
 function urlBoundId(resource: any): string | number | null {
   try {
     const getId = resource?.getId;
@@ -148,14 +159,17 @@ async function admitAdmin(ctx: any): Promise<Response | null> {
 }
 
 /**
- * Snapshot the request object's own keys and scalar values before the first
- * await, so admission (which awaits) cannot be raced by a caller changing the
- * object while it runs. Only the exact key set present here is validated.
+ * Snapshot the request object's own keys and scalar values, called from `post`
+ * before admission (which awaits), so admission cannot be raced by a caller
+ * changing the object while it runs. Parsing the snapshot happens afterwards;
+ * only the exact key set present here is validated.
  */
 function snapshotCommandInput(data: any): any {
   if (data == null || typeof data !== "object" || data instanceof Response || Array.isArray(data)) return data;
   const body = data as Record<string, unknown>;
-  const snapshot: Record<string, unknown> = {};
+  // Null prototype so an own `__proto__` key stays an ordinary key instead of
+  // setting the snapshot's prototype and vanishing from the closed-object check.
+  const snapshot: Record<string, unknown> = Object.create(null);
   for (const key of Object.keys(body)) snapshot[key] = body[key];
   return snapshot;
 }
@@ -255,12 +269,12 @@ async function confirmBasis(table: any, id: string, basis: Record<string, any>):
 /**
  * Run one status/promote command while the Agent lock is held (2.2).
  *
- * The basis is read and classified in one owned transaction, the write is
- * staged exactly once, the committed basis is re-confirmed around the staging,
- * the journal must hold exactly this Agent operation, and the committed row is
- * read back after settlement. Any point at which a commit may have started but
- * the effect cannot be confirmed sets the outcome-unknown fence before this
- * function returns.
+ * The basis is read and classified in one owned transaction, confirmed before
+ * the one staged write, confirmed again after it, and required to be this
+ * attempt's own applied journal entry; the committed row is read back after
+ * settlement. A pre-staging mismatch refuses `stored_row_changed` with nothing
+ * written. Once a commit may have started and the effect cannot be confirmed,
+ * the outcome-unknown fence is set before this function returns.
  */
 async function executeHeld(
   table: any,
@@ -271,8 +285,15 @@ async function executeHeld(
   const id = command.id;
   assertHeld(signal);
   const journal = new WriteJournal();
-  let committed: any;
-  let staged: { kind: "refused"; status: number; code: string } | { kind: "staged"; basis: Record<string, any>; delta: Record<string, unknown> };
+  let staged:
+    | { kind: "refused"; status: number; code: string }
+    | {
+        kind: "staged";
+        basis: Record<string, any>;
+        delta: Record<string, unknown>;
+        entry: any;
+        operation: any;
+      };
 
   try {
     staged = await journal.run(() =>
@@ -319,18 +340,23 @@ async function executeHeld(
         if (beforeCommitPause) await beforeCommitPause;
         await table.update(id, stagedFields, c);
         assertHeld(signal);
+        // Test-only: holds the command after its one staged write and before the
+        // second confirmation (the conflict cases arm this).
+        const afterStagePause = txnPausePoint("agent-admin-mutation-after-stage");
+        if (afterStagePause) await afterStagePause;
         await confirmBasis(table, id, freshBasis);
 
-        const agentEntries = journal.entries.filter((entry) => entry.operation?.store === table.primaryStore);
-        if (
-          agentEntries.length !== 1 ||
-          typeof agentEntries[0].operation.key !== "string" ||
-          agentEntries[0].operation.key !== id
-        ) {
+        // Retain the entry this attempt staged, so verification after
+        // settlement can require the same entry and operation, not merely one
+        // that names the same key. Application is recorded when the commit
+        // runs, so only key and cardinality are settled facts here.
+        const agentEntries = journal.entries.filter((item) => item?.operation?.store === table.primaryStore);
+        const entry = agentEntries.length === 1 ? agentEntries[0] : undefined;
+        if (!entry || typeof entry.operation.key !== "string" || entry.operation.key !== id) {
           throw new Error("write journal: the Agent write is not exactly one operation for the requested id");
         }
         assertHeld(signal);
-        return { kind: "staged" as const, basis: freshBasis, delta: stagedFields };
+        return { kind: "staged" as const, basis: freshBasis, delta: stagedFields, entry, operation: entry.operation };
       }),
     );
     if (staged.kind === "refused") return staged;
@@ -342,49 +368,63 @@ async function executeHeld(
     // entry only in that case (it discards entries when the callback itself
     // threw). Such an outcome is unknown, so fence it before the key is
     // released rather than reporting a definite failure.
-    if (journalMayHaveCommitted(journal)) {
+    // The journal keeps an entry only when the callback completed, so a kept
+    // entry means settlement had begun. `applied` records an observed commit;
+    // its absence does not prove the row did not change.
+    const settlementBegan = journal.entries.length > 0;
+    const applicationObserved = journalMayHaveCommitted(journal.entries);
+    if (settlementBegan || applicationObserved) {
       markAgentWriteOutcomeUnknown(id);
       return { kind: "unknown" };
     }
     throw new Error("the Agent mutation transaction failed", { cause: err });
   }
 
-  // The owned transaction settled. Its journal entry must be this attempt's
-  // committed write, with nothing skipped or superseded.
-  const { basis, delta } = staged;
-  // Test-only: inert unless the fault-injection env opt-in is set and armed;
-  // holds the command after settlement and before the committed read-back, so a
-  // test can commit a competing change in that window and assert the fence.
-  const settledPause = txnPausePoint("agent-admin-mutation-settled");
-  if (settledPause) await settledPause;
-  const entry = soleAgentEntry(journal.entries, table.primaryStore, id);
-  if (entry === null) {
-    markAgentWriteOutcomeUnknown(id);
-    return { kind: "unknown" };
-  }
-
-  // Still under the key: read the committed row independently.
+  // The owned transaction settled. Every step below is covered: any throw
+  // fences the id before this function returns, so no path leaves an applied
+  // write unexplained.
+  const { basis, delta, entry: stagedEntry, operation: stagedOperation } = staged;
   try {
-    committed = await table.get(id, {});
+    // Test-only: inert unless the fault-injection env opt-in is set and armed;
+    // holds the command after settlement and before the committed read-back, so
+    // a test can commit a competing change in that window and assert the fence.
+    const settledPause = txnPausePoint("agent-admin-mutation-settled");
+    if (settledPause) await settledPause;
+
+    // The journal must still hold this attempt's entry: the same object, the
+    // same operation reference, one Agent entry for this strict key.
+    const entry = soleAgentEntry(journal.entries, table.primaryStore, id);
+    if (
+      entry === null ||
+      entry !== stagedEntry ||
+      entry.operation !== stagedOperation ||
+      entry.operation.store !== table.primaryStore
+    ) {
+      markAgentWriteOutcomeUnknown(id);
+      return { kind: "unknown" };
+    }
+
+    // Still under the key: read the committed row independently.
+    const committed = await table.get(id, {});
+    const row = asRow(committed);
+    if (row === null || row.id !== id || !committedShowsFields(row, basis, delta)) {
+      markAgentWriteOutcomeUnknown(id);
+      return { kind: "unknown" };
+    }
+    if (command.op === "promote" && storedAgentKindRefusal(row.kind) !== null) {
+      markAgentWriteOutcomeUnknown(id);
+      return { kind: "unknown" };
+    }
+
+    const stored: Record<string, unknown> =
+      command.op === "status"
+        ? { id, status: row.status, updatedAt: row.updatedAt }
+        : { id, defaultTrustTier: row.defaultTrustTier, updatedAt: row.updatedAt };
+    return { kind: "written", key: entry.operation.key, stored };
   } catch {
     markAgentWriteOutcomeUnknown(id);
     return { kind: "unknown" };
   }
-  const row = asRow(committed);
-  if (row === null || row.id !== id || !committedShowsFields(row, basis, delta)) {
-    markAgentWriteOutcomeUnknown(id);
-    return { kind: "unknown" };
-  }
-  if (command.op === "promote" && storedAgentKindRefusal(row.kind) !== null) {
-    markAgentWriteOutcomeUnknown(id);
-    return { kind: "unknown" };
-  }
-
-  const stored: Record<string, unknown> =
-    command.op === "status"
-      ? { id, status: row.status, updatedAt: row.updatedAt }
-      : { id, defaultTrustTier: row.defaultTrustTier, updatedAt: row.updatedAt };
-  return { kind: "written", key: entry.operation.key, stored };
 }
 
 export class AgentAdminMutation extends Resource {
@@ -435,9 +475,10 @@ export class AgentAdminMutation extends Resource {
     const acquisitionRefusal = lockRefusal(outcome);
     if (acquisitionRefusal !== null) return acquisitionRefusal;
 
-    // Test-only: the key is released here and the transaction is committed; this
-    // pause holds the HTTP response so a test can observe the committed row and
-    // run another command meanwhile (the exclusion matrix arms this).
+    // Test-only: the key is released here; this pause holds the HTTP response so
+    // a test can observe the committed row and run another command meanwhile
+    // (the exclusion matrix arms this). It runs on every path that reached the
+    // lock, refusals and uncertain outcomes included.
     const afterUnlockPause = txnPausePoint("agent-admin-mutation-after-unlock");
     if (afterUnlockPause) await afterUnlockPause;
 

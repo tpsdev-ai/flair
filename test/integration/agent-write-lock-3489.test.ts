@@ -26,6 +26,7 @@ import {
   stopHarper,
   type HarperInstance,
 } from "../helpers/harper-lifecycle";
+import { assertProductionAuth, withProductionAuth } from "../helpers/production-auth";
 
 const MODULE_REL = join("dist", "resources", "zz-test-agent-write-lock-3489.js");
 const PROTECTED_PORTS = new Set([9925, 9926, 19925, 19926]);
@@ -95,8 +96,11 @@ export function markAgentWriteOutcomeUnknown() {}
 
 /**
  * A private copy of the built component. With `freeLock`, the built
- * AgentAdminMutation imports a test-only lock module whose acquisition always
- * succeeds (the negative-control build); nothing else changes.
+ * AgentAdminMutation imports a test-only lock module that acquires nothing and
+ * answers no refusals — acquisition always succeeds and the fence reads clear
+ * (the negative-control build). That module also replaces the fence and
+ * refusal behaviour, so a case run against it proves the exclusion oracle can
+ * fail, nothing about refusal bodies.
  */
 function buildApp(freeLock: boolean): string {
   const dir = mkdtempSync(join(tmpdir(), freeLock ? "flair-3489-2a-free-" : "flair-3489-agent-write-lock-app-"));
@@ -161,6 +165,8 @@ function linkComponentDependencies(dir: string): void {
 
 let harper: HarperInstance | undefined;
 let appDir: string;
+let prodHarper: HarperInstance | undefined;
+let prodAppDir: string | undefined;
 let freeHarper: HarperInstance | undefined;
 let freeAppDir: string | undefined;
 let pauseDir: string;
@@ -293,21 +299,30 @@ beforeAll(async () => {
     serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir },
   });
   assertOwnInstance(harper);
+  prodAppDir = buildApp(false);
+  prodHarper = await startHarper({
+    cwd: prodAppDir,
+    serverEnv: withProductionAuth({ FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir }),
+  });
+  assertOwnInstance(prodHarper);
+  await assertProductionAuth(prodHarper);
   freeHarper = await startHarper({
     cwd: freeAppDir,
     serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: freePauseDir },
   });
   assertOwnInstance(freeHarper);
-}, HARPER_START_BUDGET_MS * 2 + 120_000);
+}, HARPER_START_BUDGET_MS * 3 + 180_000);
 
 afterAll(async () => {
   if (freeHarper) await stopHarper(freeHarper);
+  if (prodHarper) await stopHarper(prodHarper);
   if (harper) await stopHarper(harper);
   if (appDir) rmSync(appDir, { recursive: true, force: true, maxRetries: 4 });
   if (freeAppDir) rmSync(freeAppDir, { recursive: true, force: true, maxRetries: 4 });
+  if (prodAppDir) rmSync(prodAppDir, { recursive: true, force: true, maxRetries: 4 });
   if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
   if (freePauseDir) rmSync(freePauseDir, { recursive: true, force: true });
-}, HARPER_STOP_BUDGET_MS * 2);
+}, HARPER_STOP_BUDGET_MS * 3);
 
 /** Poll for a marker file. */
 async function waitFor(path: string, budgetMs: number): Promise<boolean> {
@@ -346,11 +361,17 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     const point = "agent-key-register";
     writeFileSync(join(pauseDir, `arm.${point}`), "");
     const publicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
+    // A registration rotates a pending row, so the id must already exist.
+    await seedAgent(REGISTER_ID, { kind: "agent", status: "active" });
     // The registration body carries the id as a JSON number; it keys the lock as the string.
     const registration = post(`${main().httpURL}/AgentKeyRegister`, { agentId: Number(REGISTER_ID), publicKey });
     let released = false;
     try {
-      expect(await waitForText(join(pauseDir, `paused.${point}`), 20_000), "registration never paused").not.toBeNull();
+      const outcome = await Promise.race([
+        waitForText(join(pauseDir, `paused.${point}`), 20_000).then((text) => (text === null ? "no pause marker" : "paused")),
+        registration.then((r) => `registration answered ${r.status} ${r.text.slice(0, 200)}`),
+      ]);
+      expect(outcome, `registration did not reach its pause point: ${outcome}`).toBe("paused");
       const during = await run({ probe: [Number(REGISTER_ID), REGISTER_ID, "34890002"] });
       expect(during.probe).toEqual(["busy", "busy", "done"]);
       writeFileSync(join(pauseDir, `go.${point}`), "");
@@ -441,6 +462,99 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
   }, 90_000);
 });
 
+describe("flair#3489 slice 2a — admission under the production authentication block", () => {
+  /** The instance running the production authentication block. */
+  function prod(): HarperInstance {
+    if (!prodHarper) throw new Error("the production-auth instance is not running");
+    return prodHarper;
+  }
+
+  /** One POST with exactly the headers given (no default credential). */
+  async function postWith(headers: Record<string, string>, body: unknown): Promise<{ status: number; body: any }> {
+    const res = await fetch(`${prod().httpURL}/AgentAdminMutation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  }
+
+  test("a credential-less request is refused before the command is read", async () => {
+    await seedAgentAt(prod(), "agent-s2a-anon", { kind: "agent", status: "active" });
+    const response = await postWith({}, { op: "status", id: "agent-s2a-anon", status: "deactivated" });
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({ error: "authentication required" });
+    expect((await storedAgentAt(prod(), "agent-s2a-anon")).status).toBe("active");
+  }, 60_000);
+
+  test("a Bearer token is refused and the command never runs", async () => {
+    const response = await postWith({ Authorization: "Bearer not-a-flair-token" }, { op: "recheck", id: "agent-s2a-anon" });
+    expect(response.status).toBe(401);
+    expect(typeof response.body?.error).toBe("string");
+  }, 60_000);
+
+  test("an addressed POST and a non-object body are refused after admission", async () => {
+    const res = await fetch(`${prod().httpURL}/AgentAdminMutation/agent-s2a-anon`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: adminAuth() },
+      body: JSON.stringify({ op: "status", id: "agent-s2a-anon", status: "deactivated" }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "invalid_agent_command" });
+    const array = await postWith({ Authorization: adminAuth() }, [{ op: "status" }]);
+    expect(array.status).toBe(400);
+    expect(array.body).toEqual({ error: "invalid_agent_command" });
+    const badOp = await postWith({ Authorization: adminAuth() }, { op: "delete", id: "agent-s2a-anon" });
+    expect(badOp.status).toBe(400);
+    const badStatus = await postWith({ Authorization: adminAuth() }, { op: "status", id: "agent-s2a-anon", status: "pending" });
+    expect(badStatus.status).toBe(400);
+    const badTier = await postWith({ Authorization: adminAuth() }, { op: "promote", id: "agent-s2a-anon", defaultTrustTier: "trusted" });
+    expect(badTier.status).toBe(400);
+  }, 60_000);
+});
+
+describe("flair#3489 slice 2a — a competing change at each precommit confirmation", () => {
+  test("a row deleted after the basis read and before the first confirmation answers 409 and is not recreated", async () => {
+    const point = "agent-admin-mutation-after-read";
+    for (const marker of ["claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
+    await seedAgent("agent-s2a-delete", { kind: "agent", status: "active" });
+    writeFileSync(join(pauseDir, `arm.${point}`), "");
+    const held = mutate({ op: "status", id: "agent-s2a-delete", status: "deactivated" });
+    try {
+      expect(await waitFor(join(pauseDir, `paused.${point}`), 20_000), "the command never paused after its basis read").toBe(true);
+      await ops({ operation: "delete", database: "flair", table: "Agent", ids: ["agent-s2a-delete"] });
+    } finally {
+      writeFileSync(join(pauseDir, `go.${point}`), "");
+    }
+    const response = await held;
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe("stored_row_changed");
+    expect(await storedAgent("agent-s2a-delete"), "the deleted row was not recreated").toBeUndefined();
+  }, 90_000);
+
+  test("an unrelated field changed after staging answers 409, keeps the change and rolls back the staged field", async () => {
+    const point = "agent-admin-mutation-after-stage";
+    for (const marker of ["claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
+    await seedAgent("agent-s2a-conflict", { kind: "agent", status: "active", name: "before" });
+    writeFileSync(join(pauseDir, `arm.${point}`), "");
+    const held = mutate({ op: "status", id: "agent-s2a-conflict", status: "deactivated" });
+    try {
+      expect(await waitFor(join(pauseDir, `paused.${point}`), 20_000), "the command never paused after staging").toBe(true);
+      await ops({ operation: "update", database: "flair", table: "Agent", records: [{ id: "agent-s2a-conflict", name: "after" }] });
+    } finally {
+      writeFileSync(join(pauseDir, `go.${point}`), "");
+    }
+    const response = await held;
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe("stored_row_changed");
+    const stored = await storedAgent("agent-s2a-conflict");
+    expect(stored.name, "the competing change is preserved").toBe("after");
+    expect(stored.status, "the staged status was rolled back").toBe("active");
+  }, 90_000);
+});
+
 // ---- exclusion matrix, spec 2.5 -------------------------------------------
 
 type Stage = "after-read" | "before-commit" | "before-verify";
@@ -453,7 +567,10 @@ const STAGE_POINT: Record<Stage, string> = {
 };
 const LOCK_ARRIVED = "agent-lock-arrived";
 const LOCK_ADMITTED = "agent-lock-admitted";
-/** How long the matrix watches for B's admission before releasing A. */
+/**
+ * How long the matrix watches for B's admission, starting at B's arrival. A B
+ * admitted only after this window is not observed as admitted during the hold.
+ */
 const ADMISSION_WINDOW_MS = 800;
 
 type CaseCommand =
@@ -527,9 +644,9 @@ function expectedTier(spec: CaseSpec): unknown {
 /**
  * One exclusion run: A is paused at `stage` holding the key, B's arrival and
  * admission markers are armed only after A pauses, and A is released only after
- * the admission window. The observation records positive evidence for every
- * fixture step, so a missing marker, a timed-out release or a fixture failure
- * cannot read as "excluded".
+ * the admission window. The observation records the fixture steps it saw, so a
+ * missing arrival marker or a timed-out release cannot read as "excluded"; the
+ * window is sampled, not watched to the end of A's hold.
  */
 async function runExclusionCase(h: HarperInstance, dir: string, spec: CaseSpec): Promise<ExclusionObservation> {
   const point = STAGE_POINT[spec.stage];
@@ -675,9 +792,10 @@ describe("flair#3489 slice 2a — the exclusion matrix on the real primaryStore"
 describe("flair#3489 R5 — an ordinary PATCH of the same id during a status command's hold", () => {
   test("the PATCH commits and the command refuses stored_row_changed; slice 3 makes the PATCH wait", async () => {
     // Slice 3 converts the ordinary Agent PATCH to take this same key. Until
-    // then the PATCH does not wait: it commits during the hold, the held
-    // command's committed-basis confirmation sees the change and refuses
-    // 409 stored_row_changed instead of overwriting it.
+    // then the PATCH does not wait: it commits during the hold and the held
+    // command's committed-basis confirmation refuses 409 stored_row_changed
+    // instead of overwriting it. The PATCH body restates the status the row
+    // already has, so the timestamp is its observable change.
     const point = STAGE_POINT["after-read"];
     const id = "agent-s2a-r5-patch";
     await seedAgent(id, { kind: "agent", status: "active" });
@@ -701,7 +819,7 @@ describe("flair#3489 R5 — an ordinary PATCH of the same id during a status com
     const a = await aPending;
     expect(a.status, JSON.stringify(a.body)).toBe(409);
     expect(a.body).toEqual({ error: "stored_row_changed" });
-    expect((await storedAgent(id)).status, "the PATCH's change stands").toBe("active");
+    expect((await storedAgent(id)).status, "the PATCH's status stands").toBe("active");
   }, 45_000);
 });
 

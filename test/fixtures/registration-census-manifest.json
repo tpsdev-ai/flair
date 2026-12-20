@@ -2678,6 +2678,7 @@
       "dist/resources/usage-recording.js": [],
       "dist/resources/version.js": [],
       "dist/resources/write-back.js": [],
+      "dist/resources/write-journal-confirmation.js": [],
       "dist/resources/write-journal-context.js": [],
       "dist/resources/write-journal.js": []
     },
