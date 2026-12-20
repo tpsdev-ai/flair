@@ -22,7 +22,6 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import nacl from "tweetnacl";
 import {
-  HARPER_BIN_DIR_ENV,
   HARPER_START_BUDGET_MS,
   HARPER_STOP_BUDGET_MS,
   startHarper,
@@ -130,7 +129,7 @@ async function waitForText(path: string, ms: number): Promise<string | null> {
 
 /** The harper package this lane runs: the matrix prefix's, else the checkout's. */
 function expectedHarperRoot(): string {
-  const binDir = process.env[HARPER_BIN_DIR_ENV];
+  const binDir = process.env.FLAIR_TEST_HARPER_BIN_DIR;
   return realpathSync(join(binDir ? binDir : resolve("."), "node_modules", "harper"));
 }
 
