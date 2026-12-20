@@ -16,7 +16,7 @@
 import { HTTP_WILDCARD_HOSTS } from "./http-bind.js";
 
 export interface HttpBindProofFinding {
-  /** Why the configured bind cannot prove the endpoint alone, and the default-address backup that follows with no other qualifying listener. */
+  /** Why this bind alone cannot prove the endpoint and why the guard refuses default-address backup without another qualifying listener. */
   message: string;
   /** What to change, by configuration source, and restart. */
   remedy: string;
