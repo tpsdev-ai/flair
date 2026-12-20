@@ -18,6 +18,201 @@ node scripts/changelog-fragments.mjs check    # what CI checks
 version cut. **Do not add entries to this section by hand** — the release step replaces its body,
 so a hand-written entry here is lost.
 
+## [0.65.0] - 2026-12-20
+
+### Added
+
+- **`flair doctor` checks who owns the local HTTP listener.** ([#3367](https://github.com/tpsdev-ai/flair/pull/3367), [#3383](https://github.com/tpsdev-ai/flair/pull/3383))
+  Doctor reports an error if it identifies listeners that can accept the readiness probe at `127.0.0.1` and the verified Harper PID is missing from that list. It warns about shared or unverifiable ownership. After repairs that can change the listener, `--fix` reports the new reading.
+
+- **CI runs executable mutation manifests for integration tests.** ([#3318](https://github.com/tpsdev-ai/flair/pull/3318), [#3364](https://github.com/tpsdev-ai/flair/pull/3364))
+  The runner requires the `integration` profile. It counts overlapping matches for the edit and rejects missing test reports. The test must pass twice, fail with the expected assertion message after the edit and pass after restoration.
+  Before editing, it checks for staged and unstaged changes to tracked files (`E_RESIDUE`). A signal that terminates the mutated test run gives `E_MUTATED_ABNORMAL_EXIT` unless the run timed out.
+
+- **Presence accepts the `waiting` activity.** ([#3393](https://github.com/tpsdev-ai/flair/pull/3393))
+  `flair presence set --activity waiting` and the stdio MCP tool `presence_set` can report a pending wait. The roster shows stale activity as `idle`.
+
+- **`scripts/search-trace-delete.mjs` removes a search trace and records the deletion.** ([#3453](https://github.com/tpsdev-ai/flair/pull/3453))
+  The script checks the journal, removes the switch and validates the trace files before deletion. A normal deletion records `pending` and `completed` in `<dataDir>/search-trace-deletions.jsonl`.
+
+  > **Heads-up:** From the root of a source checkout, run `node scripts/search-trace-delete.mjs <dataDir>`. Restart Flair before enabling another capture after deletion.
+
+- **`scripts/search-trace-recompute.mjs` checks returned search IDs offline.** ([#3409](https://github.com/tpsdev-ai/flair/pull/3409))
+  For eligible `mcp` and `rest` records it compares `returned` with the ordered IDs from the first `filters.limit` entries of `legs.fused` and reports mismatches.
+
+- **An optional search trace records candidate and returned IDs for recall evaluation.** ([#3406](https://github.com/tpsdev-ai/flair/pull/3406), [#3411](https://github.com/tpsdev-ai/flair/pull/3411), [#3413](https://github.com/tpsdev-ai/flair/pull/3413))
+  With `FLAIR_SEARCH_TRACE=1` and an active `<dataDir>/search-trace.on` file, Flair can trace non-admin agent searches. The writer rejects symbolic links at the switch and trace directory. The process user must own the trace directory (`0700`) and the key and output files (`0600`). Output files must have a single link.
+
+  > **Heads-up:** Use a local filesystem. Exclude `search-trace/` from backups and sync. The data directory must not be writable by group or others. Removing the switch stops new captures. A write in progress can finish, and plaintext query files can remain.
+  > The switch expires after 168 hours by default (`FLAIR_SEARCH_TRACE_WINDOW_HOURS`). Touch it to renew the window. Workers check the total size before starting their trace (`FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES`, default 2 GiB). Active workers can exceed the threshold. A worker refused at the threshold needs a restart.
+
+### Changed
+
+- **Federation preserves valid visibility when creating a Memory record.** ([#3315](https://github.com/tpsdev-ai/flair/pull/3315))
+  Missing or null visibility defaults to `shared` for permanent and persistent records and `private` otherwise. Flair skips records with invalid visibility or a merge result that would make an ephemeral record shared.
+
+- **New non-skill memories created through `POST /FeedMemories` default to private for standard, ephemeral or omitted durability.** ([#3306](https://github.com/tpsdev-ai/flair/pull/3306))
+  Permanent and persistent memories default to `shared`.
+
+  > **Heads-up:** For a shared standard feed record, specify `visibility: "shared"`.
+
+- **Local Flair installations now run on Harper 5.4.6.** ([#3436](https://github.com/tpsdev-ai/flair/pull/3436))
+
+  > **Heads-up:** Before a manual local upgrade, run `flair snapshot create` to capture the physical store for rollback. By default, `flair upgrade` snapshots the existing local data directory before changing Harper versions. `flair backup` is a logical export of Agent, Memory and Soul records. Reading data written under Harper 5.4.6 with an earlier Flair release has not been verified.
+
+- **Agent writes reject explicit principal kinds other than `agent` and `human`.** ([#3443](https://github.com/tpsdev-ai/flair/pull/3443))
+  The same rule applies to AgentSeed, federation receipt, `flair principal add`, `flair restore` and identity provisioning through `flair mcp enable`. AgentSeed validates the supplied kind without storing it. Agent PUT and PATCH, AgentSeed, federation receipt and `flair restore --replace` also check the existing principal’s kind.
+
+  > **Heads-up:** `flair import` requires the exported agent kind to be absent or `agent`. To register a human without importing the export, use `flair principal add --kind human -- <id>`.
+
+- **A skill version created under a new ID inherits its predecessor’s valid visibility unless the request specifies `private` or `shared`.** ([#3313](https://github.com/tpsdev-ai/flair/pull/3313))
+  With visibility omitted or `null`, the new row gets the default for its durability if the predecessor lacks a valid value. A same-ID write that omits visibility preserves the stored value or its absence.
+
+### Removed
+
+- **The source checkout no longer includes the deploy script, Harper watchdog or its launchd template.** ([#3387](https://github.com/tpsdev-ai/flair/pull/3387))
+  The removed files are `scripts/deploy.sh`, `scripts/harper-watchdog.sh` and `scripts/ai.tpsdev.flair-watchdog.plist`.
+
+  > **Heads-up:** A watchdog job pointing at the removed script loses its checks, restarts and alerts. For the template’s label in your GUI domain, use `launchctl bootout gui/$(id -u)/ai.tpsdev.flair-watchdog` and remove its plist. Arrange separate monitoring.
+
+### Fixed
+
+- **The Memory schema declares five more fields used by federation sync.** ([#3425](https://github.com/tpsdev-ai/flair/pull/3425))
+  These are `meta`, `kind`, `_originatorInstanceId`, `_syncedFrom` and `_syncedAt`.
+
+- **`flair mcp grant` rollback keeps both key files when the Agent deletion is refused or unconfirmed.** ([#3417](https://github.com/tpsdev-ai/flair/pull/3417))
+  The deletion request specifies both the Agent ID and public key.
+
+- **`flair mcp enable`, `grant`, `revoke` and `token` reject issuers outside the canonical HTTP or HTTPS origin format.** ([#3470](https://github.com/tpsdev-ai/flair/pull/3470))
+  A single trailing slash is accepted. The issuer diagnostic omits user information, paths, queries and fragments.
+
+- **Non-admin agents using TPS-Ed25519 authentication over HTTP or WebSocket require the provisioned `flair-agent` account.** ([#3291](https://github.com/tpsdev-ai/flair/pull/3291))
+  If the account check fails, Flair returns HTTP 503 `agent_account_unavailable` or refuses the WebSocket connection.
+
+- **`flair export --include-key` normalizes Ed25519 private keys to base64-encoded 32-byte seeds.** ([#3345](https://github.com/tpsdev-ai/flair/pull/3345))
+  It skips empty key files. `flair import` checks exported keys before creating the keys directory and validates existing private keys before use.
+
+- **AgentSeed sets starter memory visibility according to durability.** ([#3288](https://github.com/tpsdev-ai/flair/pull/3288))
+  Permanent and persistent memories are shared. Standard and ephemeral memories are private. Omitted durability defaults to `persistent`.
+
+- **The sidecar publisher and the CLI’s daemon-state evidence reader reject non-regular or oversized `hdb.pid` files.** ([#3381](https://github.com/tpsdev-ai/flair/pull/3381))
+  These reads accept up to 32 bytes and require a decimal PID from 1 to 2147483647 after trimming whitespace. Neither waits for a FIFO writer. The separate PID checks in `flair doctor` can still block on a FIFO.
+
+- **Direct `flair start` launches discard inherited `HARPER_DEFAULT_CONFIG`, `HARPER_CONFIG` and `HARPER_SET_CONFIG` regardless of case.** ([#3399](https://github.com/tpsdev-ai/flair/pull/3399))
+
+- **Flair checks the process start time and `hdb.pid` before publishing `flair-daemon.json`.** ([#3371](https://github.com/tpsdev-ai/flair/pull/3371), [#3382](https://github.com/tpsdev-ai/flair/pull/3382), [#3385](https://github.com/tpsdev-ai/flair/pull/3385))
+  The CLI and the Harper process use the same checks. They refuse a symlink at the normalized data directory or a directory writable by group or others. The Harper process can publish its identity before HTTP readiness.
+
+- **`flair doctor --fix` can move misplaced `npm:` entries for pi-flair from `extensions` to `packages` in pi’s user settings.** ([#3348](https://github.com/tpsdev-ai/flair/pull/3348), [#3429](https://github.com/tpsdev-ai/flair/pull/3429))
+  Doctor reports unreadable settings and gives a manual remedy for misplaced project entries. Manual wiring messages escape line breaks in the path and error.
+
+- **The `flair doctor` PID cross-check warns on read errors or invalid values in `hdb.pid` and continues.** ([#3374](https://github.com/tpsdev-ai/flair/pull/3374), [#3369](https://github.com/tpsdev-ai/flair/pull/3369), [#3375](https://github.com/tpsdev-ai/flair/pull/3375))
+  The PID checks accept decimal values from 1 to 2147483647. The stale-PID check treats `ESRCH` as a missing process. For other probe errors, `--fix` leaves the file in place and shows how to check the process.
+
+- **Memory `PATCH` and `PUT` default ephemeral rows to private when neither the request nor the stored row specifies visibility.** ([#3295](https://github.com/tpsdev-ai/flair/pull/3295))
+  A `PATCH` that creates a row stores its ID. The visibility backfill uses the primary key, including for rows without a stored `id` field.
+
+- **`GET /FederationPeers` returns HTTP 503 `peers_unreadable` if the Peer table read fails.** ([#3322](https://github.com/tpsdev-ai/flair/pull/3322))
+  An empty table returns `{"peers": []}`. On a failed read, `flair federation prune` exits unsuccessfully, `flair federation sync status` reports unknown last contact and `flair doctor` warns that the peer count is unverified.
+
+- **`/HealthDetail` computes Memory statistics in one pass without requesting embeddings.** ([#3392](https://github.com/tpsdev-ai/flair/pull/3392))
+  It skips invalid timestamps when determining the latest write.
+
+- **Startup fails when other processes hold the HTTP listener and this instance’s known Harper PID is absent.** ([#3347](https://github.com/tpsdev-ai/flair/pull/3347))
+  The check uses the address probed for readiness. With a known PID and a readable listener table, startup also fails if the port has no socket and a TCP probe is refused. An inconclusive owner check prints a warning and lets startup continue.
+
+- **On POSIX, `flair keys prune --apply` checks the keys directory and its parents before moving files.** ([#3417](https://github.com/tpsdev-ai/flair/pull/3417))
+  It refuses a symlink at the keys directory, a directory owned by someone else or one writable by group or others. Parents on the resolved path must belong to the current user or root and need the sticky bit if writable by group or others.
+
+- **Flair distinguishes an incomplete credential check from a rejected credential during launchd installation and repair.** ([#3349](https://github.com/tpsdev-ai/flair/pull/3349))
+
+- **The listener-table readers `readTcpListenerPids` and `readTcpListenerSockets` distinguish `lsof` failures from an empty result.** ([#3380](https://github.com/tpsdev-ai/flair/pull/3380))
+  Exit code 1 means no matching listener when both output streams are empty. Other failures are reported as unavailable.
+
+- **On macOS, Flair reads and interprets process start times in UTC.** ([#3372](https://github.com/tpsdev-ai/flair/pull/3372))
+
+- **`flair mcp enable` skips identity provider prompts for an unsupported `--principal-kind`.** ([#3460](https://github.com/tpsdev-ai/flair/pull/3460))
+
+- **`flair mcp grant` and `flair mcp revoke` replace the client manifest atomically.** ([#3328](https://github.com/tpsdev-ai/flair/pull/3328))
+  A partial write leaves the previous `mcp-clients.json` intact.
+
+- **Memory rejects writes, deletes and `supersedes` references that address a declared attribute.** ([#3441](https://github.com/tpsdev-ai/flair/pull/3441))
+
+- **An array `PUT /Memory/` returns the status and body of a refused element.** ([#3459](https://github.com/tpsdev-ai/flair/pull/3459))
+  Other elements may already have been written.
+
+- **Flair attempts to undo partial writes from a dropped non-skill Memory deletion before logging diagnostics.** ([#3311](https://github.com/tpsdev-ai/flair/pull/3311), [#3404](https://github.com/tpsdev-ai/flair/pull/3404))
+  If cleanup fails, the delete returns HTTP 500 `delete_compensation_failed`. After successful cleanup, Flair tries to log the row ID, attempt number and version information. If no attempts remain, it returns HTTP 409 `delete_not_applied`.
+
+- **A Memory `PATCH` that creates a row defaults visibility according to durability.** ([#3298](https://github.com/tpsdev-ai/flair/pull/3298))
+  Permanent and persistent rows default to `shared`. Standard, ephemeral and unspecified durability default to `private`.
+
+- **A verified Memory `PATCH` passes the stored row to the lexical index hook before returning.** ([#3304](https://github.com/tpsdev-ai/flair/pull/3304))
+
+- **Memory `PATCH` returns HTTP 400 `body_must_be_object` for a non-object body after acquiring the write lock.** ([#3301](https://github.com/tpsdev-ai/flair/pull/3301))
+  Failure to acquire the lock returns HTTP 503.
+
+- **`flair federation reachability` and `flair federation prune` report an HTTP status or error type for failed peer reads.** ([#3349](https://github.com/tpsdev-ai/flair/pull/3349))
+
+- **pi-flair and stdio MCP report `field_refused` for HTTP 403 responses from the authority guard.** ([#3442](https://github.com/tpsdev-ai/flair/pull/3442), [#3431](https://github.com/tpsdev-ai/flair/pull/3431))
+  The message names the server-managed field.
+
+- **The stdio MCP `memory_update` tool omits promotion and write-back fields when preserving history.** ([#3431](https://github.com/tpsdev-ai/flair/pull/3431))
+  This also applies to `memory.update(id, content, { preserveHistory: true })` in `@tpsdev-ai/flair-client`. New skill versions stored under a new ID do not inherit these fields.
+
+- **Principal promotion, addition, key rotation and pending key registration reject unsupported stored principal kinds.** ([#3458](https://github.com/tpsdev-ai/flair/pull/3458))
+  `flair principal promote`, `flair principal add` and `flair agent rotate-key` accept `agent`, `human` or an absent kind. For otherwise eligible pending keys, `POST /AgentKeyRegister` returns HTTP 403 for an unsupported stored kind.
+
+- **Single-row Memory reindexing returns HTTP 409 `stored_row_changed` if a pre-commit check detects a changed or missing row.** ([#3478](https://github.com/tpsdev-ai/flair/pull/3478))
+  Both checks include `meta` and `metadata`. Changes after the final check are outside this protection.
+
+- **Single-row Memory reindexing rejects `null` for an absent `meta` or `metadata` field.** ([#3455](https://github.com/tpsdev-ai/flair/pull/3455))
+  An otherwise valid administrator `PUT /Memory/<id>` with `_reindex: true` returns HTTP 409 `reindex_would_change_row` in this case.
+
+- **In merge mode, `flair restore` skips a principal’s Soul and Memory rows after an Agent PUT returns HTTP 400 or 403.** ([#3474](https://github.com/tpsdev-ai/flair/pull/3474))
+  The skip covers writes and verification reads with a matching `agentId`. Restore records the refusal as a failure.
+
+- **`flair init` limits skill seed retries and their preflight reads to the remaining write budget.** ([#3094](https://github.com/tpsdev-ai/flair/pull/3094))
+  On retry after `memory_provider_timeout`, it skips rewriting an already current `using-flair` skill.
+
+- **`flair snapshot create` and pre-upgrade snapshots exclude `search-trace` and `search-trace.on` at the data directory root, regardless of case.** ([#3408](https://github.com/tpsdev-ai/flair/pull/3408))
+
+- **On POSIX, `flair status` checks local key permissions across loopback addresses and localhost names.** ([#3410](https://github.com/tpsdev-ai/flair/pull/3410))
+  This includes IPv4-mapped loopback addresses. `flair status` and `flair doctor` escape unsafe characters in terminal warnings about key file permissions.
+
+- **`flair principal promote` and `flair agent rotate-key` refuse missing targets and unexpected Agent lookup results.** ([#3472](https://github.com/tpsdev-ai/flair/pull/3472))
+  The lookup rejects redirects, non-success responses and malformed row lists. An empty array means the target is absent. A match requires a one-row array with the requested ID.
+
+- **The local Harper test launcher checks HTTP listener ownership and waits for Flair’s schema and routes.** ([#3325](https://github.com/tpsdev-ai/flair/pull/3325), [#3404](https://github.com/tpsdev-ai/flair/pull/3404))
+  It retries detected port collisions with fresh ports while attempts remain. Test shutdown limits the wait for log archiving.
+
+- **Startup readiness polling does not follow HTTP redirects.** ([#3361](https://github.com/tpsdev-ai/flair/pull/3361))
+  Pre-request waits, HTTP requests and polling delays use the remaining time before the startup deadline.
+
+### Security
+
+- **Flair’s principal policy refuses `surface` principals and unrecognized stored kinds.** ([#3426](https://github.com/tpsdev-ai/flair/pull/3426))
+  It accepts `human` and `agent` and treats an omitted kind as `agent`.
+
+- **The lockfile resolves css-what 8.1.0.** ([#3346](https://github.com/tpsdev-ai/flair/pull/3346))
+
+- **Signed Memory and Soul feeds over SSE and WebSocket require continued authorization.** ([#3439](https://github.com/tpsdev-ai/flair/pull/3439))
+  Subscribers need an active, eligible principal and, for administrator feeds, administrator privileges. Feeds admitted under `flair-agent` require that account to remain provisioned.
+
+- **The lockfile resolves protobufjs 7.6.6.** ([#3346](https://github.com/tpsdev-ai/flair/pull/3346))
+
+- **Local `/Health` readiness polling sends no credentials.** ([#3342](https://github.com/tpsdev-ai/flair/pull/3342))
+
+- **Flair pins semver 7.8.6 for its own copy**, outside the moderate range-parsing advisory
+  GHSA-rfgr-cjwv-66j6 (semver >=7.0.0 <7.8.6). ([#3412](https://github.com/tpsdev-ai/flair/pull/3412))
+
+  > **Heads-up:** Harper 5.4.6 ships semver 7.8.5 inside its own package, so an install of Flair keeps that
+  > copy alongside Flair's own 7.8.6. Flair's npm audit exception for it expires 2027-01-16.
+
+- **Flair disables Harper’s thread debugger by default in new local launch configurations and the launchd launcher.** ([#3340](https://github.com/tpsdev-ai/flair/pull/3340), [#3344](https://github.com/tpsdev-ai/flair/pull/3344))
+
+  > **Heads-up:** `flair doctor` flags saved `threads.debug: true` settings. `--fix` can disable the debugger in supported configurations. A restart applies the saved change unless launch settings override it.
+
 ## [0.64.0] - 2026-12-07
 
 ### Added

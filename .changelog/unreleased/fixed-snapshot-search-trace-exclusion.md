@@ -1,1 +1,0 @@
-- **`flair snapshot create` and pre-upgrade snapshots exclude `search-trace` and `search-trace.on` at the data directory root, regardless of case.** ([#3408](https://github.com/tpsdev-ai/flair/pull/3408))

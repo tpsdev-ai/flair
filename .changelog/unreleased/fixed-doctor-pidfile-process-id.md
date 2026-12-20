@@ -1,2 +1,0 @@
-- **The `flair doctor` PID cross-check warns on read errors or invalid values in `hdb.pid` and continues.** ([#3374](https://github.com/tpsdev-ai/flair/pull/3374), [#3369](https://github.com/tpsdev-ai/flair/pull/3369), [#3375](https://github.com/tpsdev-ai/flair/pull/3375))
-  The PID checks accept decimal values from 1 to 2147483647. The stale-PID check treats `ESRCH` as a missing process. For other probe errors, `--fix` leaves the file in place and shows how to check the process.

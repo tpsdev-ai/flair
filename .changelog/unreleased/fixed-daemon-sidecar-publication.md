@@ -1,2 +1,0 @@
-- **Flair checks the process start time and `hdb.pid` before publishing `flair-daemon.json`.** ([#3371](https://github.com/tpsdev-ai/flair/pull/3371), [#3382](https://github.com/tpsdev-ai/flair/pull/3382), [#3385](https://github.com/tpsdev-ai/flair/pull/3385))
-  The CLI and the Harper process use the same checks. They refuse a symlink at the normalized data directory or a directory writable by group or others. The Harper process can publish its identity before HTTP readiness.

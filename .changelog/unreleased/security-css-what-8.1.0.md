@@ -1,1 +1,0 @@
-- **The lockfile resolves css-what 8.1.0.** ([#3346](https://github.com/tpsdev-ai/flair/pull/3346))

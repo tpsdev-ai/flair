@@ -1,1 +1,0 @@
-- **The lockfile resolves protobufjs 7.6.6.** ([#3346](https://github.com/tpsdev-ai/flair/pull/3346))
