@@ -101,7 +101,8 @@ export class AgentWriteLock3489 extends Resource {
 `;
 
 /** A test-only build of the lock module: acquisition always succeeds, so a
- *  second writer enters during the first's hold. Everything else is inert. */
+ *  second writer enters during the first's hold. It still runs the lane's pause
+ *  markers; everything else is inert. */
 const FREE_LOCK_SRC = `
 import { txnPausePoint } from "./txn-pause-point.js";
 export async function withAgentWriteLock(store, id, fn) {
@@ -418,7 +419,8 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     const point = "agent-key-register";
     writeFileSync(join(pauseDir, `arm.${point}`), "");
     const publicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
-    // A registration rotates a pending row, so the id must already exist.
+    // Registration supplies the row's pending key, and rotates it only when the
+    // row already exists.
     await seedAgent(REGISTER_ID, { kind: "agent", status: "active" });
     // The registration body carries the id as a JSON number; it keys the lock as the string.
     const registration = post(`${main().httpURL}/AgentKeyRegister`, { agentId: Number(REGISTER_ID), publicKey });
@@ -460,8 +462,9 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     expect(result.body.skipped_hashes).toEqual([]);
     expect(result.body.stored.id).toBe("agent-s2a-status");
     expect(result.body.stored.status).toBe("deactivated");
-    expect(typeof result.body.stored.updatedAt).toBe("string");
-    expect((await storedAgent("agent-s2a-status")).status).toBe("deactivated");
+    const stored = await storedAgent("agent-s2a-status");
+    expect(result.body.stored.updatedAt, "the returned timestamp is the stored one").toBe(stored.updatedAt);
+    expect(stored.status).toBe("deactivated");
   }, 60_000);
 
   test("promotion stores the requested tier", async () => {
@@ -474,10 +477,11 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
 
   test("promotion of a surface principal is refused and writes nothing", async () => {
     await seedAgent("agent-s2a-surface", { kind: "surface", status: "active" });
+    const before = await storedAgent("agent-s2a-surface");
     const result = await mutate({ op: "promote", id: "agent-s2a-surface", defaultTrustTier: "endorsed" });
     expect(result.status).toBe(403);
     expect(result.body).toEqual({ error: "surface_principal_dormant" });
-    expect((await storedAgent("agent-s2a-surface")).defaultTrustTier).toBeUndefined();
+    expect(await storedAgent("agent-s2a-surface"), "the whole surface row is unchanged").toEqual(before);
   }, 60_000);
 
   test("a missing id is agent_not_found, and a numeric id is invalid", async () => {
@@ -487,6 +491,9 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     const numeric = await mutate({ op: "recheck", id: 123 });
     expect(numeric.status).toBe(400);
     expect(numeric.body).toEqual({ error: "invalid_agent_id" });
+    const omitted = await mutate({ op: "recheck" });
+    expect(omitted.status, "an omitted id is a command error, not an absent row").toBe(400);
+    expect(omitted.body).toEqual({ error: "invalid_agent_id" });
   }, 60_000);
 
   test("an unconfirmed committed write fences the id until recheck clears it", async () => {
@@ -638,8 +645,9 @@ const STAGE_POINT: Record<Stage, string> = {
 const LOCK_ARRIVED = "agent-lock-arrived";
 const LOCK_ADMITTED = "agent-lock-admitted";
 /**
- * How long the matrix watches for B's admission, starting at B's arrival. A B
- * admitted only after this window is not observed as admitted during the hold.
+ * How long the matrix watches for B's admission, starting when B's arrival
+ * marker is released. A B admitted only after this window is not observed as
+ * admitted during the hold.
  */
 const ADMISSION_WINDOW_MS = 800;
 
@@ -715,8 +723,9 @@ function expectedTier(spec: CaseSpec): unknown {
  * One exclusion run: A is paused at `stage` holding the key, B's arrival and
  * admission markers are armed only after A pauses, and A is released only after
  * the admission window. The observation records the fixture steps it saw, so a
- * missing arrival marker or a timed-out release cannot read as "excluded"; the
- * window is sampled, not watched to the end of A's hold.
+ * missing arrival marker or a timed-out release cannot read as "excluded". The
+ * window is sampled, not watched to the end of A's hold, and only the arrival
+ * marker's release is read back.
  */
 async function runExclusionCase(h: HarperInstance, dir: string, spec: CaseSpec): Promise<ExclusionObservation> {
   const point = STAGE_POINT[spec.stage];
@@ -760,7 +769,8 @@ async function runExclusionCase(h: HarperInstance, dir: string, spec: CaseSpec):
   };
 }
 
-/** The exclusion assertion: true only when B did not enter during A's hold. */
+/** The exclusion assertion: true only when B did not enter during A's hold. The
+ *  surviving fields show the final row; they do not observe B's basis. */
 function assertExclusion(obs: ExclusionObservation, spec: CaseSpec): void {
   expect(obs.aPaused, "fixture: A never paused").toBe(true);
   expect(obs.aPauseMarker.length > 0, "fixture: A's pause marker is empty").toBe(true);

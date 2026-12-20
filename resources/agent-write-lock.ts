@@ -101,8 +101,9 @@ export function agentWriteOutcomeUnknown(id: string | number): boolean {
 }
 
 /**
- * Clear the marker for `id`. Only the administrator `recheck` command calls
- * this, after a strict-id read under the lock that found the row consistent.
+ * Clear the marker for `id`. Its one production caller is the administrator
+ * `recheck` command, after a read under the lock of an object whose `id` is the
+ * requested id; that read establishes nothing wider about the row.
  */
 export function clearAgentWriteOutcomeFence(id: string | number): void {
   outcomeUnknown.delete(String(id));

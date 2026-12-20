@@ -5,7 +5,9 @@
  *
  * The fake table invokes a staged write's `commit` while staging it; both
  * Harper table versions inspected defer that commit until the transaction
- * commits. The fake also ignores the read context it is handed. Each case
+ * commits. The fake also ignores the read context it is handed. A case whose
+ * staged evidence is malformed aborts after the staged write is handed to the
+ * journal, before settlement. Each case
  * substitutes the host transaction that `withOwnedTransaction` reaches through
  * `globalThis.transaction`, so the real journal, the real lock and the real
  * handler run. The fence is recorded inside `store.unlock()`, so every case

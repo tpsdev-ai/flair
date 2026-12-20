@@ -2,13 +2,14 @@
  * flair#3489 slice 2a: the facts the new command resource depends on that a
  * pure test can pin without Harper.
  *
- * 1. R2: the presence-only credential check is safe only while the shipped
- *    config.yaml keeps `authentication.authorizeLocal: false`. The file is
- *    parsed here with js-yaml; Harper 5.4.6's component loader uses `yaml`, so
- *    this pins the shipped value, not the loader's parse.
- * 2. The journal confirmation predicate and outcome fence clearing. These
- *    exercise the marker functions only; the real-Harper integration file
- *    establishes the HTTP `fence_cleared` answer and the fenced refusals.
+ * 1. R2: the presence-only credential check depends on the shipped config.yaml
+ *    keeping `authentication.authorizeLocal: false`. The file is parsed here
+ *    with js-yaml; Harper's component loader parses it with `yaml`, so this pins
+ *    the shipped value, not the loader's parse.
+ * 2. The journal confirmation predicate, the admission predicate and the
+ *    outcome-fence markers. These exercise those functions only; the real-Harper
+ *    integration file establishes the HTTP `fence_cleared: true` answer and the
+ *    fenced refusals.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";

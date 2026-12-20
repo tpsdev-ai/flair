@@ -6,31 +6,31 @@
  * (resources/agent-write-lock.ts) instead of the operations API's unserialized
  * table write; that serialization covers this resource's writes, not every
  * Agent writer. A standalone CUSTOM Resource (like resources/AgentKeyRegister.ts):
- * `allowCreate()` is permissive and the handler decides, so a verified
- * non-administrator gets an explicit 403 and an anonymous caller a 401 rather
- * than Harper's generic denial; an upstream principal-policy refusal is
- * returned as-is.
+ * `allowCreate()` is permissive and the handler decides, so credential
+ * evidence, an upstream principal-policy refusal and the resolver's verdict
+ * decide the answer: a verified non-administrator gets 403, an anonymous
+ * caller 401, and a policy refusal is returned as-is.
  *
  * Commands are closed JSON objects; exactly one op per request:
  *   {"op":"status","id":"alice","status":"deactivated"}    — lifecycle
  *   {"op":"promote","id":"alice","defaultTrustTier":"endorsed"} — trust tier
  *   {"op":"recheck","id":"alice"}                          — clear the fence
  *
- * `recheck` writes nothing: it reads the row and clears an outcome-unknown
- * fence (R4), which is otherwise permanent, through recheck. The fence lives in
- * one worker's memory (resources/agent-write-lock.ts).
+ * `recheck` writes no Agent row: it reads the row under the lock and clears an
+ * outcome-unknown fence (R4), a marker in one worker's memory
+ * (resources/agent-write-lock.ts); signed authentication may record a replay
+ * nonce. An ordinary refusal carries `error` alone, an unknown outcome carries
+ * `error` and `remedy`, and a principal-policy refusal carries `error` and
+ * `message`, plus `Retry-After` when its read failed.
  *
  * ADMISSION DEPENDENCY (flair#3489 R2): the credential-evidence check is
  * presence-only, and the super_user branch trusts
- * `user.role.permission.super_user` whenever a credential header is present
- * (resources/agent-auth.ts). A request with no credential header is refused
- * here before that resolution, with or without ambient loopback elevation.
- * The presence-only check is safe only while config.yaml keeps
- * `authentication.authorizeLocal: false`: with it true, any credential-shaped
- * header can pair with ambient elevation, and a Basic user outside the
- * admitted paths reaches the anonymous handling. A unit test parses the
- * shipped config.yaml and fails if `authentication.authorizeLocal` is not
- * `false`.
+ * `user.role.permission.super_user` only when a credential header is present
+ * (resources/agent-auth.ts); Harper's authorization-header branch runs ahead of
+ * its ambient local elevation in both inspected versions. A request with no
+ * credential header is refused here before that resolution. The check holds
+ * only while config.yaml keeps `authentication.authorizeLocal: false`; a unit
+ * test parses the shipped config.yaml and fails if the value is not `false`.
  */
 import { Resource, databases } from "harper";
 import { resolveAgentAuth } from "./agent-auth.js";
@@ -120,9 +120,8 @@ function readHeader(reqLike: any, name: string): string {
 
 /**
  * The URL-bound target id (`getId()`), or null when the request has none. A
- * `getId()` that throws lands here too, so this decides only whether an
- * addressed POST is refused as a collection command; it is not evidence that
- * the request was unaddressed.
+ * throwing `getId()` leaves the request's addressing unknown, so a null here
+ * decides only whether an addressed POST is refused as a collection command.
  */
 function urlBoundId(resource: any): string | number | null {
   try {
@@ -180,8 +179,9 @@ function snapshotCommandInput(data: any): any {
  * here, before anything is awaited.
  *
  * Order follows resources/AgentKeyRegister.ts:116-124: unsafe wire value, the
- * shared id rule, then an explicit string check — the rule also accepts a safe
- * integer, which would otherwise be coerced.
+ * shared id rule, then an explicit string check. The rule also accepts a safe
+ * integer, which Agent registration converts to a string before storing; the
+ * string check keeps a numeric wire value from being coerced here.
  */
 function parseCommand(data: any): ParsedCommand | Response {
   if (data == null || typeof data !== "object" || data instanceof Response || Array.isArray(data)) {
@@ -270,12 +270,13 @@ async function confirmBasis(table: any, id: string, basis: Record<string, any>):
 /**
  * Run one status/promote command while the Agent lock is held (2.2).
  *
- * The basis is read and classified in one owned transaction, confirmed before
- * the one staged write, confirmed again after it, and required to be this
- * attempt's own applied journal entry; the committed row is read back after
- * settlement. A pre-staging mismatch refuses `stored_row_changed` with nothing
- * written. Once a commit may have started and the effect cannot be confirmed,
- * the outcome-unknown fence is set before this function returns.
+ * The basis is the row as read and classified in one owned transaction, then
+ * confirmed before the one staged write and again after it; the journal entry
+ * describes that write, so retained evidence does not establish durable
+ * application. The committed row is read back after valid settlement evidence.
+ * A pre-staging mismatch refuses `stored_row_changed` with nothing written.
+ * Once the callback has reached its last statement, any unresolved exception
+ * fences the id before this function returns.
  */
 async function executeHeld(
   table: any,
@@ -344,8 +345,9 @@ async function executeHeld(
         // The basis must still be the committed row immediately before staging.
         await confirmBasis(table, id, freshBasis);
         assertHeld(signal);
-        // Test-only: holds the command between the last confirmation and its one
-        // staged write (the exclusion matrix arms this).
+        // Test-only: holds the command between the first confirmation and its one
+        // staged write; a further confirmation follows the write (the exclusion
+        // matrix arms this).
         const beforeCommitPause = txnPausePoint("agent-admin-mutation-before-commit");
         if (beforeCommitPause) await beforeCommitPause;
         await table.update(id, stagedFields, c);
@@ -492,8 +494,8 @@ export class AgentAdminMutation extends Resource {
 
     // Test-only: the key is released here; this pause holds the HTTP response so
     // a test can observe the committed row and run another command meanwhile
-    // (the exclusion matrix arms this). It runs on every path that reached the
-    // lock, refusals and uncertain outcomes included.
+    // (the exclusion matrix arms this). It runs for every completed lock
+    // callback, excluding acquisition refusals and callbacks that threw.
     const afterUnlockPause = txnPausePoint("agent-admin-mutation-after-unlock");
     if (afterUnlockPause) await afterUnlockPause;
 
