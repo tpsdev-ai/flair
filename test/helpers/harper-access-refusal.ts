@@ -64,11 +64,11 @@ export const harperLoginRefusal = (path: string): string =>
  *     `publish` a create action, so the check above calls allowCreate for a new
  *     row (dist/resources/Resource.js:835-874) and a false result throws
  *     AccessViolation before the resource method runs.
- *   - dist/server/mqtt.js:173, 195 and 711-750: for an MQTT 5 client, a thrown
- *     401/403 error answers the QoS 1 PUBLISH with PUBACK reason code 0x87 (Not
- *     authorized). The test client leaves problem information enabled and sets
- *     no Maximum Packet Size, so the PUBACK includes the AccessViolation
- *     message bounded by `boundedReasonString`.
+ *   - dist/server/mqtt.js:173, 195 and 711-750: an `AccessViolation` whose
+ *     `statusCode` is 401 or 403 answers the MQTT 5 QoS 1 PUBLISH with PUBACK
+ *     reason code `0x87` (Not authorized). The test client leaves problem
+ *     information enabled and sets no Maximum Packet Size, so the PUBACK
+ *     includes the AccessViolation message bounded by `boundedReasonString`.
  *
  * Server-sent events, harper 5.3.6:
  *   - dist/server/REST.js:189-190: when the parsed Accept value equals
