@@ -6,12 +6,13 @@
  * harper package, a version other than `FLAIR_TEST_EXPECT_HARPER_VERSION`, and
  * external-server mode as captured when the module loaded; and with a relative
  * install root it spawns the binary it checked, not one resolved under the
- * component dir. No real Harper is spawned: the refusals happen before the
- * install spawn, and the relative-root case runs a fake binary that exits there.
+ * component dir, at install and at run. No real Harper is spawned: the
+ * refusals happen before the install spawn, and the relative-root case runs a
+ * fake binary that records each spawn and exits at run.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -34,8 +35,18 @@ function installRoot(name: string, version: string, opts: { pkgName?: string; bi
   return dir;
 }
 
-/** A fake harper binary that prints its own package version and fails, so startHarper stops at install. */
-const REPORTING_BIN = 'console.log("FAKE-HARPER " + require("../../package.json").version); process.exit(7);\n';
+/**
+ * A fake harper binary that appends its verb to `calls.log` in its own install
+ * root, then succeeds at `install` and exits 7 at `run`, so startHarper makes
+ * both spawns and stops at startup.
+ */
+const RECORDING_BIN = [
+  'const { appendFileSync } = require("node:fs");',
+  'const { join } = require("node:path");',
+  'appendFileSync(join(__dirname, "..", "..", "..", "..", "calls.log"), process.argv[2] + "\\n");',
+  'process.exit(process.argv[2] === "install" ? 0 : 7);',
+  "",
+].join("\n");
 
 const binOf = (dir: string) => join(dir, "node_modules", "harper", "dist", "bin", "harper.js");
 const LIFECYCLE = join(import.meta.dir, "..", "helpers", "harper-lifecycle.ts");
@@ -122,13 +133,13 @@ describe("startHarper wiring", () => {
     }
   }, 30_000);
 
-  test("spawns the binary it validated when the install root is relative and the component dir holds another harper", () => {
+  test("both spawns run the binary it validated when the install root is relative and the component dir holds another harper", () => {
     // The parent process runs in `parent` (harper 5.4.6); the component dir
     // holds harper 5.3.6. FLAIR_TEST_HARPER_BIN_DIR="." is relative, so a path
-    // checked in the parent and resolved again under the spawn's cwd would
+    // checked in the parent and resolved again under the spawns' cwd would
     // validate 5.4.6 and run 5.3.6.
-    const parent = installRoot("relative-parent", "5.4.6", { binSource: REPORTING_BIN });
-    const component = installRoot("relative-component", "5.3.6", { binSource: REPORTING_BIN });
+    const parent = installRoot("relative-parent", "5.4.6", { binSource: RECORDING_BIN });
+    const component = installRoot("relative-component", "5.3.6", { binSource: RECORDING_BIN });
     const script = join(root, "relative-root-probe.mjs");
     writeFileSync(script, [
       "const { startHarper } = await import(process.argv[2]);",
@@ -140,9 +151,9 @@ describe("startHarper wiring", () => {
     delete env.HARPER_HTTP_URL;
     const result = spawnSync(process.execPath, [script, LIFECYCLE, component], { cwd: parent, encoding: "utf8", timeout: 30_000, env });
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("Harper install exited 7");
-    expect(result.stdout).toContain("FAKE-HARPER 5.4.6");
-    expect(result.stdout).not.toContain("FAKE-HARPER 5.3.6");
+    expect(result.stdout).toContain("REFUSED Harper exited during startup (code=7");
+    expect(readFileSync(join(parent, "calls.log"), "utf8")).toBe("install\nrun\n");
+    expect(existsSync(join(component, "calls.log"))).toBe(false);
   }, 40_000);
 
   test("refuses external-server mode set at import even after the env var is deleted", () => {
