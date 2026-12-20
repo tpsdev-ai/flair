@@ -319,7 +319,7 @@ describe("flair#2126 — agent add does not claim a registration it did not stor
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
     const child = spawnCli(
       ["agent", "add", id, "--ops-target", baseUrl, "--admin-pass", "throwaway-admin-pass-not-a-secret", "--keys-dir", keysDir],
-      { env: { ...env, HOME: tmpHome }, cwd: tmpHome, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, preload },
+      { env: { ...env, HOME: tmpHome }, cwd: tmpHome, timeout: 30_000, preload },
     );
     const out: Buffer[] = [];
     const err: Buffer[] = [];
