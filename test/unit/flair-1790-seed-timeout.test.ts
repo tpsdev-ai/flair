@@ -408,6 +408,23 @@ describe("flair#2084 — a duplicate or an unconfirmed insert success requires t
     })));
   });
 
+  // A duplicate requires the stored-row read: HTTP 409 with any body, and
+  // another unsuccessful status whose body carries a recognized duplicate
+  // marker. (HTTP 401 takes precedence over a marker: the auth error case
+  // above.) Each read here answers the existing surface row.
+  const duplicateInserts = [
+    { name: "HTTP 409 with an empty body", insert: () => new Response("", { status: 409 }) },
+    { name: "HTTP 400 naming a duplicate", insert: () => new Response('{"error":"duplicate key value"}', { status: 400 }) },
+    { name: "HTTP 500 saying the record already exists", insert: () => new Response('{"error":"record already exists"}', { status: 500 }) },
+  ];
+  for (const { name, insert } of duplicateInserts) {
+    test(`ops-seed:duplicate-requires-stored-read (${name})`, async () => {
+      const s = seedWith(insert, surfaceRow);
+      expect(await messageOf(s.run)).toContain(refusal);
+      expect(s.ops).toEqual(["insert", "search_by_id"]);
+    });
+  }
+
   test("ops-seed:reject-wrong-stored-id", async () => {
     const s = seedWith(
       () => new Response('{"error":"duplicate"}', { status: 409 }),
