@@ -1,1 +1,1 @@
-- **`flair mcp enable` checks the principal kind before it prompts.** It skips the IdP client id, secret and login prompts for an unsupported `--principal-kind`. When earlier option checks pass, ordinary enable runs reach the existing principal-kind refusal, including its JSON output with `--json`.
+- **`flair mcp enable` skips identity provider prompts for an unsupported `--principal-kind`.** ([#3460](https://github.com/tpsdev-ai/flair/pull/3460))

@@ -66,6 +66,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -117,6 +118,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Run the redaction check on fixtures (flair#2589)
         run: bash scripts/ci/check-redaction-fixtures.sh
 
@@ -222,6 +224,7 @@ jobs:
         with:
           bun-version: "1.4.5"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -333,6 +336,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -751,6 +755,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -1067,6 +1072,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -1185,6 +1191,7 @@ jobs:
           # 22 matches the native-spawn pin the integration lane relies on.
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -1250,6 +1257,7 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache node_modules
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -1568,6 +1576,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -1644,6 +1653,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -1736,6 +1746,7 @@ jobs:
         with:
           node-version: "26"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -1987,6 +1998,7 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -2027,6 +2039,7 @@ jobs:
         with:
           bun-version: "1.4.5"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -2164,6 +2177,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -2321,6 +2335,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -2406,6 +2421,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -2446,6 +2462,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache bun install
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -2515,6 +2532,7 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Cache node_modules
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:

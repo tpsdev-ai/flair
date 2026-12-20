@@ -1,1 +1,2 @@
-- **`flair init` bounds retry preflight reads and skill-row write attempts with a monotonic deadline.** This prevents stalled reads and wall-clock adjustments from extending the write budget. After a `memory_provider_timeout` refusal, the seed re-reads the fixed skill row; if it finds the operator's own live row already current, it reports `unchanged` and skips a redundant write.
+- **`flair init` limits skill seed retries and their preflight reads to the remaining write budget.** ([#3094](https://github.com/tpsdev-ai/flair/pull/3094))
+  On retry after `memory_provider_timeout`, it skips rewriting an already current `using-flair` skill.

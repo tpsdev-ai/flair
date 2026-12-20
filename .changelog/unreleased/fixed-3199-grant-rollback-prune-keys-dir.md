@@ -1,3 +1,2 @@
-- **A failed `flair mcp grant` rollback keeps both key files when the Agent delete is refused or not acknowledged.**
-
-  A `flair mcp grant` rollback whose conditional delete fails in transport, returns an unsuccessful response or removes nothing keeps both key files; when it removes nothing, the error says reconciliation is needed. Before moving eligible files on POSIX, `flair keys prune --apply` refuses a keys directory that is a symlink, is not a directory, is not owned by the current user, or has a group or other write bit, and any ancestor on its real path that is owned by neither the current user nor root or has a group or other write bit without the sticky bit. When the keys directory is reached through a symlinked parent, eligible key files are archived beneath its resolved path.
+- **`flair mcp grant` rollback keeps both key files when the Agent deletion is refused or unconfirmed.** ([#3417](https://github.com/tpsdev-ai/flair/pull/3417))
+  The deletion request specifies both the Agent ID and public key.

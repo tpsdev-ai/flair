@@ -193,10 +193,10 @@ describe("B01 lock_input_contract: the accepted grammar", () => {
     expect(plain(bunLockInventory(commented))).toEqual(SKELETON_INVENTORY);
   });
 
-  it("B01 the repository's bun.lock reads with 1125 registry rows and 11 workspace rows", () => {
+  it("B01 the repository's bun.lock reads with 1267 registry rows and 11 workspace rows", () => {
     const inventory = bunLockInventory(REPO_BUN_LOCK);
     const rows = [...inventory.rows.values()] as { version?: string; workspace?: string }[];
-    expect(rows.filter((r) => r.version !== undefined).length).toBe(1125);
+    expect(rows.filter((r) => r.version !== undefined).length).toBe(1267);
     expect(rows.filter((r) => r.workspace !== undefined).length).toBe(11);
   });
 });
@@ -388,7 +388,7 @@ describe("B03 duplicate properties in the raw allowlist are refused before JSON.
   const BUN = { "validate.js": [{ id: 1, url: "https://github.com/advisories/GHSA-rv73-9c8w-jp4c", title: "t", severity: "moderate", vulnerable_versions: "<=0.13.1" }] };
   const text = (entry: string) => `{"policy":${JSON.stringify(ALLOWLIST.policy)},"entries":[${entry}]}`;
   const entryText = JSON.stringify(ENTRY);
-  const copies = '"bunCopies":[{"key":"validate.js","version":"0.13.1"}]';
+  const copies = '"bunCopies":[{"key":"harper/validate.js","version":"0.13.1"}]';
   const run = (allowlistText: string) =>
     runGate({ entries: [], allowlistText, bun: BUN, today: TODAY, historyDate: HISTORY });
 
@@ -400,9 +400,9 @@ describe("B03 duplicate properties in the raw allowlist are refused before JSON.
 
   const duplicates: [string, string, string][] = [
     ["a repeated bunCopies", variant(entryText, copies, `${copies},"bunCopies":[{"key":"other","version":"1.0.0"}]`), "bunCopies"],
-    ["a repeated key inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"validate.js","key":"other","version":"0.13.1"}]'), "key"],
-    ["an escaped repeat of key inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"validate.js","\\u006bey":"other","version":"0.13.1"}]'), "key"],
-    ["a repeated version inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"validate.js","version":"0.13.1","version":"0.13.0"}]'), "version"],
+    ["a repeated key inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"harper/validate.js","key":"other","version":"0.13.1"}]'), "key"],
+    ["an escaped repeat of key inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"harper/validate.js","\\u006bey":"other","version":"0.13.1"}]'), "key"],
+    ["a repeated version inside a bunCopies item", variant(entryText, copies, '"bunCopies":[{"key":"harper/validate.js","version":"0.13.1","version":"0.13.0"}]'), "version"],
   ];
   for (const [name, entry, key] of duplicates) {
     it(`B03 refuses ${name}`, () => {
@@ -436,7 +436,13 @@ const MINIMATCH = [
   { key: "minimatch", version: "10.2.6" },
   { key: "@earendil-works/pi-coding-agent/minimatch", version: "10.2.5" },
   { key: "glob/minimatch", version: "10.2.5" },
+  { key: "harper/minimatch", version: "11.0.13" },
 ];
+const GLOB = [
+  { key: "glob", version: "13.0.6" },
+  { key: "harper/glob", version: "14.0.9" },
+];
+const FASTIFY = [{ key: "harper/@fastify/static", version: "10.1.12" }];
 const GHSA = "GHSA-aaaa-bbbb-cccc";
 const differs = (pkgName: string, detail: string) => `bun binding refused for ${GHSA} (${pkgName}): ${detail}. ${REMEDY}`;
 /** bunBindingProblems for an advisory against `pkgName` with `range`, and a statement of `copies`. */
@@ -463,7 +469,7 @@ describe("B04 complete_row_set_equality", () => {
 
   it("B04 one shared row needs one item", () => {
     // validate.js has one row however many packages depend on it.
-    expect(bind("validate.js", [{ key: "validate.js", version: "0.13.1" }])).toEqual([]);
+    expect(bind("validate.js", [{ key: "harper/validate.js", version: "0.13.1" }])).toEqual([]);
   });
 
   it("B04 refuses a statement missing a row, in each direction", () => {
@@ -489,18 +495,18 @@ describe("B04 complete_row_set_equality", () => {
     const openclaw = [{ key: "openclaw", version: "2026.9.6" }, { key: "openclaw-supported", version: "2026.9.6" }];
     expect(bind("openclaw", openclaw)).toEqual([]);
     expect(bind("openclaw", openclaw.slice(0, 1))).toEqual([unstated("openclaw", "openclaw-supported", "2026.9.6")]);
-    const empty = [{ key: "@harperfast/fulltext", version: "1.0.0" }, { key: "react-native-fs", version: "1.0.0" }];
+    const empty = [{ key: "@harperfast/fulltext", version: "1.0.0" }, { key: "harper/react-native-fs", version: "1.0.0" }];
     expect(bind("empty-npm-package", empty)).toEqual([]);
     expect(bind("empty-npm-package", empty.slice(1))).toEqual([unstated("empty-npm-package", "@harperfast/fulltext", "1.0.0")]);
   });
 
   it("B04 splits a scoped tuple at its last @, and keeps nested scoped keys whole", () => {
-    const noble = [{ key: "@noble/hashes", version: "1.8.0" }, { key: "easy-ocsp/pkijs/@noble/hashes", version: "1.4.0" }];
+    const noble = [{ key: "harper/@noble/hashes", version: "1.8.0" }, { key: "harper/easy-ocsp/pkijs/@noble/hashes", version: "1.4.0" }];
     expect(bind("@noble/hashes", noble)).toEqual([]);
-    expect(bind("@noble/hashes", noble.slice(0, 1))).toEqual([unstated("@noble/hashes", "easy-ocsp/pkijs/@noble/hashes", "1.4.0")]);
-    const pkijs = [{ key: "pkijs", version: "3.4.1" }, { key: "easy-ocsp/pkijs", version: "3.4.0" }];
+    expect(bind("@noble/hashes", noble.slice(0, 1))).toEqual([unstated("@noble/hashes", "harper/easy-ocsp/pkijs/@noble/hashes", "1.4.0")]);
+    const pkijs = [{ key: "harper/pkijs", version: "3.4.3" }, { key: "harper/easy-ocsp/pkijs", version: "3.4.0" }];
     expect(bind("pkijs", pkijs)).toEqual([]);
-    expect(bind("@fastify/static", [{ key: "@fastify/static", version: "9.3.0" }])).toEqual([]);
+    expect(bind("@fastify/static", FASTIFY)).toEqual([]);
   });
 
   it("B04 counts nested and platform rows (no platform filter)", () => {
@@ -532,12 +538,12 @@ describe("B04 complete_row_set_equality", () => {
     expect(bind("tar", [...TAR, { key: "tar-stream", version: "3.2.0" }])).toEqual([
       differs("tar", 'key "tar-stream": expected tar@3.2.0, observed tar-stream@3.2.0, wrong resolved package'),
     ]);
-    expect(bind("glob", [{ key: "glob", version: "13.0.6" }])).toEqual([]);
-    expect(bind("glob", [{ key: "glob", version: "13.0.6" }, { key: "glob-parent", version: "5.1.2" }])).toEqual([
-      differs("glob", 'key "glob-parent": expected glob@5.1.2, observed glob-parent@5.1.2, wrong resolved package'),
+    expect(bind("glob", GLOB)).toEqual([]);
+    expect(bind("glob", [...GLOB, { key: "harper/glob-parent", version: "5.1.2" }])).toEqual([
+      differs("glob", 'key "harper/glob-parent": expected glob@5.1.2, observed glob-parent@5.1.2, wrong resolved package'),
     ]);
-    expect(bind("@fastify/static", [{ key: "@fastify/static", version: "9.3.0" }, { key: "@fastify/static/fastify-plugin", version: "6.0.0" }])).toEqual([
-      differs("@fastify/static", 'key "@fastify/static/fastify-plugin": expected @fastify/static@6.0.0, observed fastify-plugin@6.0.0, wrong resolved package'),
+    expect(bind("@fastify/static", [...FASTIFY, { key: "harper/@fastify/static/fastify-plugin", version: "6.0.0" }])).toEqual([
+      differs("@fastify/static", 'key "harper/@fastify/static/fastify-plugin": expected @fastify/static@6.0.0, observed fastify-plugin@6.0.0, wrong resolved package'),
     ]);
     expect(bind("minimatch", [...MINIMATCH, { key: "glob", version: "13.0.6" }])).toEqual([
       differs("minimatch", 'key "glob": expected minimatch@13.0.6, observed glob@13.0.6, wrong resolved package'),
@@ -691,7 +697,7 @@ function runRoute(route: Route, over: Partial<GateOptions> = {}) {
   });
 }
 
-const VALIDATE_ROW = '"validate.js": ["validate.js@0.13.1"';
+const VALIDATE_ROW = '"harper/validate.js": ["validate.js@0.13.1"';
 const bindingLine = (detail: string) => `bun binding refused for ${VALIDATE_GHSA} (validate.js): ${detail}. ${REMEDY}`;
 
 /** The route with bun.lock's validate.js at `version`, stated as such, and Bun reporting `range`. */
@@ -728,13 +734,13 @@ describe.each(ROUTES)("B05 binding_routes_and_diagnostics — $name route", (rou
   }, CASE_MS);
 
   it(`B05 refuses a changed version (${route.name})`, () => {
-    const res = runRoute(route, { lock: variant(REPO_BUN_LOCK, VALIDATE_ROW, '"validate.js": ["validate.js@0.13.0"') });
-    expectRefused(res, bindingLine('key "validate.js": expected 0.13.1, observed 0.13.0'));
+    const res = runRoute(route, { lock: variant(REPO_BUN_LOCK, VALIDATE_ROW, '"harper/validate.js": ["validate.js@0.13.0"') });
+    expectRefused(res, bindingLine('key "harper/validate.js": expected 0.13.1, observed 0.13.0'));
   }, CASE_MS);
 
   it(`B05 refuses an extra row (${route.name})`, () => {
-    const res = runRoute(route, { lock: variant(REPO_BUN_LOCK, `    ${VALIDATE_ROW}`, `    "harper/validate.js": ["validate.js@0.12.0", "", {}, "sha512-AAAA"],\n\n    ${VALIDATE_ROW}`) });
-    expectRefused(res, bindingLine('key "harper/validate.js": expected no row (not stated), observed 0.12.0'));
+    const res = runRoute(route, { lock: variant(REPO_BUN_LOCK, `    ${VALIDATE_ROW}`, `    "validate.js": ["validate.js@0.12.0", "", {}, "sha512-AAAA"],\n\n    ${VALIDATE_ROW}`) });
+    expectRefused(res, bindingLine('key "validate.js": expected no row (not stated), observed 0.12.0'));
   }, CASE_MS);
 
   it(`B05 refuses a range every copy is outside (${route.name})`, () => {

@@ -1,7 +1,8 @@
 // Run under Node: Bun's loader stalls importing Harper's cyclic module graph.
 // Exercise the installed ops validator and Table selector without opening a
 // database or starting a server. Only table discovery and row storage are fake.
-const { readFileSync } = require("node:fs");
+const { existsSync, readFileSync } = require("node:fs");
+const path = require("node:path");
 const { makeTable } = require("../../node_modules/harper/dist/resources/Table.js");
 const databases = require("../../node_modules/harper/dist/resources/databases.js");
 const { ResourceBridge } = require("../../node_modules/harper/dist/dataLayer/harperBridge/ResourceBridge.js");
@@ -23,7 +24,13 @@ async function main() {
     // `primaryStore.path` at construction, so the fake store carries both.
     primaryStore: { encoder: { structPrototype: {} }, path: FIXTURE_STORE_PATH, rootStore: { path: FIXTURE_STORE_PATH } },
   });
-  databases.getDatabases = () => ({ flair: { Memory: table } });
+  const fakeDatabases = () => ({ flair: { Memory: table } });
+  databases.getDatabases = fakeDatabases;
+  // Harper 5.4 validates against a getter registered by databases.js at load
+  // (utility/databasesRef.js), which closes over that module's own binding,
+  // so assigning the export no longer reaches it. 5.3 has no such module.
+  const databasesRefPath = path.join(__dirname, "../../node_modules/harper/dist/utility/databasesRef.js");
+  if (existsSync(databasesRefPath)) require(databasesRefPath).setDatabasesGetter(fakeDatabases);
   table.search = (request) => {
     const project = table.transformEntryForSelect(request.select, {}, null, null);
     return rows.map((value) => project({ value }));

@@ -268,6 +268,8 @@ describe("agent rotate-key (real command, POSIX)", () => {
   let readbackId: unknown;
   let storedKind: unknown;
   let storedRowPresent: boolean;
+  /** When set, the stored-row read answers this body instead of a row list. */
+  let storedAnswer: unknown;
   let storedReadFailure: boolean;
   /** True when a beforeKeyRead hook has fired; only asserted when orderingProbe is set. */
   let currentKeyRead: boolean;
@@ -292,6 +294,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
     readbackId = id;
     storedKind = undefined;
     storedRowPresent = true;
+    storedAnswer = undefined;
     storedReadFailure = false;
     currentKeyRead = false;
     orderingProbe = false;
@@ -331,6 +334,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
         }
         // The preflight read of the stored row (flair#3452).
         if (storedReadFailure) return Response.json({ error: "unavailable" }, { status: 503 });
+        if (storedAnswer !== undefined) return Response.json(storedAnswer as any);
         return Response.json(storedRowPresent ? [{ id: parsed.ids[0], kind: storedKind, publicKey: storedPublicKey }] : []);
       }
       expect(parsed.operation).toBe("search_by_value");
@@ -408,6 +412,41 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(orderingReads.every((r) => r.lock), "the stored-row classification ran before the rotation lock").toBe(true);
     expectNothingDurable(oldSeed, before);
   });
+
+  it("refuses an absent target before generating, backing up, staging a key or sending an update", async () => {
+    const oldSeed = seedCurrentKey();
+    storedRowPresent = false;
+    const genSpy = spyOn(nacl.sign, "keyPair");
+    restoreFixture = () => genSpy.mockRestore();
+    const before = readdirSync(keysDir).sort();
+    const result = await runRotate({ id, keysDir, opsPort: opsServer.port, httpPort: httpServer.port });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("no agent 'agent-a' exists");
+    expect(result.stdout).not.toContain("Generating new keypair");
+    expect(result.stdout).not.toContain("Key rotation complete");
+    expect(result.stdout).not.toContain("Public key updated in Flair");
+    expect(genSpy.mock.calls.length, "an absent target generated a keypair").toBe(0);
+    expectNothingDurable(oldSeed, before);
+  });
+
+  for (const [label, answer] of [
+    ["an error envelope with an empty results array", { error: "read failed", results: [] }],
+    ["an error envelope with a matching row", { error: "read failed", results: [{ id }] }],
+  ] as const) {
+    it(`refuses ${label} from the stored-row read before generating or updating`, async () => {
+      const oldSeed = seedCurrentKey();
+      storedAnswer = answer;
+      const genSpy = spyOn(nacl.sign, "keyPair");
+      restoreFixture = () => genSpy.mockRestore();
+      const before = readdirSync(keysDir).sort();
+      const result = await runRotate({ id, keysDir, opsPort: opsServer.port, httpPort: httpServer.port });
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("could not read principal 'agent-a'");
+      expect(result.stdout).not.toContain("Key rotation complete");
+      expect(genSpy.mock.calls.length, "an unreadable read generated a keypair").toBe(0);
+      expectNothingDurable(oldSeed, before);
+    });
+  }
 
   it("rotates without hard links and preserves occupied backups", async () => {
     const oldSeed = seedCurrentKey();
@@ -831,7 +870,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(updateBodies).toHaveLength(0);
   });
 
-  it("a staging failure leaves the current key and backup and sends no request", async () => {
+  it("a staging failure leaves the current key and backup and sends no update", async () => {
     const oldSeed = seedCurrentKey();
     let writes = 0;
     setAgentKeyFileTestHooks({ beforeFirstWrite: () => {

@@ -211,6 +211,48 @@ export function checkLocalOriginRefusal(url: string):
   return { refused: false };
 }
 
+/** Display only the parsed protocol, hostname and port of an issuer value.
+ *  This is not `URL.origin`: for example, `custom://host` has a `null` origin
+ *  and this displays `custom://host`. The display is built without
+ *  interpolating the raw input, so its userinfo,
+ *  path, query and fragment cannot appear in it. Parsed components can match
+ *  input text. Use the placeholder for a non-string, a parse error or an
+ *  empty hostname. */
+export function showIssuerOrigin(value: unknown): string {
+  if (typeof value !== "string") return "<unparseable value>";
+  try {
+    const u = new URL(value);
+    if (!u.hostname) return "<unparseable value>";
+    return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ""}`;
+  } catch {
+    return "<unparseable value>";
+  }
+}
+
+/** Name the parsed, nonempty components of an issuer value that keep it from
+ *  being an origin, in the order the refusal lists them, without showing any
+ *  of them. */
+function issuerInvalidParts(issuer: string): string[] {
+  let u: URL;
+  try {
+    u = new URL(issuer);
+  } catch {
+    return [];
+  }
+  const parts: string[] = [];
+  if (u.protocol !== "http:" && u.protocol !== "https:") parts[parts.length] = "a non-http(s) scheme";
+  if (u.username || u.password) parts[parts.length] = "userinfo";
+  if (u.pathname.replace(/\/$/, "") !== "") parts[parts.length] = "a path";
+  if (u.search !== "") parts[parts.length] = "a query";
+  if (u.hash !== "") parts[parts.length] = "a fragment";
+  return parts;
+}
+
+function joinIssuerParts(parts: string[]): string {
+  if (parts.length <= 1) return parts.join("");
+  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
 export function issuerOriginRefusal(issuer: string): string | null {
   let valid = false;
   try {
@@ -221,8 +263,21 @@ export function issuerOriginRefusal(issuer: string): string | null {
     valid = false;
   }
   if (valid) return null;
+  const parts = issuerInvalidParts(issuer);
+  const shown = showIssuerOrigin(issuer);
+  // A parseable value with no invalid part is refused only for its spelling
+  // (a default port, uppercase letters, an empty ? or #). Showing its origin
+  // alone would show an accepted value, so say that the spelling differs.
+  // Parsing can normalize a path away, so the parts list can be empty for a
+  // value that still carries one.
+  const got =
+    parts.length > 0
+      ? `${shown} with ${joinIssuerParts(parts)}`
+      : shown === "<unparseable value>"
+        ? shown
+        : `a value spelled differently from its origin ${shown}, e.g. with a default port, uppercase letters or an empty ? or #`;
   return (
-    `--issuer must be an absolute http(s) origin with no path (got: ${JSON.stringify(issuer)}); ` +
+    `--issuer must be an absolute http(s) origin with no path (got ${got}); ` +
     `set it to the instance's public origin, e.g. https://flair.example.com. Nothing was changed.`
   );
 }
@@ -1220,14 +1275,7 @@ const IDENTITY_MAPPING_TARGET_FORMS =
  *  userinfo, path, query and fragment. Parsed components can match input text.
  *  Use the placeholder for a non-string, a parse error or an empty hostname. */
 function showOpsTarget(value: unknown): string {
-  if (typeof value !== "string") return "<unparseable value>";
-  try {
-    const u = new URL(value);
-    if (!u.hostname) return "<unparseable value>";
-    return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ""}`;
-  } catch {
-    return "<unparseable value>";
-  }
+  return showIssuerOrigin(value);
 }
 
 /** A URL string is accepted only when parsing leaves its origin spelling
@@ -2352,7 +2400,7 @@ export async function discriminateMcpOAuthDiscovery(
 /** The detail `flair mcp enable`'s self-verify prints for a `plugin-absent` observation. */
 function mcpAbsentDetail(url: string, tokenEndpoint: unknown): string {
   return (
-    `${url} advertises flair's own token endpoint (token_endpoint=${tokenEndpoint}). ` +
+    `${url} advertises flair's own token endpoint (token_endpoint=${JSON.stringify(tokenEndpoint)}). ` +
     `Is FLAIR_MCP_OAUTH actually set on the restarted instance, and is the '@harperfast/oauth' ` +
     `component declared in its config.yaml?`
   );
@@ -2825,7 +2873,7 @@ export async function enableMcp(params: EnableMcpParams, deps: EnableMcpDeps = {
     push(false, localCheck.message);
     return { ok: false, dryRun, refused: { reason: localCheck.reason, message: localCheck.message }, steps, failedStep: "local-origin-check" };
   }
-  push(true, `${issuer}: URL parsed; hostname/IP-literal check passed (no DNS lookup)`);
+  push(true, `${showIssuerOrigin(issuer)}: URL parsed; hostname/IP-literal check passed (no DNS lookup)`);
 
   const idpProvider = params.idpProvider ?? "github";
   const principal = params.principal ?? "self";
@@ -3427,6 +3475,13 @@ export async function refreshMcpOAuthFlag(
     return { ok: false, dryRun, refused: { message: targetRefusal }, steps, failedStep: "target-shape-check" };
   }
   push(true, `${params.instance}: target shape accepted`);
+
+  currentStep = "issuer-origin-check";
+  const issuerIssue = issuerOriginRefusal(params.issuer ?? params.instance);
+  if (issuerIssue) {
+    push(false, issuerIssue);
+    return { ok: false, dryRun, refused: { message: issuerIssue }, steps, failedStep: "issuer-origin-check" };
+  }
 
   const issuer = (params.issuer ?? params.instance).replace(/\/+$/, "");
   const stagedPath = params.secretsStagingPath ?? defaultRefreshSecretsStagingPath(params.instance);

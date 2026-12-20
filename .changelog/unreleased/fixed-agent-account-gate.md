@@ -1,1 +1,2 @@
-- **A signed request from an agent that is not an admin runs only as the provisioned `flair-agent` account**; when that account is absent, inactive, holds another role or other grants, an HTTP request is answered 503 `agent_account_unavailable` and a WebSocket connection is closed. A refusal logs the account's state, the operator remedy, and, when the state is `lookup failed`, a shortened first line of the thrown message or the returned username value.
+- **Non-admin agents using TPS-Ed25519 authentication over HTTP or WebSocket require the provisioned `flair-agent` account.** ([#3291](https://github.com/tpsdev-ai/flair/pull/3291))
+  If the account check fails, Flair returns HTTP 503 `agent_account_unavailable` or refuses the WebSocket connection.

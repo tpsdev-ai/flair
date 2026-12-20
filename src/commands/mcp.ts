@@ -44,9 +44,11 @@ import {
   disableMcp,
   mcpStatus,
   checkLocalOriginRefusal,
+  issuerOriginRefusal,
   fabricLoopbackRefusal,
   targetOriginRefusal,
   selfVerifyMcpMetadata,
+  showIssuerOrigin,
   cimdAllowedHostsFromFlag,
   claudeAiExcludedNote,
   type EnableMcpResult,
@@ -1020,6 +1022,31 @@ export function register(program: Command): void {
     .option("--json", "Print machine-readable JSON instead of a human summary")
     .action(async (opts) => {
       const agentId: string = opts.agentId;
+      const envIssuer: string | undefined = defaultMcpIssuer();
+      const issuerOrigin: string | undefined = opts.issuer ?? envIssuer;
+      if (issuerOrigin !== undefined) {
+        const refusal = issuerOriginRefusal(issuerOrigin);
+        if (refusal) {
+          console.error(`Error: ${refusal}`);
+          process.exit(1);
+        }
+      }
+      // The --client-id, --token-endpoint and --resource defaults are derived
+      // from the environment issuer, so a non-origin environment value is
+      // refused even when --issuer is given, unless all three options are
+      // present. An empty value counts as present, as in the `??` defaults
+      // below. When --issuer is absent, the environment issuer remains the
+      // primary issuer checked above.
+      if (
+        envIssuer !== undefined &&
+        (opts.clientId === undefined || opts.tokenEndpoint === undefined || opts.resource === undefined)
+      ) {
+        const refusal = issuerOriginRefusal(envIssuer);
+        if (refusal) {
+          console.error(`Error: ${refusal}`);
+          process.exit(1);
+        }
+      }
       let keyPath: string | null;
       try {
         keyPath = resolveAgentKeyPath(agentId, opts.keysDir);
@@ -1066,7 +1093,6 @@ export function register(program: Command): void {
         console.error(`Error: ${err?.message ?? err}`);
         process.exit(1);
       }
-      const issuerOrigin: string | undefined = opts.issuer ?? defaultMcpIssuer();
       let audience: ClientAssertionAudience;
       try {
         audience = await resolveClientAssertionAudience({
@@ -1161,6 +1187,12 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
+      const grantIssuerRefusal = issuerOriginRefusal(issuer);
+      if (grantIssuerRefusal) {
+        console.error(`Error: ${grantIssuerRefusal}`);
+        process.exit(1);
+      }
+
       const keysDir: string = opts.keysDir ?? defaultKeysDir();
       try {
         preflightMcpGrantKeyPaths(name, keysDir);
@@ -1175,7 +1207,7 @@ export function register(program: Command): void {
       // instance legitimately can't satisfy).
       const gate = await selfVerifyMcpMetadata(issuer);
       if (!gate.ok) {
-        console.error(`Error: the /mcp OAuth surface isn't answering at ${issuer} (${gate.detail}). Run \`flair mcp enable\` first.`);
+        console.error(`Error: the /mcp OAuth surface isn't answering at ${showIssuerOrigin(issuer)} (${gate.detail}). Run \`flair mcp enable\` first.`);
         process.exit(1);
       }
 
@@ -1275,10 +1307,16 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
+      const revokeIssuerRefusal = issuerOriginRefusal(issuer);
+      if (revokeIssuerRefusal) {
+        console.error(`Error: ${revokeIssuerRefusal}`);
+        process.exit(1);
+      }
+
       // Workflow gate — see the matching comment on `grant` above.
       const gate = await selfVerifyMcpMetadata(issuer);
       if (!gate.ok) {
-        console.error(`Error: the /mcp OAuth surface isn't answering at ${issuer} (${gate.detail}). Run \`flair mcp enable\` first.`);
+        console.error(`Error: the /mcp OAuth surface isn't answering at ${showIssuerOrigin(issuer)} (${gate.detail}). Run \`flair mcp enable\` first.`);
         process.exit(1);
       }
 
@@ -1382,6 +1420,20 @@ export function register(program: Command): void {
       const targetRefusal = targetOriginRefusal(instance) ?? fabricLoopbackRefusal(instance, Boolean(opts.fabric));
       if (targetRefusal) {
         console.error(`${render.icons.error} ${targetRefusal}`);
+        process.exit(1);
+      }
+
+      const issuerRefusal = issuerOriginRefusal(opts.issuer ?? instance);
+      if (issuerRefusal) {
+        const refused: EnableMcpResult = {
+          ok: false,
+          dryRun: Boolean(opts.dryRun),
+          refused: { message: issuerRefusal },
+          steps: [{ step: "issuer-origin-check", ok: false, detail: issuerRefusal }],
+          failedStep: "issuer-origin-check",
+        };
+        if (opts.json) console.log(render.asJSON(refused));
+        else printEnableSteps(refused);
         process.exit(1);
       }
 
