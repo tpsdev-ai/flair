@@ -255,6 +255,32 @@ describe("flair#2433/#2473 — principal add's home assignment on insert is crea
     expect(updates).toHaveLength(0);
   });
 
+  test("a preflight read error is flattened and bounded before key generation", async () => {
+    const id = "preflight-error";
+    const LINE_BREAK_RUN = "A\r\n\u0085\u2028\u2029\u000b\u000c\u001bB";
+    const realFetch = globalThis.fetch;
+    let searches = 0;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      if (init?.method === "POST" && typeof init.body === "string" && init.body.includes('"operation":"search_by_id"')) {
+        if (++searches === 1) throw new Error(`${LINE_BREAK_RUN}${"w".repeat(1024 * 1024)}`);
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const { code, generated } = await principalAddCountingGeneration(id, opsPort());
+      expect(code).toBe(1);
+      expect(searches).toBe(1);
+      expect(lastErrors.join("\n")).toContain(`could not read agent '${id}' before writing it (A B${"w".repeat(197)}...)`);
+      expect(generated).toBe(0);
+      expect(existsSync(join(keysDir, `${id}.key`))).toBe(false);
+      expect(existsSync(join(keysDir, `${id}.pub`))).toBe(false);
+      expect(inserts).toHaveLength(0);
+      expect(updates).toHaveLength(0);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   test("a write-back the resource refuses for a differing stored home fails by name", async () => {
     storedRows = [{ id: "known-id", originatorInstanceId: null }];
     // Mock the resource's differing-home refusal (`originator_instance_immutable`).

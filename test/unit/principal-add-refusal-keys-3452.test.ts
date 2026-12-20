@@ -2,8 +2,8 @@
  * flair#3452 — A fresh pair followed by a confirmed skip and refusal gets a
  * key-file notice. A failed public-file publication gets a private-file notice.
  * Ambiguous inserts report uncertainty.
- * Local path only: explicit ephemeral `--ops-port` / `--port` point at this
- * file's stubs on 127.0.0.1, and the child HOME is a scratch dir.
+ * Invocations that contact the stubs on 127.0.0.1 pass explicit ephemeral
+ * `--ops-port` and `--port`. The child HOME is a scratch dir.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -315,7 +315,7 @@ function writeReusedPair(keysDir: string): { privateKey: Buffer; publicKey: Buff
 const UNCERTAIN_MARK = "the registration outcome is uncertain";
 const NOTICE_FIRST = "This run created";
 const NOTICE_SECOND = "Before removing these files, stop competing key operations.";
-/** A run of every control character kind a diagnostic must flatten: CR, LF, NEL, LS, PS, VT, FF, ESC, then B. */
+/** CR, LF, NEL, LS, PS, VT, FF and ESC between A and B. */
 const LINE_BREAK_RUN = "A\r\n\u0085\u2028\u2029\u000b\u000c\u001bB";
 const BOUNDED_HEAD = "A B";
 
@@ -357,6 +357,7 @@ const slug = (name: string) => name.replace(/[^a-z0-9]+/gi, "-");
 /** One terminal diagnostic: a leading `Error:` line, no stack, no success banner. */
 function expectTerminalDiagnostic(result: { stdout: string; stderr: string }): void {
   expect(result.stderr.startsWith("Error: ")).toBe(true);
+  expect(result.stderr.match(/^Error: /gm) ?? []).toHaveLength(1);
   expect(result.stderr).not.toMatch(/\n\s+at /);
   expect(result.stdout).not.toContain("✅ Principal");
 }
@@ -457,7 +458,13 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
         expect(result.code, result.stderr).toBe(1);
         expectTerminalDiagnostic(result);
         expect(result.stderr).toContain(UNCERTAIN_MARK);
-        expect(result.stderr).toMatch(/did not complete \([A-Za-z0-9_]+\)|failed \(\d+|was not confirmed by the operations API/);
+        if (answer.destroy) {
+          expect(result.stderr).toMatch(/the insert for principal 'carol' did not complete \([A-Za-z0-9_]+\)/);
+        } else if (answer.status < 200 || answer.status >= 300) {
+          expect(result.stderr).toContain(`the insert for principal 'carol' failed (${answer.status}`);
+        } else {
+          expect(result.stderr).toContain("the insert for principal 'carol' was not confirmed by the operations API");
+        }
         expect(result.stderr.length, "unexpectedly long insert diagnostic").toBeLessThan(4096);
         expect(result.stderr).not.toContain(NOTICE_FIRST);
         expect(result.stderr).not.toContain("Re-run");
@@ -544,14 +551,16 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
   }, 25_000);
 
   test("a 1 MiB resolved instance id is reported on one bounded line", async () => {
+    ops.setMode("differing-home-reread");
     ops.setPreflightAbsent();
     ops.setInstanceId(HUGE);
-    ops.setMode("differing-home-reread");
     ops.setRereadHome(OTHER_HOME_ID);
     writeBack.setMode("ok");
     const keysDir = join(scratch, "huge-resolved-id");
     const result = await runCli(addArgs(keysDir), { HOME: scratch });
     expect(result.code, result.stderr).toBe(1);
+    expect(ops.operations).toEqual(["sql", "search_by_id", "insert", "search_by_id"]);
+    expect(ops.inserts[0]!.originatorInstanceId).toBe(HUGE);
     expectTerminalDiagnostic(result);
     expect(result.stderr).toContain("originator_instance_immutable");
     expect(result.stderr.length, "the resolved id was printed in full").toBeLessThan(4096);
@@ -876,7 +885,7 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     }
   }, 180_000);
 
-  test("a reused pair and a pre-existing replaced public file survive without ownership or removal claims", async () => {
+  test("A reused seed and the replacement public file survive without ownership or removal claims.", async () => {
     ops.setMode("differing-home-reread");
     writeBack.setMode("ok");
     const keysDir = join(scratch, "report-reused");
@@ -892,7 +901,7 @@ describe("principal add: insert classification, refusals and reporting (#3452)",
     expect(readFileSync(join(keysDir, `${ID}.pub`)).toString("base64")).toBe(replacedPub.toString("base64"));
   }, 25_000);
 
-  test("confirmed insert and confirmed skipped write-back exit 0 without refusal advice", async () => {
+  test("Confirmed insert and successful write-back after a confirmed skip exit 0 without refusal advice.", async () => {
     ops.setMode("home-immutable");
     writeBack.setMode("ok");
     ops.setInsert({ status: 200, body: JSON.stringify({ inserted_hashes: [ID], skipped_hashes: [] }) });
