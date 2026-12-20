@@ -1,1 +1,0 @@
-- **Fixed pi wiring check unreadable-file and path-escaping edge cases.** `checkPiFlairWiring` now records non-`ENOENT` read errors only in `unreadable`, with the error code, and `wirePi`'s manual-wiring fallback message escapes line breaks in the path and reason it names (flair#3365).

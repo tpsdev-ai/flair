@@ -1,1 +1,2 @@
-- **HealthDetail streams Memory rows instead of holding them all.** The stats pass projects the fields it reads and counts per model, latest write and per-agent totals in that one pass; it keeps no full Memory records or embeddings. Timestamps that do not parse to a finite time are ignored for the latest-write fields.
+- **`/HealthDetail` computes Memory statistics in one pass without requesting embeddings.** ([#3392](https://github.com/tpsdev-ai/flair/pull/3392))
+  It skips invalid timestamps when determining the latest write.

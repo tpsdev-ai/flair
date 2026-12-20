@@ -1,18 +1,3 @@
-- **Flair pins Harper 5.4.6 for local installs.** The pinned Harper line moves from
-  5.3.6 to 5.4.6; the resource registration, access-refusal and memory-projection
-  tests follow its behaviour, and no production code under `resources/` or `src/`
-  changes.
+- **Local Flair installations now run on Harper 5.4.6.** ([#3436](https://github.com/tpsdev-ai/flair/pull/3436))
 
-  Harper 5.4.6 fixes index builds that run while their table takes writes, so every
-  row is indexed as last written.
-
-  Harper 5.4.6 answers a refused MCP table subscription with a JSON-RPC error and
-  no longer logs the policy's refusal message. The subscription is still refused;
-  an alert on that log message no longer fires.
-
-  The visibility-backfill test rewrites a committed Memory row without its own
-  `id` and checks that the backfill still stamps it.
-
-  > **Heads-up:** `flair upgrade` restarts by default. After a manual installation,
-  > restart a running instance with `flair restart` to load the new engine. Fabric
-  > manages its runtime separately.
+  > **Heads-up:** Before a manual local upgrade, run `flair snapshot create` to capture the physical store for rollback. By default, `flair upgrade` snapshots the existing local data directory before changing Harper versions. `flair backup` is a logical export of Agent, Memory and Soul records. Reading data written under Harper 5.4.6 with an earlier Flair release has not been verified.
