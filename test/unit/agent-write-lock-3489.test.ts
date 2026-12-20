@@ -245,6 +245,73 @@ describe("per-id scope", () => {
   });
 });
 
+describe("evaluation order", () => {
+  const REENTERED = "agent write lock re-entered for id agent-a";
+
+  it("same-id re-entry while fenced throws", async () => {
+    const store = new FakeStore();
+    let nestedRuns = 0;
+    const outcome = await withAgentWriteLock(store, ID, async () => {
+      markAgentWriteOutcomeUnknown(ID);
+      return settled(withAgentWriteLock(store, ID, async () => { nestedRuns++; return "nested"; }, { attempts: 1 }));
+    });
+    expect(outcome).toEqual({ kind: "done", value: { err: REENTERED } });
+    expect(nestedRuns).toBe(0);
+  });
+
+  it("same-id re-entry while an independent admin waits throws", async () => {
+    const store = new FakeStore();
+    let nestedRuns = 0;
+    let holding!: () => void;
+    const held = new Promise<void>((resolve) => (holding = resolve));
+    let reenter!: () => void;
+    const reenterGate = new Promise<void>((resolve) => (reenter = resolve));
+    const holder = withAgentWriteLock(store, ID, async () => {
+      holding();
+      await reenterGate;
+      return settled(withAgentWriteLock(store, ID, async () => { nestedRuns++; return "nested"; }, { attempts: 1 }));
+    });
+    await held;
+    // Started outside the holder's call chain, so it waits on the key instead of re-entering.
+    const admin = withAgentWriteLock(store, ID, async () => "admin", { admin: true, establishes: true, attempts: 50, waitMs: 20 });
+    let adminOutcome: AgentLockOutcome<string> | undefined;
+    try {
+      reenter();
+      expect(await holder).toEqual({ kind: "done", value: { err: REENTERED } });
+      expect(nestedRuns).toBe(0);
+    } finally {
+      // Settle the administrator even when an assertion failed, so its mark does not outlive this test.
+      reenter();
+      adminOutcome = await admin;
+    }
+    expect(adminOutcome).toEqual({ kind: "done", value: "admin" });
+  }, 10_000);
+
+  it("a fenced ordinary call on a store with no lock returns outcome_unknown", async () => {
+    markAgentWriteOutcomeUnknown(ID);
+    let runs = 0;
+    expect(await withAgentWriteLock({}, ID, async () => { runs++; return "x"; }, { attempts: 1 })).toEqual({ kind: "outcome_unknown" });
+    expect(runs).toBe(0);
+  });
+
+  it("an ordinary call on a store with no lock behind a waiting admin returns busy", async () => {
+    const store = new FakeStore();
+    store.holdForTest(agentLockKey(ID));
+    const admin = withAgentWriteLock(store, ID, async () => "admin", { admin: true, establishes: true, attempts: 50, waitMs: 20 });
+    let runs = 0;
+    let adminOutcome: AgentLockOutcome<string> | undefined;
+    try {
+      expect(await withAgentWriteLock({}, ID, async () => { runs++; return "x"; }, { attempts: 1 })).toEqual({ kind: "busy" });
+      expect(runs).toBe(0);
+    } finally {
+      // Settle the administrator even when an assertion failed, so its mark does not outlive this test.
+      store.releaseForTest(agentLockKey(ID));
+      adminOutcome = await admin;
+    }
+    expect(adminOutcome).toEqual({ kind: "done", value: "admin" });
+  }, 10_000);
+});
+
 describe("administrator pre-emption", () => {
   it("admits one admin within its budget while 64 non-admin contenders are refused", async () => {
     const store = new FakeStore();
