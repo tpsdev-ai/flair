@@ -5,13 +5,14 @@
 // the row through the table's own patch: a private copy of the built component
 // carries a test-only resource that calls `databases.flair.Memory.patch(id,
 // fields)`. The request body names the row's id and its `fields` name none, so
-// the stored row has no own id attribute. A later request reads the row through
-// the table's primary store with `uncachedRead`, which skips the table's record
-// cache, to show the seeded content and no own `id` or `visibility` property
-// before the backfill runs. The visibility backfill also stamps the row, so the
-// test checks that no migration cycle has run since the boot cycle
-// (HealthDetail lastCycleAt), then waits for the follow-up cycle 30 s after the
-// boot cycle.
+// the stored row has no own id attribute. The scratch server is pinned to
+// RocksDB, whose record cache returns the same value object for an ordinary
+// read, so a later request reads the row with `uncachedRead`, skips that cache,
+// and checks that it got a distinct object before reporting the seeded content
+// and no own `id` or `visibility` property. The visibility backfill also
+// stamps the row, so the test checks that no migration cycle has run since the
+// boot cycle (HealthDetail lastCycleAt), then waits for the follow-up cycle 30 s
+// after the boot cycle.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,19 +37,32 @@ const SEEDED = { agentId: "agent-a-3293", content: "standard note stored with no
 // Test-only, two requests:
 // - seed: writes a Memory row through the table's own patch; the body names the
 //   row's id and its `fields` name none.
-// - read: reports the decoded row of a fresh primary-store read (`uncachedRead`
-//   skips the table's record cache): whether the store returned a row, the
-//   row's own property names, and its content and agentId when they are own
-//   properties.
+// - read: reports whether the primary store is RocksDB, whether two ordinary
+//   reads of the key returned the same value object, and whether a read with
+//   `uncachedRead` (which skips the table's record cache) returned a distinct
+//   object; then the decoded row's own property names, content and agentId.
 const SEED_MODULE_SRC = `import { Resource, databases } from "harper";
 export class SeedRowWithoutId3293 extends Resource {
   async post(data) {
     if (data.read !== undefined) {
-      const entry = databases.flair.Memory.primaryStore.getEntry(data.read, { uncachedRead: true });
+      const store = databases.flair.Memory.primaryStore;
+      const rocks = store.isPrimaryRocksDatabase === true;
+      const first = store.getEntry(data.read);
+      const second = store.getEntry(data.read);
+      const warmSame = first?.value != null && first.value === second?.value;
+      const entry = store.getEntry(data.read, { uncachedRead: true });
       const row = entry?.value;
-      if (row == null || typeof row !== "object") return { found: false };
+      if (row == null || typeof row !== "object") return { found: false, rocks, warmSame, distinct: false };
       const own = (name) => (Object.hasOwn(row, name) ? row[name] : undefined);
-      return { found: true, ownKeys: Object.getOwnPropertyNames(row), content: own("content"), agentId: own("agentId") };
+      return {
+        found: true,
+        rocks,
+        warmSame,
+        distinct: second?.value != null && row !== second.value,
+        ownKeys: Object.getOwnPropertyNames(row),
+        content: own("content"),
+        agentId: own("agentId"),
+      };
     }
     await databases.flair.Memory.patch(data.id, data.fields);
     return { seeded: data.id };
@@ -92,7 +106,7 @@ async function stored(id: string): Promise<Record<string, any> | null> {
 }
 
 /** What the seed resource reports from a fresh primary-store read of one key. */
-type RawRead = { found?: boolean; ownKeys?: unknown; content?: unknown; agentId?: unknown };
+type RawRead = { found?: boolean; rocks?: unknown; warmSame?: unknown; distinct?: unknown; ownKeys?: unknown; content?: unknown; agentId?: unknown };
 
 /**
  * Why a raw read lacks the seeded content and agentId, or has an own `id` or
@@ -141,7 +155,7 @@ beforeAll(async () => {
   writeFileSync(join(appDir, SEED_MODULE_REL), SEED_MODULE_SRC);
   symlinkSync(resolve("node_modules"), join(appDir, "node_modules"), "dir");
 
-  harper = await startHarper({ cwd: appDir, harperBinDir: process.cwd(), homeDir });
+  harper = await startHarper({ cwd: appDir, harperBinDir: process.cwd(), homeDir, serverEnv: { HARPER_STORAGE_ENGINE: "rocksdb" } });
   assertOwnInstance(harper);
   const deadline = Date.now() + 90_000;
   let cycle = await migrationCycle();
@@ -184,10 +198,14 @@ describe("flair#3293: the visibility backfill on a row stored with no id attribu
     expect(seed.seeded).toBe(ROW_ID);
 
     // The committed entry, read in a later request through the table's primary
-    // store with `uncachedRead`: it must carry the seeded `content` and
-    // `agentId`, and it has no own `id` or `visibility` property before the
-    // backfill runs.
+    // store with `uncachedRead`: on a store pinned to RocksDB, two ordinary
+    // reads return the same cached value object and the uncached read returns a
+    // distinct one. It must carry the seeded `content` and `agentId`, and it
+    // has no own `id` or `visibility` property before the backfill runs.
     const raw = await rawRead(ROW_ID);
+    expect(raw.rocks, JSON.stringify(raw)).toBe(true);
+    expect(raw.warmSame, "two ordinary reads did not return the same cached value object").toBe(true);
+    expect(raw.distinct, "the uncached read returned the cached value object").toBe(true);
     expect(rawRowWithoutIdProblem(raw, SEEDED), JSON.stringify(raw)).toBeNull();
 
     expect((await migrationCycle()).lastCycleAt, "a migration cycle ran before the row was read back").toBe(bootCycleAt);
@@ -203,6 +221,38 @@ describe("flair#3293: the visibility backfill on a row stored with no id attribu
     expect(entry?.rowsRemaining).toBe(0);
     expect((await stored(ROW_ID))?.visibility).toBe("private");
   }, 120_000);
+});
+
+describe("flair#3293: the raw-row check refuses rows without the seeded content and agentId, or with an own id or visibility", () => {
+  const seededRead = { found: true, ownKeys: ["agentId", "content", "durability", "archived", "createdAt"], ...SEEDED };
+
+  test("it accepts the seeded content and agentId with no own id or visibility property", () => {
+    expect(rawRowWithoutIdProblem(seededRead, SEEDED)).toBeNull();
+  });
+
+  test("it fails for a missing key, an unrelated row and an id-bearing row", () => {
+    expect(rawRowWithoutIdProblem({ found: false }, SEEDED)).toBe("the primary store returned no decoded row for the key");
+    expect(rawRowWithoutIdProblem(undefined, SEEDED)).toBe("the primary store returned no decoded row for the key");
+    expect(rawRowWithoutIdProblem({ ...seededRead, content: "decoy note with a stored visibility" }, SEEDED)).toBe("the decoded row does not have the seeded content and agentId");
+    expect(rawRowWithoutIdProblem({ ...seededRead, agentId: "agent-b-3293" }, SEEDED)).toBe("the decoded row does not have the seeded content and agentId");
+    expect(rawRowWithoutIdProblem({ ...seededRead, ownKeys: ["id", ...seededRead.ownKeys] }, SEEDED)).toBe("the decoded row has an own id property");
+  });
+
+  test("it fails for a row with an own visibility property", () => {
+    expect(rawRowWithoutIdProblem({ ...seededRead, ownKeys: [...seededRead.ownKeys, "visibility"] }, SEEDED)).toBe(
+      "the decoded row has an own visibility property",
+    );
+  });
+
+  test("through the real read: a key never written and a row inserted with its id both fail", async () => {
+    expect(rawRowWithoutIdProblem(await rawRead("absent-3293"), SEEDED)).toBe("the primary store returned no decoded row for the key");
+    const keyedRead = await rawRead(KEYED_ID);
+    expect(rawRowWithoutIdProblem(keyedRead, SEEDED), JSON.stringify(keyedRead)).toBe("the decoded row does not have the seeded content and agentId");
+    expect(
+      rawRowWithoutIdProblem(keyedRead, { content: "standard note keyed by its id", agentId: "agent-a-3293" }),
+      JSON.stringify(keyedRead),
+    ).toBe("the decoded row has an own id property");
+  });
 });
 
 describe("flair#3293: the visibility backfill on rows with a stored $id attribute", () => {
