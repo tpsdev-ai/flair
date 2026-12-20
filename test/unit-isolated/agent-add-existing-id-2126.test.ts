@@ -167,10 +167,23 @@ afterEach(async () => {
   forgetCommandInstanceGuards();
 });
 
+/** Collect what is written to one stream, as the operator would see it, and call any write callback. */
+function streamSink(sink: string[]): typeof process.stdout.write {
+  return ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    const encoding = typeof rest[0] === "string" ? (rest[0] as BufferEncoding) : "utf8";
+    sink.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(encoding));
+    const done = rest.find((arg) => typeof arg === "function") as ((err?: Error | null) => void) | undefined;
+    done?.();
+    return true;
+  }) as typeof process.stdout.write;
+}
+
 /**
  * Run `flair agent add <id>` through the CLI's own entry (runCli), whose error
  * handler prints a refusal and exits: both streams and the exit status are
- * what the operator sees. `endpoints` give the instance (default: the mock as
+ * what the operator sees. Each stream is captured from its console methods
+ * and its direct writes (process.stdout.write / process.stderr.write), in the
+ * order written. `endpoints` give the instance (default: the mock as
  * --ops-target alone); `env` is set for the run.
  */
 async function agentAdd(
@@ -180,12 +193,19 @@ async function agentAdd(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const stdout: string[] = [];
   const stderr: string[] = [];
-  const logSpy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
-    stdout.push(args.map((a) => String(a)).join(" "));
-  });
-  const errSpy = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
-    stderr.push(args.map((a) => String(a)).join(" "));
-  });
+  const line = (sink: string[]) => (...args: unknown[]) => {
+    sink.push(args.map((a) => String(a)).join(" ") + "\n");
+  };
+  const consoleSpies = [
+    spyOn(console, "log").mockImplementation(line(stdout)),
+    spyOn(console, "info").mockImplementation(line(stdout)),
+    spyOn(console, "error").mockImplementation(line(stderr)),
+    spyOn(console, "warn").mockImplementation(line(stderr)),
+  ];
+  const origStdoutWrite = process.stdout.write;
+  const origStderrWrite = process.stderr.write;
+  process.stdout.write = streamSink(stdout);
+  process.stderr.write = streamSink(stderr);
   const origExit = process.exit;
   process.exit = ((code?: number) => {
     throw new Error(`process.exit(${code ?? 0})`);
@@ -209,10 +229,11 @@ async function agentAdd(
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    logSpy.mockRestore();
-    errSpy.mockRestore();
+    process.stdout.write = origStdoutWrite;
+    process.stderr.write = origStderrWrite;
+    for (const spy of consoleSpies) spy.mockRestore();
   }
-  return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+  return { code, stdout: stdout.join(""), stderr: stderr.join("") };
 }
 
 function outputHasRegistered(stdout: string, stderr: string): boolean {
@@ -271,7 +292,7 @@ describe("flair#2126 — agent add does not claim a registration it did not stor
       `agent '${id}' was not confirmed as inserted, so its stored row must be read, and that read was refused before it was sent: ` +
         "this command sends the admin credential for it only through the instance guard, which needs the instance's HTTP endpoint, " +
         "and this command did not resolve one. Re-run with --target <the instance's URL>. The seed was refused. " +
-        `The insert may already have landed, so the re-run can find agent '${id}' already present.`,
+        `The insert may already have landed, so the re-run can find agent '${id}' already present.\n`,
     );
     expect(ops).toEqual(["search_by_value", "sql", "insert"]);
     expect(table.has(id)).toBe(false);
@@ -422,13 +443,16 @@ describe("flair#2126 — a failed lookup is not absence", () => {
 // credential guard; agent add's own read-back then checks the public key.
 describe("flair#2084 — agent add reads the stored row after a skipped insert when it has the HTTP endpoint", () => {
   const INSTANCE = "https://agents.invalid";
+  /** An ops endpoint on another host than INSTANCE: the guard refuses the stored-row read for the pair. */
+  const OTHER_OPS_HOST = "https://ops.invalid";
 
-  /** Send the remote instance's requests to the mock for the length of `run`. */
+  /** Send the remote instance's requests (either host) to the mock for the length of `run`. */
   async function viaRemote<T>(run: () => Promise<T>): Promise<T> {
     const realFetch = globalThis.fetch;
     globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
-      return realFetch(url.hostname === "agents.invalid" ? `${baseUrl}${url.pathname}${url.search}` : input, init);
+      const routed = url.hostname === "agents.invalid" || url.hostname === "ops.invalid";
+      return realFetch(routed ? `${baseUrl}${url.pathname}${url.search}` : input, init);
     }) as typeof fetch;
     try {
       return await run();
@@ -493,6 +517,35 @@ describe("flair#2084 — agent add reads the stored row after a skipped insert w
       expect(outputHasRegistered(result.stdout, result.stderr)).toBe(false);
       expect(result.stderr).toContain("a-key-this-command-did-not-write");
       expect(result.stderr).toContain("generated or reused by this command");
+    }, 60_000);
+  }
+
+  // The read's credential goes only to the HTTP endpoint this command resolved
+  // (from --target or FLAIR_TARGET) paired with its ops endpoint: on different
+  // hosts the guard refuses that read before it is sent, and nothing follows
+  // the insert.
+  const splitHost = [
+    { name: "--target", run: (id: string) => viaRemote(() => agentAdd(id, ["--target", `${INSTANCE}:9926`, "--ops-target", `${OTHER_OPS_HOST}:9925`])) },
+    { name: "FLAIR_TARGET", run: (id: string) => viaRemote(() => agentAdd(id, ["--ops-target", `${OTHER_OPS_HOST}:9925`], { FLAIR_TARGET: `${INSTANCE}:9926` })) },
+  ];
+  for (const form of splitHost) {
+    test(`agent-add:skipped-insert-split-host (${form.name})`, async () => {
+      const id = "split-host-2084";
+      const key = existingKey(id);
+      skipInsert = true;
+      rowAfterLookup = { id, name: id, publicKey: key };
+
+      const result = await form.run(id);
+
+      expect(result.code, result.stdout + result.stderr).toBe(1);
+      expect(ops).toEqual(["search_by_value", "sql", "insert"]);
+      expect(outputHasRegistered(result.stdout, result.stderr)).toBe(false);
+      expect(result.stderr).toBe(
+        `agent '${id}' was not confirmed as inserted, and its stored row could not be read (credential_destination_refused: ` +
+          `refusing to send the admin credential to ${INSTANCE}:9926 (ops ${OTHER_OPS_HOST}:9925): the ops endpoint ` +
+          `${OTHER_OPS_HOST}:9925 is not on the HTTP endpoint's host (agents.invalid). Point the ops endpoint at the HTTP ` +
+          "endpoint's host (clear a conflicting --ops-target or FLAIR_OPS_TARGET), then re-run this command.); the seed was refused.\n",
+      );
     }, 60_000);
   }
 
