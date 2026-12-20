@@ -17,11 +17,9 @@
 //   - Harper's administrator (Basic) and a non-admin Harper user with read
 //     permission on Memory each get a JSON-RPC error, not a result, for
 //     `resources/subscribe` on the collection resource of every flair table
-//     the list advertises and on a committed Memory row's resource; the test's
-//     probe (test/fixtures/table-subscription-mcp/probe.js), which wraps each
-//     guarded table's subscribe(), logs the policy's 401 for each of those
-//     calls (Harper 5.4.6 itself does not log it), and no response carries a
-//     marker row's content;
+//     the list advertises and on a committed Memory row's resource; Harper's
+//     log records the policy's refusal for each of those calls, and no
+//     response carries a marker row's content;
 //   - a marker row committed to every one of those tables afterwards reaches
 //     neither session's SSE stream as a notification or as row content.
 // The positive controls: both sessions initialize, `resources/list` answers
@@ -35,10 +33,9 @@ import { tmpdir } from "node:os";
 import { startHarper, stopHarper, HarperInstance } from "../helpers/harper-lifecycle";
 import { commitMarkerRow, flairTableShapes } from "../helpers/table-markers";
 import { McpSession } from "../helpers/native-mcp";
-import { componentWithReplayProbe, type ProbeComponent } from "../helpers/component-with-replay-probe";
 
 const MCP_PATH = "/native-mcp";
-const POLICY_REFUSAL = "[mcp-probe] table subscriptions need an administrator credential";
+const POLICY_REFUSAL = "table subscriptions need an administrator credential";
 const NON_ADMIN = { username: "mcp-reader", password: "mcp-reader-test-only", role: "mcp-reader" };
 
 // Paths another resource serves instead of the table (see
@@ -67,7 +64,6 @@ function assertOwnInstance(harper: HarperInstance): void {
 
 describe("Harper's native MCP resources/subscribe on flair tables", () => {
   let harper: HarperInstance;
-  let component: ProbeComponent;
   const sessions: McpSession[] = [];
   const basic = () => "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`);
 
@@ -76,7 +72,7 @@ describe("Harper's native MCP resources/subscribe on flair tables", () => {
     return fetch(harper.opsURL, { method: "POST", headers: { "Content-Type": "application/json", Authorization: basic() }, body: JSON.stringify(body) });
   }
 
-  /** The number of policy refusals the probe has written to Harper's log so far. */
+  /** The number of policy refusals Harper's log holds so far. */
   const refusalsLogged = () => (harper.getLog?.() ?? "").split(POLICY_REFUSAL).length - 1;
 
   async function waitForRefusals(count: number): Promise<number> {
@@ -86,12 +82,7 @@ describe("Harper's native MCP resources/subscribe on flair tables", () => {
   }
 
   beforeAll(async () => {
-    component = componentWithReplayProbe({ probe: {
-      source: "test/fixtures/table-subscription-mcp/probe.js",
-      target: "dist/resources/zz-table-subscription-mcp.js", out: "table-subscription-mcp",
-    } });
-    harper = await startHarper({ cwd: component.dir, harperBinDir: component.sourceRoot,
-      appendRootConfigYaml: `mcp:\n  application:\n    mountPath: ${MCP_PATH}\n` });
+    harper = await startHarper({ appendRootConfigYaml: `mcp:\n  application:\n    mountPath: ${MCP_PATH}\n` });
     assertOwnInstance(harper);
     expect(typeof harper.getLog, "the harness captures Harper's log").toBe("function");
     const role = await adminOp({
@@ -106,8 +97,7 @@ describe("Harper's native MCP resources/subscribe on flair tables", () => {
 
   afterAll(async () => {
     for (const s of sessions) await s.close();
-    try { if (harper) await stopHarper(harper); }
-    finally { component?.cleanup(); }
+    if (harper) await stopHarper(harper);
   }, 60_000);
 
   test("refuses an administrator and a non-admin on every advertised table-owned route, with no row data on the response or the stream", async () => {
@@ -148,7 +138,7 @@ describe("Harper's native MCP resources/subscribe on flair tables", () => {
         expect({ who, uri, error: reply.body?.error !== undefined, result: reply.body?.result }).toEqual({ who, uri, error: true, result: undefined });
         expect(reply.text, `${who} ${uri}`).not.toContain(run);
         expectedRefusals++;
-        expect(await waitForRefusals(expectedRefusals), `${who} ${uri}: the probe logs the policy's refusal`).toBe(expectedRefusals);
+        expect(await waitForRefusals(expectedRefusals), `${who} ${uri}: Harper's log records the policy's refusal`).toBe(expectedRefusals);
       }
       for (const uri of notTable) {
         const reply = await session.rpc("resources/subscribe", { uri });

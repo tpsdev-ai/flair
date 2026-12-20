@@ -300,13 +300,6 @@ function mhsSearch(query?: any) {
 }
 export class BaseMemoryHostSource {
   static primaryStore = {
-    // Harper 5.4.6 needs a populated `rootStore` for
-    // `originClosedFloor.registryFor`. The 5.3.6 fixture could omit it.
-    rootStore: {
-      databaseName: "flair", path: "/tmp/flair-memory-harness",
-      getUserSharedBuffer: (_key: string, buffer: ArrayBuffer) => buffer,
-      getMonotonicTimestamp: () => Date.now(),
-    },
     getEntry(id: string) {
       const value = harnessState.pointerStore.get(id);
       return value ? { value } : undefined;
