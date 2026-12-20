@@ -1,1 +1,2 @@
-- **A Memory `PATCH` that reaches its write with a non-object body answers 400 `body_must_be_object`.** A PATCH that cannot take the id's write lock answers 503.
+- **Memory `PATCH` returns HTTP 400 `body_must_be_object` for a non-object body after acquiring the write lock.** ([#3301](https://github.com/tpsdev-ai/flair/pull/3301))
+  Failure to acquire the lock returns HTTP 503.

@@ -1,5 +1,2 @@
-- **A failing `lsof` is reported as unavailable, not as "no listener".** Both
-  listener-table readers count an `lsof` exit of 1 as "nothing is listening"
-  only when `lsof` printed nothing at all on either stream. Any other failure is
-  reported as unavailable, quoting the first non-blank line `lsof` printed on
-  stderr, escaped for the terminal and cut to 200 characters.
+- **The listener-table readers `readTcpListenerPids` and `readTcpListenerSockets` distinguish `lsof` failures from an empty result.** ([#3380](https://github.com/tpsdev-ai/flair/pull/3380))
+  Exit code 1 means no matching listener when both output streams are empty. Other failures are reported as unavailable.

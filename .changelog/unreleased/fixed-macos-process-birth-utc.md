@@ -1,1 +1,1 @@
-- **macOS process start-time reads agree across exec and timezones.** Refs #3370.
+- **On macOS, Flair reads and interprets process start times in UTC.** ([#3372](https://github.com/tpsdev-ai/flair/pull/3372))

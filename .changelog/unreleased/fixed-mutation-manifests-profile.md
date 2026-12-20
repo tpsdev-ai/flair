@@ -1,1 +1,0 @@
-- **The mutation-manifest runner accepts only the `integration` profile.** An entry that names any other profile is refused with `E_PROFILE` before the run starts.

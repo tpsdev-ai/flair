@@ -1,0 +1,1 @@
+- **Flair distinguishes an incomplete credential check from a rejected credential during launchd installation and repair.** ([#3349](https://github.com/tpsdev-ai/flair/pull/3349))
