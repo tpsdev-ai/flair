@@ -1078,11 +1078,13 @@ jobs:
         run: bun run build && bun run build:cli
       - name: Pre-download embedding model
         run: bash "$GITHUB_WORKSPACE/scripts/ci/fetch-model.sh" nomic-embed-text-v1.5.Q4_K_M.gguf "$GITHUB_WORKSPACE/models"
+      # Through the firewall set up above, like the checkout's install: the
+      # exact version pins harper itself, not its dependency tree.
       - name: Install pinned harper into an isolated prefix
         run: |
           PREFIX="$RUNNER_TEMP/harper-${{ matrix.harper }}"
           mkdir -p "$PREFIX"
-          (cd "$PREFIX" && npm init -y >/dev/null && npm install --install-strategy=nested --no-save "harper@${{ matrix.harper }}")
+          (cd "$PREFIX" && npm init -y >/dev/null && sfw npm install --install-strategy=nested --no-save "harper@${{ matrix.harper }}")
           node -e 'const p=require(process.argv[1]); if (p.version !== process.argv[2]) { console.error(`harper version ${p.version} != ${process.argv[2]}`); process.exit(1); }' "$PREFIX/node_modules/harper/package.json" "${{ matrix.harper }}"
       - name: Run the Agent write lock integration file
         env:
