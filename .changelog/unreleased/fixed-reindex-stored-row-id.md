@@ -1,1 +1,1 @@
-- **An omitted-id single-row reindex keeps a stored row id that differs in form from its address.** Previously such a reindex was refused with `reindex_would_change_row`.
+- **An omitted-id single-row reindex keeps a stored row id that differs in form from its address.**
