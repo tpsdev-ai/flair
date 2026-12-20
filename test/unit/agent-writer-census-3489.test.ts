@@ -10,10 +10,12 @@
  *
  * Patterns: the raw table write (`.flair.Agent.put|post|patch|delete(`), the
  * Agent resource's own `super.<verb>(` calls and its Agent-table alias
- * (`table.update(`), an operations-API insert/upsert/update/delete whose own
- * object literal names `table: "Agent"`, a SQL literal writing `flair.Agent`,
- * and Federation's inbound Agent write-back. The patterns name write verbs
- * only; `get`, `search_by_*` and `SELECT` do not match them.
+ * (`table.update(`), an operations-API insert/upsert/update/delete with the
+ * text `table: "Agent"` at the same brace level, a SQL literal writing
+ * `flair.Agent`, and Federation's inbound Agent write-back. These are textual
+ * matches, not a parse: a key ending in `table` (`writable: "Agent"`) or a
+ * brace inside a string can mislead them. The patterns name write verbs only;
+ * `get`, `search_by_*` and `SELECT` do not match them.
  */
 import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
@@ -47,9 +49,10 @@ function stripComments(src: string): string {
 }
 
 /**
- * The own text of the innermost `{ ... }` around `index`, with nested braces'
- * contents removed, so a property matched here belongs to that object literal.
- * A brace counter, not a parser: braces inside strings are counted too.
+ * The text of the innermost `{ ... }` around `index` at its own brace level,
+ * with nested braces' contents removed, so a textual match here sits at the
+ * same brace level as the operation. A brace counter, not a parser: braces
+ * inside strings are counted too.
  */
 function ownObjectText(src: string, index: number): string {
   let start = -1;
@@ -201,9 +204,10 @@ test("each detected kind matches its spelling in a fixture", () => {
   }
 });
 
-test("an unrelated Soul update followed by an Agent read is not an Agent write", () => {
+test("an unrelated Soul update, with a nested Agent-named record, followed by an Agent read is not an Agent write", () => {
   const src = [
     'await ops({ operation: "update", table: "Soul", records: [{ id, value }] });',
+    'await ops({\n  operation: "update",\n  table: "Soul",\n  records: [{ id, table: "Agent" }],\n});',
     'const rows = await ops({ operation: "search_by_id", table: "Agent", ids: [id], get_attributes: ["*"] });',
   ].join("\n");
   expect([...scanSource("src/x.ts", src)]).toEqual([]);
