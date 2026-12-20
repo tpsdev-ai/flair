@@ -162,14 +162,18 @@ describe("administrator pre-emption", () => {
     const admin = withAgentWriteLock(store, ID, async () => {
       adminAdmitted = true;
       return "admin";
-    }, { admin: true, establishes: true, attempts: 100, waitMs: 5 });
+    }, { admin: true, establishes: true, attempts: 100, waitMs: 50 });
     // The admin's mark is set synchronously at the start of its acquisition.
     const contenders = Array.from({ length: 64 }, () =>
       withAgentWriteLock(store, ID, async () => "non-admin", { attempts: 4, waitMs: 5 }));
     const outcomes = await Promise.all(contenders);
     expect(outcomes.every((o) => o.kind === "busy")).toBe(true);
     expect(adminAdmitted).toBe(false);
+    // Free the key while the admin is between attempts: without the
+    // pre-emption mark this next non-admin attempt would take it.
     store.releaseForTest(agentLockKey(ID));
+    const duringAdminWait = await withAgentWriteLock(store, ID, async () => "non-admin", { attempts: 1 });
+    expect(duringAdminWait).toEqual({ kind: "busy" });
     expect(await admin).toEqual({ kind: "done", value: "admin" });
     expect(adminAdmitted).toBe(true);
   });
