@@ -1,1 +1,2 @@
-- **A received Memory record that creates a row stores its valid visibility, else the durability default.** Records with an invalid explicit visibility, or a receive that would store ephemeral and shared, are skipped. A receiver without this change stores no default visibility on a created row.
+- **Federation preserves valid visibility when creating a Memory record.** ([#3315](https://github.com/tpsdev-ai/flair/pull/3315))
+  Missing or null visibility defaults to `shared` for permanent and persistent records and `private` otherwise. Flair skips records with invalid visibility or a merge result that would make an ephemeral record shared.

@@ -1,5 +1,1 @@
-- **Data snapshots skip the root entries `search-trace` and `search-trace.on` in any letter case.**
-  `flair snapshot create` and the pre-upgrade snapshot skip every entry at the
-  data-directory root with either name, whatever its type, comparing names
-  upper-cased. Upper-casing maps the long s (`ſ`) to `S`; the
-  case-insensitive macOS volume tested also resolves `ſ` as `s`.
+- **`flair snapshot create` and pre-upgrade snapshots exclude `search-trace` and `search-trace.on` at the data directory root, regardless of case.** ([#3408](https://github.com/tpsdev-ai/flair/pull/3408))

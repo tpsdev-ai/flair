@@ -1,6 +1,2 @@
-- **`GET /FederationPeers` answers 503 `peers_unreadable` when the Peer table cannot be read.**
-  An empty Peer table still answers `{ "peers": [] }`. `flair federation prune`
-  exits non-zero rather than reporting nothing to do, `federation sync
-  status` reports the last peer contact as unknown, and `flair doctor`
-  reports that the peer list could not be read. Both `federation sync status`
-  and `flair doctor` print the HTTP status or a fixed error-type label.
+- **`GET /FederationPeers` returns HTTP 503 `peers_unreadable` if the Peer table read fails.** ([#3322](https://github.com/tpsdev-ai/flair/pull/3322))
+  An empty table returns `{"peers": []}`. On a failed read, `flair federation prune` exits unsuccessfully, `flair federation sync status` reports unknown last contact and `flair doctor` warns that the peer count is unverified.

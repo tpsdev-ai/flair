@@ -1,1 +1,3 @@
-- Adds executable mutation manifests: each entry applies one declared source edit in a fresh copy, requires the declared focused test to fail with the declared assertion text, and requires it to pass again after restore; manifests are opt-in in this slice.
+- **CI runs executable mutation manifests for integration tests.** ([#3318](https://github.com/tpsdev-ai/flair/pull/3318), [#3364](https://github.com/tpsdev-ai/flair/pull/3364))
+  The runner requires the `integration` profile. It counts overlapping matches for the edit and rejects missing test reports. The test must pass twice, fail with the expected assertion message after the edit and pass after restoration.
+  Before editing, it checks for staged and unstaged changes to tracked files (`E_RESIDUE`). A signal that terminates the mutated test run gives `E_MUTATED_ABNORMAL_EXIT` unless the run timed out.
