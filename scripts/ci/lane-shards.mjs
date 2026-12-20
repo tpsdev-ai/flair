@@ -39,14 +39,12 @@ export const ROOT_STEP_TIMEOUT_MS = 450_000;
 export const N8N_STEP_TIMEOUT_MS = 360_000;
 
 /**
- * How many shards the shared unit lane is split across (flair#2311). Chosen from
- * the lane budget: with the 1200 s budget (flair#2614) the slowest lane shard
- * measured at least 781 s across the last 45 runs' completed legs (a lower bound:
- * its slowest legs were killed at the old 780 s cap), so two shards keep the
- * slowest shard inside the budget (at most about 1.54x headroom). The workflow matrix and this constant are pinned together by
- * lane-shards.test.ts.
+ * How many shards the shared unit lane is split across (flair#2311). Three since
+ * flair#3492: with two shards, main's unit legs measured 864-1111 s against a
+ * budget of about 1147 s on 2026-12-20, so a slower runner could kill a leg. The
+ * workflow matrix and this constant are pinned together by lane-shards.test.ts.
  */
-export const LANE_SHARDS = 2;
+export const LANE_SHARDS = 3;
 
 /** The workspace packages whose unit tests the lane runs. */
 export const WORKSPACE_PACKAGES = [

@@ -56,8 +56,10 @@ export function unitTempBase(platform: NodeJS.Platform, env: NodeJS.ProcessEnv):
 //   - the whole lane: each leg runs one shard (flair#2311); the slowest shard
 //     measured 793 s on 2026-10-18 (earlier legs were killed at the old 780 s
 //     cap; p90 over the 2026-10-17 sample 755 s), 740 s locally;
-//   - `root unit tests`: 96–266 s per root shard, and the two root shards one
-//     lane shard carries together measure 229–330 s and 392–526 s;
+//   - `root unit tests`: 186–411 s per root shard on main on 2026-12-20 (1/4
+//     303–411 s, 2/4 259–359 s, 3/4 186–253 s, 4/4 320–385 s), against the
+//     450 s limit; flair#3492 split the four into six, so each lane shard
+//     carries two smaller root shards;
 //   - the slowest non-root step measured 43 s; in that set the median is 1–2 s.
 // A CI leg starts the lane after the job's first step records the start, so it
 // runs under the DERIVED budget, not this fixed fallback. Setup measured
