@@ -4,7 +4,7 @@ import type { AddressInfo, Server } from "node:net";
 import { mkdtemp, rm, cp, mkdir, writeFile } from "node:fs/promises";
 import { existsSync, rmSync, readdirSync, readFileSync, realpathSync, appendFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   classifyOrphanHarperKill,
@@ -452,9 +452,10 @@ export function resolvedHarperVersion(harperBin: string): string | null {
  * Two-version lanes (flair#3489). With neither env set this does nothing.
  * Otherwise `FLAIR_TEST_EXPECT_HARPER_VERSION` must be non-empty, a set
  * `FLAIR_TEST_HARPER_BIN_DIR` must be non-empty, external-server mode is
- * refused (its version cannot be checked), and the harper manifest owning the
- * binary must declare exactly the expected version. `externalHttpURL` is the
- * same import-time snapshot startHarper dispatches on.
+ * refused (its version cannot be checked), and the harper manifest owning
+ * `harperBin` must declare exactly the expected version. startHarper passes
+ * the absolute path it checks here to both of its spawns. `externalHttpURL` is
+ * the same import-time snapshot startHarper dispatches on.
  */
 export function assertHarperVersionExpectation(
   harperBin: string,
@@ -1378,7 +1379,9 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
   }
   const cwd = opts.cwd ?? process.cwd();
   const harperBinDir = opts.harperBinDir ?? process.env[HARPER_BIN_DIR_ENV] ?? cwd;
-  const HARPER_BIN = harperBinPath(harperBinDir);
+  // One absolute path, resolved against this process's cwd: the version check
+  // reads it and both spawns run it, though the spawns' cwd is `cwd`.
+  const HARPER_BIN = resolvePath(harperBinPath(harperBinDir));
   assertHarperVersionExpectation(HARPER_BIN);
 
   // ── External mode: connect to Docker service ─────────────────────────────
