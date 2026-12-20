@@ -44,6 +44,8 @@ import { AGENT_ID_STRING_REMEDY, isValidAgentId, invalidAgentIdMessage, isUnsafe
 import { localInstanceId } from "./instance-identity.js";
 import { maybeFaultOrgEventRow } from "./org-event-write-fault.js";
 import { validateServerRow } from "./server-row-validation.js";
+import { storedAgentKindRefusal } from "../src/lib/principal-kind.js";
+import { PRINCIPAL_POLICY_INVALID_MESSAGE, SURFACE_PRINCIPAL_DORMANT_MESSAGE } from "./principal-policy.js";
 import {
   AGENT_KEY_REGISTERED_EVENT,
   AGENT_KEY_NOT_PENDING,
@@ -152,6 +154,11 @@ export class AgentKeyRegister extends Resource {
             if (isForeignAgentHome(stored, selfInstanceId) || isSyncOriginatedAgentRow(stored)) return { kind: "not-local" as const };
             if (isPrincipalDeactivated(stored)) return { kind: "inactive" as const };
             if (stored.publicKey !== PENDING_PUBLIC_KEY) return { kind: "not-pending" as const };
+            // flair#3452 — a fresh stored row whose kind may not act is refused
+            // before anything is staged; the confirmation below still compares
+            // the committed row against its original contents.
+            const kindRefusal = storedAgentKindRefusal((stored as { kind?: unknown }).kind);
+            if (kindRefusal !== null) return { kind: "principal-refused" as const, code: kindRefusal };
             const basis = { ...stored };
 
             // Test-only: inert unless the fault-injection env opt-in is set and
@@ -240,6 +247,9 @@ export class AgentKeyRegister extends Resource {
     }
     if (value.kind === "not-pending") {
       return jsonRefusal(409, AGENT_KEY_NOT_PENDING, "the stored public key is not exactly pending; use the key-rotation path to replace an existing key");
+    }
+    if (value.kind === "principal-refused") {
+      return jsonRefusal(403, value.code, value.code === "surface_principal_dormant" ? SURFACE_PRINCIPAL_DORMANT_MESSAGE : PRINCIPAL_POLICY_INVALID_MESSAGE);
     }
 
     // value.kind === "registered": read the committed key back and report the

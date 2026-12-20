@@ -46,7 +46,7 @@ const env = require(path.join(process.env.HARPER_TEST_ROOT, 'utility/environment
 const run = require(path.join(process.env.HARPER_TEST_ROOT, 'bin/run.js'));
 env.setProperty('ROOTPATH', process.env.ROOTPATH);
 run.addExitListeners();
-process.exit = () => publishSignal(process.env.REMOVED, 'removed');
+process.exit = () => { process.emit('exit', 0); publishSignal(process.env.REMOVED, 'removed'); };
 fs.writeFileSync(process.env.PIDFILE, String(process.pid));
 fs.writeFileSync(process.env.READY, 'ready');
 setInterval(() => {}, 1000);

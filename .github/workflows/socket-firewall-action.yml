@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
         id: setup
         continue-on-error: true
         with:
@@ -48,6 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
       - name: Assert firewall is usable
         run: |
           command -v sfw

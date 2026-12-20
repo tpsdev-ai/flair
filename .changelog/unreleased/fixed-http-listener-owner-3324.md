@@ -1,3 +1,2 @@
-- **Start fails when a known own pid is absent from the non-empty set of processes listening on the dialled HTTP address.** After the readiness wait, the start paths read the listener table for the exact address readiness dialled and name the listening pids in the foreign-holder error. With a readable listener table and a known own pid, start also fails when no socket is on the port and a TCP probe is refused; that error names no holder. When the start path has no known own pid, or the listener cannot be attributed, the owner check prints one line and start continues. The ownership check signals no process.
-
-  Detection is at start time, not prevention; the ops port has no start-time owner check.
+- **Startup fails when other processes hold the HTTP listener and this instance’s known Harper PID is absent.** ([#3347](https://github.com/tpsdev-ai/flair/pull/3347))
+  The check uses the address probed for readiness. With a known PID and a readable listener table, startup also fails if the port has no socket and a TCP probe is refused. An inconclusive owner check prints a warning and lets startup continue.

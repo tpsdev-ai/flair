@@ -216,6 +216,7 @@ import { currentSpaceRawForms, isCurrentSpaceStamp } from "../embedding-space-gu
 import { BatchOutcomeError, type Migration, type RunBatchResult } from "./types.js";
 import { EMBEDDING_STAMP_ID } from "./stamp-outstanding.js";
 import { endsWithContentSelectorSuffix } from "../../src/lib/memory-id-policy.js";
+import { addressesDeclaredMemoryAttribute } from "../../src/lib/memory-attribute-address.js";
 import { skillEmbedText } from "../skill-write.js";
 import { embeddedHashMatches, embeddedTextHash, holdsOwnStaleVector, type StagedVector } from "../memory-embed-hash.js";
 
@@ -666,7 +667,9 @@ export function createEmbeddingStampMigration(
         // row is reported by id when the batch returns. A throw elsewhere in the
         // batch that does not wrap its outcome loses the id.
         let unconfirmed = false;
-        if (endsWithContentSelectorSuffix(id)) {
+        // flair#3435: a stored row whose id addresses a declared attribute
+        // uses the same exact-key fallback.
+        if (endsWithContentSelectorSuffix(id) || addressesDeclaredMemoryAttribute(id)) {
           // flair#2656: the commit is not proof the update landed. A newer write
           // committing after the confirm read can make the commit resolve while
           // discarding this update. Re-read from committed state within this

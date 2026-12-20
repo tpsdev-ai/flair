@@ -150,6 +150,38 @@ describe("checked Memory writes under a held lock (flair#2478 part 3a)", () => {
     expect(harnessState.memoryStore.get("m1").tags).toEqual(["note"]);
   });
 
+  it("put: refuses a supersedes reference that addresses an attribute and leaves every seeded key unchanged", async () => {
+    const keys = ["prev%2541", "prev%41", "prevA"];
+    for (const id of keys) harnessState.memoryStore.set(id, { ...ROW, id, instanceToken: `token-${id}` });
+    const before = new Map(keys.map((id) => [id, { ...harnessState.memoryStore.get(id) }]));
+    const outcome = await withMemoryWriteLock(store, ["m1", "prev.meta"], (held) =>
+      withLockedMemoryTransaction(held, ctx(), (tx) => checked.put(held, tx, {
+        id: "m1", content: { ...ROW, content: "the checked edit", supersedes: "prev.meta" }, confirmFields: [],
+      })));
+    const written = (outcome as any).value;
+    expect(written.kind).toBe("refused");
+    expect(written.response.status).toBe(400);
+    expect((await written.response.json()).error).toBe("memory_id_attribute_suffix");
+    expect(harnessState.memoryStore.get("m1")).toEqual(ROW);
+    for (const [id, row] of before) expect(harnessState.memoryStore.get(id), id).toEqual(row);
+  });
+
+  it("put: a once-encoded supersedes reference stores and closes the once-decoded key, not the raw or twice-decoded one", async () => {
+    const keys = ["prev%2541", "prev%41", "prevA"];
+    for (const id of keys) harnessState.memoryStore.set(id, { ...ROW, id, instanceToken: `token-${id}` });
+    const rawBefore = { ...harnessState.memoryStore.get("prev%2541") };
+    const twiceBefore = { ...harnessState.memoryStore.get("prevA") };
+    const outcome = await withMemoryWriteLock(store, ["m1", "prev%2541", "prev%41"], (held) =>
+      withLockedMemoryTransaction(held, ctx(), (tx) => checked.put(held, tx, {
+        id: "m1", content: { ...ROW, content: "the checked edit", supersedes: "prev%2541" }, confirmFields: [],
+      })));
+    expect((outcome as any).value.kind).toBe("committed");
+    expect(harnessState.memoryStore.get("m1").supersedes).toBe("prev%41");
+    expect(harnessState.memoryStore.get("prev%41").validTo).toBeDefined();
+    expect(harnessState.memoryStore.get("prev%2541")).toEqual(rawBefore);
+    expect(harnessState.memoryStore.get("prevA")).toEqual(twiceBefore);
+  });
+
   it("a checked PUT refuses a skill body, an _reindex body and a body naming citations; a checked PATCH refuses a re-embed", async () => {
     const cases: Array<[Verb, Record<string, unknown>]> = [
       ["put", { ...ROW, tags: ["skill"], content: "a skill body" }],

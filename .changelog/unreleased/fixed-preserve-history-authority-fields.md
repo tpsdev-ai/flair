@@ -1,3 +1,2 @@
-- **The stdio MCP server's `memory_update` with `preserveHistory` no longer copies a memory's promotion and write-back fields.**
-
-  `@tpsdev-ai/flair-client`'s `memory.update(id, content, { preserveHistory: true })`, which that tool calls, leaves the five Memory fields protected by the authority guard (the promotion verdict, its content hash and the write-back marker) off the new record it sends. The server does not copy them from a skill's previous version onto a new version stored under a new id. `@tpsdev-ai/flair-mcp` reports a 403 refusal from the authority guard as `field_refused`, naming the field.
+- **The stdio MCP `memory_update` tool omits promotion and write-back fields when preserving history.** ([#3431](https://github.com/tpsdev-ai/flair/pull/3431))
+  This also applies to `memory.update(id, content, { preserveHistory: true })` in `@tpsdev-ai/flair-client`. New skill versions stored under a new ID do not inherit these fields.

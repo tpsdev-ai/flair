@@ -78,10 +78,10 @@ async function insertRow(harper: HarperInstance, id: string, agentId: string, co
 }
 
 let harper: HarperInstance;
-/** [the attacker's own row, the literal reference string] */
+/** [the literal decoded row id, the reference string as sent] */
 const CANONICAL_CASES: Array<[string, string]> = [
-  ["msw-own-a", "msw-own-a.agentId"],
-  ["msw-own-b", "msw-own-b%2EagentId"],
+  ["msw-own-a.legacy", "msw-own-a.legacy"],
+  ["msw-own-b.legacy", "msw-own-b%2Elegacy"],
 ];
 const owner = mkAgent("msw-owner");
 const attacker = mkAgent("msw-attacker");
@@ -95,10 +95,11 @@ beforeAll(async () => {
     await insertRow(harper, id, owner.id, "VICTIM BODY");
   }
   // Rows the attacker owns, each beside a raw-table row (owned by `owner`) whose
-  // id is the literal suffixed or encoded reference.
+  // id is the literal encoded reference, where that raw key differs from the
+  // decoded one.
   for (const [own, literal] of CANONICAL_CASES) {
     await insertRow(harper, own, attacker.id, "ATTACKER OWN BODY");
-    await insertRow(harper, literal, owner.id, "OWNER LITERAL BODY");
+    if (literal !== own) await insertRow(harper, literal, owner.id, "OWNER LITERAL BODY");
   }
 }, 240_000);
 
@@ -113,26 +114,28 @@ describe("flair#2307 item 4 — supersede authority is enforced against the reso
     expect((await res.json()).error).toContain("cannot supersede");
   }, 30_000);
 
-  it("a declared-attribute suffix on the reference does not evade the grant check", async () => {
+  it("a declared-attribute suffix on the reference refuses the write with memory_id_attribute_suffix", async () => {
     const res = await authSend(harper, attacker, "PUT", "/Memory/msw-new-suffix", {
       id: "msw-new-suffix", agentId: attacker.id, content: "suffix successor long enough for the gate", supersedes: "msw-victim-b.agentId",
     });
-    expect(res.status).toBe(403);
-    expect((await res.json()).error).toContain("cannot supersede");
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("memory_id_attribute_suffix");
+    expect((await readRows(harper, ["msw-new-suffix"])).size).toBe(0);
   }, 30_000);
 
-  it("an encoded reference does not evade the grant check either", async () => {
+  it("an encoded declared-attribute suffix refuses the write with memory_id_attribute_suffix either", async () => {
     const res = await authSend(harper, attacker, "PUT", "/Memory/msw-new-encoded", {
       id: "msw-new-encoded", agentId: attacker.id, content: "encoded successor long enough for the gate", supersedes: "msw-victim-c%2EagentId",
     });
-    expect(res.status).toBe(403);
-    expect((await res.json()).error).toContain("cannot supersede");
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("memory_id_attribute_suffix");
+    expect((await readRows(harper, ["msw-new-encoded"])).size).toBe(0);
   }, 30_000);
 });
 
-describe("flair#2307 — one canonical id is authorized, stored and closed", () => {
+describe("flair#2307 — one canonical id is decoded once and stored", () => {
   for (const [own, literal] of CANONICAL_CASES) {
-    it(`a reference written as ${JSON.stringify(literal)} stores and closes ${own}, never the raw-table row ${JSON.stringify(literal)}`, async () => {
+    it(`a reference written as ${JSON.stringify(literal)} stores and closes its literal decoded row ${JSON.stringify(own)}`, async () => {
       const successor = `${own}-successor`;
       const res = await authSend(harper, attacker, "PUT", `/Memory/${successor}`, {
         id: successor, agentId: attacker.id, content: `successor of ${own}, long enough for the gate`, supersedes: literal,
@@ -141,8 +144,10 @@ describe("flair#2307 — one canonical id is authorized, stored and closed", () 
       const rows = await readRows(harper, [own, literal, successor]);
       expect(rows.get(successor)?.supersedes).toBe(own);
       expect(rows.get(own)?.validTo, `${own} was not closed`).toBeTruthy();
-      expect(rows.get(literal)?.validTo ?? null, `${literal} (owned by another agent) was closed`).toBeNull();
-      expect(rows.get(literal)?.agentId).toBe(owner.id);
+      if (literal !== own) {
+        expect(rows.get(literal)?.validTo ?? null, `${literal} (owned by another agent) was closed`).toBeNull();
+        expect(rows.get(literal)?.agentId).toBe(owner.id);
+      }
     }, 30_000);
   }
 

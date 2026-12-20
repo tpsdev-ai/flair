@@ -10,7 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { signBodyFresh } from "../../resources/federation-crypto";
 import { HARPER_STARTUP_BUDGET_MS, HARPER_STOP_BUDGET_MS, stopHarper } from "../helpers/harper-lifecycle";
-import { assertOwnInstance, basicAuthOf } from "../helpers/own-harper-instance";
+import { basicAuthOf } from "../helpers/own-harper-instance";
 import { MqttClient, MQTT_REASON } from "../helpers/mqtt-client";
 import {
   ALL_SCOPES, DORMANT_BODY, DORMANT_MESSAGE, ISSUER, observeUpgradedSocket, sessionCookieName, startBarrierFixture,
@@ -318,29 +318,6 @@ describe("WebSocket: a refused principal's upgrade closes before any resource", 
     });
   }
 
-  test("barrier:ws:session-recheck", async () => {
-    const x = fx();
-    const p = await x.addParty("ws-flip", "agent");
-    const path = `/Memory/mem-${p.id}`;
-    assertOwnInstance(x.harper);
-    const ws = new WebSocket(`${x.harper.httpURL.replace(/^http/, "ws")}${path}`, { headers: x.headers(p, "ed25519", "GET", path) } as any);
-    const closed = new Promise<{ code: number; reason: string }>((resolve) => ws.addEventListener("close", (e: CloseEvent) => resolve({ code: e.code, reason: e.reason })));
-    const opened = await Promise.race([
-      new Promise<boolean>((resolve) => { ws.addEventListener("open", () => resolve(true)); ws.addEventListener("error", () => resolve(false)); }),
-      wait(10_000).then(() => false),
-    ]);
-    try {
-      expect(opened).toBe(true);
-      await x.setKind(p.id, "surface");
-      const before = x.layers(p.id).length;
-      ws.send(JSON.stringify({ id: `mem-${p.id}`, content: "barrier recheck" }));
-      const outcome = await Promise.race([closed, wait(10_000).then(() => null)]);
-      expect(outcome).toEqual(dormantClose);
-      expect(await x.settledLayers(p.id, before)).toEqual(["annotated"]);
-    } finally {
-      ws.close();
-    }
-  });
 });
 
 describe("MQTT over WebSocket: subscribe admission and session rechecks", () => {

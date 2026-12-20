@@ -57,6 +57,7 @@
  */
 import { createHash } from "node:crypto";
 import { promotionContentHash } from "./promotion-content-hash.js";
+import { addressesDeclaredMemoryAttribute } from "./memory-attribute-address.js";
 import { encodeRecordId } from "./record-id-path.js";
 
 /** The archive format version `flair backup` writes. */
@@ -604,7 +605,7 @@ function decodeStrictUtf8(bytes: Uint8Array): Utf8Decoding {
 // ─── Archive shape ───────────────────────────────────────────────────────────
 
 /** Why `row` is not a restorable row; `field` names the refused field. */
-function rowShapeProblem(row: unknown, owned: boolean): { reason: string; field?: string } | undefined {
+function rowShapeProblem(row: unknown, owned: boolean, memory: boolean): { reason: string; field?: string } | undefined {
   if (!isRecord(row)) return { reason: "the row is not a JSON object" };
   const id = ownValue(row, "id");
   if (typeof id !== "string" || id.length === 0) return { reason: "the row id is not a non-empty string", field: "id" };
@@ -620,11 +621,24 @@ function rowShapeProblem(row: unknown, owned: boolean): { reason: string; field?
   } catch {
     return { reason: "the row id does not address exactly one record path segment", field: "id" };
   }
+  // flair#3435: an ENCODED attribute address (`x%2Emeta`) can pass the
+  // literal-dot and encode checks, but the Memory write paths refuse it, so
+  // admission refuses it before the replace preflight runs any DELETE.
+  if (memory && addressesDeclaredMemoryAttribute(id)) {
+    return { reason: "the row id addresses a declared Memory attribute", field: "id" };
+  }
   if (owned) {
     const agentId = ownValue(row, "agentId");
     if (typeof agentId !== "string" || agentId.length === 0) {
       return { reason: "the row agentId is not a non-empty string", field: "agentId" };
     }
+  }
+  // flair#3435: a `supersedes` reference that addresses a declared Memory
+  // attribute is refused by the write paths, so admission refuses it before
+  // any request.
+  const supersedes = ownValue(row, "supersedes");
+  if (memory && typeof supersedes === "string" && addressesDeclaredMemoryAttribute(supersedes)) {
+    return { reason: "the row supersedes reference addresses a declared Memory attribute", field: "supersedes" };
   }
   return undefined;
 }
@@ -695,7 +709,7 @@ function archiveShapeRefusal(doc: unknown): ShapeRefusal | undefined {
     const seen = new Map<string, number>();
     for (let index = 0; index < rows.length; index++) {
       const row: unknown = rows[index];
-      const problem = rowShapeProblem(row, owned)
+      const problem = rowShapeProblem(row, owned, table === "Memory")
         ?? rowSchemaProblem(row as Record<string, unknown>, table);
       if (problem) {
         return {
@@ -862,7 +876,7 @@ export function validateRestoreMemoryRow(row: unknown): MemoryRowValidation {
     failures.push(field === undefined ? { id, code, reason } : { id, code, reason, field });
   };
 
-  const shape = rowShapeProblem(row, true);
+  const shape = rowShapeProblem(row, true, true);
   if (shape) {
     fail("invalid-row", shape.reason, shape.field);
     return { ok: false, failures };
@@ -871,6 +885,9 @@ export function validateRestoreMemoryRow(row: unknown): MemoryRowValidation {
 
   const content = ownValue(record, "content");
   if (typeof content !== "string") fail("content-not-string", "content is not a string", "content");
+
+  // flair#3435: a restored successor's `supersedes` reference must not address
+  // a declared Memory attribute; rowShapeProblem refuses it before this check.
 
   const status = ownValue(record, "promotionStatus") ?? null;
   if (status !== null && !isDeclaredStatus(status)) {

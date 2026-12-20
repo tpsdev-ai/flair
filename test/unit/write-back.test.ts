@@ -18,7 +18,8 @@ import { isDeepStrictEqual } from "node:util";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HARPER_MANAGED_FIELDS, WRITE_BACK_ATTEMPTS, WRITE_BACK_IDENTITY_FIELDS, WriteBackConflictError, verifyCommittedFields, withoutHarperManagedFields, writeBackCommittedRow, writeBackIdentity } from "../../resources/write-back";
+import { HARPER_MANAGED_FIELDS, WRITE_BACK_ATTEMPTS, WRITE_BACK_IDENTITY_FIELDS, WriteBackConflictError, sameFullStoredRow, verifyCommittedFields, withoutHarperManagedFields, writeBackCommittedRow, writeBackIdentity } from "../../resources/write-back";
+import { DECLARED_MEMORY_ATTRIBUTES } from "../../src/lib/memory-attributes.js";
 
 type Row = { id: string } & Record<string, unknown>;
 
@@ -550,5 +551,84 @@ describe("writeBackIdentity — the expectedRow a selecting caller retains (flai
     await expect(writeBackCommittedRow(replaced.table, "m1", (row: Row) => ({ idempotent: true, write: row }),
       { label: "identity", expectedRow: writeBackIdentity(full) })).rejects.toBeInstanceOf(WriteBackConflictError);
     expect(replaced.store.get("m1")?.instanceToken).toBe("t2");
+  });
+});
+
+describe("sameFullStoredRow — every stored field, not only identity (flair#3476)", () => {
+  const base: Row = {
+    id: "m1", agentId: "agent-a", instanceToken: "t1", contentHash: "h1",
+    createdAt: "2026-01-01T00:00:00.000Z", content: "x", meta: { a: 1 }, metadata: "m",
+  };
+
+  test("each identity field differing alone is a change", () => {
+    for (const field of WRITE_BACK_IDENTITY_FIELDS) {
+      const row = { ...base, [field]: `${base[field]}-other` };
+      expect(sameFullStoredRow(row, base), `${field} differing alone compared equal`).toBe(false);
+    }
+  });
+
+  // A row carrying every declared Memory field, and a second, unequal value for
+  // each field (the embedding differs in one element).
+  const declaredValue = (field: string, second: boolean): unknown => {
+    switch (field) {
+      case "embedding": return new Float32Array([0.5, second ? 0.75 : 0.25]);
+      case "tags": return second ? ["t1", "t2"] : ["t1"];
+      case "meta": return { a: second ? 2 : 1 };
+      case "retrievalCount": case "usageCount": return second ? 4 : 3;
+      case "archived": return second;
+      default: return `${field}-${second ? 2 : 1}`;
+    }
+  };
+  const fullRow = (): Record<string, unknown> => {
+    const row: Record<string, unknown> = {};
+    for (const field of DECLARED_MEMORY_ATTRIBUTES) row[field] = declaredValue(field, false);
+    return row;
+  };
+
+  test("each declared Memory field differing alone is a change", () => {
+    expect(sameFullStoredRow(fullRow(), fullRow())).toBe(true);
+    for (const field of DECLARED_MEMORY_ATTRIBUTES) {
+      const row = { ...fullRow(), [field]: declaredValue(field, true) };
+      expect(sameFullStoredRow(row, fullRow()), `${field} differing alone compared equal`).toBe(false);
+    }
+  });
+
+  test("each declared Memory field absent on one side, against a value or an explicit null, is a change", () => {
+    for (const field of DECLARED_MEMORY_ATTRIBUTES) {
+      const absent = fullRow();
+      delete absent[field];
+      const nulled = { ...fullRow(), [field]: null };
+      expect(sameFullStoredRow(absent, fullRow()), `${field} absent against a value compared equal`).toBe(false);
+      expect(sameFullStoredRow(fullRow(), absent), `${field} a value against absent compared equal`).toBe(false);
+      expect(sameFullStoredRow(nulled, absent), `${field} null against absent compared equal`).toBe(false);
+      expect(sameFullStoredRow(absent, nulled), `${field} absent against null compared equal`).toBe(false);
+    }
+  });
+
+  test("equal typed values compare equal", () => {
+    const row = { ...base, embedding: new Float32Array([0.5, 0.25]), at: new Date("2026-02-03T04:05:06.000Z") };
+    const basis = { ...base, embedding: new Float32Array([0.5, 0.25]), at: new Date("2026-02-03T04:05:06.000Z") };
+    expect(sameFullStoredRow(row, basis)).toBe(true);
+  });
+
+  test("the nullish branches: null and undefined, in each pairing, compare equal; a present row against a null basis (either way) is a change", () => {
+    expect(sameFullStoredRow(null, null)).toBe(true);
+    expect(sameFullStoredRow(undefined, undefined)).toBe(true);
+    expect(sameFullStoredRow(undefined, null)).toBe(true);
+    expect(sameFullStoredRow(null, undefined)).toBe(true);
+    expect(sameFullStoredRow(base, null)).toBe(false);
+    expect(sameFullStoredRow(null, base)).toBe(false);
+  });
+
+  test("an unchanged deep copy compares equal", () => {
+    expect(sameFullStoredRow({ ...base, meta: { a: 1 } }, base)).toBe(true);
+  });
+
+  test("an undeclared stored attribute changing, appearing or disappearing alone is a change", () => {
+    // Harper also stores attributes the schema does not declare.
+    const extra: Row = { ...base, undeclaredReindexProbe: "v1" };
+    expect(sameFullStoredRow({ ...extra, undeclaredReindexProbe: "v2" }, extra), "an undeclared attribute changing alone compared equal").toBe(false);
+    expect(sameFullStoredRow(extra, base), "an undeclared attribute appearing compared equal").toBe(false);
+    expect(sameFullStoredRow(base, extra), "an undeclared attribute disappearing compared equal").toBe(false);
   });
 });

@@ -55,6 +55,7 @@ import { agentKeyPath, agentPubKeyPath } from "../lib/key-dir.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import {
   agentHomeEndpoint,
+  readStoredAgentRow,
   resolveTargetInstanceId,
   runAgentHomeStamp,
   stampLeftoverLines,
@@ -763,6 +764,27 @@ export function register(program: Command): void {
           console.log(`Old key ${currentPrivPath} has group or world permission bits and is being replaced.`);
         }
 
+        // flair#3452 — classify the STORED row under this rotation lock, after the
+        // current key's safety checks and before a new key is generated or the old
+        // one is backed up. A preflight refusal generates no new key, creates no
+        // backup or staged key, and sends no Agent update; an unreadable read
+        // refuses too.
+        const opsUrl = `http://127.0.0.1:${opsPort}/`;
+        const auth = Buffer.from(`${adminUser}:${adminPass}`).toString("base64");
+        const storedRow = await readStoredAgentRow({ opsUrl, authHeader: `Basic ${auth}`, id });
+        if (storedRow.state === "unreadable") {
+          console.error(`Error: could not read principal '${id}' before rotating its key (${storedRow.reason}); no key was generated, backed up or updated.`);
+          process.exit(1);
+        }
+        if (storedRow.state === "absent") {
+          console.error(`Error: no agent '${id}' exists; no key was generated, backed up or updated.`);
+          process.exit(1);
+        }
+        if (storedRow.state === "found" && storedRow.kindRefusal !== null) {
+          console.error(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); no key was generated, backed up or updated.`);
+          process.exit(1);
+        }
+
         // Generate new keypair
         console.log(`Generating new keypair for agent '${id}'...`);
         const kp = nacl.sign.keyPair();
@@ -787,7 +809,7 @@ export function register(program: Command): void {
         }
 
         // Stage the new private key before the update is sent. A staging failure
-        // sends nothing and leaves the current key unchanged.
+        // sends no update and leaves the current key unchanged.
         let stagedPrivPath: string;
         try {
           stagedPrivPath = stageAgentKeyFile(currentPrivPath, newSeed);
@@ -799,8 +821,6 @@ export function register(program: Command): void {
 
         // Update publicKey in Flair via operations API
         console.log(`Updating public key in Flair via operations API...`);
-        const opsUrl = `http://127.0.0.1:${opsPort}/`;
-        const auth = Buffer.from(`${adminUser}:${adminPass}`).toString("base64");
         const updateBody = {
           operation: "update",
           database: "flair",
