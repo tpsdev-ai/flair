@@ -1,1 +1,2 @@
-- **AgentSeed's starter memories get the same durability-keyed visibility default as Memory writes.** Permanent and persistent starter memories (persistent is the default when none is given) are stored shared; standard and ephemeral ones are stored private.
+- **AgentSeed sets starter memory visibility according to durability.** ([#3288](https://github.com/tpsdev-ai/flair/pull/3288))
+  Permanent and persistent memories are shared. Standard and ephemeral memories are private. Omitted durability defaults to `persistent`.

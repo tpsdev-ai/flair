@@ -1,1 +1,1 @@
-- **Memory rejects writes and deletes through attribute addresses.** A request to `/Memory/x.meta` can no longer change or delete row `x`. Memory also rejects attribute addresses in `supersedes` references.
+- **Memory rejects writes, deletes and `supersedes` references that address a declared attribute.** ([#3441](https://github.com/tpsdev-ai/flair/pull/3441))

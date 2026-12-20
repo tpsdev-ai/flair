@@ -1,1 +1,1 @@
-- **`flair federation reachability` and `flair federation prune` now report an HTTP status or fixed error-type label when reading `/FederationPeers` fails.** Launchd installation and repair distinguish incomplete credential checks from rejected credentials.
+- **`flair federation reachability` and `flair federation prune` report an HTTP status or error type for failed peer reads.** ([#3349](https://github.com/tpsdev-ai/flair/pull/3349))

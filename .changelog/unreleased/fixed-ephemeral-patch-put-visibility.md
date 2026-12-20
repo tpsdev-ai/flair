@@ -1,1 +1,2 @@
-- **A Memory `PATCH` or `PUT` that makes a row ephemeral, with no visibility in the body or on the stored row, stores `visibility: "private"`.** A `PATCH /Memory/<id>` that creates a row stores the row's `id`, and the visibility backfill addresses each row by its primary key, so it also stamps a row stored with no `id` attribute (flair#3293).
+- **Memory `PATCH` and `PUT` default ephemeral rows to private when neither the request nor the stored row specifies visibility.** ([#3295](https://github.com/tpsdev-ai/flair/pull/3295))
+  A `PATCH` that creates a row stores its ID. The visibility backfill uses the primary key, including for rows without a stored `id` field.

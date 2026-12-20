@@ -1,1 +1,0 @@
-- **Flair attempts a synchronous main-thread publication during its component evaluation, when the host configuration and identity checks pass; it does not depend on HTTP health.**
