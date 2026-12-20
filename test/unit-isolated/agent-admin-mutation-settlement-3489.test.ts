@@ -110,6 +110,7 @@ const { agentWriteOutcomeUnknown, markAgentWriteOutcomeUnknown, resetAgentWriteO
   "../../resources/agent-write-lock.ts",
 );
 const { currentWriteJournal } = await import("../../resources/write-journal-context.js");
+const { CommittedRowChanged } = await import("../../resources/write-back.ts");
 fenceProbe = agentWriteOutcomeUnknown;
 
 type Settlement = "commit" | "reject-after-apply";
@@ -252,9 +253,7 @@ describe("the handler's settlement path (B1)", () => {
   });
 
   test("a late typed change error after the commit applied fences instead of refusing 409", async () => {
-    installTransaction("reject-after-apply", undefined, true, () =>
-      Object.assign(new Error("the stored row changed"), { name: "CommittedRowChanged" }),
-    );
+    installTransaction("reject-after-apply", undefined, true, () => new CommittedRowChanged());
     const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
     await expectFencedUnknown(response);
     expect(response.body.error, "a typed error is not proof the write did not land").not.toBe("stored_row_changed");
