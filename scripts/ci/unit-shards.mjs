@@ -20,8 +20,8 @@ export const SHARDS = 6;
 /**
  * Measured slow root unit files, pinned to a shard so the hash assignment cannot
  * put both in one. `deploy-discovery-2283` measured about 120 s and
- * `wait-for-harper` about 113 s on main on 2026-12-20 (flair#3492). A pin applies
- * only at the lane's own shard count, so `--of <other>` still partitions by hash.
+ * `wait-for-harper` about 113 s on main on 2026-12-20 (flair#3492). Pins apply
+ * only at the default root shard count of six. Other root counts use hash assignment.
  */
 export const SHARD_PINS = Object.freeze({
   "test/unit/deploy-discovery-2283.test.ts": 2,

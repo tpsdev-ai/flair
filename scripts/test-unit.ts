@@ -114,8 +114,8 @@ export function laneBudgetMsFromJobStart(env: NodeJS.ProcessEnv, nowMs: number):
  */
 export const STEP_TIMEOUT_MS = 150_000;
 // `root unit tests`' own limit is 450 s, 1.69× its slowest root shard as
-// measured 2026-10-18 (266 s). If it hangs, the slowest lane shard's other steps still fit (793 −
-// 266 + 450 = 977 s ≤ 1166 s). It is defined in scripts/ci/lane-shards.mjs, which
+// measured 2026-10-17 (266 s). On the 2026-10-18 lane figures, a hung root step still left the slowest
+// lane shard's other steps room (793 − 266 + 450 = 977 s ≤ 1166 s). It is defined in scripts/ci/lane-shards.mjs, which
 // builds the plan, and re-exported above for this module's tests.
 
 /** The time limits a lane runs under (flair#2030). */
