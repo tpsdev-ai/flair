@@ -486,6 +486,19 @@ describe("outcome fence", () => {
     });
   }
 
+  it("the exemption passes the fence check alone: an exempt call still needs the key, callback never run otherwise", async () => {
+    markAgentWriteOutcomeUnknown(ID);
+    const exempt = { admin: true, establishes: true } as const;
+    let ran = 0;
+    expect(await withAgentWriteLock({}, ID, async () => { ran++; return "x"; }, { ...exempt, attempts: 1 })).toEqual({ kind: "unavailable" });
+    const store = new FakeStore();
+    store.holdForTest(agentLockKey(ID));
+    expect(await withAgentWriteLock(store, ID, async () => { ran++; return "x"; }, { ...exempt, attempts: 2, waitMs: 10 })).toEqual({ kind: "busy" });
+    expect(store.probes).toBe(2);
+    expect(ran).toBe(0);
+    expect(agentWriteOutcomeUnknown(ID)).toBe(true);
+  }, 10_000);
+
   it("refuses a writer already polling at its next attempt once the id is marked", async () => {
     const store = new FakeStore();
     store.holdForTest(agentLockKey(ID));
