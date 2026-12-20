@@ -120,16 +120,34 @@ export function clearAgentWriteOutcomeFence() {}
 export function markAgentWriteOutcomeUnknown() {}
 `;
 
+/** A test-only build whose owned transaction rejects its result once, after the
+ *  real transaction has committed the write. */
+const REJECT_SETTLEMENT_SRC = `
+import { withOwnedTransaction as real } from "./request-transaction.js";
+export * from "./request-transaction.js";
+let rejected = false;
+export async function withOwnedTransaction(ctx, fn) {
+  const out = await real(ctx, fn);
+  if (!rejected) {
+    rejected = true;
+    throw new Error("test: the owned transaction settled and its result was rejected");
+  }
+  return out;
+}
+`;
+
 /**
  * A private copy of the built component. With `freeLock`, the built
  * AgentAdminMutation imports a test-only lock module that acquires nothing and
  * answers no refusals — acquisition always succeeds and the fence reads clear
  * (the negative-control build). That module also replaces the fence and
  * refusal behaviour, so a case run against it proves the exclusion oracle can
- * fail, nothing about refusal bodies.
+ * fail, nothing about refusal bodies. With `rejectSettlement`, the resource
+ * imports a wrapper that runs the real owned transaction and then rejects its
+ * result once.
  */
-function buildApp(freeLock: boolean): string {
-  const dir = mkdtempSync(join(tmpdir(), freeLock ? "flair-3489-2a-free-" : "flair-3489-agent-write-lock-app-"));
+function buildApp(mode: "normal" | "freeLock" | "rejectSettlement" = "normal"): string {
+  const dir = mkdtempSync(join(tmpdir(), mode === "freeLock" ? "flair-3489-2a-free-" : mode === "rejectSettlement" ? "flair-3489-2a-reject-" : "flair-3489-agent-write-lock-app-"));
   for (const name of ["dist", "schemas", "config.yaml", "package.json"]) {
     if (existsSync(resolve(name))) cpSync(resolve(name), join(dir, name), { recursive: true });
   }
@@ -137,13 +155,21 @@ function buildApp(freeLock: boolean): string {
     throw new Error("agent-write-lock-3489: dist/ is not built — run `bun run build` first");
   }
   writeFileSync(join(dir, MODULE_REL), RESOURCE_SRC);
-  if (freeLock) {
+  if (mode === "freeLock") {
     const target = join(dir, "dist", "resources", "AgentAdminMutation.js");
     const source = readFileSync(target, "utf8");
     const patched = source.replace('from "./agent-write-lock.js"', 'from "./agent-write-lock-free.js"');
     if (patched === source) throw new Error("the control build did not find the resource's lock import");
     writeFileSync(target, patched);
     writeFileSync(join(dir, "dist", "resources", "agent-write-lock-free.js"), FREE_LOCK_SRC);
+  }
+  if (mode === "rejectSettlement") {
+    const target = join(dir, "dist", "resources", "AgentAdminMutation.js");
+    const source = readFileSync(target, "utf8");
+    const patched = source.replace('from "./request-transaction.js"', 'from "./request-transaction-reject.js"');
+    if (patched === source) throw new Error("the fault build did not find the resource's transaction import");
+    writeFileSync(target, patched);
+    writeFileSync(join(dir, "dist", "resources", "request-transaction-reject.js"), REJECT_SETTLEMENT_SRC);
   }
   linkComponentDependencies(dir);
   return dir;
@@ -195,8 +221,11 @@ let prodHarper: HarperInstance | undefined;
 let prodAppDir: string | undefined;
 let freeHarper: HarperInstance | undefined;
 let freeAppDir: string | undefined;
+let rejectHarper: HarperInstance | undefined;
+let rejectAppDir: string | undefined;
 let pauseDir: string;
 let freePauseDir: string;
+let rejectPauseDir: string;
 let checkoutHarperReal: string;
 /** A numeric-looking id: registration and the helper both key it as the string. */
 const REGISTER_ID = "34890001";
@@ -326,16 +355,18 @@ async function run(body: Record<string, unknown>): Promise<any> {
 
 beforeAll(async () => {
   checkoutHarperReal = realpathSync(resolve("node_modules", "harper"));
-  appDir = buildApp(false);
-  freeAppDir = buildApp(true);
+  appDir = buildApp();
+  freeAppDir = buildApp("freeLock");
+  rejectAppDir = buildApp("rejectSettlement");
   pauseDir = mkdtempSync(join(tmpdir(), "flair-3489-2a-pause-"));
   freePauseDir = mkdtempSync(join(tmpdir(), "flair-3489-2a-free-pause-"));
+  rejectPauseDir = mkdtempSync(join(tmpdir(), "flair-3489-2a-reject-pause-"));
   harper = await startHarper({
     cwd: appDir,
     serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir },
   });
   assertOwnInstance(harper);
-  prodAppDir = buildApp(false);
+  prodAppDir = buildApp();
   prodHarper = await startHarper({
     cwd: prodAppDir,
     serverEnv: withProductionAuth({ FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir }),
@@ -347,39 +378,44 @@ beforeAll(async () => {
     serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: freePauseDir },
   });
   assertOwnInstance(freeHarper);
-}, HARPER_START_BUDGET_MS * 3 + 180_000);
+  rejectHarper = await startHarper({
+    cwd: rejectAppDir,
+    serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: rejectPauseDir },
+  });
+  assertOwnInstance(rejectHarper);
+}, HARPER_START_BUDGET_MS * 4 + 240_000);
 
 afterAll(async () => {
-  let stopped = false;
-  try {
-    if (freeHarper) await stopHarper(freeHarper);
-    if (prodHarper) await stopHarper(prodHarper);
-    if (harper) await stopHarper(harper);
-    stopped = true;
-  } finally {
-    // stopHarper does not own these directories. Remove them here whether or
-    // not it rejected, one try per directory.
-    const failures: unknown[] = [];
-    for (const [dir, maxRetries] of [
-      [appDir, 4],
-      [freeAppDir, 4],
-      [prodAppDir, 4],
-      [pauseDir, 0],
-      [freePauseDir, 0],
-    ] as const) {
-      if (!dir) continue;
-      try {
-        rmSync(dir, { recursive: true, force: true, maxRetries });
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (failures.length > 0) {
-      // With stopHarper's error pending, log these beside it rather than replace it.
-      if (stopped) throw new AggregateError(failures, "fixture directory removal failed");
-      console.error("[agent-write-lock-3489] fixture directory removal failed after stopHarper rejected:", failures);
+  const failures: unknown[] = [];
+  // Each stop is attempted even when an earlier one fails; the errors are
+  // reported together below.
+  for (const instance of [freeHarper, prodHarper, rejectHarper, harper]) {
+    if (!instance) continue;
+    try {
+      await stopHarper(instance);
+    } catch (error) {
+      failures.push(error);
     }
   }
+  // stopHarper does not own these directories. Remove them whether or not a
+  // stop rejected, one try per directory.
+  for (const [dir, maxRetries] of [
+    [appDir, 4],
+    [freeAppDir, 4],
+    [prodAppDir, 4],
+    [rejectAppDir, 4],
+    [pauseDir, 0],
+    [freePauseDir, 0],
+    [rejectPauseDir, 0],
+  ] as const) {
+    if (!dir) continue;
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries });
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) throw new AggregateError(failures, "fixture teardown failed");
 }, HARPER_STOP_BUDGET_MS * 3);
 
 /** Poll for a marker file. */
@@ -419,8 +455,9 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     const point = "agent-key-register";
     writeFileSync(join(pauseDir, `arm.${point}`), "");
     const publicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
-    // Registration supplies the row's pending key, and rotates it only when the
-    // row already exists.
+    // The seed leaves the row's `publicKey` at the `pending` sentinel; registration
+    // replaces it with the submitted key, and rotates it only when the row
+    // already exists.
     await seedAgent(REGISTER_ID, { kind: "agent", status: "active" });
     // The registration body carries the id as a JSON number; it keys the lock as the string.
     const registration = post(`${main().httpURL}/AgentKeyRegister`, { agentId: Number(REGISTER_ID), publicKey });
@@ -484,7 +521,7 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     expect(await storedAgent("agent-s2a-surface"), "the whole surface row is unchanged").toEqual(before);
   }, 60_000);
 
-  test("a missing id is agent_not_found, and a numeric id is invalid", async () => {
+  test("a missing id is agent_not_found, a numeric id is invalid and an omitted id is a command error", async () => {
     const missing = await mutate({ op: "recheck", id: "agent-s2a-absent" });
     expect(missing.status).toBe(404);
     expect(missing.body).toEqual({ error: "agent_not_found" });
@@ -549,7 +586,7 @@ describe("flair#3489 slice 2a — admission under the production authentication 
     return { status: res.status, body: await res.json().catch(() => null) };
   }
 
-  test("a credential-less request is refused before the command is read", async () => {
+  test("a credential-less request is refused 401 and leaves the row unchanged", async () => {
     await seedAgentAt(prod(), "agent-s2a-anon", { kind: "agent", status: "active" });
     const response = await postWith({}, { op: "status", id: "agent-s2a-anon", status: "deactivated" });
     expect(response.status).toBe(401);
@@ -557,7 +594,7 @@ describe("flair#3489 slice 2a — admission under the production authentication 
     expect((await storedAgentAt(prod(), "agent-s2a-anon")).status).toBe("active");
   }, 60_000);
 
-  test("a Bearer token is refused and the command never runs", async () => {
+  test("a Bearer token is refused 401", async () => {
     const response = await postWith({ Authorization: "Bearer not-a-flair-token" }, { op: "recheck", id: "agent-s2a-anon" });
     expect(response.status).toBe(401);
     expect(typeof response.body?.error).toBe("string");
@@ -728,8 +765,8 @@ function expectedTier(spec: CaseSpec): unknown {
  * admission markers are armed only after A pauses, and A is released only after
  * the admission window. The observation records the fixture steps it saw, so a
  * missing arrival marker or a timed-out release cannot read as "excluded". The
- * window is sampled, not watched to the end of A's hold, and only the arrival
- * marker's release is read back.
+ * window is sampled, not watched to the end of A's hold; A's pause release and
+ * B's arrival release are both read back.
  */
 async function runExclusionCase(h: HarperInstance, dir: string, spec: CaseSpec): Promise<ExclusionObservation> {
   const point = STAGE_POINT[spec.stage];
@@ -814,8 +851,8 @@ describe("flair#3489 slice 2a — the exclusion matrix on the real primaryStore"
       test(`${combo.key}, A paused ${stage}: B does not enter, then sees A's change and both fields survive`, async () => {
         const obs = await runExclusionCase(main(), pauseDir, spec);
         assertExclusion(obs, spec);
-        // B's own confirmation passed against the row A committed, so B's basis
-        // included A's change; the shared row then holds both writes.
+        // B's own confirmation passed against the row A committed, so the shared
+        // row then holds both writes. B's basis is not observed directly.
         expect(obs.b.body.stored.id).toBe(`agent-s2a-x-${spec.key}`);
         expect(obs.finalRow.status, "the final status").toBe(expectedStatus(spec));
         expect(obs.finalRow.defaultTrustTier, "the final tier").toBe(expectedTier(spec));
@@ -948,7 +985,7 @@ describe("flair#3489 R4 — recheck on an absent id and a non-admin recheck", ()
 });
 
 describe("flair#3489 R4 — recheck's server contract", () => {
-  test("an unfenced recheck returns the stored row and changes nothing", async () => {
+  test("an unfenced recheck returns selected stored fields and leaves the observed row and version unchanged", async () => {
     const id = "agent-s2a-r4-ok";
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
     const before = await storedAgent(id);
@@ -968,6 +1005,7 @@ describe("flair#3489 R4 — recheck's server contract", () => {
     const id = "agent-s2a-r4-fenced-ok";
     await seedAgent(id, { kind: "agent", status: "deactivated", defaultTrustTier: "corroborated" });
     const before = await storedAgent(id);
+    const versionBefore = (await run({ op: "row-version", id })).version;
     expect((await run({ op: "mark", id })).marked).toBe(true);
     const res = await mutate({ op: "recheck", id });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -976,6 +1014,7 @@ describe("flair#3489 R4 — recheck's server contract", () => {
     expect((await run({ op: "fence", id })).fenced).toBe(false);
     const after = await storedAgent(id);
     expect(after).toEqual(before);
+    expect((await run({ op: "row-version", id })).version, "recheck leaves the fenced row's version unchanged").toBe(versionBefore);
   }, 60_000);
 
   test("a row without the optional timestamp answers without one", async () => {
@@ -990,6 +1029,45 @@ describe("flair#3489 R4 — recheck's server contract", () => {
     expect(Object.prototype.hasOwnProperty.call(res.body.stored, "updatedAt")).toBe(false);
     expect(res.body.stored).toEqual({ id, status: "active", defaultTrustTier: undefined });
   }, 60_000);
+
+  test("a recheck concurrent with a held status write waits, keeps the fence, then reads the newly committed status", async () => {
+    const point = STAGE_POINT["after-read"];
+    const id = "agent-s2a-r4-held";
+    await seedAgent(id, { kind: "agent", status: "active" });
+    expect((await run({ op: "mark", id })).marked).toBe(true);
+    for (const p of [point, LOCK_ARRIVED, LOCK_ADMITTED]) clearPoint(pauseDir, p);
+
+    armPoint(pauseDir, point);
+    const statusPending = mutate({ op: "status", id, status: "deactivated" });
+    expect(await waitFor(markerPath(pauseDir, `paused.${point}`), 20_000), "the status write never reached its pre-staging pause").toBe(true);
+
+    armPoint(pauseDir, LOCK_ARRIVED);
+    const recheckPending = mutate({ op: "recheck", id });
+    expect(await waitFor(markerPath(pauseDir, `paused.${LOCK_ARRIVED}`), 10_000), "recheck never reached the lock").toBe(true);
+    armPoint(pauseDir, LOCK_ADMITTED);
+    writeFileSync(markerPath(pauseDir, `go.${LOCK_ARRIVED}`), "");
+    expect(await readReleased(pauseDir, LOCK_ARRIVED)).toBe("go");
+
+    // Sampled, not watched: within this window recheck was not admitted while
+    // the status write held the key.
+    const admittedDuringHold = await waitFor(markerPath(pauseDir, `paused.${LOCK_ADMITTED}`), 400);
+    expect(admittedDuringHold, "recheck was admitted during the status write's hold").toBe(false);
+    expect((await run({ op: "fence", id })).fenced, "the fence is retained while the status write is held").toBe(true);
+
+    writeFileSync(markerPath(pauseDir, `go.${point}`), "");
+    const statusResult = await statusPending;
+    expect(statusResult.status, JSON.stringify(statusResult.body)).toBe(200);
+    expect((await storedAgent(id)).status).toBe("deactivated");
+
+    const admittedAfterRelease = await waitFor(markerPath(pauseDir, `paused.${LOCK_ADMITTED}`), 10_000);
+    expect(admittedAfterRelease, "recheck was never admitted after the status write released the key").toBe(true);
+    writeFileSync(markerPath(pauseDir, `go.${LOCK_ADMITTED}`), "");
+    const recheckResult = await recheckPending;
+    expect(recheckResult.status, JSON.stringify(recheckResult.body)).toBe(200);
+    expect(recheckResult.body.fence_cleared).toBe(true);
+    expect(recheckResult.body.stored.status, "recheck read the newly committed status").toBe("deactivated");
+    expect((await run({ op: "fence", id })).fenced, "the successful recheck cleared the fence").toBe(false);
+  }, 90_000);
 });
 
 describe("flair#3489 slice 2a — negative control: the same cases against an always-free lock build", () => {
@@ -1012,4 +1090,32 @@ describe("flair#3489 slice 2a — negative control: the same cases against an al
     }
     expect(wrong).toEqual([]);
   }, 180_000);
+});
+
+describe("flair#3489 slice 2a — a rejected settlement result after the owned transaction applied", () => {
+  test("the write applies, the id is fenced, promotion is refused and recheck recovers", async () => {
+    const h = rejectHarper;
+    if (!h) throw new Error("fixture: the fault instance did not start");
+    const id = "agent-s2a-b1-reject";
+    await seedAgentAt(h, id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
+    const response = await mutateAt(h, { op: "status", id, status: "deactivated" });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect(response.body.remedy).toBe(OUTCOME_REMEDY);
+    expect((await storedAgentAt(h, id)).status, "the owned transaction applied before its result was rejected").toBe("deactivated");
+
+    const refused = await mutateAt(h, { op: "promote", id, defaultTrustTier: "endorsed" });
+    expect(refused.status).toBe(503);
+    expect(refused.body.error).toBe("write_outcome_unknown");
+    expect((await storedAgentAt(h, id)).defaultTrustTier).toBe("unverified");
+
+    const cleared = await mutateAt(h, { op: "recheck", id });
+    expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
+    expect(cleared.body.fence_cleared).toBe(true);
+    expect(cleared.body.stored.status).toBe("deactivated");
+
+    const promoted = await mutateAt(h, { op: "promote", id, defaultTrustTier: "endorsed" });
+    expect(promoted.status, JSON.stringify(promoted.body)).toBe(200);
+    expect((await storedAgentAt(h, id)).defaultTrustTier).toBe("endorsed");
+  }, 90_000);
 });

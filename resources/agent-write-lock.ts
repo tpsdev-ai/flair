@@ -4,8 +4,9 @@
  * `Agent.primaryStore`'s lock, `["flair-agent-key-register", id]` — the key
  * registration already uses (resources/AgentKeyRegister.ts), so a converted
  * writer interlocks with registration from its first deploy. This slice adds
- * the helper, its admission markers and the writer census; no production write
- * path is converted yet.
+ * the helper, its admission markers and the writer census;
+ * `AgentAdminMutation.post` uses it for status and promotion writes, and only
+ * the remaining writers are deferred.
  *
  * Evaluation order: a call on an id its own async call chain already holds
  * throws first (re-entrancy, below). Otherwise each attempt checks the outcome

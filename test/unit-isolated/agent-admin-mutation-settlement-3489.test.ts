@@ -10,9 +10,10 @@
  * journal, before settlement. Each case
  * substitutes the host transaction that `withOwnedTransaction` reaches through
  * `globalThis.transaction`, so the real journal, the real lock and the real
- * handler run. The fence is recorded inside `store.unlock()`, so every case
- * observes the marker while the hold is released rather than after the
- * response.
+ * handler run. Most cases record the fence inside `store.unlock()`, against the
+ * id of the key it releases; the recheck and snapshot cases read it after
+ * `post()` instead. `recheck` runs under the lock but not in an owned
+ * transaction.
  */
 import { afterEach, describe, expect, mock, test } from "bun:test";
 
@@ -40,11 +41,16 @@ let adminReadHook: (() => Promise<void>) | null = null;
 let recheckRow: (() => any) | null = null;
 let fenceAtUnlock: boolean | null = null;
 let fenceProbe: (id: string) => boolean = () => false;
+let lockAttempts = 0;
 
 const store = {
-  tryLock: () => true,
-  unlock: () => {
-    fenceAtUnlock = fenceProbe("agent-a");
+  tryLock: (key: unknown) => {
+    lockAttempts += 1;
+    return true;
+  },
+  unlock: (key: unknown) => {
+    const id = Array.isArray(key) ? key[1] : undefined;
+    fenceAtUnlock = id === undefined ? null : fenceProbe(String(id));
   },
 };
 const replacementStore = { tryLock: () => true, unlock: () => {} };
@@ -189,6 +195,7 @@ afterEach(() => {
   recheckRow = null;
   fenceAtUnlock = null;
   tableStore = store;
+  lockAttempts = 0;
   resetRows();
   resetAgentWriteOutcomeUnknownForTest("agent-a");
   resetAgentWriteOutcomeUnknownForTest("7");
@@ -239,6 +246,26 @@ describe("the handler's settlement path (B1)", () => {
     const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
     await expectFencedUnknown(response);
     expect(rows.get("agent-a")?.status).toBe("deactivated");
+    await expectRefusalThenRecheck("agent-a");
+  });
+
+  test("a settlement rejection with an intact unapplied entry still fences", async () => {
+    installTransaction("reject-after-apply", undefined, false);
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status, "the write applied and was not undone").toBe("deactivated");
+    await expectRefusalThenRecheck("agent-a");
+  });
+
+  test("a fulfilled transaction whose lost entry fails the coverage check fences", async () => {
+    installTransaction("commit", () => {
+      const journal = currentWriteJournal();
+      if (!journal || journal.entries.length === 0) throw new Error("the journal did not hold this attempt's entry");
+      journal.entries.length = 0;
+    });
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status, "the write applied and was not undone").toBe("deactivated");
     await expectRefusalThenRecheck("agent-a");
   });
 
@@ -302,7 +329,7 @@ describe("the handler's journal evidence (B2)", () => {
     expect(rows.get("7")?.status, "the aborted write did not apply").toBe("active");
   });
 
-  test("a different key, a duplicate entry and a second store abort before settlement", async () => {
+  test("a different key and a duplicate entry abort before settlement", async () => {
     installTransaction("commit");
     staged = { key: "agent-b" };
     const differentKey = await post({ op: "status", id: "agent-a", status: "deactivated" });
@@ -336,6 +363,59 @@ describe("the handler's journal evidence (B2)", () => {
     await expectFencedUnknown(response);
     expect(rows.get("agent-a")?.status).toBe("deactivated");
     tableStore = store;
+  });
+
+  test("the table's store replaced after settlement fences while the entry's store is unchanged", async () => {
+    installTransaction("commit", () => {
+      tableStore = replacementStore;
+    });
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+    tableStore = store;
+  });
+
+  test("an operation substituted after the journal's coverage check, retaining its entry, key and store, fences", async () => {
+    const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "flair-3489-substitute-"));
+    const point = "agent-admin-mutation-settled";
+    process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION = "1";
+    process.env.FLAIR_TEST_PAUSE_DIR = dir;
+    let captured: any = null;
+    try {
+      installTransaction("commit", () => {
+        captured = currentWriteJournal();
+        if (!captured || captured.entries.length !== 1) throw new Error("the journal did not hold this attempt's entry");
+      });
+      writeFileSync(join(dir, `arm.${point}`), "");
+      const pending = post({ op: "status", id: "agent-a", status: "deactivated" });
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(join(dir, `paused.${point}`)) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(existsSync(join(dir, `paused.${point}`)), "the command never paused after settlement").toBe(true);
+      const entry = captured.entries[0];
+      entry.operation = { store, key: "agent-a", entry: entry.operation.entry };
+      writeFileSync(join(dir, `go.${point}`), "");
+      const response = await pending;
+      await expectFencedUnknown(response);
+      expect(rows.get("agent-a")?.status).toBe("deactivated");
+    } finally {
+      delete process.env.FLAIR_TEST_PAUSE_DIR;
+      delete process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a write superseded during settlement fences instead of confirming", async () => {
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.superseded = true;
+    });
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
   });
 
   test("evidence already skipped or superseded aborts before settlement", async () => {
@@ -374,6 +454,84 @@ describe("the handler's journal evidence (B2)", () => {
   });
 });
 
+describe("the stored row's classification (B17)", () => {
+  test("a row with no stored status accepts the status command", async () => {
+    installTransaction("commit");
+    delete rows.get("agent-a").status;
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+  });
+
+  test("a row with an explicitly null status accepts the status command", async () => {
+    installTransaction("commit");
+    rows.get("agent-a").status = null;
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+  });
+
+  test("a row with an unrecognized status is refused 409 and left unchanged", async () => {
+    installTransaction("commit");
+    rows.get("agent-a").status = "pending";
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ error: "stored_row_changed" });
+    expect(rows.get("agent-a")?.status, "the row is unchanged").toBe("pending");
+    expect(fenceAtUnlock, "a refusal before staging fences nothing").toBe(false);
+  });
+
+  test("a promotion whose committed kind changes to surface fences", async () => {
+    installTransaction("commit", () => {
+      rows.get("agent-a").kind = "surface";
+    });
+    const response = await post({ op: "promote", id: "agent-a", defaultTrustTier: "endorsed" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.kind).toBe("surface");
+  });
+
+  test("a hold signal fired before staging refuses agent_busy and writes nothing", async () => {
+    const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "flair-3489-signal-"));
+    const point = "agent-admin-mutation-after-read";
+    process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION = "1";
+    process.env.FLAIR_TEST_PAUSE_DIR = dir;
+    const controllers: AbortController[] = [];
+    const Real = globalThis.AbortController;
+    class Capturing extends Real {
+      constructor() {
+        super();
+        controllers.push(this);
+      }
+    }
+    (globalThis as any).AbortController = Capturing;
+    try {
+      installTransaction("commit");
+      writeFileSync(join(dir, `arm.${point}`), "");
+      const pending = post({ op: "status", id: "agent-a", status: "deactivated" });
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(join(dir, `paused.${point}`)) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(existsSync(join(dir, `paused.${point}`)), "the command never reached the pre-staging pause").toBe(true);
+      controllers[0]?.abort();
+      writeFileSync(join(dir, `go.${point}`), "");
+      const response = await pending;
+      expect(response.status).toBe(503);
+      expect(response.body).toEqual({ error: "agent_busy" });
+      expect(rows.get("agent-a")?.status, "nothing was staged").toBe("active");
+      expect(fenceAtUnlock, "an aborted hold fences nothing").toBe(false);
+    } finally {
+      (globalThis as any).AbortController = Real;
+      delete process.env.FLAIR_TEST_PAUSE_DIR;
+      delete process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("the handler's lookups (B9)", () => {
   for (const [label, call] of [
     ["the initial read", 1],
@@ -406,7 +564,49 @@ describe("the command snapshot (B7)", () => {
   });
 });
 
+describe("the closed command at receipt (B16)", () => {
+  test("a command carrying an own __proto__ key is refused with its row unchanged and no lock taken", async () => {
+    installTransaction("commit");
+    const command = JSON.parse('{"op":"status","id":"agent-a","status":"deactivated","__proto__":{"extra":1}}');
+    expect(Object.prototype.hasOwnProperty.call(command, "__proto__"), "the parsed key is an own key").toBe(true);
+    const response = await post(command);
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: "invalid_agent_command" });
+    expect(rows.get("agent-a"), "the row is unchanged").toEqual({
+      id: "agent-a", kind: "agent", status: "active", updatedAt: "2000-01-01T00:00:00.000Z",
+    });
+    expect(lockAttempts, "no lock was acquired").toBe(0);
+  });
+
+  test("a command with an ordinary extra key is refused with its row unchanged and no lock taken", async () => {
+    installTransaction("commit");
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated", extra: 1 });
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: "invalid_agent_command" });
+    expect(rows.get("agent-a")?.status).toBe("active");
+    expect(lockAttempts, "no lock was acquired").toBe(0);
+  });
+
+  test("an invalid string id is refused with its row unchanged and no lock taken", async () => {
+    installTransaction("commit");
+    const response = await post({ op: "status", id: "a b", status: "deactivated" });
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: "invalid_agent_id" });
+    expect(rows.get("agent-a")?.status).toBe("active");
+    expect(lockAttempts, "no lock was acquired").toBe(0);
+  });
+});
+
 describe("recheck's contract (R4)", () => {
+  test("a stored numeric id does not match the requested string id and keeps the fence", async () => {
+    installTransaction("commit");
+    markAgentWriteOutcomeUnknown("7");
+    rows.get("7").id = 7;
+    const response = await post({ op: "recheck", id: "7" });
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ error: "agent_lookup_failed" });
+    expect(agentWriteOutcomeUnknown("7"), "a numeric stored id does not clear the fence").toBe(true);
+  });
   test("a row whose id is another id keeps the fence", async () => {
     installTransaction("commit");
     markAgentWriteOutcomeUnknown("agent-a");

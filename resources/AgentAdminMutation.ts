@@ -8,8 +8,9 @@
  * Agent writer. A standalone CUSTOM Resource (like resources/AgentKeyRegister.ts):
  * `allowCreate()` is permissive and the handler decides, so credential
  * evidence, an upstream principal-policy refusal and the resolver's verdict
- * decide the answer: a verified non-administrator gets 403, an anonymous
- * caller 401, and a policy refusal is returned as-is.
+ * decide the answer: a verified non-administrator gets 403, a caller without
+ * an accepted credential scheme gets 401 even when Harper authenticated it,
+ * and a policy refusal is returned as-is.
  *
  * Commands are closed JSON objects; exactly one op per request:
  *   {"op":"status","id":"alice","status":"deactivated"}    — lifecycle
@@ -28,9 +29,10 @@
  * `user.role.permission.super_user` only when a credential header is present
  * (resources/agent-auth.ts); Harper's authorization-header branch runs ahead of
  * its ambient local elevation in both inspected versions. A request with no
- * credential header is refused here before that resolution. The check holds
- * only while config.yaml keeps `authentication.authorizeLocal: false`; a unit
- * test parses the shipped config.yaml and fails if the value is not `false`.
+ * credential header is refused here before that resolution. The shipped
+ * config.yaml must set `authentication.authorizeLocal: false`; the handler's
+ * own header check runs independently of that setting, and a unit test parses
+ * the shipped config.yaml and fails if the value is not `false`.
  */
 import { Resource, databases } from "harper";
 import { resolveAgentAuth } from "./agent-auth.js";
@@ -97,7 +99,8 @@ function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
 }
 
-/** Thrown when the request's hold-limit signal has fired: the transaction aborts. */
+/** Thrown when the hold-limit signal has fired at a check: the command aborts.
+ *  The signal can fire before a transaction opens. */
 class HoldLimitAborted extends Error {
   constructor() {
     super("the Agent write lock hold limit expired; the transaction was aborted");
@@ -119,9 +122,10 @@ function readHeader(reqLike: any, name: string): string {
 }
 
 /**
- * The URL-bound target id (`getId()`), or null when the request has none. A
- * throwing `getId()` leaves the request's addressing unknown, so a null here
- * decides only whether an addressed POST is refused as a collection command.
+ * The URL-bound target id (`getId()`), or null. Only a detected string or
+ * numeric target is an addressed POST, which this collection command refuses;
+ * a throwing `getId()` leaves the request's addressing unknown and is treated
+ * the same as no target.
  */
 function urlBoundId(resource: any): string | number | null {
   try {
@@ -159,10 +163,10 @@ async function admitAdmin(ctx: any): Promise<Response | null> {
 }
 
 /**
- * Snapshot the request object's own keys and scalar values, called from `post`
- * before admission (which awaits), so admission cannot be raced by a caller
- * changing the object while it runs. Parsing the snapshot happens afterwards;
- * only the exact key set present here is validated.
+ * Snapshot the request object's enumerable own string keys and their values,
+ * called from `post` before admission (which awaits), so admission cannot be
+ * raced by a caller changing the object while it runs. Parsing the snapshot
+ * follows admission; only the exact key set present here is validated.
  */
 function snapshotCommandInput(data: any): any {
   if (data == null || typeof data !== "object" || data instanceof Response || Array.isArray(data)) return data;
@@ -175,8 +179,8 @@ function snapshotCommandInput(data: any): any {
 }
 
 /**
- * Validate the closed command object (2.1, R1). Every scalar is snapshotted
- * here, before anything is awaited.
+ * Validate the closed command object (2.1, R1) from the snapshot
+ * `snapshotCommandInput` produced before admission. Nothing here awaits.
  *
  * Order follows resources/AgentKeyRegister.ts:116-124: unsafe wire value, the
  * shared id rule, then an explicit string check. The rule also accepts a safe
@@ -232,7 +236,7 @@ function assertHeld(signal: AbortSignal): void {
 
 /**
  * `recheck` (R4): read the full row under the lock and clear the fence for a
- * strict-id object. Writes nothing.
+ * strict-id object. Performs no Agent write; it changes this worker's marker.
  */
 async function recheckHeld(table: any, id: string): Promise<HeldOutcome> {
   let row: any;
@@ -275,8 +279,11 @@ async function confirmBasis(table: any, id: string, basis: Record<string, any>):
  * describes that write, so retained evidence does not establish durable
  * application. The committed row is read back after valid settlement evidence.
  * A pre-staging mismatch refuses `stored_row_changed` with nothing written.
- * Once the callback has reached its last statement, any unresolved exception
- * fences the id before this function returns.
+ * The staged result is constructed first and the completion flag is set as the
+ * callback's last action; the shared wrapper's journal coverage check then runs
+ * before the transaction commits. Once that flag is set, any unresolved
+ * exception fences the id before this function returns. An abort before it is
+ * set leaves any existing marker unchanged.
  */
 async function executeHeld(
   table: any,
@@ -361,7 +368,8 @@ async function executeHeld(
         // Retain the entry this attempt staged, so verification after
         // settlement can require the same entry and operation, not merely one
         // that names the same key. Application is recorded when the commit
-        // runs, so only key and cardinality are settled facts here.
+        // runs, so key, cardinality, store identity and an already-invalid flag
+        // are the settled facts checked here.
         if (table.primaryStore !== store) throw new Error("write journal: the Agent store changed during staging");
         const agentEntries = journal.entries.filter((item) => item?.operation?.store === store);
         const entry = agentEntries.length === 1 ? agentEntries[0] : undefined;
@@ -375,8 +383,12 @@ async function executeHeld(
           throw new Error("write journal: the staged Agent write was skipped or superseded");
         }
         assertHeld(signal);
+        // Construct the staged result before the flag: a throw here is still a
+        // proven abort. The flag marks the callback's last action; the shared
+        // wrapper's journal coverage check follows this return.
+        const prepared = { kind: "staged" as const, basis: freshBasis, delta: stagedFields, entry, operation: entry.operation };
         commitMayHaveBegun = true;
-        return { kind: "staged" as const, basis: freshBasis, delta: stagedFields, entry, operation: entry.operation };
+        return prepared;
       }),
     );
     if (staged.kind === "refused") return staged;
@@ -392,11 +404,11 @@ async function executeHeld(
     throw err;
   }
 
-  // The owned transaction settled. Every step below is covered: any throw
-  // fences the id before this function returns, so no path leaves an applied
-  // write unexplained.
-  const { basis, delta, entry: stagedEntry, operation: stagedOperation } = staged;
+  // The owned transaction settled. Any throw in the following block fences the
+  // id before this function returns, so no path leaves an applied write
+  // unexplained.
   try {
+    const { basis, delta, entry: stagedEntry, operation: stagedOperation } = staged;
     // Test-only: inert unless the fault-injection env opt-in is set and armed;
     // holds the command after settlement and before the committed read-back, so
     // a test can commit a competing change in that window and assert the fence.
@@ -441,17 +453,19 @@ async function executeHeld(
 }
 
 export class AgentAdminMutation extends Resource {
-  // Permissive so the handler answers a verified non-admin an explicit 403 and
-  // an anonymous caller an explicit 401, rather than Harper's generic denial.
+  // Permissive so the handler can answer a verified non-admin an explicit 403
+  // and a caller without an accepted credential scheme an explicit 401 (even
+  // when Harper authenticated it), rather than Harper's generic denial.
   allowCreate(): boolean {
     return true;
   }
 
   async post(data: any): Promise<Response> {
     const ctx = (this as any).getContext?.() ?? {};
-    // Snapshot the request before the first await; admission completes before
-    // any validation, read or acquisition, from the snapshot alone. (Caller
-    // policy resolution may itself read a row.)
+    // Snapshot the request before the first await; admission resolves the caller
+    // from the request context and completes before any validation, read or
+    // acquisition, from the snapshot alone. (Caller policy resolution may itself
+    // read a row.)
     const snapshot = snapshotCommandInput(data);
     const denied = await admitAdmin(ctx);
     if (denied !== null) return denied;
@@ -494,8 +508,9 @@ export class AgentAdminMutation extends Resource {
 
     // Test-only: the key is released here; this pause holds the HTTP response so
     // a test can observe the committed row and run another command meanwhile
-    // (the exclusion matrix arms this). It runs for every completed lock
-    // callback, excluding acquisition refusals and callbacks that threw.
+    // (the separate visibility case arms this). It follows a successful lock
+    // release for every callback that returned, including a refusal or a
+    // recheck, and is skipped when the callback threw.
     const afterUnlockPause = txnPausePoint("agent-admin-mutation-after-unlock");
     if (afterUnlockPause) await afterUnlockPause;
 
