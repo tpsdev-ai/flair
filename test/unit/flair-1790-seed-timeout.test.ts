@@ -376,10 +376,11 @@ describe("flair#2084 — a duplicate or an unconfirmed insert success requires t
   });
 
   // A success whose result is not exactly this one id inserted, with no
-  // skips and no error, is not a confirmation: a nested id, a skip field that
-  // is not an array, a non-empty skip list (an object, a null, or an element
-  // whose string coercion throws), or an extra inserted id. (An error next to
-  // an exact id is the next case.)
+  // skips and no error, is not a confirmation: a nested id, another inserted
+  // id, a skip field that is null or not an array, a non-empty skip list
+  // (another id, an object, a null, or an element whose string coercion
+  // throws), or an extra inserted id. (An error next to an exact id is the
+  // next case.)
   // Every response is run before the assertion, so a failure names each one
   // that resolved or threw something other than the stored-kind refusal.
   test("ops-seed:reject-malformed-confirmation", async () => {
@@ -390,6 +391,9 @@ describe("flair#2084 — a duplicate or an unconfirmed insert success requires t
       { inserted_hashes: [id], skipped_hashes: [null] },
       { inserted_hashes: [id, "other"], skipped_hashes: [] },
       { inserted_hashes: [id], skipped_hashes: [{ toString: null }] },
+      { inserted_hashes: ["other"], skipped_hashes: [] },
+      { inserted_hashes: [id], skipped_hashes: ["other"] },
+      { inserted_hashes: [id], skipped_hashes: null },
     ];
     const outcomes: { body: string; message: string; ops: string[] }[] = [];
     for (const body of bodies) {
