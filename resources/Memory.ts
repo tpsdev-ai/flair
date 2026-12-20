@@ -3699,8 +3699,8 @@ export class Memory extends (databases as any).flair.Memory {
       const resolvedReindex = await resolveStoredRow(this, "Memory", content, () => super.get());
       if (resolvedReindex.denial) return resolvedReindex.denial;
       const reindexExisting = resolvedReindex.row;
-      // The URL-bound target id is the row this re-PUT lands on; stamp it when
-      // the body omits it (the same carry the ordinary put path performs).
+      // The URL-bound target id is the fallback for a body that omits the id
+      // when the stored row itself has none; the stored id is carried first.
       const reindexTargetId = (this as any).getId?.();
       // Once the initial validation below and the first transactional
       // comparison succeed, the body is built into a row again from the row this
