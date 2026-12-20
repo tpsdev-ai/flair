@@ -1,2 +1,2 @@
 - **`flair doctor` checks who owns the local HTTP listener.** ([#3367](https://github.com/tpsdev-ai/flair/pull/3367), [#3383](https://github.com/tpsdev-ai/flair/pull/3383))
-  Doctor reports an error if it identifies listeners and the verified Harper PID is missing from that list. It warns about shared or unverifiable ownership. After repairs that can change the listener, `--fix` reports the new reading.
+  Doctor reports an error if it identifies listeners that can accept the readiness probe at `127.0.0.1` and the verified Harper PID is missing from that list. It warns about shared or unverifiable ownership. After repairs that can change the listener, `--fix` reports the new reading.
