@@ -168,10 +168,10 @@ test("a refused post-commit verification does not call the lexical hook", async 
   expect(lexicalUpserts).toHaveLength(0);
 });
 
-// The stored row below carries no id of its own (a synthetic row), so an
-// omitted-id re-PUT can only protect the row by supplying the URL-bound
-// address. A build without that id writes a row with no id: it is refused by
-// the protected-field check, one read, no write.
+// The stored row below carries no id of its own (a synthetic row).
+// Supplying the URL-bound ID makes the protected-field check reject the
+// missing stored ID on the first read. Without the fallback, these fixtures
+// reach the transactional comparison.
 for (const bound of ["mr", 0] as const) {
   test(`an omitted-id re-PUT of an id-less stored row is refused at address ${JSON.stringify(bound)}`, async () => {
     preRow = { agentId: "alice", content: "note", meta: { a: 1, b: 2 }, retrievalCount: 3 };

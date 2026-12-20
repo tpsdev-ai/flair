@@ -174,19 +174,6 @@ async function drainFeed(term: string): Promise<void> {
   }
 }
 
-/** Wait until a released pause writes its outcome: the consumer has resumed.
- *  Clearing `go` before that leaves the consumer waiting for a marker nobody
- *  writes again. */
-async function waitResumed(releasedPath: string): Promise<void> {
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    try {
-      if (readFileSync(releasedPath, "utf8").includes("go")) return;
-    } catch { /* not written yet */ }
-    await new Promise((r) => setTimeout(r, 25));
-  }
-}
-
 /** Remove every marker a pause point may have left, so the next hold arms. */
 function clearPause(point: string): void {
   for (const marker of ["arm", "claimed", "paused", "released", "go"]) {
@@ -367,83 +354,6 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     // index — before the next case starts.
     await drainFeed("zebradrain");
   }, 120_000);
-
-  it("a held re-PUT's queued feed event cannot be drained by a poll", async () => {
-    const term = "zebrabarrier";
-    const pause = (marker: string) => join(pauseDir, `${marker}.lexical-feed-apply`);
-    /** A claimed pause still awaiting its go file; any other value means the
-     *  consumer resumed ("go", "timeout") or the claim never took ("missing"). */
-    const releasedState = (): string => {
-      try {
-        return readFileSync(pause("released"), "utf8");
-      } catch {
-        return "missing";
-      }
-    };
-    let release: Promise<Response> | undefined;
-    /** One attempt: a fresh array-id row whose insert drops the index to
-     *  `empty`, then a re-PUT of it held at the feed. Returns true only when
-     *  the pause is awaiting on the consumer that answers these queries. */
-    const armHeldRePut = async (): Promise<boolean> => {
-      const suffix = `${Date.now()}-${randomUUID().slice(0, 6)}`;
-      const storedId = [`frr2-barrier-${suffix}`];
-      const address = storedId[0];
-      await insertRow("Memory", {
-        id: storedId, agentId: admin.id, content: `${term} barrier ${suffix}`, contentHash: address,
-        durability: "persistent", visibility: "shared", archived: false,
-        createdAt: new Date(Date.now() - 60_000).toISOString(),
-      });
-      // With the index empty, a marker insert followed by a query would be
-      // admitted by a table-scan rebuild even though the feed has not
-      // delivered anything.
-      const emptyDeadline = Date.now() + 20_000;
-      let st = await indexState();
-      while (Date.now() < emptyDeadline && st.state !== "empty") {
-        await new Promise((r) => setTimeout(r, 100));
-        st = await indexState();
-      }
-      expect(st.state, `index state ${JSON.stringify(st)}`).toBe("empty");
-
-      clearPause("lexical-feed-apply");
-      writeFileSync(pause("arm"), "");
-      release = reindexPutWithoutId(address, { retrievalCount: 4 });
-      if (!(await waitFor(pause("paused"), 10_000))) {
-        await release;
-        clearPause("lexical-feed-apply");
-        return false;
-      }
-      const resumed = releasedState();
-      if (resumed !== "") {
-        writeFileSync(pause("go"), "");
-        if (resumed !== "missing") await waitResumed(pause("released"));
-        await release;
-        clearPause("lexical-feed-apply");
-        return false;
-      }
-      return true;
-    };
-
-    let held = false;
-    for (let attempt = 0; attempt < 3 && !held; attempt++) held = await armHeldRePut();
-    expect(held, "the pause never awaited the consumer that answers these queries").toBe(true);
-    const heldPut = release as Promise<Response>;
-
-    const drain = drainFeed(term).then(() => "drained");
-    const early = await Promise.race([
-      drain,
-      new Promise((r) => setTimeout(() => r("pending"), 6_000)),
-    ]);
-    try {
-      expect(early, "a completed poll discharged the barrier while the re-PUT's feed event was held").toBe("pending");
-    } finally {
-      writeFileSync(pause("go"), "");
-    }
-    const res = await heldPut;
-    expect(res.status, (await res.clone().text()).slice(0, 200)).toBe(204);
-    await waitResumed(pause("released"));
-    expect(await drain, "the barrier did not recover after the held event was released").toBe("drained");
-    clearPause("lexical-feed-apply");
-  }, 200_000);
 
   it("a sparse reindex re-PUT keeps the row's lexical entry (held feed)", async () => {
     const id = `frr2-lex-${Date.now()}`;

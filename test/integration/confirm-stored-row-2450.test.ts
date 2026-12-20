@@ -144,8 +144,8 @@ function reindexPut(id: string, body: Record<string, unknown> = {}): Promise<Res
 }
 
 /** A re-PUT whose body carries no `id` at all (the URL-bound target stands). */
-function reindexPutWithoutId(id: string, body: Record<string, unknown> = {}): Promise<Response> {
-  return authSend(admin, "PUT", `/Memory/${id}`, { _reindex: true, ...body });
+function reindexPutWithoutId(id: string): Promise<Response> {
+  return authSend(admin, "PUT", `/Memory/${id}`, { _reindex: true });
 }
 
 async function waitFor(path: string, timeoutMs: number): Promise<boolean> {
