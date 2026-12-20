@@ -218,6 +218,12 @@ describe("flair#3077 operator fragment", () => {
   // The release cut promotes the unreleased fragments into a `## [X.Y.Z]` section
   // and deletes them (scripts/changelog-fragments.mjs promote). On the release PR
   // the fragment is gone, so read the promoted section that carries the entry.
+  // The entry is found by ONE entry naming both commands: a later release can name
+  // each command in separate entries (v0.65.0 does), and that section is not this one.
+  function entryNamesBoth(section: string): boolean {
+    const entries = section.split(/\n(?=- )/);
+    return entries.some((e) => e.includes("flair keys prune --apply") && e.includes("flair mcp grant"));
+  }
   function promotedSection(): { version: string; section: string } | null {
     const lines = readFileSync(CHANGELOG, "utf8").split("\n");
     const sections: { version: string; section: string }[] = [];
@@ -235,9 +241,7 @@ describe("flair#3077 operator fragment", () => {
     }
     if (version !== null) sections.push({ version, section: body.join("\n") });
     return (
-      sections.find(
-        (s) => s.section.includes("flair keys prune --apply") && s.section.includes("flair mcp grant"),
-      ) ?? null
+      sections.find((s) => entryNamesBoth(s.section)) ?? null
     );
   }
 
