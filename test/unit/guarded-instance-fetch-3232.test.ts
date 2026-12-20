@@ -538,6 +538,29 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
     }
   });
 
+  test("one pid on two sockets: the same-family wildcard refusal wins over the other-family one, and two non-wildcard sockets get the generic refusal", () => {
+    const bothWildcards = new FakeHost().start(4242, HARPER)
+      .listen(4242, HTTP_PORT, "0.0.0.0", 4).listen(4242, HTTP_PORT, "::", 6)
+      .listen(4242, OPS_PORT, "127.0.0.1", 4);
+    const { http, ops } = endpoints();
+    expect(proveInstanceListeners(http, ops, bothWildcards.darwin())).toEqual({
+      kind: "unproven",
+      actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
+      state: `is bound to the IPv4 wildcard (0.0.0.0); on this platform (darwin) only a listener bound to 127.0.0.1 exactly is accepted, and this command connects to 127.0.0.1 (IPv4)`,
+      remedy: "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.",
+    });
+
+    const v6Pair = new FakeHost().start(4242, HARPER)
+      .listen(4242, HTTP_PORT, "::", 6).listen(4242, HTTP_PORT, "::1", 6)
+      .listen(4242, OPS_PORT, "127.0.0.1", 4);
+    expect(proveInstanceListeners(http, ops, v6Pair.darwin())).toEqual({
+      kind: "unproven",
+      actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
+      state: `is bound to :: (IPv6), ::1 (IPv6), not to 127.0.0.1 exactly; this command connects to 127.0.0.1 (IPv4)`,
+      remedy: "Point this command at an address that process listens on, or bind Harper's HTTP listener to 127.0.0.1, then re-run it.",
+    });
+  });
+
   test("macOS: a wildcard ops listener beside an exact HTTP listener is refused on the ops port, with the bind-and-restart remedy", () => {
     for (const [httpAddress, opsListener, family, name] of [["127.0.0.1", "0.0.0.0", 4, "127.0.0.1"], ["::1", "::", 6, "[::1]"]] as const) {
       const host = new FakeHost().start(4242, HARPER).listen(4242, HTTP_PORT, httpAddress, family).listen(4242, OPS_PORT, opsListener, family);

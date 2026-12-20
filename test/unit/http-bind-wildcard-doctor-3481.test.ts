@@ -8,6 +8,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { httpBindListenerProofFinding, wildcardFamilyOfHttpBindHost } from "../../src/lib/http-bind-proof.js";
 import { tempDir } from "../helpers/temp-dir.ts";
@@ -20,17 +21,30 @@ afterEach(() => {
   homes.length = 0; // the tempDir helper sweeps its own directories
 });
 
-function runDoctor(httpBind: string): string {
+function runDoctor({ envBind, configBind }: { envBind?: string; configBind?: string } = {}): string {
   const home = tempDir("flair-3481-doctor-home-");
   const cwd = tempDir("flair-3481-doctor-cwd-");
   homes.push(home, cwd);
+  if (configBind !== undefined) {
+    mkdirSync(join(home, ".flair"), { recursive: true });
+    writeFileSync(join(home, ".flair", "config.yaml"), `httpBind: ${configBind}\n`);
+  }
+  const env: Record<string, string | undefined> = { ...process.env, HOME: home, USERPROFILE: home };
+  if (envBind === undefined) delete env.FLAIR_HTTP_BIND;
+  else env.FLAIR_HTTP_BIND = envBind;
   const r = spawnSync("bun", [CLI_SOURCE, "doctor", "--port", DEAD_PORT], {
     cwd,
-    env: { ...process.env, HOME: home, USERPROFILE: home, FLAIR_HTTP_BIND: httpBind },
+    env,
     timeout: 60_000,
     encoding: "utf8",
   });
   return `${r.stdout ?? ""}${r.stderr ?? ""}`;
+}
+
+/** The issue count in doctor's summary line (0 when it says "No issues found"). */
+function issueCount(output: string): number {
+  const m = output.match(/^\s*[\u2717\u2713]\s+(\d+) issues? found/m);
+  return m ? Number(m[1]) : 0;
 }
 
 describe("flair#3481 — the bind the listener proof cannot accept", () => {
@@ -68,13 +82,22 @@ describe("flair#3481 — the bind the listener proof cannot accept", () => {
     }
   });
 
-  test("flair doctor prints the warning row for a :: env bind, and none for 127.0.0.1", () => {
-    const wildcard = runDoctor("::");
+  test("flair doctor prints the warning row for a :: env bind, for a persisted :: bind, and none for 127.0.0.1", () => {
+    const wildcard = runDoctor({ envBind: "::" });
     expect(wildcard).toContain("⚠ HTTP bind: configured HTTP bind :: is not accepted by the listener proof on");
     expect(wildcard).toContain("backup among them");
     expect(wildcard).toContain("Bind Harper's HTTP listener to 127.0.0.1");
 
-    const loopback = runDoctor("127.0.0.1");
+    const loopback = runDoctor({ envBind: "127.0.0.1" });
     expect(loopback).not.toContain("HTTP bind:");
+    expect(issueCount(wildcard)).toBe(issueCount(loopback));
+
+    const persisted = runDoctor({ configBind: "::" });
+    expect(persisted).toContain("⚠ HTTP bind: configured HTTP bind :: is not accepted by the listener proof on");
+    expect(persisted).toContain("Bind Harper's HTTP listener to 127.0.0.1");
+    expect(issueCount(persisted)).toBe(issueCount(loopback));
+
+    const envWins = runDoctor({ envBind: "127.0.0.1", configBind: "::" });
+    expect(envWins).not.toContain("HTTP bind:");
   }, 120_000);
 });

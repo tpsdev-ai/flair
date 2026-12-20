@@ -6,7 +6,7 @@
  * The proof's rule is a listener of the endpoint's own family, bound to the
  * endpoint's address exactly, or on Linux to that family's wildcard. So a `::`
  * listener never accepts the IPv4 endpoint on any platform, and `0.0.0.0`
- * accepts it only on Linux. A configured bind in either shape leaves every
+ * accepts it only on Linux. A configured bind in either refused shape leaves every
  * command that sends the admin password to this instance — backup among them —
  * refusing with `unproven_local_instance`.
  *
@@ -31,8 +31,9 @@ export function wildcardFamilyOfHttpBindHost(host: string): 4 | 6 | null {
 }
 
 /**
- * The doctor finding for a configured HTTP bind, or null when the listener
- * proof accepts it for the `127.0.0.1` endpoint on `platform`.
+ * The doctor finding for a configured wildcard HTTP bind, or null when the host
+ * is absent, not a wildcard, or accepted by the listener proof for the
+ * `127.0.0.1` endpoint on `platform`.
  */
 export function httpBindListenerProofFinding(
   host: string | null | undefined,
