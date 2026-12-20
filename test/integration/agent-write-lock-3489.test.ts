@@ -517,6 +517,10 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     expect(refused.body.error).toBe("write_outcome_unknown");
     expect(refused.body.remedy, "the refusal carries the same available remedy").toBe(OUTCOME_REMEDY);
 
+    const statusWhileFenced = await mutate({ op: "status", id: "agent-s2a-fence", status: "active" });
+    expect(statusWhileFenced.status, JSON.stringify(statusWhileFenced.body)).toBe(200);
+    expect((await run({ op: "fence", id: "agent-s2a-fence" })).fenced, "a status write leaves the fence set").toBe(true);
+
     const cleared = await mutate({ op: "recheck", id: "agent-s2a-fence" });
     expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
     expect(cleared.body.fence_cleared).toBe(true);
