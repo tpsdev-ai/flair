@@ -1,13 +1,15 @@
 /**
  * AgentAdminMutation.ts — POST /AgentAdminMutation (flair#3489 slice 2a).
  *
- * One administrator command resource for the Agent row's administrator fields,
- * so every such write runs under slice 1's per-Agent write lock
+ * One administrator command resource for the Agent row's administrator fields.
+ * Its status and promotion writes run under slice 1's per-Agent write lock
  * (resources/agent-write-lock.ts) instead of the operations API's unserialized
- * table write. A standalone CUSTOM Resource (like resources/AgentKeyRegister.ts):
+ * table write; that serialization covers this resource's writes, not every
+ * Agent writer. A standalone CUSTOM Resource (like resources/AgentKeyRegister.ts):
  * `allowCreate()` is permissive and the handler decides, so a verified
  * non-administrator gets an explicit 403 and an anonymous caller a 401 rather
- * than Harper's generic denial.
+ * than Harper's generic denial; an upstream principal-policy refusal is
+ * returned as-is.
  *
  * Commands are closed JSON objects; exactly one op per request:
  *   {"op":"status","id":"alice","status":"deactivated"}    — lifecycle
@@ -18,12 +20,15 @@
  * fence (R4), which is otherwise permanent.
  *
  * ADMISSION DEPENDENCY (flair#3489 R2): the credential-evidence check is
- * presence-only, and the super_user branch trusts `user.permission.super_user`
- * whenever a credential header is present (resources/agent-auth.ts). That is
- * safe only while config.yaml keeps `authentication.authorizeLocal: false`;
- * with it true, a credential-less loopback request is forged to super_user and
- * suppresses nothing — the header check would then admit it. A unit test fails
- * if config.yaml's authorizeLocal is not false.
+ * presence-only, and the super_user branch trusts
+ * `user.role.permission.super_user` whenever a credential header is present
+ * (resources/agent-auth.ts). That is safe only while config.yaml keeps
+ * `authentication.authorizeLocal: false`; with it true, a credential-less
+ * loopback request is forged to super_user and suppresses nothing — the header
+ * check would then admit it. The header check itself still refuses a headerless
+ * request, even one carrying ambient loopback elevation. A unit test parses the
+ * shipped config.yaml and fails if `authentication.authorizeLocal` is not
+ * `false`.
  */
 import { Resource, databases } from "harper";
 import { resolveAgentAuth } from "./agent-auth.js";
@@ -35,7 +40,7 @@ import { adminCommandAdmission } from "../src/lib/agent-admin-admission.js";
 import { CommittedRowChanged, committedShowsFields, confirmCommittedRow, sameFullStoredRow } from "./write-back.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { WriteJournal } from "./write-journal.js";
-import { confirmingWriteEntry } from "./write-journal-confirmation.js";
+import { journalMayHaveCommitted, soleAgentEntry } from "./write-journal-confirmation.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import {
   agentLockRefusal,
@@ -143,6 +148,19 @@ async function admitAdmin(ctx: any): Promise<Response | null> {
 }
 
 /**
+ * Snapshot the request object's own keys and scalar values before the first
+ * await, so admission (which awaits) cannot be raced by a caller changing the
+ * object while it runs. Only the exact key set present here is validated.
+ */
+function snapshotCommandInput(data: any): any {
+  if (data == null || typeof data !== "object" || data instanceof Response || Array.isArray(data)) return data;
+  const body = data as Record<string, unknown>;
+  const snapshot: Record<string, unknown> = {};
+  for (const key of Object.keys(body)) snapshot[key] = body[key];
+  return snapshot;
+}
+
+/**
  * Validate the closed command object (2.1, R1). Every scalar is snapshotted
  * here, before anything is awaited.
  *
@@ -221,6 +239,20 @@ async function recheckHeld(table: any, id: string): Promise<HeldOutcome> {
 }
 
 /**
+ * Confirm the committed basis around staging. A proven basis change stays
+ * `CommittedRowChanged`; a read that throws is an unreadable lookup and is
+ * classified `LookupFailed` so the caller answers `agent_lookup_failed`.
+ */
+async function confirmBasis(table: any, id: string, basis: Record<string, any>): Promise<void> {
+  try {
+    await confirmCommittedRow(table, id, (current) => sameFullStoredRow(current, basis));
+  } catch (err) {
+    if (err instanceof CommittedRowChanged) throw err;
+    throw new LookupFailed();
+  }
+}
+
+/**
  * Run one status/promote command while the Agent lock is held (2.2).
  *
  * The basis is read and classified in one owned transaction, the write is
@@ -247,13 +279,19 @@ async function executeHeld(
       withOwnedTransaction(ctx, async (c: any) => {
         assertHeld(signal);
         // Fresh, unprojected read joined to the owned transaction.
-        const read = await table.get(id, c);
+        let read: any;
+        try {
+          read = await table.get(id, c);
+        } catch {
+          throw new LookupFailed();
+        }
         if (read == null) return { kind: "refused" as const, status: 404, code: "agent_not_found" };
         const row = asRow(read);
         if (row === null || row.id !== id) throw new LookupFailed();
         const freshBasis = { ...row };
         if (command.op === "status") {
-          // Missing/null status is active; either recognized value is writable.
+          // An absent status is active; an explicit null is deactivated
+          // (src/lib/principal-status.ts). Either is writable as-is.
           const status = freshBasis.status;
           const recognized = status === undefined || status === null || status === "active" || status === "deactivated";
           if (!recognized) return { kind: "refused" as const, status: 409, code: "stored_row_changed" };
@@ -273,7 +311,7 @@ async function executeHeld(
             : { defaultTrustTier: command.tier, updatedAt };
         assertHeld(signal);
         // The basis must still be the committed row immediately before staging.
-        await confirmCommittedRow(table, id, (current) => sameFullStoredRow(current, freshBasis));
+        await confirmBasis(table, id, freshBasis);
         assertHeld(signal);
         // Test-only: holds the command between the last confirmation and its one
         // staged write (the exclusion matrix arms this).
@@ -281,10 +319,14 @@ async function executeHeld(
         if (beforeCommitPause) await beforeCommitPause;
         await table.update(id, stagedFields, c);
         assertHeld(signal);
-        await confirmCommittedRow(table, id, (current) => sameFullStoredRow(current, freshBasis));
+        await confirmBasis(table, id, freshBasis);
 
         const agentEntries = journal.entries.filter((entry) => entry.operation?.store === table.primaryStore);
-        if (agentEntries.length !== 1 || String(agentEntries[0].operation.key) !== id) {
+        if (
+          agentEntries.length !== 1 ||
+          typeof agentEntries[0].operation.key !== "string" ||
+          agentEntries[0].operation.key !== id
+        ) {
           throw new Error("write journal: the Agent write is not exactly one operation for the requested id");
         }
         assertHeld(signal);
@@ -294,6 +336,16 @@ async function executeHeld(
     if (staged.kind === "refused") return staged;
   } catch (err) {
     if (err instanceof HoldLimitAborted || err instanceof LookupFailed || err instanceof CommittedRowChanged) throw err;
+    // A rejection after the staged write's commit ran is a completion or
+    // settlement failure, not a proven abort: Harper permits a write to land
+    // and its settlement to reject afterwards. The journal keeps the applied
+    // entry only in that case (it discards entries when the callback itself
+    // threw). Such an outcome is unknown, so fence it before the key is
+    // released rather than reporting a definite failure.
+    if (journalMayHaveCommitted(journal)) {
+      markAgentWriteOutcomeUnknown(id);
+      return { kind: "unknown" };
+    }
     throw new Error("the Agent mutation transaction failed", { cause: err });
   }
 
@@ -305,7 +357,7 @@ async function executeHeld(
   // test can commit a competing change in that window and assert the fence.
   const settledPause = txnPausePoint("agent-admin-mutation-settled");
   if (settledPause) await settledPause;
-  const entry = confirmingWriteEntry(journal.entries, table.primaryStore, id);
+  const entry = soleAgentEntry(journal.entries, table.primaryStore, id);
   if (entry === null) {
     markAgentWriteOutcomeUnknown(id);
     return { kind: "unknown" };
@@ -332,7 +384,7 @@ async function executeHeld(
     command.op === "status"
       ? { id, status: row.status, updatedAt: row.updatedAt }
       : { id, defaultTrustTier: row.defaultTrustTier, updatedAt: row.updatedAt };
-  return { kind: "written", key: String(entry.operation.key), stored };
+  return { kind: "written", key: entry.operation.key, stored };
 }
 
 export class AgentAdminMutation extends Resource {
@@ -344,14 +396,17 @@ export class AgentAdminMutation extends Resource {
 
   async post(data: any): Promise<Response> {
     const ctx = (this as any).getContext?.() ?? {};
-    // Admission completes before any validation, read or acquisition.
+    // Snapshot the request before the first await; admission completes before
+    // any validation, read or acquisition, from the snapshot alone. (Caller
+    // policy resolution may itself read a row.)
+    const snapshot = snapshotCommandInput(data);
     const denied = await admitAdmin(ctx);
     if (denied !== null) return denied;
 
     // Addressed POSTs are not this collection command.
     if (urlBoundId(this) !== null) return refusal(400, "invalid_agent_command");
 
-    const command = parseCommand(data);
+    const command = parseCommand(snapshot);
     if (command instanceof Response) return command;
 
     const table = (databases as any).flair?.Agent;
@@ -373,7 +428,7 @@ export class AgentAdminMutation extends Resource {
       if (err instanceof LookupFailed) return refusal(503, "agent_lookup_failed");
       if (err instanceof CommittedRowChanged) return refusal(409, "stored_row_changed");
       // Constant format string + a structured data object.
-      console.error("[agent-admin-mutation] the command failed; nothing was changed", { op: command.op, err });
+      console.error("[agent-admin-mutation] the command failed before a confirmed write", { op: command.op, err });
       return refusal(503, "agent_write_unavailable");
     }
 

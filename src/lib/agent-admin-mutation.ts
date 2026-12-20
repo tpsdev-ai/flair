@@ -4,19 +4,24 @@
  *
  * `flair principal enable/disable/promote/recheck` send one command here
  * instead of the operations API's unserialized Agent table write, so the
- * server runs the write under its per-Agent write lock. The server is the
- * only writer: there is no raw fallback that would bypass serialization.
+ * server runs the write under its per-Agent write lock. A disable against a
+ * server older than this CLI may still fall back once to the operations API
+ * (see src/commands/principal.ts); no other command falls back.
  *
- * Success is confirmed, never assumed: HTTP 200, a JSON object, the requested
- * op, `writeConfirmed` for exactly this id, `update_hashes` exactly `[id]`, no
- * skips, the stored id, the exact requested field and a parseable timestamp.
- * `writeConfirmed` alone coerces to string (src/lib/instance-identity-row.ts),
- * so the strict array check is separate.
+ * Success is confirmed, never assumed. A status/promote answer needs HTTP 200,
+ * a JSON object, the requested op, `writeConfirmed` for exactly this id,
+ * `update_hashes` exactly `[id]`, no skips, the stored id, the exact requested
+ * field and a parseable timestamp. A recheck answer needs the recheck op, a
+ * boolean fence verdict, a strict stored id and no error envelope, and does not
+ * need a timestamp. `writeConfirmed` alone coerces to string
+ * (src/lib/instance-identity-row.ts), so the strict array check is separate.
  *
- * A non-200 answer with a JSON body carrying a string `error` is the server's
- * typed refusal; anything else is untyped (an older server's 404/405, a proxy
- * error page, a 5xx). The caller decides what an untyped answer means; this
- * module never retries and never replays a mutation.
+ * A non-200 answer whose JSON body has an `error` property is the server's
+ * typed refusal (a malformed value still refuses); any error-free non-JSON or
+ * JSON body is an untyped status (an older server's 404/405, a proxy error
+ * page, a 5xx), and a body that cannot be read is a transport error. The
+ * caller decides what an untyped answer means; this module never retries and
+ * never replays a mutation.
  */
 import { adminPassSource } from "./auth-resolve.js";
 import { fetchErrorLabel } from "../commands/federation.js";
@@ -51,28 +56,38 @@ export interface PostAgentAdminMutationOptions {
   readonly timeoutMs?: number;
 }
 
-/** A JSON object body, or null when the body is not one. */
-async function readJsonObject(res: Response): Promise<Record<string, unknown> | null> {
+/**
+ * A response body read: a JSON object, a completed non-JSON body, or a
+ * transport failure while reading. The three are never conflated: a failed
+ * read cannot authorize a fallback, and a JSON object carrying an `error`
+ * property is a refusal even when its value is malformed.
+ */
+type ResponseBody =
+  | { readonly kind: "json"; readonly value: Record<string, unknown> }
+  | { readonly kind: "non_json" }
+  | { readonly kind: "read_failed"; readonly reason: string };
+
+async function readResponseBody(res: Response): Promise<ResponseBody> {
   let text: string;
   try {
     text = await res.text();
-  } catch {
-    return null;
+  } catch (err) {
+    return { kind: "read_failed", reason: fetchErrorLabel(err) };
   }
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    return null;
+    return { kind: "non_json" };
   }
-  if (value == null || typeof value !== "object" || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
+  if (value == null || typeof value !== "object" || Array.isArray(value)) return { kind: "non_json" };
+  return { kind: "json", value: value as Record<string, unknown> };
 }
 
-/** The typed refusal code of a body, or null when the body is not `{"error":"..."}`. */
-function typedErrorCode(body: Record<string, unknown> | null): string | null {
-  const code = body?.error;
-  return typeof code === "string" && code.length > 0 ? code : null;
+/** The refusal code of an error envelope; a malformed value still refuses. */
+function typedErrorCode(body: Record<string, unknown>): string {
+  const code = body.error;
+  return typeof code === "string" && code.length > 0 ? code : "unrecognized_error";
 }
 
 /** POST one command; never follow a redirect and never replay. */
@@ -101,15 +116,17 @@ export async function postAgentAdminMutation(opts: PostAgentAdminMutationOptions
 
   if (res.status >= 300 && res.status < 400) return { kind: "redirect", status: res.status };
   if (res.status !== 200) {
-    const body = await readJsonObject(res);
-    const code = typedErrorCode(body);
-    if (code === null) return { kind: "untyped_status", status: res.status };
-    const remedy = typeof body?.remedy === "string" ? body.remedy : undefined;
-    return { kind: "typed_error", status: res.status, code, remedy };
+    const read = await readResponseBody(res);
+    if (read.kind === "read_failed") return { kind: "transport_error", reason: read.reason };
+    if (read.kind === "json" && Object.prototype.hasOwnProperty.call(read.value, "error")) {
+      const remedy = typeof read.value.remedy === "string" ? read.value.remedy : undefined;
+      return { kind: "typed_error", status: res.status, code: typedErrorCode(read.value), remedy };
+    }
+    return { kind: "untyped_status", status: res.status };
   }
-  const body = await readJsonObject(res);
-  if (body === null) return { kind: "malformed_success", status: res.status };
-  return { kind: "ok", body };
+  const read = await readResponseBody(res);
+  if (read.kind !== "json") return { kind: "malformed_success", status: res.status };
+  return { kind: "ok", body: read.value };
 }
 
 /** The confirmed stored row of a successful response. */
@@ -135,13 +152,10 @@ export function verifyAgentAdminMutationBody(
     return { ok: false, reason: "the response is not a JSON object" };
   }
   const result = body as Record<string, unknown>;
+  if (result.error != null) return { ok: false, reason: "the response reports an error alongside success" };
   if (result.op !== command.op) return { ok: false, reason: "the response names a different operation" };
 
-  if (command.op === "recheck") {
-    if (typeof result.fence_cleared !== "boolean") return { ok: false, reason: "the response has no fence verdict" };
-    const verdict = verifyStored(result.stored, command);
-    return verdict;
-  }
+  if (command.op === "recheck") return verifyRecheckBody(result, command);
 
   if (!writeConfirmed(result, "update_hashes", command.id)) {
     return { ok: false, reason: "the response does not confirm this id's update" };
@@ -155,6 +169,25 @@ export function verifyAgentAdminMutationBody(
     return { ok: false, reason: "the response reports skipped rows" };
   }
   return verifyStored(result.stored, command);
+}
+
+/**
+ * The recheck response: the right op, a boolean fence verdict, no error
+ * envelope, and a strict stored id. A recheck writes nothing, so it does not
+ * require the written-row acknowledgement or an `updatedAt` (optional in
+ * schemas/agent.graphql).
+ */
+function verifyRecheckBody(result: Record<string, unknown>, command: AgentAdminMutationCommand): AgentAdminMutationVerdict {
+  if (result.op !== "recheck") return { ok: false, reason: "the response names a different operation" };
+  if (typeof result.fence_cleared !== "boolean") return { ok: false, reason: "the response has no fence verdict" };
+  if (result.error != null) return { ok: false, reason: "the response reports an error alongside success" };
+  const stored = result.stored;
+  if (stored == null || typeof stored !== "object" || Array.isArray(stored)) {
+    return { ok: false, reason: "the response has no stored row" };
+  }
+  const row = stored as Record<string, unknown>;
+  if (row.id !== command.id) return { ok: false, reason: "the stored row names a different id" };
+  return { ok: true, stored: row };
 }
 
 /** The stored-row half of the check: exact id, exact requested field, valid timestamp. */

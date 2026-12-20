@@ -1,17 +1,20 @@
 /**
- * flair#3489 slice 2a: the two facts the new command resource depends on that a
+ * flair#3489 slice 2a: the facts the new command resource depends on that a
  * pure test can pin without Harper.
  *
  * 1. R2: admission is safe only while the shipped config.yaml keeps
- *    `authentication.authorizeLocal: false` (the credential-evidence check is
+ *    `authentication.authorizeLocal: false`. The credential-evidence check is
  *    presence-only, and Harper forges a credential-less loopback request to
- *    super_user when authorizeLocal is true).
- * 2. R4: the outcome fence has a production clear path, and clearing is
- *    idempotent (recheck on an id with no fence succeeds and reports false).
+ *    super_user when authorizeLocal is true, so a header check would admit it.
+ *    The file is parsed with js-yaml, as the real loader does.
+ * 2. The journal confirmation predicate and outcome fence clearing. These
+ *    exercise the marker functions only; they do not establish the HTTP
+ *    `fence_cleared` response, which the real-Harper integration file covers.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import yaml from "js-yaml";
 import {
   agentWriteOutcomeUnknown,
   clearAgentWriteOutcomeFence,
@@ -19,21 +22,25 @@ import {
   resetAgentWriteOutcomeUnknownForTest,
 } from "../../resources/agent-write-lock.js";
 import { adminCommandAdmission } from "../../src/lib/agent-admin-admission.js";
-import { confirmingWriteEntry } from "../../resources/write-journal-confirmation.js";
+import { verifyAgentAdminMutationBody } from "../../src/lib/agent-admin-mutation.js";
+import { journalMayHaveCommitted, soleAgentEntry } from "../../resources/write-journal-confirmation.js";
 
 const CONFIG = readFileSync(join(import.meta.dir, "..", "..", "config.yaml"), "utf8");
 
-/** The value of a top-level-under-`authentication` key, or null when unset. */
-function authenticationValue(key: string): string | null {
-  const line = CONFIG.split("\n").find((text) => text.startsWith(`  ${key}:`) && !text.startsWith("   "));
-  if (line === undefined) return null;
-  const value = line.slice(line.indexOf(":") + 1).trim();
-  return value === "" ? null : value;
+/** Parse YAML and read `authentication.authorizeLocal` as the real parser does. */
+function authorizeLocalOf(text: string): unknown {
+  const doc = yaml.load(text) as { authentication?: { authorizeLocal?: unknown } } | undefined;
+  return doc?.authentication?.authorizeLocal;
 }
 
 describe("AgentAdminMutation admission (R2)", () => {
   test("the shipped config.yaml sets authentication.authorizeLocal to false", () => {
-    expect(authenticationValue("authorizeLocal")).toBe("false");
+    expect(authorizeLocalOf(CONFIG)).toBe(false);
+  });
+
+  test("a decoy section with authorizeLocal above authentication is not read", () => {
+    const decoy = ["decoy:", "  authorizeLocal: false", "authentication:", "  authorizeLocal: true", ""].join("\n");
+    expect(authorizeLocalOf(decoy)).toBe(true);
   });
 });
 
@@ -42,22 +49,33 @@ describe("the journal confirmation (m1)", () => {
   const entry = (over: Record<string, unknown> = {}) => ({ operation: { store, key: "agent-a" }, applied: true, ...over });
 
   test("one applied write for this store and id confirms it", () => {
-    expect(confirmingWriteEntry([entry()], store, "agent-a")).not.toBeNull();
+    expect(soleAgentEntry([entry()], store, "agent-a")).not.toBeNull();
+  });
+
+  test("a numeric journal key does not confirm a string id", () => {
+    expect(soleAgentEntry([entry({ operation: { store, key: 42 } })], store, "42")).toBeNull();
+  });
+
+  test("a duplicate Agent entry, a skipped entry and a superseded entry do not confirm", () => {
+    expect(soleAgentEntry([entry(), entry()], store, "agent-a")).toBeNull();
+    expect(soleAgentEntry([entry({ operation: { store, key: "agent-a", skipped: true } })], store, "agent-a")).toBeNull();
+    expect(soleAgentEntry([entry({ operation: { store, key: "agent-a", superseded: true } })], store, "agent-a")).toBeNull();
   });
 
   test("a write whose commit did not apply is not confirmed", () => {
-    expect(confirmingWriteEntry([entry({ applied: false })], store, "agent-a")).toBeNull();
-  });
-
-  test("a skipped or superseded journal entry is not confirmed", () => {
-    expect(confirmingWriteEntry([entry({ operation: { store, key: "agent-a", skipped: true } })], store, "agent-a")).toBeNull();
-    expect(confirmingWriteEntry([entry({ operation: { store, key: "agent-a", superseded: true } })], store, "agent-a")).toBeNull();
+    expect(soleAgentEntry([entry({ applied: false })], store, "agent-a")).toBeNull();
   });
 
   test("an absent entry, another store or another id does not confirm this one", () => {
-    expect(confirmingWriteEntry([], store, "agent-a")).toBeNull();
-    expect(confirmingWriteEntry([entry()], { name: "other" }, "agent-a")).toBeNull();
-    expect(confirmingWriteEntry([entry()], store, "agent-b")).toBeNull();
+    expect(soleAgentEntry([], store, "agent-a")).toBeNull();
+    expect(soleAgentEntry([entry()], { name: "other" }, "agent-a")).toBeNull();
+    expect(soleAgentEntry([entry()], store, "agent-b")).toBeNull();
+  });
+
+  test("an applied entry means the commit may have run", () => {
+    expect(journalMayHaveCommitted([entry()])).toBe(true);
+    expect(journalMayHaveCommitted([entry({ applied: false })])).toBe(false);
+    expect(journalMayHaveCommitted([])).toBe(false);
   });
 });
 
@@ -79,6 +97,25 @@ describe("the outcome fence's clear path (R4)", () => {
     expect(agentWriteOutcomeUnknown("agent-a")).toBe(false);
     expect(agentWriteOutcomeUnknown("agent-b")).toBe(true);
     resetAgentWriteOutcomeUnknownForTest("agent-b");
+  });
+});
+
+describe("the recheck response validator (B6)", () => {
+  const command = { op: "recheck", id: "agent-a" } as const;
+
+  test("a strict id, boolean verdict and no timestamp is accepted", () => {
+    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: false, stored: { id: "agent-a", status: "active" } }, command).ok).toBe(true);
+  });
+
+  test("a missing or nonboolean fence verdict is refused", () => {
+    expect(verifyAgentAdminMutationBody({ op: "recheck", stored: { id: "agent-a" } }, command).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: "no", stored: { id: "agent-a" } }, command).ok).toBe(false);
+  });
+
+  test("a contradictory error envelope, a wrong id and a wrong op are refused", () => {
+    expect(verifyAgentAdminMutationBody({ op: "recheck", error: "failed", fence_cleared: true, stored: { id: "agent-a" } }, command).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: true, stored: { id: "agent-b" } }, command).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ op: "status", fence_cleared: true, stored: { id: "agent-a" } }, command).ok).toBe(false);
   });
 });
 

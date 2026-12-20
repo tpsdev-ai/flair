@@ -20,8 +20,8 @@ export type AdminCommandAdmission =
 
 /**
  * Map `admitPrincipalWrite`'s verdict to the command's answer. Only `admin`
- * admits; `deny` with an `anonymous` verdict is 401, every other refusal is
- * 403 (a verified non-admin, and the trusted `internal` verdict).
+ * admits; `deny` with an `anonymous` or undefined `kind` is 401, every other
+ * refusal is 403 (a verified non-admin, and the trusted `internal` verdict).
  */
 export function adminCommandAdmission(
   verdict: "internal" | "admin" | "non-admin" | "deny",

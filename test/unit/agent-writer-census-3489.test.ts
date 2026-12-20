@@ -5,6 +5,9 @@
  * (so a vanished site fails too). Slice 1 lists every site as
  * `pending-slice-<N>`; slice 2a converts the principal-updates row and adds
  * the typed client calls and the new command resource as `converted-slice-2a`.
+ * The client-call census counts the read-only recheck command too, and the
+ * legacy disable fallback stays listed as the one unlocked compatibility
+ * exception.
  *
  * Idioms scanned: the raw table write (`(databases as any).flair.Agent.put(`),
  * the Agent resource's own `super.<verb>(` calls and its Agent-table alias
@@ -110,6 +113,49 @@ const TABLE: Row[] = [
   { file: "src/lib/mcp-enable.ts", kind: "ops-insert", sites: 1, label: "MCP enable insert", status: "pending-slice-2" },
 ];
 
+/** The exact (file, kind) keys this slice converts. */
+const CONVERTED_SLICE_2A = [
+  "src/commands/principal.ts\u0000ops-update",
+  "src/commands/principal.ts\u0000admin-mutation-client",
+  "resources/AgentAdminMutation.ts\u0000agent-table-update",
+].sort();
+
+/** The nine write sites that remain for slice 2. */
+const REMAINING_SLICE_2 = [
+  "resources/mcp-handler.ts\u0000raw",
+  "src/cli.ts\u0000ops-insert",
+  "src/commands/principal.ts\u0000ops-insert",
+  "src/commands/agent.ts\u0000ops-update",
+  "src/commands/agent.ts\u0000ops-delete",
+  "src/commands/mcp.ts\u0000ops-insert",
+  "src/commands/mcp.ts\u0000ops-delete",
+  "src/commands/mcp.ts\u0000sql-write",
+  "src/lib/mcp-enable.ts\u0000ops-insert",
+].sort();
+
+/** The classification problems of a census table (empty when it matches). */
+function censusClassificationProblems(table: Row[]): string[] {
+  const problems: string[] = [];
+  const converted = table.filter((row) => row.status === "converted-slice-2a").map((row) => `${row.file}\u0000${row.kind}`).sort();
+  const remaining = table.filter((row) => row.status === "pending-slice-2").map((row) => `${row.file}\u0000${row.kind}`).sort();
+  if (JSON.stringify(converted) !== JSON.stringify(CONVERTED_SLICE_2A)) {
+    problems.push(`converted set is ${JSON.stringify(converted)}`);
+  }
+  if (JSON.stringify(remaining) !== JSON.stringify(REMAINING_SLICE_2)) {
+    problems.push(`remaining slice-2 set is ${JSON.stringify(remaining)}`);
+  }
+  return problems;
+}
+
+test("the converted and remaining-slice-2 sets are exact, and a changed unrelated row fails", () => {
+  expect(censusClassificationProblems(TABLE)).toEqual([]);
+  const mutated = TABLE.map((row) => ({ ...row }));
+  const mcp = mutated.find((row) => row.file === "resources/mcp-handler.ts" && row.kind === "raw");
+  if (!mcp) throw new Error("census fixture lost its MCP row");
+  mcp.status = "converted-slice-2a";
+  expect(censusClassificationProblems(mutated)).not.toEqual([]);
+});
+
 test("every detected Agent write site is listed exactly once, with its count", () => {
   const found = scan();
   const listed = new Map<string, Row>();
@@ -119,6 +165,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     listed.set(key, row);
     expect(row.status).toMatch(/^(pending-slice-[2-5]|converted-slice-2a)$/);
   }
+  expect(censusClassificationProblems(TABLE)).toEqual([]);
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);
   for (const [key, row] of listed) {

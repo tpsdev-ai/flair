@@ -1,7 +1,8 @@
 - **`flair principal enable|disable|promote` write through the instance.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
   They send one `POST /AgentAdminMutation` command instead of an operations-API
-  update, so the instance writes the row under its per-principal Agent write
-  lock. Deploy the server first. An older server still disables (with a warning
-  that the write skipped the lock); it cannot enable or promote. A write whose
-  outcome is unknown is reported, and `flair principal recheck <id>` clears the
-  resulting fence after you read the principal's state.
+  update, so a server that serves the route writes the row under its
+  per-principal Agent write lock. Deploy the server first. A completed untyped
+  404/405 lets `disable` fall back once to a confirmed operations-API write and
+  read-back, with a warning; enable and promotion refuse and name the upgrade.
+  `flair principal recheck <id>` clears a server-side unknown-outcome fence
+  after you read the principal's state.

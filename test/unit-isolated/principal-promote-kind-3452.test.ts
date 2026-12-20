@@ -3,11 +3,11 @@
  * onto the server-side AgentAdminMutation command by flair#3489 slice 2a).
  *
  * The stored-kind decision is the server's now (it reads the row under the
- * Agent write lock); the CLI still keeps tier validation, the local target and
- * a confirmed stored tier as its success condition. The behavioural assertions
- * of the original fixture are kept: an ineligible stored kind is refused by
- * name with no write, an unreadable target refuses, and an eligible principal
- * gets exactly one command with the requested tier.
+ * Agent write lock). These socket-free cases only pin the CLI's response
+ * rendering. test/integration/principal-promote-kind-3452.test.ts exercises
+ * the actual stored-kind decision and the unchanged row on real Harper.
+ * The CLI still keeps tier validation, the local target and a confirmed stored
+ * tier as its success condition.
  */
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Command } from "commander";
@@ -95,14 +95,14 @@ beforeEach(() => {
   fakePair();
 });
 
-describe("principal promote after slice 2a", () => {
+describe("principal promote CLI response rendering after slice 2a", () => {
   for (const [label, code] of [
     ["a surface row", "surface_principal_dormant"],
     ["a service row", "principal_policy_invalid"],
     ["an explicit null kind", "principal_policy_invalid"],
     ["an unknown kind", "principal_policy_invalid"],
   ] as const) {
-    test(`${label} is refused ${code} with exactly one command and no success line`, async () => {
+    test(`${label}: a server 403 ${code} is rendered, one command, no success line`, async () => {
       const result = await invokePromote((call) =>
         call.url === POST_URL ? Response.json({ error: code }, { status: 403 }) : configAnswer(call));
       expect(result.exitCode).toBe(1);
@@ -112,7 +112,7 @@ describe("principal promote after slice 2a", () => {
     });
   }
 
-  test("an omitted kind is eligible: one command with the requested tier", async () => {
+  test("a confirmed server success is rendered once with the requested tier", async () => {
     const result = await invokePromote((call) => (call.url === POST_URL ? promoted() : configAnswer(call)));
     expect(result.exitCode).toBeNull();
     expect(commandCalls(result.calls)).toHaveLength(1);
@@ -148,6 +148,16 @@ describe("principal promote after slice 2a", () => {
     expect(result.exitCode).toBe(1);
     expect(result.logs).toBe("");
     expect(result.errors).toContain("without a confirmed stored trust tier");
+  });
+
+  test("only a missing-route status recommends the upgrade", async () => {
+    const missing = await invokePromote((call) => (call.url === POST_URL ? new Response("not found", { status: 404 }) : configAnswer(call)));
+    expect(missing.exitCode).toBe(1);
+    expect(missing.errors).toContain("Upgrade the instance");
+    const serverError = await invokePromote((call) => (call.url === POST_URL ? new Response("bad gateway", { status: 502 }) : configAnswer(call)));
+    expect(serverError.exitCode).toBe(1);
+    expect(serverError.errors).not.toContain("Upgrade the instance");
+    expect(serverError.errors).toContain("HTTP 502");
   });
 
   test("an invalid tier is refused before any request", async () => {

@@ -78,51 +78,62 @@ const resolveAgentHomeTarget = (opts: { port?: string | number; opsPort?: string
 
 const PRINCIPAL_OPS_TIMEOUT_MS = 10_000;
 
-/** The operator-facing lines for a typed AgentAdminMutation refusal. */
+/**
+ * The operator-facing lines for a typed AgentAdminMutation refusal. Dispatch
+ * uses the HTTP status and the recognized code together; remedies are built
+ * locally (server-supplied text is never echoed) and name the served instance
+ * plus a state-check instruction.
+ */
 function printStatusRefusal(
   status: number,
   code: string,
-  serverRemedy: string | undefined,
   id: string,
   action: string,
   requested: "active" | "deactivated",
   httpUrl: string,
-  safeUrl: string,
-  remedy: string,
 ): void {
-  const suffix = serverRemedy ? ` ${serverRemedy}` : "";
+  const stateCheck = `Check principal '${id}' on ${httpUrl} (flair principal show ${id}) before retrying.`;
   if (code === "write_outcome_unknown") {
-    console.error(`Error: the ${action} of principal '${id}' has an unknown outcome; the stored state is unconfirmed.${suffix}`);
+    console.error(
+      `Error: the ${action} of principal '${id}' has an unknown outcome; the stored state is unconfirmed. ` +
+        `Read it, then run \`flair principal recheck ${id}\` on ${httpUrl}.`,
+    );
     return;
   }
-  if (code === "agent_not_found") {
-    console.error(`Error: no principal ${id} at ${safeUrl} — nothing to ${action}. Check the id and the target.`);
-    return;
-  }
-  if (code === "authentication required") {
+  if (status === 401) {
     if (requested === "active") {
       console.error(
-        `Error: ${httpUrl} answered 401 for the enable of principal '${id}'. ` +
-          "a deactivated principal cannot re-enable itself; run this as another administrator or as the instance's Harper admin user.",
+        `Error: ${httpUrl} answered 401 for the enable of principal '${id}'; a deactivated principal cannot re-enable itself. ` +
+          `Run this as another administrator or as the instance's Harper admin user. ${stateCheck}`,
       );
       return;
     }
-    console.error(`Error: ${httpUrl} refused the ${action} of principal '${id}': the admin credential was not accepted. ${remedy}`);
+    console.error(
+      `Error: ${httpUrl} answered 401 for the ${action} of principal '${id}': the admin credential was not accepted. ` +
+        `Check --admin-pass/--admin-user. ${stateCheck}`,
+    );
+    return;
+  }
+  if (status === 404 && code === "agent_not_found") {
+    console.error(`Error: no principal ${id} at ${httpUrl} — nothing to ${action}. Check the id and the target.`);
     return;
   }
   if (code === "agent_busy" || code === "agent_lock_unavailable") {
     console.error(`Error: ${httpUrl} could not serialize the ${action} of principal '${id}' (${code}); nothing was changed. Retry.`);
     return;
   }
-  if (code === "surface_principal_dormant" || code === "principal_policy_invalid") {
-    console.error(`Error: principal '${id}' has a stored kind that may not act (${code}); nothing was changed.`);
-    return;
-  }
   if (code === "stored_row_changed") {
-    console.error(`Error: the stored principal '${id}' changed while the ${action} ran; nothing was changed. Read its current state, then retry.`);
+    console.error(
+      `Error: ${httpUrl} refused the ${action} of principal '${id}': the stored row changed, or its status is not a recognized value; ` +
+        `nothing was changed. ${stateCheck}`,
+    );
     return;
   }
-  console.error(`Error: ${httpUrl} refused the ${action} of principal '${id}' (HTTP ${status}).${suffix} ${remedy}`);
+  if (code === "surface_principal_dormant" || code === "principal_policy_invalid" || code === "principal_deactivated") {
+    console.error(`Error: ${httpUrl} refused the ${action} of principal '${id}': principal policy (${code}); nothing was changed. ${stateCheck}`);
+    return;
+  }
+  console.error(`Error: ${httpUrl} refused the ${action} of principal '${id}' (HTTP ${status}); nothing was confirmed changed. ${stateCheck}`);
 }
 
 /** Only a principal that exists, a confirmed update for it, and a read-back of the requested status are success. */
@@ -188,7 +199,7 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
 
   // ── Today's operations-API sequence, kept ONLY for R3's one-time fallback ──
   // (disable on a server older than this CLI). Never used twice, never
-  // replayed, and never a success path of its own.
+  // replayed, and reports success only after a confirmed read-back.
   const post = async (body: Record<string, unknown>, stage: string): Promise<Response> => {
     try {
       return await fetch(opsUrl, {
@@ -245,7 +256,6 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
 
   /** R3: write the deactivation through the operations API, once, and confirm by read-back. */
   const legacyDeactivate = async (servedOrigin: string): Promise<never> => {
-    console.error(`warning: ${servedOrigin} has no AgentAdminMutation route (older than this CLI); the deactivation was written without the server's Agent write lock`);
     const before = await readPrincipal("disable lookup");
     if (before.kind === "absent") {
       console.error(`Error: no principal ${id} at ${safeUrl} — nothing to disable. Check the id and the target, then create it with \`flair principal add\` or name an existing principal.`);
@@ -263,14 +273,19 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
     let updateBody: unknown;
     try { updateBody = await updated.json(); } catch { updateBody = null; }
     if (!writeConfirmed(updateBody, "update_hashes", id)) {
-      console.error(`Error: ${safeUrl} did not confirm the update for principal '${id}'. Check that the principal exists on the target and verify its status before retrying.`);
+      console.error(`Error: ${safeUrl} did not confirm the update for principal '${id}'; its stored status is unverified. Check that the principal exists on the target and verify its status before retrying.`);
       process.exit(1);
     }
     const after = await readPrincipal("disable read-back");
-    if (after.kind !== "found" || after.status !== "deactivated") {
-      console.error(`Error: ${safeUrl} did not confirm principal '${id}' is deactivated; the stored status is not deactivated. Check the principal's status on that instance.`);
+    if (after.kind === "absent" || after.kind === "unreadable") {
+      console.error(`warning: ${servedOrigin} has no AgentAdminMutation route; the deactivation was sent through the legacy operations API, but the read-back did not return principal '${id}', so its stored status is unverified. ${remedy}`);
       process.exit(1);
     }
+    if (after.status !== "deactivated") {
+      console.error(`warning: ${servedOrigin} has no AgentAdminMutation route; the legacy update was acknowledged, but principal '${id}' reads as ${String(after.status)} on ${safeUrl}; the stored status is not deactivated.`);
+      process.exit(1);
+    }
+    console.error(`warning: ${servedOrigin} has no AgentAdminMutation route (older than this CLI); the deactivation was written without the server's Agent write lock`);
     process.exit(0);
   };
 
@@ -318,7 +333,14 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
   }
 
   if (result.kind === "typed_error") {
-    printStatusRefusal(result.status, result.code, result.remedy, id, action, status, httpUrl, safeUrl, remedy);
+    printStatusRefusal(result.status, result.code, id, action, status, httpUrl);
+    process.exit(1);
+  }
+
+  if (result.kind === "untyped_status" && result.status === 401) {
+    // An untyped 401 is answered by status, with the same enable remedy a typed
+    // 401 gets (the promise does not depend on the server's error code).
+    printStatusRefusal(result.status, "", id, action, status, httpUrl);
     process.exit(1);
   }
 
@@ -821,7 +843,7 @@ export function register(program: Command): void {
         return;
       }
       if (result.kind === "typed_error") {
-        printStatusRefusal(result.status, result.code, result.remedy, id, "promotion", "deactivated", httpUrl, httpUrl, "Check the target and the admin credential, then read the principal's trust tier before retrying.");
+        printStatusRefusal(result.status, result.code, id, "promotion", "deactivated", httpUrl);
         process.exit(1);
       }
       if (result.kind === "redirect") {
@@ -833,7 +855,11 @@ export function register(program: Command): void {
         process.exit(1);
       }
       if (result.kind === "untyped_status") {
-        console.error(`Error: ${httpUrl} refused the promotion (HTTP ${result.status}); this CLI requires the AgentAdminMutation route. Upgrade the instance, then retry.`);
+        if (result.status === 404 || result.status === 405) {
+          console.error(`Error: ${httpUrl} does not serve the AgentAdminMutation route (HTTP ${result.status}); this CLI requires it for promotion. Upgrade the instance, then retry.`);
+        } else {
+          console.error(`Error: ${httpUrl} refused the promotion (HTTP ${result.status}); nothing was confirmed changed. Check the target and the admin credential, then read the principal's trust tier before retrying.`);
+        }
         process.exit(1);
       }
       console.error(
@@ -874,7 +900,11 @@ export function register(program: Command): void {
           process.exit(1);
         }
         const cleared = result.body.fence_cleared === true ? "yes" : "no";
-        console.log(`✅ Principal '${id}' recheck complete (fence cleared: ${cleared}; stored status: ${String(verdict.stored.status ?? "unspecified")})`);
+        const storedStatus =
+          verdict.stored.status === "active" || verdict.stored.status === "deactivated"
+            ? verdict.stored.status
+            : "unspecified";
+        console.log(`✅ Principal '${id}' recheck complete (fence cleared: ${cleared}; stored status: ${storedStatus})`);
         return;
       }
       if (result.kind === "typed_error" && result.code === "agent_not_found") {
@@ -882,7 +912,7 @@ export function register(program: Command): void {
         process.exit(1);
       }
       if (result.kind === "typed_error") {
-        printStatusRefusal(result.status, result.code, result.remedy, id, "recheck", "deactivated", httpUrl, httpUrl, "Check the target and the admin credential.");
+        printStatusRefusal(result.status, result.code, id, "recheck", "deactivated", httpUrl);
         process.exit(1);
       }
       console.error(`Error: ${httpUrl} could not run the recheck (${result.kind}); check the target and the admin credential.`);

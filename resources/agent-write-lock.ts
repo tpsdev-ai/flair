@@ -3,9 +3,10 @@
  * (flair#3489 slice 1). Every converted Agent writer runs under one key of
  * `Agent.primaryStore`'s lock, `["flair-agent-key-register", id]` — the key
  * registration already uses (resources/AgentKeyRegister.ts), so a converted
- * writer interlocks with registration from its first deploy. This slice adds
- * the helper, its admission markers and the writer census; no production write
- * path is converted yet.
+ * writer interlocks with registration from its first deploy. This helper was
+ * introduced by slice 1; slice 2a's administrator status POST
+ * (resources/AgentAdminMutation.ts) is the first converted production writer.
+ * The Agent resource's own DELETE, PUT and PATCH are future conversions.
  *
  * A writer that cannot take the key within {@link AGENT_LOCK_ATTEMPTS}
  * attempts spaced {@link AGENT_LOCK_WAIT_MS} ms is refused `busy` and runs
