@@ -1,14 +1,17 @@
 // flair#3293 — real Harper: the visibility backfill stamps a Memory row that
-// is stored with no `id` attribute, and its run completes.
+// is stored with no own `id` attribute, and its run completes.
 //
 // Memory.patch() stores the row's id when it creates a row, so this file seeds
 // the row through the table's own patch: a private copy of the built component
 // carries a test-only resource that calls `databases.flair.Memory.patch(id,
-// fields)` with a body that names no id. The row is read back before the
-// backfill runs to show the attribute is absent. The visibility backfill also
-// stamps the row, so the test checks that no migration cycle has run since the
-// boot cycle (HealthDetail lastCycleAt), then waits for the follow-up cycle
-// 30 s after the boot cycle.
+// fields)`. The request body names the row's id and its `fields` name none, so
+// the stored row has no own id attribute. A later request reads the row through
+// the table's primary store with `uncachedRead`, which skips the table's record
+// cache, to show the seeded content and no own `id` or `visibility` property
+// before the backfill runs. The visibility backfill also stamps the row, so the
+// test checks that no migration cycle has run since the boot cycle
+// (HealthDetail lastCycleAt), then waits for the follow-up cycle 30 s after the
+// boot cycle.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,11 +31,25 @@ const DECOY_ID = "decoy-3293";
 const PROTECTED_PORTS = new Set([9925, 9926, 19925, 19926]);
 const SEED_MODULE_REL = join("dist", "resources", "zz-test-seed-row-without-id-3293.js");
 
-// Test-only: writes a Memory row through the table's own patch. The body names
-// no id, so the stored row has no id attribute.
+const SEEDED = { agentId: "agent-a-3293", content: "standard note stored with no id attribute" };
+
+// Test-only, two requests:
+// - seed: writes a Memory row through the table's own patch; the body names the
+//   row's id and its `fields` name none.
+// - read: reports the decoded row of a fresh primary-store read (`uncachedRead`
+//   skips the table's record cache): whether the store returned a row, the
+//   row's own property names, and its content and agentId when they are own
+//   properties.
 const SEED_MODULE_SRC = `import { Resource, databases } from "harper";
 export class SeedRowWithoutId3293 extends Resource {
   async post(data) {
+    if (data.read !== undefined) {
+      const entry = databases.flair.Memory.primaryStore.getEntry(data.read, { uncachedRead: true });
+      const row = entry?.value;
+      if (row == null || typeof row !== "object") return { found: false };
+      const own = (name) => (Object.hasOwn(row, name) ? row[name] : undefined);
+      return { found: true, ownKeys: Object.getOwnPropertyNames(row), content: own("content"), agentId: own("agentId") };
+    }
     await databases.flair.Memory.patch(data.id, data.fields);
     return { seeded: data.id };
   }
@@ -73,6 +90,37 @@ async function stored(id: string): Promise<Record<string, any> | null> {
   const rows = await opsCall({ operation: "search_by_id", database: "flair", table: "Memory", ids: [id], get_attributes: ["*"] });
   return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
 }
+
+/** What the seed resource reports from a fresh primary-store read of one key. */
+type RawRead = { found?: boolean; ownKeys?: unknown; content?: unknown; agentId?: unknown };
+
+/**
+ * Why a raw read lacks the seeded content and agentId, or has an own `id` or
+ * `visibility` property, or null when it has both values and neither property.
+ */
+function rawRowWithoutIdProblem(read: RawRead | null | undefined, seeded: { content: string; agentId: string }): string | null {
+  if (read?.found !== true || !Array.isArray(read.ownKeys)) return "the primary store returned no decoded row for the key";
+  if (read.content !== seeded.content || read.agentId !== seeded.agentId) return "the decoded row does not have the seeded content and agentId";
+  if (read.ownKeys.includes("id")) return "the decoded row has an own id property";
+  if (read.ownKeys.includes("visibility")) return "the decoded row has an own visibility property";
+  return null;
+}
+
+/** One request to the test-only resource; returns its JSON answer. */
+async function seedResource(body: Record<string, unknown>): Promise<any> {
+  const res = await fetch(`${harper.httpURL}/SeedRowWithoutId3293`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: basic() },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const text = await res.text();
+  expect(res.status, text.slice(0, 300)).toBe(200);
+  return JSON.parse(text);
+}
+
+/** A fresh primary-store read of one key, through the test-only resource. */
+const rawRead = (id: string): Promise<RawRead> => seedResource({ read: id });
 
 async function migrationCycle(): Promise<{ cyclePhase?: string; lastCycleAt?: string | null }> {
   const res = await fetch(`${harper.httpURL}/HealthDetail`, { headers: { Authorization: basic() } });
@@ -126,21 +174,22 @@ afterAll(async () => {
 
 describe("flair#3293: the visibility backfill on a row stored with no id attribute", () => {
   test("the follow-up backfill stamps the row private and the run completes", async () => {
-    const res = await fetch(`${harper.httpURL}/SeedRowWithoutId3293`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: basic() },
-      body: JSON.stringify({
-        id: ROW_ID,
-        fields: { agentId: "agent-a-3293", content: "standard note stored with no id attribute", durability: "standard", archived: false, createdAt: new Date().toISOString() },
-      }),
-      signal: AbortSignal.timeout(30_000),
+    // The seed goes through Harper's table write, so the row has its index
+    // entries, audit entry and version. The body supplies the id as patch's
+    // first argument; `fields` names no id.
+    const seed = await seedResource({
+      id: ROW_ID,
+      fields: { ...SEEDED, durability: "standard", archived: false, createdAt: new Date().toISOString() },
     });
-    expect(res.status, await res.clone().text()).toBe(200);
+    expect(seed.seeded).toBe(ROW_ID);
 
-    const seeded = await stored(ROW_ID);
-    expect(seeded?.content).toBe("standard note stored with no id attribute");
-    expect(Object.hasOwn(seeded ?? {}, "id"), JSON.stringify(seeded)).toBe(false);
-    expect(seeded?.visibility).toBeUndefined();
+    // The committed entry, read in a later request through the table's primary
+    // store with `uncachedRead`: it must carry the seeded `content` and
+    // `agentId`, and it has no own `id` or `visibility` property before the
+    // backfill runs.
+    const raw = await rawRead(ROW_ID);
+    expect(rawRowWithoutIdProblem(raw, SEEDED), JSON.stringify(raw)).toBeNull();
+
     expect((await migrationCycle()).lastCycleAt, "a migration cycle ran before the row was read back").toBe(bootCycleAt);
 
     const state = await awaitMigrationStateFile({

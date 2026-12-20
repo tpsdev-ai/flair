@@ -7,17 +7,20 @@
  * Cited source, harper 5.3.6 (package `harper`, the version installed here;
  * test/unit/harper-access-refusal.test.ts fails when the installed version
  * changes or a cited range no longer contains its pinned text):
- *   - dist/resources/Resource.js:835-874: with a permission check requested,
- *     allowRead / allowCreate / allowUpdate / allowDelete is called, and a
- *     false, throwing or rejecting result throws AccessViolation(context.user)
- *     before runAction calls the resource method.
+ *   - dist/resources/Resource.js:835-874: with a permission check requested
+ *     and `loadAsInstance !== false` (the hooks at 835-836), allowRead /
+ *     allowCreate / allowUpdate / allowDelete is called, and a false, throwing
+ *     or rejecting result throws AccessViolation(context.user) before
+ *     runAction calls the resource method.
  *   - dist/utility/errors/hdbError.js:310-323: AccessViolation with a user is
  *     "Unauthorized access to resource" with statusCode 403; without a user,
  *     "Must login" with statusCode 401.
- *   - dist/server/REST.js:465-500: a thrown error becomes the response status
- *     from its statusCode and the RFC 9457 body {type, code, title, status,
- *     detail, instance}, with code the error class name and instance the
- *     request URL; an undefined detail is omitted.
+ *   - dist/server/REST.js:465-500: a thrown Response short-circuits as the
+ *     response itself; another thrown AccessViolation becomes the response
+ *     status from its statusCode and the RFC 9457 body {type, code, title,
+ *     status, detail, instance}, taking code from `error.code` when present and
+ *     the error class name otherwise, with the request URL as instance; an
+ *     undefined detail is omitted.
  *   - dist/security/auth.js:86-88 and 366-372: Harper gives an HTTP-port
  *     request without credentials its super user only when
  *     authentication.authorizeLocal is on (or AUTHENTICATION_AUTHORIZELOCAL /
@@ -63,12 +66,14 @@ export const harperLoginRefusal = (path: string): string =>
  *     AccessViolation before the resource method runs.
  *   - dist/server/mqtt.js:173, 195 and 711-750: for an MQTT 5 client, a thrown
  *     401/403 error answers the QoS 1 PUBLISH with PUBACK reason code 0x87 (Not
- *     authorized) and, when problem information is on, the error message as the
- *     reason string.
+ *     authorized). The test client leaves problem information enabled and sets
+ *     no Maximum Packet Size, so the PUBACK includes the AccessViolation
+ *     message bounded by `boundedReasonString`.
  *
  * Server-sent events, harper 5.3.6:
- *   - dist/server/REST.js:189-190: a request that accepts text/event-stream is
- *     dispatched as CONNECT, a read action, so allowRead decides it.
+ *   - dist/server/REST.js:189-190: when the parsed Accept value equals
+ *     `text/event-stream`, Harper dispatches the request as CONNECT, a read
+ *     action, so allowRead decides it.
  *   - dist/server/serverHelpers/contentTypes.js:197-200, 202 and 234-237: the
  *     error body of such a request is written as one SSE `data:` line holding
  *     the RFC 9457 JSON (dist/server/REST.js:465-500), then a blank line.

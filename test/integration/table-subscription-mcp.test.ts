@@ -16,9 +16,9 @@
 // route refuses every caller, administrators included:
 //   - Harper's administrator (Basic) and a non-admin Harper user with read
 //     permission on Memory each get a JSON-RPC error, not a result, for
-//     `resources/subscribe` on the collection resource of every flair table
-//     the list advertises and on a committed Memory row's resource; Harper's
-//     log records the policy's refusal for each of those calls, and no
+//     `resources/subscribe` on each advertised table-owned collection route
+//     and on a committed Memory row's resource; Harper's log records the
+//     policy's refusal for each of those calls, and no
 //     response carries a marker row's content;
 //   - a marker row committed to every one of those tables afterwards reaches
 //     neither session's SSE stream as a notification or as row content.
