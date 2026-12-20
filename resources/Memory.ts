@@ -3810,7 +3810,7 @@ export class Memory extends (databases as any).flair.Memory {
         reindexRow,
         withoutHarperManagedFields(reindexRow),
       );
-      if (committedVerdict === "unreadable") return writeOutcomeUnknownFor(reindexRow.id);
+      if (committedVerdict === "unreadable") return writeOutcomeUnknownFor(reindexTargetId ?? reindexRow.id);
       if (committedVerdict !== "shown") return storedRowChangedRefusal("Memory");
       noteMemoryUpsert(reindexRow);
       return rowWriteResponse(reindexed, reindexRow?.id, 0);
