@@ -2,13 +2,16 @@
  * agent-writer-census-3489.test.ts — flair#3489 slice 1: every Agent write site
  * in resources/ and src/ is listed here with a status. A site the scan finds
  * that no row lists fails, and a row whose site count no longer matches fails
- * (so a vanished site fails too). Nothing is converted in this slice: every
- * status is `pending-slice-<N>`.
+ * (so a vanished site fails too). Slice 1 lists every site as
+ * `pending-slice-<N>`; slice 2a converts the principal-updates row and adds
+ * the typed client calls and the new command resource as `converted-slice-2a`.
  *
  * Idioms scanned: the raw table write (`(databases as any).flair.Agent.put(`),
  * the Agent resource's own `super.<verb>(` calls and its Agent-table alias
  * (`table.update(`), the operations-API write naming `table: "Agent"`, a SQL
- * literal writing `flair.Agent`, and Federation's inbound Agent write-back.
+ * literal writing `flair.Agent`, Federation's inbound Agent write-back, and
+ * the typed client call that replaced the principal operations-API updates
+ * (`postAgentAdminMutation({`).
  * Reads (`get`, `search_by_*`, `SELECT`) are not sites.
  */
 import { expect, test } from "bun:test";
@@ -18,7 +21,7 @@ import { join } from "node:path";
 type Kind =
   | "raw" | "super-post" | "super-put" | "super-patch" | "super-delete"
   | "agent-table-update" | "ops-insert" | "ops-upsert" | "ops-update" | "ops-delete"
-  | "sql-write" | "federation-receive";
+  | "sql-write" | "federation-receive" | "admin-mutation-client";
 
 interface Row { file: string; kind: Kind; sites: number; label: string; status: string }
 
@@ -31,6 +34,8 @@ const AGENT_TABLE_UPDATE_RE = /table\.update\(/g;
 const OPS_RE = /operation:\s*"(insert|upsert|update|delete)"[\s\S]{0,300}?table:\s*"Agent"/g;
 const SQL_WRITE_RE = /(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+flair\.Agent\b/gi;
 const FEDERATION_RECEIVE_RE = /writeMerge = async \(\) => await writeBackCommittedRow\(/g;
+/** A call of the typed AgentAdminMutation client (not its declaration). */
+const ADMIN_MUTATION_CLIENT_RE = /postAgentAdminMutation\(\{/g;
 
 /** Strip block and line comments so a doc example never counts as a write site. */
 function stripComments(src: string): string {
@@ -63,6 +68,7 @@ function scan(): Map<string, number> {
     const src = stripComments(readFileSync(file, "utf8"));
     add(file, "raw", count(src, RAW_RE));
     add(file, "sql-write", count(src, SQL_WRITE_RE));
+    add(file, "admin-mutation-client", count(src, ADMIN_MUTATION_CLIENT_RE));
     for (const match of src.matchAll(OPS_RE)) add(file, `ops-${match[1]}` as Kind, 1);
     if (file === "resources/Agent.ts") {
       add(file, "super-post", count(src, SUPER_POST_RE));
@@ -71,7 +77,7 @@ function scan(): Map<string, number> {
       add(file, "super-delete", count(src, SUPER_DELETE_RE));
       add(file, "agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
     }
-    if (file === "resources/AgentKeyRegister.ts") {
+    if (file === "resources/AgentKeyRegister.ts" || file === "resources/AgentAdminMutation.ts") {
       add(file, "agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
     }
     if (file === "resources/Federation.ts") {
@@ -93,7 +99,9 @@ const TABLE: Row[] = [
   { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
   { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "agent insert", status: "pending-slice-2" },
   { file: "src/commands/principal.ts", kind: "ops-insert", sites: 1, label: "principal insert", status: "pending-slice-2" },
-  { file: "src/commands/principal.ts", kind: "ops-update", sites: 2, label: "principal updates", status: "pending-slice-2" },
+  { file: "src/commands/principal.ts", kind: "ops-update", sites: 1, label: "disable's one-time fallback for a server without the route (R3); the other update moved to AgentAdminMutation", status: "converted-slice-2a" },
+  { file: "src/commands/principal.ts", kind: "admin-mutation-client", sites: 3, label: "status, promotion and recheck commands", status: "converted-slice-2a" },
+  { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 1, label: "status and promotion under the Agent write lock", status: "converted-slice-2a" },
   { file: "src/commands/agent.ts", kind: "ops-update", sites: 1, label: "key rotation update", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "ops-delete", sites: 1, label: "removal delete", status: "pending-slice-2" },
   { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 1, label: "grant insert", status: "pending-slice-2" },
@@ -109,7 +117,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^pending-slice-[2-5]$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|converted-slice-2a)$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);

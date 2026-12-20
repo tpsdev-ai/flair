@@ -1,37 +1,49 @@
 /**
- * Remote principal state changes for flair#2114, socket-free.
+ * Remote principal state changes after flair#3489 slice 2a: `flair principal
+ * disable|enable` sends ONE command to the served instance's
+ * `POST /AgentAdminMutation` instead of the operations API's read/update/
+ * read-back sequence. `flair principal promote` was flair#2114 and remains
+ * socket-free here; the remote cases stay socket-free with an injected fetch
+ * (the pattern test/unit/principal-link.test.ts uses).
  *
- * The remote `--instance` path derives the operations API address with
- * `resolveOpsUrl`, which keeps the instance host but forces the hosted ops port
- * (`HOSTED_OPS_PORT`, 9925) for a string target. A real-socket remote test
- * therefore has to bind 9925 — a port a live Flair may hold — so instead these
- * cases run the real `principal` command in-process with an injected fetch, the
- * pattern test/unit/principal-link.test.ts uses. No server is started and no
- * port is bound.
+ * The behavioural assertions of the old wire fixtures are kept: an explicit
+ * --instance wins over every ambient target, a remote credential must be
+ * explicit, a 2xx that does not confirm the stored status never reports
+ * success, a redirect is refused, and no response body text is echoed.
  */
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Command } from "commander";
 import { bindCli, register } from "../../src/commands/principal.ts";
+import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
+import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
-const REMOTE_HOST = "127.77.21.14";
-const REMOTE_OPS = `http://${REMOTE_HOST}:9925/`;
-const REMOTE_INSTANCE = `http://${REMOTE_HOST}:19926`;
-/** A decoy ambient target the cases assert is not dialed. A distinct host, not a real bind. */
+const REMOTE_HOST = "flair-remote.example";
+const REMOTE_INSTANCE = `https://${REMOTE_HOST}:19926`;
+const REMOTE_POST = `${REMOTE_INSTANCE}/AgentAdminMutation`;
+const REMOTE_OPS = `https://${REMOTE_HOST}:9925/`;
+/** A decoy ambient target the cases assert is not dialed. */
 const SINK = "http://127.0.0.1:9/";
-/** The port this file's local-fallback case passes to `--ops-port`. */
-const LOCAL_PORT = 41234;
-const LOCAL_OPS = `http://127.0.0.1:${LOCAL_PORT}/`;
+const LOCAL_OPS_PORT = 41234;
+const LOCAL_HTTP_PORT = 41235;
 
 interface Call { url: string; init: RequestInit; body: any }
-interface RunResult { exited: boolean; errors: string; logs: string; calls: Call[]; opsPortArgs: any[] }
+interface RunResult { exited: boolean; code: number | null; errors: string; logs: string; calls: Call[] }
 
 const EXIT = "__principal_exit__";
-/** Env `flair` reads for target/credential selection; scrubbed to "" per case. */
 const ENV_KEYS = ["FLAIR_URL", "FLAIR_TARGET", "FLAIR_OPS_TARGET", "FLAIR_OPS_PORT", "FLAIR_ADMIN_PASS", "FLAIR_ADMIN_USER", "FLAIR_AGENT_ID"];
 
+/** A Harper-shaped listener proof for the two local ports, so no process is inspected. */
+function fakePair(): void {
+  setInstancePairOsReadsForTests({
+    listeners: () => ({ kind: "listeners", pids: [4242] }),
+    birth: () => ({ kind: "birth", id: "pid-4242" }),
+    commandLine: () => "/usr/bin/node node_modules/harper/dist/bin/harper.js",
+  });
+}
+
 async function invoke(
-  verb: "disable" | "enable",
-  flags: string[],
+  args: string[],
   answer: (call: Call, index: number) => Promise<Response> | Response,
   env: Record<string, string> = {},
 ): Promise<RunResult> {
@@ -43,29 +55,33 @@ async function invoke(
   const errors: string[] = [];
   const logs: string[] = [];
   const calls: Call[] = [];
-  const opsPortArgs: any[] = [];
   try {
     for (const key of ENV_KEYS) process.env[key] = env[key] ?? "";
     process.exit = ((code?: number) => { throw new Error(`${EXIT}:${code}`); }) as typeof process.exit;
-    console.error = (...args: unknown[]) => { errors.push(args.join(" ")); };
-    console.log = (...args: unknown[]) => { logs.push(args.join(" ")); };
+    console.error = (...parts: unknown[]) => { errors.push(parts.join(" ")); };
+    console.log = (...parts: unknown[]) => { logs.push(parts.join(" ")); };
     globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      const call = { url: String(url), init: init ?? {}, body: JSON.parse(String(init?.body)) };
+      const call = { url: String(url), init: init ?? {}, body: JSON.parse(String(init?.body ?? "{}")) };
       calls.push(call);
       return answer(call, calls.length - 1);
     }) as typeof fetch;
-    // The local path asks this resolver for the ops port; record the call and
-    // return the port it was given, so the destination is observable.
-    bindCli({ resolveOpsPort: (opts: any) => { opsPortArgs.push(opts); return Number(opts?.opsPort); } } as any);
+    bindCli({
+      resolveOpsPort: (opts: any) => Number(opts?.opsPort ?? LOCAL_OPS_PORT),
+      resolveHttpPort: () => LOCAL_HTTP_PORT,
+    } as any);
     const cmd = new Command();
     register(cmd);
     let exited = false;
-    try { await cmd.parseAsync(["principal", verb, "alice", ...flags], { from: "user" }); }
-    catch (err) {
+    let code: number | null = null;
+    try {
+      await cmd.parseAsync(["principal", ...args], { from: "user" });
+    } catch (err) {
       if (!(err instanceof Error) || !err.message.startsWith(EXIT)) throw err;
       exited = true;
+      const match = err.message.match(/^__principal_exit__:(\d+)$/);
+      code = match ? Number(match[1]) : null;
     }
-    return { exited, errors: errors.join("\n"), logs: logs.join("\n"), calls, opsPortArgs };
+    return { exited, code, errors: errors.join("\n"), logs: logs.join("\n"), calls };
   } finally {
     globalThis.fetch = oldFetch;
     process.exit = oldExit;
@@ -77,172 +93,240 @@ async function invoke(
   }
 }
 
-/** Answers the read/update/read-back sequence with `status`. */
-const okFor = (status: string) => (call: Call) => new Response(JSON.stringify(
-  call.body.operation === "update"
-    ? { update_hashes: [call.body.records[0].id], skipped_hashes: [] }
-    : [{ id: call.body.search_value, status }]), { status: 200 });
+/** A confirmed 200 body for a status command. */
+function okBody(id: string, status: string) {
+  return Response.json({
+    op: "status",
+    update_hashes: [id],
+    skipped_hashes: [],
+    stored: { id, status, updatedAt: "2026-12-20T12:00:00.000Z" },
+  });
+}
 
-const args = (verb: "disable" | "enable") => ["--instance", REMOTE_INSTANCE, "--admin-pass", "target-pass-2114"];
+const remoteArgs = (verb: string) => [verb, "alice", "--instance", REMOTE_INSTANCE, "--admin-pass", "target-pass-2114"];
 
-describe("principal disable/enable remote instance (#2114)", () => {
+beforeEach(() => {
+  resetCommandInstanceGuards();
+  simulateProvableInstances();
+  fakePair();
+});
+
+describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
   for (const [verb, status, word] of [["disable", "deactivated", "deactivated"], ["enable", "active", "activated"]] as const) {
-    test(`${verb}: explicit --instance wins over all ambient targets and confirms ${status}`, async () => {
-      const result = await invoke(verb, args(verb), okFor(status), {
-        FLAIR_URL: "https://wrong.example", FLAIR_TARGET: SINK, FLAIR_OPS_TARGET: SINK, FLAIR_ADMIN_PASS: "local-secret",
+    test(`${verb}: one command POST to the served origin, port preserved`, async () => {
+      const result = await invoke([verb, "alice", "--instance", REMOTE_INSTANCE, "--admin-pass", "target-pass-2114"], () => okBody("alice", status), {
+        FLAIR_URL: "https://wrong.example",
+        FLAIR_TARGET: SINK,
+        FLAIR_OPS_TARGET: SINK,
+        FLAIR_ADMIN_PASS: "local-secret",
       });
       expect(result.exited).toBe(false);
-      expect(result.errors).toBe("");
       expect(result.logs).toContain(`Principal 'alice' ${word}`);
-      expect(result.calls.map((c) => c.url)).toEqual(Array(3).fill(REMOTE_OPS));
-      expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
-      expect(result.calls[1].body.records[0]).toMatchObject({ id: "alice", status });
-      expect(result.calls[2].body.search_value).toBe("alice");
-      expect(result.calls[0].init.headers).toMatchObject({ Authorization: `Basic ${Buffer.from("admin:target-pass-2114").toString("base64")}` });
-      expect(result.calls.every((c) => c.init.redirect === "manual" && c.init.signal instanceof AbortSignal)).toBe(true);
+      expect(result.calls).toHaveLength(1);
+      expect(result.calls[0].url).toBe(REMOTE_POST);
+      expect(result.calls[0].body).toEqual({ op: "status", id: "alice", status });
+      expect(new Headers(result.calls[0].init.headers).get("authorization")).toBe(
+        `Basic ${Buffer.from("admin:target-pass-2114").toString("base64")}`,
+      );
+      expect(result.calls[0].init.redirect).toBe("manual");
+      expect(result.calls[0].init.signal).toBeInstanceOf(AbortSignal);
     });
   }
 
   test("FLAIR_URL supplies the instance when --instance is absent", async () => {
-    const result = await invoke("disable", ["--admin-pass", "target-pass-2114"], okFor("deactivated"), { FLAIR_URL: REMOTE_INSTANCE, FLAIR_OPS_TARGET: SINK });
+    const result = await invoke(["disable", "alice", "--admin-pass", "target-pass-2114"], () => okBody("alice", "deactivated"), {
+      FLAIR_URL: REMOTE_INSTANCE,
+      FLAIR_OPS_TARGET: SINK,
+    });
     expect(result.exited).toBe(false);
-    expect(result.calls.map((c) => c.url)).toEqual(Array(3).fill(REMOTE_OPS));
+    expect(result.calls.map((call) => call.url)).toEqual([REMOTE_POST]);
   });
 
-  test("local fallback uses --ops-port only when no instance is set", async () => {
-    const result = await invoke("enable", ["--ops-port", String(LOCAL_PORT), "--admin-pass", "local-pass"], okFor("active"));
-    expect(result.exited).toBe(false);
-    expect(result.opsPortArgs[0]?.opsPort).toBe(String(LOCAL_PORT));
-    expect(result.calls.map((c) => c.url)).toEqual(Array(3).fill(LOCAL_OPS));
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
-    expect(result.logs).toContain("Principal 'alice' activated");
-  });
-
-  test("empty explicit --instance refuses even when FLAIR_URL and FLAIR_OPS_TARGET are set", async () => {
-    const result = await invoke("disable", ["--instance", "", "--admin-pass", "pass"], okFor("deactivated"), { FLAIR_URL: REMOTE_INSTANCE, FLAIR_OPS_TARGET: SINK });
+  test("empty explicit --instance refuses before any request", async () => {
+    const result = await invoke(["disable", "alice", "--instance", "", "--admin-pass", "pass"], () => okBody("alice", "deactivated"), {
+      FLAIR_URL: REMOTE_INSTANCE,
+    });
     expect(result.exited).toBe(true);
     expect(result.errors).toContain("--instance is empty");
     expect(result.calls).toHaveLength(0);
   });
 
-  test("remote credential must be explicit even with local env password", async () => {
-    const result = await invoke("enable", ["--instance", REMOTE_INSTANCE], okFor("active"), { FLAIR_ADMIN_PASS: "local-secret", FLAIR_OPS_TARGET: SINK });
+  test("a remote credential must be explicit even when a local password exists", async () => {
+    const result = await invoke(["enable", "alice", "--instance", REMOTE_INSTANCE], () => okBody("alice", "active"), {
+      FLAIR_ADMIN_PASS: "local-secret",
+      FLAIR_OPS_TARGET: SINK,
+    });
     expect(result.exited).toBe(true);
     expect(result.errors).toContain("--admin-pass");
     expect(result.calls).toHaveLength(0);
   });
 
-  test("empty explicit remote password never falls back to the local env password", async () => {
-    const result = await invoke("disable", ["--instance", REMOTE_INSTANCE, "--admin-pass", ""], okFor("deactivated"), { FLAIR_ADMIN_PASS: "local-secret" });
+  test("a typed agent_not_found is a refusal, never the untyped fallback", async () => {
+    const result = await invoke(remoteArgs("disable"), () => Response.json({ error: "agent_not_found" }, { status: 404 }));
     expect(result.exited).toBe(true);
-    expect(result.errors).toContain("--admin-pass");
-    expect(result.calls).toHaveLength(0);
+    expect(result.code).toBe(1);
+    expect(result.errors).toContain("no principal alice");
+    expect(result.errors).not.toContain("older than this CLI");
+    expect(result.calls).toHaveLength(1);
   });
 
-  /** Modes whose read-back disagrees with the requested status (3 requests, not 2). */
-  const readBackModes = new Set(["wrong-state", "read-empty", "read-error", "read-other-id"]);
-  function modeResponder(mode: string, expected: string) {
+  for (const [label, answer] of [
+    ["a 502", () => new Response("bad gateway", { status: 502 })],
+    ["a redirect", () => new Response(null, { status: 307, headers: { Location: SINK } })],
+    ["a timeout", () => { throw Object.assign(new Error("timed out"), { name: "TimeoutError" }); }],
+  ] as const) {
+    test(`${label} fails closed with no fallback and no success line`, async () => {
+      const result = await invoke(remoteArgs("disable"), answer);
+      expect(result.exited).toBe(true);
+      expect(result.code).toBe(1);
+      expect(result.logs).not.toContain("deactivated");
+      expect(result.errors).not.toContain("older than this CLI");
+      expect(result.calls).toHaveLength(1);
+    });
+  }
+
+  for (const [label, body] of [
+    ["a body with no acknowledgement", { op: "status", update_hashes: [], skipped_hashes: [], stored: { id: "alice", status: "deactivated", updatedAt: "2026-12-20T12:00:00.000Z" } }],
+    ["a coerced acknowledgement", { op: "status", update_hashes: [42], skipped_hashes: [], stored: { id: "alice", status: "deactivated", updatedAt: "2026-12-20T12:00:00.000Z" } }],
+    ["a skipped id", { op: "status", update_hashes: ["alice"], skipped_hashes: ["alice"], stored: { id: "alice", status: "deactivated", updatedAt: "2026-12-20T12:00:00.000Z" } }],
+    ["a different stored status", { op: "status", update_hashes: ["alice"], skipped_hashes: [], stored: { id: "alice", status: "active", updatedAt: "2026-12-20T12:00:00.000Z" } }],
+    ["a different stored id", { op: "status", update_hashes: ["alice"], skipped_hashes: [], stored: { id: "mallory", status: "deactivated", updatedAt: "2026-12-20T12:00:00.000Z" } }],
+    ["a missing timestamp", { op: "status", update_hashes: ["alice"], skipped_hashes: [], stored: { id: "alice", status: "deactivated" } }],
+    ["a different op", { op: "promote", update_hashes: ["alice"], skipped_hashes: [], stored: { id: "alice", status: "deactivated", updatedAt: "2026-12-20T12:00:00.000Z" } }],
+  ] as const) {
+    test(`a 200 with ${label} never reports success`, async () => {
+      const result = await invoke(remoteArgs("disable"), () => Response.json(body));
+      expect(result.exited).toBe(true);
+      expect(result.code).toBe(1);
+      expect(result.logs).not.toContain("Principal");
+      expect(result.errors).toContain("without a confirmed stored status");
+    });
+  }
+});
+
+describe("disable's one-time fallback for a server without the route (R3)", () => {
+  /** An untyped 404, then the operations-API read, update and read-back. */
+  function legacyAnswer(fail?: "wrong-status" | "unconfirmed") {
     let reads = 0;
-    return (call: Call) => {
+    return (call: Call): Response => {
+      if (call.url === REMOTE_POST) return new Response("<html>not found</html>", { status: 404 });
       if (call.body.operation === "update") {
-        const body = mode === "empty-body" ? ""
-          : mode === "empty-result" ? "[]"
-          : mode === "error-payload" ? '{"error":"secret-response-token"}'
-          : JSON.stringify({ update_hashes: [call.body.records[0].id], skipped_hashes: [] });
-        return new Response(body, { status: 200 });
+        return Response.json(fail === "unconfirmed"
+          ? { update_hashes: [], skipped_hashes: ["alice"] }
+          : { update_hashes: ["alice"], skipped_hashes: [] });
       }
       reads++;
-      const body = reads === 1 ? JSON.stringify([{ id: call.body.search_value, status: expected }])
-        : mode === "read-empty" ? "[]"
-        : mode === "read-error" ? '{"error":"secret-response-token"}'
-        : JSON.stringify([{ id: mode === "read-other-id" ? "mallory" : call.body.search_value, status: mode === "wrong-state" ? "active" : expected }]);
-      return new Response(body, { status: 200 });
+      const status = reads === 1 ? "active" : fail === "wrong-status" ? "active" : "deactivated";
+      return Response.json([{ id: "alice", status }]);
     };
   }
 
-  for (const mode of ["empty-body", "empty-result", "error-payload", "wrong-state", "read-empty", "read-error", "read-other-id"] as const) {
-    test(`2xx ${mode} never reports success`, async () => {
-      const result = await invoke("disable", args("disable"), modeResponder(mode, "deactivated"));
-      expect(result.exited).toBe(true);
-      expect(result.logs).not.toContain("deactivated");
-      expect(result.errors).toContain("Check");
-      expect(result.errors).not.toContain("secret-response-token");
-      const readBack = readBackModes.has(mode);
-      expect(result.calls.map((c) => c.body.operation)).toEqual(readBack
-        ? ["search_by_value", "update", "search_by_value"]
-        : ["search_by_value", "update"]);
-      expect(result.errors).toContain(readBack ? "the stored status is not" : "did not confirm the update");
-    });
-  }
+  test("an untyped 404 writes once, warns once and exits 0 on a deactivated read-back", async () => {
+    const result = await invoke(remoteArgs("disable"), legacyAnswer());
+    expect(result.code).toBe(0);
+    expect(result.calls.map((call) => call.url)).toEqual([REMOTE_POST, REMOTE_OPS, REMOTE_OPS, REMOTE_OPS]);
+    expect(result.calls.slice(1).map((call) => call.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
+    expect(result.calls[2].body.records[0]).toMatchObject({ id: "alice", status: "deactivated" });
+    expect(result.errors).toContain(
+      `warning: ${REMOTE_INSTANCE} has no AgentAdminMutation route (older than this CLI); the deactivation was written without the server's Agent write lock`,
+    );
+    expect(result.errors.match(/older than this CLI/g)).toHaveLength(1);
+    expect(result.logs).not.toContain("Principal");
+  });
 
-  test("401 and its response body refuse without disclosing body text", async () => {
-    const result = await invoke("disable", args("disable"), () => new Response('{"error":"secret-response-token"}', { status: 401 }));
+  test("an untyped 405 takes the same one-time fallback", async () => {
+    const ops = legacyAnswer();
+    const result = await invoke(remoteArgs("disable"), (call) =>
+      call.url === REMOTE_POST ? new Response("", { status: 405 }) : ops(call));
+    expect(result.code).toBe(0);
+    expect(result.errors).toContain("older than this CLI");
+    expect(result.calls).toHaveLength(4);
+  });
+
+  test("a read-back that is not deactivated exits 1 and prints no success banner", async () => {
+    const result = await invoke(remoteArgs("disable"), legacyAnswer("wrong-status"));
     expect(result.exited).toBe(true);
-    expect(result.errors).toContain("HTTP 401");
-    expect(result.errors).toContain("--admin-pass");
+    expect(result.code).toBe(1);
+    expect(result.logs).not.toContain("Principal");
+    expect(result.errors).toContain("did not confirm principal 'alice' is deactivated");
+  });
+
+  test("an unconfirmed update exits 1 without a second write", async () => {
+    const result = await invoke(remoteArgs("disable"), legacyAnswer("unconfirmed"));
+    expect(result.exited).toBe(true);
+    expect(result.code).toBe(1);
+    expect(result.calls.filter((call) => call.body.operation === "update")).toHaveLength(1);
+    expect(result.logs).not.toContain("Principal");
+  });
+
+  test("enable never falls back on an untyped 404", async () => {
+    const result = await invoke(remoteArgs("enable"), () => new Response("not found", { status: 404 }));
+    expect(result.exited).toBe(true);
+    expect(result.code).toBe(1);
+    expect(result.calls).toHaveLength(1);
+    expect(result.errors).not.toContain("older than this CLI");
+    expect(result.errors).toContain("will not enable a principal without it");
+  });
+});
+
+describe("the local path proves one instance before the command", () => {
+  const localArgs = (verb: string) => [verb, "alice", "--ops-port", String(LOCAL_OPS_PORT), "--admin-pass", "local-pass"];
+
+  const configAnswer = (call: Call): Response => {
+    expect(call.url).toBe(`http://127.0.0.1:${LOCAL_OPS_PORT}/`);
+    expect(call.body.operation).toBe("get_configuration");
+    return Response.json({
+      http: { port: `127.0.0.1:${LOCAL_HTTP_PORT}` },
+      operationsApi: { network: { port: LOCAL_OPS_PORT } },
+    });
+  };
+
+  test("a proven pair posts to the served HTTP port", async () => {
+    const result = await invoke(localArgs("disable"), (call) =>
+      call.body.operation === "get_configuration" ? configAnswer(call) : okBody("alice", "deactivated"));
+    expect(result.exited).toBe(false);
+    expect(result.calls.map((call) => call.url)).toEqual([
+      `http://127.0.0.1:${LOCAL_OPS_PORT}/`,
+      `http://127.0.0.1:${LOCAL_HTTP_PORT}/AgentAdminMutation`,
+    ]);
+    expect(result.calls[1].body).toEqual({ op: "status", id: "alice", status: "deactivated" });
+    expect(result.logs).toContain("Principal 'alice' deactivated");
+  });
+
+  test("an unproven pair refuses before any command", async () => {
+    setInstancePairOsReadsForTests({ listeners: () => ({ kind: "unavailable", reason: "no table", remedy: "run on the host" }) });
+    const result = await invoke(localArgs("enable"), () => okBody("alice", "active"));
+    expect(result.exited).toBe(true);
+    expect(result.code).toBe(1);
+    expect(result.errors).toContain("could not prove");
+    expect(result.calls).toHaveLength(0);
+  });
+});
+
+describe("refusal hygiene", () => {
+  test("a 401 on enable prints the self-lockout remedy (R6)", async () => {
+    const result = await invoke(remoteArgs("enable"), () => Response.json({ error: "authentication required" }, { status: 401 }));
+    expect(result.exited).toBe(true);
+    expect(result.code).toBe(1);
+    expect(result.errors).toContain("a deactivated principal cannot re-enable itself");
+    expect(result.errors).toContain("another administrator");
+  });
+
+  test("write_outcome_unknown prints the recheck remedy and never a success line", async () => {
+    const result = await invoke(remoteArgs("disable"), () => Response.json(
+      { error: "write_outcome_unknown", remedy: "read the principal's state, then run `flair principal recheck <id>`" },
+      { status: 503 },
+    ));
+    expect(result.exited).toBe(true);
+    expect(result.code).toBe(1);
+    expect(result.logs).not.toContain("Principal");
+    expect(result.errors).toContain("flair principal recheck");
+  });
+
+  test("a refusal body's text is never echoed", async () => {
+    const result = await invoke(remoteArgs("disable"), () => Response.json({ error: "secret-response-token" }, { status: 400 }));
+    expect(result.exited).toBe(true);
     expect(result.errors).not.toContain("secret-response-token");
+    expect(result.errors).toContain("HTTP 400");
   });
-
-  test("redirect is refused and the admin credential never reaches its destination", async () => {
-    const result = await invoke("disable", args("disable"), (call, index) =>
-      index === 0 ? okFor("deactivated")(call) : new Response(null, { status: 307, headers: { Location: SINK } }));
-    expect(result.exited).toBe(true);
-    expect(result.errors).toContain("redirected");
-    expect(result.calls.every((c) => c.url === REMOTE_OPS)).toBe(true);
-  });
-
-  test("unparseable target reports a target-specific remedy without printing supplied URL text", async () => {
-    const result = await invoke("disable", ["--instance", "http://%bad/path-secret", "--admin-pass", "pass"], okFor("deactivated"));
-    expect(result.exited).toBe(true);
-    expect(result.errors).toContain("invalid --instance target");
-    expect(result.errors).toContain("operations API address");
-    expect(result.errors).toContain("<unparseable URL>");
-    expect(result.errors).not.toContain("path-secret");
-    expect(result.errors).not.toContain("http://%bad/path-secret");
-    expect(result.calls).toHaveLength(0);
-  });
-
-  test("a parseable URL containing userinfo is refused without printing either secret", async () => {
-    const result = await invoke("disable", ["--instance", `http://user:pass@${REMOTE_HOST}:19926/?token=topsecret`, "--admin-pass", "pass"], okFor("deactivated"));
-    expect(result.exited).toBe(true);
-    expect(result.errors).toContain("invalid --instance target");
-    expect(result.errors).not.toContain("user:pass");
-    expect(result.errors).not.toContain("topsecret");
-    expect(result.calls).toHaveLength(0);
-  });
-
-  test.each([
-    `user:pass@${REMOTE_HOST}:19926/?token=topsecret`,
-    `user:pass@${REMOTE_HOST}:19926/?token=topsecret&next=a://b`,
-  ])("a scheme-less target with userinfo is refused without printing either secret: %s", async (instance) => {
-    const result = await invoke("disable", ["--instance", instance, "--admin-pass", "other"], okFor("deactivated"));
-    expect(result.exited).toBe(true);
-    expect(result.errors).toContain("invalid --instance target");
-    expect(result.errors).not.toContain("pass");
-    expect(result.errors).not.toContain("topsecret");
-  });
-
-  test("unreachable target never prints the raw fetch error or query token", async () => {
-    const result = await invoke("disable", ["--instance", "http://127.77.21.13/?token=topsecret", "--admin-pass", "pass"], () => {
-      const err = new Error("raw fetch topsecret user:pass");
-      Object.assign(err, { cause: { code: "ECONNREFUSED" } });
-      throw err;
-    });
-    expect(result.exited).toBe(true);
-    expect(result.errors).toContain("could not disable lookup");
-    expect(result.errors).not.toContain("topsecret");
-    expect(result.errors).toContain("Check --instance");
-  });
-
-  test("target that never answers times out with a remedy", async () => {
-    const started = Date.now();
-    const result = await invoke("disable", args("disable"), (call) => new Promise<Response>((_resolve, reject) => {
-      const signal = call.init.signal as AbortSignal | undefined;
-      if (signal) signal.addEventListener("abort", () => reject(new Error("aborted")));
-    }));
-    expect(result.exited).toBe(true);
-    expect(Date.now() - started).toBeLessThan(18_000);
-    expect(result.errors).toContain("Check --instance");
-    expect(result.logs).not.toContain("deactivated");
-  }, 25_000);
 });

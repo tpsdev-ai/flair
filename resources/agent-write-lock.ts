@@ -28,8 +28,12 @@
  * Outcome fence: an id whose last owned write settled with an unresolved
  * outcome refuses every acquisition (`outcome_unknown`, nothing runs) except
  * one with `admin: true` and `establishes: true` — an administrator's DELETE,
- * existing-row-only PUT or `status` PATCH — which proceeds and decides from a
- * fresh committed read under the lock. The exemption never clears the fence.
+ * existing-row-only PUT, `status` PATCH or the `recheck` command — which
+ * proceeds and decides from a fresh committed read under the lock. The
+ * exemption never clears the fence: only {@link clearAgentWriteOutcomeFence},
+ * called by the administrator `recheck` command
+ * (resources/AgentAdminMutation.ts) after a strict-id read under the lock,
+ * clears it.
  *
  * Re-entrancy: acquiring an id already held in the same async call chain
  * throws (AsyncLocalStorage of held ids); it never waits on itself and never
@@ -86,7 +90,17 @@ export function agentWriteOutcomeUnknown(id: string | number): boolean {
   return outcomeUnknown.has(String(id));
 }
 
-/** TEST-ONLY: forget the marker for `id`; production has no clear path. */
+/**
+ * Clear `id`'s outcome-unknown marker (flair#3489 R4): the administrator
+ * `recheck` command's clear path, called after a strict-id read under the lock.
+ * Nothing else in production clears a fence.
+ */
+export function clearAgentWriteOutcomeFence(id: string | number): void {
+  outcomeUnknown.delete(String(id));
+}
+
+/** TEST-ONLY: forget the marker for `id`; production clears it through
+ *  {@link clearAgentWriteOutcomeFence} (`flair principal recheck`). */
 export function resetAgentWriteOutcomeUnknownForTest(id: string | number): void {
   outcomeUnknown.delete(String(id));
 }

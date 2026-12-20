@@ -37,7 +37,7 @@ describe("current-policy coverage contract", () => {
     expect(surfaceCaseDiffs(committedSurfaceManifest())).toEqual([]);
     const named = new Set([...coveredCaseIds(manifest()), ...surfaceCaseIds(committedSurfaceManifest())]);
     expect([...named].sort()).toEqual(POLICY_CASES.map((c) => c.id).sort());
-    expect(coverageCounts(manifest())).toEqual({ cased: 14, deferred: 71, nonExecutable: 0 });
+    expect(coverageCounts(manifest())).toEqual({ cased: 14, deferred: 72, nonExecutable: 0 });
   });
 
   test("the pinned required cases are exactly the defined cases, each named by a manifest", () => {

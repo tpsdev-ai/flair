@@ -382,28 +382,56 @@ remote example. A success line appears only after the command reads `alice`,
 the operations API names it in the update result, and a read-back shows the
 requested status; the line reports that read-back status.
 
-- On the local path it sends an `update` to the operations API at `127.0.0.1`
-  on the machine it runs on. The port precedence is a valid explicit
-  `--ops-port`, then `FLAIR_OPS_PORT`, then `opsPort` in the local Flair config,
-  then one less than the resolved HTTP port. An invalid explicit `--ops-port`
-  is refused with a remedy; it never falls through to a lower-precedence port.
-- With `--instance` (or `FLAIR_URL`) it sends the same `update` to the ops API
-  derived from that served instance URL, using the `flair mcp enable` hosted
-  operations port convention. A remote target requires an explicit
-  `--admin-pass`: `FLAIR_ADMIN_PASS` and `~/.flair/admin-pass` are
-  this machine's local credentials and are never sent to another instance.
-  `FLAIR_TARGET` and `FLAIR_OPS_TARGET` do not select a principal target.
-  Redirects, unconfirmed results, and requests that fail or time out are
-  refused with a non-zero exit. Diagnostics omit URL userinfo, query values,
-  and unexpected response values; an unparseable target is printed only as
+- The command is a server-side one: `disable` and `enable` POST one
+  `{"op":"status","id":...,"status":...}` command to the served instance's
+  `POST /AgentAdminMutation`, and the instance writes the row under its
+  per-principal Agent write lock. Deploy the server first: a server older than
+  this CLI has no such route.
+- On the local path the ops API is asked once for its configuration, and the
+  command refuses unless the ops and HTTP ports belong to one Harper process;
+  it then POSTs to the served HTTP port it discovered. The port precedence is a
+  valid explicit `--ops-port`, then `FLAIR_OPS_PORT`, then `opsPort` in the
+  local Flair config, then one less than the resolved HTTP port. An invalid
+  explicit `--ops-port` is refused with a remedy; it never falls through to a
+  lower-precedence port.
+- With `--instance` (or `FLAIR_URL`) it POSTs to that served origin, port
+  preserved, and derives the ops endpoint for the credential guard only. A
+  remote target must be HTTPS and requires an explicit `--admin-pass`:
+  `FLAIR_ADMIN_PASS` and `~/.flair/admin-pass` are this machine's local
+  credentials and are never sent to another instance. `FLAIR_TARGET` and
+  `FLAIR_OPS_TARGET` do not select a principal target. Redirects, timeouts,
+  unconfirmed results and unparseable success bodies are refused with a
+  non-zero exit. Diagnostics omit URL userinfo, query values and unexpected
+  response values; an unparseable target is printed only as
   `<unparseable URL>`.
 - Disable sets the principal's `status` to `deactivated`; enable sets it to
   `active`. Both update its `updatedAt` and nothing else: the principal's
-  memories and its login mapping stay. Harper can accept an update for an id
-  that has no record, so the command reads the principal first and refuses
-  `no principal <id>` before any update when no row exists; a read that fails
-  or returns an unreadable body is refused as unverified rather than as
-  missing.
+  memories and its login mapping stay. A `404` with
+  `{"error":"agent_not_found"}` is the only "no such principal"; an unreadable
+  answer is refused as unverified rather than as missing.
+- Server-first deployment has three operator-visible failure modes:
+  - **New server:** the command's success line appears only after the server
+    acknowledges exactly this id and returns the stored field it wrote.
+  - **Older server, `disable` only:** an untyped `404`/`405` (a body that is
+    not `{"error": ...}`) falls back ONCE to the operations-API write and
+    prints `warning: <instance> has no AgentAdminMutation route (older than
+    this CLI); the deactivation was written without the server's Agent write
+    lock`. It exits 0 only when a read-back shows `deactivated`. `enable` and
+    `promote` never fall back: they refuse and name the upgrade.
+  - **Unknown outcome:** if a write may have committed but cannot be confirmed,
+    the server answers `503 {"error":"write_outcome_unknown"}` and fences that
+    principal. Read its state, then run `flair principal recheck <id>` (local
+    target rules as `promote`) to clear the fence; no other command clears it.
+- **Admin admission depends on `authentication.authorizeLocal: false`** in
+  `config.yaml`. The credential-evidence check is presence-only, and the
+  super_user branch trusts `user.permission.super_user` whenever a credential
+  header is present; that is safe only while `authorizeLocal` is false (Harper
+  would otherwise forge a credential-less loopback request to `super_user`).
+  A unit test fails if the shipped `config.yaml` sets it to anything else.
+- A deactivated principal's own credentials resolve to anonymous, so
+  `flair principal enable` run with them answers `401`. A deactivated principal
+  cannot re-enable itself; run the enable as another administrator or as the
+  instance's Harper admin user.
 - Flair reads the principal's status on every `tools/call` for a known tool, and
   refuses those calls for a deactivated principal, including calls that carry a
   token issued before the change:
@@ -521,7 +549,7 @@ surface answers.
 
 **Check:** in Claude, `bootstrap` returns `"agentId": "alice"` and
 `"isAdmin": false` in `scope`.
-**Revoke:** `flair principal disable alice` on the Flair host.
+**Revoke:** `flair principal disable alice` on the Flair host. Server-first: on an older server this one command warns and writes without the server's write lock; an unknown outcome needs `flair principal recheck`.
 
 #### 2. The same person, a second app: shared or separate
 
@@ -560,7 +588,7 @@ shares her connector's memories.
 memories. Keep two when you want to revoke or audit them separately.
 
 **Check:** `bootstrap` in each app returns the `agentId` you chose.
-**Revoke:** `flair principal disable` for the principal you want to stop.
+**Revoke:** `flair principal disable` for the principal you want to stop. Server-first: on an older server this one command warns and writes without the server's write lock; an unknown outcome needs `flair principal recheck`.
 
 #### 3. A small team, and someone leaves
 
@@ -587,7 +615,7 @@ non-private ones.
 `"agentId": "dave"` for dave.
 
 **Revoke:** when dave leaves, run `flair principal disable dave` on the Flair
-host. His app may still hold an access token that passes the OAuth check until
+host. Server-first: on an older server this one command warns and writes without the server's write lock; an unknown outcome needs `flair principal recheck`. His app may still hold an access token that passes the OAuth check until
 it expires, but his next `tools/call` for a known tool gets:
 
 ```json
@@ -776,7 +804,7 @@ Why a separate principal:
   Non-private memories are readable by both. A `memory_store` without a
   `visibility` and with the default `standard` durability is `private`.
 - **Revocation.** `flair principal disable bob-the-bot` gets the job's requests
-  refused and leaves alice working. A job that runs as `alice` cannot be cut
+  refused and leaves alice working. Server-first: on an older server this one command warns and writes without the server's write lock; an unknown outcome needs `flair principal recheck`. A job that runs as `alice` cannot be cut
   off without cutting off alice too.
 
 What the bot reads follows [What they can touch](#3-what-they-can-touch): its
@@ -786,4 +814,4 @@ that, because reads do not consult memory grants.
 **Check:** `flair bootstrap --agent bob-the-bot --url https://flair.example.com --json`
 on the build server returns `"agentId": "bob-the-bot"` and `"isAdmin": false`
 in `scope`.
-**Revoke:** `flair principal disable bob-the-bot` on the Flair host.
+**Revoke:** `flair principal disable bob-the-bot` on the Flair host. Server-first: on an older server this one command warns and writes without the server's write lock; an unknown outcome needs `flair principal recheck`.

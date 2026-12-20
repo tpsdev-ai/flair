@@ -1,13 +1,40 @@
-/** Socket-free command tests for `flair principal promote` (flair#3452). */
-import { describe, expect, test } from "bun:test";
+/**
+ * Socket-free command tests for `flair principal promote` (flair#3452, moved
+ * onto the server-side AgentAdminMutation command by flair#3489 slice 2a).
+ *
+ * The stored-kind decision is the server's now (it reads the row under the
+ * Agent write lock); the CLI still keeps tier validation, the local target and
+ * a confirmed stored tier as its success condition. The behavioural assertions
+ * of the original fixture are kept: an ineligible stored kind is refused by
+ * name with no write, an unreadable target refuses, and an eligible principal
+ * gets exactly one command with the requested tier.
+ */
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Command } from "commander";
 import { bindCli, register } from "../../src/commands/principal.ts";
+import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
+import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 const EXIT = "__principal_exit__";
+const OPS_PORT = 19925;
+const HTTP_PORT = 19926;
+const POST_URL = `http://127.0.0.1:${HTTP_PORT}/AgentAdminMutation`;
 const AUTH = `Basic ${Buffer.from("admin:throwaway-not-a-secret").toString("base64")}`;
 interface Call { url: string; init: RequestInit; body: any }
 
-async function invokePromote(answer: (call: Call) => Response) {
+function fakePair(): void {
+  setInstancePairOsReadsForTests({
+    listeners: () => ({ kind: "listeners", pids: [4242] }),
+    birth: () => ({ kind: "birth", id: "pid-4242" }),
+    commandLine: () => "/usr/bin/node node_modules/harper/dist/bin/harper.js",
+  });
+}
+
+async function invokePromote(
+  answer: (call: Call) => Response,
+  args: string[] = ["principal", "promote", "agent-a", "endorsed", "--admin-pass", "throwaway-not-a-secret", "--admin-user", "admin", "--ops-port", String(OPS_PORT)],
+) {
   const oldFetch = globalThis.fetch;
   const oldExit = process.exit;
   const oldError = console.error;
@@ -17,30 +44,25 @@ async function invokePromote(answer: (call: Call) => Response) {
   const calls: Call[] = [];
   try {
     process.exit = ((code?: number) => { throw new Error(`${EXIT}:${code}`); }) as typeof process.exit;
-    console.error = (...args: unknown[]) => { errors.push(args.join(" ")); };
-    console.log = (...args: unknown[]) => { logs.push(args.join(" ")); };
+    console.error = (...parts: unknown[]) => { errors.push(parts.join(" ")); };
+    console.log = (...parts: unknown[]) => { logs.push(parts.join(" ")); };
     globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      const call = { url: String(url), init: init ?? {}, body: JSON.parse(String(init?.body)) };
+      const call = { url: String(url), init: init ?? {}, body: JSON.parse(String(init?.body ?? "{}")) };
       calls.push(call);
       return answer(call);
     }) as typeof fetch;
-    bindCli({ resolveOpsPort: () => 19925 } as any);
+    bindCli({ resolveOpsPort: () => OPS_PORT } as any);
     const cmd = new Command();
     register(cmd);
-    let exited = false;
     let exitCode: number | null = null;
     try {
-      await cmd.parseAsync(
-        ["principal", "promote", "agent-a", "endorsed", "--admin-pass", "throwaway-not-a-secret", "--admin-user", "admin", "--ops-port", "19925"],
-        { from: "user" },
-      );
+      await cmd.parseAsync(args, { from: "user" });
     } catch (err) {
       if (!(err instanceof Error) || !err.message.startsWith(EXIT)) throw err;
-      exited = true;
       const match = err.message.match(/^__principal_exit__:(\d+)$/);
       exitCode = match ? Number(match[1]) : null;
     }
-    return { exited, exitCode, errors: errors.join("\n"), logs: logs.join("\n"), calls };
+    return { exitCode, errors: errors.join("\n"), logs: logs.join("\n"), calls };
   } finally {
     globalThis.fetch = oldFetch;
     process.exit = oldExit;
@@ -49,88 +71,91 @@ async function invokePromote(answer: (call: Call) => Response) {
   }
 }
 
-/** The ops answer for a read of the target row, then an update acknowledgement. */
-const answerWithRow = (row: unknown) => (call: Call): Response =>
-  new Response(JSON.stringify(call.body.operation === "update"
-    ? { update_hashes: ["agent-a"], skipped_hashes: [] }
-    : row), { status: 200 });
-
-/** The exact preflight request: this ops endpoint, this credential, table Agent, id agent-a. */
-function expectPreflight(call: Call): void {
-  expect(call.url).toBe("http://127.0.0.1:19925/");
-  expect(new Headers(call.init.headers).get("authorization")).toBe(AUTH);
-  expect(call.body.operation).toBe("search_by_id");
-  expect(call.body.table).toBe("Agent");
-  expect(call.body.ids).toEqual(["agent-a"]);
+/** The pair proof's configuration answer. */
+function configAnswer(call: Call): Response {
+  if (call.body.operation !== "get_configuration") throw new Error(`unexpected request ${call.url}`);
+  return Response.json({
+    http: { port: `127.0.0.1:${HTTP_PORT}` },
+    operationsApi: { network: { port: OPS_PORT } },
+  });
 }
 
-describe("principal promote refuses an unsupported stored kind before the update", () => {
-  test("a surface row is refused surface_principal_dormant with no update", async () => {
-    const result = await invokePromote(answerWithRow([{ id: "agent-a", kind: "surface" }]));
-    expect(result.exited).toBe(true);
-    expect(result.exitCode).toBe(1);
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_id"]);
-    expectPreflight(result.calls[0]);
-    expect(result.errors).toContain("surface_principal_dormant");
-    expect(result.logs).toBe("");
-  });
+const commandCalls = (calls: Call[]) => calls.filter((call) => call.url === POST_URL);
 
-  test("a service row is refused principal_policy_invalid with no update", async () => {
-    const result = await invokePromote(answerWithRow([{ id: "agent-a", kind: "service" }]));
-    expect(result.exited).toBe(true);
-    expect(result.exitCode).toBe(1);
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_id"]);
-    expectPreflight(result.calls[0]);
-    expect(result.errors).toContain("principal_policy_invalid");
-    expect(result.logs).toBe("");
-  });
+const promoted = (tier = "endorsed") => Response.json({
+  op: "promote",
+  update_hashes: ["agent-a"],
+  skipped_hashes: [],
+  stored: { id: "agent-a", defaultTrustTier: tier, updatedAt: "2026-12-20T12:00:00.000Z" },
+});
 
-  test("an explicit null kind is refused principal_policy_invalid with no update", async () => {
-    const result = await invokePromote(answerWithRow([{ id: "agent-a", kind: null }]));
-    expect(result.exited).toBe(true);
-    expect(result.exitCode).toBe(1);
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_id"]);
-    expectPreflight(result.calls[0]);
-    expect(result.errors).toContain("principal_policy_invalid");
-  });
+beforeEach(() => {
+  resetCommandInstanceGuards();
+  simulateProvableInstances();
+  fakePair();
+});
 
-  test("an unreadable target read refuses with no update", async () => {
-    const result = await invokePromote((call) => call.body.operation === "update"
-      ? Response.json({ update_hashes: ["agent-a"] })
-      : Response.json({ error: "unavailable" }, { status: 503 }));
-    expect(result.exited).toBe(true);
-    expect(result.exitCode).toBe(1);
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_id"]);
-    expectPreflight(result.calls[0]);
-    expect(result.errors).toContain("could not read principal 'agent-a'");
-  });
-
-  for (const [shape, answer] of [
-    ["a thrown fetch", () => { throw new TypeError("connect ECONNREFUSED"); }],
-    ["a non-OK status", () => Response.json({ error: "unavailable" }, { status: 503 })],
-    ["malformed JSON", () => new Response("not json", { status: 200 })],
-    ["a successful non-list response", () => Response.json({ ok: true })],
-    ["Harper's per-id error shape", () => Response.json([{ message: "no such row" }])],
+describe("principal promote after slice 2a", () => {
+  for (const [label, code] of [
+    ["a surface row", "surface_principal_dormant"],
+    ["a service row", "principal_policy_invalid"],
+    ["an explicit null kind", "principal_policy_invalid"],
+    ["an unknown kind", "principal_policy_invalid"],
   ] as const) {
-    test(`an unreadable target (${shape}) refuses and sends no later write`, async () => {
-      const result = await invokePromote((call) => answer());
-      expect(result.exited).toBe(true);
+    test(`${label} is refused ${code} with exactly one command and no success line`, async () => {
+      const result = await invokePromote((call) =>
+        call.url === POST_URL ? Response.json({ error: code }, { status: 403 }) : configAnswer(call));
       expect(result.exitCode).toBe(1);
-      expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_id"]);
-      expectPreflight(result.calls[0]);
-      expect(result.errors).toContain("could not read principal 'agent-a'");
+      expect(commandCalls(result.calls)).toHaveLength(1);
+      expect(result.errors).toContain(code);
+      expect(result.logs).toBe("");
     });
   }
 
-  test("an omitted kind is eligible and the tier update is sent", async () => {
-    const result = await invokePromote(answerWithRow([{ id: "agent-a", name: "agent-a" }]));
-    expect(result.exited).toBe(false);
+  test("an omitted kind is eligible: one command with the requested tier", async () => {
+    const result = await invokePromote((call) => (call.url === POST_URL ? promoted() : configAnswer(call)));
     expect(result.exitCode).toBeNull();
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_id", "update"]);
-    expectPreflight(result.calls[0]);
-    expect(result.calls[1].url).toBe("http://127.0.0.1:19925/");
-    expect(new Headers(result.calls[1].init.headers).get("authorization")).toBe(AUTH);
-    expect(result.calls[1].body.table).toBe("Agent");
-    expect(result.calls[1].body.records[0]).toMatchObject({ id: "agent-a", defaultTrustTier: "endorsed" });
+    expect(commandCalls(result.calls)).toHaveLength(1);
+    expect(commandCalls(result.calls)[0].body).toEqual({ op: "promote", id: "agent-a", defaultTrustTier: "endorsed" });
+    expect(new Headers(commandCalls(result.calls)[0].init.headers).get("authorization")).toBe(AUTH);
+    expect(result.logs).toContain("Principal 'agent-a' trust tier set to 'endorsed'");
+  });
+
+  for (const [label, answer] of [
+    ["a thrown fetch", () => { throw new TypeError("connect ECONNREFUSED"); }],
+    ["a 503", () => Response.json({ error: "agent_lookup_failed" }, { status: 503 })],
+    ["an untyped 404", () => new Response("not found", { status: 404 })],
+    ["malformed JSON", () => new Response("not json", { status: 200 })],
+    ["a successful non-object", () => Response.json([{ id: "agent-a" }])],
+  ] as const) {
+    test(`an unreadable target (${label}) refuses and never prints the success line`, async () => {
+      const result = await invokePromote((call) => (call.url === POST_URL ? answer() : configAnswer(call)));
+      expect(result.exitCode).toBe(1);
+      expect(result.logs).toBe("");
+      expect(commandCalls(result.calls)).toHaveLength(1);
+    });
+  }
+
+  test("a 200 that does not confirm the stored tier never reports success", async () => {
+    const result = await invokePromote((call) => (call.url === POST_URL
+      ? Response.json({
+          op: "promote",
+          update_hashes: ["agent-a"],
+          skipped_hashes: [],
+          stored: { id: "agent-a", defaultTrustTier: "unverified", updatedAt: "2026-12-20T12:00:00.000Z" },
+        })
+      : configAnswer(call)));
+    expect(result.exitCode).toBe(1);
+    expect(result.logs).toBe("");
+    expect(result.errors).toContain("without a confirmed stored trust tier");
+  });
+
+  test("an invalid tier is refused before any request", async () => {
+    const result = await invokePromote(() => promoted(), [
+      "principal", "promote", "agent-a", "trusted", "--admin-pass", "throwaway-not-a-secret", "--ops-port", String(OPS_PORT),
+    ]);
+    expect(result.exitCode).toBe(1);
+    expect(result.errors).toContain("tier must be one of");
+    expect(result.calls).toHaveLength(0);
   });
 });
