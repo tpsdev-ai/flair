@@ -29,7 +29,7 @@ import { TEST_FAULT_INJECTION_ENV, TEST_PAUSE_DIR_ENV, TEST_PAUSE_LIMIT_ENV } fr
 
 class FakeStore {
   readonly held = new Set<string>();
-  /** Every tryLock call, in order. */
+  /** Number of tryLock calls. */
   probes = 0;
   tryLock(key: unknown[]): boolean {
     this.probes++;
@@ -205,6 +205,40 @@ describe("re-entrancy ownership", () => {
   }, 10_000);
 });
 
+describe("per-id scope", () => {
+  const OTHER = "agent-b";
+
+  it("a fence on one id leaves another id unmarked and free", async () => {
+    const store = new FakeStore();
+    markAgentWriteOutcomeUnknown(ID);
+    expect(agentWriteOutcomeUnknown(OTHER)).toBe(false);
+    expect(await withAgentWriteLock(store, OTHER, async () => "other", { attempts: 1 })).toEqual({ kind: "done", value: "other" });
+    expect(await withAgentWriteLock(store, ID, async () => "x", { attempts: 1 })).toEqual({ kind: "outcome_unknown" });
+  });
+
+  it("an administrator waiting on one id does not block an ordinary writer on another", async () => {
+    const store = new FakeStore();
+    store.holdForTest(agentLockKey(ID));
+    const admin = withAgentWriteLock(store, ID, async () => "admin", { admin: true, establishes: true, attempts: 3, waitMs: 20 });
+    expect(await withAgentWriteLock(store, OTHER, async () => "other", { attempts: 1 })).toEqual({ kind: "done", value: "other" });
+    expect(await withAgentWriteLock(store, ID, async () => "x", { attempts: 1 })).toEqual({ kind: "busy" });
+    expect(await admin).toEqual({ kind: "busy" });
+  }, 10_000);
+
+  it("inside one id's callback another id is acquired while same-id re-entry still throws", async () => {
+    const store = new FakeStore();
+    const outcome = await withAgentWriteLock(store, ID, async () => {
+      const nested = await withAgentWriteLock(store, OTHER, async () => "other", { attempts: 1 });
+      const again = await settled(withAgentWriteLock(store, ID, async () => "again", { attempts: 1 }));
+      return { nested, again };
+    });
+    expect(outcome).toEqual({
+      kind: "done",
+      value: { nested: { kind: "done", value: "other" }, again: { err: "agent write lock re-entered for id agent-a" } },
+    });
+  });
+});
+
 describe("administrator pre-emption", () => {
   it("admits one admin within its budget while 64 non-admin contenders are refused", async () => {
     const store = new FakeStore();
@@ -265,6 +299,32 @@ describe("administrator pre-emption", () => {
     expect(await admin).toEqual({ kind: "done", value: "admin" });
   }, 10_000);
 
+  it("pre-empts for a non-establishing admin on an unfenced id the same way", async () => {
+    const store = new FakeStore();
+    store.holdForTest(agentLockKey(ID));
+    let adminRunning = false;
+    let releaseAdmin!: () => void;
+    const adminGate = new Promise<void>((resolve) => (releaseAdmin = resolve));
+    const admin = withAgentWriteLock(store, ID, async () => {
+      adminRunning = true;
+      await adminGate;
+      return "admin";
+    }, { admin: true, establishes: false, attempts: 20, waitMs: 100 });
+    expect(store.probes).toBe(1);
+    // Free the key while the admin waits out its spacing: the non-admin is refused without probing.
+    store.releaseForTest(agentLockKey(ID));
+    expect(await withAgentWriteLock(store, ID, async () => "non-admin", { attempts: 1 })).toEqual({ kind: "busy" });
+    expect(store.probes).toBe(1);
+    const deadline = Date.now() + 5_000;
+    while (!adminRunning && Date.now() < deadline) await sleep(5);
+    expect(adminRunning).toBe(true);
+    const probes = store.probes;
+    expect(await withAgentWriteLock(store, ID, async () => "during", { attempts: 1 })).toEqual({ kind: "busy" });
+    expect(store.probes - probes).toBe(1);
+    releaseAdmin();
+    expect(await admin).toEqual({ kind: "done", value: "admin" });
+  }, 10_000);
+
   it("clears the mark when the admin gives up, so ordinary attempts probe and acquire", async () => {
     const store = new FakeStore();
     store.holdForTest(agentLockKey(ID));
@@ -310,6 +370,24 @@ describe("default retry schedule", () => {
 });
 
 describe("hold limit", () => {
+  it("schedules the hold-limit timer for exactly 1500 ms at admission", async () => {
+    const store = new FakeStore();
+    const delays: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    const spy = spyOn(globalThis, "setTimeout").mockImplementation(((handler: () => void, ms?: number) => {
+      delays.push(ms ?? 0);
+      return realSetTimeout(handler, ms);
+    }) as typeof setTimeout);
+    let outcome: AgentLockOutcome<string>;
+    try {
+      outcome = await withAgentWriteLock(store, ID, async () => "quick", { attempts: 1 });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(outcome).toEqual({ kind: "done", value: "quick" });
+    expect(delays).toEqual([1500]);
+  }, 10_000);
+
   it("fires the signal at the limit and keeps the key held until the callback settles", async () => {
     const store = new FakeStore();
     const started = performance.now();
@@ -421,12 +499,13 @@ describe("outcome fence", () => {
   }, 10_000);
 });
 
-/** The file's text, or null while it does not exist (read only: no stat). */
+/** The file's text, or null when it does not exist (ENOENT); any other read error is thrown (read only: no stat). */
 function readOrNull(path: string): string | null {
   try {
     return readFileSync(path, "utf8");
-  } catch {
-    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
   }
 }
 
@@ -442,6 +521,22 @@ async function waitForText(path: string, label: string, ms = 5_000): Promise<str
 }
 
 describe("admission markers (real pause points)", () => {
+  it("the marker read is null only for a missing file: a directory at the path throws", () => {
+    const dir = mkdtempSync(join(tmpdir(), "flair-3489-markers-read-"));
+    try {
+      expect(readOrNull(join(dir, "absent"))).toBeNull();
+      let code: string | undefined;
+      try {
+        readOrNull(dir);
+      } catch (error) {
+        code = (error as NodeJS.ErrnoException).code;
+      }
+      expect(code).toBe("EISDIR");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("pauses at arrival before acquisition and at admission with the key held; a competitor does not reach admission during the hold", async () => {
     const saved = [TEST_FAULT_INJECTION_ENV, TEST_PAUSE_DIR_ENV, TEST_PAUSE_LIMIT_ENV].map((k) => [k, process.env[k]] as const);
     const holderDir = mkdtempSync(join(tmpdir(), "flair-3489-markers-holder-"));
