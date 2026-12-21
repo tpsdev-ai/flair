@@ -69,7 +69,7 @@ async function invokePromote(
   } finally {
     globalThis.fetch = oldFetch;
     process.exit = oldExit;
-    process.exitCode = oldExitCode;
+    process.exitCode = typeof oldExitCode === "number" ? oldExitCode : 0;
     console.error = oldError;
     console.log = oldLog;
   }

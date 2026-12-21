@@ -99,7 +99,7 @@ async function invoke(
   } finally {
     globalThis.fetch = oldFetch;
     process.exit = oldExit;
-    process.exitCode = oldExitCode;
+    process.exitCode = typeof oldExitCode === "number" ? oldExitCode : 0;
     console.error = oldError;
     console.log = oldLog;
     for (const [key, value] of Object.entries(oldEnv)) {
