@@ -33,43 +33,12 @@ export function shardValues(matrix) {
   return [...new Set(effectiveMatrix(matrix).flatMap(combo => combo.shard === undefined ? [] : [Number(combo.shard)]))].sort((a, b) => a - b);
 }
 
-/**
- * The runner count must equal the number of distinct matrix shard indices.
- * A larger count can leave shards unrun. A smaller count can make a matrix index invalid.
- */
-export function unitLaneRunnerShardCount(text) {
-  const doc = load(text);
-  const steps = doc?.jobs?.["test-unit"]?.steps;
-  const runners = Array.isArray(steps) ? steps.filter(step =>
-    typeof step?.run === "string" && /^\s*bun[ \t]+run[ \t]+test:unit(?:\s|$)/m.test(step.run)
-  ) : [];
-  const name = step => step.name ?? "(unnamed)";
-  if (runners.length !== 1) {
-    throw new Error(`test-unit requires exactly one bun run test:unit step, found: ${runners.map(name).join(", ") || "none"}`);
-  }
-  const [runner] = runners;
-  if ("if" in runner) throw new Error(`test-unit step "${name(runner)}" must not have an if condition`);
-  const command = runner.run.trim();
-  const args = command.split(/[ \t]+/);
-  const at = args.indexOf("--of");
-  const count = args[at + 1];
-  if (/[\r\n#;&|]/.test(command) || args.includes("--list") || at < 0 || at !== args.lastIndexOf("--of") ||
-      !/^[1-9]\d*$/.test(count) || !Number.isSafeInteger(Number(count))) {
-    throw new Error(`test-unit step "${name(runner)}" must run bun run test:unit with exactly one --of followed by a positive decimal integer`);
-  }
-  return Number(count);
-}
-
 export function verifyWorkflowMatrix(text) {
   const doc = load(text);
   const matrix = doc.jobs["test-unit"].strategy.matrix;
   const present = new Set(shardValues(matrix));
   const missing = Array.from({ length: LANE_SHARDS }, (_, i) => i + 1).filter(shard => !present.has(shard));
   if (missing.length) throw new Error(`missing lane shards: ${missing.join(", ")}`);
-  const runner = unitLaneRunnerShardCount(text);
-  if (runner !== present.size) {
-    throw new Error(`unit lane runner --of ${runner} disagrees with the matrix size ${present.size}`);
-  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

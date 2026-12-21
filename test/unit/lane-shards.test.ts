@@ -28,7 +28,7 @@ import {
   verifyLaneShards,
 } from "../../scripts/ci/lane-shards.mjs";
 import { REQUIRED_UNIT_FILES, SHARDS } from "../../scripts/ci/unit-shards.mjs";
-import { effectiveMatrix, shardValues, unitLaneRunnerShardCount, verifyWorkflowMatrix } from "../../scripts/ci/check-lane-matrix.mjs";
+import { effectiveMatrix, shardValues, verifyWorkflowMatrix } from "../../scripts/ci/check-lane-matrix.mjs";
 import { parseUnitLaneArgs } from "../../scripts/test-unit.ts";
 import { checkCoverageGate, gateCases, parseWorkflows, respacedGate, type Gate } from "../helpers/workflow-gate";
 
@@ -480,30 +480,48 @@ function workflowMatrix(text: string): Matrix {
 
 const LANE_GATE: Gate = {
   step: "Verify lane shard coverage",
-  command: "node scripts/ci/lane-shards.mjs --verify --of 3",
+  command: "node scripts/ci/lane-shards.mjs --verify --of " + LANE_SHARDS,
+};
+
+// The runner count must equal the number of distinct matrix shard indices.
+// A larger count can leave shards unrun. A smaller count can make a matrix index invalid.
+const RUNNER_GATE: Gate = {
+  step: "Shared unit lane (root, isolated and workspace tests)",
+  command: "bun run test:unit --keep-going --shard ${{ matrix.shard }} --of " + LANE_SHARDS,
 };
 
 describe("lane-shards — the workflow runs it", () => {
   const workflow = readFileSync(join(ROOT, ".github", "workflows", "test.yml"), "utf8");
   const workflowDir = join(ROOT, ".github", "workflows");
 
-  test("the committed workflows satisfy the checker", () => {
-    expect(() => checkCoverageGate(parseWorkflows(workflowDir), LANE_GATE)).not.toThrow();
-  });
+  for (const [gate, flag] of [[LANE_GATE, "--verify"], [RUNNER_GATE, "--keep-going"]] as const) {
+    describe(gate.step, () => {
+      test("the committed workflows satisfy the checker", () => {
+        expect(() => checkCoverageGate(parseWorkflows(workflowDir), gate)).not.toThrow();
+      });
 
-  test("the canonical command accepts normalised whitespace", () => {
-    expect(() => checkCoverageGate(respacedGate(workflowDir, LANE_GATE), LANE_GATE)).not.toThrow();
-  });
+      test("the canonical command accepts normalised whitespace", () => {
+        expect(() => checkCoverageGate(respacedGate(workflowDir, gate), gate)).not.toThrow();
+      });
 
-  for (const [label, build, error] of gateCases(workflowDir, LANE_GATE)) {
-    test(`refuses ${label}`, () => {
-      const mutated = build();
-      expect(() => checkCoverageGate(mutated, LANE_GATE)).toThrow(error);
+      for (const [label, build, error] of gateCases(workflowDir, gate, flag)) {
+        test(`refuses ${label}`, () => {
+          const mutated = build();
+          expect(() => checkCoverageGate(mutated, gate)).toThrow(error);
+        });
+      }
+    });
+  }
+
+  for (const flags of [`"--of" 4 --of ${LANE_SHARDS}`, `--of ${LANE_SHARDS} '--list'`, `--of ${LANE_SHARDS + 1}`]) {
+    test(`refuses runner flags ${flags}`, () => {
+      const command = RUNNER_GATE.command.replace(`--of ${LANE_SHARDS}`, flags);
+      const mutated = respacedGate(workflowDir, { ...RUNNER_GATE, command });
+      expect(() => checkCoverageGate(mutated, RUNNER_GATE)).toThrow(`"${RUNNER_GATE.step}" must run exactly "${RUNNER_GATE.command}"`);
     });
   }
 
   test("the workflow matrix contains every required shard index", () => {
-    expect(workflow).toMatch(/run: bun run test:unit --keep-going --shard \$\{\{ matrix\.shard \}\} --of 3/);
     expect(shardValues(workflowMatrix(workflow))).toEqual(Array.from({ length: LANE_SHARDS }, (_, i) => i + 1));
   });
 
@@ -546,54 +564,6 @@ describe("lane-shards — the workflow runs it", () => {
     expect(result.stderr).toContain(`missing lane shards: ${owner}`);
     expect(() => verifyWorkflowMatrix(workflow)).not.toThrow();
   });
-
-  test("reads the runner count from the committed workflow", () => {
-    const count: number = unitLaneRunnerShardCount(workflow);
-    expect(count).toBe(LANE_SHARDS);
-  });
-
-  function runnerWorkflow(steps: readonly { name: string; run: string; if?: boolean }[]) {
-    return JSON.stringify({ jobs: { "test-unit": { strategy: { matrix: { shard: [1, 2, 3] } }, steps } } });
-  }
-
-  const command = "bun run test:unit --keep-going --shard ${{ matrix.shard }}";
-  const runner = { name: "Run", run: `${command} --of 4` };
-  const multiple = "test-unit requires exactly one bun run test:unit step, found: ";
-  for (const [label, steps, error] of [
-    ["no runner", [{ name: "Build", run: "echo bun run test:unit --of 3" }], multiple + "none"],
-    ["preview before runner", [{ name: "Preview", run: `${command} --of 3 --list` }, runner], multiple + "Preview, Run"],
-    ["disabled step before runner", [{ name: "First", if: false, run: `${command} --of 3` }, runner], multiple + "First, Run"],
-    ["two runners", [{ name: "First", run: `${command} --of 3` }, runner], multiple + "First, Run"],
-    ["conditional runner", [{ ...runner, if: false }], 'test-unit step "Run" must not have an if condition'],
-  ] as const) {
-    test(`refuses ${label}`, () => {
-      const text = runnerWorkflow(steps);
-      expect(() => verifyWorkflowMatrix(text)).toThrow(error);
-    });
-  }
-
-  for (const flags of ["--of 3e1", "--of 03", "--of 0", "--of ${{ matrix.count }}", "--of", "", "--of 3 --of 4", "--of 3 --list", "\n# --of 3"]) {
-    test(`refuses runner flags ${JSON.stringify(flags)}`, () => {
-      const steps = [{ name: "Run", run: `${command} ${flags}` }];
-      const text = runnerWorkflow(steps);
-      expect(() => verifyWorkflowMatrix(text)).toThrow('test-unit step "Run" must run bun run test:unit with exactly one --of followed by a positive decimal integer');
-    });
-  }
-
-  for (const [count, size] of [[2, 3], [4, 3], [3, 4], [4, 4]]) {
-    test(`compares runner --of ${count} with ${size} distinct matrix shard indices`, () => {
-      const matrix = size === 4 ? workflow.replace("shard: [1, 2, 3]", "shard: [1, 2, 3, 4]") : workflow;
-      const text = matrix.replace(`${command} --of 3`, `${command} --of ${count}`);
-      expect(text).not.toBe(workflow);
-      const dir = mkdtempSync(join(tmpdir(), "flair-matrix-"));
-      fixtures.push(dir);
-      const path = join(dir, "test.yml");
-      writeFileSync(path, text);
-      const result = spawnSync("node", ["scripts/ci/check-lane-matrix.mjs", path], { cwd: ROOT, encoding: "utf8", timeout: 20_000 });
-      expect(result.status).toBe(count === size ? 0 : 1);
-      expect(result.stderr).toBe(count === size ? "" : `lane matrix: unit lane runner --of ${count} disagrees with the matrix size ${size}\n`);
-    });
-  }
 
   test("later includes overwrite added values on original combinations", () => {
     const matrix = { "node-version": ["22"], include: [{ shard: 2 }, { shard: 1 }] };

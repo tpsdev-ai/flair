@@ -208,7 +208,7 @@ export function respacedGate(dir: string, gate: Gate): WorkflowDoc[] {
 }
 
 /** Every negative case for `gate`, each with the error the checker has to throw. */
-export function gateCases(dir: string, gate: Gate): GateCase[] {
+export function gateCases(dir: string, gate: Gate, flag = "--verify"): GateCase[] {
   const mutate = (edit: (doc: WorkflowDoc, job: WorkflowJob, step: WorkflowStep) => void) => () => mutateWorkflow(dir, gate, edit);
   const adapt = (edit: (job: WorkflowJob, step: WorkflowStep) => void) => () => mutateAdapter(dir, edit);
   const runError = `"${gate.step}" must run exactly "${gate.command}"`;
@@ -253,7 +253,7 @@ export function gateCases(dir: string, gate: Gate): GateCase[] {
       step.run = joined;
     }), `${adapter} must run the canonical adapter script`],
     ["rename the step", mutate((_doc, _job, step) => { step.name = "Verify coverage"; }), `no step is named "${gate.step}"`],
-    ["drop --verify", mutate((_doc, _job, step) => { step.run = gate.command.replace(" --verify", ""); }), runError],
+    [`drop ${flag}`, mutate((_doc, _job, step) => { step.run = gate.command.replace(` ${flag}`, ""); }), runError],
     ["drop the last argument", mutate((_doc, _job, step) => { step.run = gate.command.split(" ").slice(0, -1).join(" "); }), runError],
     ...[
       ["echo", `echo ${gate.command}`],
