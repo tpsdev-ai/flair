@@ -33,12 +33,33 @@ export function shardValues(matrix) {
   return [...new Set(effectiveMatrix(matrix).flatMap(combo => combo.shard === undefined ? [] : [Number(combo.shard)]))].sort((a, b) => a - b);
 }
 
+/**
+ * The `--of` count on the unit lane's runner command. The matrix alone says how
+ * many legs exist; the runner says how many parts it splits the lane into. A
+ * runner count below the matrix size runs fewer files than the matrix claims.
+ */
+export function unitLaneRunnerShardCount(text) {
+  const doc = load(text);
+  const steps = doc?.jobs?.["test-unit"]?.steps;
+  const runner = Array.isArray(steps)
+    ? steps.find(step => typeof step?.run === "string" && /(^|\s)test:unit(\s|$)/.test(step.run))
+    : undefined;
+  if (!runner) throw new Error("unit lane runner command not found in test-unit");
+  const match = runner.run.match(/--of\s+(\d+)/);
+  if (!match) throw new Error("unit lane runner command has no --of count");
+  return Number(match[1]);
+}
+
 export function verifyWorkflowMatrix(text) {
   const doc = load(text);
   const matrix = doc.jobs["test-unit"].strategy.matrix;
   const present = new Set(shardValues(matrix));
   const missing = Array.from({ length: LANE_SHARDS }, (_, i) => i + 1).filter(shard => !present.has(shard));
   if (missing.length) throw new Error(`missing lane shards: ${missing.join(", ")}`);
+  const runner = unitLaneRunnerShardCount(text);
+  if (runner !== present.size) {
+    throw new Error(`unit lane runner --of ${runner} disagrees with the matrix size ${present.size}`);
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

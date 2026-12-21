@@ -115,12 +115,24 @@ export function requiredFileProblems(required, files, shards, root = ROOT) {
   return problems;
 }
 
+/**
+ * A pin names a file by path, and applies only at the default root shard count.
+ * A pin whose path is not discovered can never apply: the file it meant stays
+ * assigned by hash, and nothing else notices the typo.
+ */
+export function pinProblems(pins, files, of) {
+  if (of !== SHARDS) return [];
+  const discovered = new Set(files);
+  return Object.keys(pins).filter(file => !discovered.has(file)).map(file => `${file} is not discovered`);
+}
+
 export function verifyShards(of, files = listUnitFiles(), required = REQUIRED_UNIT_FILES, root = ROOT) {
   const shards = assignShards(files, of);
   return {
     ...coverageReport(files, shards),
     requiredTotal: required.length,
     required: requiredFileProblems(required, files, shards, root),
+    pins: pinProblems(SHARD_PINS, files, of),
   };
 }
 
@@ -164,14 +176,16 @@ if (isEntryPoint) {
         usageError(`--verify takes only --of <N>`);
       }
       const res = verifyShards(of);
-      const bad = res.missing.length || res.duplicated.length || res.unknown.length || res.empty.length || res.required.length;
+      const bad = res.missing.length || res.duplicated.length || res.unknown.length || res.empty.length || res.required.length || res.pins.length;
       process.stdout.write(
         `shards of ${of}: ${res.covered}/${res.total} files covered, ` +
           `${res.missing.length} missing, ${res.duplicated.length} duplicated, ` +
-          `${res.requiredTotal} required files checked, ${res.required.length} required problems\n`,
+          `${res.requiredTotal} required files checked, ${res.required.length} required problems, ` +
+          `${res.pins.length} pin problems\n`,
       );
       if (bad) {
         for (const problem of res.required) process.stderr.write(`required: ${problem}\n`);
+        for (const problem of res.pins) process.stderr.write(`pin: ${problem}\n`);
         if (res.empty.length) process.stderr.write(`empty shards: ${res.empty.join(", ")}\n`);
         if (res.missing.length) process.stderr.write(`missing: ${res.missing.join(", ")}\n`);
         if (res.duplicated.length) process.stderr.write(`duplicated: ${res.duplicated.join(", ")}\n`);

@@ -430,7 +430,9 @@ describe("lane-shards — CLI", () => {
   }
 
   test("--verify --of matches another shard count", () => {
-    expect(run("--verify", "--of", "3").status).toBe(0);
+    const r = run("--verify", "--of", "5");
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("lane shards of 5:");
   });
 
   test("--list-all prints every test-bearing step name, sorted", () => {
@@ -542,6 +544,23 @@ describe("lane-shards — the workflow runs it", () => {
     const result = spawnSync("node", ["scripts/ci/check-lane-matrix.mjs", path], { cwd: ROOT, encoding: "utf8" });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`missing lane shards: ${owner}`);
+    expect(() => verifyWorkflowMatrix(workflow)).not.toThrow();
+  });
+
+  test("a runner --of that disagrees with the matrix fails the checker", () => {
+    const mutated = workflow.replace(
+      "bun run test:unit --keep-going --shard ${{ matrix.shard }} --of 3",
+      "bun run test:unit --keep-going --shard ${{ matrix.shard }} --of 2",
+    );
+    expect(mutated).not.toBe(workflow);
+    const dir = mkdtempSync(join(tmpdir(), "flair-matrix-"));
+    fixtures.push(dir);
+    const path = join(dir, "test.yml");
+    writeFileSync(path, mutated);
+    const result = spawnSync("node", ["scripts/ci/check-lane-matrix.mjs", path], { cwd: ROOT, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("--of 2");
+    expect(result.stderr).toContain("matrix size 3");
     expect(() => verifyWorkflowMatrix(workflow)).not.toThrow();
   });
 

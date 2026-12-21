@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, wri
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import {
-  REQUIRED_UNIT_FILES, ROOT, SHARDS, assignShards, coverageReport, listUnitFiles, requiredFileProblems, shardFiles, verifyShards,
+  REQUIRED_UNIT_FILES, ROOT, SHARD_PINS, SHARDS, assignShards, coverageReport, listUnitFiles, pinProblems, requiredFileProblems, shardFiles, verifyShards,
 } from "../../scripts/ci/unit-shards.mjs";
 import { unitPlan } from "../../scripts/test-unit.ts";
 import { LANE_SHARDS, assignLaneShards } from "../../scripts/ci/lane-shards.mjs";
@@ -28,7 +28,7 @@ function fixtureRoot(): string {
   fixtures.push(root);
   mkdirSync(join(root, "scripts/ci"), { recursive: true });
   mkdirSync(join(root, "test/unit/nested"), { recursive: true });
-  for (const file of [...FIXTURE_FILES, ...REQUIRED_UNIT_FILES]) writeFileSync(join(root, file), "");
+  for (const file of [...FIXTURE_FILES, ...REQUIRED_UNIT_FILES, ...Object.keys(SHARD_PINS)]) writeFileSync(join(root, file), "");
   writeFileSync(join(root, "test/unit/not-a-test.ts"), "");
   cpSync(join(ROOT, "scripts/ci/test-files.mjs"), join(root, "scripts/ci/test-files.mjs"));
   cpSync(join(ROOT, "scripts/ci/unit-shards.mjs"), join(root, "scripts/ci/unit-shards.mjs"));
@@ -55,7 +55,7 @@ describe("unit-shards — discovery", () => {
 
   test("includes every runner suffix and extension at both root boundaries", () => {
     const root = fixtureRoot();
-    const expected = [...FIXTURE_FILES, ...REQUIRED_UNIT_FILES].sort();
+    const expected = [...FIXTURE_FILES, ...REQUIRED_UNIT_FILES, ...Object.keys(SHARD_PINS)].sort();
     expect(listUnitFiles(root)).toEqual(expected);
     expect(testFilesUnder(root).map(file => relative(root, file))).toEqual(expected);
     const result = spawnSync("node", [join(root, "scripts/ci/unit-shards.mjs"), "--verify", "--of", "1"], {
@@ -127,7 +127,7 @@ describe("unit-shards — assignment", () => {
     test(`${of} shards partition the discovered files`, () => {
       expect(verifyShards(of, ALL)).toEqual({
         total: ALL.length, covered: ALL.length, missing: [], duplicated: [], unknown: [], empty: [],
-        requiredTotal: REQUIRED_UNIT_FILES.length, required: [],
+        requiredTotal: REQUIRED_UNIT_FILES.length, required: [], pins: [],
       });
     });
   }
@@ -240,6 +240,20 @@ describe("unit-shards — required files", () => {
     const result = spawnSync("node", [join(root, "scripts/ci/unit-shards.mjs"), "--verify"], { cwd: root, encoding: "utf8", timeout: 20_000 });
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(`${files.length}/${files.length} files covered, 0 missing, 0 duplicated, 6 required files checked, 0 required problems`);
+  });
+});
+
+describe("unit-shards — shard pins", () => {
+  test("a pin for a file discovery does not find is named", () => {
+    expect(pinProblems({ "test/unit/pin-target-missing.test.ts": 2 }, ALL, SHARDS)).toEqual([
+      "test/unit/pin-target-missing.test.ts is not discovered",
+    ]);
+  });
+
+  test("the real pins name discovered files", () => {
+    expect(Object.keys(SHARD_PINS).length).toBeGreaterThan(0);
+    expect(pinProblems(SHARD_PINS, ALL, SHARDS)).toEqual([]);
+    expect(verifyShards(SHARDS).pins).toEqual([]);
   });
 });
 
