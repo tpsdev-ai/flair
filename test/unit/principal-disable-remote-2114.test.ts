@@ -55,6 +55,7 @@ async function invoke(
 ): Promise<RunResult> {
   const oldFetch = globalThis.fetch;
   const oldExit = process.exit;
+  const oldExitCode = process.exitCode;
   const oldError = console.error;
   const oldLog = console.log;
   const oldEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
@@ -63,6 +64,9 @@ async function invoke(
   const calls: Call[] = [];
   try {
     for (const key of ENV_KEYS) process.env[key] = env[key] ?? "";
+    // The command sets `process.exitCode` and returns; `process.exit` is still
+    // trapped so a remaining direct exit is visible.
+    process.exitCode = 0;
     process.exit = ((code?: number) => { throw new Error(`${EXIT}:${code}`); }) as typeof process.exit;
     console.error = (...parts: unknown[]) => { errors.push(parts.join(" ")); };
     console.log = (...parts: unknown[]) => { logs.push(parts.join(" ")); };
@@ -87,10 +91,12 @@ async function invoke(
       const match = err.message.match(/^__principal_exit__:(\d+)$/);
       code = match ? Number(match[1]) : null;
     }
-    return { exited, code, errors: errors.join("\n"), logs: logs.join("\n"), calls };
+    const exitCode = exited ? code : (typeof process.exitCode === "number" ? process.exitCode : null);
+    return { exited: exited || (exitCode ?? 0) !== 0, code: exitCode, errors: errors.join("\n"), logs: logs.join("\n"), calls };
   } finally {
     globalThis.fetch = oldFetch;
     process.exit = oldExit;
+    process.exitCode = oldExitCode;
     console.error = oldError;
     console.log = oldLog;
     for (const [key, value] of Object.entries(oldEnv)) {
@@ -433,8 +439,8 @@ describe("target and credential handling (restored from #2114)", () => {
     expect(result.calls).toHaveLength(0);
   });
 
-  test("unreachable target never prints the raw fetch error or query token", async () => {
-    const result = await invoke(["disable", "alice", "--instance", "http://127.77.21.13/?token=topsecret", "--admin-pass", "pass"], () => {
+  test("an unreachable target reports one bounded line and requested that exact address", async () => {
+    const result = await invoke(["disable", "alice", "--instance", `${REMOTE_INSTANCE}/?token=topsecret`, "--admin-pass", "pass"], () => {
       const err = new Error("raw fetch topsecret user:pass");
       Object.assign(err, { cause: { code: "ECONNREFUSED" } });
       throw err;
@@ -443,19 +449,35 @@ describe("target and credential handling (restored from #2114)", () => {
     expect(result.errors).toContain("outcome not confirmed");
     expect(result.errors).toContain("connection failed");
     expect(result.errors).not.toContain("topsecret");
-    expect(result.errors).toContain("--instance http://127.77.21.13");
+    expect(result.errors).not.toContain("user:pass");
+    // The one request this run made was the mutation, at the target's origin.
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0].url).toBe(REMOTE_POST);
+  });
+
+  test("a destination the guard refuses is reported as not sent, never as a connection failure", async () => {
+    const result = await invoke(["disable", "alice", "--instance", "http://127.77.21.13", "--admin-pass", "pass"], () => Response.json({}));
+    expect(result.exited).toBe(true);
+    expect(result.calls).toHaveLength(0);
+    expect(result.errors).toBe(
+      "Error: disable for alice on http://127.77.21.13 was refused before sending: " +
+        "the admin credential does not belong to that destination; nothing was sent.",
+    );
+    expect(result.errors).not.toContain("connection failed");
   });
 
   test("target that never answers times out with a remedy", async () => {
     const started = Date.now();
     const result = await invoke(remoteArgs("disable"), (call) => new Promise<Response>((_resolve, reject) => {
       const signal = call.init.signal as AbortSignal | undefined;
-      if (signal) signal.addEventListener("abort", () => reject(new Error("aborted")));
+      // The request's own deadline: AbortSignal.timeout rejects with its
+      // TimeoutError, which is the shape the transport reports.
+      if (signal) signal.addEventListener("abort", () => reject(signal.reason));
     }));
     expect(result.exited).toBe(true);
     expect(Date.now() - started).toBeLessThan(18_000);
-    expect(result.errors).toContain("connection failed");
-    expect(result.errors).toContain("flair principal recheck alice --instance https://flair-remote.example:19926");
+    expect(result.errors).toContain("timeout");
+    expect(result.errors).toContain("flair principal recheck --instance https://flair-remote.example:19926 --admin-pass '<password>' -- alice");
     expect(result.logs).not.toContain("deactivated");
   }, 25_000);
 });
@@ -576,7 +598,7 @@ describe("fallback boundaries and refusal dispatch (B3, B5)", () => {
     expect(result.errors).not.toContain("DETAIL-MARKER");
     expect(result.errors).not.toContain("CONFIG-MARKER");
     expect(result.errors).toContain("HTTP 503 write_outcome_unknown");
-    expect(result.errors).toContain("flair principal recheck alice --instance https://flair-remote.example:19926");
+    expect(result.errors).toContain("flair principal recheck --instance https://flair-remote.example:19926 --admin-pass '<password>' -- alice");
   });
 });
 
@@ -624,14 +646,18 @@ describe("the recheck CLI (B6)", () => {
     expect(badVerdict.logs).not.toContain("recheck complete");
   });
 
-  test("a typed refusal of the recheck names the local ops port to recheck again", async () => {
+  test("an unconfirmed recheck says to retry it and never points back at a recheck command", async () => {
     const result = await invoke(localArgs, (call) =>
       call.body.operation === "get_configuration"
         ? configAnswer()
         : Response.json({ error: "agent_busy" }, { status: 503 }));
     expect(result.exited).toBe(true);
-    expect(result.errors).toContain("recheck refused for alice on http://127.0.0.1:41235: agent_busy; no change was made");
+    expect(result.errors).toBe(
+      "Error: outcome not confirmed for alice on http://127.0.0.1:41235 (HTTP 503 agent_busy); " +
+        "retry the recheck, or inspect the principal on http://127.0.0.1:41235 directly.",
+    );
     expect(result.errors).not.toContain("flair principal recheck");
+    expect(result.errors).not.toContain("no change was made");
   });
 });
 
@@ -689,7 +715,7 @@ describe("refusal hygiene", () => {
     expect(result.errors).toContain("outcome not confirmed");
     expect(result.errors).not.toContain("no change was made");
     expect(result.errors).not.toContain("REMEDY-MARKER");
-    expect(result.errors).toContain("flair principal recheck alice --instance https://flair-remote.example:19926");
+    expect(result.errors).toContain("flair principal recheck --instance https://flair-remote.example:19926 --admin-pass '<password>' -- alice");
   });
 
   test("a refusal body's text is never echoed", async () => {

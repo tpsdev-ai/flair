@@ -168,7 +168,11 @@ export async function proveLocalInstancePair(
   if (configuredOpsPort !== opsPort) {
     return unproven(`its configuration records ops port ${configuredOpsPort ?? "none"}, not ${opsPort}`);
   }
-  const binding = String(config?.http?.port ?? "");
+  // `harperPortValue` accepted the value, so a numeric one is safe to read;
+  // any other shape has no host half to read.
+  const binding = typeof config?.http?.port === "string" || typeof config?.http?.port === "number"
+    ? String(config.http.port)
+    : "";
   const separator = binding.lastIndexOf(":");
   const host = separator < 0 ? "127.0.0.1" : binding.slice(0, separator);
   if (!LOCAL_HTTP_BIND_HOSTS.includes(host)) {

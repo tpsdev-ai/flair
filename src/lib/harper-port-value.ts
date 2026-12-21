@@ -31,7 +31,15 @@ export function harperPortValue(value: unknown): number | null {
   if (typeof value === "number") {
     return Number.isInteger(value) && value > 0 && value <= MAX_TCP_PORT ? value : null;
   }
-  const str = String(value).trim();
+  // A value whose string conversion throws (an object with no primitive
+  // conversion) is malformed configuration, not a caller error: yield null so
+  // the caller reports "no usable port" instead of throwing.
+  let str: string;
+  try {
+    str = String(value).trim();
+  } catch {
+    return null;
+  }
   if (str === "") return null;
   const lastColon = str.lastIndexOf(":");
   const portPart = lastColon > 0 ? str.slice(lastColon + 1) : str;

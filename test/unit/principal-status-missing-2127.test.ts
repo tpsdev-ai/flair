@@ -26,12 +26,14 @@ interface Call { url: string; init: RequestInit; body: any }
 async function runCli(args: string[], answer: (call: Call) => Response) {
   const oldFetch = globalThis.fetch;
   const oldExit = process.exit;
+  const oldExitCode = process.exitCode;
   const oldError = console.error;
   const oldLog = console.log;
   const errors: string[] = [];
   const logs: string[] = [];
   const calls: Call[] = [];
   try {
+    process.exitCode = 0;
     process.exit = ((code?: number) => { throw new Error(`${EXIT}:${code}`); }) as typeof process.exit;
     console.error = (...parts: unknown[]) => { errors.push(parts.join(" ")); };
     console.log = (...parts: unknown[]) => { logs.push(parts.join(" ")); };
@@ -51,10 +53,11 @@ async function runCli(args: string[], answer: (call: Call) => Response) {
       const match = err.message.match(/^__principal_exit__:(\d+)$/);
       exitCode = match ? Number(match[1]) : null;
     }
-    return { exitCode, stdout: logs.join("\n"), stderr: errors.join("\n"), calls };
+    return { exitCode: exitCode ?? (process.exitCode ? process.exitCode : null), stdout: logs.join("\n"), stderr: errors.join("\n"), calls };
   } finally {
     globalThis.fetch = oldFetch;
     process.exit = oldExit;
+    process.exitCode = oldExitCode;
     console.error = oldError;
     console.log = oldLog;
   }

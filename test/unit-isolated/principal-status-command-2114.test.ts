@@ -22,6 +22,7 @@ async function invoke(
 ) {
   const oldFetch = globalThis.fetch;
   const oldExit = process.exit;
+  const oldExitCode = process.exitCode;
   const oldError = console.error;
   const oldLog = console.log;
   const oldEnv = Object.fromEntries(["FLAIR_URL", "FLAIR_TARGET", "FLAIR_OPS_TARGET", "FLAIR_ADMIN_PASS"].map((key) => [key, process.env[key]]));
@@ -30,6 +31,7 @@ async function invoke(
   const calls: Call[] = [];
   try {
     for (const key of Object.keys(oldEnv)) process.env[key] = env[key] ?? "";
+    process.exitCode = 0;
     process.exit = ((code?: number) => { throw new Error(`${EXIT}:${code}`); }) as typeof process.exit;
     console.error = (...args: unknown[]) => { errors.push(args.join(" ")); };
     console.log = (...args: unknown[]) => { logs.push(args.join(" ")); };
@@ -47,10 +49,13 @@ async function invoke(
       if (!(err instanceof Error) || !err.message.startsWith(EXIT)) throw err;
       exited = true;
     }
-    return { exited, errors: errors.join("\n"), logs: logs.join("\n"), calls };
+    // The command sets `process.exitCode` and returns; a direct `process.exit`
+    // is still trapped above.
+    return { exited: exited || process.exitCode !== 0, errors: errors.join("\n"), logs: logs.join("\n"), calls };
   } finally {
     globalThis.fetch = oldFetch;
     process.exit = oldExit;
+    process.exitCode = oldExitCode;
     console.error = oldError;
     console.log = oldLog;
     for (const [key, value] of Object.entries(oldEnv)) {
