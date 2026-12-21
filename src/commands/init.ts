@@ -45,7 +45,7 @@ import { preferVersionManagerAlias } from "../lib/node-alias-path.js";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { ensureAgentKeysDir, readExistingAgentKey, readOrCreateAgentKey } from "../lib/agent-key-file.js";
+import { ensureAgentKeysDir, readAgentKeyForReuse, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { stageRemoteAdminPassword, type RemoteAdminPassStage } from "../lib/remote-admin-pass.js";
 import type { AgentInsertAttempt, FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
 
@@ -398,13 +398,6 @@ function bootstrapRefusal(code: string): string {
     : "";
 }
 
-/**
- * flair#3506 — the re-run decision for `init --agent <id>`: the stored row
-already carries this machine's public key, so this run has nothing to prepare
-or insert and only re-wires clients. Every other outcome (absent, unreadable,
-the same id under another key) falls through to the creation flow, where an
-instance that already has agents keeps its roster refusal.
- */
 async function storedAgentCarriesKey(
   target: { httpUrl: string; opsUrl: string; adminUser: string; adminPass: string },
   agentId: string,
@@ -1893,21 +1886,15 @@ addAdminPassOptions(
         };
         const prepareListener = creationListener(listenerPort);
 
-        // flair#3506 — the re-run decision for an agent this machine registered:
-        // a stored row carrying this machine's key means no preparation and no
-        // insert. The decision needs this machine's key, so a first run (no
-        // key file yet) creates nothing here and falls through to the creation
-        // flow; an instance that already has agents keeps its roster refusal
-        // for any other id or key. Reading
-        // or deriving the key is local; no request carries a credential unless
-        // the stored row must be compared through the instance guard.
-        const existingSeed = (() => {
-          try {
-            return readExistingAgentKey(privPath);
-          } catch {
-            return null;
-          }
-        })();
+        // Derive locally and compare through the instance guard so a matching
+        // re-run skips registration. New keys must wait for preparation.
+        let existingSeed: Uint8Array | null;
+        try {
+          existingSeed = readAgentKeyForReuse(privPath);
+        } catch (err: unknown) {
+          console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+          process.exit(1);
+        }
         let reuse = false;
         if (existingSeed) {
           try {

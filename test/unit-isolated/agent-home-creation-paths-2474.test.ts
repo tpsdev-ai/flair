@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { program } from "../../src/cli.js";
 import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.js";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.js";
-import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
+import { provableLoopbackIo, simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 let mutationUrl: string;
 const opsUrl = "http://127.0.0.1:29925";
@@ -65,8 +66,9 @@ beforeEach(() => {
     if (failure === "lost") throw new Error("connection lost");
     if (failure === "malformed") return Response.json({ op: "insertAgent", effect: "inserted" });
     if (failure) {
+      const refusal = Response.json({ error: failure }, { status: 409 });
       afterDuplicateRefusal?.();
-      return Response.json({ error: failure }, { status: 409 });
+      return refusal;
     }
     const now = new Date().toISOString();
     return Response.json({
@@ -203,10 +205,15 @@ describe("flair#2474 — home assignment on creation", () => {
     failure = "agent_already_exists";
     mode = "ordinary";
     storedKind = "agent";
-    afterDuplicateRefusal = () => {
-      restoreGuards();
-      restoreGuards = simulateProvableInstances("::1");
+    const io = provableLoopbackIo();
+    const runTool = io.run!;
+    let pid = 4242;
+    io.run = (file, args) => {
+      const result = runTool(file, args);
+      return file.endsWith("/lsof") ? result.replace(/^p\d+/m, `p${pid}`) : result;
     };
+    resetCommandInstanceGuards({ io, env: {} });
+    afterDuplicateRefusal = () => { pid++; };
     const path = join(tmpHome, "agent-export.json");
     writeFileSync(path, JSON.stringify({
       type: "agent-export", agent: { id: "duplicate" },
@@ -229,7 +236,7 @@ describe("flair#2474 — home assignment on creation", () => {
     test(`import reports only the existence refusal for ${name}`, async () => {
       failure = "agent_already_exists";
       mode = "ordinary";
-      storedKind = "agent";
+      storedKind = mode509 === "mismatch" ? "surface" : "agent";
       lookup = mode509;
       const path = join(tmpHome, "agent-export.json");
       writeFileSync(path, JSON.stringify({

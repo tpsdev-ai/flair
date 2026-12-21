@@ -1013,6 +1013,20 @@ export function replaceAgentKeyFile(privateKeyPath: string, stagedPath: string):
   }
 }
 
+function checkedAgentKey(privateKeyPath: string) {
+  const keyPath = WIN32
+    ? privateKeyPath
+    : join(resolveAgentKeysDir(dirname(privateKeyPath)).path, basename(privateKeyPath));
+  const existing = readExistingAgentKey(keyPath);
+  if (existing) syncReusedAgentKeyDir(keyPath);
+  return { keyPath, existing };
+}
+
+export function readAgentKeyForReuse(privateKeyPath: string): Uint8Array | null {
+  if (!lstatSync(dirname(privateKeyPath), { throwIfNoEntry: false })) return null;
+  return checkedAgentKey(privateKeyPath).existing;
+}
+
 /**
  * Reuse the key at `privateKeyPath` when it exists, otherwise write the bytes
  * `create` returns. An occupied path wins over `create` (an export that
@@ -1026,14 +1040,8 @@ export function readOrCreateAgentKey(
   privateKeyPath: string,
   create: () => string | Uint8Array,
 ): AgentKeyFileContents {
-  const keyPath = WIN32
-    ? privateKeyPath
-    : join(resolveAgentKeysDir(dirname(privateKeyPath)).path, basename(privateKeyPath));
-  const existing = readExistingAgentKey(keyPath);
-  if (existing) {
-    syncReusedAgentKeyDir(keyPath);
-    return { bytes: existing, created: false };
-  }
+  const { keyPath, existing } = checkedAgentKey(privateKeyPath);
+  if (existing) return { bytes: existing, created: false };
 
   const data = create();
   try {
