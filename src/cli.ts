@@ -2893,7 +2893,7 @@ function b64url(bytes: Uint8Array): string {
  * floor, so their behavior is unchanged.
  *
  * NOTE: this function is for the Harper HTTP/REST API only. The Harper
- * operations API (used by seedAgentViaOpsApi / seedFederationInstanceViaOpsApi)
+ * operations API (used by seedFederationInstanceViaOpsApi)
  * ALSO honors authorizeLocal: a header-less loopback request to the ops port
  * is auto-authorized as super_user (verified by live probe — flair#610). Those
  * helpers nonetheless send Basic admin auth UNCONDITIONALLY, so they never
@@ -3876,141 +3876,13 @@ async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<void> {
   }
 }
 
-export async function seedAgentViaOpsApi(
-  opsPortOrUrl: number | string,
-  agentId: string,
-  pubKeyB64url: string,
-  adminUser: string,
-  adminPass?: string,
-  /**
-   * Set only when `flair init` skipped starting Harper and did not already
-   * stop for a foreign data directory (flair#1749). `before` is who held
-   * THIS operations port immediately before the insert — not the HTTP
-   * port's listener. On a 401, `reread` runs and a pid is named only
-   * when both reads are the same sole PID. Several holders, or a holder
-   * that changed during the request, stay unattributed. Omit this when init
-   * started Harper itself — that 401 keeps the credential hint. A different
-   * data directory does not prove the passwords differ, and the HTTP holder
-   * is not assumed to be the process that rejected this request.
-   */
-  occupiedListener?: OperationsPortAttribution,
-  /**
-   * The target instance's own federation id, resolved by the caller through
-   * the rule in src/lib/agent-home.ts. When supplied (including an explicit
-   * null), the new Agent row carries it as its home (`originatorInstanceId`),
-   * and the create ignores any other source. When omitted, the field is left
-   * off the row.
-   */
-  homeInstanceId?: string | null,
-  /** A credential helper's fetch, which carries the admin credential itself; `adminPass` is then omitted. */
-  fetchImpl?: (input: string, init: RequestInit) => Promise<Response>,
-): Promise<void> {
-  // flair#2359 — the ONE agent-ID rule, before the operations-API insert. This
-  // is the write path for `flair agent add`, `flair import` and `flair init`,
-  // so a caller-supplied id is refused here by name before any HTTP call.
-  if (!isValidAgentId(agentId)) {
-    throw new Error(invalidAgentIdMessage(agentId));
-  }
-  const url = typeof opsPortOrUrl === "number"
-    ? `http://127.0.0.1:${opsPortOrUrl}/`
-    : `${opsPortOrUrl.replace(/\/$/, "")}/`;
-  // Send Basic auth whenever the caller passed an adminPass. The caller decides
-  // when to omit it (e.g., local target with authorizeLocal=true).
-  const auth = adminPass !== undefined ? Buffer.from(`${adminUser}:${adminPass}`).toString("base64") : undefined;
-  // The ops-API insert bypasses the Agent resource layer, so Agent.post()'s
-  // 1.0 Principal defaults (kind/status/displayName/admin/defaultTrustTier/type)
-  // never run. Without them a remote-seeded agent lands kind=null, status=null
-  // and is invisible to roster/presence/Office-Space queries that filter on
-  // status='active' or kind='agent' (#521). Mirror Agent.post() exactly here.
-  const now = new Date().toISOString();
-  const record: Record<string, unknown> = {
-    id: agentId,
-    name: agentId,
-    type: "agent",
-    kind: "agent",
-    status: "active",
-    displayName: agentId,
-    admin: false,
-    defaultTrustTier: "unverified",
-    publicKey: pubKeyB64url,
-    createdAt: now,
-    updatedAt: now,
-  };
-  // flair#2433 — the new row's home is the creating instance's id. A create
-  // stamps it and ignores anything else; the caller passes the id it resolved
-  // through the one shared rule (src/lib/agent-home.ts). An omitted id leaves the
-  // field off (the pre-fix shape, for callers that do not stamp).
-  if (homeInstanceId !== undefined) stampAgentHome(record, homeInstanceId);
-  const body = {
-    operation: "insert",
-    database: "flair",
-    table: "Agent",
-    records: [record],
-  };
-  await opsSeedInsertWithRetry({
-    url,
-    auth,
-    ...(fetchImpl ? { fetchImpl } : {}),
-    body,
-    kind: "Agent",
-    noun: "agent",
-    tableName: "flair.Agent",
-    id: agentId,
-    auth401Message: (text) => {
-      if (!occupiedListener) {
-        return `Operations API insert failed (401): ${text}${opsAuth401Hint(auth === undefined && fetchImpl === undefined ? undefined : adminUser)}`;
-      }
-      let after: OccupiedHarperListener;
-      try {
-        after = occupiedListener.reread();
-      } catch {
-        after = { port: occupiedListener.before.port, pids: [], dataDirs: [], pidsKnown: false };
-      }
-      return occupiedListenerAuthFailure({
-        lead: "Operations API insert failed (401): ",
-        bodyText: text,
-        listener: stableAnsweredHolder(occupiedListener.before, after),
-      });
-    },
-    auth401Friendly: occupiedListener !== undefined,
-    httpErrorMessage: (status, text) => `Operations API insert failed (${status}): ${text}`,
-  });
-}
-
-// NOTE: agent records are seeded exclusively via the Harper operations API
-// (seedAgentViaOpsApi above). The #499 fix removed seedAgentViaRestApi, which
-// POSTed an operations-API insert body to the `/Agent` collection. Keep Agent
-// seeding on the operations API.
-
-/**
- * Seed an agent through the ops API, stamping the TARGET instance's own
- * federation id as the new row's home (flair#2433). The id is resolved through
- * the one shared rule (src/lib/agent-home.ts, over the same
- * src/lib/instance-identity-row.ts decision the server uses), so this path
- * cannot disagree with the Agent resource's own stamp. A null id (no single
- * Instance row) writes an explicit null — the defined local-origin state.
- */
-export async function seedAgentWithLocalHome(
-  opsPortOrUrl: number | string,
-  agentId: string,
-  pubKeyB64url: string,
-  adminUser: string,
-  adminPass?: string,
-  occupiedListener?: OperationsPortAttribution,
-  /** A credential helper's fetch for both requests, which carries the admin credential itself; `adminPass` is then omitted. */
-  fetchImpl?: (input: string, init: RequestInit) => Promise<Response>,
-): Promise<void> {
-  const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPortOrUrl, adminUser, adminPass, fetchImpl as typeof fetch | undefined));
-  await seedAgentViaOpsApi(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass, occupiedListener, home, fetchImpl);
-}
-
 // ─── FederationInstance seed via ops API ──────────────────────────────────────
 //
 // Remote init writes FederationInstance through the ops API (Basic auth with
 // admin:admin-pass), not the REST API (which needs server-side HDB_ADMIN_PASSWORD
-// — unavailable on Fabric).  Same pattern as seedAgentViaOpsApi above.
+// — unavailable on Fabric).
 //
-// `adminPass` is optional (symmetry with seedAgentViaOpsApi): a local caller may
+// `adminPass` is optional: a local caller may
 // omit it and ride authorizeLocal, which the Harper ops API honors today — a
 // header-less loopback request is auto-authorized as super_user (flair#610).
 // When passed, the helper sends Basic admin auth so it never depends on that
@@ -5254,8 +5126,6 @@ bindInitCli({
   resolveOpsUrlFromTarget,
   resolveTarget,
   runSoulWizard,
-  seedAgentViaOpsApi,
-  seedAgentWithLocalHome,
   seedFederationInstanceViaOpsApi,
   readOccupiedListener,
   resolveInstanceServingPid,
@@ -5286,8 +5156,6 @@ bindAgentCli({
   resolveOpsPort,
   resolveAgentHomeTarget,
   resolveEffectiveOpsUrl,
-  seedAgentViaOpsApi,
-  seedAgentWithLocalHome,
   agentRecordIsAdmin,
 });
 registerAgent(program);
@@ -9759,8 +9627,6 @@ bindImportCli({
   resolveEffectiveOpsUrl,
   resolveHttpPort,
   resolveOpsPort,
-  seedAgentViaOpsApi,
-  seedAgentWithLocalHome,
 });
 registerImport(program);
 

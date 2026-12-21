@@ -20,6 +20,12 @@ import {
   resolveInitAdminPasswordRefuseReason,
   resolveInitAdminPasswordSource,
 } from "../lib/init-admin-pass.js";
+import {
+  insertAgentViaAdminMutation,
+  prepareAgentCreation,
+  printCreationUnconfirmed,
+  printServerUpgradeRequired,
+} from "../lib/agent-creation.js";
 import { canonicalLexicalPath } from "../lib/daemon-liveness.js";
 import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
@@ -49,7 +55,6 @@ import { buildInitDirectConfig, buildInitDirectEnv, buildInitDirectLaunch, build
 import {
   foreignOccupiedListenerDetail,
   type OccupiedHarperListener,
-  type OperationsPortAttribution,
 } from "../lib/init-occupied-listener.js";
 
 export type InitCli = {
@@ -93,8 +98,6 @@ export type InitCli = {
   resolveOpsUrlFromTarget: (...args: any[]) => any;
   resolveTarget: (...args: any[]) => any;
   runSoulWizard: (...args: any[]) => any;
-  seedAgentViaOpsApi: (...args: any[]) => any;
-  seedAgentWithLocalHome: (...args: any[]) => any;
   seedFederationInstanceViaOpsApi: (...args: any[]) => any;
   readOccupiedListener: (port: number) => OccupiedHarperListener;
   resolveInstanceServingPid: (dataDir: string, port: number, deps: { findListeningPids: (port: number) => number[] }) => number | null;
@@ -283,14 +286,6 @@ function reconcileFederationInstanceViaOpsApi(...args: any[]): any {
   return cli.reconcileFederationInstanceViaOpsApi(...args);
 }
 
-function seedAgentViaOpsApi(...args: any[]): any {
-  return cli.seedAgentViaOpsApi(...args);
-}
-
-function seedAgentWithLocalHome(...args: any[]): any {
-  return cli.seedAgentWithLocalHome(...args);
-}
-
 function seedFederationInstanceViaOpsApi(...args: any[]): any {
   return cli.seedFederationInstanceViaOpsApi(...args);
 }
@@ -362,18 +357,6 @@ function refuseOperatorAgentId(agentId: string | undefined, administratorNames: 
 
 function readOccupiedListener(port: number): OccupiedHarperListener {
   return cli.readOccupiedListener(port);
-}
-
-/**
- * Operations-port attribution for a later 401. `before` is taken now;
- * `reread` runs only if the insert is rejected, so a holder that changed
- * during the request is not named. The HTTP port's pids are not an input.
- */
-function operationsPortAttribution(port: number): OperationsPortAttribution {
-  return {
-    before: readOccupiedListener(port),
-    reread: () => readOccupiedListener(port),
-  };
 }
 
 function shouldShowInlineSecretWarning(...args: any[]): any {
@@ -554,6 +537,32 @@ export async function finishRemoteInit(
       privPath = agentPrivPath;
       const pubPath = pubKeyPath(agentId, keysDir);
 
+      // flair#3489 slice 2b-i — remote init always asks for bootstrap, and it
+      // probes before any key file exists: an instance that predates the
+      // command is named here with nothing written (R2).
+      const creationTarget = { httpUrl: baseUrl, opsUrl, adminUser, adminPass };
+      const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
+      if (prepared.kind === "upgrade_required") {
+        printServerUpgradeRequired(baseUrl, "prepare");
+        process.exit(1);
+      }
+      if (prepared.kind === "refused") {
+        console.error(
+          `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}); ` +
+            "no key or row was written.",
+        );
+        process.exit(1);
+      }
+      if (prepared.kind !== "prepared" || prepared.mode !== "bootstrap") {
+        printCreationUnconfirmed(
+          "the preparation read",
+          agentId,
+          baseUrl,
+          prepared.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+        );
+        return { instanceId, privPath };
+      }
+
       try {
         ensureAgentKeysDir(keysDir);
         const keyFile = readOrCreateAgentKey(agentPrivPath, () => {
@@ -576,9 +585,25 @@ export async function finishRemoteInit(
 
       if (role) await reconcileHubInstance(pubKeyB64url!);
 
-      // Seed agent via remote ops API
       console.log(`Seeding agent '${agentId}' on ${baseUrl}...`);
-      await seedAgentWithLocalHome(opsUrl, agentId, pubKeyB64url, adminUser, adminPass);
+      const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url!);
+      if (created.kind === "refused") {
+        console.error(
+          `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}); no row was written. ` +
+            `The key this run generated or reused stays at ${privPath}.`,
+        );
+        process.exit(1);
+      }
+      if (created.kind !== "inserted") {
+        printCreationUnconfirmed(
+          "the agent creation",
+          agentId,
+          baseUrl,
+          created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+        );
+        console.error(`   Private key: ${privPath}`);
+        return { instanceId, privPath };
+      }
       console.log(`Agent '${agentId}' registered on remote instance ✓`);
     } else {
       // No agentId -- generate throwaway keypair for FederationInstance row
@@ -1277,10 +1302,8 @@ addAdminPassOptions(
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     readyOpsSocketPosture(dataDir);
 
-    let skippedOwnStart = false;
     if (!opts.skipStart && alreadyRunning) {
       console.log(`Harper already running on port ${httpPort} — skipping start`);
-      skippedOwnStart = true;
     }
 
     if (!alreadyRunning) {
@@ -1314,8 +1337,8 @@ addAdminPassOptions(
         const opsSocket = join(dataDir, "operations-server");
         // authorizeLocal: false (flair#654) — a credential-less loopback ops-API
         // request is no longer auto-authorized as super_user. Every ops-API
-        // seed call below (seedAgentViaOpsApi et al.) already passes a real
-        // adminPass via Basic auth, so this does not change local-init behavior.
+        // creation call below already passes a real adminPass via Basic auth, so
+        // this does not change local-init behavior.
         // operationsApi (flair#670): loopback-only by default (buildOperationsApiConfig
         // — see its doc comment for the "host:port" bind mechanism and the
         // domainSocket schema path), escape hatch via --ops-bind/FLAIR_OPS_BIND.
@@ -1653,42 +1676,86 @@ addAdminPassOptions(
     };
 
     if (agentId) {
-      // Generate or reuse keypair
       const privPath = privKeyPath(agentId, keysDir);
       const pubPath = pubKeyPath(agentId, keysDir);
-      let pubKeyB64url: string;
-
-      try {
-        ensureAgentKeysDir(keysDir);
-        const keyFile = readOrCreateAgentKey(privPath, () => {
-          console.log("Generating Ed25519 keypair...");
-          const kp = nacl.sign.keyPair();
-          // Store only the 32-byte seed (first 32 bytes of secretKey)
-          return Buffer.from(kp.secretKey.slice(0, 32));
-        });
-        const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
-        pubKeyB64url = b64url(kp.publicKey);
-        if (keyFile.created) {
-          writeFileSync(pubPath, Buffer.from(kp.publicKey));
-          console.log(`Keypair written: ${privPath} ✓`);
-        } else {
-          console.log(`Reusing existing key: ${privPath}`);
-        }
-      } catch (err: unknown) {
-        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-        process.exit(1);
-      }
-
       const httpUrl = `http://127.0.0.1:${httpPort}`;
       if (!opts.skipStart) {
         // flair#3126 — check the seed before the agent write, so a refusal
         // leaves no Agent row behind.
         await attributeBeforeCredential(httpPort, httpBind.host);
         await preflightUsingFlairSkillViaRest(httpUrl, adminUser, adminPass);
-        console.log(`Seeding agent '${agentId}' via operations API...`);
-        const opsListener = skippedOwnStart ? operationsPortAttribution(opsPort) : undefined;
-        await attributeBeforeCredential(opsPort, opsBindHost);
-        await seedAgentWithLocalHome(opsPort, agentId, pubKeyB64url, adminUser, adminPass, opsListener);
+        // flair#3489 slice 2b-i — init always asks for bootstrap: it provisions
+        // the principal, so a non-empty roster is a refusal, never an ordinary
+        // create. The probe runs before any key file exists, and an instance
+        // that predates the command is named with nothing written (R2).
+        const creationTarget = {
+          httpUrl,
+          opsUrl: `http://127.0.0.1:${opsPort}/`,
+          adminUser,
+          adminPass,
+        };
+        const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
+        if (prepared.kind === "upgrade_required") {
+          printServerUpgradeRequired(httpUrl, "prepare");
+          process.exit(1);
+        }
+        if (prepared.kind === "refused") {
+          console.error(
+            `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}); ` +
+              "no key or row was written.",
+          );
+          process.exit(1);
+        }
+        if (prepared.kind !== "prepared" || prepared.mode !== "bootstrap") {
+          printCreationUnconfirmed(
+            "the preparation read",
+            agentId,
+            httpUrl,
+            prepared.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+          );
+          return;
+        }
+
+        let pubKeyB64url: string;
+        try {
+          ensureAgentKeysDir(keysDir);
+          const keyFile = readOrCreateAgentKey(privPath, () => {
+            console.log("Generating Ed25519 keypair...");
+            const kp = nacl.sign.keyPair();
+            // Store only the 32-byte seed (first 32 bytes of secretKey)
+            return Buffer.from(kp.secretKey.slice(0, 32));
+          });
+          const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
+          pubKeyB64url = b64url(kp.publicKey);
+          if (keyFile.created) {
+            writeFileSync(pubPath, Buffer.from(kp.publicKey));
+            console.log(`Keypair written: ${privPath} ✓`);
+          } else {
+            console.log(`Reusing existing key: ${privPath}`);
+          }
+        } catch (err: unknown) {
+          console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+          process.exit(1);
+        }
+
+        const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url);
+        if (created.kind === "refused") {
+          console.error(
+            `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}); no row was written. ` +
+              `The key this run generated or reused stays at ${privPath}.`,
+          );
+          process.exit(1);
+        }
+        if (created.kind !== "inserted") {
+          printCreationUnconfirmed(
+            "the agent creation",
+            agentId,
+            httpUrl,
+            created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+          );
+          console.error(`   Private key: ${privPath}`);
+          return;
+        }
         console.log(`Agent '${agentId}' registered ✓`);
 
         // Verify Ed25519 auth
@@ -1753,6 +1820,7 @@ addAdminPassOptions(
 
       } else {
         console.log(`Agent registration deferred. After flair start, run flair init --agent ${JSON.stringify(agentId)} (keep your instance flags).`);
+        console.log("Key generation deferred: no key file was written; the keypair is created when that registration runs.");
       }
 
       // flair#2141 S2 — seed the using-flair skill before init reports success.
@@ -1761,7 +1829,9 @@ addAdminPassOptions(
       console.log(opts.skipStart ? "\n✅ Flair configured locally (no agent registered)" : "\n✅ Flair initialized successfully");
       console.log(`   Agent ID:    ${agentId}`);
       console.log(`   Flair URL:   ${httpUrl}`);
-      console.log(`   Private key: ${privPath}`);
+      console.log(opts.skipStart
+        ? "   Private key: deferred — key generation is part of the deferred registration"
+        : `   Private key: ${privPath}`);
       
       // Display admin credentials when password was generated or from a file
       // Do NOT display when from env (to avoid showing the env var value)

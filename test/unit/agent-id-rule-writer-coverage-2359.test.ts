@@ -11,13 +11,12 @@
  * creates an Agent through the REST API (`flair restore`) is not enumerated.
  *
  * The `flair agent add` CLI path is exercised behaviourally by
- * test/unit-isolated/agent-add-invalid-id-2359.test.ts; the shared CLI insert
- * helper (seedAgentViaOpsApi) is exercised directly below.
+ * test/unit-isolated/agent-add-invalid-id-2359.test.ts; `flair import` and
+ * `flair init` apply the same rule before their own key work.
  */
 import { expect, test, spyOn } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { seedAgentViaOpsApi } from "../../src/cli.js";
 
 const SHARED_MODULE = "agent-id-rule.js";
 
@@ -63,7 +62,7 @@ test("the files using a checked direct Agent writer idiom reference the shared a
   // The known writers must actually be detected — the enumeration is not vacuous.
   for (const expected of [
     "resources/AgentSeed.ts", "resources/XAA.ts", "resources/mcp-handler.ts",
-    "src/cli.ts", "src/commands/principal.ts", "src/lib/mcp-enable.ts",
+    "src/commands/principal.ts", "src/lib/mcp-enable.ts",
   ]) {
     expect(files, `${expected} is enumerated`).toContain(expected);
   }
@@ -103,16 +102,12 @@ test("each resource Agent write path runs the guard before it writes", () => {
   expect(federation.indexOf("await writeBackCommittedRow(", skip)).toBeGreaterThan(skip);
 });
 
-test("seedAgentViaOpsApi refuses an out-of-rule id before any HTTP call", async () => {
-  const calls: unknown[] = [];
-  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (...args: unknown[]) => {
-    calls.push(args);
-    return new Response("{}", { status: 200 });
-  }) as typeof fetch);
-  try {
-    await expect(seedAgentViaOpsApi(19925, "bad.id", "pubkey", "admin", "throwaway-pass")).rejects.toThrow(/invalid agent id/);
-    expect(calls).toEqual([]);
-  } finally {
-    fetchSpy.mockRestore();
+test("the CLI creation files apply the one agent-ID rule before any write", () => {
+  for (const file of ["src/commands/init.ts", "src/commands/import.ts"]) {
+    const src = stripComments(readFileSync(file, "utf8"));
+    expect(src.indexOf("isValidAgentId("), `${file} applies the shared rule`).toBeGreaterThan(-1);
+    const rule = src.indexOf("isValidAgentId(");
+    const write = src.indexOf("insertAgentViaAdminMutation(");
+    expect(write, `${file} creates only after the rule`).toBeGreaterThan(rule);
   }
 });

@@ -27,6 +27,12 @@ import {
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { describeAgentKind } from "../lib/principal-kind.js";
+import {
+  insertAgentViaAdminMutation,
+  prepareAgentCreation,
+  printCreationUnconfirmed,
+  printServerUpgradeRequired,
+} from "../lib/agent-creation.js";
 import { decodeEd25519SeedBytes, decodeExportedPrivateKey } from "../lib/agent-export-private-key.js";
 import { SOUL_SCOPE_FIELDS_REFUSAL, suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
 import * as render from "../render.js";
@@ -142,8 +148,6 @@ export type ImportCli = {
   resolveEffectiveOpsUrl: (...args: any[]) => any;
   resolveHttpPort: (...args: any[]) => any;
   resolveOpsPort: (...args: any[]) => any;
-  seedAgentViaOpsApi: (...args: any[]) => any;
-  seedAgentWithLocalHome: (...args: any[]) => any;
 };
 
 let cli: ImportCli;
@@ -171,14 +175,6 @@ function resolveHttpPort(...args: any[]): any {
 
 function resolveOpsPort(...args: any[]): any {
   return cli.resolveOpsPort(...args);
-}
-
-function seedAgentViaOpsApi(...args: any[]): any {
-  return cli.seedAgentViaOpsApi(...args);
-}
-
-function seedAgentWithLocalHome(...args: any[]): any {
-  return cli.seedAgentWithLocalHome(...args);
 }
 
 export function register(program: Command): void {
@@ -260,9 +256,53 @@ addAdminPassOptions(
 
     console.log(`Importing agent '${agentId}'...`);
 
-    // Register agent (generates new key if export doesn't include one)
     const keysDir = opts.keysDir ?? defaultKeysDir();
     const privPath = privKeyPath(agentId, keysDir);
+
+    // The admin password goes only through this command's credential guard,
+    // for baseUrl and the seed's ops endpoint (flair#3232). import writes as
+    // admin, so a refusal is not replaced by an agent signature, and the first
+    // refusal ends the command.
+    const endpoints: InstanceEndpoints = {
+      httpUrl: baseUrl,
+      opsUrl: typeof seedOpsTarget === "string" ? seedOpsTarget : `http://127.0.0.1:${seedOpsTarget}`,
+    };
+    const credential: InstanceCredential = {
+      scheme: "basic", user: resolveAdminUser(opts.adminUser), secret: adminPass, source: adminPassSource(adminPass),
+    };
+    const creationTarget = {
+      httpUrl: baseUrl,
+      opsUrl: typeof seedOpsTarget === "string" ? seedOpsTarget : `http://127.0.0.1:${seedOpsTarget}`,
+      adminUser: resolveAdminUser(opts.adminUser),
+      adminPass,
+    };
+
+    // flair#3489 slice 2b-i — the create goes through the server's
+    // administrator command. The probe runs before any key file is written;
+    // the mode it answers is the mode this import freezes (R1: `agentAdd`, so
+    // an instance that already holds principals takes the ordinary create).
+    const prepared = await prepareAgentCreation(creationTarget, agentId, "agentAdd");
+    if (prepared.kind === "upgrade_required") {
+      printServerUpgradeRequired(baseUrl, "prepare");
+      process.exit(1);
+    }
+    if (prepared.kind === "refused") {
+      console.error(
+        `Error: the server refused to prepare agent '${agentId}' for creation (HTTP ${prepared.status} ${prepared.code}); ` +
+          "no key or row was written.",
+      );
+      process.exit(1);
+    }
+    if (prepared.kind !== "prepared" || (prepared.mode !== "bootstrap" && prepared.mode !== "ordinary")) {
+      printCreationUnconfirmed(
+        "the preparation read",
+        agentId,
+        baseUrl,
+        prepared.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+      );
+      return;
+    }
+    const createMode = prepared.mode;
 
     let keyFile: AgentKeyFileContents;
     let keySeedBytes: Buffer;
@@ -294,21 +334,27 @@ addAdminPassOptions(
     const pubKey = nacl.sign.keyPair.fromSeed(new Uint8Array(keySeedBytes)).publicKey;
     const pubKeyB64url = b64url(pubKey);
 
-    // The admin password goes only through this command's credential guard,
-    // for baseUrl and the seed's ops endpoint (flair#3232). import writes as
-    // admin, so a refusal is not replaced by an agent signature, and the first
-    // refusal ends the command.
-    const endpoints: InstanceEndpoints = {
-      httpUrl: baseUrl,
-      opsUrl: typeof seedOpsTarget === "string" ? seedOpsTarget : `http://127.0.0.1:${seedOpsTarget}`,
-    };
-    const credential: InstanceCredential = {
-      scheme: "basic", user: resolveAdminUser(opts.adminUser), secret: adminPass, source: adminPassSource(adminPass),
-    };
-
-    // Register agent via ops API (remote when --url/--ops-target points off-box)
-    await seedAgentWithLocalHome(seedOpsTarget, agentId, pubKeyB64url, resolveAdminUser(opts.adminUser), undefined, undefined,
-      endCommandOnRefusal(instanceOpsFetcher(endpoints, credential)));
+    // Register the agent through the server's administrator command, in the
+    // mode the preparation read froze. Soul and Memory rows are restored only
+    // after a confirmed creation.
+    const created = await insertAgentViaAdminMutation(creationTarget, agentId, createMode, pubKeyB64url);
+    if (created.kind === "refused") {
+      console.error(
+        `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}); no row was written. ` +
+          `The key this run restored or generated stays at ${privPath}.`,
+      );
+      process.exit(1);
+    }
+    if (created.kind !== "inserted") {
+      printCreationUnconfirmed(
+        "the agent creation",
+        agentId,
+        baseUrl,
+        created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+      );
+      console.error(`   Private key: ${privPath}`);
+      return;
+    }
     console.log(
       typeof seedOpsTarget === "string"
         ? `  Agent registered (ops: ${seedOpsTarget})`

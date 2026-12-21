@@ -83,20 +83,6 @@ export type AgentCli = {
   resolveOpsPort: (opts: { opsPort?: string | number; port?: string | number }) => number;
   resolveAgentHomeTarget: (opts: { port?: string | number; opsPort?: string | number; dataDir?: string }) => { httpPort: number; opsPort: number };
   resolveEffectiveOpsUrl: (opts: { target?: string; opsTarget?: string }) => string | undefined;
-  seedAgentViaOpsApi: (
-    opsPortOrUrl: number | string,
-    agentId: string,
-    pubKeyB64url: string,
-    adminUser: string,
-    adminPass?: string,
-  ) => Promise<void>;
-  seedAgentWithLocalHome: (
-    opsPortOrUrl: number | string,
-    agentId: string,
-    pubKeyB64url: string,
-    adminUser: string,
-    adminPass?: string,
-  ) => Promise<void>;
   agentRecordIsAdmin: (record: any) => boolean;
 };
 
@@ -171,14 +157,6 @@ const resolveAgentHomeTarget = (opts: { port?: string | number; opsPort?: string
   cli.resolveAgentHomeTarget(opts);
 const resolveEffectiveOpsUrl = (opts: { target?: string; opsTarget?: string }): string | undefined =>
   cli.resolveEffectiveOpsUrl(opts);
-const seedAgentWithLocalHome = (
-  opsPortOrUrl: number | string,
-  agentId: string,
-  pubKeyB64url: string,
-  adminUser: string,
-  adminPass?: string,
-): Promise<void> =>
-  cli.seedAgentWithLocalHome(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass);
 const agentRecordIsAdmin = (record: any): boolean => cli.agentRecordIsAdmin(record);
 
 const INLINE_ADMIN_PASS_WARNING =
@@ -191,7 +169,7 @@ interface StoredAgent {
   publicKey?: string;
 }
 
-/** Operations API URL, same shape as `seedAgentViaOpsApi` (trailing slash). */
+/** Operations API URL, same shape as the retired ops-API seed (trailing slash). */
 function opsApiUrl(opsPortOrUrl: number | string): string {
   return typeof opsPortOrUrl === "number"
     ? `http://127.0.0.1:${opsPortOrUrl}/`

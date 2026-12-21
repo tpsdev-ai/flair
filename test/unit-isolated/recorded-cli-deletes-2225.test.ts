@@ -101,7 +101,7 @@ beforeEach(() => {
     resolveAgentHomeTarget: (opts: { port?: string | number; opsPort?: string | number }) => ({ httpPort: resolveHttpPort(), opsPort: resolveOpsPort(opts) }),
     b64url: () => "", privKeyPath: () => "", pubKeyPath: () => "",
     shouldShowInlineSecretWarning: () => false, resolveEffectiveOpsUrl: () => undefined,
-    seedAgentViaOpsApi: async () => {}, seedAgentWithLocalHome: async () => {}, agentRecordIsAdmin: () => false,
+    agentRecordIsAdmin: () => false,
   } satisfies AgentCli);
 });
 afterEach(() => {

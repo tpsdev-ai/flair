@@ -128,18 +128,21 @@ describe("local init skip-start safety through the built CLI", () => {
       expect(result.stdout).not.toContain("registered ✓");
       expect(result.stdout).not.toContain("verified");
       expect(requests(f)).toEqual([]);
-      expect(readFileSync(join(f.home, ".flair", "keys", "canary.key")).length).toBe(32);
-      expect(existsSync(join(f.home, ".flair", "keys", "canary.pub"))).toBe(true);
+      // flair#3489 slice 2b-i (R4): the deferred registration defers key
+      // generation too, and the summary says so.
+      expect(result.stdout).toContain("Key generation deferred");
+      expect(result.stdout).toContain("Private key: deferred");
+      expect(existsSync(join(f.home, ".flair", "keys", "canary.key"))).toBe(false);
+      expect(existsSync(join(f.home, ".flair", "keys", "canary.pub"))).toBe(false);
       expect(existsSync(flairConfigPath(f.home))).toBe(true);
       expect(existsSync(join(f.dataDir, "using-flair-seed-pending"))).toBe(true);
       expect(readFileSync(join(f.dataDir, "harper-config.yaml"), "utf8")).toBe(config);
-      const key = readFileSync(join(f.home, ".flair", "keys", "canary.key"));
       const passPath = join(f.home, ".flair", "admin-pass");
       const pass = readFileSync(passPath);
       const passStat = statSync(passPath);
       const rerun = runInit(f, ["--skip-start", flag, "canary"]);
       expect(rerun.status, rerun.stdout + rerun.stderr).toBe(0);
-      expect(readFileSync(join(f.home, ".flair", "keys", "canary.key"))).toEqual(key);
+      expect(existsSync(join(f.home, ".flair", "keys", "canary.key"))).toBe(false);
       expect(readFileSync(passPath)).toEqual(pass);
       expect(statSync(passPath).ino).toBe(passStat.ino);
       expect(statSync(passPath).mtimeMs).toBe(passStat.mtimeMs);
@@ -240,7 +243,8 @@ describe("local init skip-start safety through the built CLI", () => {
     expect(existsSync(join(f.dataDir, "harper-config.yaml"))).toBe(true);
     expect(result.stdout).toContain('Agent registration deferred. After flair start, run flair init --agent "canary"');
     expect(result.stdout).toContain("no agent registered");
-    expect(readFileSync(join(f.home, ".flair", "keys", "canary.key")).length).toBe(32);
+    expect(result.stdout).toContain("Key generation deferred");
+    expect(existsSync(join(f.home, ".flair", "keys", "canary.key"))).toBe(false);
     expect(requests(f)).toEqual([]);
   }, 30_000);
 
@@ -313,7 +317,7 @@ describe("local init skip-start safety through the built CLI", () => {
     expectNoSetup(f);
   }, 30_000);
 
-  test("--agent with --skip-start refuses a wider existing key and leaves it unchanged", () => {
+  test("--agent with --skip-start leaves an existing wider key untouched and defers its use", () => {
     const f = fixture(true);
     const keyDir = join(f.home, ".flair", "keys");
     mkdirSync(keyDir, { recursive: true });
@@ -325,14 +329,16 @@ describe("local init skip-start safety through the built CLI", () => {
     const result = runInit(f, ["--skip-start", "--agent", "canary"]);
 
     expect(result.error).toBeUndefined();
-    expect(result.status, result.stdout + result.stderr).toBe(1);
-    expect(result.stderr).toContain(`chmod 600 ${keyPath}`);
+    // flair#3489 slice 2b-i (R4): key generation and key-file work are part of
+    // the deferred registration, so this run neither widens nor reads the key.
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("Key generation deferred");
     expect(readFileSync(keyPath).equals(prior)).toBe(true);
     expect(requests(f)).toEqual([]);
     expect(statSync(keyPath).mode & 0o777).toBe(0o644);
   }, 30_000);
 
-  test("--agent with --skip-start creates a fresh key at 0600 at its first write under a zero umask", () => {
+  test("--agent with --skip-start writes no key at all, whatever the umask", () => {
     const f = fixture(true);
     const observed = join(f.home, "first-write.txt");
 
@@ -340,9 +346,10 @@ describe("local init skip-start safety through the built CLI", () => {
 
     expect(result.error).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    const modes = readFileSync(observed, "utf8").trim().split("\n").map(Number);
-    expect(modes).toEqual([0o600]);
-    expect(statSync(join(f.home, ".flair", "keys", "canary.key")).mode & 0o777).toBe(0o600);
+    // The deferred registration owns the key's first write, at 0600 under a
+    // zero umask; this run performs none.
+    expect(existsSync(observed)).toBe(false);
+    expect(existsSync(join(f.home, ".flair", "keys", "canary.key"))).toBe(false);
   }, 30_000);
 
   test("a local init requests mode 0700 for a newly created data directory", () => {

@@ -3,7 +3,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { program, seedAgentViaOpsApi, setOccupiedListenerLookupForTests } from "../../src/cli.js";
+import { program, setOccupiedListenerLookupForTests } from "../../src/cli.js";
 import { flairDataDir } from "../../src/lib/flair-paths.js";
 import { listenerRootPathOnPlatform } from "../../src/lib/init-listener-environ.js";
 import { parseNullSeparatedEnviron, extractRootPath } from "../../src/lib/daemon-liveness.js";
@@ -286,11 +286,6 @@ async function runInitInProcess(args: string[], home: string): Promise<{ stdout:
   return { stdout, stderr };
 }
 
-/** `typeof fetch` is overloaded, so a one-status stub needs the double assertion. */
-function loginFailedFetch(): typeof fetch {
-  return (async () => new Response('{"error":"Login failed"}', { status: 401 })) as unknown as typeof fetch;
-}
-
 function expectHealthLoggedThenNoAuthorization(
   requests: { method: string; url: string; authorization: string | null }[],
 ): void {
@@ -491,7 +486,7 @@ describe("flair#1749 — init and a Harper this init did not start", () => {
     expect(children.every((child) => child.exitCode === null && child.killed === false)).toBe(true);
   }, 40_000);
 
-  test.skipIf(!operationsFixtureSupported)("a PID-file listener reaches the operations 401 after its health check", async () => {
+  test.skipIf(!operationsFixtureSupported)("a PID-file listener reaches the creation command's authenticated POST after its health check", async () => {
     scratch = mkdtempSync(join(tmpdir(), "flair-1749-"));
     const home = join(scratch, "home");
     const dataDir = join(scratch, "data");
@@ -511,12 +506,15 @@ describe("flair#1749 — init and a Harper this init did not start", () => {
       "--no-mcp", "--skip-soul", "--skip-hook", "--skip-claude-md", "--skip-smoke",
     ], isolatedEnv(home));
     expect(stdout + stderr).not.toContain("Refusing init");
-    expect(stdout + stderr).toContain("Operations API insert failed (401)");
+    // The creation command's answer here is not one this CLI can confirm, so
+    // init reports an unconfirmed outcome — bounded local text, never the
+    // server's body (flair#3489 slice 2b-i).
+    expect(stdout + stderr).toContain("The outcome is not confirmed");
     const requests = readStubLog(logPath);
     const health = requests.filter(req => req.url === "/Health");
     expect(health.length).toBeGreaterThan(0);
     expect(health.every(req => req.authorization === null)).toBe(true);
-    expect(requests.some(req => req.method === "POST" && req.authorization !== null)).toBe(true);
+    expect(requests.some(req => req.method === "POST" && req.url === "/AgentAdminMutation" && req.authorization !== null)).toBe(true);
   }, 40_000);
 
   test.skipIf(!operationsFixtureSupported)("a preflight record read refused with 401 names the status, not an agent-id clash", async () => {
@@ -547,120 +545,6 @@ describe("flair#1749 — init and a Harper this init did not start", () => {
     expect(readStubLog(logPath).some(req => req.method === "POST")).toBe(false);
   }, 40_000);
 
-  test("self-started seed keeps today's credential 401 hint", async () => {
-    const orig = globalThis.fetch;
-    globalThis.fetch = loginFailedFetch();
-    try {
-      await seedAgentViaOpsApi(19925, "canary", "pubkey", "admin", "this-init-password");
-      throw new Error("expected seed to throw");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      expect(msg).toContain("Operations API insert failed (401)");
-      expect(msg).toContain("Login failed");
-      expect(msg).toContain("wrong password");
-      expect(msg).toContain("wrong username");
-      expect(msg).toContain("--admin-pass");
-      expect(msg).not.toContain("this-init-password");
-      expect(msg).not.toContain("a process not attributed to this data directory's instance");
-    } finally {
-      globalThis.fetch = orig;
-    }
-  });
-
-  test("operations 401 with an injected stable PID gives a credential remedy", async () => {
-    const orig = globalThis.fetch;
-    globalThis.fetch = loginFailedFetch();
-    const listener: OccupiedHarperListener = {
-      port: 19925,
-      pids: [42],
-      dataDirs: ["/var/stale-harper"],
-    };
-    try {
-      await seedAgentViaOpsApi(19925, "canary", "pubkey", "admin", "this-init-password", {
-        before: listener,
-        reread: () => listener,
-      });
-      throw new Error("expected seed to throw");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      expect(msg).toContain("Operations API insert failed (401)");
-      expect(msg).toContain("Login failed");
-      expect(msg).toContain("pid 42");
-      expect(msg).toContain("check the admin password for this data directory");
-      expect(msg).not.toContain("/var/stale-harper");
-      expect(msg).not.toContain("kill 42");
-      expect(msg).not.toContain("free the port");
-      expect(msg).not.toContain("choose --port");
-      expect(msg).not.toContain("flair stop");
-      expect(msg).not.toContain("wrong password");
-      expect(msg).not.toContain("admin credentials differ");
-      expect(msg).not.toContain("this-init-password");
-      expect((err as { flairFriendly?: boolean }).flairFriendly).toBe(true);
-    } finally {
-      globalThis.fetch = orig;
-    }
-  });
-
-  test("a holder that changes during the request is not named", async () => {
-    const orig = globalThis.fetch;
-    globalThis.fetch = loginFailedFetch();
-    const before: OccupiedHarperListener = {
-      port: 19925,
-      pids: [42],
-      dataDirs: ["/var/before"],
-    };
-    const after: OccupiedHarperListener = {
-      port: 19925,
-      pids: [99],
-      dataDirs: ["/var/after"],
-    };
-    try {
-      await seedAgentViaOpsApi(19925, "canary", "pubkey", "admin", "this-init-password", {
-        before,
-        reread: () => after,
-      });
-      throw new Error("expected seed to throw");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      expect(msg).toContain("admin authentication failed");
-      expect(msg).not.toContain("pid 42");
-      expect(msg).not.toContain("pid 99");
-      expect(msg).not.toContain("/var/before");
-      expect(msg).not.toContain("/var/after");
-      expect(msg).not.toContain("flair stop");
-      expect(msg).not.toMatch(/\bkill \d+/);
-    } finally {
-      globalThis.fetch = orig;
-    }
-  });
-
-  test("several operations-port holders are not a kill list", async () => {
-    const orig = globalThis.fetch;
-    globalThis.fetch = loginFailedFetch();
-    const many: OccupiedHarperListener = {
-      port: 19925,
-      pids: [42, 43],
-      dataDirs: ["/var/a", "/var/b"],
-    };
-    try {
-      await seedAgentViaOpsApi(19925, "canary", "pubkey", "admin", "this-init-password", {
-        before: many,
-        reread: () => many,
-      });
-      throw new Error("expected seed to throw");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      expect(msg).toContain("admin authentication failed");
-      expect(msg).not.toContain("pid 42");
-      expect(msg).not.toContain("pid 43");
-      expect(msg).not.toContain("kill 42");
-      expect(msg).not.toContain("kill 43");
-      expect(msg).not.toContain("flair stop");
-      expect(msg).not.toMatch(/\bkill \d+/);
-    } finally {
-      globalThis.fetch = orig;
-    }
-  });
 });
 
 describe("occupied-listener messages (flair#1749)", () => {
