@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, wri
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import {
-  REQUIRED_UNIT_FILES, ROOT, SHARDS, assignShards, coverageReport, listUnitFiles, requiredFileProblems, shardFiles, verifyShards,
+  REQUIRED_UNIT_FILES, ROOT, SHARD_PINS, SHARDS, assignShards, coverageReport, listUnitFiles, pinProblems, requiredFileProblems, shardFiles, verifyShards,
 } from "../../scripts/ci/unit-shards.mjs";
 import { unitPlan } from "../../scripts/test-unit.ts";
 import { LANE_SHARDS, assignLaneShards } from "../../scripts/ci/lane-shards.mjs";
@@ -28,7 +28,7 @@ function fixtureRoot(): string {
   fixtures.push(root);
   mkdirSync(join(root, "scripts/ci"), { recursive: true });
   mkdirSync(join(root, "test/unit/nested"), { recursive: true });
-  for (const file of [...FIXTURE_FILES, ...REQUIRED_UNIT_FILES]) writeFileSync(join(root, file), "");
+  for (const file of [...FIXTURE_FILES, ...REQUIRED_UNIT_FILES, ...Object.keys(SHARD_PINS)]) writeFileSync(join(root, file), "");
   writeFileSync(join(root, "test/unit/not-a-test.ts"), "");
   cpSync(join(ROOT, "scripts/ci/test-files.mjs"), join(root, "scripts/ci/test-files.mjs"));
   cpSync(join(ROOT, "scripts/ci/unit-shards.mjs"), join(root, "scripts/ci/unit-shards.mjs"));
@@ -55,7 +55,7 @@ describe("unit-shards — discovery", () => {
 
   test("includes every runner suffix and extension at both root boundaries", () => {
     const root = fixtureRoot();
-    const expected = [...FIXTURE_FILES, ...REQUIRED_UNIT_FILES].sort();
+    const expected = [...FIXTURE_FILES, ...REQUIRED_UNIT_FILES, ...Object.keys(SHARD_PINS)].sort();
     expect(listUnitFiles(root)).toEqual(expected);
     expect(testFilesUnder(root).map(file => relative(root, file))).toEqual(expected);
     const result = spawnSync("node", [join(root, "scripts/ci/unit-shards.mjs"), "--verify", "--of", "1"], {
@@ -127,7 +127,7 @@ describe("unit-shards — assignment", () => {
     test(`${of} shards partition the discovered files`, () => {
       expect(verifyShards(of, ALL)).toEqual({
         total: ALL.length, covered: ALL.length, missing: [], duplicated: [], unknown: [], empty: [],
-        requiredTotal: REQUIRED_UNIT_FILES.length, required: [],
+        requiredTotal: REQUIRED_UNIT_FILES.length, required: [], pins: [],
       });
     });
   }
@@ -240,6 +240,44 @@ describe("unit-shards — required files", () => {
     const result = spawnSync("node", [join(root, "scripts/ci/unit-shards.mjs"), "--verify"], { cwd: root, encoding: "utf8", timeout: 20_000 });
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(`${files.length}/${files.length} files covered, 0 missing, 0 duplicated, 6 required files checked, 0 required problems`);
+  });
+});
+
+describe("unit-shards — shard pins", () => {
+  test("a pin for a file discovery does not find is named", () => {
+    const pins = { "test/unit/pin-target-missing.test.ts": 2 };
+    const problems: string[] = pinProblems(pins, ALL, SHARDS);
+    expect(problems).toEqual(["test/unit/pin-target-missing.test.ts is not discovered"]);
+    const report = verifyShards(SHARDS, ALL, REQUIRED_UNIT_FILES, ROOT, pins);
+    expect(report.pins).toEqual(problems);
+  });
+
+  test("--verify reports both undiscovered pins at the default count and ignores them at five", () => {
+    const root = fixtureRoot();
+    const files = Object.keys(SHARD_PINS);
+    expect(files).toHaveLength(2);
+    for (const file of files) rmSync(join(root, file));
+    const total = FIXTURE_FILES.length + REQUIRED_UNIT_FILES.length;
+    const diagnostics = files.map(file => `pin: ${file} is not discovered\n`).join("");
+    for (const [count, args, status, problems, stderr] of [
+      [SHARDS, [], 1, 2, diagnostics],
+      [5, ["--of", "5"], 0, 0, ""],
+    ] as const) {
+      const result = spawnSync("node", [join(root, "scripts/ci/unit-shards.mjs"), "--verify", ...args], {
+        cwd: root, encoding: "utf8", timeout: 20_000,
+      });
+      expect(result.status).toBe(status);
+      expect(result.stdout).toBe(
+        `shards of ${count}: ${total}/${total} files covered, 0 missing, 0 duplicated, ` +
+        `${REQUIRED_UNIT_FILES.length} required files checked, 0 required problems, ${problems} pin problems\n`,
+      );
+      expect(result.stderr).toBe(stderr);
+    }
+  });
+
+  test("the real pins name discovered files", () => {
+    expect(Object.keys(SHARD_PINS).length).toBeGreaterThan(0);
+    expect(verifyShards(SHARDS).pins).toEqual([]);
   });
 });
 
