@@ -638,13 +638,17 @@ describe("seedFederationInstanceViaOpsApi", () => {
 // split import (memories remote, principal local). These tests pin the resolved
 // ops target and the URL seedAgentViaOpsApi actually hits.
 
+// Harper's answer to an insert that wrote "kris-agent" (flair#2084: a
+// duplicate or an unconfirmed success requires the stored-row read).
+const CONFIRMED_KRIS_INSERT = { message: "inserted 1 of 1 records", inserted_hashes: ["kris-agent"], skipped_hashes: [] };
+
 describe("seedAgentViaOpsApi targets remote vs localhost (#514)", () => {
   async function captureSeedUrl(opsPortOrUrl: number | string): Promise<string> {
     const origFetch = globalThis.fetch;
     let capturedUrl = "";
     globalThis.fetch = async (url: any) => {
       capturedUrl = typeof url === "string" ? url : url.toString();
-      return new Response(null, { status: 200 });
+      return Response.json(CONFIRMED_KRIS_INSERT);
     };
     try {
       await seedAgentViaOpsApi(opsPortOrUrl, "kris-agent", "pubkeyb64==", "admin", "sekret");
@@ -680,7 +684,7 @@ describe("seedAgentViaOpsApi sets kind/status invariants (#521)", () => {
     let capturedBody: any;
     globalThis.fetch = async (_url: any, opts: any) => {
       capturedBody = JSON.parse(opts.body);
-      return new Response(null, { status: 200 });
+      return Response.json(CONFIRMED_KRIS_INSERT);
     };
     try {
       await seedAgentViaOpsApi(19925, "kris-agent", "pubkeyb64==", "admin", "sekret");

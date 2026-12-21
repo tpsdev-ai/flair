@@ -90,7 +90,11 @@ export type AgentCli = {
     pubKeyB64url: string,
     adminUser: string,
     adminPass?: string,
+    occupiedListener?: undefined,
+    fetchImpl?: undefined,
+    httpUrl?: string,
   ) => Promise<void>;
+  resolveTarget: (opts: { target?: string }) => string | undefined;
   agentRecordIsAdmin: (record: any) => boolean;
 };
 
@@ -170,9 +174,10 @@ const seedAgentWithLocalHome = (
   agentId: string,
   pubKeyB64url: string,
   adminUser: string,
-  adminPass?: string,
+  adminPass: string | undefined,
+  httpUrl: string | undefined,
 ): Promise<void> =>
-  cli.seedAgentWithLocalHome(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass);
+  cli.seedAgentWithLocalHome(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass, undefined, undefined, httpUrl);
 const agentRecordIsAdmin = (record: any): boolean => cli.agentRecordIsAdmin(record);
 
 const INLINE_ADMIN_PASS_WARNING =
@@ -468,6 +473,13 @@ export function register(program: Command): void {
       const seedOpsTarget: number | string =
         resolveEffectiveOpsUrl({ target: opts.target, opsTarget: opts.opsTarget }) ?? opsPort;
       const isRemoteTarget = typeof seedOpsTarget === "string";
+      // flair#2084 — the instance's HTTP endpoint, for the credential guard of
+      // the seed's stored-row read: the --target (or FLAIR_TARGET) URL for a
+      // remote seed, which an --ops-target alone does not give; this host's
+      // HTTP port for a local one.
+      const seedHttpUrl: string | undefined = isRemoteTarget
+        ? cli.resolveTarget({ target: opts.target })?.replace(/\/$/, "")
+        : `http://127.0.0.1:${httpPort}`;
 
       // flair#1259 / #1910 — the pair is resolved by addAdminPassOptions' preAction
       // hook, before this action runs. This does NOT weaken the #1085 remote guard
@@ -538,7 +550,7 @@ export function register(program: Command): void {
         console.log(`Reusing existing key: ${privPath}`);
       }
 
-      await seedAgentWithLocalHome(seedOpsTarget, id, pubKeyB64url, adminUser, adminPass);
+      await seedAgentWithLocalHome(seedOpsTarget, id, pubKeyB64url, adminUser, adminPass, seedHttpUrl);
       const stored = await readStoredAgent(seedOpsTarget, id, adminUser, adminPass);
       if (!stored || stored.publicKey !== pubKeyB64url) {
         console.error(agentKeyNotStoredMessage(id, stored));

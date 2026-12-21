@@ -1713,7 +1713,7 @@ const server = Bun.serve({
     if (body.operation === "insert") {
       appendFileSync(logPath, "insert\\n");
       stored = body.records && body.records[0] ? body.records[0].publicKey : "";
-      return Response.json({ inserted_hashes: 1 });
+      return Response.json({ inserted_hashes: body.records && body.records[0] ? [body.records[0].id] : [], skipped_hashes: [] });
     }
     return Response.json({});
   },
@@ -1735,7 +1735,7 @@ const server = Bun.serve({
     }
     if (body.operation === "insert") {
       stored = body.records && body.records[0] ? body.records[0].publicKey : "";
-      return Response.json({ inserted_hashes: 1 });
+      return Response.json({ inserted_hashes: body.records && body.records[0] ? [body.records[0].id] : [], skipped_hashes: [] });
     }
     return Response.json({});
   },
