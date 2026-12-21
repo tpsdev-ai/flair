@@ -42,10 +42,10 @@ test("files matching the ops-API Agent create pattern name shared home helpers",
   const files = agentCreateFiles("src");
   // The known creation paths must actually be detected — the enumeration is not
   // vacuous.
-  // flair#3489 slice 2b-i — `src/commands/principal.ts` no longer writes the
-  // Agent row through the ops API: its creation is one administrator command.
+  // flair#3489 slice 2b-i — `src/commands/principal.ts`, `src/commands/init.ts`
+  // and `src/commands/import.ts` no longer write the Agent row through the ops
+  // API, and the shared literal in `src/cli.ts` is gone with them.
   for (const expected of [
-    "src/cli.ts",
     "src/commands/mcp.ts",
     "src/lib/mcp-enable.ts",
   ]) {
