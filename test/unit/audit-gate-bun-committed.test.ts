@@ -68,6 +68,15 @@ const ROSTER: { ghsa: string; package: string; bunCopies: { key: string; version
 const RETIRED = [
   { ghsa: "GHSA-c6wh-w8c3-cv3g", package: "glob" },
 ];
+/**
+ * Committed Bun exceptions whose advisory the pinned observation does not report, because
+ * GitHub reviewed it after the capture (GHSA-2m3w-6mh6-8j3w: reviewed 2026-12-21). They are
+ * not roster records, so the replay cases leave them out; the both-directions case requires
+ * each one with exactly the stated bun.lock copies.
+ */
+const AFTER_CAPTURE: typeof ROSTER = [
+  { ghsa: "GHSA-2m3w-6mh6-8j3w", package: "papaparse", bunCopies: [{ key: "harper/papaparse", version: "5.7.0" }] },
+];
 const sortedCopies = (copies: { key: string; version: string }[]) =>
   [...copies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 const identity = (r: { ghsa: string; package: string }) => `${r.ghsa} ${r.package}`;
@@ -136,7 +145,7 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     expect(recorded).toEqual(observed);
   });
 
-  it("C01 the committed Bun entries are the roster, in both directions", () => {
+  it("C01 the committed Bun entries are the roster and the after-capture records, in both directions", () => {
     for (const { record, entry, count } of SELECTED) {
       expect(`${identity(record)}: ${count}`).toBe(`${identity(record)}: 1`);
       expect(entry.sources).toEqual(["bun"]);
@@ -145,10 +154,17 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
         expect(`${identity(record)} expires ${entry.expires}`).toBe(`${identity(record)} expires 2027-01-16`);
       }
     }
-    const roster = new Set(ROSTER.map(identity));
+    for (const record of AFTER_CAPTURE) {
+      expect(OBSERVED.has(identity(record))).toBe(false);
+      const matches = ALLOWLIST.entries.filter((e: any) => e.ghsa === record.ghsa && e.package === record.package && e.sources?.includes("bun"));
+      expect(`${identity(record)}: ${matches.length}`).toBe(`${identity(record)}: 1`);
+      expect(matches[0].sources).toEqual(["bun"]);
+      expect(sortedCopies(matches[0].bunCopies)).toEqual(sortedCopies(record.bunCopies));
+    }
+    const roster = new Set([...ROSTER, ...AFTER_CAPTURE].map(identity));
     const committed = ALLOWLIST.entries.filter((e: any) => Array.isArray(e.sources) && e.sources.includes("bun"));
     expect(committed.map(identity).filter((id: string) => !roster.has(id))).toEqual([]);
-    expect(committed.length).toBe(ROSTER.length);
+    expect(committed.length).toBe(ROSTER.length + AFTER_CAPTURE.length);
   });
 
   it("C01 the real gate admits every roster record against the replayed observation", () => {

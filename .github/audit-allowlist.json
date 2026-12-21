@@ -2456,6 +2456,42 @@
       "added": "2026-12-16",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose dependency on semver resolves 7.8.6 or later in an npm install of flair; or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-2m3w-6mh6-8j3w",
+      "package": "papaparse",
+      "severity": "high",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "harper/papaparse",
+          "version": "5.7.0"
+        }
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> papaparse",
+      "reason": "Added 2026-12-21. bun.lock's only papaparse row is harper's bundled copy, harper/papaparse 5.7.0: harper 5.4.6, the version flair pins (package.json:69), declares papaparse exactly 5.7.0 and lists it in its bundleDependencies. 5.7.0 is inside this advisory's affected range (<5.7.1); the fixed release 5.7.1 was published 2026-11-11. bun.lock resolves through this repository's root overrides, so its copy is remediable here: a lockfile-only Bun resolution with an exact papaparse 5.7.1 root override records harper/papaparse 5.7.1 (checked 2026-12-21). Deferred to a separate, test-gated dependency PR because harper's own code loads it (dist/dataLayer/bulkLoad.js:54 and dist/utility/common_utils.js:104 in harper 5.4.6). flair does not import papaparse.",
+      "added": "2026-12-21",
+      "expires": "2027-01-16",
+      "removeWhen": "A dependency PR moves bun.lock's harper/papaparse to 5.7.1 or later with harper's papaparse callers tested, or flair moves to a harper release whose bundled papaparse is 5.7.1 or later, or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-2m3w-6mh6-8j3w",
+      "package": "papaparse",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> papaparse",
+      "reason": "Added 2026-12-21. An npm install of flair resolves papaparse 5.7.0 at node_modules/harper/node_modules/papaparse, bundled by harper 5.4.6, the version flair pins (package.json:69), which declares papaparse exactly 5.7.0 and lists it in its bundleDependencies. npm does not apply flair's overrides to a consumer's install. 5.7.0 is inside this advisory's affected range (<5.7.1); the fixed release 5.7.1 was published 2026-11-11. npm's latest harper (dist-tag latest) is 5.4.6; the prerelease harper 5.5.0-alpha.1 (dist-tag next) declares papaparse 5.7.1. No other consumer install the gate audits reports papaparse. flair does not import papaparse; harper 5.4.6 loads it in dist/dataLayer/bulkLoad.js:54 and dist/utility/common_utils.js:104.",
+      "added": "2026-12-21",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose bundled papaparse is 5.7.1 or later; or flair stops depending on harper."
     }
   ]
 }
