@@ -1,0 +1,214 @@
+/**
+ * agent-writer-census-3489.test.ts — flair#3489 slice 1: every Agent write site
+ * the patterns below detect in resources/ and src/ is listed here with a
+ * status. A detected site that no row lists fails, and a row whose count no
+ * longer matches fails. Counts are per file and kind, so a removed site
+ * replaced by another matching site in the same file and kind is not detected.
+ * Writers the patterns cannot see are listed separately as
+ * declared-not-detected. Nothing is converted in this slice: every status is
+ * `pending-slice-<N>`.
+ *
+ * Patterns: the raw table write (`.flair.Agent.put|post|patch|delete(`), the
+ * Agent resource's own `super.<verb>(` calls and its Agent-table alias
+ * (`table.update(`), an operations-API insert/upsert/update/delete with the
+ * text `table: "Agent"` at the same brace level, a SQL literal writing
+ * `flair.Agent`, and Federation's inbound Agent write-back. These are textual
+ * matches, not a parse: a key ending in `table` (`writable: "Agent"`) or a
+ * brace inside a string can mislead them. The patterns name write verbs only;
+ * `get`, `search_by_*` and `SELECT` do not match them.
+ */
+import { expect, test } from "bun:test";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
+type Kind =
+  | "raw" | "super-post" | "super-put" | "super-patch" | "super-delete"
+  | "agent-table-update" | "ops-insert" | "ops-upsert" | "ops-update" | "ops-delete"
+  | "sql-write" | "federation-receive";
+
+/** Writers the scanner cannot see, inventoried by hand. */
+type DeclaredKind = "inherited-delete" | "delegated-write";
+
+interface Row { file: string; kind: Kind; sites: number; label: string; status: string }
+interface DeclaredRow { file: string; kind: DeclaredKind; sites: number; label: string; status: string; detection: "declared-not-detected" }
+
+const RAW_RE = /\.flair\.Agent\.(put|post|patch|delete)\s*\(/g;
+const SUPER_POST_RE = /super\.post\(/g;
+const SUPER_PUT_RE = /super\.put\(/g;
+const SUPER_PATCH_RE = /super\.patch\(/g;
+const SUPER_DELETE_RE = /super\.delete\(/g;
+const AGENT_TABLE_UPDATE_RE = /table\.update\(/g;
+const OPS_RE = /operation:\s*"(insert|upsert|update|delete)"/g;
+const OPS_AGENT_TABLE_RE = /table:\s*"Agent"/;
+const SQL_WRITE_RE = /(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+flair\.Agent\b/gi;
+const FEDERATION_RECEIVE_RE = /writeMerge = async \(\) => await writeBackCommittedRow\(/g;
+
+/** Strip block comments and `//` line comments (a `//` after `:` is kept, for URLs) before matching. */
+function stripComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+}
+
+/**
+ * The text of the innermost `{ ... }` around `index` at its own brace level,
+ * with nested braces' contents removed, so a textual match here sits at the
+ * same brace level as the operation. A brace counter, not a parser: braces
+ * inside strings are counted too.
+ */
+function ownObjectText(src: string, index: number): string {
+  let start = -1;
+  for (let i = index, depth = 0; i >= 0; i--) {
+    if (src[i] === "}") depth++;
+    else if (src[i] === "{") {
+      if (depth === 0) { start = i; break; }
+      depth--;
+    }
+  }
+  if (start < 0) return "";
+  let own = "";
+  for (let i = start + 1, depth = 0; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      if (depth === 0) break;
+      depth--;
+    } else if (depth === 0) own += src[i];
+  }
+  return own;
+}
+
+function count(src: string, re: RegExp): number {
+  re.lastIndex = 0;
+  let n = 0;
+  while (re.exec(src)) n++;
+  return n;
+}
+
+function walk(root: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const path = join(root, entry.name);
+    if (entry.isDirectory()) walk(path, out);
+    else if (/\.ts$/.test(entry.name) && !/\.test\.ts$/.test(entry.name)) out.push(path);
+  }
+  return out;
+}
+
+/** The detected write sites in one file's source, by kind (zero counts omitted). */
+function scanSource(file: string, text: string): Map<Kind, number> {
+  const found = new Map<Kind, number>();
+  const add = (kind: Kind, n: number) => {
+    if (n > 0) found.set(kind, (found.get(kind) ?? 0) + n);
+  };
+  const src = stripComments(text);
+  add("raw", count(src, RAW_RE));
+  add("sql-write", count(src, SQL_WRITE_RE));
+  for (const match of src.matchAll(OPS_RE)) {
+    if (OPS_AGENT_TABLE_RE.test(ownObjectText(src, match.index ?? 0))) add(`ops-${match[1]}` as Kind, 1);
+  }
+  if (file === "resources/Agent.ts") {
+    add("super-post", count(src, SUPER_POST_RE));
+    add("super-put", count(src, SUPER_PUT_RE));
+    add("super-patch", count(src, SUPER_PATCH_RE));
+    add("super-delete", count(src, SUPER_DELETE_RE));
+    add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
+  }
+  if (file === "resources/AgentKeyRegister.ts") add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
+  if (file === "resources/Federation.ts") add("federation-receive", count(src, FEDERATION_RECEIVE_RE));
+  return found;
+}
+
+/** The detected write sites in resources/ and src/, keyed `file\u0000kind`. */
+function scan(): Map<string, number> {
+  const found = new Map<string, number>();
+  for (const file of [...walk("resources"), ...walk("src")].sort()) {
+    for (const [kind, n] of scanSource(file, readFileSync(file, "utf8"))) found.set(`${file}\u0000${kind}`, n);
+  }
+  return found;
+}
+
+const TABLE: Row[] = [
+  { file: "resources/Agent.ts", kind: "super-post", sites: 1, label: "POST", status: "pending-slice-3" },
+  { file: "resources/Agent.ts", kind: "super-put", sites: 2, label: "PUT (both forms)", status: "pending-slice-3" },
+  { file: "resources/Agent.ts", kind: "super-patch", sites: 1, label: "ordinary PATCH", status: "pending-slice-3" },
+  { file: "resources/Agent.ts", kind: "agent-table-update", sites: 2, label: "home-stamp and principal write-back PATCH", status: "pending-slice-3" },
+  { file: "resources/AgentSeed.ts", kind: "raw", sites: 1, label: "seed write", status: "pending-slice-4" },
+  { file: "resources/AgentKeyRegister.ts", kind: "agent-table-update", sites: 1, label: "registration", status: "pending-slice-3" },
+  { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included)", status: "pending-slice-5" },
+  { file: "resources/XAA.ts", kind: "raw", sites: 1, label: "IdP principal create", status: "pending-slice-4" },
+  { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
+  { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "agent insert", status: "pending-slice-2" },
+  { file: "src/commands/principal.ts", kind: "ops-insert", sites: 1, label: "principal insert", status: "pending-slice-2" },
+  { file: "src/commands/principal.ts", kind: "ops-update", sites: 2, label: "principal updates", status: "pending-slice-2" },
+  { file: "src/commands/agent.ts", kind: "ops-update", sites: 1, label: "key rotation update", status: "pending-slice-2" },
+  { file: "src/commands/agent.ts", kind: "ops-delete", sites: 1, label: "removal delete", status: "pending-slice-2" },
+  { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 1, label: "grant insert", status: "pending-slice-2" },
+  { file: "src/commands/mcp.ts", kind: "ops-delete", sites: 1, label: "grant delete", status: "pending-slice-2" },
+  { file: "src/commands/mcp.ts", kind: "sql-write", sites: 1, label: "grant rollback DELETE", status: "pending-slice-2" },
+  { file: "src/lib/mcp-enable.ts", kind: "ops-insert", sites: 1, label: "MCP enable insert", status: "pending-slice-2" },
+];
+
+/** Not matched by any pattern above: listed so the inventory names them, not checked against the source. */
+const DECLARED: DeclaredRow[] = [
+  { file: "resources/Agent.ts", kind: "inherited-delete", sites: 1, label: "DELETE inherited from Harper (allowDelete)", status: "pending-slice-3", detection: "declared-not-detected" },
+  { file: "resources/in-process-api.ts", kind: "delegated-write", sites: 2, label: "admin agent create and put through the Agent resource's POST", status: "pending-slice-3", detection: "declared-not-detected" },
+  { file: "src/commands/principal.ts", kind: "delegated-write", sites: 1, label: "principal write-back PATCH over REST", status: "pending-slice-2", detection: "declared-not-detected" },
+  { file: "src/lib/agent-home.ts", kind: "delegated-write", sites: 1, label: "home-stamp PATCH over REST", status: "pending-slice-2", detection: "declared-not-detected" },
+  { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "pending-slice-2", detection: "declared-not-detected" },
+];
+
+test("every detected Agent write site is listed exactly once, with its count", () => {
+  const found = scan();
+  const listed = new Map<string, Row>();
+  for (const row of TABLE) {
+    const key = `${row.file}\u0000${row.kind}`;
+    expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
+    listed.set(key, row);
+    expect(row.status).toMatch(/^pending-slice-[2-5]$/);
+  }
+  const unlisted = [...found.keys()].filter((key) => !listed.has(key));
+  expect(unlisted, "unlisted Agent write sites").toEqual([]);
+  for (const [key, row] of listed) {
+    expect(found.get(key) ?? 0, `${row.file} ${row.kind} (${row.label})`).toBe(row.sites);
+  }
+  const total = TABLE.reduce((sum, row) => sum + row.sites, 0);
+  expect([...found.values()].reduce((sum, n) => sum + n, 0)).toBe(total);
+});
+
+test("every declared-not-detected row names an existing file, once, with a pending slice", () => {
+  const keys = new Set<string>();
+  for (const row of DECLARED) {
+    const key = `${row.file}\u0000${row.kind}`;
+    expect(keys.has(key), `duplicate declared row ${row.file} ${row.kind}`).toBe(false);
+    keys.add(key);
+    expect(row.status).toMatch(/^pending-slice-[2-5]$/);
+    expect(row.sites).toBeGreaterThan(0);
+    expect(readFileSync(row.file, "utf8").length, row.file).toBeGreaterThan(0);
+  }
+});
+
+test("each detected kind matches its spelling in a fixture", () => {
+  const fixtures: Array<[string, string, Kind]> = [
+    ["resources/X.ts", "await (databases as any).flair.Agent.put({ id });", "raw"],
+    ["resources/Agent.ts", "return super.post(target, data);", "super-post"],
+    ["resources/Agent.ts", "return super.put(target, data);", "super-put"],
+    ["resources/Agent.ts", "return super.patch(target, data);", "super-patch"],
+    ["resources/Agent.ts", "return super.delete(target);", "super-delete"],
+    ["resources/AgentKeyRegister.ts", "await table.update(agentId, { publicKey }, c);", "agent-table-update"],
+    ["src/x.ts", 'await ops({ operation: "insert", table: "Agent", records: [{ id }] });', "ops-insert"],
+    ["src/x.ts", 'await ops({ table: "Agent", records: [{ id }], operation: "upsert" });', "ops-upsert"],
+    ["src/x.ts", 'await ops({\n  operation: "update",\n  database: "flair",\n  table: "Agent",\n  records: [{ id }],\n});', "ops-update"],
+    ["src/x.ts", 'await ops({ operation: "delete", table: "Agent", ids: [id] });', "ops-delete"],
+    ["src/x.ts", 'await ops({ operation: "sql", sql: "DELETE FROM flair.Agent WHERE id = 1" });', "sql-write"],
+    ["resources/Federation.ts", "const writeMerge = async () => await writeBackCommittedRow(table, row);", "federation-receive"],
+  ];
+  for (const [file, src, kind] of fixtures) {
+    expect([...scanSource(file, src)], `${kind}: ${src}`).toEqual([[kind, 1]]);
+  }
+});
+
+test("an unrelated Soul update, with a nested Agent-named record, followed by an Agent read is not an Agent write", () => {
+  const src = [
+    'await ops({ operation: "update", table: "Soul", records: [{ id, value }] });',
+    'await ops({\n  operation: "update",\n  table: "Soul",\n  records: [{ id, table: "Agent" }],\n});',
+    'const rows = await ops({ operation: "search_by_id", table: "Agent", ids: [id], get_attributes: ["*"] });',
+  ].join("\n");
+  expect([...scanSource("src/x.ts", src)]).toEqual([]);
+});

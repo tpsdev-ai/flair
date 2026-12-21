@@ -35,6 +35,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveAgentAuth } from "./agent-auth.js";
 import { withKeyLock } from "./key-lock.js";
+import { agentLockKey } from "./agent-write-lock.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { CommittedRowChanged, confirmCommittedRow, verifyCommittedFields } from "./write-back.js";
 import { txnPausePoint } from "./txn-pause-point.js";
@@ -60,8 +61,6 @@ import {
   keyFingerprint,
 } from "../src/lib/agent-key-register.js";
 
-/** The lock namespace for one agent's registration. */
-const LOCK_NAMESPACE = "flair-agent-key-register";
 /** Attempts and spacing of the per-agent lock, mirroring the pairing claim. */
 const LOCK_ATTEMPTS = 40;
 const LOCK_WAIT_MS = 25;
@@ -145,7 +144,7 @@ export class AgentKeyRegister extends Resource {
     try {
       outcome = await withKeyLock(
         table.primaryStore,
-        [LOCK_NAMESPACE, agentId],
+        agentLockKey(agentId),
         () =>
           withOwnedTransaction(ctx, async (c: unknown) => {
             // Fresh read inside the owned transaction.
