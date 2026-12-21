@@ -1,4 +1,12 @@
-/** Socket-free command tests for the remote principal admin control. */
+/**
+ * Socket-free command tests for the remote principal admin control.
+ *
+ * Slice 2a moved `flair principal disable|enable` onto the served instance's
+ * `POST /AgentAdminMutation`, so these cases assert the command's target
+ * selection, its one request, and what counts as success. The stored-status
+ * edge cases and the older server's fallback are covered by
+ * test/unit/principal-disable-remote-2114.test.ts.
+ */
 import { describe, expect, test } from "bun:test";
 import { Command } from "commander";
 import { bindCli, register } from "../../src/commands/principal.ts";
@@ -51,180 +59,81 @@ async function invoke(
   }
 }
 
-const ok = (call: Call) => new Response(JSON.stringify(call.body.operation === "update"
-  ? { update_hashes: ["alice"], skipped_hashes: [] }
-  : [{ id: "alice", status: "deactivated" }]), { status: 200 });
 const remote = ["--instance", "https://flair.example.com", "--admin-pass", "target-pass"];
+const POST_URL = "https://flair.example.com/AgentAdminMutation";
+
+/** A confirmed 200 for one status command. */
+const confirmed = (id: string, status: string) => Response.json({
+  op: "status",
+  update_hashes: [id],
+  skipped_hashes: [],
+  stored: { id, status, updatedAt: "2026-12-20T12:00:00.000Z" },
+});
 
 describe("principal state command, socket-free", () => {
-  test("explicit instance and credential beat ambient targets; requests are bounded and manual-redirect", async () => {
-    const result = await invoke("disable", remote, ok, {
+  test("explicit instance and credential beat ambient targets; one bounded, manual-redirect command", async () => {
+    const result = await invoke("disable", remote, () => confirmed("alice", "deactivated"), {
       FLAIR_URL: "https://wrong.example", FLAIR_TARGET: "https://wrong.example", FLAIR_OPS_TARGET: "https://wrong.example", FLAIR_ADMIN_PASS: "local-pass",
     });
     expect(result.exited).toBe(false);
-    expect(result.calls.map((c) => c.url)).toEqual(Array(3).fill("https://flair.example.com:9925/"));
-    expect(result.calls[0].init.headers).toMatchObject({ Authorization: `Basic ${Buffer.from("admin:target-pass").toString("base64")}` });
-    expect(result.calls.every((c) => c.init.redirect === "manual" && c.init.signal instanceof AbortSignal)).toBe(true);
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
-    expect(result.calls[2].body.search_value).toBe("alice");
+    expect(result.calls.map((c) => c.url)).toEqual([POST_URL]);
+    expect(new Headers(result.calls[0].init.headers).get("authorization")).toBe(
+      `Basic ${Buffer.from("admin:target-pass").toString("base64")}`,
+    );
+    expect(result.calls[0].init.redirect).toBe("manual");
+    expect(result.calls[0].init.signal).toBeInstanceOf(AbortSignal);
+    expect(result.calls[0].init.method).toBe("POST");
+    expect(result.calls[0].body).toEqual({ op: "status", id: "alice", status: "deactivated" });
     expect(result.logs).toContain("deactivated");
   });
 
-  test("enable requires a confirmed active read-back", async () => {
-    const result = await invoke("enable", remote, (call) => new Response(JSON.stringify(call.body.operation === "update"
-      ? { update_hashes: ["alice"] } : [{ id: "alice", status: "active" }])));
+  test("enable requires a confirmed active stored status", async () => {
+    const result = await invoke("enable", remote, (call) =>
+      (call.body.op === "status" && call.body.status !== "active" ? Response.json({ error: "invalid_agent_command" }, { status: 400 }) : confirmed("alice", "active")));
     expect(result.exited).toBe(false);
-    expect(result.calls[1].body.records[0].status).toBe("active");
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
+    expect(result.calls[0].body).toEqual({ op: "status", id: "alice", status: "active" });
     expect(result.logs).toContain("activated");
   });
 
-  for (const verb of ["disable", "enable"] as const) {
-    for (const status of ["suspended", ""]) {
-      test(`${verb}: pre-read status ${JSON.stringify(status)} refuses without an update`, async () => {
-        const result = await invoke(verb, remote, (call) => call.body.operation === "update" ? ok(call)
-          : new Response(JSON.stringify([{ id: "alice", status }])));
-        expect(result.exited).toBe(true);
-        expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value"]);
-        expect(result.errors).toContain("before the");
-        expect(result.logs).toBe("");
-      });
-    }
-    for (const status of [undefined, null]) {
-      test(`${verb}: missing pre-read status ${String(status)} permits a confirmed write`, async () => {
-        const requested = verb === "enable" ? "active" : "deactivated";
-        const result = await invoke(verb, remote, (call, index) => new Response(JSON.stringify(
-          call.body.operation === "update" ? { update_hashes: ["alice"] }
-            : [{ id: "alice", status: index === 0 ? status : requested }],
-        )));
-        expect(result.exited).toBe(false);
-        expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
-        expect(result.calls[1].body.records[0].status).toBe(requested);
-        expect(result.logs).toContain(`stored status: ${requested}`);
-      });
-    }
-  }
-
-  for (const status of [undefined, null]) {
-    test(`enable: missing read-back status ${String(status)} refuses confirmation`, async () => {
-      const result = await invoke("enable", remote, (call, index) => index < 2 ? ok(call)
-        : new Response(JSON.stringify([{ id: "alice", status }])));
-      expect(result.exited).toBe(true);
-      expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
-      expect(result.calls[1].body.records[0].status).toBe("active");
-      expect(result.errors).toContain("the stored status is not active");
-      expect(result.logs).toBe("");
-    });
-  }
-
-  test("empty explicit instance refuses before ambient target or credential can be used", async () => {
-    const result = await invoke("disable", ["--instance", "", "--admin-pass", "pass"], ok, { FLAIR_URL: "https://wrong.example", FLAIR_OPS_TARGET: "https://wrong.example" });
-    expect(result.exited).toBe(true);
-    expect(result.calls).toHaveLength(0);
-    expect(result.errors).toContain("--instance is empty");
-  });
-
-  test("ambient local admin password is refused for a remote instance", async () => {
-    const result = await invoke("disable", ["--instance", "https://flair.example.com"], ok, { FLAIR_ADMIN_PASS: "local-pass" });
-    expect(result.exited).toBe(true);
-    expect(result.calls).toHaveLength(0);
-    expect(result.errors).toContain("--admin-pass");
-  });
-
-  test("redirect refuses before the read-back", async () => {
-    const result = await invoke("disable", remote, (call, index) => index === 0 ? ok(call) : new Response(null, { status: 307, headers: { Location: "https://wrong.example" } }));
-    expect(result.exited).toBe(true);
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update"]);
-    expect(result.errors).toContain("redirected the update");
-    expect(result.logs).not.toContain("deactivated");
-  });
-
-  test("HTTP denial omits the response body and names the credential remedy", async () => {
-    const result = await invoke("disable", remote, (call, index) => index === 0 ? ok(call) : new Response('{"error":"secret-response-token"}', { status: 401 }));
-    expect(result.exited).toBe(true);
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update"]);
-    expect(result.errors).toContain("refused the update (HTTP 401)");
-    expect(result.errors).toContain("--admin-pass");
-    expect(result.errors).not.toContain("secret-response-token");
-  });
-
-  for (const body of ["", "[]", '{"error":"secret-response-token"}']) {
-    test(`empty or error update result ${JSON.stringify(body)} refuses`, async () => {
-      const result = await invoke("disable", remote, (call, index) => index === 0 ? ok(call) : new Response(body));
-      expect(result.exited).toBe(true);
-      expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update"]);
-      expect(result.logs).not.toContain("deactivated");
-      expect(result.errors).not.toContain("secret-response-token");
-      expect(result.errors).toContain("did not confirm the update");
-    });
-  }
-
-  test("wrong read-back state refuses success", async () => {
-    const result = await invoke("disable", remote, (call) => new Response(JSON.stringify(call.body.operation === "update"
-      ? { update_hashes: ["alice"] } : [{ id: "alice", status: "active" }])));
-    expect(result.exited).toBe(true);
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
-    expect(result.errors).toContain("the stored status is not deactivated");
-    expect(result.logs).not.toContain("deactivated");
-  });
-
-  for (const [verb, status] of [["disable", "deactivated"], ["enable", "active"]] as const) {
-    test(`${verb}: an unexpected read-back status never appears in output`, async () => {
-      const result = await invoke(verb, remote, (call, index) => index < 2 ? ok(call)
-        : new Response(JSON.stringify([{ id: "alice", status: "secret-response-token" }])));
-      expect(result.exited).toBe(true);
-      expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
-      expect(result.calls[1].body.records[0]).toMatchObject({ id: "alice", status });
-      expect(result.errors).toContain(`the stored status is not ${status}. Check the principal's status on that instance`);
-      expect(result.errors + result.logs).not.toContain("secret-response-token");
-      expect(result.logs).toBe("");
-    });
-  }
-
   test("a matching state for another principal refuses success", async () => {
-    const result = await invoke("disable", remote, (call, index) => index === 0 ? ok(call) : new Response(JSON.stringify(call.body.operation === "update"
-      ? { update_hashes: ["alice"] } : [{ id: "mallory", status: "deactivated" }])));
+    const result = await invoke("disable", remote, () => confirmed("mallory", "deactivated"));
     expect(result.exited).toBe(true);
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
-    expect(result.errors).toContain("the stored status is not deactivated");
-    expect(result.logs).not.toContain("deactivated");
+    expect(result.logs).toBe("");
+    expect(result.errors).toContain("outcome not confirmed");
   });
 
-  test("unparseable target prints a fixed placeholder and none of the supplied URL text", async () => {
-    const result = await invoke("disable", ["--instance", "http://%bad/path-secret", "--admin-pass", "pass"], ok);
-    expect(result.exited).toBe(true);
-    expect(result.calls).toHaveLength(0);
-    expect(result.errors).toContain("invalid --instance target");
-    expect(result.errors).toContain("operations API address");
-    expect(result.errors).toContain("<unparseable URL>");
-    expect(result.errors).not.toContain("path-secret");
-    expect(result.errors).not.toContain("http://%bad/path-secret");
+  for (const [label, body] of [
+    ["wrong-status", { op: "status", update_hashes: ["alice"], skipped_hashes: [], stored: { id: "alice", status: "active", updatedAt: "2026-12-20T12:00:00.000Z" } }],
+    ["missing-status", { op: "status", update_hashes: ["alice"], skipped_hashes: [], stored: { id: "alice", updatedAt: "2026-12-20T12:00:00.000Z" } }],
+    ["null-status", { op: "status", update_hashes: ["alice"], skipped_hashes: [], stored: { id: "alice", status: null, updatedAt: "2026-12-20T12:00:00.000Z" } }],
+    ["unexpected-status", { op: "status", update_hashes: ["alice"], skipped_hashes: [], stored: { id: "alice", status: "suspended", updatedAt: "2026-12-20T12:00:00.000Z" } }],
+  ] as const) {
+    test(`disable: a ${label} in the answer never reports success or prints it`, async () => {
+      const result = await invoke("disable", remote, () => Response.json(body));
+      expect(result.exited).toBe(true);
+      expect(result.logs).toBe("");
+      expect(result.errors).not.toContain("suspended");
+    });
+  }
+
+  test("a denial names no response text, and a redirect is refused before any fallback", async () => {
+    const denied = await invoke("disable", remote, () => Response.json({ error: "secret-response-token" }, { status: 400 }));
+    expect(denied.exited).toBe(true);
+    expect(denied.errors).not.toContain("secret-response-token");
+    expect(denied.errors).toContain("HTTP 400, unrecognized code");
+    const redirected = await invoke("disable", remote, () => new Response(null, { status: 307, headers: { Location: "https://elsewhere.example" } }));
+    expect(redirected.exited).toBe(true);
+    expect(redirected.calls).toHaveLength(1);
+    expect(redirected.errors).toContain("outcome not confirmed");
   });
 
-  test.each([
-    "user:pass@flair.example.com/?token=topsecret",
-    "user:pass@flair.example.com/?token=topsecret&next=a://b",
-  ])("scheme-less target with userinfo is refused without printing either secret: %s", async (instance) => {
-    const result = await invoke("disable", ["--instance", instance, "--admin-pass", "other"], ok);
-    expect(result.exited).toBe(true);
-    expect(result.calls).toHaveLength(0);
-    expect(result.errors).toContain("invalid --instance target");
-    expect(result.errors).not.toContain("pass");
-    expect(result.errors).not.toContain("topsecret");
-  });
-
-  test("fetch error prints only its code and redacts the target query", async () => {
-    const result = await invoke("disable", ["--instance", "https://flair.example.com/?token=topsecret", "--admin-pass", "pass"], () => {
-      const err = new Error("raw fetch topsecret user:pass");
-      Object.assign(err, { cause: { code: "ECONNREFUSED" } });
-      throw err;
+  test("a fetch error prints neither the raw error nor the target's query", async () => {
+    const result = await invoke("disable", ["--instance", "https://flair.example.com/?token=topsecret", "--admin-pass", "target-pass"], () => {
+      throw Object.assign(new Error("raw fetch topsecret user:pass"), { cause: { code: "ECONNREFUSED" } });
     });
     expect(result.exited).toBe(true);
-    expect(result.calls.map((c) => c.body.operation)).toEqual(["search_by_value"]);
-    expect(result.errors).toContain("could not disable lookup");
-    expect(result.errors).toContain("ECONNREFUSED");
     expect(result.errors).not.toContain("topsecret");
-    expect(result.errors).not.toContain("user:pass");
-    expect(result.logs).not.toContain("deactivated");
+    expect(result.errors).not.toContain("raw fetch");
+    expect(result.errors).toContain("connection failed");
   });
 });

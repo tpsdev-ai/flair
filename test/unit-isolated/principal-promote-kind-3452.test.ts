@@ -118,7 +118,7 @@ describe("principal promote CLI response rendering after slice 2a", () => {
     expect(commandCalls(result.calls)).toHaveLength(1);
     expect(commandCalls(result.calls)[0].body).toEqual({ op: "promote", id: "agent-a", defaultTrustTier: "endorsed" });
     expect(new Headers(commandCalls(result.calls)[0].init.headers).get("authorization")).toBe(AUTH);
-    expect(result.logs).toContain("Principal 'agent-a' trust tier set to 'endorsed'");
+    expect(result.logs.split("\n").filter((line) => line.includes("trust tier set to 'endorsed'"))).toHaveLength(1);
   });
 
   for (const [label, answer] of [
@@ -147,7 +147,8 @@ describe("principal promote CLI response rendering after slice 2a", () => {
       : configAnswer(call)));
     expect(result.exitCode).toBe(1);
     expect(result.logs).toBe("");
-    expect(result.errors).toContain("without a confirmed stored trust tier");
+    expect(result.errors).toContain("outcome not confirmed");
+    expect(result.errors).toContain("malformed success response");
   });
 
   test("only a missing-route status recommends the upgrade", async () => {

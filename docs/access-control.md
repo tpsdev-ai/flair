@@ -406,9 +406,10 @@ fallback warning is described under the outcomes below.
   and an unparseable target is printed only as `<unparseable URL>`.
 - Disable sets the principal's `status` to `deactivated`; enable sets it to
   `active`. Both update its `updatedAt` and nothing else: the principal's
-  memories and its login mapping stay. Only a typed `404` with
-  `{"error":"agent_not_found"}` means "no such principal"; an unreadable or
-  ambiguous answer is not read as absence.
+  memories and its login mapping stay. On the route, only a typed `404` with
+  `{"error":"agent_not_found"}` is reported as "no such principal"; the
+  `disable` fallback reports absence from its own pre-read, and an unreadable
+  or ambiguous answer is not read as absence.
 - Outcomes:
   - **Proven refusal:** a refusal the server answers before any write prints one
     line, `<verb> refused for <id> on <instance>: <code>; no change was made`,
@@ -429,9 +430,9 @@ fallback warning is described under the outcomes below.
     age; a timeout, a `5xx`, a redirect or any JSON body with an `error`
     property never falls back. `enable` and `promote` never fall back: they
     refuse and name the upgrade.
-  - **Not confirmed:** every other answer — a status/code pair the server does
-    not use for that command, a `5xx`, a redirect, a timeout, a lost response, a
-    malformed success body — prints `outcome not confirmed for <id> on
+  - **Not confirmed:** every answer not listed above — a status/code pair the
+    server does not use for that command, a `5xx`, a redirect, a timeout, a lost
+    response, a malformed success body — prints `outcome not confirmed for <id> on
     <instance> (<observed>); check it with: flair principal recheck <id> <target
     flags>` and exits 1. It prints no success line and does not retry. A
     server-confirmed unknown write outcome (`503
