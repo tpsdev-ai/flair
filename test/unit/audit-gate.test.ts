@@ -2253,7 +2253,7 @@ describe("the committed allowlist", () => {
     expect(validateAllowlist(bad, ALLOWLIST_AS_OF).join("\n")).toContain("unknown source");
   });
 
-  it("carries the ADK consumer-install observation (uuid and minimatch; flair#2398)", () => {
+  it("carries the ADK consumer-install observation (uuid, glob and minimatch; flair#2398)", () => {
     const adk = ALLOWLIST.entries.filter((e) => e.sources.includes("npm-install-adk"));
     // uuid has one entry per copy (the vertexai and gtoken chains).
     expect(adk.map((e) => e.ghsa).sort()).toEqual([

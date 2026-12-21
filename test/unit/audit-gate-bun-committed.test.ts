@@ -86,7 +86,8 @@ const OBSERVED = new Map<string, { severity: string; vulnerableVersions: string 
 
 /** Runs the real gate on the committed lock observation, with `bun` replaying the captured stdout and exit status 1. */
 function replay(entries: object[], opts: { dropRetired?: boolean } = {}) {
-  return runGate({
+  let replayedIds: string[] = [];
+  const result = runGate({
     entries,
     lock: LOCK,
     today: REPLAY_DAY,
@@ -102,10 +103,12 @@ function replay(entries: object[], opts: { dropRetired?: boolean } = {}) {
       } else {
         copyFileSync(STDOUT_PATH, target);
       }
+      replayedIds = flattenAdvisories(JSON.parse(readFileSync(target, "utf8"))).map(identity).sort();
       writeFileSync(join(root, "bin/bun"), `#!/bin/sh\ncat '${target}'\nexit 1\n`);
       chmodSync(join(root, "bin/bun"), 0o755);
     },
   });
+  return { ...result, replayedIds };
 }
 
 describe("C01 committed_bun_entries_match_pinned_observation", () => {
@@ -174,6 +177,7 @@ describe("C02 committed_binding_fields_are_mutation_sensitive", () => {
   /** Runs the gate with `mutate` applied to every roster record's entry; returns its stdout. */
   function mutated(mutate: (entry: any, record: (typeof ROSTER)[number], i: number) => any) {
     const res = replay(ENTRIES.map((entry, i) => mutate(structuredClone(entry), ROSTER[i]!, i)), { dropRetired: true });
+    expect(res.replayedIds).toEqual(ROSTER.map(identity).sort());
     expect(res.status).toBe(1);
     expect(res.stdout).not.toContain("PASS —");
     return res.stdout;
