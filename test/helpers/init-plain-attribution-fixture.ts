@@ -3,6 +3,7 @@ import { chmodSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tempDir } from "./temp-dir.ts";
+import nacl from "tweetnacl";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const CLI = pathToFileURL(join(ROOT, "dist/cli.js")).href;
@@ -17,7 +18,7 @@ export const HTTP_PORT = 20991;
 export const OPS_PORT = 20990;
 const OWN_PID = 4242;
 
-type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "sidecar-health-reject" | "sidecar-health-reject-exit" | "sidecar-health-reject-throw" | "own" | "own-sidecar" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "creation-pair" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
+type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "sidecar-health-reject" | "sidecar-health-reject-exit" | "sidecar-health-reject-throw" | "own" | "own-sidecar" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "creation-pair" | "reuse-agent" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
 
 export const EXISTING_SIDECAR = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
 
@@ -31,6 +32,12 @@ interface Event {
 function preparePlain(scenario: Scenario, probePort: number, authenticates: boolean, watch: boolean, options: { writePidFile?: boolean; realProcessExit?: boolean; selfMonitor?: boolean } = {}) {
   const creationPair = scenario === "creation-pair" || (scenario === "real-decoy" && probePort === OPS_PORT);
   const requested = scenario;
+  // The guarded pair without the creation refusal: a run that must find its
+  // own agent row already stored.
+  const reuseAgent = scenario === "reuse-agent";
+  const guardedPair = creationPair || reuseAgent;
+  const reuseSeed = Buffer.alloc(32, 9);
+  const reusePublicKey = Buffer.from(nacl.sign.keyPair.fromSeed(reuseSeed).publicKey).toString("base64url");
   const healthReject = requested === "sidecar-health-reject" || requested === "sidecar-health-reject-throw" || requested === "sidecar-health-reject-exit";
   const childExitsInHealthWait = requested === "sidecar-health-reject-exit";
   const publishThrows = requested === "sidecar-health-reject-throw";
@@ -47,6 +54,10 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
   const relisten = scenario === "own-relisten";
   if (relisten) scenario = "own";
   const home = tempDir("ipa-");
+  if (reuseAgent) {
+    mkdirSync(join(home, ".flair", "keys"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(home, ".flair", "keys", "canary.key"), reuseSeed, { mode: 0o600 });
+  }
   const adminPassPath = join(home, ".flair", "admin-pass");
   const originalAdminPass = Buffer.from([0x73, 0x61, 0x76, 0x65, 0x64, 0x0d, 0x0a, 0xff]);
   if (!authenticates) {
@@ -246,6 +257,14 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       if (${creationPair} && options.method === "POST" && String(url).endsWith("/AgentAdminMutation")) {
         return Response.json({ error: "bootstrap_roster_not_empty" }, { status: 409 });
       }
+      if (${reuseAgent}) {
+        const command = options.method === "POST" ? (() => { try { return JSON.parse(options.body); } catch { return undefined; } })() : undefined;
+        if (command?.operation === "search_by_id" && command.table === "Agent") {
+          return Response.json([{ id: "canary", kind: "agent", publicKey: ${JSON.stringify(reusePublicKey)} }]);
+        }
+        if (String(url).endsWith("/AgentAdminMutation")) log({ kind: "auth", url: String(url) });
+        if (options.method === "GET" && String(url).includes("/Agent/")) return Response.json({ id: "canary" });
+      }
       if (${relisten} && !relistened && /:${HTTP_PORT}\\/Health$/.test(String(url))) {
         relistened = true;
         log({ kind: "relisten", port: ${HTTP_PORT} });
@@ -255,7 +274,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       return new Response(JSON.stringify(stored.get(String(url)) ?? {}), { status: stored.has(String(url)) || /\\/health$/i.test(String(url)) ? 200 : 404 });
     };
     const { program, setOccupiedListenerLookupForTests } = await import(${JSON.stringify(CLI)});
-    if (${creationPair}) {
+    if (${guardedPair}) {
       const { provableLoopbackIo } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "test/helpers/simulated-instance-guard.ts")).href)});
       const { resetCommandInstanceGuards } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/guarded-instance-fetch.js")).href)});
       const io = provableLoopbackIo();
@@ -281,7 +300,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
     ${realProcessExit ? "" : `process.exit = code => { throw Object.assign(new Error("fixture exit"), { exitCode: code }); };`}
     try {
     await program.parseAsync(${JSON.stringify([
-      "init", ...(scenario === "real-decoy" || creationPair || relisten ? ["--agent", "canary"] : []), ...(scenario === "explicit-bind" ? ["--http-bind", "0.0.0.0"] : []), "--port", String(HTTP_PORT), "--ops-port", String(OPS_PORT),
+      "init", ...(scenario === "real-decoy" || creationPair || relisten || reuseAgent ? ["--agent", "canary"] : []), ...(scenario === "explicit-bind" ? ["--http-bind", "0.0.0.0"] : []), "--port", String(HTTP_PORT), "--ops-port", String(OPS_PORT),
       "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md",
     ])}, { from: "user" });
     } catch (error) {

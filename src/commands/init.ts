@@ -29,6 +29,8 @@ import {
   printServerUpgradeRequired,
 } from "../lib/agent-creation.js";
 import { canonicalLexicalPath } from "../lib/daemon-liveness.js";
+import { readStoredAgentRow } from "../lib/agent-home.js";
+import { instanceOpsFetcher, type InstanceCredential } from "../lib/instance-credential-send.js";
 import { decideCredentialDestination, InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
@@ -43,7 +45,7 @@ import { preferVersionManagerAlias } from "../lib/node-alias-path.js";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
+import { ensureAgentKeysDir, readExistingAgentKey, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { stageRemoteAdminPassword, type RemoteAdminPassStage } from "../lib/remote-admin-pass.js";
 import type { AgentInsertAttempt, FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
 
@@ -394,6 +396,28 @@ function bootstrapRefusal(code: string): string {
   return code === "bootstrap_roster_not_empty"
     ? " Use `flair agent add` to add an agent to an instance that already has one."
     : "";
+}
+
+/**
+ * flair#3506 — the re-run decision for `init --agent <id>`: the stored row
+already carries this machine's public key, so this run has nothing to prepare
+or insert and only re-wires clients. Every other outcome (absent, unreadable,
+the same id under another key) falls through to the creation flow, where an
+instance that already has agents keeps its roster refusal.
+ */
+async function storedAgentCarriesKey(
+  target: { httpUrl: string; opsUrl: string; adminUser: string; adminPass: string },
+  agentId: string,
+  pubKeyB64url: string,
+): Promise<boolean> {
+  const credential: InstanceCredential = {
+    scheme: "basic", user: target.adminUser, secret: target.adminPass, source: adminPassSource(target.adminPass),
+  };
+  const stored = await readStoredAgentRow({
+    opsUrl: target.opsUrl, id: agentId,
+    fetchImpl: instanceOpsFetcher(target, credential) as typeof fetch,
+  });
+  return stored.state === "found" && stored.row.publicKey === pubKeyB64url;
 }
 
 function shouldShowInlineSecretWarning(...args: any[]): any {
@@ -1868,84 +1892,111 @@ addAdminPassOptions(
           adminPass,
         };
         const prepareListener = creationListener(listenerPort);
-        const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
-        if (prepared.kind === "upgrade_required") {
-          printServerUpgradeRequired(httpUrl, "prepare");
-          process.exit(1);
+
+        // flair#3506 — a re-run for an agent this machine registered asks the
+        // server for nothing: no preparation, no insert. The decision needs
+        // this machine's key, so a first run (no key file yet) creates nothing
+        // here and falls through to the creation flow; an instance that already
+        // has agents keeps its roster refusal for any other id or key. Reading
+        // or deriving the key is local; no request carries a credential unless
+        // the stored row must be compared through the instance guard.
+        const existingSeed = (() => {
+          try {
+            return readExistingAgentKey(privPath);
+          } catch {
+            return null;
+          }
+        })();
+        let reuse = false;
+        if (existingSeed) {
+          try {
+            const publicKey = nacl.sign.keyPair.fromSeed(new Uint8Array(existingSeed)).publicKey;
+            reuse = await storedAgentCarriesKey(creationTarget, agentId, b64url(publicKey));
+          } catch {
+            reuse = false;
+          }
         }
-        if (prepared.kind === "refused") {
-          console.error(
-            `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}).` + bootstrapRefusal(prepared.code) +
-              creationUnauthorizedDetail(prepareListener, prepared.status),
-          );
-          process.exit(1);
-        }
-        if (prepared.kind !== "prepared" || prepared.mode !== "bootstrap") {
-          if (prepared.kind === "not_sent") {
-            printCreationNotSent("preparation", prepared.refusal ?? prepared.remedy);
+        if (reuse) console.log(`Reusing existing key: ${privPath}`);
+        if (!reuse) {
+          const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
+          if (prepared.kind === "upgrade_required") {
+            printServerUpgradeRequired(httpUrl, "prepare");
             process.exit(1);
           }
-          printCreationUnconfirmed(
-            "the preparation read",
-            agentId,
-            creationTarget,
-            prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode",
-          );
-          const unauthorized = creationUnauthorizedDetail(prepareListener, prepared.kind === "unconfirmed" ? prepared.status : undefined);
-          if (unauthorized) console.error(unauthorized);
-          return;
-        }
-
-        let pubKeyB64url: string;
-        try {
-          ensureAgentKeysDir(keysDir);
-          const keyFile = readOrCreateAgentKey(privPath, () => {
-            console.log("Generating Ed25519 keypair...");
-            const kp = nacl.sign.keyPair();
-            // Store only the 32-byte seed (first 32 bytes of secretKey)
-            return Buffer.from(kp.secretKey.slice(0, 32));
-          });
-          const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
-          pubKeyB64url = b64url(kp.publicKey);
-          if (keyFile.created) {
-            writeFileSync(pubPath, Buffer.from(kp.publicKey));
-            console.log(`Keypair written: ${privPath} ✓`);
-          } else {
-            console.log(`Reusing existing key: ${privPath}`);
+          if (prepared.kind === "refused") {
+            console.error(
+              `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}).` + bootstrapRefusal(prepared.code) +
+                creationUnauthorizedDetail(prepareListener, prepared.status),
+            );
+            process.exit(1);
           }
-        } catch (err: unknown) {
-          console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-          process.exit(1);
-        }
+          if (prepared.kind !== "prepared" || prepared.mode !== "bootstrap") {
+            if (prepared.kind === "not_sent") {
+              printCreationNotSent("preparation", prepared.refusal ?? prepared.remedy);
+              process.exit(1);
+            }
+            printCreationUnconfirmed(
+              "the preparation read",
+              agentId,
+              creationTarget,
+              prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode",
+            );
+            const unauthorized = creationUnauthorizedDetail(prepareListener, prepared.kind === "unconfirmed" ? prepared.status : undefined);
+            if (unauthorized) console.error(unauthorized);
+            return;
+          }
 
-        const insertListener = creationListener(listenerPort);
-        const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url);
-        if (created.kind === "refused") {
-          console.error(
-            `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).` + bootstrapRefusal(created.code) +
-              ` Private key: ${privPath}` +
-              creationUnauthorizedDetail(insertListener, created.status),
-          );
-          process.exit(1);
-        }
-        if (created.kind !== "inserted") {
-          if (created.kind === "not_sent") {
-            printCreationNotSent("creation", created.refusal ?? created.remedy);
+          let pubKeyB64url: string;
+          try {
+            ensureAgentKeysDir(keysDir);
+            const keyFile = readOrCreateAgentKey(privPath, () => {
+              console.log("Generating Ed25519 keypair...");
+              const kp = nacl.sign.keyPair();
+              // Store only the 32-byte seed (first 32 bytes of secretKey)
+              return Buffer.from(kp.secretKey.slice(0, 32));
+            });
+            const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
+            pubKeyB64url = b64url(kp.publicKey);
+            if (keyFile.created) {
+              writeFileSync(pubPath, Buffer.from(kp.publicKey));
+              console.log(`Keypair written: ${privPath} ✓`);
+            } else {
+              console.log(`Reusing existing key: ${privPath}`);
+            }
+          } catch (err: unknown) {
+            console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+            process.exit(1);
+          }
+
+          const insertListener = creationListener(listenerPort);
+          const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url);
+          if (created.kind === "refused") {
+            console.error(
+              `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).` + bootstrapRefusal(created.code) +
+                ` Private key: ${privPath}` +
+                creationUnauthorizedDetail(insertListener, created.status),
+            );
+            process.exit(1);
+          }
+          if (created.kind !== "inserted") {
+            if (created.kind === "not_sent") {
+              printCreationNotSent("creation", created.refusal ?? created.remedy);
+              console.error(`   Private key: ${privPath}`);
+              process.exit(1);
+            }
+            printCreationUnconfirmed(
+              "the agent creation",
+              agentId,
+              creationTarget,
+              created.kind === "unconfirmed" ? created.observed : "unexpected effect",
+            );
+            const unauthorized = creationUnauthorizedDetail(insertListener, created.kind === "unconfirmed" ? created.status : undefined);
+            if (unauthorized) console.error(unauthorized);
             console.error(`   Private key: ${privPath}`);
-            process.exit(1);
+            return;
           }
-          printCreationUnconfirmed(
-            "the agent creation",
-            agentId,
-            creationTarget,
-            created.kind === "unconfirmed" ? created.observed : "unexpected effect",
-          );
-          const unauthorized = creationUnauthorizedDetail(insertListener, created.kind === "unconfirmed" ? created.status : undefined);
-          if (unauthorized) console.error(unauthorized);
-          console.error(`   Private key: ${privPath}`);
-          return;
+          console.log(`Agent '${agentId}' registered ✓`);
         }
-        console.log(`Agent '${agentId}' registered ✓`);
 
         // Verify Ed25519 auth
         console.log("Verifying Ed25519 auth...");

@@ -23,6 +23,8 @@ let calls: string[];
 let mode: "bootstrap" | "ordinary";
 let failure: string | undefined;
 let storedKind: string | undefined;
+let lookup: "ok" | "status503" | "mismatch";
+let afterDuplicateRefusal: (() => void) | undefined;
 let restoreGuards: () => void;
 let restoreFetch: () => void;
 
@@ -35,6 +37,8 @@ beforeEach(() => {
   calls = [];
   failure = undefined;
   storedKind = undefined;
+  lookup = "ok";
+  afterDuplicateRefusal = undefined;
   mode = "bootstrap";
   const send = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
     const body = JSON.parse(String(init?.body ?? "{}"));
@@ -45,6 +49,8 @@ beforeEach(() => {
       return Response.json({ http: { port: 29926 }, operationsApi: { network: { port: 29925 } } });
     }
     if (body.operation === "search_by_id" && storedKind && new Headers(init?.headers).has("authorization")) {
+      if (lookup === "status503") return new Response("busy", { status: 503 });
+      if (lookup === "mismatch") return Response.json([{ id: "some-other-agent", kind: storedKind }]);
       return Response.json([{ id: body.ids[0], kind: storedKind }]);
     }
     if (url !== mutationUrl + "/AgentAdminMutation" || init?.method !== "POST") return Response.json({}, { status: 400 });
@@ -58,7 +64,10 @@ beforeEach(() => {
     agentInserts.push(body);
     if (failure === "lost") throw new Error("connection lost");
     if (failure === "malformed") return Response.json({ op: "insertAgent", effect: "inserted" });
-    if (failure) return Response.json({ error: failure }, { status: 409 });
+    if (failure) {
+      afterDuplicateRefusal?.();
+      return Response.json({ error: failure }, { status: 409 });
+    }
     const now = new Date().toISOString();
     return Response.json({
       op: "insertAgent", effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [],
@@ -170,7 +179,7 @@ describe("flair#2474 — home assignment on creation", () => {
     });
   }
 
-  for (const kind of ["surface", "agent"]) {
+  for (const [kind, refusal] of [["surface", "surface_principal_dormant"], ["service", "principal_policy_invalid"], ["agent", null]] as const) {
     test(`import reports the duplicate refusal for a stored ${kind} row`, async () => {
       failure = "agent_already_exists";
       mode = "ordinary";
@@ -180,12 +189,65 @@ describe("flair#2474 — home assignment on creation", () => {
       expect(await run(["import", path, "--url", mutationUrl, "--ops-target", opsUrl,
         "--admin-pass", "fixture-pass", "--keys-dir", keysDir])).toBe(1);
       const errors = lastErrors.join("\n");
-      expect(errors).toContain(kind === "surface"
-        ? "agent 'duplicate' already exists with a stored kind that may not act (surface_principal_dormant), so the seed was refused."
-        : "HTTP 409 agent_already_exists");
+      expect(errors).toContain("Creation was refused because the agent ID already exists (HTTP 409 agent_already_exists).");
+      if (refusal) expect(errors).toContain(`A subsequent lookup returned ${refusal}.`);
+      else expect(errors).not.toContain("A subsequent lookup returned");
       expect(errors).toContain("New private key retained at");
+      expect(existsSync(join(keysDir, "duplicate.key"))).toBe(true);
       expect(calls).toEqual([`POST ${mutationUrl}/AgentAdminMutation prepare`, `POST ${mutationUrl}/AgentAdminMutation insertAgent`,
         `POST ${opsUrl}/ search_by_id`]);
+    });
+  }
+
+  test("import sends no duplicate lookup after the listener holder changes", async () => {
+    failure = "agent_already_exists";
+    mode = "ordinary";
+    storedKind = "agent";
+    afterDuplicateRefusal = () => {
+      restoreGuards();
+      restoreGuards = simulateProvableInstances("::1");
+    };
+    const path = join(tmpHome, "agent-export.json");
+    writeFileSync(path, JSON.stringify({
+      type: "agent-export", agent: { id: "duplicate" },
+      souls: [{ id: "s", agentId: "duplicate", key: "name", value: "v", createdAt: new Date().toISOString() }],
+      memories: [{ id: "m", agentId: "duplicate", content: "content", createdAt: new Date().toISOString() }],
+    }));
+    const code = await run(["import", path, "--url", mutationUrl, "--ops-target", opsUrl,
+      "--admin-pass", "fixture-pass", "--keys-dir", keysDir]);
+    const errors = lastErrors.join("\n");
+    expect(code, errors).toBe(1);
+    expect(calls).toEqual([`POST ${mutationUrl}/AgentAdminMutation prepare`, `POST ${mutationUrl}/AgentAdminMutation insertAgent`]);
+    expect(errors).toContain("Creation was refused because the agent ID already exists (HTTP 409 agent_already_exists).");
+    expect(errors).toContain("New private key retained at");
+    expect(existsSync(join(keysDir, "duplicate.key"))).toBe(true);
+    expect(output.join("\n")).not.toContain("Agent registered");
+    expect(calls.some((call) => call.includes("/Soul") || call.includes("/Memory"))).toBe(false);
+  });
+
+  for (const [name, mode509] of [["a failed lookup (HTTP 503)", "status503"], ["a mismatched lookup row", "mismatch"]] as const) {
+    test(`import reports only the existence refusal for ${name}`, async () => {
+      failure = "agent_already_exists";
+      mode = "ordinary";
+      storedKind = "agent";
+      lookup = mode509;
+      const path = join(tmpHome, "agent-export.json");
+      writeFileSync(path, JSON.stringify({
+        type: "agent-export", agent: { id: "duplicate" },
+        souls: [{ id: "s", agentId: "duplicate", key: "name", value: "v", createdAt: new Date().toISOString() }],
+        memories: [{ id: "m", agentId: "duplicate", content: "content", createdAt: new Date().toISOString() }],
+      }));
+      const code = await run(["import", path, "--url", mutationUrl, "--ops-target", opsUrl,
+        "--admin-pass", "fixture-pass", "--keys-dir", keysDir]);
+      const errors = lastErrors.join("\n");
+      expect(code, errors).toBe(1);
+      expect(errors).toContain("Creation was refused because the agent ID already exists (HTTP 409 agent_already_exists).");
+      expect(errors).not.toContain("A subsequent lookup returned");
+      expect(errors).toContain("New private key retained at");
+      expect(existsSync(join(keysDir, "duplicate.key"))).toBe(true);
+      expect(calls).toEqual([`POST ${mutationUrl}/AgentAdminMutation prepare`, `POST ${mutationUrl}/AgentAdminMutation insertAgent`,
+        `POST ${opsUrl}/ search_by_id`]);
+      expect(output.join("\n")).not.toContain("Agent registered");
     });
   }
 

@@ -653,7 +653,9 @@ describe("flair#2084 — import accepts only an absent or \"agent\" exported kin
     });
     const { result, requests } = await importRecorded(path, home);
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
-    expect(result.stderr).toContain(`agent '${agent}' already exists with a stored kind that may not act (surface_principal_dormant), so the seed was refused.`);
+    expect(result.stderr).toContain("Creation was refused because the agent ID already exists (HTTP 409 agent_already_exists).");
+    expect(result.stderr).toContain("A subsequent lookup returned surface_principal_dormant.");
+    expect(result.stderr).toContain("New private key retained at");
     expect(requests.filter((r) => r.path.startsWith("/Soul") || r.path.startsWith("/Memory"))).toEqual([]);
     expect(result.stdout).not.toContain("Souls");
     expect(result.stdout).not.toContain("Memories");

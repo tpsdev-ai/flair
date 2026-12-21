@@ -335,11 +335,14 @@ addAdminPassOptions(
     if (created.kind === "refused") {
       let reason = `the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).`;
       if (created.status === 409 && created.code === "agent_already_exists") {
+        // The existence refusal stands on its own; a later read reports only
+        // what it found, never why the server refused (flair#3506).
+        reason = `Creation was refused because the agent ID already exists (HTTP ${created.status} ${created.code}).`;
         const stored = await readStoredAgentRow({
           opsUrl: endpoints.opsUrl, id: agentId, fetchImpl: instanceOpsFetcher(endpoints, credential) as typeof fetch,
         });
         if (stored.state === "found" && stored.kindRefusal !== null) {
-          reason = `agent '${agentId}' already exists with a stored kind that may not act (${stored.kindRefusal}), so the seed was refused.`;
+          reason += ` A subsequent lookup returned ${stored.kindRefusal}.`;
         }
       }
       console.error(`Error: ${reason} ${keyFile.created ? "New" : "Existing"} private key retained at ${privPath}.`);

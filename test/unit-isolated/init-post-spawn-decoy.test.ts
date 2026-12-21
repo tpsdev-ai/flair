@@ -34,6 +34,14 @@ test("a matching listener pair reaches bootstrap preparation", () => {
   expect(events.filter(e => e.kind === "auth" && e.url?.endsWith("/AgentAdminMutation"))).toHaveLength(1);
 }, 30_000);
 
+test("a re-run for an agent this machine registered creates nothing", () => {
+  const { result, events } = runPlain("reuse-agent");
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(result.stdout).toContain("Reusing existing key");
+  expect(result.stderr).not.toContain("bootstrap_roster_not_empty");
+  expect(events.filter(e => e.kind === "auth" && e.url?.endsWith("/AgentAdminMutation"))).toHaveLength(0);
+}, 30_000);
+
 test("init publishes one sidecar record after hdb.pid appears during the health wait", () => {
   const { result, home, events, actions } = runPlain("sidecar-publish");
   expect(result.error).toBeUndefined();
