@@ -117,8 +117,8 @@ export function requiredFileProblems(required, files, shards, root = ROOT) {
 
 /**
  * A pin names a file by path, and applies only at the default root shard count.
- * A pin whose path is not discovered can never apply: the file it meant stays
- * assigned by hash, and nothing else notices the typo.
+ * An undiscovered pin key cannot affect assignment. Report it explicitly
+ * because shard coverage alone can still pass.
  */
 export function pinProblems(pins, files, of) {
   if (of !== SHARDS) return [];
