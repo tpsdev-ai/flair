@@ -1135,15 +1135,17 @@ describe("a redirect answer never reaches its destination (B9)", () => {
       hostname: "127.0.0.1", port: 0,
       fetch(req) { served.push(req.url); return new Response(null, { status: 307, headers: { Location: `http://127.0.0.1:${target.port}/AgentAdminMutation` } }); },
     });
+    let opsPort = 0;
     const ops = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       async fetch() {
-        return Response.json({ http: { port: `127.0.0.1:${http.port}` }, operationsApi: { network: { port: ops.port } } });
+        return Response.json({ http: { port: `127.0.0.1:${http.port}` }, operationsApi: { network: { port: opsPort } } });
       },
     });
+    opsPort = Number(ops.port);
     try {
       const result = await invoke(
-        ["disable", "alice", "--ops-port", String(ops.port), "--admin-pass", "loop-pass"],
+        ["disable", "alice", "--ops-port", String(opsPort), "--admin-pass", "loop-pass"],
         () => { throw new Error("the real fetch must answer this case"); },
         {},
         { realFetch: true },
