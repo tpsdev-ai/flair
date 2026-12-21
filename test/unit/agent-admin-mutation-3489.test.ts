@@ -2,10 +2,9 @@
  * flair#3489 slice 2a: the facts the new command resource depends on that a
  * pure test can pin without Harper.
  *
- * 1. R2: the presence-only credential check depends on the shipped config.yaml
- *    setting `authentication.authorizeLocal: false`. The file is parsed here
- *    with js-yaml, which pins the shipped value only, not what Harper's loader
- *    parses.
+ * 1. R2: the shipped config.yaml must set `authentication.authorizeLocal: false`.
+ *    This test reads that value with js-yaml. The handler's own credential-header
+ *    check runs independently of the setting.
  * 2. The journal confirmation predicate, the admission predicate and the
  *    outcome-fence markers. These exercise those functions only; the real-Harper
  *    integration file establishes the HTTP `fence_cleared: true` answer and the

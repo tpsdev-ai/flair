@@ -17,9 +17,9 @@
  *   {"op":"promote","id":"alice","defaultTrustTier":"endorsed"} — trust tier
  *   {"op":"recheck","id":"alice"}                          — clear the fence
  *
- * `status` applies no stored-kind refusal; only `promote` checks the stored
- * kind. That matches the CLI's existing status path, so an administrator can
- * still deactivate a dormant or malformed row.
+ * For parity with the CLI's existing status path, `status` accepts an
+ * otherwise eligible row regardless of its stored `kind`, and only `promote`
+ * applies a stored-kind refusal.
  *
  * `recheck` writes no Agent row: it reads the row under the lock and clears an
  * outcome-unknown fence (R4), a marker in one worker's memory
@@ -186,10 +186,9 @@ function snapshotCommandInput(data: any): any {
  * Validate the closed command object (2.1, R1) from the snapshot
  * `snapshotCommandInput` produced before admission. Nothing here awaits.
  *
- * Order follows resources/AgentKeyRegister.ts:116-124: unsafe wire value, the
- * shared id rule, then an explicit string check. The rule also accepts a safe
- * integer, which Agent registration converts to a string before storing; the
- * string check keeps a numeric wire value from being coerced here.
+ * Registration (resources/AgentKeyRegister.ts:116-124) and this endpoint share
+ * the unsafe-wire and id-rule checks. Registration then converts an accepted
+ * number to a string; this endpoint requires a string.
  */
 function parseCommand(data: any): ParsedCommand | Response {
   if (data == null || typeof data !== "object" || data instanceof Response || Array.isArray(data)) {
@@ -299,12 +298,13 @@ async function executeHeld(
   const id = command.id;
   assertHeld(signal);
   const journal = new WriteJournal();
-  // Set as the last action before returning the prepared result, once
-  // the staged write and every pre-commit check have returned. Every later
-  // unresolved exception fences the id, including a settlement rejection, a
-  // lost journal entry, a coverage failure, a late CommittedRowChanged and a
-  // verification exception. A throw inside the callback before this assignment
-  // is a proven abort and leaves any existing fence unchanged.
+  // Set as the last action before returning the prepared result, once the
+  // staged write and every check in this handler's callback have returned. The
+  // shared coverage check runs after it. Every later unresolved exception fences
+  // the id, including a settlement rejection, a lost journal entry, a coverage
+  // failure, a late CommittedRowChanged and a verification exception. A throw
+  // inside the callback before this assignment is a proven abort and leaves any
+  // existing fence unchanged.
   let commitMayHaveBegun = false;
   let staged:
     | { kind: "refused"; status: number; code: string }

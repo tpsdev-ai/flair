@@ -305,8 +305,8 @@ async function mutateAt(h: HarperInstance, body: Record<string, unknown>): Promi
 
 /**
  * Every stored row of one id on one instance, read through the operations API.
- * A non-2xx answer or a non-array body throws rather than reading as an absent
- * row; the rows themselves are not validated here.
+ * An HTTP status of 300 or above throws. The rows must be an array, given
+ * directly or as `body.results`, or it throws. Individual rows are not checked.
  */
 async function storedAgentRows(h: HarperInstance, id: string): Promise<any[]> {
   const result = await opsAt(h, {
@@ -522,6 +522,23 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     expect(await storedAgent("agent-s2a-surface"), "the whole surface row is unchanged").toEqual(before);
   }, 60_000);
 
+  test("status deactivates a row whatever its stored kind is", async () => {
+    const cases: ReadonlyArray<{ readonly label: string; readonly kind: string }> = [
+      { label: "surface", kind: "surface" },
+      { label: "unrecognized", kind: "unrecognized-kind" },
+    ];
+    for (const kase of cases) {
+      const id = `agent-s2a-status-kind-${kase.label}`;
+      await seedAgent(id, { kind: kase.kind, status: "active" });
+      const result = await mutate({ op: "status", id, status: "deactivated" });
+      expect(result.status, `${kase.label}: ${JSON.stringify(result.body)}`).toBe(200);
+      const stored = await storedAgent(id);
+      expect(stored.status, `${kase.label}: the persisted status`).toBe("deactivated");
+      expect(stored.kind, `${kase.label}: the stored kind is unchanged`).toBe(kase.kind);
+      expect((await run({ op: "fence", id })).fenced, `${kase.label}: the fence is clear`).toBe(false);
+    }
+  }, 90_000);
+
   test("a nonexistent Agent row is agent_not_found, a numeric id is invalid and an omitted id is a command error", async () => {
     const missing = await mutate({ op: "recheck", id: "agent-s2a-absent" });
     expect(missing.status).toBe(404);
@@ -687,9 +704,9 @@ const STAGE_POINT: Record<Stage, string> = {
 const LOCK_ARRIVED = "agent-lock-arrived";
 const LOCK_ADMITTED = "agent-lock-admitted";
 /**
- * How long the matrix watches for B's admission, starting when B's arrival
- * marker is released. A B admitted only after this window is not observed as
- * admitted during the hold.
+ * How long the matrix polls for B's admission marker, starting after it reads
+ * B's arrival-release marker. A B admitted only after this window is not
+ * observed as admitted during the hold.
  */
 const ADMISSION_WINDOW_MS = 800;
 
@@ -762,12 +779,14 @@ function expectedTier(spec: CaseSpec): unknown {
 }
 
 /**
- * One exclusion run: A is paused at `stage` holding the key, B's arrival and
- * admission markers are armed only after A pauses, and A is released only after
- * the admission window. The observation records the fixture steps it saw, so a
+ * One exclusion run: A is paused at `stage` (holding the key in the production
+ * build; the always-free control acquires nothing), B's arrival and admission
+ * markers are armed only after A pauses, and A is released only after the
+ * admission window. The observation records the fixture steps it saw, so a
  * missing arrival marker or a timed-out release cannot read as "excluded". The
- * window is sampled, not watched to the end of A's hold; A's pause release and
- * B's arrival release are both read back.
+ * window is polled for up to ADMISSION_WINDOW_MS after reading B's arrival
+ * release, not watched to the end of A's hold; A's pause release and B's
+ * arrival release are both read back.
  */
 async function runExclusionCase(h: HarperInstance, dir: string, spec: CaseSpec): Promise<ExclusionObservation> {
   const point = STAGE_POINT[spec.stage];
@@ -800,7 +819,7 @@ async function runExclusionCase(h: HarperInstance, dir: string, spec: CaseSpec):
 
   if (!bAdmittedDuringHold) {
     const admittedAfterRelease = await waitFor(markerPath(dir, `paused.${LOCK_ADMITTED}`), 10_000);
-    if (!admittedAfterRelease) throw new Error(`fixture: B was not admitted after A released (${spec.key})`);
+    if (!admittedAfterRelease) throw new Error(`fixture: B's admission marker was missing after A's release (${spec.key})`);
     writeFileSync(markerPath(dir, `go.${LOCK_ADMITTED}`), "");
   }
   const b = await bPending;
@@ -811,8 +830,9 @@ async function runExclusionCase(h: HarperInstance, dir: string, spec: CaseSpec):
   };
 }
 
-/** The exclusion assertion: true only when B did not enter during A's hold. The
- *  surviving fields show the final row; they do not observe B's basis. */
+/** The exclusion assertion: B's admission marker was absent when sampled during
+ *  A's pause, and both commands answered 200. The surviving fields show the
+ *  final row; they do not observe B's basis or watch the whole hold. */
 function assertExclusion(obs: ExclusionObservation, spec: CaseSpec): void {
   expect(obs.aPaused, "fixture: A never paused").toBe(true);
   expect(obs.aPauseMarker.length > 0, "fixture: A's pause marker is empty").toBe(true);
@@ -820,7 +840,7 @@ function assertExclusion(obs: ExclusionObservation, spec: CaseSpec): void {
   expect(obs.bArrivalMarker.length > 0, "fixture: B's arrival marker is empty").toBe(true);
   expect(obs.bArrivalRelease, "fixture: B's arrival was released by a timeout").toBe("go");
   expect(obs.aRelease, "fixture: A's pause was released by a timeout").toBe("go");
-  expect(obs.bAdmittedDuringHold, "B was admitted during A's hold").toBe(false);
+  expect(obs.bAdmittedDuringHold, "B was admitted during A's pause").toBe(false);
   expect(obs.b.status, `B ended ${obs.b.status} ${JSON.stringify(obs.b.body)} (${spec.key})`).toBe(200);
   expect(obs.a.status, `A ended ${obs.a.status} ${JSON.stringify(obs.a.body)} (${spec.key})`).toBe(200);
 }
@@ -849,11 +869,11 @@ describe("flair#3489 slice 2a — the exclusion matrix on the real primaryStore"
   for (const combo of MATRIX_COMBOS) {
     for (const stage of MATRIX_STAGES) {
       const spec: CaseSpec = { ...combo, stage };
-      test(`${combo.key}, A paused ${stage}: B is not admitted during the sample window; both writes then survive`, async () => {
+      test(`${combo.key}, A paused ${stage}: B's admission marker is absent when sampled; both writes then survive`, async () => {
         const obs = await runExclusionCase(main(), pauseDir, spec);
         assertExclusion(obs, spec);
-        // B's own confirmation passed against the row A committed, so the shared
-        // row then holds both writes. B's basis is not observed directly.
+        // Both commands answered 200 and the final row holds both writes. B's
+        // basis is not observed.
         expect(obs.b.body.stored.id).toBe(`agent-s2a-x-${spec.key}`);
         expect(obs.finalRow.status, "the final status").toBe(expectedStatus(spec));
         expect(obs.finalRow.defaultTrustTier, "the final tier").toBe(expectedTier(spec));
@@ -912,8 +932,8 @@ describe("flair#3489 slice 2a — the exclusion matrix on the real primaryStore"
 });
 
 describe("flair#3489 R5 — an ordinary PATCH of the same id during a status command's hold", () => {
-  test("the PATCH commits and the command refuses stored_row_changed; slice 3 makes the PATCH wait", async () => {
-    // Slice 3 converts the ordinary Agent PATCH to take this same key. Until
+  test("the PATCH commits and the command refuses stored_row_changed; making the PATCH wait is planned for slice 3", async () => {
+    // Slice 3 is planned to convert the ordinary Agent PATCH to take this same key. Until
     // then the PATCH does not wait: it commits during the hold and the held
     // command's committed-basis confirmation refuses 409 stored_row_changed
     // instead of overwriting it. The PATCH body restates the status the row
@@ -1085,7 +1105,7 @@ describe("flair#3489 slice 2a — negative control: the same cases against an al
           wrong.push(`${spec.key}/${stage}: the exclusion assertion passed against an always-free lock`);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          if (!message.includes("B was admitted during A's hold")) wrong.push(`${spec.key}/${stage}: ${message}`);
+          if (!message.includes("B was admitted during A's pause")) wrong.push(`${spec.key}/${stage}: ${message}`);
         }
       }
     }
