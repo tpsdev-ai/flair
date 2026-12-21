@@ -41,6 +41,8 @@ let adminReadHook: (() => Promise<void>) | null = null;
 /** Per-case replacement for the row `recheck` reads. */
 let recheckRow: (() => any) | null = null;
 let fenceAtUnlock: boolean | null = null;
+/** Per-case release failure: the commit applied, then the lock helper threw. */
+let unlockThrows = false;
 let fenceProbe: (id: string) => boolean = () => false;
 let lockAttempts = 0;
 
@@ -50,6 +52,7 @@ const store = {
     return true;
   },
   unlock: (key: unknown) => {
+    if (unlockThrows) throw new Error("the lock could not be released");
     const id = Array.isArray(key) ? key[1] : undefined;
     fenceAtUnlock = id === undefined ? null : fenceProbe(String(id));
   },
@@ -120,6 +123,7 @@ const { agentWriteOutcomeUnknown, markAgentWriteOutcomeUnknown, resetAgentWriteO
 );
 const { currentWriteJournal } = await import("../../resources/write-journal-context.js");
 const { CommittedRowChanged } = await import("../../resources/write-back.ts");
+const { isKnownNoWrite } = await import("../../src/lib/agent-admin-mutation.ts");
 fenceProbe = agentWriteOutcomeUnknown;
 
 type Settlement = "commit" | "reject-after-apply";
@@ -195,6 +199,7 @@ afterEach(() => {
   adminReadHook = null;
   recheckRow = null;
   fenceAtUnlock = null;
+  unlockThrows = false;
   tableStore = store;
   lockAttempts = 0;
   resetRows();
@@ -232,6 +237,19 @@ describe("the handler's settlement path (B1)", () => {
     await expectFencedUnknown(response);
     expect(rows.get("agent-a")?.status, "the write applied and was not undone").toBe("deactivated");
     await expectRefusalThenRecheck("agent-a");
+  });
+
+  test("a release failure after the committed status write answers 503 agent_write_unavailable with the row written", async () => {
+    installTransaction("commit");
+    unlockThrows = true;
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("agent_write_unavailable");
+    expect(rows.get("agent-a")?.status, "the deactivation is committed").toBe("deactivated");
+    expect(fenceAtUnlock, "the release never observed the fence").toBeNull();
+    // The CLI's classifier must not call this a proven no-write: the row changed.
+    expect(isKnownNoWrite("status", 503, "agent_write_unavailable")).toBe(false);
+    expect(isKnownNoWrite("recheck", 503, "agent_write_unavailable")).toBe(false);
   });
 
   test("a settlement rejection with no observed application still fences", async () => {
