@@ -18,6 +18,7 @@ export function verifyShards(
   files?: string[],
   required?: readonly string[],
   root?: string,
+  pins?: Record<string, number>,
 ): {
   total: number;
   covered: number;

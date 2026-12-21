@@ -126,13 +126,13 @@ export function pinProblems(pins, files, of) {
   return Object.keys(pins).filter(file => !discovered.has(file)).map(file => `${file} is not discovered`);
 }
 
-export function verifyShards(of, files = listUnitFiles(), required = REQUIRED_UNIT_FILES, root = ROOT) {
+export function verifyShards(of, files = listUnitFiles(), required = REQUIRED_UNIT_FILES, root = ROOT, pins = SHARD_PINS) {
   const shards = assignShards(files, of);
   return {
     ...coverageReport(files, shards),
     requiredTotal: required.length,
     required: requiredFileProblems(required, files, shards, root),
-    pins: pinProblems(SHARD_PINS, files, of),
+    pins: pinProblems(pins, files, of),
   };
 }
 

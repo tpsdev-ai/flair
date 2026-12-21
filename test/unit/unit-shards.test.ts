@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, wri
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import {
-  REQUIRED_UNIT_FILES, ROOT, SHARD_PINS, SHARDS, assignShards, coverageReport, listUnitFiles, pinProblems, requiredFileProblems, shardFiles, verifyShards,
+  REQUIRED_UNIT_FILES, ROOT, SHARD_PINS, SHARDS, assignShards, coverageReport, listUnitFiles, requiredFileProblems, shardFiles, verifyShards,
 } from "../../scripts/ci/unit-shards.mjs";
 import { unitPlan } from "../../scripts/test-unit.ts";
 import { LANE_SHARDS, assignLaneShards } from "../../scripts/ci/lane-shards.mjs";
@@ -245,14 +245,12 @@ describe("unit-shards — required files", () => {
 
 describe("unit-shards — shard pins", () => {
   test("a pin for a file discovery does not find is named", () => {
-    expect(pinProblems({ "test/unit/pin-target-missing.test.ts": 2 }, ALL, SHARDS)).toEqual([
-      "test/unit/pin-target-missing.test.ts is not discovered",
-    ]);
+    const report = verifyShards(SHARDS, ALL, REQUIRED_UNIT_FILES, ROOT, { "test/unit/pin-target-missing.test.ts": 2 });
+    expect(report.pins).toEqual(["test/unit/pin-target-missing.test.ts is not discovered"]);
   });
 
   test("the real pins name discovered files", () => {
     expect(Object.keys(SHARD_PINS).length).toBeGreaterThan(0);
-    expect(pinProblems(SHARD_PINS, ALL, SHARDS)).toEqual([]);
     expect(verifyShards(SHARDS).pins).toEqual([]);
   });
 });
