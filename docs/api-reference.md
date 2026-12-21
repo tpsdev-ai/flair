@@ -281,7 +281,7 @@ timestamp to the highest Memory or host-pointer record version in its snapshot.
 A replacement committed before removal with a version strictly above that pin
 survives. An unusable pin stops the attempt before staging.
 
-- HTTP 409 `delete_not_applied` covers an unusable pin, a content-only replacement above the pin or an unreadable surviving version.
+- HTTP 409 `delete_not_applied` covers an unusable pin or a content-only replacement above the pin.
 - HTTP 409 `owner_changed` indicates failed ownership confirmation for a non-admin.
 - HTTP 409 `stored_row_changed` indicates another identity mismatch, such as a changed incarnation token.
 - HTTP 500 `delete_compensation_failed` means cleanup could not be confirmed. A history entry may remain or a pointer may be missing.
@@ -289,10 +289,6 @@ survives. An unusable pin stops the attempt before staging.
 The refusal is not a lock. The per-memory write lock (#2478) remains the
 serialization boundary. An out-of-lock write at or below the pin can still
 be overwritten by a concurrent DELETE.
-
-In Harper 5.4.x, as read from `harper/resources/Table.ts`, a delete event's
-`version` is its record version. Use `localTime` for log ordering and
-`MemoryDeletionHistory.at` for deletion time.
 
 #### Client version gate (HTTP 426 `stale_flair_client`)
 
