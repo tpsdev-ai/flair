@@ -25,6 +25,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import type { AddressInfo } from "node:net";
+import { nodeBin } from "../helpers/node-runtime.js";
+import { harperShapedFronts } from "../helpers/harper-shaped-instance.js";
 import {
   HARPER_START_BUDGET_MS,
   HARPER_STOP_BUDGET_MS,
@@ -434,4 +439,142 @@ describe("the creation gate keeps two first creates from both deciding on an emp
     expect(a.body.effect).toBe("inserted");
     expect(b.body.effect).toBe("inserted");
   }, 60_000);
+});
+
+// ─── the CLI creates through the same command (flair#3489 slice 2b-i) ─────────
+//
+// `flair import` and `flair init` run the built CLI against the instance this
+// file already started. Import asks for `agentAdd` and freezes the mode the
+// server answers, so an instance that already holds principals takes the
+// ordinary create. Init always asks for bootstrap, so a non-empty roster is a
+// refusal. Both are refused when the target id's write lock is held past the
+// waiter budget, and the row is unchanged.
+
+const CLI = join(resolve("."), "dist", "cli.js");
+
+/** Run the built CLI with a throwaway HOME and no ambient Flair settings. */
+function runCli(args: string[], home: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const ambient = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)),
+  );
+  const env = { ...ambient, HOME: home, USERPROFILE: home, NO_COLOR: "1" } as Record<string, string>;
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(nodeBin({ env }), [CLI, ...args], { env, timeout: 60_000 });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });
+    child.stderr?.on("data", (d: Buffer) => { stderr += d.toString(); });
+    child.on("error", rejectRun);
+    child.on("exit", (code) => resolveRun({ code, stdout, stderr }));
+  });
+}
+
+/** Write a minimal export file for `flair import`. */
+function writeExport(dir: string, id: string): string {
+  const path = join(dir, `${id}.json`);
+  writeFileSync(path, JSON.stringify({
+    version: 1,
+    type: "agent-export",
+    exportedAt: new Date().toISOString(),
+    memories: [],
+    souls: [],
+    grants: [],
+    agent: { id, name: id, role: "agent", kind: "agent" },
+  }));
+  return path;
+}
+
+describe("the CLI creates through the server's administrator command", () => {
+  test("import creates through the command on an instance that already holds principals", async () => {
+    const h = instance();
+    const home = mkdtempSync(join(tmpdir(), "flair-3489-2bi-cli-import-"));
+    try {
+      await seedRow(h, "cli-roster-owner", {});
+      const id = "cli-import-agent-a";
+      const exportPath = writeExport(home, id);
+      const run = await runCli([
+        "import", exportPath,
+        "--url", h.httpURL, "--ops-target", h.opsURL,
+        "--admin-user", h.admin.username, "--admin-pass", h.admin.password,
+        "--keys-dir", join(home, "keys"),
+      ], home);
+      expect(run.code, run.stdout + run.stderr).toBe(0);
+      expect(run.stdout).toContain("Agent registered");
+      const row = await storedRow(h, id);
+      expect(row?.publicKey).toBeDefined();
+      expect(row?.status).toBe("active");
+    } finally {
+      await deleteRow(h, "cli-roster-owner").catch(() => undefined);
+      rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+    }
+  }, 120_000);
+
+  test("remote init always requests bootstrap, so a non-empty roster is refused with nothing written", async () => {
+    const h = instance();
+    const home = mkdtempSync(join(tmpdir(), "flair-3489-2bi-cli-init-"));
+    const id = "cli-init-refused-a";
+    try {
+      await seedRow(h, "cli-roster-owner", {});
+      const run = await runCli([
+        "init", "--force", "--target", h.httpURL, "--ops-target", h.opsURL,
+        "--agent-id", id,
+        "--admin-user", h.admin.username, "--admin-pass", h.admin.password,
+        "--keys-dir", join(home, "keys"),
+        "--no-mcp", "--skip-soul", "--skip-hook", "--skip-claude-md", "--skip-smoke",
+      ], home);
+      expect(run.code, run.stdout + run.stderr).toBe(1);
+      expect(run.stderr).toContain("bootstrap_roster_not_empty");
+      expect(existsSync(join(home, "keys", `${id}.key`))).toBe(false);
+      expect(await storedRows(h, id)).toEqual([]);
+    } finally {
+      await deleteRow(h, "cli-roster-owner").catch(() => undefined);
+      rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+    }
+  }, 120_000);
+
+  test("remote init against a server that predates the command names the upgrade and writes nothing", async () => {
+    const stub = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (req.url === "/Health") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: "ok" }));
+          return;
+        }
+        if (req.url === "/AgentAdminMutation") {
+          res.writeHead(404, { "Content-Type": "text/plain" });
+          res.end("not found");
+          return;
+        }
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("not found");
+      });
+    });
+    await new Promise<void>((ready) => stub.listen(0, "127.0.0.1", () => ready()));
+    const home = mkdtempSync(join(tmpdir(), "flair-3489-2bi-cli-old-"));
+    const id = "cli-init-old-a";
+    try {
+      const address = stub.address() as AddressInfo;
+      const fronts = harperShapedFronts();
+      try {
+        const { url, opsUrl } = await fronts.pair(`http://127.0.0.1:${address.port}`, `http://127.0.0.1:${address.port}`);
+        const run = await runCli([
+          "init", "--force", "--target", url, "--ops-target", opsUrl,
+        "--agent-id", id,
+          "--admin-user", "admin", "--admin-pass", "fixture-pass",
+          "--keys-dir", join(home, "keys"),
+          "--no-mcp", "--skip-soul", "--skip-hook", "--skip-claude-md", "--skip-smoke",
+        ], home);
+        expect(run.code, run.stdout + run.stderr).toBe(1);
+        expect(run.stderr).toContain("does not serve the AgentAdminMutation prepare command");
+        expect(existsSync(join(home, "keys", `${id}.key`))).toBe(false);
+      } finally {
+        await fronts.stopAll();
+      }
+    } finally {
+      stub.closeAllConnections();
+      await new Promise<void>((closed) => stub.close(() => closed()));
+      rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+    }
+  }, 120_000);
 });

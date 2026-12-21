@@ -78,16 +78,46 @@ afterEach(async () => {
 const frontFor = (port: number) => fronts.pair(`http://127.0.0.1:${port}`, harper.opsURL);
 
 /** Run `run` against a local REST target that answers each PUT from `reply`, through a Harper-shaped front. */
+/**
+ * The creation command's answer for a fake target: a `prepare` read, then one
+ * confirmed insert (flair#3489 slice 2b-i — import creates through it before it
+ * writes any row this file scripts).
+ */
+function creationCommandAnswer(raw: string): FakeReply {
+  const command = JSON.parse(raw) as Record<string, any>;
+  const now = new Date().toISOString();
+  if (command.op === "prepare") {
+    return {
+      status: 200,
+      body: JSON.stringify({ op: "prepare", for: command.for, id: command.id, protocol: 1, mode: "ordinary", version: null }),
+    };
+  }
+  return {
+    status: 200,
+    body: JSON.stringify({
+      op: "insertAgent", effect: "inserted", inserted_hashes: [command.id], skipped_hashes: [],
+      stored: {
+        id: command.id, name: command.id, displayName: command.id, type: "agent", kind: "agent",
+        status: "active", admin: false, defaultTrustTier: "unverified", publicKey: command.publicKey,
+        createdAt: now, updatedAt: now,
+      },
+    }),
+  };
+}
+
 async function withFakeRest(
   reply: (path: string) => FakeReply,
   run: (url: string, opsUrl: string) => Promise<RunResult>,
 ): Promise<RunResult> {
   const seen: string[] = [];
   const server = createServer((req, res) => {
-    req.resume();
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk.toString(); });
     req.on("end", () => {
       seen.push(req.url ?? "");
-      const answer = reply(req.url ?? "");
+      const answer = req.url === "/AgentAdminMutation"
+        ? creationCommandAnswer(raw)
+        : reply(req.url ?? "");
       res.writeHead(answer.status, { "Content-Type": "application/json" });
       res.end(answer.body);
     });
@@ -219,7 +249,16 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
 
     // A REST target that accepts the PUT and never answers: the write may or
     // may not have taken effect, which is the unknown outcome, not a failure.
-    const stalls = createServer((req) => { req.resume(); });
+    const stalls = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => { raw += chunk.toString(); });
+      req.on("end", () => {
+        if (req.url !== "/AgentAdminMutation") return; // the row write stalls
+        const answer = creationCommandAnswer(raw);
+        res.writeHead(answer.status, { "Content-Type": "application/json" });
+        res.end(answer.body);
+      });
+    });
     await new Promise<void>((resolve) => stalls.listen(0, "127.0.0.1", () => resolve()));
     const address = stalls.address() as AddressInfo;
     let result: RunResult;
