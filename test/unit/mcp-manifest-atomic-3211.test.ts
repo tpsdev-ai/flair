@@ -599,4 +599,37 @@ describe("MCP manifest atomic replacement", () => {
     expect(ops.deleted).toEqual(["late-grant-refuse"]);
     expect([...ops.committed]).toEqual([]);
   });
+
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: refuses a group- or world-writable final manifest directory without sticky bit (0777) on grant and revoke (#3329)", async () => {
+    const ops = await seed();
+    const unsafeDir = join(root, "unsafe-final-0777");
+    mkdirSync(unsafeDir, { mode: 0o700 });
+    chmodSync(unsafeDir, 0o777);
+    const unsafeManifest = join(unsafeDir, "mcp-clients.json");
+    writeFileSync(unsafeManifest, ops.bytes, { mode: 0o600 });
+
+    let calls = 0;
+    const noFetch = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
+    await expect(
+      grantMcpClient({ ...params("unsafe-final-grant"), manifestPath: unsafeManifest }, { fetchImpl: noFetch }),
+    ).rejects.toThrow(unsafeDir);
+    await expect(
+      revokeMcpClient({ ...params("earlier-a"), manifestPath: unsafeManifest }, { fetchImpl: noFetch }),
+    ).rejects.toThrow(unsafeDir);
+    expect(calls).toBe(0);
+    expect(existsSync(join(keysDir, "earlier-a.key"))).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: accepts a sticky world-writable final manifest directory (01777) on grant and revoke (#3329)", async () => {
+    const ops = operations();
+    const stickyDir = join(root, "sticky-final-1777");
+    mkdirSync(stickyDir, { mode: 0o700 });
+    chmodSync(stickyDir, 0o1777);
+    const stickyManifest = join(stickyDir, "mcp-clients.json");
+
+    await grantMcpClient({ ...params("sticky-final-client"), manifestPath: stickyManifest }, { fetchImpl: ops.fetchImpl });
+    expect(readMcpClientManifest(stickyManifest).map((e) => e.name)).toEqual(["sticky-final-client"]);
+    await revokeMcpClient({ ...params("sticky-final-client"), manifestPath: stickyManifest }, { fetchImpl: ops.fetchImpl });
+    expect(readMcpClientManifest(stickyManifest)).toEqual([]);
+  });
 });
