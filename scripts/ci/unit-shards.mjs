@@ -9,8 +9,24 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const ROOT_UNIT_DIR = join(ROOT, "test", "unit");
 export const ROOT_TEST_DIR = join(ROOT, "test");
 
-/** The number of shards the lane splits the root unit step into. */
-export const SHARDS = 4;
+/**
+ * The number of shards the lane splits the root unit step into. Six, so each of
+ * the lane's three shards carries two root shards (flair#3492): four root shards
+ * measured 186-411 s on main on 2026-12-20, and the whole unit lane was near its
+ * time budget.
+ */
+export const SHARDS = 6;
+
+/**
+ * Measured slow root unit files, pinned to a shard so the hash assignment cannot
+ * put both in one. `deploy-discovery-2283` measured about 120 s and
+ * `wait-for-harper` about 113 s on main on 2026-12-20 (flair#3492). Pins apply
+ * only at the default root shard count of six. Other root counts use hash assignment.
+ */
+export const SHARD_PINS = Object.freeze({
+  "test/unit/deploy-discovery-2283.test.ts": 2,
+  "test/unit/wait-for-harper.test.ts": 6,
+});
 
 /**
  * Root unit files every selection must carry: the current-policy, census,
@@ -46,7 +62,10 @@ export function assignShards(files, shards) {
   }
   const buckets = Array.from({ length: shards }, () => []);
   for (const file of files) {
-    const index = createHash("sha256").update(file).digest().readUInt32BE(0) % shards;
+    const pin = shards === SHARDS ? SHARD_PINS[file] : undefined;
+    const index = pin === undefined
+      ? createHash("sha256").update(file).digest().readUInt32BE(0) % shards
+      : pin - 1;
     buckets[index].push(file);
   }
   return buckets.map((b) => b.sort());
