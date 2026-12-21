@@ -10,12 +10,12 @@ import { ensureCliBuild } from "../helpers/build-cli-once.ts";
 const CLI = pathToFileURL(join(import.meta.dir, "../../src/cli.ts")).href;
 
 /** `flair init --target <hub> --remote --agent-id` against an in-memory ops API. */
-function runRemoteInit(home: string, options: { target?: string; observeFirstWrite?: string; umaskZero?: boolean; operatorAgentRow?: boolean; stage?: string; failure?: string } = {}) {
+function runRemoteInit(home: string, options: { target?: string; opsTarget?: string; guard?: "foreign" | "proxy" | "matching"; replay?: string[]; observeFirstWrite?: string; umaskZero?: boolean; operatorAgentRow?: boolean; stage?: string; failure?: string } = {}) {
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(FLAIR_|HARPER_|HDB_|FABRIC_|TPS_TEST_ROOT$|ROOTPATH$)/.test(key),
   ));
   Object.assign(env, { HOME: home, USERPROFILE: home, NO_COLOR: "1" });
-  const args = ["init", "--target", options.target ?? "https://hub.invalid:9926", "--ops-target", "https://hub.invalid:9925",
+  const args = options.replay ?? ["init", "--target", options.target ?? "https://hub.invalid:9926", "--ops-target", options.opsTarget ?? "https://hub.invalid:9925",
     "--remote", "--force", "--admin-pass", "fixture-admin-pass", "--agent-id", "hub-first",
     "--keys-dir", join(home, "keys"), "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"];
   const script = `
@@ -29,17 +29,33 @@ function runRemoteInit(home: string, options: { target?: string; observeFirstWri
     const operatorAgentRow = ${JSON.stringify(options.operatorAgentRow ?? false)};
     const stage = ${JSON.stringify(options.stage ?? "")};
     const failure = ${JSON.stringify(options.failure ?? "")};
+    const guard = ${JSON.stringify(options.guard)};
+    if (guard) {
+      const { resetCommandInstanceGuards } = await import(${JSON.stringify(new URL("../../src/lib/guarded-instance-fetch.ts", import.meta.url).href)});
+      const { foreignLoopbackIo, provableLoopbackIo } = await import(${JSON.stringify(new URL("../helpers/simulated-instance-guard.ts", import.meta.url).href)});
+      resetCommandInstanceGuards({
+        io: guard === "foreign" ? foreignLoopbackIo() : provableLoopbackIo(),
+        env: guard === "proxy" ? { HTTP_PROXY: "http://proxy.invalid" } : {},
+      });
+      const { setInstancePairOsReadsForTests } = await import(${JSON.stringify(new URL("../../src/lib/local-instance-pair.ts", import.meta.url).href)});
+      setInstancePairOsReadsForTests({
+        listeners: () => ({ kind: "listeners", pids: [4242] }),
+        birth: () => ({ kind: "birth", id: "pid-4242" }),
+        commandLine: () => "/usr/bin/node node_modules/harper/dist/bin/harper.js",
+      });
+    }
     const rows = new Map();
     let instances = [];
     const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
     globalThis.fetch = async (input, init) => {
       const url = new URL(String(input));
       if (new Headers(init?.headers).has("Authorization")) appendFileSync(log + ".auth", "1");
-      if (!init?.body) appendFileSync(log, JSON.stringify({ path: url.pathname, method: init?.method ?? "GET" }) + "\\n");
+      if (!init?.body) appendFileSync(log, JSON.stringify({ path: url.pathname, method: init?.method ?? "GET", redirect: init?.redirect }) + "\\n");
       if (init && typeof init.body === "string" && init.body.startsWith("{")) {
         const body = JSON.parse(init.body);
-        appendFileSync(log, JSON.stringify({ ...body, path: url.pathname, method: init.method }) + "\\n");
+        appendFileSync(log, JSON.stringify({ ...body, path: url.pathname, url: url.href, method: init.method, redirect: init.redirect }) + "\\n");
         if (url.pathname === "/AgentAdminMutation" && init.method === "POST") {
+          if (body.op === "recheck") return json({ op: body.op, stored: { id: body.id }, fence_cleared: false });
           if (body.op === stage) {
             if (failure === "lost") throw new Error("connection lost");
             if (failure === "busy") return json({ error: "agent_busy" }, 503);
@@ -57,6 +73,7 @@ function runRemoteInit(home: string, options: { target?: string; observeFirstWri
         }
         if (init.method === "PUT") { rows.set(url.pathname, { id: decodeURIComponent(url.pathname.split("/").pop()), ...body }); return json({}); }
         if (body.operation) {
+          if (body.operation === "get_configuration") return json({ http: { port: 29926 }, operationsApi: { network: { port: 29925 } } });
           if (body.operation === "sql") return json(instances);
           if (body.operation === "insert" && body.table === "Instance") { instances = [...instances, ...body.records]; return json({ inserted_hashes: [] }); }
           return json({});
@@ -78,18 +95,67 @@ function runRemoteInit(home: string, options: { target?: string; observeFirstWri
 }
 
 describe("flair init --remote hub registration (flair#2433)", () => {
-  for (const [target, message] of [
+  const local = { target: "http://127.0.0.1:29926", opsTarget: "http://127.0.0.1:29925" };
+  for (const [target, message, opsTarget] of [
     ["http://hub.invalid:9926", "is not a loopback address and does not use https"],
     ["https://hub.invalid:9926/space", "without a path prefix"],
+    ["http://[::1]:29926", "local recovery requires 127.0.0.1", "http://[::1]:29925"],
+    ["http://127.0.0.2:29926", "local recovery requires 127.0.0.1", local.opsTarget],
+    [local.target, "local recovery requires 127.0.0.1", "http://[::1]:29925"],
   ]) {
     test(`remote init refuses ${target} before authentication`, () => {
       const home = tempDir("irh-refused-");
-      const result = runRemoteInit(home, { target });
+      const result = runRemoteInit(home, { target, opsTarget });
       expect(result.status, result.stdout + result.stderr).toBe(1);
       expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(false);
       expect(existsSync(join(home, "ops.jsonl"))).toBe(false);
       expect(existsSync(join(home, "keys", "hub-first.key"))).toBe(false);
       expect(result.stderr).toContain(message);
+    }, 60_000);
+  }
+
+  for (const guard of ["foreign", "proxy"] as const) {
+    test(`remote init refuses the ${guard} case before authenticated skill requests`, () => {
+      const home = tempDir("irh-guard-");
+      const result = runRemoteInit(home, { ...local, guard });
+      const out = result.stdout + result.stderr;
+      expect(result.status, out).toBe(1);
+      expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(false);
+      expect(existsSync(join(home, "keys", "hub-first.key"))).toBe(false);
+      expect(out).not.toContain("Remote Flair initialized");
+      expect(out).not.toContain("Flair hub deployed");
+      expect(out).toContain(guard === "foreign" ? "unproven_local_instance" : "HTTP_PROXY");
+    }, 60_000);
+  }
+
+  test("remote init guards skill reads and writes on a matching listener pair", () => {
+    const home = tempDir("irh-match-");
+    const result = runRemoteInit(home, { ...local, guard: "matching" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("Remote Flair initialized");
+    const calls = readFileSync(join(home, "ops.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const skill = calls.filter(c => /^\/(Memory|Agent|OrgSkillAssignment)\//.test(c.path));
+    expect(skill.some(c => c.method === "GET")).toBe(true);
+    expect(skill.some(c => c.method === "PUT")).toBe(true);
+    for (const call of skill) expect(call.redirect).toBe("error");
+  }, 60_000);
+
+  for (const stage of ["prepare", "insertAgent"]) {
+    test(`remote init replays local recovery after a lost ${stage} answer`, () => {
+      const home = tempDir("irh-replay-");
+      const result = runRemoteInit(home, { ...local, guard: "matching", stage, failure: "lost" });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      const hint = result.stderr.match(/env -u FLAIR_URL flair (principal recheck [^\n]+)/)?.[1];
+      expect(hint).toContain("-- hub-first");
+      const replay = hint!.replace("'<password>'", "fixture-admin-pass").split(" ");
+      const retried = runRemoteInit(home, { guard: "matching", replay });
+      expect(retried.status, retried.stdout + retried.stderr).toBe(0);
+      const calls = readFileSync(join(home, "ops.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(calls.slice(-3).map(c => [c.method, c.url, c.op ?? c.operation])).toEqual([
+        ["POST", local.target + "/AgentAdminMutation", stage],
+        ["POST", local.opsTarget + "/", "get_configuration"],
+        ["POST", local.target + "/AgentAdminMutation", "recheck"],
+      ]);
     }, 60_000);
   }
 

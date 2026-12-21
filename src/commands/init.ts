@@ -11,7 +11,7 @@ import { applyOrReportClaudeMdBootstrap } from "../doctor-client.js";
 import { applyOrRepinSessionStartHook } from "../lib/owned-pins.js";
 import { hookSettingsPath } from "../hook-install.js";
 import { ClientId, claudeCodeMcpEntry, detectClients, parseClientList, renderWiringSummary, wireAntigravity, wireClaudeCodeJson, wireCodex, wireCursor, wireGemini, wirePi } from "../install/clients.js";
-import { DEFAULT_ADMIN_USER, envAdminPass, ApiRequestOutcomeUnknown, addAdminPassOptions, adminPassSource, authFetch, defaultAdminPassPath, defaultKeysDir, readAdminPassFileSecure, recordProvisionedAdminPass, resolveAdminUser } from "../lib/auth-resolve.js";
+import { DEFAULT_ADMIN_USER, envAdminPass, ApiRequestOutcomeUnknown, addAdminPassOptions, adminPassSource, authFetch, credentialFetch, defaultAdminPassPath, defaultKeysDir, readAdminPassFileSecure, recordProvisionedAdminPass, resolveAdminUser } from "../lib/auth-resolve.js";
 import {
   INIT_RESET_ADMIN_PASS_COMMAND,
   detectPersistedAdminUser,
@@ -21,6 +21,7 @@ import {
   resolveInitAdminPasswordSource,
 } from "../lib/init-admin-pass.js";
 import {
+  checkCreationDestination,
   insertAgentViaAdminMutation,
   prepareAgentCreation,
   printCreationUnconfirmed,
@@ -301,11 +302,12 @@ function seedFederationInstanceViaOpsApi(...args: any[]): any {
  * what failed and how to fix it, and FAILS this run: init never reports success
  * after a seed it could not complete.
  */
-async function seedUsingFlairSkillViaRest(baseUrl: string, adminUser: string, adminPass: string): Promise<void> {
+async function seedUsingFlairSkillViaRest(baseUrl: string, adminUser: string, adminPass: string, fetchImpl?: typeof fetch): Promise<void> {
   const outcome = await seedUsingFlairSkill({
     baseUrl,
     user: adminUser,
     pass: adminPass,
+    fetchImpl,
     notify: (line) => console.log(line),
   });
   if (outcome.kind === "refused") {
@@ -321,8 +323,8 @@ async function seedUsingFlairSkillViaRest(baseUrl: string, adminUser: string, ad
  * `finishRemoteInit`. Fabric deployment and administrator provisioning may
  * already have occurred; a later seed refusal can follow those writes.
  */
-async function preflightUsingFlairSkillViaRest(baseUrl: string, adminUser: string, adminPass: string): Promise<void> {
-  const outcome = await checkUsingFlairSkill({ baseUrl, user: adminUser, pass: adminPass });
+async function preflightUsingFlairSkillViaRest(baseUrl: string, adminUser: string, adminPass: string, fetchImpl?: typeof fetch): Promise<void> {
+  const outcome = await checkUsingFlairSkill({ baseUrl, user: adminUser, pass: adminPass, fetchImpl });
   if (outcome.kind === "refused") {
     console.error(`Error: the using-flair skill seed was refused — ${outcome.message}`);
     process.exit(1);
@@ -604,22 +606,15 @@ export async function finishRemoteInit(
   const role = remote ? "hub" : undefined;
 
   const creationTarget = { httpUrl: baseUrl, opsUrl, adminUser, adminPass };
+  let skillFetch: typeof fetch | undefined;
   if (agentId && !provisioningLeg) {
-    const decision = decideCredentialDestination(adminPassSource(adminPass), creationTarget);
-    if (decision.kind === "refused") {
-      const { destination, actor, state, remedy } = decision;
-      printCreationNotSent("preparation", new InstanceGuardRefusal("credential_destination_refused", destination, actor, state, remedy).message);
-      process.exit(1);
-    }
-    if (new URL(baseUrl).pathname !== "/") {
-      console.error("Error: init requires a served origin without a path prefix.");
-      process.exit(1);
-    }
+    checkCreationDestination(creationTarget);
+    skillFetch = credentialFetch(adminPassSource(adminPass), { baseUrl, opsUrl }) as typeof fetch;
   }
 
   // flair#3126 — run the seed's checks before this function's role, user and
   // Agent writes.
-  await preflightUsingFlairSkillViaRest(baseUrl, adminUser, adminPass);
+  await preflightUsingFlairSkillViaRest(baseUrl, adminUser, adminPass, skillFetch);
 
   // flair#2084 — record the label adminPassSource selects for this password
   // when neither --admin-pass nor --admin-pass-file gave it: the administrator
@@ -801,7 +796,7 @@ export async function finishRemoteInit(
 
   // flair#2141 S2 — seed the org-wide using-flair skill on the remote
   // instance, as the operator. Idempotent; a refusal fails this run.
-  await seedUsingFlairSkillViaRest(baseUrl, adminUser, adminPass);
+  await seedUsingFlairSkillViaRest(baseUrl, adminUser, adminPass, skillFetch);
 
   // Verify connectivity
   if (provisioningLeg) {

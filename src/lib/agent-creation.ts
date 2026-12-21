@@ -1,3 +1,5 @@
+import { adminPassSource, boundServerText } from "./auth-resolve.js";
+import { decideCredentialDestination, InstanceGuardRefusal } from "./guarded-instance-fetch.js";
 import {
   isServerRefusalCode,
   postAgentAdminMutation,
@@ -19,6 +21,23 @@ export interface AgentCreationTarget {
   readonly opsUrl: string;
   readonly adminUser: string;
   readonly adminPass: string;
+}
+
+export function checkCreationDestination(target: AgentCreationTarget): void {
+  const decision = decideCredentialDestination(adminPassSource(target.adminPass), target);
+  if (decision.kind === "refused") {
+    const { destination, actor, state, remedy } = decision;
+    printCreationNotSent("preparation", new InstanceGuardRefusal("credential_destination_refused", destination, actor, state, remedy).message);
+    process.exit(1);
+  }
+  if (new URL(target.httpUrl).pathname !== "/") {
+    console.error("Error: agent creation requires a served origin without a path prefix.");
+    process.exit(1);
+  }
+  if (decision.kind === "prove-local" && (decision.http.address !== "127.0.0.1" || decision.ops.address !== "127.0.0.1")) {
+    console.error("Error: local recovery requires 127.0.0.1 for both HTTP and operations.");
+    process.exit(1);
+  }
 }
 
 export function observedAnswer(result: AgentAdminMutationPostResult): string {
@@ -131,6 +150,9 @@ export async function addPrincipalViaAdminMutation(
 ): Promise<AgentCreationOutcome> {
   const command: Extract<AgentAdminMutationCommand, { op: "addPrincipal" }> = { op: "addPrincipal", ...principal };
   const result = await postAgentAdminMutation({ ...target, command });
+  if (result.kind === "transport_error") {
+    return { kind: "unconfirmed", observed: `transport error (${boundServerText(result.reason)})` };
+  }
   if (result.kind !== "ok") return creationFailure(result, command.op);
   const verdict = verifyAgentAdminMutationBody(result.body, command);
   if (!verdict.ok) return { kind: "unconfirmed", observed: "a malformed success answer" };

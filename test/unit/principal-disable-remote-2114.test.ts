@@ -135,16 +135,18 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
   }
 
   for (const verb of ["enable", "disable", "recheck"]) {
-    test(`${verb}: malformed HTTPS prefix refuses before sending`, async () => {
-      const result = await invoke([verb, "alice", "--instance", "https:/flair.example:19926", "--admin-pass", "pass"], () =>
-        verb === "recheck"
-          ? Response.json({ op: "recheck", stored: { id: "alice" }, fence_cleared: false })
-          : okBody("alice", verb === "enable" ? "active" : "deactivated"));
-      expect(result.code).toBe(1);
-      expect(result.calls).toHaveLength(0);
-      expect(result.logs).toBe("");
-      expect(result.errors).toContain("invalid --instance target");
-    });
+    for (const target of ["http:/flair.example:19926", "https:/flair.example:19926"]) {
+      test(`${verb}: malformed prefix in ${target} refuses before sending`, async () => {
+        const result = await invoke([verb, "alice", "--instance", target, "--admin-pass", "pass"], () =>
+          verb === "recheck"
+            ? Response.json({ op: "recheck", stored: { id: "alice" }, fence_cleared: false })
+            : okBody("alice", verb === "enable" ? "active" : "deactivated"));
+        expect(result.code).toBe(1);
+        expect(result.calls).toHaveLength(0);
+        expect(result.logs).toBe("");
+        expect(result.errors).toContain("invalid --instance target");
+      });
+    }
   }
 
   test("disable accepts a scheme-less host with or without a port", async () => {
@@ -265,6 +267,14 @@ describe("disable's fallback after an untyped 404/405 (R3, B4, B12)", () => {
       expect(call.init.redirect, "each operations request refuses to follow a redirect").toBe("manual");
       expect(call.init.signal, "each operations request carries an AbortSignal").toBeInstanceOf(AbortSignal);
     }
+  });
+
+  test("a fragment does not change the command or fallback destinations", async () => {
+    const result = await invoke(["disable", "alice", "--instance", `${REMOTE_INSTANCE}/#anchor`, "--admin-pass", "pass"], legacyAnswer());
+    expect(result.code).toBe(0);
+    expect(warningCount(result.errors)).toBe(1);
+    expect(result.calls.map((call) => call.url)).toEqual([REMOTE_POST, REMOTE_OPS, REMOTE_OPS, REMOTE_OPS]);
+    expect(result.calls.slice(1).map((call) => call.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
   });
 
   test("an untyped 405 confirms deactivation after four requests", async () => {

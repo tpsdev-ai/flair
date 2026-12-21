@@ -19,14 +19,17 @@ import {
 } from "../lib/auth-resolve.js";
 import {
   endCommandOnRefusal,
+  instanceOpsFetcher,
   instanceTerminalRestRequest,
   type InstanceCredential,
   type InstanceEndpoints,
 } from "../lib/instance-credential-send.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
+import { readStoredAgentRow } from "../lib/agent-home.js";
 import { describeAgentKind } from "../lib/principal-kind.js";
 import {
+  checkCreationDestination,
   insertAgentViaAdminMutation,
   prepareAgentCreation,
   printCreationUnconfirmed,
@@ -197,8 +200,13 @@ addAdminPassOptions(
     const baseUrl: string = opts.url ?? `http://127.0.0.1:${resolveHttpPort(opts)}`;
     const opsPort = resolveOpsPort(opts);
     // Pair the operations endpoint with the import destination (#514).
-    const seedOpsTarget: number | string =
-      resolveEffectiveOpsUrl({ target: opts.url, opsTarget: opts.opsTarget }) ?? opsPort;
+    let seedOpsTarget: number | string;
+    try {
+      seedOpsTarget = resolveEffectiveOpsUrl({ target: opts.url, opsTarget: opts.opsTarget }) ?? opsPort;
+    } catch {
+      console.error("Error: invalid import URL.");
+      process.exit(1);
+    }
     const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
     if (!adminPass) { console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required"); process.exit(1); }
 
@@ -263,15 +271,7 @@ addAdminPassOptions(
     } satisfies InstanceCredential;
     const creationTarget = { ...endpoints, adminUser: credential.user, adminPass };
 
-    const served = new URL(baseUrl);
-    if (served.pathname !== "/") {
-      console.error("Error: import requires a served origin without a path prefix.");
-      process.exit(1);
-    }
-    if (served.hostname === "[::1]") {
-      console.error("Error: import requires IPv4 loopback for local recovery.");
-      process.exit(1);
-    }
+    checkCreationDestination(creationTarget);
 
     // Freeze the answered mode before preparing a new key.
     const prepared = await prepareAgentCreation(creationTarget, agentId, "agentAdd");
@@ -333,10 +333,16 @@ addAdminPassOptions(
     // Restore Soul and Memory rows after confirmed creation.
     const created = await insertAgentViaAdminMutation(creationTarget, agentId, createMode, pubKeyB64url);
     if (created.kind === "refused") {
-      console.error(
-        `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}). ` +
-          `${keyFile.created ? "New" : "Existing"} private key retained at ${privPath}.`,
-      );
+      let reason = `the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).`;
+      if (created.status === 409 && created.code === "agent_already_exists") {
+        const stored = await readStoredAgentRow({
+          opsUrl: endpoints.opsUrl, id: agentId, fetchImpl: instanceOpsFetcher(endpoints, credential) as typeof fetch,
+        });
+        if (stored.state === "found" && stored.kindRefusal !== null) {
+          reason = `agent '${agentId}' already exists with a stored kind that may not act (${stored.kindRefusal}), so the seed was refused.`;
+        }
+      }
+      console.error(`Error: ${reason} ${keyFile.created ? "New" : "Existing"} private key retained at ${privPath}.`);
       process.exit(1);
     }
     if (created.kind !== "inserted") {
