@@ -54,11 +54,19 @@ const ROSTER: { ghsa: string; package: string; bunCopies: { key: string; version
   { ghsa: "GHSA-hqr4-qq8f-hg3x", package: "stream-json", bunCopies: STREAM_JSON },
   { ghsa: "GHSA-3g3m-2fjr-6pw4", package: "glob", bunCopies: GLOB },
   { ghsa: "GHSA-qxr8-q827-836c", package: "glob", bunCopies: GLOB },
-  { ghsa: "GHSA-c6wh-w8c3-cv3g", package: "glob", bunCopies: GLOB },
   { ghsa: "GHSA-g3hv-75wg-m249", package: "minimatch", bunCopies: MINIMATCH },
   { ghsa: "GHSA-c859-jr93-m5j4", package: "minimatch", bunCopies: MINIMATCH },
   ...TAR_GHSAS.map((ghsa) => ({ ghsa, package: "tar", bunCopies: TAR })),
   { ghsa: "GHSA-mrhx-c7xc-m3w5", package: "zod", bunCopies: ZOD },
+];
+/**
+ * Advisories the pinned observation still reports, whose allowlist entries were retired
+ * after the advisory was edited to exclude the copies this lockfile resolves. The replay
+ * drops them from the observation for the roster cases, and pins that the gate refuses
+ * them as unlisted against the observation as captured.
+ */
+const RETIRED = [
+  { ghsa: "GHSA-c6wh-w8c3-cv3g", package: "glob" },
 ];
 const sortedCopies = (copies: { key: string; version: string }[]) =>
   [...copies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -77,15 +85,24 @@ const OBSERVED = new Map<string, { severity: string; vulnerableVersions: string 
 );
 
 /** Runs the real gate on the committed lock observation, with `bun` replaying the captured stdout and exit status 1. */
-function replay(entries: object[]) {
+function replay(entries: object[], opts: { dropRetired?: boolean } = {}) {
   return runGate({
     entries,
     lock: LOCK,
     today: REPLAY_DAY,
     historyDate: `${REPLAY_DAY}T12:00:00Z`,
     after: (root) => {
-      copyFileSync(STDOUT_PATH, join(root, "bun-audit-stdout.json"));
-      writeFileSync(join(root, "bin/bun"), `#!/bin/sh\ncat '${join(root, "bun-audit-stdout.json")}'\nexit 1\n`);
+      const target = join(root, "bun-audit-stdout.json");
+      if (opts.dropRetired) {
+        const observed = JSON.parse(readFileSync(STDOUT_PATH, "utf8")) as Record<string, { url?: string }[]>;
+        for (const pkg of Object.keys(observed)) {
+          observed[pkg] = observed[pkg]!.filter((a) => !RETIRED.some((r) => a.url?.includes(r.ghsa)));
+        }
+        writeFileSync(target, JSON.stringify(observed));
+      } else {
+        copyFileSync(STDOUT_PATH, target);
+      }
+      writeFileSync(join(root, "bin/bun"), `#!/bin/sh\ncat '${target}'\nexit 1\n`);
       chmodSync(join(root, "bin/bun"), 0o755);
     },
   });
@@ -104,13 +121,13 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     expect(CAPTURE.audit).toEqual({ status: 1, stderr: "" });
   });
 
-  it("C01 the roster has 33 records, each with source bun", () => {
-    expect(ROSTER.length).toBe(33);
-    expect(new Set(ROSTER.map(identity)).size).toBe(33);
+  it("C01 the roster has 32 records, each with source bun", () => {
+    expect(ROSTER.length).toBe(32);
+    expect(new Set(ROSTER.map(identity)).size).toBe(32);
   });
 
-  it("C01 the observation reports exactly the roster's advisories, with the captured severities and ranges", () => {
-    expect([...OBSERVED.keys()].sort()).toEqual(ROSTER.map(identity).sort());
+  it("C01 the observation reports exactly the roster's advisories plus the retired ones, with the captured severities and ranges", () => {
+    expect([...OBSERVED.keys()].sort()).toEqual([...ROSTER, ...RETIRED].map(identity).sort());
     const recorded = CAPTURE.advisories.map((a: any) => [identity(a), a.severity, a.range]);
     const observed = [...OBSERVED].map(([id, a]) => [id, a.severity, a.vulnerableVersions]);
     expect(recorded).toEqual(observed);
@@ -132,20 +149,31 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
   });
 
   it("C01 the real gate admits every roster record against the replayed observation", () => {
-    const res = replay(ENTRIES);
+    const res = replay(ENTRIES, { dropRetired: true });
     console.log("[C01] replay", res.status, summary(res));
     expect(res.status).toBe(0);
-    expect(res.stdout).toContain("  advisories reported: 33 (23 high, 10 moderate)\n");
-    expect(res.stdout).toContain("  allowlisted (justified + dated):  33\n");
+    expect(res.stdout).toContain("  advisories reported: 32 (23 high, 9 moderate)\n");
+    expect(res.stdout).toContain("  allowlisted (justified + dated):  32\n");
     for (const record of ROSTER) expect(res.stdout).toContain(`    - ${record.ghsa}  ${record.package.padEnd(30)} `);
     expect(res.stdout).toContain("PASS —");
+  }, CASE_MS);
+
+  it("C01 the retired advisory is unlisted against the observation as captured, and no entry is stale", () => {
+    expect(ALLOWLIST.entries.filter((e: any) => RETIRED.some((r) => r.ghsa === e.ghsa))).toEqual([]);
+    const res = replay(ENTRIES);
+    expect(res.status).toBe(1);
+    for (const record of RETIRED) {
+      expect(res.stdout).toContain(`${record.ghsa} in ${record.package} (<=14.0.5) is NOT allowlisted.`);
+    }
+    expect(res.stdout).toContain("  1 problem(s) block this build:");
+    expect(res.stdout).not.toContain("STALE");
   }, CASE_MS);
 });
 
 describe("C02 committed_binding_fields_are_mutation_sensitive", () => {
   /** Runs the gate with `mutate` applied to every roster record's entry; returns its stdout. */
   function mutated(mutate: (entry: any, record: (typeof ROSTER)[number], i: number) => any) {
-    const res = replay(ENTRIES.map((entry, i) => mutate(structuredClone(entry), ROSTER[i]!, i)));
+    const res = replay(ENTRIES.map((entry, i) => mutate(structuredClone(entry), ROSTER[i]!, i)), { dropRetired: true });
     expect(res.status).toBe(1);
     expect(res.stdout).not.toContain("PASS —");
     return res.stdout;
