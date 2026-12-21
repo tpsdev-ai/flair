@@ -23,18 +23,21 @@
 import { endCommandOnRefusal, instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { Command } from "commander";
 import nacl from "tweetnacl";
-import { writeFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import * as render from "../render.js";
 import { defaultKeysDir, adminPassSource,
   resolveLocalAdminPass,
   resolveAdminUser,
   addAdminPassOptions,
+  boundServerText,
 } from "../lib/auth-resolve.js";
-import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
+import { createAgentKeyFile, ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
+import { keyFingerprint } from "../lib/agent-key-register.js";
 import { resolveOpsUrl } from "../lib/mcp-enable.js";
 import { planAgentHomeWrite, readStoredAgentRow, resolveTargetInstanceId, type StoredAgentHomeRead } from "../lib/agent-home.js";
 import { type RecoveryHint, recheckCommandFor, addPrincipalViaAdminMutation, prepareAgentCreation, printCreationNotSent, printCreationUnconfirmed, printServerUpgradeRequired } from "../lib/agent-creation.js";
+import { escapeTerminalText } from "../lib/terminal-text.js";
 import { redactUrl } from "./federation.js";
 import { proveLocalInstancePair } from "../lib/local-instance-pair.js";
 import {
@@ -85,6 +88,37 @@ const resolveAgentHomeTarget = (opts: { port?: string | number; opsPort?: string
   cli.resolveAgentHomeTarget(opts);
 
 const PRINCIPAL_OPS_TIMEOUT_MS = 10_000;
+
+function errnoCode(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException).code;
+}
+
+/**
+ * flair#3452 — Escape a path for display in the key-file notice. The path itself
+ * is printed in full.
+ */
+export function escapePathForMessage(path: string): string {
+  return escapeTerminalText(path.replace(/\\/g, "\\\\").replace(/`/g, "\\`"));
+}
+
+/** Print the final diagnostic and wait for queued stderr output before exiting. */
+async function failWithDiagnostic(message: string): Promise<never> {
+  console.error(message);
+  await new Promise<void>((done) => process.stderr.write("", () => done()));
+  process.exit(1);
+}
+
+/** Only claim files this run published. An unconfirmed command may have registered the key. */
+function freshKeyFilesNotice(privatePath: string, publicPath: string, fingerprint: string, uncertain: boolean): string {
+  const outcome = uncertain ? "The registration outcome is uncertain" : "This run did not register the public key";
+  return (
+    `This run created \`${escapePathForMessage(privatePath)}\` and \`${escapePathForMessage(publicPath)}\`. ` +
+    `${outcome} (fingerprint \`${fingerprint}\`). ` +
+    `Another command may have registered it. A later run can reuse it.\n` +
+    `Before removing these files, stop competing key operations. Verify that both files still match this fingerprint ` +
+    `and that no instance uses the key or has a registration pending. Remove only that verified pair. If unsure, keep both.`
+  );
+}
 
 /** The four operator verbs a command reports under. */
 type Verb = "enable" | "disable" | "promote" | "recheck";
@@ -448,14 +482,12 @@ export function register(program: Command): void {
       // flair#2359 — the ONE shared agent-ID rule, before any key file is
       // written or any insert is attempted.
       if (!isValidAgentId(id)) {
-        console.error(`Error: ${invalidAgentIdMessage(id)}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${invalidAgentIdMessage(id)}`);
       }
       // flair#2084 — the kind is "agent" or "human", checked before any key
       // file is written or any insert is attempted.
       if (!isActingPrincipalKind(opts.kind ?? "agent")) {
-        console.error(`Error: ${invalidAgentKindMessage(opts.kind)}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${invalidAgentKindMessage(opts.kind)}`);
       }
       // Keep preflight and mutation paired (#2474). A match on just one
       // side of the configured pair is a conflict.
@@ -463,8 +495,7 @@ export function register(program: Command): void {
       try {
         target = resolveAgentHomeTarget(opts);
       } catch (err: any) {
-        console.error(`Error: ${err.message}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${err.message}`);
       }
       const opsPort = target.opsPort;
       const keysDir: string = opts.keysDir ?? defaultKeysDir();
@@ -479,16 +510,14 @@ export function register(program: Command): void {
       try {
         adminPass = resolveLocalAdminPass(opts.adminPass);
       } catch (err: any) {
-        console.error(`Error: ${err.message}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${err.message}`);
       }
 
       if (!adminPass) {
-        console.error(
+        return failWithDiagnostic(
           "Error: --admin-pass or FLAIR_ADMIN_PASS required (or ensure ~/.flair/admin-pass exists, " +
           "created by `flair init`)"
         );
-        process.exit(1);
       }
 
       // flair#3452 — the stored row is read and classified BEFORE any key file
@@ -506,20 +535,17 @@ export function register(program: Command): void {
       const home = await resolveTargetInstanceId({ opsUrl, fetchImpl });
       const storedRow = await readStoredAgentRow({ opsUrl, fetchImpl, id });
       if (storedRow.state === "unreadable") {
-        console.error(`Error: could not read agent '${id}' before writing it (${storedRow.reason}); no key or row was written.`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: could not read agent '${id}' before writing it (${boundServerText(storedRow.reason)}); no key or row was written.`);
       }
       if (storedRow.state === "found" && storedRow.kindRefusal !== null) {
-        console.error(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); no key or row was written.`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); no key or row was written.`);
       }
       const existingHome: StoredAgentHomeRead = storedRow.state === "absent"
         ? { state: "absent" }
         : { state: "found", home: typeof storedRow.row.originatorInstanceId === "string" && storedRow.row.originatorInstanceId.length > 0 ? storedRow.row.originatorInstanceId : null };
       const homePlan = planAgentHomeWrite(existingHome, home, id);
       if (homePlan.refuse) {
-        console.error(`Error: ${homePlan.message}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${boundServerText(homePlan.message)}`);
       }
 
       // flair#3489 slice 2b-i — probe the server's administrator command before
@@ -548,24 +574,49 @@ export function register(program: Command): void {
       const privPath = privKeyPath(id, keysDir);
       const pubPath = pubKeyPath(id, keysDir);
       let pubKeyB64url: string;
+      let keyCreated = false;
+      let createdKeyFingerprint = "";
 
       try {
         ensureAgentKeysDir(keysDir);
         const keyFile = readOrCreateAgentKey(privPath, () => {
+          // Check the public path before generating a seed (lstat: a symlink or
+          // a directory at that path is occupied too).
+          let occupied = true;
+          try {
+            lstatSync(pubPath);
+          } catch (err) {
+            if (errnoCode(err) !== "ENOENT") throw err;
+            occupied = false;
+          }
+          if (occupied) {
+            throw new Error(`public key file ${escapePathForMessage(pubPath)} already exists; refusing to replace it`);
+          }
           const kp = nacl.sign.keyPair();
           return Buffer.from(kp.secretKey.slice(0, 32));
         });
+        keyCreated = keyFile.created;
         const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
         pubKeyB64url = b64url(kp.publicKey);
         if (keyFile.created) {
-          writeFileSync(pubPath, Buffer.from(kp.publicKey));
+          try {
+            // Publish the public file exclusively: a bare writeFileSync here
+            // would replace an occupant.
+            createAgentKeyFile(pubPath, Buffer.from(kp.publicKey));
+          } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : String(err);
+            return failWithDiagnostic(
+              `Error: ${message} This run created the private key file \`${escapePathForMessage(privPath)}\`; ` +
+                `no creation request was sent, and this command did not remove it.`,
+            );
+          }
+          createdKeyFingerprint = await keyFingerprint(pubKeyB64url);
           console.log(`Keypair written: ${privPath}`);
         } else {
           console.log(`Reusing existing key: ${privPath}`);
         }
       } catch (err: unknown) {
-        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${err instanceof Error ? err.message : String(err)}`);
       }
 
       // flair#3489 slice 2b-i — one administrator command creates the row, or
@@ -582,32 +633,22 @@ export function register(program: Command): void {
         runtime: runtime ?? null,
         publicKey: pubKeyB64url,
       });
-      if (created.kind === "not_sent") {
-        printCreationNotSent("creation", created.remedy);
-        console.error(`   Private key: ${privPath}`);
-        return;
-      }
-      if (created.kind === "refused") {
-        const detail =
-          created.code === "surface_principal_dormant" || created.code === "principal_policy_invalid"
-            ? `principal policy refused the request`
-            : created.code === "originator_instance_immutable"
-              ? `the server could not confirm that the stored home is local`
-              : `the server refused the write`;
-        console.error(`Error: ${detail} (HTTP ${created.status} ${created.code}); no row was written.`);
-        console.error(`   The key this run generated or reused stays at ${privPath}.`);
-        process.exitCode = 1;
-        return;
-      }
       if (created.kind !== "inserted" && created.kind !== "updated") {
-        printCreationUnconfirmed(
-          "the principal write",
-          id,
-          creationTarget,
-          created.observed,
-        );
-        console.error(`   Private key: ${privPath}`);
-        return;
+        const notice = keyCreated
+          ? freshKeyFilesNotice(privPath, pubPath, createdKeyFingerprint, created.kind === "unconfirmed")
+          : `Reusing existing key: ${escapePathForMessage(privPath)}`;
+        if (created.kind === "refused") {
+          const detail =
+            created.code === "surface_principal_dormant" || created.code === "principal_policy_invalid"
+              ? `principal policy refused the request`
+              : created.code === "originator_instance_immutable"
+                ? `the server could not confirm that the stored home is local`
+                : `the server refused the write`;
+          return failWithDiagnostic(`Error: ${detail} (HTTP ${created.status} ${created.code}); no row was written. ${notice}`);
+        }
+        if (created.kind === "not_sent") printCreationNotSent("creation", created.remedy);
+        else printCreationUnconfirmed("the principal write", id, creationTarget, created.observed);
+        return failWithDiagnostic(notice);
       }
       const wroteBack = created.kind === "updated";
 

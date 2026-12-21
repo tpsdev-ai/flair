@@ -1,4 +1,5 @@
 /** Creation calls for `flair agent add` and `flair principal add`. */
+import { boundServerText } from "./auth-resolve.js";
 import {
   isServerRefusalCode,
   postAgentAdminMutation,
@@ -132,6 +133,9 @@ export async function addPrincipalViaAdminMutation(
 ): Promise<AgentCreationOutcome> {
   const command: Extract<AgentAdminMutationCommand, { op: "addPrincipal" }> = { op: "addPrincipal", ...principal };
   const result = await postAgentAdminMutation({ ...target, command });
+  if (result.kind === "transport_error") {
+    return { kind: "unconfirmed", observed: `transport error (${boundServerText(result.reason)})` };
+  }
   if (result.kind !== "ok") return creationFailure(result, command.op);
   const verdict = verifyAgentAdminMutationBody(result.body, command);
   if (!verdict.ok) return { kind: "unconfirmed", observed: "a malformed success answer" };

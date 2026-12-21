@@ -46,6 +46,7 @@ import { childOverranDeadline, cliLeg } from "../helpers/child-deadline";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { signBodyFresh } from "../../resources/federation-crypto.js";
 import { seedAgentWithLocalHome } from "../../src/cli.js";
+import { escapePathForMessage } from "../../src/commands/principal.js";
 import {
   AGENT_HOME_STAMP_REMEDY,
   agentHomeEndpoint,
@@ -741,6 +742,12 @@ describe("flair#2433 — `flair principal add` over an existing row (real subpro
     expect(released, "the write-back never reached its in-transaction pause").toBe("go");
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
     expect(result.stderr).toContain("stored_row_changed");
+    // flair#3452 — the files this run created are REPORTED and kept.
+    // The notice escapes each path for display, so compare against the escaped form.
+    expect(result.stderr).toContain(`This run created \`${escapePathForMessage(join(cliHome, "keys", `${id}.key`))}\` and \`${escapePathForMessage(join(cliHome, "keys", `${id}.pub`))}\`.`);
+    expect(result.stderr).toContain("Before removing these files, stop competing key operations.");
+    expect(existsSync(join(cliHome, "keys", `${id}.key`)), "the private key file this run created was not kept").toBe(true);
+    expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "the public key file this run created was not kept").toBe(true);
     const row = await rowIn("Agent", id);
     expect(row.originatorInstanceId, "the stored home was overwritten").toBe(PEER_ID);
     expect(row).toEqual(competing);

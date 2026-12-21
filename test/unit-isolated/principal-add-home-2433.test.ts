@@ -4,7 +4,8 @@
  * Isolated because it drives the process-global commander program.
  */
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { existsSync, chmodSync, fstatSync, realpathSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, fstatSync, realpathSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -125,7 +126,10 @@ function opsPort(): number {
 
 /** Count Ed25519 keypair generations during one `principal add` run. */
 async function principalAddCountingGeneration(id: string, opsPortArg: number): Promise<{ code: number; generated: number }> {
+  const realKeyPair = nacl.sign.keyPair;
   const spy = spyOn(nacl.sign, "keyPair");
+  // The spy replaces the function object; the command also calls its fromSeed.
+  (nacl.sign.keyPair as typeof realKeyPair).fromSeed = realKeyPair.fromSeed;
   try {
     const code = await principalAdd(id, opsPortArg);
     return { code, generated: spy.mock.calls.length };
@@ -254,6 +258,32 @@ describe("flair#2433/#2473 — principal add's home assignment on insert is crea
     expect(updates).toHaveLength(0);
   });
 
+  test("a preflight read error is flattened and bounded before key generation", async () => {
+    const id = "preflight-error";
+    const LINE_BREAK_RUN = "A\r\n\u0085\u2028\u2029\u000b\u000c\u001bB";
+    const realFetch = globalThis.fetch;
+    let searches = 0;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      if (init?.method === "POST" && typeof init.body === "string" && init.body.includes('"operation":"search_by_id"')) {
+        if (++searches === 1) throw new Error(`${LINE_BREAK_RUN}${"w".repeat(1024 * 1024)}`);
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const { code, generated } = await principalAddCountingGeneration(id, opsPort());
+      expect(code).toBe(1);
+      expect(searches).toBe(1);
+      expect(lastErrors.join("\n")).toContain(`could not read agent '${id}' before writing it (A B${"w".repeat(197)}...)`);
+      expect(generated).toBe(0);
+      expect(existsSync(join(keysDir, `${id}.key`))).toBe(false);
+      expect(existsSync(join(keysDir, `${id}.pub`))).toBe(false);
+      expect(inserts).toHaveLength(0);
+      expect(updates).toHaveLength(0);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   test("a write-back the resource refuses for a differing stored home fails by name", async () => {
     storedRows = [{ id: "known-id", originatorInstanceId: null }];
     // Mock the resource's differing-home refusal (`originator_instance_immutable`).
@@ -303,7 +333,164 @@ describe("flair#3077 — principal add checks the existing key file before reuse
       setAgentKeyFileTestHooks(undefined);
     }
     expect(code).toBe(0);
-    expect(observed).toEqual([0o600]);
+    // The private key and then the public key file are each written at 0600.
+    expect(observed).toEqual([0o600, 0o600]);
     expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("flair#3452 — a fresh key registered by a competing writer, and a replaced public file", () => {
+  function fingerprintOfB64(pubB64url: string): string {
+    return createHash("sha256").update(pubB64url).digest("hex");
+  }
+
+  test("A refused add preserves the seed registered by a competing writer", async () => {
+    const id = "compete-id";
+    // Begin with no row. The insert decision sees a row that another writer
+    // created, carrying exactly the key this run published.
+    onInsert = () => {
+      const pub = readFileSync(join(keysDir, `${id}.pub`)).toString("base64url");
+      storedRows = [{ id, kind: "agent", originatorInstanceId: "inst-local-2433", publicKey: pub }];
+    };
+    writeBackRefused = true;
+
+    expect(await principalAdd(id, opsPort())).toBe(1);
+
+    const published = readFileSync(join(keysDir, `${id}.pub`)).toString("base64url");
+    expect(storedRows[0].publicKey).toBe(published);
+    expect(updates).toHaveLength(1);
+    expect(updates[0].publicKey).toBe(published);
+    expect(requests).toEqual(["sql", "search_by_id", "prepare", "addPrincipal"]);
+    expect(lastErrors.join(" ")).toContain("no row was written");
+    const errors = lastErrors.join("\n");
+    expect(errors).toContain("This run created");
+    expect(errors).toContain(`(fingerprint \`${fingerprintOfB64(published)}\`)`);
+    // The retained seed still derives the key the competing row holds.
+    const derived = Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(readFileSync(join(keysDir, `${id}.key`)))).publicKey).toString("base64url");
+    expect(derived).toBe(String(storedRows[0].publicKey));
+  });
+
+  test("a public file replaced during addPrincipal survives and the warning names the original fingerprint", async () => {
+    const id = "replace-id";
+    const replacement = Buffer.alloc(32, 11);
+    storedRows = [{ id, originatorInstanceId: null }];
+    onInsert = () => writeFileSync(join(keysDir, `${id}.pub`), replacement, { mode: 0o600 });
+    writeBackRefused = true;
+
+    expect(await principalAdd(id, opsPort())).toBe(1);
+
+    expect(readFileSync(join(keysDir, `${id}.pub`)).equals(replacement)).toBe(true);
+    expect(readFileSync(join(keysDir, `${id}.key`)).length).toBe(32);
+    // The warning describes the fingerprint of the key this run published,
+    // derived from its seed, not whatever now occupies the path.
+    const derived = Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(readFileSync(join(keysDir, `${id}.key`)))).publicKey).toString("base64url");
+    const errors = lastErrors.join("\n");
+    expect(errors).toContain("This run created");
+    expect(errors).toContain(`(fingerprint \`${fingerprintOfB64(derived)}\`)`);
+    expect(errors).not.toContain(fingerprintOfB64(replacement.toString("base64url")));
+  });
+});
+
+describe("Public-path occupancy and publication failure.", () => {
+  test("An existing public file prevents generation.", async () => {
+    mkdirSync(keysDir, { recursive: true });
+    writeFileSync(join(keysDir, "occupied-id.pub"), Buffer.alloc(32, 1), { mode: 0o600 });
+    const { code, generated } = await principalAddCountingGeneration("occupied-id", opsPort());
+    expect(code).toBe(1);
+    expect(generated, "an occupied public path generated a keypair").toBe(0);
+    expect(inserts).toHaveLength(0);
+  });
+
+  test("A directory at the public path prevents generation.", async () => {
+    const id = "dir-public-3452";
+    mkdirSync(keysDir, { recursive: true });
+    mkdirSync(join(keysDir, `${id}.pub`));
+    writeFileSync(join(keysDir, `${id}.pub`, "sentinel"), "keep-me", { mode: 0o600 });
+    const { code, generated } = await principalAddCountingGeneration(id, opsPort());
+    expect(code).toBe(1);
+    expect(generated, "a directory at the public path generated a keypair").toBe(0);
+    expect(readFileSync(join(keysDir, `${id}.pub`, "sentinel"), "utf8")).toBe("keep-me");
+    expect(readdirSync(keysDir), "a private key file was written beside the directory").toEqual([`${id}.pub`]);
+    expect(inserts).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+  });
+
+  test("a dangling symlink at the public path generates no keypair", async () => {
+    mkdirSync(keysDir, { recursive: true });
+    symlinkSync(join(tmpHome, "missing-public-target"), join(keysDir, "dangling-id.pub"));
+    const { code, generated } = await principalAddCountingGeneration("dangling-id", opsPort());
+    expect(code).toBe(1);
+    expect(generated, "a dangling public symlink generated a keypair").toBe(0);
+    expect(inserts).toHaveLength(0);
+  });
+
+  test("a failed public-key byte write keeps the published seed and the original error", async () => {
+    const id = "write-fail-id";
+    let fileIndex = 0;
+    setAgentKeyFileTestHooks({
+      beforeFirstWrite: () => { fileIndex += 1; },
+      writeSeedFile: (fd, bytes) => {
+        if (fileIndex === 2) throw new Error("simulated public-key byte write failure");
+        return writeSync(fd, bytes);
+      },
+    });
+    try {
+      const { code, generated } = await principalAddCountingGeneration(id, opsPort());
+      expect(code).toBe(1);
+      expect(generated, "the publication failure generated more than one keypair").toBe(1);
+      expect(lastErrors.join("\n")).toContain("simulated public-key byte write failure");
+      expect(readFileSync(join(keysDir, `${id}.key`)).length).toBe(32);
+      expect(existsSync(join(keysDir, `${id}.pub`))).toBe(false);
+      expect(inserts).toHaveLength(0);
+    } finally {
+      setAgentKeyFileTestHooks(undefined);
+    }
+  });
+});
+
+describe("addPrincipal prefers the nested transport code.", () => {
+  test("prints the nested code for absent and existing principals", async () => {
+    const realFetch = globalThis.fetch;
+    for (const stage of ["absent", "existing"] as const) {
+      const id = `transport-${stage}`;
+      storedRows = stage === "existing" ? [{ id, originatorInstanceId: null }] : [];
+      globalThis.fetch = (async (input: any, init?: any) => {
+        const isTarget = init?.method === "POST" && typeof init.body === "string" && init.body.includes('"op":"addPrincipal"');
+        if (isTarget) throw Object.assign(new TypeError("socket closed"), { code: "EWRAPPER", cause: { code: "ETRANSPORT3452" } });
+        return realFetch(input, init);
+      }) as typeof fetch;
+      try {
+        expect(await principalAdd(id, opsPort())).toBe(1);
+        expect(lastErrors.join("\n")).toContain("(ETRANSPORT3452)");
+        expect(lastErrors.join("\n")).not.toContain("EWRAPPER");
+        expect(lastErrors.join("\n")).not.toContain("TypeError");
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    }
+  });
+
+  test("an unexpectedly long nested code is truncated for absent and existing principals", async () => {
+    const realFetch = globalThis.fetch;
+    const longCode = `E${"x".repeat(1024 * 1024)}`;
+    const shown = `E${"x".repeat(199)}...`;
+    for (const stage of ["absent", "existing"] as const) {
+      const id = `long-code-${stage}`;
+      storedRows = stage === "existing" ? [{ id, originatorInstanceId: null }] : [];
+      globalThis.fetch = (async (input: any, init?: any) => {
+        const isTarget = init?.method === "POST" && typeof init.body === "string" && init.body.includes('"op":"addPrincipal"');
+        if (isTarget) throw Object.assign(new TypeError("socket closed"), { code: "EWRAPPER", cause: { code: longCode } });
+        return realFetch(input, init);
+      }) as typeof fetch;
+      try {
+        expect(await principalAdd(id, opsPort())).toBe(1);
+        const errors = lastErrors.join("\n");
+        expect(errors).toContain(`(${shown})`);
+        expect(errors.length, "a transport label was printed in full").toBeLessThan(4096);
+        expect(errors).not.toContain("x".repeat(300));
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    }
   });
 });

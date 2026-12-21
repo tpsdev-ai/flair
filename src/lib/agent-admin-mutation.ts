@@ -437,11 +437,11 @@ function verifyStored(stored: unknown, command: AgentAdminMutationCommand): Agen
 
 /**
  * The refusals that prove this command committed no change: a closed (HTTP
- * status, error code, verbs) table. An entry stays here only while a server
- * test asserts the row is unchanged for it and every server site that emits it
- * answers before any commit can begin: before staging, or, for
- * `409 stored_row_changed`, by aborting a staged write inside the owned
- * transaction. Upstream caller policy can answer further codes before
+ * status, error code, verbs) table. Each listed refusal has server-test evidence
+ * that the requested change did not take effect. Depending on the case, tests
+ * check the requested field, the full row, continued absence, or rollback
+ * while preserving a competing change. The command refuses before staging or
+ * aborts its staged write before commit. Upstream caller policy can answer further codes before
  * command parsing; those are not listed here. `agent_busy`,
  * `agent_lookup_failed` and `agent_write_unavailable` are deliberately absent:
  * each has an emit site after a write was staged or committed, so they mean the
