@@ -6,8 +6,9 @@
  * Agent write lock). These socket-free cases only pin the CLI's response
  * rendering. test/integration/principal-promote-kind-3452.test.ts exercises
  * the actual stored-kind decision and the unchanged row on real Harper.
- * The CLI still keeps tier validation, the local target and a confirmed stored
- * tier as its success condition.
+ * The CLI still checks the tier argument, requires the local proven target and
+ * the resolved admin credential, and requires the answer to confirm the
+ * requested stored tier — that stored-tier confirmation is part of this port.
  */
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Command } from "commander";

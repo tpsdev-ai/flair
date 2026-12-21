@@ -172,21 +172,32 @@ async function seedAgent(id: string, fields: Record<string, unknown>): Promise<v
   if (result.status >= 300) throw new Error(`seed ${id} failed: ${result.status} ${JSON.stringify(result.body)}`);
 }
 
-/** One built-CLI run against the instance, HOME isolated. */
-function runCli(args: string[], instance: HarperInstance = main()): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const home = mkdtempSync(join(tmpdir(), "flair-3489-principal-cli-home-"));
-  homes.push(home);
+/** A HOME-isolated environment for one built-CLI run. */
+function cliEnv(home: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key) && key !== "ROOTPATH"),
   );
+  return { ...env, HOME: home, USERPROFILE: home };
+}
+
+function newHome(): string {
+  const home = mkdtempSync(join(tmpdir(), "flair-3489-principal-cli-home-"));
+  homes.push(home);
+  return home;
+}
+
+/** One built-CLI run against the instance, HOME isolated. Output is collected on close. */
+function runCli(args: string[], instance: HarperInstance = main()): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const env = cliEnv(newHome());
   return new Promise((resolveRun, reject) => {
-    const child = spawnCli(args, { env: { ...env, HOME: home, USERPROFILE: home }, timeout: 90_000 });
+    const child = spawnCli(args, { env, timeout: 90_000 });
     let stdout = "";
     let stderr = "";
     child.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });
     child.stderr?.on("data", (d: Buffer) => { stderr += d.toString(); });
     child.on("error", reject);
-    child.on("exit", (code, signal) => {
+    // `close` fires after every stream is drained; `exit` can precede it.
+    child.on("close", (code, signal) => {
       if (signal !== null) reject(new Error(`CLI overran 90000 ms (${args.join(" ")})`));
       else resolveRun({ code, stdout, stderr });
     });
@@ -304,6 +315,30 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     expect(warningCount(result.stderr), result.stderr).toBe(1);
     expect(result.stderr).toContain("deactivation written and confirmed");
     expect((await storedAgent(id)).status, "the fallback wrote the deactivation").toBe("deactivated");
+  }, 120_000);
+
+  test("a slow stderr reader still receives exactly one warning", async () => {
+    const id = "principal-s2a-cli-slow-reader";
+    await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
+    const child = spawnCli(localArgs("disable", id), { env: cliEnv(newHome()), timeout: 90_000 });
+    let stdout = "";
+    let stderr = "";
+    const finished = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolveRun, reject) => {
+      child.on("error", reject);
+      child.on("close", (code, signal) => resolveRun({ code, signal }));
+    });
+    child.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });
+    child.stderr?.on("data", (d: Buffer) => { stderr += d.toString(); });
+    // Stop reading stderr while the command runs: the warning must still be
+    // delivered once the reader resumes, not lost to an immediate exit.
+    child.stderr?.pause();
+    await new Promise((resolveWait) => setTimeout(resolveWait, 750));
+    child.stderr?.resume();
+    const result = await finished;
+    expect(result.signal, "the CLI exited on its own").toBeNull();
+    expect(result.code, `${stdout}\n${stderr}`).toBe(0);
+    expect(warningCount(stderr), stderr).toBe(1);
+    expect(stderr).toContain("deactivation written and confirmed");
   }, 120_000);
 
   for (const [label, body] of [

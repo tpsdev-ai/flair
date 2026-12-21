@@ -4,8 +4,12 @@
  * Slice 2a moved `flair principal disable|enable` onto the served instance's
  * `POST /AgentAdminMutation`, so these cases assert the command's target
  * selection, its one request, and what counts as success. The stored-status
- * edge cases and the older server's fallback are covered by
+ * edge cases and the unserved-route fallback are covered by
  * test/unit/principal-disable-remote-2114.test.ts.
+ *
+ * test/unit/principal-status-missing-2127.test.ts replaces its legacy
+ * disable/enable operations-path cases with in-process command cases; it keeps
+ * the `flair principal add` regressions unchanged.
  */
 import { describe, expect, test } from "bun:test";
 import { Command } from "commander";

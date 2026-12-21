@@ -280,8 +280,9 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
   const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
 
   // ── Today's operations-API sequence, kept ONLY for R3's one-time fallback ──
-  // (disable on a server older than this CLI). Never used twice, never
-  // replayed, and reports success only after a confirmed read-back.
+  // (disable on a server that answers the command with an untyped 404/405).
+  // Used once, never replayed, and reports success only after a confirmed
+  // read-back.
   const opsSend = async (body: Record<string, unknown>): Promise<{ kind: "response"; res: Response } | { kind: "failed" }> => {
     try {
       return {
