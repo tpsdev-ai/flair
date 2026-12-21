@@ -11,7 +11,7 @@
  * Fix under test:
  *   - `resolveAdminUser(explicit?)` — flag > FLAIR_ADMIN_USER env > "admin"
  *     (exercised via the REAL export, not a reimplementation).
- *   - seedFederationInstanceViaOpsApi 401 errors name
+ *   - seedAgentViaOpsApi / seedFederationInstanceViaOpsApi 401 errors name
  *     BOTH possible causes (wrong password, wrong username) and the knob
  *     for each (--admin-pass / --admin-user + envs).
  *   - `--admin-user` is wired on every command that authenticates with an
@@ -20,7 +20,7 @@
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { resolveAdminUser, DEFAULT_ADMIN_USER, authedRequest } from "../../src/lib/auth-resolve.js";
-import { seedFederationInstanceViaOpsApi, program } from "../../src/cli.js";
+import { seedAgentViaOpsApi, seedFederationInstanceViaOpsApi, program } from "../../src/cli.js";
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 // ─── Env save/restore ─────────────────────────────────────────────────────────
@@ -90,11 +90,11 @@ function stubFetch(status: number, body: string | null): { captured: { url?: str
   return { captured, restore: () => { globalThis.fetch = origFetch; } };
 }
 
-describe("the ops-API seed — Basic auth carries the caller's adminUser", () => {
+describe("seedAgentViaOpsApi — Basic auth carries the caller's adminUser", () => {
   test("default path unchanged: adminUser 'admin' sends Basic admin:<pass>", async () => {
     const { captured, restore } = stubFetch(200, null);
     try {
-      await seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "admin", "sekret");
+      await seedAgentViaOpsApi(19925, "some-agent", "pubkeyb64==", "admin", "sekret");
     } finally {
       restore();
     }
@@ -104,7 +104,7 @@ describe("the ops-API seed — Basic auth carries the caller's adminUser", () =>
   test("a non-default adminUser is what actually goes on the wire", async () => {
     const { captured, restore } = stubFetch(200, null);
     try {
-      await seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "operator", "sekret");
+      await seedAgentViaOpsApi(19925, "some-agent", "pubkeyb64==", "operator", "sekret");
     } finally {
       restore();
     }
@@ -118,8 +118,8 @@ describe("ops-API seed 401 hint (flair#1345)", () => {
   async function seed401Message(adminUser: string, adminPass: string | undefined): Promise<string> {
     const { restore } = stubFetch(401, '{"error":"Login failed"}');
     try {
-      await seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", adminUser, adminPass);
-      throw new Error("expected the ops-API seed to throw on 401");
+      await seedAgentViaOpsApi(19925, "some-agent", "pubkeyb64==", adminUser, adminPass);
+      throw new Error("expected seedAgentViaOpsApi to throw on 401");
     } catch (err: any) {
       return String(err.message);
     } finally {
@@ -129,7 +129,7 @@ describe("ops-API seed 401 hint (flair#1345)", () => {
 
   test("credentialed 401 names wrong password AND wrong username, with remedies", async () => {
     const msg = await seed401Message("operator", "bad-pass");
-    expect(msg).toContain("Federation Instance insert via ops API failed (401)");
+    expect(msg).toContain("Operations API insert failed (401)");
     expect(msg).toContain("Login failed"); // the raw server body is preserved
     expect(msg).toContain("'operator'"); // names the username actually tried
     expect(msg).toContain("wrong password");
@@ -154,13 +154,13 @@ describe("ops-API seed 401 hint (flair#1345)", () => {
     const { restore } = stubFetch(500, "boom");
     let msg = "";
     try {
-      await seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "admin", "sekret");
+      await seedAgentViaOpsApi(19925, "some-agent", "pubkeyb64==", "admin", "sekret");
     } catch (err: any) {
       msg = String(err.message);
     } finally {
       restore();
     }
-    expect(msg).toContain("Federation Instance insert via ops API failed (500)");
+    expect(msg).toContain("Operations API insert failed (500)");
     expect(msg).not.toContain("--admin-user");
   });
 

@@ -159,7 +159,7 @@ jobs:
         # pins this list to LANE_SHARDS. The added value keeps the matrix legs'
         # check names distinct; the required check stays the aggregate
         # "Unit Tests" gate (test-unit-gate) below.
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - name: "Record lane timing reference"
         run: echo "FLAIR_UNIT_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -257,7 +257,7 @@ jobs:
         run: node scripts/ci/unit-shards.mjs --verify
       # flair#2311: verify command/file agreement and the lane partition.
       - name: Verify lane shard coverage
-        run: node scripts/ci/lane-shards.mjs --verify --of 2
+        run: node scripts/ci/lane-shards.mjs --verify --of 3
       # The waiter suite runs here as a named step as well as through the
       # lane's file discovery; the darwin lane below runs it under bash 3.2.
       - name: Waiter unit tests (bash docker stub)
@@ -273,7 +273,7 @@ jobs:
         # (scripts/ci/lane-shards.mjs); each shard runs the lane's shared setup
         # steps plus its own test-bearing steps, and every shard keeps the
         # per-step limits and keep-going semantics described above.
-        run: bun run test:unit --keep-going --shard ${{ matrix.shard }} --of 2
+        run: bun run test:unit --keep-going --shard ${{ matrix.shard }} --of 3
       # Keep the platform execution/skip check visible independently of the unit lane.
       - name: "Darwin-gated unit tests: report skip count (flair#1012)"
         run: bun scripts/check-darwin-gated-tests.mjs
@@ -1043,9 +1043,8 @@ jobs:
   # into its own prefix and points the lifecycle helper at it
   # (`FLAIR_TEST_HARPER_BIN_DIR`, `FLAIR_TEST_EXPECT_HARPER_VERSION`). The run
   # step calls the lane script's env check, runs each file with Bun's JUnit
-  # reporter, calls its report check with that file's case names, then exits
-  # with the first non-zero Bun status. No test pins this job's content
-  # (follow-up).
+  # reporter and checks selected case names. If those checks pass, the
+  # first non-zero Bun status fails the step.
   agent-write-serialization:
     name: Agent write serialization (Harper ${{ matrix.harper }})
     runs-on: ubuntu-24.04
@@ -1110,16 +1109,20 @@ jobs:
             "an empty instance answers bootstrap for agentAdd and no mode for addPrincipal" \
             "a deactivated row is still a roster row: bootstrap refuses, agentAdd answers ordinary" \
             "an unimplemented purpose and an extra key are invalid commands" \
+            "without an Instance row both inserts return a null home" \
             "a bootstrap create stores the seed row and acknowledges exactly its id" \
             "a bootstrap create against a non-empty roster is refused with nothing written" \
             "a duplicate create is refused with the stored row unchanged" \
-            "an ordinary create on a non-empty roster is a new row; on an empty one it is refused" \
+            "an ordinary create on a non-empty roster is a new row" \
             "an absent basis creates the principal with its key and stamped home" \
             "an existing row is written back with its key, creation time and home preserved" \
             "a row whose home belongs to another instance is refused with nothing changed" \
             "a non-actor stored kind is refused before any write" \
             "with the gate held, exactly one first create lands and the other sees the roster non-empty" \
-            "with ONLY the creation gate disabled, both first creates pass the empty decision (control)"
+            "with ONLY the creation gate disabled, both first creates pass the empty decision (control)" \
+            "import creates an agent on a populated instance" \
+            "remote init refuses a populated roster before creating the key or Agent" \
+            "remote init and import report unsupported prepare before creating a key"
           if [ "$lock_status" -ne 0 ]; then exit "$lock_status"; fi
           exit "$creation_status"
 
@@ -1394,7 +1397,7 @@ jobs:
           $FLAIR --version
 
           # Full init: installs Harper + downloads embedding model + starts daemon
-          # + generates Ed25519 keypair + seeds agent record via ops API
+          # + generates Ed25519 keypair + registers the first agent
           $FLAIR init --agent-id smoke --port $PORT --admin-pass "$FLAIR_ADMIN_PASS" --skip-soul
 
           # Post-init status sanity
@@ -1402,10 +1405,6 @@ jobs:
           grep -q "running" <<< "$STATUS" || { echo "FAIL: not running after init"; exit 1; }
 
           # ── flair#654 HARD GATE: authorizeLocal now defaults to false ──────────
-          # Proves the bootstrap-ordering invariant K&S required: the admin
-          # credential (~/.flair/admin-pass / --admin-pass / FLAIR_ADMIN_PASS) is
-          # established BEFORE any ops-API seed call fires, so seeding never rode
-          # (and post-flip, never needs) Harper's authorizeLocal loopback forgery.
           OPS_PORT=$((PORT - 1))
 
           # 1. NEGATIVE: a credential-less loopback ops-API call must now be
@@ -1421,37 +1420,22 @@ jobs:
             exit 1
           fi
 
-          # 2. POSITIVE: the same ops API accepts genuine Basic admin auth. The
-          #    agent seed inside `flair init` above already proved this
-          #    implicitly (it would have failed otherwise); assert it directly.
+          # 2. POSITIVE: verify operations API authentication independently.
           AUTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:${OPS_PORT}/" \
             -u "admin:${FLAIR_ADMIN_PASS}" -H "Content-Type: application/json" -d '{"operation":"system_information"}')
           echo "Basic-authed loopback ops-API call → HTTP $AUTH_STATUS"
           [ "$AUTH_STATUS" = "200" ] || { echo "FAIL: Basic-authed ops-API call did not succeed ($AUTH_STATUS)"; exit 1; }
 
-          # 3. FEDERATION SEED: seedFederationInstanceViaOpsApi is only exercised
-          #    by --remote/hub init, never by the plain local init above — so the
-          #    agent seed alone doesn't cover it. Point a second, --remote init AT
-          #    THIS SAME already-running instance (self-federation-style; no real
-          #    Fabric needed) to exercise both seedAgentViaOpsApi (a second agent)
-          #    and seedFederationInstanceViaOpsApi (a FederationInstance row) via
-          #    genuine Basic admin auth against the live, already-credentialed
-          #    daemon from the init above.
+          # 3. Exercise federation setup on the populated instance.
           INIT_REMOTE_OUT=$($FLAIR init --target "http://127.0.0.1:$PORT" --remote --force \
-            --admin-pass "$FLAIR_ADMIN_PASS" --agent-id smoke-hub-agent 2>&1)
+            --admin-pass "$FLAIR_ADMIN_PASS" 2>&1)
           echo "$INIT_REMOTE_OUT"
-          grep -q "registered on remote instance" <<< "$INIT_REMOTE_OUT" || {
-            echo "FAIL: federation-seed init did not report the agent seed succeeding"
-            exit 1
-          }
           grep -q "Federation Instance created" <<< "$INIT_REMOTE_OUT" || {
             echo "FAIL: federation-seed init did not report the FederationInstance seed succeeding"
             exit 1
           }
 
-          # Confirm the FederationInstance row actually landed (not just a 0 exit
-          # code) — a genuine Basic-authed read-back, independent of the init
-          # command's own success message.
+          # Check the federation endpoint independently of the init message.
           FEDERATION_CHECK=$(curl -s -o /dev/null -w "%{http_code}" \
             -u "admin:${FLAIR_ADMIN_PASS}" "http://127.0.0.1:${PORT}/FederationInstance")
           [ "$FEDERATION_CHECK" = "200" ] || {
@@ -1536,14 +1520,14 @@ jobs:
 
           # 2. The documented escape hatch must genuinely widen — and survive
           #    the restart, which is what --ops-bind failed to do before.
-          $FLAIR init --agent-id smoke --port $PORT --admin-pass "$FLAIR_ADMIN_PASS" --skip-soul --ops-bind 0.0.0.0
+          $FLAIR init --port $PORT --admin-pass "$FLAIR_ADMIN_PASS" --skip-soul --ops-bind 0.0.0.0
           $FLAIR restart --port $PORT
           wait_for_flair_status_running "$FLAIR" "$PORT" 90
           assert_ops_bind "^(0\\.0\\.0\\.0|\\*|\\[::\\]):${OPS_PORT}$" "--ops-bind 0.0.0.0 + restart"
 
           # 3. And it must be reversible — the finding has to be CLEARABLE by
           #    the documented means, which is the whole of flair#863.
-          $FLAIR init --agent-id smoke --port $PORT --admin-pass "$FLAIR_ADMIN_PASS" --skip-soul --ops-bind 127.0.0.1
+          $FLAIR init --port $PORT --admin-pass "$FLAIR_ADMIN_PASS" --skip-soul --ops-bind 127.0.0.1
           $FLAIR restart --port $PORT
           wait_for_flair_status_running "$FLAIR" "$PORT" 90
           assert_ops_bind "^127\\.0\\.0\\.1:${OPS_PORT}$" "--ops-bind 127.0.0.1 + restart"

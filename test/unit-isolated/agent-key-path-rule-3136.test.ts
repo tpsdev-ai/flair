@@ -2,7 +2,7 @@
  * Each case runs
  * the built CLI in a HOME-isolated child whose preload records the readFileSync
  * and openSync path arguments and the path of each global fetch request. A
- * planted sentinel sits at
+ * planted sentinel in the invalid-id cases sits at
  * the path an unchecked `<id>.key` join would name; the run must refuse with
  * the shared message, open no key path (inside the keys directory or at the
  * escape path) and send no request.
@@ -75,6 +75,18 @@ beforeAll(() => {
 afterAll(() => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
+
+test("principal disable stops before any request when Harper's HTTP port cannot be converted despite a valid per-user port", async () => {
+  const home = join(scratch, "conflicting-ports");
+  const data = join(home, ".flair", "data");
+  mkdirSync(data, { recursive: true });
+  writeFileSync(join(data, "harper-config.yaml"), "http:\n  port: {toString: null}\n");
+  writeFileSync(join(home, ".flair", "config.yaml"), "port: 41002\n");
+  const { code, stderr, requests } = await runCli(["principal", "disable", "alice", "--admin-pass", "stub-pass"], home);
+  expect(code, stderr).toBe(1);
+  expect(requests).toEqual([]);
+  expect(stderr).toContain("harperPortValue");
+}, 25_000);
 
 interface CommandCase {
   name: string;

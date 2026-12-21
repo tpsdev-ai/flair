@@ -42,10 +42,9 @@ test("files matching the ops-API Agent create pattern name shared home helpers",
   const files = agentCreateFiles("src");
   // The known creation paths must actually be detected — the enumeration is not
   // vacuous.
-  // flair#3489 slice 2b-i — `src/commands/principal.ts`, `src/commands/init.ts`
-  // and `src/commands/import.ts` no longer write the Agent row through the ops
-  // API, and the shared literal in `src/cli.ts` is gone with them.
+  // flair#3489 slice 2b-i — `principal add` creates through the administrator command.
   for (const expected of [
+    "src/cli.ts",
     "src/commands/mcp.ts",
     "src/lib/mcp-enable.ts",
   ]) {
@@ -68,23 +67,16 @@ test("the Agent resource and named raw creator files contain the shared delegate
   }
 });
 
-/**
- * flair#2474 — the writer-coverage test above sees only the file that carries
- * the ops-API create literal (cli.ts). A creation path that creates its Agent
- * row by CALLING a shared helper is invisible to it. This checks the source of
- * the THREE seed-based creation paths it names by file (`src/commands/agent.ts`,
- * `src/commands/init.ts`, `src/commands/import.ts`) by TEXT: since flair#3489
- * slice 2b-i each must name an awaited server creation call, and none may name
- * the retired ops-API seed. The rows those paths create are asserted by
- * test/unit-isolated/agent-home-creation-paths-2474 (agent add, import), the
- * remote-init isolated test, and test/integration/agent-home-2433.
- */
-test("the named CLI Agent creation files contain awaited server creation calls", () => {
+// Calls through helpers are invisible to the create-literal scan.
+test("the named CLI files contain awaited creation calls", () => {
   const paths = ["src/commands/agent.ts", "src/commands/init.ts", "src/commands/import.ts"];
   for (const file of paths) {
-    const src = readFileSync(file, "utf8");
-    expect(src, `${file} names an awaited server creation call`).toContain("await insertAgentViaAdminMutation(");
-    expect(src.includes("seedAgentWithLocalHome("), `${file} names the retired ops-API seed`).toBe(false);
-    expect(src.includes("seedAgentViaOpsApi("), `${file} names the retired ops-API seed`).toBe(false);
+    const raw = readFileSync(file, "utf8");
+    // A stripped block could hide a home-less seed call (#2474).
+    expect(raw).not.toContain("seedAgentViaOpsApi(");
+    const src = stripComments(raw);
+    expect(src).toContain("await insertAgentViaAdminMutation(");
+    if (file === "src/commands/init.ts") expect(src).toContain("await cli.seedAgentWithLocalHome(");
+    else expect(raw).not.toContain("seedAgentWithLocalHome(");
   }
 });

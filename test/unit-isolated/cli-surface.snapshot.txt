@@ -141,7 +141,7 @@ flair agent add
       description: Remote Flair REST URL; derives ops URL (HTTPS no port/:443 → Fabric ops :9925; HTTP no port/:80 → :19925; other ports 2–65535 → port-1; port 1 refused; env: FLAIR_TARGET)
       attr: target
     --ops-target <url>
-      description: Explicit ops API URL to seed the Agent on (env: FLAIR_OPS_TARGET; bypasses port derivation)
+      description: Override the preflight ops URL for --target or FLAIR_TARGET (env: FLAIR_OPS_TARGET)
       attr: opsTarget
 
 flair agent list
@@ -679,7 +679,7 @@ flair principal disable
       description: Harper operations API port (local target)
       attr: opsPort
     --instance <url>
-      description: Remote Flair instance (else FLAIR_URL); its ops API is derived as in mcp enable
+      description: Remote Flair instance (else FLAIR_URL when --ops-port is absent); its ops API is derived as in mcp enable
       attr: instance
 
 flair principal enable
@@ -701,7 +701,7 @@ flair principal enable
       description: Harper operations API port (local target)
       attr: opsPort
     --instance <url>
-      description: Remote Flair instance (else FLAIR_URL); its ops API is derived as in mcp enable
+      description: Remote Flair instance (else FLAIR_URL when --ops-port is absent); its ops API is derived as in mcp enable
       attr: instance
 
 flair principal promote
@@ -743,7 +743,7 @@ flair principal recheck
       description: Harper operations API port (local target)
       attr: opsPort
     --instance <url>
-      description: Remote Flair instance (else FLAIR_URL); its ops API is derived as in mcp enable
+      description: Remote Flair instance (else FLAIR_URL when --ops-port is absent); its ops API is derived as in mcp enable
       attr: instance
 
 flair principal link
@@ -2910,7 +2910,7 @@ flair import
       description: Flair base URL (overrides --port)
       attr: url
     --ops-target <url>
-      description: Explicit ops API URL for the Agent seed (env: FLAIR_OPS_TARGET; bypasses port derivation). Use when --url is remote and the ops port isn't HTTP-1.
+      description: Operations URL for destination validation (env: FLAIR_OPS_TARGET)
       attr: opsTarget
     --admin-pass <pass>
       description: Admin password (or set FLAIR_ADMIN_PASS env)
@@ -3260,8 +3260,8 @@ Options:
                             port/:443 → Fabric ops :9925; HTTP no port/:80 →
                             :19925; other ports 2–65535 → port-1; port 1
                             refused; env: FLAIR_TARGET)
-  --ops-target <url>        Explicit ops API URL to seed the Agent on (env:
-                            FLAIR_OPS_TARGET; bypasses port derivation)
+  --ops-target <url>        Override the preflight ops URL for --target or
+                            FLAIR_TARGET (env: FLAIR_OPS_TARGET)
   -h, --help                display help for command
 
 Global Options:
@@ -3863,8 +3863,9 @@ Options:
   --admin-user <name>       Admin username for Basic auth (env:
                             FLAIR_ADMIN_USER; default: admin)
   --ops-port <port>         Harper operations API port (local target)
-  --instance <url>          Remote Flair instance (else FLAIR_URL); its ops API
-                            is derived as in mcp enable
+  --instance <url>          Remote Flair instance (else FLAIR_URL when
+                            --ops-port is absent); its ops API is derived as in
+                            mcp enable
   -h, --help                display help for command
 
 Global Options:
@@ -3888,8 +3889,9 @@ Options:
   --admin-user <name>       Admin username for Basic auth (env:
                             FLAIR_ADMIN_USER; default: admin)
   --ops-port <port>         Harper operations API port (local target)
-  --instance <url>          Remote Flair instance (else FLAIR_URL); its ops API
-                            is derived as in mcp enable
+  --instance <url>          Remote Flair instance (else FLAIR_URL when
+                            --ops-port is absent); its ops API is derived as in
+                            mcp enable
   -h, --help                display help for command
 
 Global Options:
@@ -3934,8 +3936,9 @@ Options:
   --admin-user <name>       Admin username for Basic auth (env:
                             FLAIR_ADMIN_USER; default: admin)
   --ops-port <port>         Harper operations API port (local target)
-  --instance <url>          Remote Flair instance (else FLAIR_URL); its ops API
-                            is derived as in mcp enable
+  --instance <url>          Remote Flair instance (else FLAIR_URL when
+                            --ops-port is absent); its ops API is derived as in
+                            mcp enable
   -h, --help                display help for command
 
 Global Options:
@@ -6599,9 +6602,8 @@ Options:
   --port <port>             Harper HTTP port
   --ops-port <port>         Harper operations API port
   --url <url>               Flair base URL (overrides --port)
-  --ops-target <url>        Explicit ops API URL for the Agent seed (env:
-                            FLAIR_OPS_TARGET; bypasses port derivation). Use
-                            when --url is remote and the ops port isn't HTTP-1.
+  --ops-target <url>        Operations URL for destination validation (env:
+                            FLAIR_OPS_TARGET)
   --admin-pass <pass>       Admin password (or set FLAIR_ADMIN_PASS env)
   --admin-pass-file <path>  Read the admin password from an owner-only file
                             (group and world permission bits are refused; an

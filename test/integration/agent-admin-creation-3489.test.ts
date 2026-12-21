@@ -4,8 +4,7 @@
  * commands, their refusals, and the creation gate that keeps two first creates
  * from both deciding on an empty roster.
  *
- * A private copy of the built component runs them (same pattern as
- * agent-write-lock-3489.test.ts). A second copy imports a lock module whose
+ * Two normal component copies cover commands and the race. A third imports a module whose
  * `withKeyLock` acquires nothing: the gate-disabled control for the bootstrap
  * race, which must then let both commands pass the empty-roster decision.
  */
@@ -29,6 +28,7 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { nodeBin } from "../helpers/node-runtime.js";
+import { agentHomeEndpoint, resolveTargetInstanceId } from "../../src/lib/agent-home.js";
 import { harperShapedFronts } from "../helpers/harper-shaped-instance.js";
 import {
   HARPER_START_BUDGET_MS,
@@ -38,6 +38,7 @@ import {
   type HarperInstance,
 } from "../helpers/harper-lifecycle";
 
+const HOME_ID = "flair_local3489";
 const ROSTER_PAUSE = "agent-admin-mutation-creation-after-roster";
 const PROTECTED_PORTS = new Set([9925, 9926, 19925, 19926]);
 
@@ -117,8 +118,8 @@ function adminAuthOf(h: HarperInstance): string {
   return `Basic ${Buffer.from(`${h.admin.username}:${h.admin.password}`).toString("base64")}`;
 }
 
-async function mutateAt(h: HarperInstance, body: Record<string, unknown>): Promise<{ status: number; body: any }> {
-  const res = await fetch(`${h.httpURL}/AgentAdminMutation`, {
+async function mutateAt(h: HarperInstance, body: Record<string, unknown>, suffix = ""): Promise<{ status: number; body: any }> {
+  const res = await fetch(`${h.httpURL}/AgentAdminMutation${suffix}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
     body: JSON.stringify(body),
@@ -254,6 +255,10 @@ afterAll(async () => {
 
 describe("prepare decides the mode from a fresh full roster", () => {
   test("an empty instance answers bootstrap for agentAdd and no mode for addPrincipal", async () => {
+    const explicit = { op: "prepare", id: "agent-a", for: "bootstrap" };
+    expect(await mutateAt(instance(), explicit)).toEqual({
+      status: 200, body: { ...explicit, protocol: 1, mode: "bootstrap", version: null },
+    });
     const add = await mutateAt(instance(), { op: "prepare", id: "agent-a", for: "agentAdd" });
     expect(add.status).toBe(200);
     expect(add.body).toEqual({ op: "prepare", for: "agentAdd", id: "agent-a", protocol: 1, mode: "bootstrap", version: null });
@@ -268,12 +273,16 @@ describe("prepare decides the mode from a fresh full roster", () => {
     const bootstrap = await mutateAt(instance(), { op: "prepare", id: "agent-b", for: "bootstrap" });
     expect(bootstrap.status).toBe(409);
     expect(bootstrap.body).toEqual({ error: "bootstrap_roster_not_empty" });
+    expect(await storedRows(instance(), "agent-b")).toEqual([]);
     const add = await mutateAt(instance(), { op: "prepare", id: "agent-b", for: "agentAdd" });
     expect(add.status).toBe(200);
     expect(add.body.mode).toBe("ordinary");
     // Restore the empty roster the creation cases need.
     await deleteRow(instance(), "agent-deactivated");
     expect(await storedRows(instance(), "agent-deactivated")).toEqual([]);
+    expect(await mutateAt(instance(), { op: "insertAgent", id: "agent-b", mode: add.body.mode, publicKey: publicKeyOf() }))
+      .toEqual({ status: 409, body: { error: "stored_row_changed" } });
+    expect(await storedRows(instance(), "agent-b")).toEqual([]);
   });
 
   test("an unimplemented purpose and an extra key are invalid commands", async () => {
@@ -283,11 +292,48 @@ describe("prepare decides the mode from a fresh full roster", () => {
     const extra = await mutateAt(instance(), { op: "prepare", id: "agent-a", for: "agentAdd", mode: "bootstrap" });
     expect(extra.status).toBe(400);
     expect(extra.body).toEqual({ error: "invalid_agent_command" });
+    const seed = { id: "bad-create", publicKey: publicKeyOf() };
+    const agent = { ...seed, op: "insertAgent", mode: "bootstrap" };
+    const principal = { ...seed, op: "addPrincipal", name: seed.id, admin: false, kind: "agent", runtime: null, defaultTrustTier: "endorsed" };
+    for (const command of [agent, principal]) {
+      expect(await mutateAt(instance(), command, "/bad-create")).toEqual({ status: 400, body: { error: "invalid_agent_command" } });
+      for (const extra of [{ publicKey: "bad" }, { originatorInstanceId: HOME_ID }, { createdAt: "now" },
+        { updatedAt: "now" }, { role: "admin" }, { other: true }]) {
+        expect(await mutateAt(instance(), { ...command, ...extra })).toEqual({ status: 400, body: { error: "invalid_agent_command" } });
+      }
+    }
+    for (const invalid of [{ ...agent, mode: "auto" }, { ...principal, name: "" }, { ...principal, admin: "true" },
+      { ...principal, runtime: 7 }, { ...principal, kind: "service" }, { ...principal, defaultTrustTier: "unknown" }]) {
+      expect(await mutateAt(instance(), invalid)).toEqual({ status: 400, body: { error: "invalid_agent_command" } });
+    }
+    expect(await storedRows(instance(), seed.id)).toEqual([]);
   });
 });
 
 describe("insertAgent creates once, in the mode it was given", () => {
+  test("without an Instance row both inserts return a null home", async () => {
+    for (const command of [
+      { op: "insertAgent", id: "null-agent", publicKey: publicKeyOf(), mode: "bootstrap" },
+      { op: "addPrincipal", id: "null-principal", publicKey: publicKeyOf(), kind: "agent", name: "Null",
+        admin: false, runtime: null, defaultTrustTier: "unverified" },
+    ]) {
+      const result = await mutateAt(instance(), command);
+      expect(result.status).toBe(200);
+      expect(result.body.stored.originatorInstanceId).toBeNull();
+      expect((await storedRow(instance(), command.id)).originatorInstanceId).toBeNull();
+      await deleteRow(instance(), command.id);
+    }
+  });
+
   test("a bootstrap create stores the seed row and acknowledges exactly its id", async () => {
+    const h = instance();
+    const seeded = await fetch(h.opsURL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
+      body: JSON.stringify({ operation: "insert", database: "flair", table: "Instance",
+        records: [{ id: HOME_ID, role: "hub", publicKey: publicKeyOf(), createdAt: new Date().toISOString() }] }),
+    });
+    expect(seeded.status).toBeLessThan(300);
     const key = publicKeyOf();
     const created = await mutateAt(instance(), { op: "insertAgent", id: "agent-first", mode: "bootstrap", publicKey: key });
     expect(created.status).toBe(200);
@@ -296,6 +342,10 @@ describe("insertAgent creates once, in the mode it was given", () => {
     expect(created.body.skipped_hashes).toEqual([]);
     const stored = await storedRow(instance(), "agent-first");
     expect(stored.publicKey).toBe(key);
+    expect(Number.isNaN(Date.parse(stored.createdAt))).toBe(false);
+    expect(stored.updatedAt).toBe(stored.createdAt);
+    expect(created.body.stored.originatorInstanceId).toBe(HOME_ID);
+    expect(stored.originatorInstanceId).toBe(HOME_ID);
     expect(stored.kind).toBe("agent");
     expect(stored.type).toBe("agent");
     expect(stored.name).toBe("agent-first");
@@ -325,7 +375,7 @@ describe("insertAgent creates once, in the mode it was given", () => {
     expect(await storedRow(instance(), "agent-first")).toEqual(before);
   });
 
-  test("an ordinary create on a non-empty roster is a new row; on an empty one it is refused", async () => {
+  test("an ordinary create on a non-empty roster is a new row", async () => {
     const created = await mutateAt(instance(), {
       op: "insertAgent", id: "agent-second", mode: "ordinary", publicKey: publicKeyOf(),
     });
@@ -347,6 +397,8 @@ describe("addPrincipal creates, or writes back only the allow-listed fields", ()
     expect(created.body.inserted_hashes).toEqual(["principal-a"]);
     const stored = await storedRow(instance(), "principal-a");
     expect(stored.publicKey).toBe(key);
+    expect(created.body.stored.originatorInstanceId).toBe(HOME_ID);
+    expect(stored.originatorInstanceId).toBe(HOME_ID);
     expect(stored.kind).toBe("human");
     expect(stored.type).toBe("human");
     expect(stored.role).toBe("admin");
@@ -357,7 +409,12 @@ describe("addPrincipal creates, or writes back only the allow-listed fields", ()
   });
 
   test("an existing row is written back with its key, creation time and home preserved", async () => {
+    const stamps = { _syncedFrom: "peer", _originatorInstanceId: "source", _syncedAt: new Date().toISOString() };
+    await seedRow(instance(), "principal-a", { kind: "human", runtime: "openclaw", originatorInstanceId: HOME_ID, ...stamps });
     const before = await storedRow(instance(), "principal-a");
+    expect(before.originatorInstanceId).toBe(HOME_ID);
+    expect(before).toMatchObject(stamps);
+    expect(before.runtime).toBe("openclaw");
     const updated = await mutateAt(instance(), {
       op: "addPrincipal", id: "principal-a", kind: "agent", name: "Principal A2", admin: false,
       defaultTrustTier: "corroborated", runtime: null, publicKey: publicKeyOf(),
@@ -367,9 +424,12 @@ describe("addPrincipal creates, or writes back only the allow-listed fields", ()
     expect(updated.body.update_hashes).toEqual(["principal-a"]);
     expect(updated.body.skipped_hashes).toEqual([]);
     const stored = await storedRow(instance(), "principal-a");
+    expect(updated.body.stored.runtime).toBeNull();
+    expect(stored.runtime).toBeNull();
     expect(stored.publicKey).toBe(before.publicKey);
     expect(stored.createdAt).toBe(before.createdAt);
     expect(stored.originatorInstanceId).toBe(before.originatorInstanceId);
+    expect(stored).toMatchObject(stamps);
     expect(stored.name).toBe("Principal A2");
     expect(stored.displayName).toBe("Principal A2");
     expect(stored.kind).toBe("agent");
@@ -398,6 +458,7 @@ describe("addPrincipal creates, or writes back only the allow-listed fields", ()
       defaultTrustTier: "unverified", runtime: null, publicKey: publicKeyOf(),
     });
     expect(refused.status).toBe(403);
+    expect(refused.body).toEqual({ error: "surface_principal_dormant" });
     expect(await storedRow(instance(), "principal-dormant")).toEqual(before);
   });
 });
@@ -441,15 +502,6 @@ describe("the creation gate keeps two first creates from both deciding on an emp
   }, 60_000);
 });
 
-// ─── the CLI creates through the same command (flair#3489 slice 2b-i) ─────────
-//
-// `flair import` and `flair init` run the built CLI against the instance this
-// file already started. Import asks for `agentAdd` and freezes the mode the
-// server answers, so an instance that already holds principals takes the
-// ordinary create. Init always asks for bootstrap, so a non-empty roster is a
-// refusal. Both are refused when the target id's write lock is held past the
-// waiter budget, and the row is unchanged.
-
 const CLI = join(resolve("."), "dist", "cli.js");
 
 /** Run the built CLI with a throwaway HOME and no ambient Flair settings. */
@@ -485,11 +537,12 @@ function writeExport(dir: string, id: string): string {
 }
 
 describe("the CLI creates through the server's administrator command", () => {
-  test("import creates through the command on an instance that already holds principals", async () => {
+  test("import creates an agent on a populated instance", async () => {
     const h = instance();
     const home = mkdtempSync(join(tmpdir(), "flair-3489-2bi-cli-import-"));
     try {
       await seedRow(h, "cli-roster-owner", {});
+      const expectedHome = await resolveTargetInstanceId(agentHomeEndpoint(h.opsURL, h.admin.username, h.admin.password));
       const id = "cli-import-agent-a";
       const exportPath = writeExport(home, id);
       const run = await runCli([
@@ -503,13 +556,14 @@ describe("the CLI creates through the server's administrator command", () => {
       const row = await storedRow(h, id);
       expect(row?.publicKey).toBeDefined();
       expect(row?.status).toBe("active");
+      expect(row?.originatorInstanceId).toBe(expectedHome);
     } finally {
       await deleteRow(h, "cli-roster-owner").catch(() => undefined);
       rmSync(home, { recursive: true, force: true, maxRetries: 4 });
     }
   }, 120_000);
 
-  test("remote init always requests bootstrap, so a non-empty roster is refused with nothing written", async () => {
+  test("remote init refuses a populated roster before creating the key or Agent", async () => {
     const h = instance();
     const home = mkdtempSync(join(tmpdir(), "flair-3489-2bi-cli-init-"));
     const id = "cli-init-refused-a";
@@ -524,6 +578,8 @@ describe("the CLI creates through the server's administrator command", () => {
       ], home);
       expect(run.code, run.stdout + run.stderr).toBe(1);
       expect(run.stderr).toContain("bootstrap_roster_not_empty");
+      expect(run.stderr).toContain("flair agent add");
+      expect(run.stdout).not.toContain("Remote Flair initialized");
       expect(existsSync(join(home, "keys", `${id}.key`))).toBe(false);
       expect(await storedRows(h, id)).toEqual([]);
     } finally {
@@ -532,7 +588,7 @@ describe("the CLI creates through the server's administrator command", () => {
     }
   }, 120_000);
 
-  test("remote init against a server that predates the command names the upgrade and writes nothing", async () => {
+  test("remote init and import report unsupported prepare before creating a key", async () => {
     const stub = createServer((req, res) => {
       req.resume();
       req.on("end", () => {
@@ -560,13 +616,20 @@ describe("the CLI creates through the server's administrator command", () => {
         const { url, opsUrl } = await fronts.pair(`http://127.0.0.1:${address.port}`, `http://127.0.0.1:${address.port}`);
         const run = await runCli([
           "init", "--force", "--target", url, "--ops-target", opsUrl,
-        "--agent-id", id,
+          "--agent-id", id,
           "--admin-user", "admin", "--admin-pass", "fixture-pass",
           "--keys-dir", join(home, "keys"),
           "--no-mcp", "--skip-soul", "--skip-hook", "--skip-claude-md", "--skip-smoke",
         ], home);
         expect(run.code, run.stdout + run.stderr).toBe(1);
-        expect(run.stderr).toContain("does not serve the AgentAdminMutation prepare command");
+        expect(run.stderr).toContain("did not accept the AgentAdminMutation prepare command");
+        expect(existsSync(join(home, "keys", `${id}.key`))).toBe(false);
+        const imported = await runCli([
+          "import", writeExport(home, id), "--url", url, "--ops-target", opsUrl,
+          "--admin-pass", "fixture-pass", "--keys-dir", join(home, "keys"),
+        ], home);
+        expect(imported.code, imported.stdout + imported.stderr).toBe(1);
+        expect(imported.stderr).toContain("Upgrade the instance");
         expect(existsSync(join(home, "keys", `${id}.key`))).toBe(false);
       } finally {
         await fronts.stopAll();
@@ -576,5 +639,5 @@ describe("the CLI creates through the server's administrator command", () => {
       await new Promise<void>((closed) => stub.close(() => closed()));
       rmSync(home, { recursive: true, force: true, maxRetries: 4 });
     }
-  }, 120_000);
+  }, 180_000);
 });

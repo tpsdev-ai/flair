@@ -491,6 +491,7 @@ async function executeHeld(
       markAgentWriteOutcomeUnknown(id);
       return { kind: "unknown" };
     }
+    if (err instanceof CommittedRowChanged) return { kind: "refused", status: 409, code: "stored_row_changed" };
     throw err;
   }
 
@@ -559,7 +560,9 @@ async function countRoster(table: any): Promise<number> {
   if (typeof table?.search !== "function") throw new RosterUnreadable();
   let count = 0;
   try {
-    for await (const _row of table.search({}, {})) count += 1;
+    const roster = table.search({}, {});
+    if (roster === null || typeof roster !== "object") throw new RosterUnreadable();
+    for await (const _row of roster) count += 1;
   } catch {
     throw new RosterUnreadable();
   }
@@ -636,7 +639,7 @@ function committedShowsCreatedRow(committed: any, record: Record<string, unknown
 
 /**
  * `prepare` (section 1): a fresh unprojected roster read decides the mode; the
- * target row's stored kind is classified for `addPrincipal`. Writes nothing,
+ * target row's stored kind is classified for `addPrincipal`. Makes no Agent mutation,
  * takes no lock and reserves nothing.
  */
 async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: "prepare" }>): Promise<HeldOutcome> {
@@ -667,7 +670,8 @@ async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: 
 
 /**
  * Run one `insertAgent`/`addPrincipal` command while the creation gate and the
- * Agent lock are held (section 2). The roster decision, the fresh basis read,
+ * Agent lock are held (section 2). Only insertAgent checks the roster, in a fresh
+ * context. The basis read,
  * the one staged create or write-back and the journal entry that names it all
  * run in one owned transaction; the basis is confirmed before and after
  * staging, and the committed row is verified after settlement. R3: the sole
@@ -702,10 +706,6 @@ async function executeCreationHeld(
       withOwnedTransaction(ctx, async (c: any) => {
         assertHeld(signal);
         if (table.primaryStore !== store) throw new Error("write journal: the Agent store changed before staging");
-        // Test-only: holds the command between both holds and the roster read
-        // (the bootstrap race arms this).
-        const preRosterPause = txnPausePoint("agent-admin-mutation-creation-before-roster");
-        if (preRosterPause) await preRosterPause;
         if (command.op === "insertAgent") {
           const roster = await countRoster(table);
           if (command.mode === "bootstrap") {
@@ -716,7 +716,7 @@ async function executeCreationHeld(
             return { kind: "refused" as const, status: 409, code: "stored_row_changed" };
           }
         }
-        // Test-only: holds the command after its roster decision and before the
+        // Test-only: holds the command after any roster decision and before the
         // basis read (the bootstrap race arms this on both instances).
         const afterRosterPause = txnPausePoint("agent-admin-mutation-creation-after-roster");
         if (afterRosterPause) await afterRosterPause;
@@ -797,6 +797,7 @@ async function executeCreationHeld(
       markAgentWriteOutcomeUnknown(id);
       return { kind: "unknown" };
     }
+    if (err instanceof CommittedRowChanged) return { kind: "refused", status: 409, code: "stored_row_changed" };
     throw err;
   }
 
@@ -845,14 +846,12 @@ async function executeCreationHeld(
   }
 }
 
-/** The refusal for a hold that threw before a confirmed write. */
 function lockedErrorResponse(err: unknown, op: string): Response {
   if (err instanceof HoldLimitAborted) return refusal(503, "agent_busy");
   if (err instanceof RosterUnreadable) return refusal(503, "principal_roster_unreadable");
   if (err instanceof LookupFailed) return refusal(503, "agent_lookup_failed");
-  if (err instanceof CommittedRowChanged) return refusal(409, "stored_row_changed");
   // Constant format string + a structured data object.
-  console.error("[agent-admin-mutation] the command failed before a confirmed write", { op, err });
+  console.error("[agent-admin-mutation] the command failed", { op, err });
   return refusal(503, "agent_write_unavailable");
 }
 
@@ -890,7 +889,7 @@ export class AgentAdminMutation extends Resource {
     const store = table.primaryStore;
     if (!store) return refusal(503, "agent_write_unavailable");
 
-    // `prepare` writes nothing, reserves nothing, takes no lock and never clears
+    // `prepare` makes no Agent mutation, reservation or lock acquisition and does not clear
     // a fence (section 1).
     if (command.op === "prepare") {
       try {
@@ -917,7 +916,7 @@ export class AgentAdminMutation extends Resource {
               : command.op === "status" || command.op === "promote"
                 ? executeHeld(table, store, command, ctx, signal)
                 : executeCreationHeld(table, store, command, ctx, signal),
-          { admin: true, establishes: command.op !== "promote" },
+          { admin: true, establishes: command.op === "status" || command.op === "recheck" },
         );
         return { response: null, outcome };
       } catch (err) {
@@ -927,13 +926,17 @@ export class AgentAdminMutation extends Resource {
 
     let result: { response: Response | null; outcome?: AgentLockOutcome<HeldOutcome> };
     if (creates) {
-      // The creation gate comes BEFORE the Agent id lock, and is held through
-      // settlement and verification: no potentially inserting command can
-      // cross another's empty-roster decision.
-      const gate = await withKeyLock(store, [CREATION_GATE_NAMESPACE], runLocked, AGENT_LOCK_ATTEMPTS, AGENT_LOCK_WAIT_MS);
-      if (gate.kind === "busy") return refusal(503, "agent_busy");
-      if (gate.kind === "unavailable") return refusal(503, "agent_lock_unavailable");
-      result = gate.value;
+      // Hold the shared gate before the id lock through verification so
+      // participating creates cannot cross an empty-roster decision.
+      try {
+        const gate = await withKeyLock(store, [CREATION_GATE_NAMESPACE], runLocked, AGENT_LOCK_ATTEMPTS, AGENT_LOCK_WAIT_MS);
+        if (gate.kind === "busy") return refusal(503, "agent_busy");
+        if (gate.kind === "unavailable") return refusal(503, "agent_lock_unavailable");
+        result = gate.value;
+      } catch {
+        // Gate release can throw after commit.
+        return refusal(503, "agent_write_unavailable");
+      }
     } else {
       result = await runLocked();
     }

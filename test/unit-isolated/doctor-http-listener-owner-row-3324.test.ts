@@ -158,6 +158,8 @@ type Scenario = {
   pidfileContent?: string;
   /** Make process.kill throw for this pid before any real call: an error with this errno code, or with none (flair#3373). */
   killError?: { pid: number; code?: string };
+  /** The persisted httpBind doctor reads (flair#3481). */
+  httpBind?: string;
 };
 
 let scenario: Scenario = { expected: { kind: "verified", pid: OWN }, sockets: [], connect: "refused" };
@@ -256,6 +258,7 @@ function bindings(): DoctorCli {
       : { plan: { kind: "no-op", reason: "already-managed", detail: "fixture" }, config: null },
     probeFlairReachable: async () => false,
     readHarperConfig: () => null,
+    readHttpBindFromConfig: () => scenario.httpBind ?? null,
     readPortFromConfig: () => FINAL,
     relativeTime: () => "now",
     repairLaunchdManagement: async () => {
@@ -987,4 +990,47 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     expect(rows[0]).not.toContain(`✓ HTTP listener owner:`);
     expect(issueCount(r.output)).toBe(issueCount(pass.output) + 2);
   }, 120_000);
+
+  // flair#3481: the real action's platform decision. FLAIR_HTTP_BIND=0.0.0.0 is
+  // accepted on Linux and refused elsewhere, so each platform stub must see its
+  // own branch, not a constant.
+  test("FLAIR_HTTP_BIND=0.0.0.0 prints no row on Linux and the warning, consequence and remedy elsewhere", async () => {
+    const realPlatform = process.platform;
+    const runOn = async (platform: NodeJS.Platform) => {
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+      return runDoctor({ expected: { kind: "verified", pid: OWN }, sockets: [ownSocket], connect: "refused" });
+    };
+    try {
+      process.env.FLAIR_HTTP_BIND = "0.0.0.0";
+      const linux = await runOn("linux");
+      expect(issueCount(linux.output)).toBeGreaterThanOrEqual(0);
+      expect(linux.output).not.toContain("HTTP bind:");
+      for (const platform of ["darwin", "freebsd"] as const) {
+        const other = await runOn(platform);
+        expect(issueCount(other.output)).toBeGreaterThanOrEqual(0);
+        expect(other.output).toContain(`⚠ HTTP bind: configured HTTP bind 0.0.0.0 is not accepted by the listener proof on ${platform}: this HTTP bind alone cannot prove the 127.0.0.1 endpoint on this platform.`);
+        expect(other.output).toContain("If Harper has no other qualifying listener on that port, the credential guard refuses local backup at its default address.");
+        expect(other.output).toContain("For direct starts, set FLAIR_HTTP_BIND=127.0.0.1, or unset it and set httpBind: 127.0.0.1 in the active Flair configuration. If a service defines the HTTP bind, update that setting. Restart Harper.");
+        expect(issueCount(other.output)).toBe(issueCount(linux.output));
+      }
+    } finally {
+      delete process.env.FLAIR_HTTP_BIND;
+      Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
+    }
+  }, 180_000);
+
+  // flair#3481: a persisted wildcard is a warning only. Its restart, repair and
+  // subprocess-restart events must equal the loopback control's in every mode.
+  test("a persisted wildcard adds no restart, repair or subprocess-restart beside the loopback control", async () => {
+    const capture = () => ({ events: events.filter((e) => e !== "read"), restartCalls, repairCalls, versionRestartCalls });
+    for (const mode of [{}, { fix: true }, { fix: true, dryRun: true }] as const) {
+      const wildcard = await runDoctor({ expected: { kind: "verified", pid: OWN }, sockets: [ownSocket], connect: "refused", ...mode, httpBind: "::" });
+      const wildcardCalls = capture();
+      expect(wildcard.output).toContain("⚠ HTTP bind: configured HTTP bind :: is not accepted by the listener proof on");
+      const control = await runDoctor({ expected: { kind: "verified", pid: OWN }, sockets: [ownSocket], connect: "refused", ...mode, httpBind: "127.0.0.1" });
+      expect(control.output).not.toContain("HTTP bind:");
+      expect(wildcardCalls).toEqual(capture());
+      expect(issueCount(wildcard.output)).toBe(issueCount(control.output));
+    }
+  }, 180_000);
 });

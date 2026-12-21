@@ -1,18 +1,20 @@
 /**
- * principal-admin-cli-3489.test.ts — flair#3489 slice 2a CLI, built CLI against
- * a real Harper that does not serve `POST /AgentAdminMutation`.
+ * principal-admin-cli-3489.test.ts — flair#3489 slice 2a CLI.
  *
- * The component copy is the built `dist/` with that one resource module
- * removed, so the served HTTP and operations ports are a real Harper's. The
- * cases are the compatibility boundary: `disable` falls back once, persists the
- * deactivation, warns once and exits 0; `enable` and `promote` refuse with no
- * operations update. A stub answers the malformed 405 envelopes, which a Harper
- * without the route cannot produce.
+ * The first instance is a component copy of the built `dist/` with the
+ * `AgentAdminMutation` resource module removed, so its served HTTP and
+ * operations ports are a real Harper's. The built CLI runs against it:
+ * `disable` warns once and exits 0, and the stored row shows
+ * `deactivated` with a larger numeric version and a later `updatedAt`;
+ * `enable` and `promote` refuse, and the whole row and its numeric version are
+ * unchanged. A `Bun.serve` stub, not Harper, answers the three malformed 405
+ * envelopes; those cases count the operations requests the stub receives.
  *
- * The recheck and refusal cases run the built CLI against the second instance,
- * which serves the route: a fenced row, an unfenced row, a row without
- * `updatedAt`, and a non-admin caller. The stored-row cases compare the whole
- * Agent row and its numeric version, not selected fields.
+ * The second instance serves the route. The built CLI runs recheck on a fenced
+ * row, an unfenced row and a row without `updatedAt`, and promote on a stored
+ * service-kind row; each compares the whole Agent row and its numeric version.
+ * The non-admin 403 and absent-id 404 cases POST directly to the resource, not
+ * through the CLI.
  *
  * This file runs in the regular integration shards; it makes no claim about
  * which Harper versions run it.
@@ -187,7 +189,7 @@ function newHome(): string {
   return home;
 }
 
-/** One built-CLI run against the instance, HOME isolated. Output is collected on close. */
+/** One HOME-isolated built-CLI run. Output is collected on close. */
 function runCli(args: string[], instance: HarperInstance = main()): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const env = cliEnv(newHome());
   return new Promise((resolveRun, reject) => {
@@ -199,7 +201,7 @@ function runCli(args: string[], instance: HarperInstance = main()): Promise<{ co
     child.on("error", reject);
     // `close` fires after every stream is drained; `exit` can precede it.
     child.on("close", (code, signal) => {
-      if (signal !== null) reject(new Error(`CLI overran 90000 ms (${args.join(" ")})`));
+      if (signal !== null) reject(new Error(`CLI terminated by ${signal} (${args.join(" ")})`));
       else resolveRun({ code, stdout, stderr });
     });
   });
@@ -285,27 +287,28 @@ afterEach(async () => {
 });
 
 describe("the compatibility boundary on a real Harper without the route (B3)", () => {
-  test("disable falls back, persists the deactivation, warns once and exits 0", async () => {
+  test("disable persists the deactivation, warns once and exits 0", async () => {
     const id = "principal-s2a-cli-fallback";
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
     const versionBefore = (await testResource({ op: "row-version", id })).version;
     const before = await storedAgent(id);
+    expect(before.status, "the fixture row starts active").toBe("active");
+    expect(Number.isFinite(versionBefore), "the fixture reads a finite numeric version").toBe(true);
     const result = await runCli(localArgs("disable", id));
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(warningCount(result.stderr), result.stderr).toBe(1);
-    expect(result.stderr).toContain("with no AgentAdminMutation route");
+    expect(result.stderr).toContain("answered the AgentAdminMutation command with an untyped HTTP 404");
     expect(result.stderr).toContain("deactivation written and confirmed");
     expect(result.stdout).not.toContain("Principal");
     const after = await storedAgent(id);
     expect(after.status, "the independent read-back shows the write").toBe("deactivated");
-    expect(after.updatedAt, "the row's timestamp advanced").not.toBe(before.updatedAt);
+    expect(Date.parse(after.updatedAt), "the stored updatedAt is later than the seeded one").toBeGreaterThan(Date.parse(before.updatedAt));
     const versionAfter = (await testResource({ op: "row-version", id })).version;
-    expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
-    expect(typeof versionAfter, "the read-back reads a numeric version").toBe("number");
-    expect(versionAfter, "the row version advanced").not.toBe(versionBefore);
+    expect(Number.isFinite(versionAfter), "the read-back reads a finite numeric version").toBe(true);
+    expect(versionAfter, "the row version advanced").toBeGreaterThan(versionBefore);
   }, 120_000);
 
-  test("enable refuses with no operations update", async () => {
+  test("enable refuses and leaves the row and version unchanged", async () => {
     const id = "principal-s2a-cli-enable";
     await seedAgent(id, { kind: "agent", status: "deactivated", defaultTrustTier: "unverified" });
     const before = await storedAgent(id);
@@ -314,12 +317,13 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     const result = await runCli(localArgs("enable", id));
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
     expect(warningCount(result.stderr)).toBe(0);
-    expect(result.stderr).toContain("will not enable a principal without it");
+    expect(result.stderr).toContain("enables a principal only through that command");
+    expect(result.stderr).toContain("Upgrade the instance if it does not serve the command, then retry");
     expect(await storedAgent(id), "the whole row is unchanged").toEqual(before);
     expect((await testResource({ op: "row-version", id })).version, "no write advanced the version").toBe(versionBefore);
   }, 120_000);
 
-  test("promote refuses with no operations update", async () => {
+  test("promote refuses and leaves the row and version unchanged", async () => {
     const id = "principal-s2a-cli-promote";
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
     const before = await storedAgent(id);
@@ -327,7 +331,7 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
     const result = await runCli([...localArgs("promote", id), "endorsed"]);
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
-    expect(result.stderr).toContain("requires it for promotion");
+    expect(result.stderr).toContain("promotes a principal only through that command");
     expect(await storedAgent(id), "the whole row is unchanged").toEqual(before);
     expect((await testResource({ op: "row-version", id })).version, "no write advanced the version").toBe(versionBefore);
   }, 120_000);
@@ -348,7 +352,7 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     expect((await storedAgent(id)).status, "the fallback wrote the deactivation").toBe("deactivated");
   }, 120_000);
 
-  test("a slow stderr reader still receives exactly one warning", async () => {
+  test("a paused stderr reader receives exactly one warning after it resumes", async () => {
     const id = "principal-s2a-cli-slow-reader";
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
     const child = spawnCli(localArgs("disable", id), { env: cliEnv(newHome()), timeout: 90_000 });
@@ -360,8 +364,9 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     });
     child.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });
     child.stderr?.on("data", (d: Buffer) => { stderr += d.toString(); });
-    // Stop reading stderr while the command runs: the warning must still be
-    // delivered once the reader resumes, not lost to an immediate exit.
+    // Stop reading stderr while the command runs, then resume. One warning
+    // fits the pipe buffer, so this case does not distinguish an immediate
+    // exit after the warning.
     child.stderr?.pause();
     await new Promise((resolveWait) => setTimeout(resolveWait, 750));
     child.stderr?.resume();
@@ -455,6 +460,7 @@ describe("recheck through the built CLI on the real instance (B6)", () => {
     await seedRouted(id, { kind: "agent", status: "deactivated", defaultTrustTier: "endorsed" });
     const before = await routedRow(id);
     const versionBefore = (await testResourceAt(h, { op: "row-version", id })).version;
+    expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
     expect((await testResourceAt(h, { op: "mark", id })).marked).toBe(true);
     const result = await runCli(localArgs("recheck", id, h));
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
@@ -465,7 +471,7 @@ describe("recheck through the built CLI on the real instance (B6)", () => {
     expect((await testResourceAt(h, { op: "row-version", id })).version).toBe(versionBefore);
   }, 120_000);
 
-  test("a row without updatedAt answers with no timestamp and no version change", async () => {
+  test("a row without updatedAt is rechecked with the whole row and version unchanged", async () => {
     const id = "principal-s2a-cli-recheck-no-timestamp";
     const h = routed();
     const seeded = await opsAt(h, {
@@ -550,6 +556,10 @@ describe("refusals that prove no write on the real instance (B2)", () => {
   });
 
   for (const command of [
+    { label: "prepare", body: { op: "prepare", for: "agentAdd" } },
+    { label: "insert", body: { op: "insertAgent", mode: "ordinary", publicKey: "A".repeat(43) } },
+    { label: "add", body: { op: "addPrincipal", kind: "agent", admin: false, name: "Test",
+      defaultTrustTier: "unverified", runtime: null, publicKey: "A".repeat(43) } },
     { label: "status", body: { op: "status", status: "deactivated" } },
     { label: "promote", body: { op: "promote", defaultTrustTier: "endorsed" } },
   ] as const) {
@@ -615,14 +625,44 @@ async function routedRows(id: string): Promise<any[]> {
   return rows;
 }
 
-/**
- * A create takes the creation gate before the per-id lock, and the gate's waiter
- * budget is 200 attempts 10 ms apart. Holding one create past that budget makes
- * a second create answer `503 agent_busy` and write nothing, so a command that
- * only reads the roster and then inserts (the pre-slice behaviour) writes during
- * the hold instead. `agent_busy` is deliberately outside the CLI's proven-no-write
- * table, so the built CLI reports an unconfirmed outcome and exits 1.
- */
+for (const verb of ["agent", "principal"]) {
+  test(`${verb} add on a Harper without the route asks for an upgrade before publishing keys`, async () => {
+    const id = `upgrade-${verb}`;
+    const keys = newHome();
+    const result = await runCli([verb, "add", id, "--keys-dir", keys, ...pairedArgs(main())]);
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain("Upgrade the instance");
+    expect(existsSync(join(keys, id + ".key"))).toBe(false);
+    expect(existsSync(join(keys, id + ".pub"))).toBe(false);
+    expect(await storedAgentRows(id)).toEqual([]);
+  }, 120_000);
+
+  test(`${verb} add confirms the key stored by Harper`, async () => {
+    const h = routed();
+    const id = `created-${verb}`;
+    const keys = newHome();
+    const args = [verb, "add", id, "--keys-dir", keys, ...pairedArgs(h)];
+    const created = await runCli(verb === "principal" ? [...args, "--admin"] : args, h);
+    expect(created.code, created.stderr).toBe(0);
+    expect(created.stdout).toContain(verb === "agent" ? "registered" : `Principal '${id}' created`);
+    const [row] = await routedRows(id);
+    const key = nacl.sign.keyPair.fromSeed(readFileSync(join(keys, id + ".key")));
+    expect(row.publicKey).toBe(Buffer.from(key.publicKey).toString("base64url"));
+    expect(readFileSync(join(keys, id + ".pub"))).toEqual(Buffer.from(key.publicKey));
+    if (verb === "principal") {
+      expect(row.admin).toBe(true);
+      expect(row.runtime).toBeNull();
+      const updated = await runCli([...args, "--name", "Renamed"], h);
+      expect(updated.code, updated.stderr).toBe(0);
+      expect(updated.stdout).toContain(`Principal '${id}' updated`);
+      expect((await routedRows(id))[0]).toMatchObject({
+        name: "Renamed", publicKey: row.publicKey, createdAt: row.createdAt, originatorInstanceId: row.originatorInstanceId,
+      });
+    }
+  }, 200_000);
+}
+
+// Hold past the waiter budget to force agent_busy, an unconfirmed outcome.
 describe("a create held past the waiter budget is refused, not admitted (slice 2b-i)", () => {
   const GATE_POINT = "agent-admin-mutation-creation-after-roster";
   const KEY = "A".repeat(43);
@@ -658,9 +698,26 @@ describe("a create held past the waiter budget is refused, not admitted (slice 2
       });
       expect(direct.status, "the server refuses the second create").toBe(503);
       expect(await direct.json()).toEqual({ error: "agent_busy" });
+      for (const id of ["principal-gate-new", "agent-roster-anchor"]) {
+        const before = await routedRows(id);
+        expect(before).toHaveLength(id === "agent-roster-anchor" ? 1 : 0);
+        const contender = await fetch(`${h.httpURL}/AgentAdminMutation`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
+          body: JSON.stringify({ op: "addPrincipal", id, kind: "agent", name: "Contender", admin: false,
+            defaultTrustTier: "unverified", runtime: null, publicKey: KEY }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        expect(contender.status).toBe(503);
+        expect(await contender.json()).toEqual({ error: "agent_busy" });
+        expect(await routedRows(id)).toEqual(before);
+      }
       const second = await runCli(["agent", "add", "agent-gate-b", ...pairedArgs(h)], h);
       expect(await routedRows("agent-gate-b"), "the refused create wrote no row").toEqual([]);
       expect(second.code, second.stderr.slice(0, 400)).toBe(1);
+      expect(second.stderr).toContain("could not confirm that the agent creation");
+      expect(second.stderr).toContain("HTTP 503 agent_busy");
+      expect(second.stderr).toContain(`flair principal recheck --ops-port ${new URL(h.opsURL).port} --admin-user admin --admin-pass '<password>' -- agent-gate-b`);
       expect(second.stdout, "the refused create prints no success line").not.toContain("registered");
       releasePoint(GATE_POINT);
       released = true;
@@ -710,6 +767,10 @@ describe("a create held past the waiter budget is refused, not admitted (slice 2
       const refused = await runCli(["principal", "add", id, ...pairedArgs(h)], h);
       expect(await routedRows(id), "the refused write-back left the whole row unchanged").toEqual([before]);
       expect(refused.code, refused.stderr.slice(0, 400)).toBe(1);
+      expect(refused.stderr).toContain("could not confirm that the principal write");
+      expect(refused.stderr).toContain("HTTP 503 agent_busy");
+      expect(refused.stderr).toContain(`flair principal recheck --ops-port ${new URL(h.opsURL).port} --admin-user admin --admin-pass '<password>' -- ${id}`);
+      expect(refused.stdout).not.toContain(`Principal '${id}'`);
       releasePoint("agent-key-register");
       released = true;
       const registered = await registration;

@@ -1,7 +1,7 @@
 // flair#1790 — the ops-API seed names its failure and retries once on the
 // client timeout.
 //
-// `seedFederationInstanceViaOpsApi` used to POST through
+// `seedAgentViaOpsApi` / `seedFederationInstanceViaOpsApi` used to POST through
 // a single bare `fetch` under `AbortSignal.timeout(10_000)` with no catch: on a
 // timeout the caller saw only an undici `DOMException [TimeoutError]` stack, and
 // nothing retried. A post-restart `flair init` in the install-from-tarball smoke
@@ -13,6 +13,7 @@
 // the name our own `AbortSignal.timeout` abort carries.
 import { describe, test, expect } from "bun:test";
 import {
+  seedAgentViaOpsApi,
   seedFederationInstanceViaOpsApi,
 } from "../../src/cli.js";
 
@@ -88,14 +89,14 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
     });
     const c = captureConsole();
     try {
-      await seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "admin", "pw");
+      await seedAgentViaOpsApi(19925, "smoke", "pubkey", "admin", "pw");
       expect(f.calls.length).toBe(2);
       expect(c.warn.length).toBe(1);
       expect(c.warn[0]).toBe(
-        "Federation Instance seed attempt 1 timed out after 10000 ms; retrying once. Target: http://127.0.0.1:19925/ (federation instance 'inst-1').",
+        "Agent seed attempt 1 timed out after 10000 ms; retrying once. Target: http://127.0.0.1:19925/ (agent 'smoke').",
       );
       expect(c.log.length).toBe(1);
-      expect(c.log[0]).toMatch(/^Federation Instance seed attempt 2 completed in \d+ ms \(already exists\); total \d+ ms\.$/);
+      expect(c.log[0]).toMatch(/^Agent seed attempt 2 completed in \d+ ms \(already exists\); total \d+ ms\.$/);
       // A FRESH deadline per attempt: two distinct signals — and, since the
       // attempt-1 signal aborted (that is what makes the retry "owned"),
       // attempt 1's is aborted while attempt 2's fresh one is not.
@@ -113,7 +114,7 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
     const f = installFetch(() => new Response("", { status: 200 }));
     const c = captureConsole();
     try {
-      await seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "admin", "pw");
+      await seedAgentViaOpsApi(19925, "smoke", "pubkey", "admin", "pw");
       expect(f.calls.length).toBe(1);
       expect(c.warn.length).toBe(0);
       expect(c.log.length).toBe(0);
@@ -134,7 +135,7 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
     });
     const c = captureConsole();
     try {
-      await seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "admin", "pw");
+      await seedAgentViaOpsApi(19925, "smoke", "pubkey", "admin", "pw");
       expect(f.calls.length).toBe(2);
       expect(c.warn.length).toBe(1);
     } finally {
@@ -147,22 +148,21 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
     const f = installFetch((_call, _i, abort) => { abort(); throw timeoutError(); });
     try {
       const msg = await messageOf(() =>
-        seedFederationInstanceViaOpsApi(
+        seedAgentViaOpsApi(
           "http://alice:hunter2@ops.example.com:9925/seed?token=zzz",
-          "inst-1",
-          "pk",
-          "hub",
+          "smoke",
+          "pubkey",
           "admin",
           "pw",
         ),
       );
       expect(f.calls.length).toBe(2);
       expect(msg).toContain(
-        "Flair could not seed federation instance 'inst-1': Operations API insert into flair.Instance at " +
+        "Flair could not seed agent 'smoke': Operations API insert into flair.Agent at " +
           "http://ops.example.com:9925/seed timed out on both attempts (10000 ms per attempt).",
       );
       expect(msg).toContain("Inspect the target daemon's logs, then rerun the same init command.");
-      expect(msg).toContain("A timed-out insert may still complete; retrying the same federation instance ID is supported.");
+      expect(msg).toContain("A timed-out insert may still complete; retrying the same agent ID is supported.");
       // Sanitized target: no userinfo, no query values.
       expect(msg).not.toContain("hunter2");
       expect(msg).not.toContain("alice:");
@@ -179,7 +179,7 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
     try {
       let err: any;
       try {
-        await seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "admin", "pw");
+        await seedAgentViaOpsApi(19925, "smoke", "pubkey", "admin", "pw");
       } catch (e) {
         err = e;
       }
@@ -195,9 +195,9 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
   test("a 401 is NOT retried and keeps the existing auth hint; 1 call", async () => {
     const f = installFetch(() => new Response('{"error":"Login failed"}', { status: 401 }));
     try {
-      const msg = await messageOf(() => seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "operator", "bad-pass"));
+      const msg = await messageOf(() => seedAgentViaOpsApi(19925, "smoke", "pubkey", "operator", "bad-pass"));
       expect(f.calls.length).toBe(1);
-      expect(msg).toContain("Federation Instance insert via ops API failed (401)");
+      expect(msg).toContain("Operations API insert failed (401)");
       expect(msg).toContain("--admin-user");
       expect(msg).toContain("--admin-pass");
     } finally {
@@ -212,9 +212,9 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
     try {
       // messageOf throws if the call resolves — so reaching the catch IS the
       // proof it was not treated as the idempotent duplicate path.
-      const msg = await messageOf(() => seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "operator", "bad-pass"));
+      const msg = await messageOf(() => seedAgentViaOpsApi(19925, "smoke", "pubkey", "operator", "bad-pass"));
       expect(f.calls.length).toBe(1);
-      expect(msg).toContain("Federation Instance insert via ops API failed (401)");
+      expect(msg).toContain("Operations API insert failed (401)");
       expect(msg).toContain("Login failed");
       expect(msg).toContain("--admin-user");
       // NOT the success outcome wording.
@@ -235,9 +235,9 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
       return { ok: false, status: 401, text: async () => { throw timeoutError(); } } as unknown as Response;
     });
     try {
-      const msg = await messageOf(() => seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "operator", "bad-pass"));
+      const msg = await messageOf(() => seedAgentViaOpsApi(19925, "smoke", "pubkey", "operator", "bad-pass"));
       expect(f.calls.length).toBe(1);
-      expect(msg).toContain("Federation Instance insert via ops API failed (401)");
+      expect(msg).toContain("Operations API insert failed (401)");
       expect(msg).toContain("--admin-user");
       expect(msg).not.toContain("timed out on both attempts");
     } finally {
@@ -248,9 +248,9 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
   test("a non-timeout HTTP failure is NOT retried and keeps the existing message; 1 call", async () => {
     const f = installFetch(() => new Response("boom", { status: 500 }));
     try {
-      const msg = await messageOf(() => seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "admin", "pw"));
+      const msg = await messageOf(() => seedAgentViaOpsApi(19925, "smoke", "pubkey", "admin", "pw"));
       expect(f.calls.length).toBe(1);
-      expect(msg).toContain("Federation Instance insert via ops API failed (500)");
+      expect(msg).toContain("Operations API insert failed (500)");
       expect(msg).not.toContain("--admin-user");
     } finally {
       f.restore();
@@ -264,7 +264,7 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
       throw e;
     });
     try {
-      const msg = await messageOf(() => seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "admin", "pw"));
+      const msg = await messageOf(() => seedAgentViaOpsApi(19925, "smoke", "pubkey", "admin", "pw"));
       expect(f.calls.length).toBe(1);
       expect(msg).toBe("fetch failed");
     } finally {
@@ -277,7 +277,7 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
   test("a TimeoutError with our signal NOT aborted (a foreign abort) is NOT retried; 1 call", async () => {
     const f = installFetch(() => { throw timeoutError(); }); // deliberately no abort()
     try {
-      const msg = await messageOf(() => seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "admin", "pw"));
+      const msg = await messageOf(() => seedAgentViaOpsApi(19925, "smoke", "pubkey", "admin", "pw"));
       expect(f.calls.length).toBe(1);
       expect(msg).toBe("The operation was aborted due to timeout");
     } finally {

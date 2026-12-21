@@ -108,8 +108,7 @@ function b64url(bytes: Uint8Array): string {
 // registration path that REPLACED DCR for this exact use case — a flair
 // Agent + Ed25519 keypair IS the registration; resources/MCPClientMetadata.ts
 // serves its CIMD document live, statelessly, on every fetch. `grantMcpClient`
-// below therefore provisions an Agent (mirrors `agent add`'s create), not a
-// DCR client.
+// below therefore provisions a headless Agent.
 //
 // flair#756 (CIMD-only, DCR removed entirely): `grant`/`revoke`'s workflow
 // gate used to require the local presence of a DCR gate token as proof

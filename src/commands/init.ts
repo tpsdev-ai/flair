@@ -24,7 +24,7 @@ import {
   insertAgentViaAdminMutation,
   prepareAgentCreation,
   printCreationUnconfirmed,
-  printNotSentRefusal,
+  printCreationNotSent,
   printServerUpgradeRequired,
 } from "../lib/agent-creation.js";
 import { canonicalLexicalPath } from "../lib/daemon-liveness.js";
@@ -102,6 +102,7 @@ export type InitCli = {
   resolveOpsUrlFromTarget: (...args: any[]) => any;
   resolveTarget: (...args: any[]) => any;
   runSoulWizard: (...args: any[]) => any;
+  seedAgentWithLocalHome: (...args: any[]) => Promise<void>;
   seedFederationInstanceViaOpsApi: (...args: any[]) => any;
   readOccupiedListener: (port: number) => OccupiedHarperListener;
   resolveInstanceServingPid: (dataDir: string, port: number, deps: { findListeningPids: (port: number) => number[] }) => number | null;
@@ -363,13 +364,12 @@ function readOccupiedListener(port: number): OccupiedHarperListener {
   return cli.readOccupiedListener(port);
 }
 
-/**
- * flair#3489 slice 2b-i — the 401 attribution moved with the write. When init
- * did not start Harper itself, a 401 from the creation command is answered by
- * a process init did not launch; name the one holder both reads agree on (the
- * same helper the retired ops-API insert used). An instance init started keeps
- * the plain refusal: its credential is the one it just wrote.
- */
+// Compare the HTTP holder around each POST. A changed or ambiguous holder
+// cannot be named, and a server started by this init needs no attribution.
+function creationListener(port: number | undefined): OperationsPortAttribution | undefined {
+  return port === undefined ? undefined : { before: readOccupiedListener(port), reread: () => readOccupiedListener(port) };
+}
+
 function creationUnauthorizedDetail(
   attribution: OperationsPortAttribution | undefined,
   status: number | undefined,
@@ -386,6 +386,12 @@ function creationUnauthorizedDetail(
     bodyText: "",
     listener: stableAnsweredHolder(attribution.before, after),
   });
+}
+
+function bootstrapRefusal(code: string): string {
+  return code === "bootstrap_roster_not_empty"
+    ? " Use `flair agent add` to add an agent to an instance that already has one."
+    : "";
 }
 
 function shouldShowInlineSecretWarning(...args: any[]): any {
@@ -566,31 +572,32 @@ export async function finishRemoteInit(
       privPath = agentPrivPath;
       const pubPath = pubKeyPath(agentId, keysDir);
 
-      // flair#3489 slice 2b-i — remote init always asks for bootstrap, and it
-      // probes before any key file exists: an instance that predates the
-      // command is named here with nothing written (R2).
       const creationTarget = { httpUrl: baseUrl, opsUrl, adminUser, adminPass };
-      const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
-      if (prepared.kind === "upgrade_required") {
-        printServerUpgradeRequired(baseUrl, "prepare");
-        process.exit(1);
-      }
-      if (prepared.kind === "refused") {
-        console.error(
-          `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}); ` +
-            "no key or row was written.",
-        );
-        process.exit(1);
-      }
-      if (prepared.kind !== "prepared" || prepared.mode !== "bootstrap") {
-        if (prepared.kind === "not_sent" && printNotSentRefusal(prepared.refusal)) process.exit(1);
-        printCreationUnconfirmed(
-          "the preparation read",
-          agentId,
-          baseUrl,
-          prepared.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
-        );
-        return { instanceId, privPath };
+      if (!provisioningLeg) {
+        const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
+        if (prepared.kind === "upgrade_required") {
+          printServerUpgradeRequired(baseUrl, "prepare");
+          process.exit(1);
+        }
+        if (prepared.kind === "refused") {
+          console.error(
+            `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}).` + bootstrapRefusal(prepared.code),
+          );
+          process.exit(1);
+        }
+        if (prepared.kind !== "prepared" || prepared.mode !== "bootstrap") {
+          if (prepared.kind === "not_sent") {
+            printCreationNotSent("preparation", prepared.refusal ?? prepared.remedy);
+            process.exit(1);
+          }
+          printCreationUnconfirmed(
+            "the preparation read",
+            agentId,
+            creationTarget,
+            prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode",
+          );
+          process.exit(1);
+        }
       }
 
       try {
@@ -616,24 +623,32 @@ export async function finishRemoteInit(
       if (role) await reconcileHubInstance(pubKeyB64url!);
 
       console.log(`Seeding agent '${agentId}' on ${baseUrl}...`);
-      const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url!);
-      if (created.kind === "refused") {
-        console.error(
-          `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}); no row was written. ` +
-            `The key this run generated or reused stays at ${privPath}.`,
-        );
-        process.exit(1);
-      }
-      if (created.kind !== "inserted") {
-        if (created.kind === "not_sent" && printNotSentRefusal(created.refusal)) process.exit(1);
-        printCreationUnconfirmed(
-          "the agent creation",
-          agentId,
-          baseUrl,
-          created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
-        );
-        console.error(`   Private key: ${privPath}`);
-        return { instanceId, privPath };
+      if (provisioningLeg) {
+        await cli.seedAgentWithLocalHome(opsUrl, agentId, pubKeyB64url, adminUser, adminPass);
+      } else {
+        const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url!);
+        if (created.kind === "refused") {
+          console.error(
+            `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).` + bootstrapRefusal(created.code) +
+              ` Private key: ${privPath}`,
+          );
+          process.exit(1);
+        }
+        if (created.kind !== "inserted") {
+          if (created.kind === "not_sent") {
+            printCreationNotSent("creation", created.refusal ?? created.remedy);
+            console.error(`   Private key: ${privPath}`);
+            process.exit(1);
+          }
+          printCreationUnconfirmed(
+            "the agent creation",
+            agentId,
+            creationTarget,
+            created.kind === "unconfirmed" ? created.observed : "unexpected effect",
+          );
+          console.error(`   Private key: ${privPath}`);
+          process.exit(1);
+        }
       }
       console.log(`Agent '${agentId}' registered on remote instance ✓`);
     } else {
@@ -1367,9 +1382,7 @@ addAdminPassOptions(
 
         const opsSocket = join(dataDir, "operations-server");
         // authorizeLocal: false (flair#654) — a credential-less loopback ops-API
-        // request is no longer auto-authorized as super_user. Every ops-API
-        // creation call below already passes a real adminPass via Basic auth, so
-        // this does not change local-init behavior.
+        // request is no longer auto-authorized as super_user.
         // operationsApi (flair#670): loopback-only by default (buildOperationsApiConfig
         // — see its doc comment for the "host:port" bind mechanism and the
         // domainSocket schema path), escape hatch via --ops-bind/FLAIR_OPS_BIND.
@@ -1715,21 +1728,14 @@ addAdminPassOptions(
         // leaves no Agent row behind.
         await attributeBeforeCredential(httpPort, httpBind.host);
         await preflightUsingFlairSkillViaRest(httpUrl, adminUser, adminPass);
-        // The holder of the HTTP port init did not start, read before the
-        // command and read again only if it answers 401 (flair#3489).
-        const attribution: OperationsPortAttribution | undefined = alreadyRunning
-          ? { before: readOccupiedListener(httpPort), reread: () => readOccupiedListener(httpPort) }
-          : undefined;
-        // flair#3489 slice 2b-i — init always asks for bootstrap: it provisions
-        // the principal, so a non-empty roster is a refusal, never an ordinary
-        // create. The probe runs before any key file exists, and an instance
-        // that predates the command is named with nothing written (R2).
+        const listenerPort = alreadyRunning ? httpPort : undefined;
         const creationTarget = {
           httpUrl,
           opsUrl: `http://127.0.0.1:${opsPort}/`,
           adminUser,
           adminPass,
         };
+        const prepareListener = creationListener(listenerPort);
         const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
         if (prepared.kind === "upgrade_required") {
           printServerUpgradeRequired(httpUrl, "prepare");
@@ -1737,21 +1743,23 @@ addAdminPassOptions(
         }
         if (prepared.kind === "refused") {
           console.error(
-            `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}); ` +
-              "no key or row was written." +
-              creationUnauthorizedDetail(attribution, prepared.status),
+            `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}).` + bootstrapRefusal(prepared.code) +
+              creationUnauthorizedDetail(prepareListener, prepared.status),
           );
           process.exit(1);
         }
         if (prepared.kind !== "prepared" || prepared.mode !== "bootstrap") {
-          if (prepared.kind === "not_sent" && printNotSentRefusal(prepared.refusal)) process.exit(1);
+          if (prepared.kind === "not_sent") {
+            printCreationNotSent("preparation", prepared.refusal ?? prepared.remedy);
+            process.exit(1);
+          }
           printCreationUnconfirmed(
             "the preparation read",
             agentId,
-            httpUrl,
-            prepared.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+            creationTarget,
+            prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode",
           );
-          const unauthorized = creationUnauthorizedDetail(attribution, prepared.kind === "unconfirmed" ? prepared.status : undefined);
+          const unauthorized = creationUnauthorizedDetail(prepareListener, prepared.kind === "unconfirmed" ? prepared.status : undefined);
           if (unauthorized) console.error(unauthorized);
           return;
         }
@@ -1778,24 +1786,29 @@ addAdminPassOptions(
           process.exit(1);
         }
 
+        const insertListener = creationListener(listenerPort);
         const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url);
         if (created.kind === "refused") {
           console.error(
-            `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}); no row was written. ` +
-              `The key this run generated or reused stays at ${privPath}.` +
-              creationUnauthorizedDetail(attribution, created.status),
+            `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).` + bootstrapRefusal(created.code) +
+              ` Private key: ${privPath}` +
+              creationUnauthorizedDetail(insertListener, created.status),
           );
           process.exit(1);
         }
         if (created.kind !== "inserted") {
-          if (created.kind === "not_sent" && printNotSentRefusal(created.refusal)) process.exit(1);
+          if (created.kind === "not_sent") {
+            printCreationNotSent("creation", created.refusal ?? created.remedy);
+            console.error(`   Private key: ${privPath}`);
+            process.exit(1);
+          }
           printCreationUnconfirmed(
             "the agent creation",
             agentId,
-            httpUrl,
-            created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+            creationTarget,
+            created.kind === "unconfirmed" ? created.observed : "unexpected effect",
           );
-          const unauthorized = creationUnauthorizedDetail(attribution, created.kind === "unconfirmed" ? created.status : undefined);
+          const unauthorized = creationUnauthorizedDetail(insertListener, created.kind === "unconfirmed" ? created.status : undefined);
           if (unauthorized) console.error(unauthorized);
           console.error(`   Private key: ${privPath}`);
           return;
@@ -1864,7 +1877,7 @@ addAdminPassOptions(
 
       } else {
         console.log(`Agent registration deferred. After flair start, run flair init --agent ${JSON.stringify(agentId)} (keep your instance flags).`);
-        console.log("Key generation deferred: no key file was written; the keypair is created when that registration runs.");
+        console.log("Key generation deferred.");
       }
 
       // flair#2141 S2 — seed the using-flair skill before init reports success.
@@ -2202,7 +2215,6 @@ addAdminPassOptions(
         const summaryLines = renderWiringSummary(wiringResults, {
           labels: clientLabels,
           skippedUndetected,
-          rewireHint: `flair init --agent ${agentId} --client all`,
           unpinned: unpinnedSpecWarning() !== null,
         });
         for (const line of summaryLines) {

@@ -4,8 +4,8 @@ export interface OccupiedHarperListener {
   port: number;
   /**
    * PIDs from this one read. The pre-auth message names a pid only when
-   * this list has exactly one entry. An operations-port 401 names a pid
-   * only when the read before the insert and the read after the 401 agree
+   * this list has exactly one entry. A creation 401 names a pid
+   * only when the read before the POST and the read after the 401 agree
    * on that same sole PID.
    */
   pids: number[];
@@ -42,9 +42,9 @@ export function listenerFromLookup(port: number, lookup: OccupiedListenerLookup)
 }
 
 /**
- * Snapshot taken before an operations insert, plus a second read used only
- * if that insert returns 401. The two reads are how a holder that changed
- * during the request is detected — comparing the first list with itself is not.
+ * Snapshot taken before a POST, plus a second read used only
+ * if that POST returns 401. Comparing the first list with itself would
+ * hide a change of holder between snapshots.
  */
 export interface OperationsPortAttribution {
   before: OccupiedHarperListener;
@@ -54,7 +54,7 @@ export interface OperationsPortAttribution {
 /**
  * The process a 401 can be tied to.
  *
- * One pid, the same sole PID on both sides of the insert: that holder. Zero
+ * One pid, the same sole PID on both sides of the POST: that holder. Zero
  * pids, several pids, or a different pid after the 401: nobody. The
  * fallback does not keep data directories from a set of processes the 401
  * was not tied to. This is not the pre-auth observation, which is one read.

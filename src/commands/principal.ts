@@ -20,20 +20,21 @@
  *
  * Compiled with the rest of src/ under tsconfig.check.src.json (strict).
  */
+import { endCommandOnRefusal, instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { Command } from "commander";
 import nacl from "tweetnacl";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as render from "../render.js";
-import { defaultKeysDir,
+import { defaultKeysDir, adminPassSource,
   resolveLocalAdminPass,
   resolveAdminUser,
   addAdminPassOptions,
 } from "../lib/auth-resolve.js";
 import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { resolveOpsUrl } from "../lib/mcp-enable.js";
-import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, readStoredAgentRow, resolveTargetInstanceId, type StoredAgentHomeRead } from "../lib/agent-home.js";
-import { addPrincipalViaAdminMutation, prepareAgentCreation, printCreationUnconfirmed, printServerUpgradeRequired } from "../lib/agent-creation.js";
+import { planAgentHomeWrite, readStoredAgentRow, resolveTargetInstanceId, type StoredAgentHomeRead } from "../lib/agent-home.js";
+import { type RecoveryHint, recheckCommandFor, addPrincipalViaAdminMutation, prepareAgentCreation, printCreationNotSent, printCreationUnconfirmed, printServerUpgradeRequired } from "../lib/agent-creation.js";
 import { redactUrl } from "./federation.js";
 import { proveLocalInstancePair } from "../lib/local-instance-pair.js";
 import {
@@ -89,14 +90,11 @@ const PRINCIPAL_OPS_TIMEOUT_MS = 10_000;
 type Verb = "enable" | "disable" | "promote" | "recheck";
 
 /**
- * The one line a refusal proves no write was made for: fixed local text per
- * code, no server-supplied text (no remedy string, no detail, no configuration
- * value). The recheck hint is never needed here.
- */
-/**
- * The one line a refusal proves no write was made for: fixed local text per
- * code, no server-supplied text (no remedy string, no detail, no configuration
- * value). It sets the exit code and returns; the caller returns too.
+ * The line for a refusal pair that proves no write was made: fixed local text
+ * per code, omitting the server's remedy, detail and configuration
+ * values. `enable`'s `401 authentication required` adds a second
+ * line, the self-lockout remedy. It sets the exit code and returns; the caller
+ * returns too.
  */
 function printKnownNoWrite(verb: Verb, id: string, instance: string, status: number, code: string): void {
   const subject = status === 404 && code === "agent_not_found" ? `no principal ${id} on ${instance}` : code;
@@ -124,32 +122,12 @@ function observedOf(result: AgentAdminMutationPostResult): string {
   return "malformed success response";
 }
 
-/** The instance a recovery command must address: the served origin, or the local ops port. */
-type RecoveryHint = { readonly remote: boolean; readonly target: string };
-
-/** One shell-safe argument for a printed command. */
-function shellArg(value: string): string {
-  return /^[A-Za-z0-9._:@/+-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
 /**
- * The printed recheck command for the instance that answered. `--` separates
- * the positional id from the options, so an id beginning with `-` is not read
- * as an option. A remote target keeps the explicit-credential rule: the
- * password is a placeholder, never the value this process holds.
- */
-function recheckCommandFor(id: string, hint: RecoveryHint): string {
-  const flags = hint.remote
-    ? `--instance ${shellArg(hint.target)} --admin-pass '<password>'`
-    : `--ops-port ${hint.target}`;
-  return `flair principal recheck ${flags} -- ${shellArg(id)}`;
-}
-
-/**
- * The one line for every other answer: no success banner, no retry, and for a
- * write verb a recheck command whose flags select the instance that answered.
- * A recheck that could not be confirmed says so, and does not point back at
- * itself as if it were a different action.
+ * The line for an answer that is not a success, a proven refusal, a guard
+ * refusal or a write verb's untyped 404/405: no success banner, no retry, and
+ * for a write verb a recheck command whose flags select the instance that
+ * answered. A recheck that could not be confirmed says to retry it, and does
+ * not point back at itself as if it were a different action.
  */
 function printUnconfirmed(verb: Verb, id: string, instance: string, observed: string, hint: RecoveryHint): void {
   if (verb === "recheck") {
@@ -164,21 +142,27 @@ function printUnconfirmed(verb: Verb, id: string, instance: string, observed: st
   process.exitCode = 1;
 }
 
-/** A refusal whose request never left the process: its own bounded line, never "connection failed". */
+/**
+ * The destination guard refused the command POST before transmitting it: its
+ * own diagnostic, never "connection failed". On the local path this can
+ * follow the configuration request, which was sent.
+ */
 function printNotSent(verb: Verb, id: string, instance: string): void {
   console.error(
-    `Error: ${verb} for ${id} on ${instance} was refused before sending: the admin credential does not belong to that destination; nothing was sent.`,
+    `Error: ${verb} for ${id} on ${instance} was refused before sending: the destination guard refused the command request before transmitting it.`,
   );
   process.exitCode = 1;
 }
 
 /**
  * The destination and credential of one state command. `--instance` (else
- * FLAIR_URL) selects a remote served origin, its port preserved and its ops
- * API derived as `flair mcp enable` derives it; a remote target never receives
- * a local env/file credential. Without one, the ops port names a local Harper
- * instance whose served HTTP port the caller proves with
- * `proveLocalInstancePair`.
+ * FLAIR_URL, when `--ops-port` is absent) selects a remote served origin, its
+ * port preserved and its ops API derived as `flair mcp enable` derives it; a
+ * remote target takes its password from `--admin-pass` or
+ * `--admin-pass-file` only, never FLAIR_ADMIN_PASS or ~/.flair/admin-pass.
+ * For a local target, the caller proves the served HTTP port for the
+ * selected ops port with `proveLocalInstancePair`. Promotion passes
+ * allowRemote: false and always takes the local path.
  */
 type AdminDestination =
   | { kind: "remote"; opsUrl: string; httpUrl: string; adminPass: string; adminUser: string }
@@ -190,13 +174,11 @@ function resolveAdminDestination(
   action: string,
   { allowRemote = true }: { allowRemote?: boolean } = {},
 ): AdminDestination {
-  // Match `mcp enable`: --instance wins, then FLAIR_URL. Neither of the older
-  // FLAIR_TARGET / FLAIR_OPS_TARGET variables selects this admin destination.
-  // A command that writes only through the local pair passes allowRemote: false
-  // and ignores both.
-  const instance = allowRemote ? (opts.instance ?? process.env.FLAIR_URL) : undefined;
+  // FLAIR_TARGET and FLAIR_OPS_TARGET do not select this destination.
+  const ambient = opts.opsPort === undefined ? process.env.FLAIR_URL : undefined;
+  const instance = allowRemote ? (opts.instance ?? ambient) : undefined;
   if (allowRemote && opts.instance !== undefined && !opts.instance.trim()) {
-    console.error("Error: --instance is empty. Pass the target instance URL or omit the flag for a local operation.");
+    console.error("Error: --instance is empty. Pass the target instance URL. For a local operation, omit --instance and pass --ops-port when FLAIR_URL is set.");
     process.exitCode = 1;
     return { kind: "refused" };
   }
@@ -246,8 +228,8 @@ function resolveAdminDestination(
 
 /**
  * The served origin of the local instance whose ops port this is, or null after
- * one bounded refusal line. The refusal names no configuration value and no
- * per-pair detail.
+ * one bounded refusal line. The refusal names the selected ops port, and no
+ * value from the configuration answer and no per-pair detail.
  */
 async function proveLocalServedOrigin(
   opsPort: number,
@@ -304,7 +286,12 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
   /** A row read through the operations API: a recognized status, absence, or no evidence. */
   type RowRead =
     | { kind: "found"; status: "active" | "deactivated" }
-    /** One matching row whose status is omitted or null: active under src/lib/principal-status.ts. */
+    /**
+     * One matching row whose status is omitted or null. Under
+     * src/lib/principal-status.ts an omitted status is active and an explicit
+     * null is deactivated; the fallback accepts both for the compatibility
+     * update.
+     */
     | { kind: "legacy" }
     | { kind: "absent" }
     | { kind: "unverified" };
@@ -326,21 +313,22 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
     if (row?.id !== id) return { kind: "unverified" };
     const rawStatus = row.status;
     if (rawStatus === "active" || rawStatus === "deactivated") return { kind: "found", status: rawStatus };
-    // A missing or null status is the pre-#2378 legacy shape: active, and so a
-    // legitimate row to deactivate. Any other value is unverified.
+    // A missing or null status (the pre-#2378 legacy shape) proceeds to the
+    // update. Any other value is unverified.
     if (rawStatus === undefined || rawStatus === null) return { kind: "legacy" };
     return { kind: "unverified" };
   };
 
   /**
-   * R3: the one-time operations-API fallback for a server without the route.
-   * Every path prints exactly one warning that states what happened, and only a
-   * read-back of `deactivated` exits 0.
+   * R3: the one-time operations-API fallback, taken when the served origin
+   * answers the command with a completed untyped 404/405. Every path prints one
+   * warning that states what happened, and only a read-back of `deactivated`
+   * exits 0.
    */
   const legacyDeactivate = async (servedOrigin: string, routeStatus: number): Promise<void> => {
     const outcome = (text: string, detail?: string): void => {
       console.error(
-        `warning: ${servedOrigin} answered HTTP ${routeStatus} with no AgentAdminMutation route; ` +
+        `warning: ${servedOrigin} answered the AgentAdminMutation command with an untyped HTTP ${routeStatus}; ` +
           `fell back to the operations API without the server's Agent write lock: ${text}`,
       );
       if (detail) console.error(detail);
@@ -348,8 +336,8 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
     };
 
     const before = await readPrincipal();
-    if (before.kind === "absent") return outcome("nothing written (lookup failed)", `no principal ${id} on ${servedOrigin}`);
-    if (before.kind === "unverified") return outcome("nothing written (lookup failed)");
+    if (before.kind === "absent") return outcome("no update attempted (lookup failed)", `no principal ${id} on ${servedOrigin}`);
+    if (before.kind === "unverified") return outcome("no update attempted (lookup failed)");
 
     const sent = await opsSend({
       operation: "update", database: "flair", table: "Agent",
@@ -409,8 +397,9 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
   if (result.kind === "untyped_status" && (result.status === 404 || result.status === 405)) {
     if (status === "deactivated") return await legacyDeactivate(httpUrl, result.status);
     console.error(
-      `Error: ${httpUrl} does not serve the AgentAdminMutation route (HTTP ${result.status}) and this CLI ` +
-        `will not enable a principal without it. Upgrade the instance, then retry; check the principal's status first.`,
+      `Error: ${httpUrl} answered the AgentAdminMutation command with an untyped HTTP ${result.status}, and this CLI ` +
+        `enables a principal only through that command. Upgrade the instance if it does not serve the command, then retry; ` +
+        `check the principal's status first.`,
     );
     process.exitCode = 1;
     return;
@@ -427,7 +416,7 @@ function registerPrincipalStatusCommand(command: Command, status: "active" | "de
   addAdminPassOptions(command, "Admin password; required explicitly for a remote --instance")
     .option("--admin-user <name>", "Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)")
     .option("--ops-port <port>", "Harper operations API port (local target)")
-    .option("--instance <url>", "Remote Flair instance (else FLAIR_URL); its ops API is derived as in mcp enable")
+    .option("--instance <url>", "Remote Flair instance (else FLAIR_URL when --ops-port is absent); its ops API is derived as in mcp enable")
     .action(async (id: string, opts) => setPrincipalStatus(id, status, opts));
 }
 
@@ -475,9 +464,7 @@ export function register(program: Command): void {
     .option("--ops-port <port>", "Harper operations API port")
     .action(async (id: string, opts) => {
       // flair#2359 — the ONE shared agent-ID rule, before any key file is
-      // written or any insert is attempted. The upsert below writes the row
-      // through the operations API, so the Agent resource's own guard never
-      // runs on it.
+      // written or any insert is attempted.
       if (!isValidAgentId(id)) {
         console.error(`Error: ${invalidAgentIdMessage(id)}`);
         process.exit(1);
@@ -488,16 +475,8 @@ export function register(program: Command): void {
         console.error(`Error: ${invalidAgentKindMessage(opts.kind)}`);
         process.exit(1);
       }
-      // flair#2474 — pair the ops port and the HTTP port. `principal add` reads
-      // the stored home through the ops API and sends its guarded write-back to
-      // the Agent RESOURCE on the HTTP port; resolving the two INDEPENDENTLY
-      // would let `--ops-port` name one instance and `--port` another, so the
-      // home is read from the first and written to the second. A target the
-      // configured pair contradicts, or one with a single port named and no
-      // complete configured pair, is refused by name (`ambiguous_instance_target`)
-      // BEFORE any key file is written or any insert attempted. Two named ports
-      // that match neither side of the configured pair are used as given, without
-      // verification (see resolveAgentHomeTarget).
+      // Keep preflight and mutation paired (#2474). A match on just one
+      // side of the configured pair is a conflict.
       let target: { httpPort: number; opsPort: number };
       try {
         target = resolveAgentHomeTarget(opts);
@@ -534,27 +513,16 @@ export function register(program: Command): void {
       // is written: a row whose stored kind may not act is refused before a key
       // is generated or a row inserted, so this command leaves no fresh keypair
       // behind. An unreadable read refuses too: no evidence is not "no row".
-      const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
-
-      // flair#2433 / flair#2473 — the HOME ASSIGNMENT on a create is THIS
-      // instance's federation id, resolved through the one shared rule, and it
-      // rides on the `insert` itself — so a row created at write time carries it,
-      // even one deleted since this read. That assignment is CREATE-ONLY: an
-      // insert over a row that already exists is SKIPPED by Harper, so this insert
-      // does not replace a stored home (other fields of an existing row may still
-      // be updated by the write-back below). A row with a home that DIFFERS from
-      // this instance's is refused with `originator_instance_immutable` when this
-      // command's reads or the resource's reads see it; an insert the operations
-      // API reports neither inserted nor skipped is a failure, not a success. A
-      // failed read is UNREADABLE, not "no home", and refused.
+      // Refuse a known foreign home before generating a key. The server
+      // decides whether to stamp a home from the basis at write time.
       const opsUrl = `http://127.0.0.1:${opsPort}/`;
-      // The instance's HTTP port, where the Agent RESOURCE lives. The write-back
-      // goes to the resource (a guarded REST PATCH), not the raw ops API, so it
-      // runs in an owned transaction (flair#2473). `target` pairs this with the
-      // ops port above (flair#2474).
       const httpUrl = `http://127.0.0.1:${target.httpPort}/`;
-      const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPort, adminUser, adminPass));
-      const storedRow = await readStoredAgentRow({ opsUrl, authHeader: auth, id });
+      const creationTarget = { httpUrl, opsUrl, adminUser, adminPass };
+      const fetchImpl = endCommandOnRefusal(instanceOpsFetcher(creationTarget, {
+        scheme: "basic", user: adminUser, secret: adminPass, source: adminPassSource(adminPass),
+      })) as typeof fetch;
+      const home = await resolveTargetInstanceId({ opsUrl, fetchImpl });
+      const storedRow = await readStoredAgentRow({ opsUrl, fetchImpl, id });
       if (storedRow.state === "unreadable") {
         console.error(`Error: could not read agent '${id}' before writing it (${storedRow.reason}); no key or row was written.`);
         process.exit(1);
@@ -576,18 +544,21 @@ export function register(program: Command): void {
       // any key file is written. `addPrincipal` carries no mode: the server
       // decides create versus write-back from the basis it reads under its
       // locks.
-      const creationTarget = { httpUrl, opsUrl, adminUser, adminPass };
       const prepared = await prepareAgentCreation(creationTarget, id, "addPrincipal");
+      if (prepared.kind === "not_sent") return printCreationNotSent("preparation", prepared.remedy);
       if (prepared.kind === "upgrade_required") {
         printServerUpgradeRequired(httpUrl, "prepare");
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       if (prepared.kind === "refused") {
         console.error(`Error: the server refused to prepare principal '${id}' (HTTP ${prepared.status} ${prepared.code}); no key or row was written.`);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       if (prepared.kind !== "prepared" || prepared.mode !== null) {
-        printCreationUnconfirmed("the preparation read", id, httpUrl, "an unconfirmed answer");
+        printCreationUnconfirmed("the preparation read", id, creationTarget,
+          prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode");
         return;
       }
 
@@ -629,23 +600,29 @@ export function register(program: Command): void {
         runtime: runtime ?? null,
         publicKey: pubKeyB64url,
       });
+      if (created.kind === "not_sent") {
+        printCreationNotSent("creation", created.remedy);
+        console.error(`   Private key: ${privPath}`);
+        return;
+      }
       if (created.kind === "refused") {
         const detail =
           created.code === "surface_principal_dormant" || created.code === "principal_policy_invalid"
-            ? `principal '${id}' has a stored kind that may not act`
+            ? `principal policy refused the request`
             : created.code === "originator_instance_immutable"
-              ? `the stored row's home belongs to another instance`
+              ? `the server could not confirm that the stored home is local`
               : `the server refused the write`;
         console.error(`Error: ${detail} (HTTP ${created.status} ${created.code}); no row was written.`);
         console.error(`   The key this run generated or reused stays at ${privPath}.`);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       if (created.kind !== "inserted" && created.kind !== "updated") {
         printCreationUnconfirmed(
           "the principal write",
           id,
-          httpUrl,
-          created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+          creationTarget,
+          created.observed,
         );
         console.error(`   Private key: ${privPath}`);
         return;
@@ -850,7 +827,10 @@ export function register(program: Command): void {
         return printUnconfirmed("promote", id, httpUrl, observedOf(result), hint);
       }
       if (result.kind === "untyped_status" && (result.status === 404 || result.status === 405)) {
-        console.error(`Error: ${httpUrl} does not serve the AgentAdminMutation route (HTTP ${result.status}); this CLI requires it for promotion. Upgrade the instance, then retry.`);
+        console.error(
+          `Error: ${httpUrl} answered the AgentAdminMutation command with an untyped HTTP ${result.status}, and this CLI ` +
+            `promotes a principal only through that command. Upgrade the instance if it does not serve the command, then retry.`,
+        );
         process.exitCode = 1;
         return;
       }
@@ -861,7 +841,7 @@ export function register(program: Command): void {
   addAdminPassOptions(principal.command("recheck <id>").description("Clear an unknown-outcome write fence for a principal after reading its state"), "Admin password")
     .option("--admin-user <name>", "Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)")
     .option("--ops-port <port>", "Harper operations API port (local target)")
-    .option("--instance <url>", "Remote Flair instance (else FLAIR_URL); its ops API is derived as in mcp enable")
+    .option("--instance <url>", "Remote Flair instance (else FLAIR_URL when --ops-port is absent); its ops API is derived as in mcp enable")
     .action(async (id: string, opts) => {
       const destination = resolveAdminDestination(opts, "recheck of a principal");
       if (destination.kind === "refused") return;

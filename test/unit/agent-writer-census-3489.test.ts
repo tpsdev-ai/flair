@@ -157,6 +157,7 @@ const TABLE: Row[] = [
   { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included)", status: "pending-slice-5" },
   { file: "resources/XAA.ts", kind: "raw", sites: 1, label: "IdP principal create", status: "pending-slice-4" },
   { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
+  { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "Fabric provisioning agent insert", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "creation-client", sites: 2, label: "agent add's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/init.ts", kind: "creation-client", sites: 4, label: "local and remote init's bootstrap prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/import.ts", kind: "creation-client", sites: 2, label: "import's prepare and insert", status: "converted-slice-2b-i" },
@@ -164,7 +165,7 @@ const TABLE: Row[] = [
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-create", sites: 1, label: "the insert commands' one staged create", status: "converted-slice-2b-i" },
   { file: "src/commands/principal.ts", kind: "ops-update", sites: 1, label: "disable's one-time operations fallback (deliberate compatibility exception: no Agent write lock)", status: "converted-slice-2a" },
   { file: "src/commands/principal.ts", kind: "admin-mutation-client", sites: 3, label: "the three principal command call sites: status and promote write, recheck reads only", status: "converted-slice-2a" },
-  { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 2, label: "status and promotion, and the principal write-back, under the Agent write lock", status: "converted-slice-2a" },
+  { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 2, label: "2a status/promotion and 2b-i principal write-back", status: "converted-slice-2a" },
   { file: "src/commands/agent.ts", kind: "ops-update", sites: 1, label: "key rotation update", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "ops-delete", sites: 1, label: "removal delete", status: "pending-slice-2" },
   { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 1, label: "grant insert", status: "pending-slice-2" },
@@ -182,7 +183,7 @@ const DECLARED: DeclaredRow[] = [
   { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "pending-slice-2", detection: "declared-not-detected" },
 ];
 
-/** The (file, kind) keys slice 2a converts. */
+/** The (file, kind) keys slice 2a converts, plus its named compatibility exception (disable's operations fallback). */
 const CONVERTED_SLICE_2A = [
   "src/commands/principal.ts\u0000ops-update",
   "src/commands/principal.ts\u0000admin-mutation-client",
@@ -198,7 +199,7 @@ const CONVERTED_SLICE_2B_I = [
   "src/commands/import.ts\u0000creation-client",
 ];
 
-/** The (file, kind) keys still written by the CLI's operations-API path. */
+/** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
 const PENDING_2A_CLI: string[] = [];
 
 /** The classification problems of a census table (empty when it matches). */

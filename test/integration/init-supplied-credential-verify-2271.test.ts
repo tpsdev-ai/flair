@@ -312,7 +312,8 @@ describe.skipIf(process.platform !== "linux")("flair#2271 — supplied credentia
         expect(r.out).toContain("Agent registration deferred");
         expect(r.out).not.toContain("verified");
         expect(readFileSync(adminPassPath).equals(before)).toBe(true);
-        expect(existsSync(join(home, ".flair", "keys", "stopped-config-2271.key"))).toBe(true);
+        expect(existsSync(join(home, ".flair", "keys", "stopped-config-2271.key"))).toBe(false);
+        expect(existsSync(join(home, ".flair", "keys", "stopped-config-2271.pub"))).toBe(false);
       }, 150_000);
     }
     test("a persisted admin without a pass file refuses a supplied credential", async () => {

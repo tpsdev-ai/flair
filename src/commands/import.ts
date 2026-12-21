@@ -19,7 +19,6 @@ import {
 } from "../lib/auth-resolve.js";
 import {
   endCommandOnRefusal,
-  instanceOpsFetcher,
   instanceTerminalRestRequest,
   type InstanceCredential,
   type InstanceEndpoints,
@@ -31,7 +30,7 @@ import {
   insertAgentViaAdminMutation,
   prepareAgentCreation,
   printCreationUnconfirmed,
-  printNotSentRefusal,
+  printCreationNotSent,
   printServerUpgradeRequired,
 } from "../lib/agent-creation.js";
 import { decodeEd25519SeedBytes, decodeExportedPrivateKey } from "../lib/agent-export-private-key.js";
@@ -189,7 +188,7 @@ addAdminPassOptions(
     .option("--port <port>", "Harper HTTP port")
     .option("--ops-port <port>", "Harper operations API port")
     .option("--url <url>", "Flair base URL (overrides --port)")
-    .option("--ops-target <url>", "Explicit ops API URL for the Agent seed (env: FLAIR_OPS_TARGET; bypasses port derivation). Use when --url is remote and the ops port isn't HTTP-1."),
+    .option("--ops-target <url>", "Operations URL for destination validation (env: FLAIR_OPS_TARGET)"),
   "Admin password (or set FLAIR_ADMIN_PASS env)",
 )
   .option("--admin-user <name>", "Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)")
@@ -197,13 +196,7 @@ addAdminPassOptions(
   .action(async (importPath, opts) => {
     const baseUrl: string = opts.url ?? `http://127.0.0.1:${resolveHttpPort(opts)}`;
     const opsPort = resolveOpsPort(opts);
-    // Resolve where the Agent record is seeded. The Agent is seeded through the
-    // ops API, so a remote --url import must NOT silently seed on localhost
-    // (#514 — split import). Precedence:
-    //   1. --ops-target / FLAIR_OPS_TARGET → use directly
-    //   2. --url given → derive ops URL from it (port-1 convention)
-    //   3. neither → localhost opsPort (preserves local default)
-    // The remote REST base (--url) is mapped to `target` for derivation.
+    // Pair the operations endpoint with the import destination (#514).
     const seedOpsTarget: number | string =
       resolveEffectiveOpsUrl({ target: opts.url, opsTarget: opts.opsTarget }) ?? opsPort;
     const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
@@ -260,28 +253,17 @@ addAdminPassOptions(
     const keysDir = opts.keysDir ?? defaultKeysDir();
     const privPath = privKeyPath(agentId, keysDir);
 
-    // The admin password goes only through this command's credential guard,
-    // for baseUrl and the seed's ops endpoint (flair#3232). import writes as
-    // admin, so a refusal is not replaced by an agent signature, and the first
-    // refusal ends the command.
-    const endpoints: InstanceEndpoints = {
+    // Import requires admin authorization. Stop on refusal without falling back to an agent signature.
+    const endpoints = {
       httpUrl: baseUrl,
       opsUrl: typeof seedOpsTarget === "string" ? seedOpsTarget : `http://127.0.0.1:${seedOpsTarget}`,
     };
-    const credential: InstanceCredential = {
+    const credential = {
       scheme: "basic", user: resolveAdminUser(opts.adminUser), secret: adminPass, source: adminPassSource(adminPass),
-    };
-    const creationTarget = {
-      httpUrl: baseUrl,
-      opsUrl: typeof seedOpsTarget === "string" ? seedOpsTarget : `http://127.0.0.1:${seedOpsTarget}`,
-      adminUser: resolveAdminUser(opts.adminUser),
-      adminPass,
-    };
+    } satisfies InstanceCredential;
+    const creationTarget = { ...endpoints, adminUser: credential.user, adminPass };
 
-    // flair#3489 slice 2b-i — the create goes through the server's
-    // administrator command. The probe runs before any key file is written;
-    // the mode it answers is the mode this import freezes (R1: `agentAdd`, so
-    // an instance that already holds principals takes the ordinary create).
+    // Freeze the answered mode before preparing a new key.
     const prepared = await prepareAgentCreation(creationTarget, agentId, "agentAdd");
     if (prepared.kind === "upgrade_required") {
       printServerUpgradeRequired(baseUrl, "prepare");
@@ -289,18 +271,20 @@ addAdminPassOptions(
     }
     if (prepared.kind === "refused") {
       console.error(
-        `Error: the server refused to prepare agent '${agentId}' for creation (HTTP ${prepared.status} ${prepared.code}); ` +
-          "no key or row was written.",
+        `Error: the server refused to prepare agent '${agentId}' for creation (HTTP ${prepared.status} ${prepared.code}).`,
       );
       process.exit(1);
     }
     if (prepared.kind !== "prepared" || (prepared.mode !== "bootstrap" && prepared.mode !== "ordinary")) {
-      if (prepared.kind === "not_sent" && printNotSentRefusal(prepared.refusal)) process.exit(1);
+      if (prepared.kind === "not_sent") {
+        printCreationNotSent("preparation", prepared.refusal ?? prepared.remedy);
+        process.exit(1);
+      }
       printCreationUnconfirmed(
         "the preparation read",
         agentId,
-        baseUrl,
-        prepared.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+        creationTarget,
+        prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode",
       );
       return;
     }
@@ -336,33 +320,31 @@ addAdminPassOptions(
     const pubKey = nacl.sign.keyPair.fromSeed(new Uint8Array(keySeedBytes)).publicKey;
     const pubKeyB64url = b64url(pubKey);
 
-    // Register the agent through the server's administrator command, in the
-    // mode the preparation read froze. Soul and Memory rows are restored only
-    // after a confirmed creation.
+    // Restore Soul and Memory rows after confirmed creation.
     const created = await insertAgentViaAdminMutation(creationTarget, agentId, createMode, pubKeyB64url);
     if (created.kind === "refused") {
       console.error(
-        `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}); no row was written. ` +
-          `The key this run restored or generated stays at ${privPath}.`,
+        `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}). ` +
+          `${keyFile.created ? "New" : "Existing"} private key retained at ${privPath}.`,
       );
       process.exit(1);
     }
     if (created.kind !== "inserted") {
-      if (created.kind === "not_sent" && printNotSentRefusal(created.refusal)) process.exit(1);
+      if (created.kind === "not_sent") {
+        printCreationNotSent("creation", created.refusal ?? created.remedy);
+        console.error(`   Private key: ${privPath}`);
+        process.exit(1);
+      }
       printCreationUnconfirmed(
         "the agent creation",
         agentId,
-        baseUrl,
-        created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+        creationTarget,
+        created.kind === "unconfirmed" ? created.observed : "unexpected effect",
       );
       console.error(`   Private key: ${privPath}`);
       return;
     }
-    console.log(
-      typeof seedOpsTarget === "string"
-        ? `  Agent registered (ops: ${seedOpsTarget})`
-        : `  Agent registered`,
-    );
+    console.log("  Agent registered");
 
     // Restore souls before memories: refuseLearnedSoulWrite matches Memory text.
     let soulCount = 0;

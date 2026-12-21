@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle.js";
+import { seedAgentViaOpsApi } from "../../src/cli.js";
 import { detectPersistedAdminUser } from "../../src/lib/init-admin-pass.ts";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { EMBEDDING_MODEL_FILE, mappedModelFiles } from "../helpers/mapped-model-files.js";
@@ -217,6 +218,28 @@ describe("flair#2210 — a real Harper 5 install is not read as fresh", () => {
     });
     const raw = await res.text();
     expect(res.status, raw).toBe(401);
+  });
+
+  test("real Harper operations 401 gives a credential remedy", async () => {
+    const readListener = () => ({
+      port: opsPort,
+      pids: [Number(readFileSync(join(dataDir, "hdb.pid"), "utf8").trim())],
+      dataDirs: [dataDir],
+    });
+    let message = "";
+    try {
+      await seedAgentViaOpsApi(opsPort, "wrong-password-fixture", "pubkey", "admin", "fixture-wrong-password", {
+        before: readListener(),
+        reread: readListener,
+      });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain("Operations API insert failed (401)");
+    expect(message).toContain("check the admin password for this data directory");
+    expect(message).not.toContain("free the port");
+    expect(message).not.toContain("choose --port");
+    expect(message).not.toMatch(/\bkill \d+/);
   });
 
   test("admin-pass removed: `flair init` refuses with the persisted-missing-file message and writes nothing", async () => {

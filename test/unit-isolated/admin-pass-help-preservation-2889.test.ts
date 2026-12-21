@@ -54,9 +54,7 @@ describe("flair#2889 — fixture option order", () => {
         const expected = (FIXTURE[path]?.options ?? []).filter((name) => name !== "--admin-pass-file");
         const actual = options.filter((name) => name !== "--admin-pass-file"
           && !(path === "flair memory search" && name === "--admin-user")
-          && !(path === "flair reembed" && name === "--ops-port")
-          // flair#3489: recheck takes the instance target like status/promote.
-          && !(path === "flair principal recheck" && name === "--instance"));
+          && !(path === "flair reembed" && name === "--ops-port"));
         return { path, expected, actual };
       })
       .filter(({ expected, actual }) => expected.join(" ") !== actual.join(" "));

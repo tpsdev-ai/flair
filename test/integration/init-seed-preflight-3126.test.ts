@@ -5,7 +5,7 @@
 // the preflight prevents the role, shared-user and Agent writes in
 // `finishRemoteInit`. Fabric deployment and administrator provisioning may
 // already have occurred; a later seed refusal can follow those writes. After
-// the remedy's DELETE the same run succeeds, and its re-run keeps the seed
+// the remedy's DELETE init succeeds, and no-agent init keeps the seed
 // row's owner and the assignment count.
 //
 // `flair init --remote`'s provisioning leg runs in this process with
@@ -146,7 +146,7 @@ async function withDeployStub<T>(fn: () => Promise<T>, sent: SentRequest[] = [])
     const bodyText = typeof init?.body === "string" ? init.body : null;
     let parsed: any;
     try { parsed = bodyText === null ? undefined : JSON.parse(bodyText); } catch { parsed = undefined; }
-    const operation: string | undefined = typeof parsed?.operation === "string" ? parsed.operation : undefined;
+    const operation: string | undefined = parsed?.op ?? parsed?.operation;
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     const method = String(init?.method ?? (typeof input === "object" && "method" in input ? input.method : "GET")).toUpperCase();
     sent.push({ method, path: url.pathname, operation, table: typeof parsed?.table === "string" ? parsed.table : undefined });
@@ -161,7 +161,7 @@ async function withDeployStub<T>(fn: () => Promise<T>, sent: SentRequest[] = [])
 }
 
 /** The CLI's `flair init --remote` action, with its exits captured. */
-async function runInit(): Promise<{ exitCode?: number; stdout: string; stderr: string; sent: SentRequest[] }> {
+async function runInit(withAgent = true): Promise<{ exitCode?: number; stdout: string; stderr: string; sent: SentRequest[] }> {
   const saved = {
     HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, FLAIR_TARGET: process.env.FLAIR_TARGET,
     FLAIR_OPS_TARGET: process.env.FLAIR_OPS_TARGET, FLAIR_ADMIN_USER: process.env.FLAIR_ADMIN_USER,
@@ -187,7 +187,7 @@ async function runInit(): Promise<{ exitCode?: number; stdout: string; stderr: s
     await withDeployStub(() => program.parseAsync(["node", "flair", "init",
       "--target", harper.httpURL, "--ops-target", harper.opsURL, "--remote", "--force",
       "--cluster-admin-user", ADMIN_B, "--cluster-admin-pass", PASS_B,
-      "--flair-admin-pass", "flair-admin-pass-b", "--agent-id", AGENT_B,
+      "--flair-admin-pass", "flair-admin-pass-b", ...(withAgent ? ["--agent-id", AGENT_B] : []),
       "--keys-dir", join(scratchHome, "keys"),
     ]), sent);
   } catch (err) {
@@ -258,6 +258,7 @@ describe("flair#3126 — remote init checks the skill seed before its role, user
     const roleOrUserWrites = run.sent.filter((r) => ["add_role", "alter_role", "drop_role", "add_user", "alter_user", "drop_user"].includes(r.operation ?? ""));
     expect(roleOrUserWrites, "a refused init sends no role or user write").toEqual([]);
     const agentWrites = run.sent.filter((r) =>
+      (r.path === "/AgentAdminMutation" && r.operation !== "prepare") ||
       (r.table === "Agent" && ["insert", "upsert", "update", "delete"].includes(r.operation ?? "")) ||
       (/^\/Agent(\/|$)/.test(r.path) && r.method !== "GET"));
     expect(agentWrites, "a refused init sends no Agent write").toEqual([]);
@@ -270,7 +271,7 @@ describe("flair#3126 — remote init checks the skill seed before its role, user
     expect(await assignmentRows()).toEqual([]);
   }, 240_000);
 
-  test("after the remedy's DELETE the same run succeeds, and its re-run keeps the seed row's owner and the assignment count", async () => {
+  test("after the remedy's DELETE init succeeds, and no-agent init keeps the seed row's owner and the assignment count", async () => {
     const upserted = await ops({ operation: "upsert", database: "flair", table: "Memory", records: [foreignSeedRow()] });
     expect(upserted.status, upserted.text.slice(0, 300)).toBe(200);
     expect((await memoryRow())?.agentId).toBe(ADMIN_A);
@@ -284,7 +285,8 @@ describe("flair#3126 — remote init checks the skill seed before its role, user
     expect(await roleNames()).toContain("flair_agent");
     expect(await usernames()).toContain("flair-agent");
 
-    const again = await runInit();
+    const again = await runInit(false);
+    expect(again.sent.filter(r => r.path === "/AgentAdminMutation" || r.table === "Agent")).toEqual([]);
     expect(again.exitCode ?? 0, again.stdout + again.stderr).toBe(0);
     expect(again.stdout).toContain("already current");
     expect((await memoryRow())?.agentId).toBe(ADMIN_B);

@@ -18,6 +18,7 @@
  *
  * Compiled with the rest of src/ under tsconfig.check.src.json (strict).
  */
+import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { Command } from "commander";
 import nacl from "tweetnacl";
 import { existsSync, writeFileSync, unlinkSync, realpathSync, readdirSync } from "node:fs";
@@ -29,6 +30,7 @@ import {
   defaultKeysDir,
   describeHttpFailure,
   envAdminPass,
+  adminPassSource,
   resolveLocalAdminPass,
   resolveAdminUser,
   resolveKeyPath,
@@ -36,6 +38,7 @@ import {
   authFetchWithSentCredentials,
   type SentCredentials,
 } from "../lib/auth-resolve.js";
+import { decideCredentialDestination } from "../lib/guarded-instance-fetch.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { resolveLocalDeleteInstance } from "../lib/local-delete-instance.js";
 import {
@@ -56,6 +59,7 @@ import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import {
   insertAgentViaAdminMutation,
   prepareAgentCreation,
+  printCreationNotSent,
   printCreationUnconfirmed,
   printServerUpgradeRequired,
 } from "../lib/agent-creation.js";
@@ -169,7 +173,7 @@ interface StoredAgent {
   publicKey?: string;
 }
 
-/** Operations API URL, same shape as the retired ops-API seed (trailing slash). */
+/** Operations API URL with trailing slash. */
 function opsApiUrl(opsPortOrUrl: number | string): string {
   return typeof opsPortOrUrl === "number"
     ? `http://127.0.0.1:${opsPortOrUrl}/`
@@ -265,17 +269,15 @@ function agentKeyNotStoredMessage(id: string, stored: StoredAgent | null): strin
  * when the body is a JSON `[]`.
  */
 async function readStoredAgent(
-  opsPortOrUrl: number | string,
+  opsUrl: string,
   id: string,
-  adminUser: string,
-  adminPass: string,
+  send: ReturnType<typeof instanceOpsFetcher>,
 ): Promise<StoredAgent | null> {
-  const auth = Buffer.from(`${adminUser}:${adminPass}`).toString("base64");
   let res: Response;
   try {
-    res = await fetch(opsApiUrl(opsPortOrUrl), {
+    res = await send(opsApiUrl(opsUrl), {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Basic ${auth}` },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         operation: "search_by_value",
         database: "flair",
@@ -432,7 +434,7 @@ export function register(program: Command): void {
     .option("--keys-dir <dir>", "Directory for Ed25519 keys")
     .option("--ops-port <port>", "Harper operations API port")
     .option("--target <url>", "Remote Flair REST URL; derives ops URL (HTTPS no port/:443 → Fabric ops :9925; HTTP no port/:80 → :19925; other ports 2–65535 → port-1; port 1 refused; env: FLAIR_TARGET)")
-    .option("--ops-target <url>", "Explicit ops API URL to seed the Agent on (env: FLAIR_OPS_TARGET; bypasses port derivation)")
+    .option("--ops-target <url>", "Override the preflight ops URL for --target or FLAIR_TARGET (env: FLAIR_OPS_TARGET)")
     .action(async (id: string, opts) => {
       // flair#2359 — the ONE agent-ID rule, before any key file is written or
       // any insert is attempted. Refuse a non-matching id by name.
@@ -440,17 +442,27 @@ export function register(program: Command): void {
         console.error(`Error: ${invalidAgentIdMessage(id)}`);
         process.exit(1);
       }
-      const httpPort = resolveHttpPort(opts);
-      const opsPort = resolveOpsPort(opts);
       const keysDir: string = opts.keysDir ?? defaultKeysDir();
       const adminUser = resolveAdminUser(opts.adminUser);
-      const name: string = opts.name ?? id;
-      // Where to seed the Agent record. Default is localhost (opsPort). When
-      // --ops-target or --target is given, seed on the remote instead of localhost
-      // (#514 — agent add could only ever hit localhost ops). Precedence matches
-      // `flair import`: explicit --ops-target > derive from --target > localhost.
-      const seedOpsTarget: number | string =
-        resolveEffectiveOpsUrl({ target: opts.target, opsTarget: opts.opsTarget }) ?? opsPort;
+      const served = opts.target || process.env.FLAIR_TARGET;
+      let httpUrl: string;
+      let seedOpsTarget: string | number;
+      try {
+        const remoteOps = resolveEffectiveOpsUrl({ target: served, opsTarget: opts.opsTarget });
+        if (remoteOps !== undefined) {
+          httpUrl = !served ? "" : served.includes("://") ? served : `https://${served}`;
+          seedOpsTarget = remoteOps;
+        } else {
+          // Keep the local port defaults while rejecting a split configured pair.
+          const pair = resolveAgentHomeTarget({ port: resolveHttpPort(opts), opsPort: resolveOpsPort(opts) });
+          httpUrl = `http://127.0.0.1:${pair.httpPort}`;
+          seedOpsTarget = pair.opsPort;
+        }
+      } catch (err) {
+        console.error(served ? "Error: invalid agent creation target." : `Error: ${(err as Error).message}`);
+        process.exitCode = 1;
+        return;
+      }
       const isRemoteTarget = typeof seedOpsTarget === "string";
 
       // flair#1259 / #1910 — the pair is resolved by addAdminPassOptions' preAction
@@ -487,49 +499,54 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
-      // flair#2126 — Harper 5.2.8 skips an insert whose id already exists and
-      // still returns OK, so the seed helper's 409/"already exists" path never
-      // fires and the old public key stays. Look the id up first and refuse
-      // before any key file or insert. A later read-back covers a row that
-      // appears in the gap, or an insert that does not store this key.
-      const existing = await readStoredAgent(seedOpsTarget, id, adminUser, adminPass);
+      if (!httpUrl) {
+        console.error("Error: --ops-target alone cannot create an agent. Supply --target or FLAIR_TARGET.");
+        process.exitCode = 1;
+        return;
+      }
+      const creationTarget = {
+        httpUrl,
+        opsUrl: typeof seedOpsTarget === "number" ? `http://127.0.0.1:${seedOpsTarget}/` : seedOpsTarget,
+        adminUser,
+        adminPass,
+      };
+      if (decideCredentialDestination(adminPassSource(adminPass), creationTarget).kind === "refused") {
+        console.error("Error: unsupported served and operations endpoints for agent creation.");
+        process.exitCode = 1;
+        return;
+      }
+      if (new URL(httpUrl).pathname !== "/") {
+        console.error("Error: agent add requires a served origin without a path prefix.");
+        process.exitCode = 1;
+        return;
+      }
+      // Harper can skip duplicate inserts. Refuse an existing id before key
+      // handling and verify the server's committed key for a later race.
+      const send = instanceOpsFetcher(creationTarget, {
+        scheme: "basic", user: adminUser, secret: adminPass, source: adminPassSource(adminPass),
+      });
+      const existing = await readStoredAgent(creationTarget.opsUrl, id, send);
       if (existing) {
         console.error(agentAlreadyExistsMessage(id));
         process.exit(1);
       }
 
-      // flair#3489 slice 2b-i — the create goes through the server's
-      // administrator command resource. A remote creation needs its SERVED
-      // origin: an ops-only remote invocation has no target to send it to.
-      if (isRemoteTarget && !opts.target) {
-        console.error(
-          "Error: creating an agent on a remote instance needs its served URL (--target or FLAIR_TARGET); " +
-            "--ops-target alone names the operations API, not the served origin. No key or row was written.",
-        );
-        process.exit(1);
-      }
-      const creationTarget = {
-        httpUrl: typeof opts.target === "string" && opts.target.length > 0
-          ? opts.target.replace(/\/+$/, "")
-          : `http://127.0.0.1:${httpPort}`,
-        opsUrl: typeof seedOpsTarget === "number" ? `http://127.0.0.1:${seedOpsTarget}/` : `${seedOpsTarget.replace(/\/$/, "")}/`,
-        adminUser,
-        adminPass,
-      };
-      // Probe before generating a key: the mode this create will freeze is the
-      // server's answer, and an instance that predates the command is refused
-      // here with nothing written.
+      // Freeze the prepared mode before generating a key.
       const prepared = await prepareAgentCreation(creationTarget, id, "agentAdd");
+      if (prepared.kind === "not_sent") return printCreationNotSent("preparation", prepared.remedy);
       if (prepared.kind === "upgrade_required") {
         printServerUpgradeRequired(creationTarget.httpUrl, "prepare");
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       if (prepared.kind === "refused") {
         console.error(`Error: the server refused to prepare agent '${id}' for creation (HTTP ${prepared.status} ${prepared.code}); no key or row was written.`);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       if (prepared.kind !== "prepared" || (prepared.mode !== "bootstrap" && prepared.mode !== "ordinary")) {
-        printCreationUnconfirmed("the preparation read", id, creationTarget.httpUrl, prepared.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer");
+        printCreationUnconfirmed("the preparation read", id, creationTarget,
+          prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode");
         return;
       }
       const createMode = prepared.mode;
@@ -559,19 +576,25 @@ export function register(program: Command): void {
       }
 
       const created = await insertAgentViaAdminMutation(creationTarget, id, createMode, pubKeyB64url);
+      if (created.kind === "not_sent") {
+        printCreationNotSent("creation", created.remedy);
+        console.error(`   Private key: ${privPath}`);
+        return;
+      }
       if (created.kind === "refused") {
         console.error(
           `Error: the server refused to create agent '${id}' (HTTP ${created.status} ${created.code}); no row was written. ` +
             `The key this run generated or reused stays at ${privPath}.`,
         );
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       if (created.kind !== "inserted") {
         printCreationUnconfirmed(
           "the agent creation",
           id,
-          creationTarget.httpUrl,
-          created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+          creationTarget,
+          created.kind === "unconfirmed" ? created.observed : "unexpected effect",
         );
         console.error(`   Private key: ${privPath}`);
         return;
@@ -583,8 +606,8 @@ export function register(program: Command): void {
       }
       console.log(
         typeof seedOpsTarget === "string"
-          ? `✅ Agent '${id}' (${name}) registered (ops: ${seedOpsTarget})`
-          : `✅ Agent '${id}' (${name}) registered`,
+          ? `✅ Agent '${id}' (${stored.name}) registered (ops: ${seedOpsTarget})`
+          : `✅ Agent '${id}' (${stored.name}) registered`,
       );
       console.log(`   Private key: ${privPath}`);
       console.log(`   Public key:  ${stored.publicKey}`);

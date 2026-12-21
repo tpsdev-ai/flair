@@ -90,7 +90,18 @@ echo "--- status ---"
 echo "PASS: status"
 
 echo "--- agent add ---"
-"${FLAIR[@]}" agent add "$AGENT_ID" --name "E2E Bot" --admin-pass "$ADMIN_PASS" --port "$PORT"
+# Listener proof needs Harper's process namespace. Keep the signing key owner-only.
+export HOME
+HOME="$(mktemp -d "${FLAIR_DIR}/.e2e-home.XXXXXXXX")"
+container_home="/flair/${HOME##*/}"
+trap 'docker exec --user 0 harper-flair rm -rf -- "$container_home"' EXIT
+harper_uid="$(docker exec harper-flair id -u)"
+docker exec --user 0 harper-flair chown "$harper_uid" "$container_home"
+docker exec --env HOME="$container_home" harper-flair node /flair/dist/cli.js \
+  agent add "$AGENT_ID" --name "E2E Bot" --admin-pass "$ADMIN_PASS" --port "$PORT"
+docker exec --user 0 harper-flair chown -R "$(id -u):$(id -g)" "$container_home"
+unset FLAIR_ADMIN_PASS HDB_ADMIN_PASSWORD FLAIR_TOKEN
+test -r "$HOME/.flair/keys/$AGENT_ID.key"
 echo "PASS: agent add"
 
 echo "--- memory add ---"

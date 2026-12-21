@@ -296,7 +296,8 @@
     "options": [
       "--admin-pass",
       "--admin-user",
-      "--ops-port"
+      "--ops-port",
+      "--instance"
     ],
     "adminPass": "Admin password"
   },

@@ -2,11 +2,12 @@
  * agent-admin-mutation.ts — the typed client for POST /AgentAdminMutation
  * (flair#3489 slice 2a).
  *
- * `flair principal enable/disable/promote/recheck` send one command here
- * instead of the operations API's unserialized Agent table write, so the
- * server runs the write under its per-Agent write lock. A disable against a
- * server older than this CLI may still fall back once to the operations API
- * (see src/commands/principal.ts); no other command falls back.
+ * `flair principal enable/disable/promote` send one command here instead of
+ * the operations API's unserialized Agent table write, so the server runs the
+ * write under its per-Agent write lock. `flair principal recheck` sends one
+ * read-only command here. A disable whose command answers a completed untyped
+ * 404/405 may fall back once to the operations API (see
+ * src/commands/principal.ts); no other command falls back.
  *
  * Success is confirmed, never assumed. A status/promote answer needs HTTP 200,
  * a JSON object, the requested op, `writeConfirmed` for exactly this id,
@@ -14,20 +15,22 @@
  * field and a parseable timestamp. A recheck answer needs the recheck op, a
  * boolean fence verdict, a strict stored id and no error envelope, and does not
  * need a timestamp. The strict acknowledgement arrays are validated before the
- * coercive `writeConfirmed` (src/lib/instance-identity-row.ts); the same strict
- * check guards the one-time operations fallback, which otherwise calls the
- * coercive helper directly. Any own `error` property refuses, `null` included.
+ * coercive `writeConfirmed` (src/lib/instance-identity-row.ts); the one-time
+ * operations fallback calls the same strict check directly. Any own `error`
+ * property refuses, `null` included.
  *
- * A redirect is classified before the status is read. A non-200 answer whose
- * JSON body has an `error` property is the server's typed refusal (a malformed
- * value still refuses); any error-free non-JSON or JSON body — a JSON scalar or
- * array included — is an untyped status (an older server's 404/405, a proxy
- * error page, a 5xx). A server answer whose body cannot be read is a transport
- * error; a 200 whose body cannot be read is a malformed success. A request the
- * destination guard refuses is its own outcome and never leaves this process.
+ * A 3xx status is classified as a redirect before the body is read. A non-200
+ * answer whose body is a JSON object with an `error` property is the server's
+ * typed refusal (a malformed value still refuses); any other completed body —
+ * non-JSON text, a JSON scalar or array, an error-free object — is an untyped
+ * status (a 404/405, a proxy error page, a 5xx). A non-200 answer whose body
+ * cannot be read is a transport error; a 200 whose body cannot be read or is
+ * not a JSON object is a malformed success. A request the destination guard
+ * refuses is its own outcome and never leaves this process.
  * The caller decides what an untyped answer means; this module never retries
  * and never replays a mutation.
  */
+import { isValidAgentId } from "./agent-id-rule.js";
 import { adminPassSource } from "./auth-resolve.js";
 import { isDeepStrictEqual } from "node:util";
 import { fetchErrorLabel } from "../commands/federation.js";
@@ -65,12 +68,12 @@ export type AgentAdminMutationPostResult =
   | { readonly kind: "typed_error"; readonly status: number; readonly code: string; readonly remedy?: string }
   | { readonly kind: "untyped_status"; readonly status: number }
   | { readonly kind: "redirect"; readonly status: number }
-  | { readonly kind: "transport_error"; readonly reason: string }
-  | { readonly kind: "not_sent"; readonly refusal?: string }
+  | { readonly kind: "transport_error"; readonly reason: string; readonly status?: number }
+  | { readonly kind: "not_sent"; readonly remedy: string; readonly refusal: string }
   | { readonly kind: "malformed_success"; readonly status: number };
 
 export interface PostAgentAdminMutationOptions {
-  /** The served origin the command is POSTed to, port preserved, no trailing slash. */
+  /** The served origin the command is POSTed to. */
   readonly httpUrl: string;
   /** The ops endpoint, for the credential guard's endpoint pair only. */
   readonly opsUrl: string;
@@ -81,10 +84,11 @@ export interface PostAgentAdminMutationOptions {
 }
 
 /**
- * A response body read: a JSON object, a completed non-JSON body, or a
- * transport failure while reading. The three are never conflated: a failed
- * read cannot authorize a fallback, and a JSON object carrying an `error`
- * property is a refusal even when its value is malformed.
+ * A response body read: a JSON object, a completed body that is not a JSON
+ * object (non-JSON text, a JSON scalar or an array), or a failure while
+ * reading. The three are never conflated: a failed read cannot authorize a
+ * fallback, and a JSON object carrying an `error` property is a refusal even
+ * when its value is malformed.
  */
 type ResponseBody =
   | { readonly kind: "json"; readonly value: Record<string, unknown> }
@@ -136,16 +140,15 @@ export async function postAgentAdminMutation(opts: PostAgentAdminMutationOptions
     });
   } catch (err) {
     // A guard refusal happens before the request leaves this process: it is
-    // neither a connection failure nor an unknown outcome. Its named refusal
-    // is kept so the caller prints the remedy, not a generic "not sent".
-    if (err instanceof InstanceGuardRefusal) return { kind: "not_sent", refusal: err.message };
+    // neither a connection failure nor an unknown outcome.
+    if (err instanceof InstanceGuardRefusal) return { kind: "not_sent", remedy: err.remedy, refusal: err.message };
     return { kind: "transport_error", reason: fetchErrorLabel(err) };
   }
 
   if (res.status >= 300 && res.status < 400) return { kind: "redirect", status: res.status };
   if (res.status !== 200) {
     const read = await readResponseBody(res);
-    if (read.kind === "read_failed") return { kind: "transport_error", reason: read.reason };
+    if (read.kind === "read_failed") return { kind: "transport_error", reason: read.reason, status: res.status };
     if (read.kind === "json" && Object.prototype.hasOwnProperty.call(read.value, "error")) {
       const remedy = typeof read.value.remedy === "string" ? read.value.remedy : undefined;
       return { kind: "typed_error", status: res.status, code: typedErrorCode(read.value), remedy };
@@ -254,6 +257,12 @@ export function verifyAgentAdminMutationBody(
 
   if (command.op === "recheck") return verifyRecheckBody(result, command);
   if (command.op === "prepare") return verifyPrepareAsMutationVerdict(result, command);
+  if (command.op === "insertAgent" || command.op === "addPrincipal") {
+    const ack = result.effect === "inserted" ? "inserted_hashes" : "update_hashes";
+    if (Object.keys(result).some((key) => key.endsWith("_hashes") && key !== ack && key !== "skipped_hashes")) {
+      return { ok: false, reason: "the response carries competing acknowledgements" };
+    }
+  }
   if (command.op === "insertAgent") return verifyInsertAgentBody(result, command);
   if (command.op === "addPrincipal") return verifyAddPrincipalBody(result, command);
 
@@ -298,6 +307,16 @@ function verifyPrepareAsMutationVerdict(
   return { ok: false, reason: verdict.reason };
 }
 
+function validCreationFields(row: Record<string, unknown>, principal: boolean): boolean {
+  const home = row.originatorInstanceId;
+  if (!Object.hasOwn(row, "originatorInstanceId") || !(home === null || isNonEmptyString(home))) return false;
+  if (!validTimestamp(row.createdAt) || row.updatedAt !== row.createdAt) return false;
+  const allowed = ["id", "name", "displayName", "type", "kind", "status", "admin", "defaultTrustTier",
+    "publicKey", "createdAt", "updatedAt", "originatorInstanceId", "__createdtime__", "__updatedtime__"];
+  if (principal) allowed.push("role", "runtime");
+  return Object.keys(row).every((key) => allowed.includes(key));
+}
+
 /** The `insertAgent` success shape: one inserted id, the whole seed row, exact values. */
 function verifyInsertAgentBody(
   result: Record<string, unknown>,
@@ -325,8 +344,8 @@ function verifyInsertAgentBody(
   if (row.admin !== false || row.defaultTrustTier !== "unverified") {
     return { ok: false, reason: "the stored row does not carry the seed defaults" };
   }
-  if (!validTimestamp(row.createdAt) || !validTimestamp(row.updatedAt)) {
-    return { ok: false, reason: "the stored row has no valid timestamp" };
+  if (!validCreationFields(row, false)) {
+    return { ok: false, reason: "invalid creation fields" };
   }
   return { ok: true, stored: row };
 }
@@ -370,8 +389,8 @@ function verifyAddPrincipalBody(
       return { ok: false, reason: "the stored row does not carry the requested trust tier" };
     }
     if (row.runtime !== command.runtime) return { ok: false, reason: "the stored row does not carry the requested runtime" };
-    if (!validTimestamp(row.createdAt) || !validTimestamp(row.updatedAt)) {
-      return { ok: false, reason: "the stored row has no valid timestamp" };
+    if (!validCreationFields(row, true)) {
+      return { ok: false, reason: "invalid creation fields" };
     }
     return { ok: true, stored: row };
   }
@@ -394,9 +413,12 @@ function verifyAddPrincipalBody(
       runtime: command.runtime,
     };
     for (const [field, value] of Object.entries(expected)) {
-      if (field in row && !isDeepStrictEqual(row[field], value)) {
+      if (!Object.hasOwn(row, field) || !isDeepStrictEqual(row[field], value)) {
         return { ok: false, reason: `the stored row does not carry the requested ${field}` };
       }
+    }
+    if (Object.keys(row).some((field) => field !== "id" && field !== "updatedAt" && !Object.hasOwn(expected, field))) {
+      return { ok: false, reason: "unexpected write-back field" };
     }
     if (!validTimestamp(row.updatedAt)) return { ok: false, reason: "the stored row has no valid timestamp" };
     return { ok: true, stored: row };
@@ -423,10 +445,12 @@ function verifyStored(stored: unknown, command: AgentAdminMutationCommand): Agen
 }
 
 /**
- * The refusals that prove nothing was written: a closed (HTTP status, error
- * code, verbs) table. An entry stays here only while a server test asserts the
- * row is unchanged for it and every server site that emits it answers before
- * the command is staged. Upstream caller policy can answer further codes before
+ * The refusals that prove this command committed no change: a closed (HTTP
+ * status, error code, verbs) table. An entry stays here only while a server
+ * test asserts the row is unchanged for it and every server site that emits it
+ * answers before any commit can begin: before staging, or, for
+ * `409 stored_row_changed`, by aborting a staged write inside the owned
+ * transaction. Upstream caller policy can answer further codes before
  * command parsing; those are not listed here. `agent_busy`,
  * `agent_lookup_failed` and `agent_write_unavailable` are deliberately absent:
  * each has an emit site after a write was staged or committed, so they mean the
@@ -456,7 +480,7 @@ export const KNOWN_NO_WRITE: ReadonlyArray<{
   { status: 409, code: "originator_instance_immutable", verbs: ["addPrincipal"] },
 ];
 
-/** Whether this refusal pair, for this command, proves no write began. */
+/** Whether this refusal pair, for this command, proves the command committed no change. */
 export function isKnownNoWrite(
   op: AgentAdminMutationCommand["op"],
   status: number,
@@ -466,9 +490,9 @@ export function isKnownNoWrite(
 }
 
 /**
- * The refusal codes this endpoint can answer. A diagnostic prints a code only
- * from this list; anything else (a proxy's error page, a malformed envelope) is
- * reported as "unrecognized code" instead of echoing supplied text.
+ * The endpoint's own refusal codes. Upstream caller policy can answer other
+ * codes (such as `principal_policy_unavailable`). HTTP error diagnostics
+ * use "unrecognized code" for typed errors outside this list.
  */
 const SERVER_REFUSAL_CODES: ReadonlyArray<string> = [
   "invalid_agent_command",
@@ -495,29 +519,19 @@ export function isServerRefusalCode(code: string): boolean {
   return SERVER_REFUSAL_CODES.includes(code);
 }
 
-/**
- * Why this `prepare` request is not one this CLI may send, or null when it is
- * the closed shape (R2: the CLI validates its OWN request before sending it, so
- * a 400 `invalid_agent_command` answer can only mean an old server).
- */
 export function prepareRequestProblem(command: unknown): string | null {
   if (command == null || typeof command !== "object" || Array.isArray(command)) return "the request is not an object";
   const body = command as Record<string, unknown>;
   if (Object.keys(body).sort().join(",") !== "for,id,op") return "the request is not the closed prepare shape";
   if (body.op !== "prepare") return "the request is not a prepare command";
-  if (typeof body.id !== "string" || body.id.length === 0) return "the request has no id";
+  if (typeof body.id !== "string" || !isValidAgentId(body.id)) return "the request has an invalid id";
   if (body.for !== "bootstrap" && body.for !== "agentAdd" && body.for !== "addPrincipal") {
     return "the request names an unimplemented purpose";
   }
   return null;
 }
 
-/**
- * Does this answer mean the server predates the command (R2)? A typed 400
- * `invalid_agent_command` for a request this CLI validated, and an untyped
- * 404/405, both do; neither enters {@link KNOWN_NO_WRITE} and neither falls
- * back to any other write path.
- */
+/** Upgrade classification for a locally validated preparation (R2), without a fallback write. */
 export function isServerUpgradeAnswer(result: AgentAdminMutationPostResult): boolean {
   if (result.kind === "typed_error" && result.status === 400 && result.code === "invalid_agent_command") return true;
   return result.kind === "untyped_status" && (result.status === 404 || result.status === 405);

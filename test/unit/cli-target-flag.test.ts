@@ -21,6 +21,7 @@ import {
   resolveHttpPort,
   program,
   seedFederationInstanceViaOpsApi,
+  seedAgentViaOpsApi,
 } from "../../src/cli.js";
 
 // ─── resolveTarget ────────────────────────────────────────────────────────────
@@ -488,7 +489,7 @@ describe("seedFederationInstanceViaOpsApi", () => {
       globalThis.fetch = origFetch;
     }
 
-    // Verify URL has trailing slash (as the ops-API seed did)
+    // Verify URL has trailing slash (as seedAgentViaOpsApi does)
     expect(capturedUrl).toBe("https://flair.example.harperfabric.com:9925/");
 
     // Verify auth header
@@ -626,6 +627,90 @@ describe("seedFederationInstanceViaOpsApi", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+});
+
+// ─── #514: Agent seed targets the remote, not localhost ─────────────────────────
+//
+// Root cause: `flair import` / `flair agent add` resolved the ops target to a
+// NUMBER and handed it to seedAgentViaOpsApi, which builds http://127.0.0.1:<n>.
+// So a remote `--url`/`--ops-target` import seeded the Agent on LOCALHOST — a
+// split import (memories remote, principal local). These tests pin the resolved
+// ops target and the URL seedAgentViaOpsApi actually hits.
+
+describe("seedAgentViaOpsApi targets remote vs localhost (#514)", () => {
+  async function captureSeedUrl(opsPortOrUrl: number | string): Promise<string> {
+    const origFetch = globalThis.fetch;
+    let capturedUrl = "";
+    globalThis.fetch = async (url: any) => {
+      capturedUrl = typeof url === "string" ? url : url.toString();
+      return new Response(null, { status: 200 });
+    };
+    try {
+      await seedAgentViaOpsApi(opsPortOrUrl, "kris-agent", "pubkeyb64==", "admin", "sekret");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    return capturedUrl;
+  }
+
+  test("a remote ops URL string seeds the Agent on the REMOTE (not 127.0.0.1)", async () => {
+    const url = await captureSeedUrl("https://flair.example.harperfabric.com:9925");
+    expect(url).toBe("https://flair.example.harperfabric.com:9925/");
+    expect(url).not.toContain("127.0.0.1");
+  });
+
+  test("a numeric ops port still seeds on localhost (local default preserved)", async () => {
+    const url = await captureSeedUrl(19925);
+    expect(url).toBe("http://127.0.0.1:19925/");
+  });
+});
+
+// ─── #521: seeded Agent carries roster/presence invariants ──────────────────────
+//
+// The ops-API insert bypasses the Agent resource layer, so Agent.post()'s
+// 1.0 Principal defaults never run. Before #521 the seed body only carried
+// {id, name, publicKey, createdAt}, so a remote-seeded agent landed
+// kind=null/status=null and was invisible to roster/presence/Office-Space
+// queries that filter status='active' or kind='agent'. These tests pin the
+// seed body to the same fields Agent.post() applies.
+describe("seedAgentViaOpsApi sets kind/status invariants (#521)", () => {
+  async function captureSeedBody(): Promise<any> {
+    const origFetch = globalThis.fetch;
+    let capturedBody: any;
+    globalThis.fetch = async (_url: any, opts: any) => {
+      capturedBody = JSON.parse(opts.body);
+      return new Response(null, { status: 200 });
+    };
+    try {
+      await seedAgentViaOpsApi(19925, "kris-agent", "pubkeyb64==", "admin", "sekret");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    return capturedBody;
+  }
+
+  test("seeded Agent record has kind=agent and status=active (not null)", async () => {
+    const body = await captureSeedBody();
+    const rec = body.records[0];
+    expect(rec.kind).toBe("agent");
+    expect(rec.status).toBe("active");
+    expect(rec.kind).not.toBeNull();
+    expect(rec.status).not.toBeNull();
+  });
+
+  test("seeded Agent record mirrors Agent.post() Principal defaults", async () => {
+    const body = await captureSeedBody();
+    const rec = body.records[0];
+    expect(rec.id).toBe("kris-agent");
+    expect(rec.name).toBe("kris-agent");
+    expect(rec.type).toBe("agent");
+    expect(rec.displayName).toBe("kris-agent");
+    expect(rec.admin).toBe(false);
+    expect(rec.defaultTrustTier).toBe("unverified");
+    expect(rec.publicKey).toBe("pubkeyb64==");
+    expect(rec.createdAt).toBeDefined();
+    expect(rec.updatedAt).toBeDefined();
   });
 });
 

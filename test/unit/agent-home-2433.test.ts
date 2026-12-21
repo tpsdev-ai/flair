@@ -3,7 +3,7 @@
  * rule (flair#2433).
  *
  * The creation paths that write an Agent row through the operations API
- * (`flair agent add`, `flair init`, `flair import`, `flair principal add`, the IdP-mapping principal insert,
+ * (Fabric provisioning, MCP enable,
  * `flair mcp grant`) bypass the Agent resource, so they must stamp the home
  * themselves. Everything here is pure, fetch-mocked or served by a loopback
  * node:http server; the real-Harper seam is covered by
@@ -999,4 +999,38 @@ describe("agentHomeEndpoint", () => {
   });
 });
 
+describe("seedAgentViaOpsApi stamps the home only when the caller resolved one", () => {
+  test("the insert body carries the home instance id", async () => {
+    const { seedAgentViaOpsApi } = await import("../../src/cli.js");
+    const bodies: any[] = [];
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async (_url: any, opts: any) => {
+      bodies.push(JSON.parse(String(opts.body)));
+      return new Response("", { status: 200 });
+    }) as any;
+    try {
+      await seedAgentViaOpsApi(19925, "agent-a", "pubkey", "admin", "pw", undefined, "inst-local");
+      const record = bodies[bodies.length - 1].records[0];
+      expect(record.originatorInstanceId).toBe("inst-local");
+      expect(bodies[bodies.length - 1].operation).toBe("insert");
+    } finally {
+      globalThis.fetch = orig;
+    }
+  });
 
+  test("with no resolved home the field is left off the row (unchanged pre-fix shape)", async () => {
+    const { seedAgentViaOpsApi } = await import("../../src/cli.js");
+    const bodies: any[] = [];
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async (_url: any, opts: any) => {
+      bodies.push(JSON.parse(String(opts.body)));
+      return new Response("", { status: 200 });
+    }) as any;
+    try {
+      await seedAgentViaOpsApi(19925, "agent-a", "pubkey", "admin", "pw");
+      expect("originatorInstanceId" in bodies[bodies.length - 1].records[0]).toBe(false);
+    } finally {
+      globalThis.fetch = orig;
+    }
+  });
+});

@@ -329,8 +329,6 @@ describe("local init skip-start safety through the built CLI", () => {
     const result = runInit(f, ["--skip-start", "--agent", "canary"]);
 
     expect(result.error).toBeUndefined();
-    // flair#3489 slice 2b-i (R4): key generation and key-file work are part of
-    // the deferred registration, so this run neither widens nor reads the key.
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("Key generation deferred");
     expect(readFileSync(keyPath).equals(prior)).toBe(true);
@@ -338,7 +336,7 @@ describe("local init skip-start safety through the built CLI", () => {
     expect(statSync(keyPath).mode & 0o777).toBe(0o644);
   }, 30_000);
 
-  test("--agent with --skip-start writes no key at all, whatever the umask", () => {
+  test("--agent with --skip-start defers the key under a zero umask", () => {
     const f = fixture(true);
     const observed = join(f.home, "first-write.txt");
 
@@ -346,8 +344,6 @@ describe("local init skip-start safety through the built CLI", () => {
 
     expect(result.error).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    // The deferred registration owns the key's first write, at 0600 under a
-    // zero umask; this run performs none.
     expect(existsSync(observed)).toBe(false);
     expect(existsSync(join(f.home, ".flair", "keys", "canary.key"))).toBe(false);
   }, 30_000);
