@@ -131,6 +131,7 @@ describe("principal state command, socket-free", () => {
   test("a denial does not echo an unrecognized code, and a redirect is refused before any fallback", async () => {
     const denied = await invoke("disable", remote, () => Response.json({ error: "secret-response-token" }, { status: 400 }));
     expect(denied.exited).toBe(true);
+    expect(denied.logs).toBe("");
     expect(denied.errors).not.toContain("secret-response-token");
     expect(denied.errors).toContain("HTTP 400, unrecognized code");
     const redirected = await invoke("disable", remote, () => new Response(null, { status: 307, headers: { Location: "https://elsewhere.example" } }));
@@ -144,6 +145,7 @@ describe("principal state command, socket-free", () => {
       throw Object.assign(new Error("raw fetch topsecret user:pass"), { cause: { code: "ECONNREFUSED" } });
     });
     expect(result.exited).toBe(true);
+    expect(result.logs).toBe("");
     expect(result.errors).not.toContain("topsecret");
     expect(result.errors).not.toContain("raw fetch");
     expect(result.errors).toContain("connection failed");

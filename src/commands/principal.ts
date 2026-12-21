@@ -89,8 +89,8 @@ type Verb = "enable" | "disable" | "promote" | "recheck";
 
 /**
  * The line for a refusal pair that proves no write was made: fixed local text
- * per code, no server-supplied text (no remedy string, no detail, no
- * configuration value). `enable`'s `401 authentication required` adds a second
+ * per code, omitting the server's remedy, detail and configuration
+ * values. `enable`'s `401 authentication required` adds a second
  * line, the self-lockout remedy. It sets the exit code and returns; the caller
  * returns too.
  */
@@ -163,7 +163,7 @@ function printUnconfirmed(verb: Verb, id: string, instance: string, observed: st
 
 /**
  * The destination guard refused the command POST before transmitting it: its
- * own bounded line, never "connection failed". On the local path this can
+ * own diagnostic, never "connection failed". On the local path this can
  * follow the configuration request, which was sent.
  */
 function printNotSent(verb: Verb, id: string, instance: string): void {
@@ -177,10 +177,10 @@ function printNotSent(verb: Verb, id: string, instance: string): void {
  * The destination and credential of one state command. `--instance` (else
  * FLAIR_URL, when `--ops-port` is absent) selects a remote served origin, its
  * port preserved and its ops API derived as `flair mcp enable` derives it; a
- * remote target takes its credential from `--admin-pass` or
+ * remote target takes its password from `--admin-pass` or
  * `--admin-pass-file` only, never FLAIR_ADMIN_PASS or ~/.flair/admin-pass.
- * Without one, the ops port names a local Harper instance whose served HTTP
- * port the caller proves with `proveLocalInstancePair`. Promotion passes
+ * For a local target, the caller proves the served HTTP port for the
+ * selected ops port with `proveLocalInstancePair`. Promotion passes
  * allowRemote: false and always takes the local path.
  */
 type AdminDestination =
@@ -193,14 +193,11 @@ function resolveAdminDestination(
   action: string,
   { allowRemote = true }: { allowRemote?: boolean } = {},
 ): AdminDestination {
-  // Match `mcp enable`: --instance wins, then FLAIR_URL, which an explicit
-  // --ops-port overrides. Neither of the older FLAIR_TARGET / FLAIR_OPS_TARGET
-  // variables selects this admin destination. A command that writes only
-  // through the local pair passes allowRemote: false and ignores both.
+  // FLAIR_TARGET and FLAIR_OPS_TARGET do not select this destination.
   const ambient = opts.opsPort === undefined ? process.env.FLAIR_URL : undefined;
   const instance = allowRemote ? (opts.instance ?? ambient) : undefined;
   if (allowRemote && opts.instance !== undefined && !opts.instance.trim()) {
-    console.error("Error: --instance is empty. Pass the target instance URL or omit the flag for a local operation.");
+    console.error("Error: --instance is empty. Pass the target instance URL. For a local operation, omit --instance and pass --ops-port when FLAIR_URL is set.");
     process.exitCode = 1;
     return { kind: "refused" };
   }

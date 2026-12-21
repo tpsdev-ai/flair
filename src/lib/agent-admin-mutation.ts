@@ -289,10 +289,8 @@ export function isKnownNoWrite(
 
 /**
  * The endpoint's own refusal codes. Upstream caller policy can answer other
- * codes (such as `principal_policy_unavailable`). A diagnostic prints a code
- * only from this list; anything else (an upstream policy code, a proxy's error
- * page, a malformed envelope) is reported as "unrecognized code" instead of
- * echoing supplied text.
+ * codes (such as `principal_policy_unavailable`). HTTP error diagnostics
+ * use "unrecognized code" for typed errors outside this list.
  */
 const SERVER_REFUSAL_CODES: ReadonlyArray<string> = [
   "invalid_agent_command",

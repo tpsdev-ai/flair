@@ -11,7 +11,7 @@
  * over the ambient targets these cases set, a remote credential must be
  * explicit, the 2xx shapes below that do not confirm the stored status do not
  * report success, a redirect from the served origin is not followed, and the
- * marker texts these cases send are not echoed.
+ * marker checks cover console.error and console.log.
  *
  * In the cases below, only a pair from KNOWN_NO_WRITE prints "no change was
  * made". A write verb's other unconfirmed answers print one "outcome not
@@ -167,6 +167,7 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
     });
     expect(result.exited).toBe(true);
     expect(result.errors).toContain("--instance is empty");
+    expect(result.errors).toContain("omit --instance and pass --ops-port when FLAIR_URL is set");
     expect(result.calls).toHaveLength(0);
   });
 
@@ -259,7 +260,7 @@ describe("disable's one-time fallback after an untyped 404/405 (R3, B4, B12)", (
     expect(result.logs).not.toContain("Principal");
     for (const call of result.calls.slice(1)) {
       expect(call.init.redirect, "each operations request refuses to follow a redirect").toBe("manual");
-      expect(call.init.signal, "each operations request carries its own deadline").toBeInstanceOf(AbortSignal);
+      expect(call.init.signal, "each operations request carries an AbortSignal").toBeInstanceOf(AbortSignal);
     }
   });
 
@@ -277,6 +278,7 @@ describe("disable's one-time fallback after an untyped 404/405 (R3, B4, B12)", (
     const result = await invoke(["disable", "alice", "--instance", `user:pass@${REMOTE_HOST}:19926/?next=http://user:other@elsewhere.example/`, "--admin-pass", "other"], legacyAnswer());
     expect(result.exited).toBe(true);
     expect(result.errors).toContain("invalid --instance target");
+    expect(result.logs).toBe("");
     expect(result.errors).not.toContain("other@");
     expect(result.errors).not.toContain("elsewhere.example");
     expect(result.calls).toHaveLength(0);
@@ -286,6 +288,7 @@ describe("disable's one-time fallback after an untyped 404/405 (R3, B4, B12)", (
     const result = await invoke(["disable", "alice", "--instance", `user:pass@${REMOTE_HOST}:19926/?token=topsecret`, "--admin-pass", "other"], legacyAnswer());
     expect(result.exited).toBe(true);
     expect(result.errors).toContain("invalid --instance target");
+    expect(result.logs).toBe("");
     expect(result.errors).not.toContain("pass@");
     expect(result.errors).not.toContain("topsecret");
     expect(result.calls).toHaveLength(0);
@@ -335,7 +338,7 @@ describe("disable's one-time fallback after an untyped 404/405 (R3, B4, B12)", (
       expect(result.errors).not.toContain("secret-response-token");
       expect(result.calls.slice(1).map((call) => call.body.operation)).toEqual(["search_by_value", "update"]);
       expect(result.calls.every((call) => call.url === REMOTE_POST || call.url === REMOTE_OPS), "the credential only went to the named targets").toBe(true);
-      expect(result.logs).not.toContain("Principal");
+      expect(result.logs).toBe("");
     });
   }
 
@@ -363,7 +366,7 @@ describe("disable's one-time fallback after an untyped 404/405 (R3, B4, B12)", (
       expect(result.errors).toContain(warnLine(404, "write attempted, not confirmed"));
       expect(result.errors).not.toContain("stored status is");
       expect(result.errors).not.toContain("secret-response-token");
-      expect(result.logs).not.toContain("Principal");
+      expect(result.logs).toBe("");
     });
   }
 
@@ -541,6 +544,7 @@ describe("target and credential handling (restored from #2114)", () => {
     expect(result.errors).toContain("invalid --instance target");
     expect(result.errors).toContain("operations API address");
     expect(result.errors).toContain("<unparseable URL>");
+    expect(result.logs).toBe("");
     expect(result.errors).not.toContain("path-secret");
     expect(result.calls).toHaveLength(0);
   });
@@ -549,12 +553,13 @@ describe("target and credential handling (restored from #2114)", () => {
     const result = await invoke(["disable", "alice", "--instance", `http://user:pass@${REMOTE_HOST}:19926/?token=topsecret`, "--admin-pass", "pass"], () => okBody("alice", "deactivated"));
     expect(result.exited).toBe(true);
     expect(result.errors).toContain("invalid --instance target");
+    expect(result.logs).toBe("");
     expect(result.errors).not.toContain("user:pass");
     expect(result.errors).not.toContain("topsecret");
     expect(result.calls).toHaveLength(0);
   });
 
-  test("an unreachable target reports one bounded line and requested that exact address", async () => {
+  test("an unreachable target reports a connection failure at the requested origin", async () => {
     const result = await invoke(["disable", "alice", "--instance", `${REMOTE_INSTANCE}/?token=topsecret`, "--admin-pass", "pass"], () => {
       const err = new Error("raw fetch topsecret user:pass");
       Object.assign(err, { cause: { code: "ECONNREFUSED" } });
@@ -564,6 +569,7 @@ describe("target and credential handling (restored from #2114)", () => {
     expect(result.errors).toContain("outcome not confirmed");
     expect(result.errors).toContain("connection failed");
     expect(result.errors).not.toContain("topsecret");
+    expect(result.logs).toBe("");
     expect(result.errors).not.toContain("user:pass");
     // The one request this run made was the mutation, at the target's origin.
     expect(result.calls).toHaveLength(1);
@@ -710,6 +716,7 @@ describe("fallback boundaries and refusal dispatch (B3, B5)", () => {
       configuration: "CONFIG-MARKER bind-host",
     }, { status: 503 }));
     expect(result.exited).toBe(true);
+    expect(result.logs).toBe("");
     expect(result.errors).not.toContain("REMEDY-MARKER");
     expect(result.errors).not.toContain("DETAIL-MARKER");
     expect(result.errors).not.toContain("CONFIG-MARKER");
@@ -750,6 +757,7 @@ describe("the recheck CLI (B6)", () => {
     const result = await invoke(localArgs, recheckAnswer({ op: "recheck", fence_cleared: true, stored: { id: "alice", status: "odd" } }));
     expect(result.exited).toBe(false);
     expect(result.logs).toContain("stored status: unspecified");
+    expect(result.logs + result.errors).not.toContain("odd");
   });
 
   test("a contradictory error envelope or a nonboolean verdict is refused", async () => {
@@ -842,9 +850,9 @@ describe("refusal hygiene", () => {
     ));
     expect(result.exited).toBe(true);
     expect(result.code).toBe(1);
-    expect(result.logs).not.toContain("Principal");
     expect(result.errors).toContain("outcome not confirmed");
     expect(result.errors).not.toContain("no change was made");
+    expect(result.logs).toBe("");
     expect(result.errors).not.toContain("REMEDY-MARKER");
     expect(result.errors).toContain("flair principal recheck --instance https://flair-remote.example:19926 --admin-pass '<password>' -- alice");
   });
@@ -864,6 +872,7 @@ describe("refusal hygiene", () => {
   test("an unrecognized refusal code is not echoed", async () => {
     const result = await invoke(remoteArgs("disable"), () => Response.json({ error: "secret-response-token" }, { status: 400 }));
     expect(result.exited).toBe(true);
+    expect(result.logs).toBe("");
     expect(result.errors).not.toContain("secret-response-token");
     expect(result.errors).toContain("HTTP 400, unrecognized code");
   });
@@ -912,7 +921,11 @@ describe("a contradictory success envelope at the CLI (B10)", () => {
 describe("the closed outcome table, all four verbs (B8)", () => {
   type VerbName = "enable" | "disable" | "promote" | "recheck";
   const VERBS: VerbName[] = ["enable", "disable", "promote", "recheck"];
-  const PAIRS: Array<{ status: number; code: string; verbs: VerbName[] }> = [
+  const PAIRS: Array<
+    | { status: number; code: string; verbs: VerbName[]; target?: "--ops-port" | "--ops-port with --instance" }
+    | { status: number; code: "untyped"; forVerbs: VerbName[] }
+    | { code: "guard"; forVerbs: VerbName[] }
+  > = [
     { status: 400, code: "invalid_agent_command", verbs: ["enable", "disable", "promote", "recheck"] },
     { status: 400, code: "invalid_agent_id", verbs: ["enable", "disable", "promote", "recheck"] },
     { status: 401, code: "authentication required", verbs: ["enable", "disable", "promote", "recheck"] },
@@ -931,40 +944,71 @@ describe("the closed outcome table, all four verbs (B8)", () => {
     // An unknown code, and a recognized code at a status it never uses.
     { status: 418, code: "teapot_error", verbs: [] },
     { status: 409, code: "forbidden", verbs: [] },
+    { status: 403, code: "forbidden", verbs: ["enable", "disable", "recheck"], target: "--ops-port" },
+    { status: 403, code: "forbidden", verbs: ["enable", "disable", "recheck"], target: "--ops-port with --instance" },
+    { status: 404, code: "untyped", forVerbs: ["recheck"] },
+    { status: 405, code: "untyped", forVerbs: ["promote", "recheck"] },
+    { code: "guard", forVerbs: ["promote", "recheck"] },
   ];
   const ORIGIN = REMOTE_INSTANCE.replace(/\/$/, "");
   const secondLine = "A deactivated principal cannot re-enable itself; run enable as a different eligible administrator.";
 
   for (const verb of VERBS) {
     for (const pair of PAIRS) {
-      const known = pair.verbs.includes(verb);
-      const word = verb === "enable" ? "enable" : verb;
-      // promote writes only through the local pair, so it takes --ops-port.
-      const local = verb === "promote";
-      const args = local
-        ? [verb, "alice", "endorsed", "--ops-port", String(LOCAL_OPS_PORT), "--admin-pass", "local-pass"]
-        : [verb, "alice", "--instance", REMOTE_INSTANCE, "--admin-pass", "target-pass-2114"];
+      const target = "target" in pair ? pair.target : undefined;
+      if ("forVerbs" in pair && !pair.forVerbs.includes(verb)) continue;
+      if (target && verb === "promote") continue;
+      const known = "verbs" in pair && pair.verbs.includes(verb);
+      const guard = !("status" in pair);
+      const local = verb === "promote" || target === "--ops-port" || "forVerbs" in pair;
+      const args = [verb, "alice"];
+      if (verb === "promote") args.push("endorsed");
+      if (local || target) args.push("--ops-port", String(LOCAL_OPS_PORT));
+      if (!local) args.push("--instance", REMOTE_INSTANCE);
+      args.push("--admin-pass", local ? "local-pass" : "target-pass-2114");
       const origin = local ? `http://127.0.0.1:${LOCAL_HTTP_PORT}` : ORIGIN;
-      const answer = (call: Call): Response =>
-        local && call.body.operation === "get_configuration"
-          ? Response.json({ http: { port: `127.0.0.1:${LOCAL_HTTP_PORT}` }, operationsApi: { network: { port: LOCAL_OPS_PORT } } })
-          : Response.json({ error: pair.code }, { status: pair.status });
-      test(`${verb} + ${pair.status} ${pair.code}: ${known ? "no change was made" : "outcome not confirmed"}`, async () => {
-        const result = await invoke(args, answer);
-        const commands = result.calls.filter((call) => call.url.endsWith("/AgentAdminMutation"));
+      const label = target ? `${target} under FLAIR_URL` : guard ? "guard after configuration" : `${pair.status} ${pair.code}`;
+      test(`${verb} + ${label}${"verbs" in pair ? known ? ": no change was made" : ": outcome not confirmed" : ""}`, async () => {
+        if (guard) simulateProvableInstances("127.0.0.1", { HTTP_PROXY: "http://proxy.example:3128" });
+        const result = await invoke(args, (call) => {
+          if (local && call.body.operation === "get_configuration") {
+            return Response.json({ http: { port: `127.0.0.1:${LOCAL_HTTP_PORT}` }, operationsApi: { network: { port: LOCAL_OPS_PORT } } });
+          }
+          if (guard) throw new Error("unexpected command");
+          return pair.code === "untyped" ? new Response("", { status: pair.status })
+            : Response.json({ error: pair.code }, { status: pair.status });
+        }, target ? { FLAIR_URL: SINK } : {});
         expect(result.code).toBe(1);
-        expect(result.calls.map((call) => call.url), "the complete ordered request list").toEqual(
-          local ? [`http://127.0.0.1:${LOCAL_OPS_PORT}/`, `${origin}/AgentAdminMutation`] : [`${ORIGIN}/AgentAdminMutation`],
+        expect(result.logs).toBe("");
+        expect(result.errors).not.toContain("warning:");
+        const urls = local ? [`http://127.0.0.1:${LOCAL_OPS_PORT}/`] : [];
+        if (!guard) urls.push(`${origin}/AgentAdminMutation`);
+        expect(result.calls.map((call) => call.url)).toEqual(urls);
+        if (local) expect(result.calls[0].body).toEqual({ operation: "get_configuration" });
+        if (guard) {
+          expect(result.errors).toBe(
+            `Error: ${verb} for alice on ${origin} was refused before sending: the destination guard refused the command request before transmitting it.`,
+          );
+          return;
+        }
+        expect(result.calls.at(-1)?.body).toEqual(
+          verb === "promote" ? { op: "promote", id: "alice", defaultTrustTier: "endorsed" }
+            : verb === "recheck" ? { op: "recheck", id: "alice" }
+            : { op: "status", id: "alice", status: verb === "enable" ? "active" : "deactivated" },
         );
-        expect(commands).toHaveLength(1);
-        expect(commands[0].body.op).toBe(verb === "enable" || verb === "disable" ? "status" : verb);
-        expect(result.logs).not.toContain("Principal");
-        // An unrecognized code is never echoed: it reads as "unrecognized code".
-        const observed = pair.code === "teapot_error" ? `HTTP ${pair.status}, unrecognized code` : `HTTP ${pair.status} ${pair.code}`;
+        if (pair.code === "untyped" && verb === "promote") {
+          expect(result.errors).toBe(
+            `Error: ${origin} answered the AgentAdminMutation command with an untyped HTTP ${pair.status}, and this CLI ` +
+              "promotes a principal only through that command. Upgrade the instance if it does not serve the command, then retry.",
+          );
+          return;
+        }
+        const observed = pair.code === "teapot_error" || pair.code === "untyped"
+          ? `HTTP ${pair.status}, unrecognized code` : `HTTP ${pair.status} ${pair.code}`;
         const hint = local ? `--ops-port ${LOCAL_OPS_PORT}` : `--instance ${ORIGIN} --admin-pass '<password>'`;
         if (known) {
           const subject = pair.status === 404 && pair.code === "agent_not_found" ? `no principal alice on ${origin}` : pair.code;
-          const lines = [`Error: ${word} refused for alice on ${origin}: ${subject}; no change was made`];
+          const lines = [`Error: ${verb} refused for alice on ${origin}: ${subject}; no change was made`];
           if (verb === "enable" && pair.status === 401) lines.push(secondLine);
           expect(result.errors).toBe(lines.join("\n"));
         } else if (verb === "recheck") {
@@ -992,6 +1036,7 @@ describe("the closed outcome table, all four verbs (B8)", () => {
         ? Response.json({ http: { port: `127.0.0.1:${LOCAL_HTTP_PORT}` }, operationsApi: { network: { port: LOCAL_OPS_PORT } } })
         : Response.json({ error: "forbidden", remedy: "REMEDY-MARKER" }, { status: 403 }));
     expect(result.errors).toContain("promote refused for alice");
+    expect(result.logs).toBe("");
     expect(result.errors).not.toContain("REMEDY-MARKER");
   });
 });
@@ -1021,6 +1066,7 @@ describe("local proof failures are bounded, for every verb (B4)", () => {
       }));
       expect(result.code).toBe(1);
       expect(result.errors).toBe(refusalText(phrase));
+      expect(result.logs).toBe("");
       expect(result.errors).not.toContain("CONFIG-MARKER");
       expect(result.calls).toHaveLength(1);
       expect(result.calls[0].url).toBe(`http://127.0.0.1:${LOCAL_OPS_PORT}/`);
@@ -1130,6 +1176,7 @@ describe("the recovery command replays against the instance that answered (B3)",
     expect(result.code).toBe(0);
     expect(result.logs).toContain("stored trust tier: unspecified");
     expect(result.logs).not.toContain("TIER-MARKER");
+    expect(result.errors).not.toContain("TIER-MARKER");
   });
 
   test("a remote recheck still demands an explicit credential, never the local one", async () => {

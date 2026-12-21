@@ -4,7 +4,7 @@
  * The first instance is a component copy of the built `dist/` with the
  * `AgentAdminMutation` resource module removed, so its served HTTP and
  * operations ports are a real Harper's. The built CLI runs against it:
- * `disable` falls back once, warns once and exits 0, and the stored row shows
+ * `disable` warns once and exits 0, and the stored row shows
  * `deactivated` with a larger numeric version and a later `updatedAt`;
  * `enable` and `promote` refuse, and the whole row and its numeric version are
  * unchanged. A `Bun.serve` stub, not Harper, answers the three malformed 405
@@ -188,7 +188,7 @@ function newHome(): string {
   return home;
 }
 
-/** One built-CLI run against the instance, HOME isolated. Output is collected on close. */
+/** One HOME-isolated built-CLI run. Output is collected on close. */
 function runCli(args: string[], instance: HarperInstance = main()): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const env = cliEnv(newHome());
   return new Promise((resolveRun, reject) => {
@@ -200,7 +200,7 @@ function runCli(args: string[], instance: HarperInstance = main()): Promise<{ co
     child.on("error", reject);
     // `close` fires after every stream is drained; `exit` can precede it.
     child.on("close", (code, signal) => {
-      if (signal !== null) reject(new Error(`CLI overran 90000 ms (${args.join(" ")})`));
+      if (signal !== null) reject(new Error(`CLI terminated by ${signal} (${args.join(" ")})`));
       else resolveRun({ code, stdout, stderr });
     });
   });
@@ -256,7 +256,7 @@ afterEach(async () => {
 });
 
 describe("the compatibility boundary on a real Harper without the route (B3)", () => {
-  test("disable falls back, persists the deactivation, warns once and exits 0", async () => {
+  test("disable persists the deactivation, warns once and exits 0", async () => {
     const id = "principal-s2a-cli-fallback";
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
     const versionBefore = (await testResource({ op: "row-version", id })).version;
@@ -277,7 +277,7 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     expect(versionAfter, "the row version advanced").toBeGreaterThan(versionBefore);
   }, 120_000);
 
-  test("enable refuses with no operations update", async () => {
+  test("enable refuses and leaves the row and version unchanged", async () => {
     const id = "principal-s2a-cli-enable";
     await seedAgent(id, { kind: "agent", status: "deactivated", defaultTrustTier: "unverified" });
     const before = await storedAgent(id);
@@ -292,7 +292,7 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     expect((await testResource({ op: "row-version", id })).version, "no write advanced the version").toBe(versionBefore);
   }, 120_000);
 
-  test("promote refuses with no operations update", async () => {
+  test("promote refuses and leaves the row and version unchanged", async () => {
     const id = "principal-s2a-cli-promote";
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
     const before = await storedAgent(id);

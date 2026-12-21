@@ -1,7 +1,8 @@
 - **`flair principal enable`, `disable`, `promote` and `recheck` address `POST /AgentAdminMutation`.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
-  Each sends one command to the served instance, where the endpoint admits only
-  an administrator. `status` and `promote` write the row under its
-  per-principal Agent write lock; success needs a 200 answer that acknowledges
+  After target selection and guard approval, each sends one command to the
+  served instance. The endpoint admits only an administrator. It writes
+  status and promotion changes under the per-principal Agent write lock.
+  Success for those writes needs a 200 answer that acknowledges
   exactly that id with no skips and reports the requested stored field with a
   parseable timestamp. An untyped 404/405 makes `enable` and `promote` refuse
   and say to upgrade the instance if it does not serve the command. `disable`
@@ -17,11 +18,11 @@
   `disable` and `promote`, an answer that is not a success, a recognized
   refusal or an untyped 404/405 prints "outcome not confirmed" and names a
   recovery command for the instance that answered: `recheck` with `--instance`
-  for a remote target and `--ops-port` for a local one. An explicit `--ops-port` selects the local instance even when
-  `FLAIR_URL` is set. A destination-guard refusal reports that the command
-  request was not transmitted.
+  for a remote target and `--ops-port` for a local one. An explicit `--ops-port`
+  selects the local instance under `FLAIR_URL` when `--instance` is omitted.
+  A destination-guard refusal reports that the command request was not transmitted.
   `recheck` sends no write. Its answer must name the matching id and carry a
   boolean fence verdict; when the server reads the matching row it clears that
   worker's fence, and the answer reports the fence verdict, the stored status
-  and the recognized stored trust tier. An unconfirmed `recheck` says to retry
-  it or inspect the principal.
+  and the trust tier. The CLI shows missing or unknown values as `unspecified`.
+  An unconfirmed `recheck` says to retry it or inspect the principal.

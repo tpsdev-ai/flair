@@ -3699,19 +3699,23 @@ export class Memory extends (databases as any).flair.Memory {
       const resolvedReindex = await resolveStoredRow(this, "Memory", content, () => super.get());
       if (resolvedReindex.denial) return resolvedReindex.denial;
       const reindexExisting = resolvedReindex.row;
-      // The URL-bound target id is the row this re-PUT lands on; stamp it when
-      // the body omits it (the same carry the ordinary put path performs).
+      // The URL-bound target id is the fallback for a body that omits the id
+      // when the stored row itself has none; the stored id is carried first.
       const reindexTargetId = (this as any).getId?.();
       // Once the initial validation below and the first transactional
       // comparison succeed, the body is built into a row again from the row this
       // write's transaction reads (flair#3476). Each build gets its own copy, so
-      // neither sees the other's stamps. The target id is carried only when the
-      // body OMITS it: an explicit `null` keeps that value, so a request that
-      // otherwise passes validation is refused by the protected-field
+      // neither sees the other's stamps. The id is carried only when the body
+      // OMITS it, and then the STORED row's id is carried when present (a stored
+      // id may differ in form from the address that reaches it; flair#3482),
+      // else the URL target id: an explicit `null` keeps that value, so a request
+      // that otherwise passes validation is refused by the protected-field
       // validation, as on main.
       const reindexBody: any = { ...content };
-      if (!Object.hasOwn(reindexBody, "id") && (typeof reindexTargetId === "string" || typeof reindexTargetId === "number")) {
-        reindexBody.id = reindexTargetId;
+      if (!Object.hasOwn(reindexBody, "id")) {
+        const fallbackId = (typeof reindexTargetId === "string" || typeof reindexTargetId === "number") ? reindexTargetId : undefined;
+        const carriedId = reindexExisting?.id ?? fallbackId;
+        if (carriedId !== undefined) reindexBody.id = carriedId;
       }
       const built = buildReindexRow({ ...reindexBody }, reindexExisting);
       if (!("row" in built)) {
@@ -3806,7 +3810,7 @@ export class Memory extends (databases as any).flair.Memory {
         reindexRow,
         withoutHarperManagedFields(reindexRow),
       );
-      if (committedVerdict === "unreadable") return writeOutcomeUnknownFor(reindexRow.id);
+      if (committedVerdict === "unreadable") return writeOutcomeUnknownFor(reindexTargetId ?? reindexRow.id);
       if (committedVerdict !== "shown") return storedRowChangedRefusal("Memory");
       noteMemoryUpsert(reindexRow);
       return rowWriteResponse(reindexed, reindexRow?.id, 0);
