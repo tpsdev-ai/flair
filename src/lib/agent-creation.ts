@@ -70,7 +70,7 @@ export type AgentPrepareOutcome =
   | { readonly kind: "prepared"; readonly mode: "bootstrap" | "ordinary" | null }
   | { readonly kind: "upgrade_required" }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
-  | { readonly kind: "unconfirmed"; readonly observed: string }
+  | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
   | { readonly kind: "not_sent" };
 
 /**
@@ -100,14 +100,14 @@ export async function prepareAgentCreation(
     return { kind: "refused", status: result.status, code: result.code };
   }
   if (result.kind === "not_sent") return { kind: "not_sent" };
-  return { kind: "unconfirmed", observed: observedAnswer(result) };
+  return { kind: "unconfirmed", observed: observedAnswer(result), status: "status" in result ? result.status : undefined };
 }
 
 export type AgentCreationOutcome =
   | { readonly kind: "inserted"; readonly stored: Record<string, unknown> }
   | { readonly kind: "updated"; readonly stored: Record<string, unknown> }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
-  | { readonly kind: "unconfirmed"; readonly observed: string }
+  | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
   | { readonly kind: "not_sent" };
 
 /** Classify one creation answer that is not a validated success. */
@@ -117,7 +117,7 @@ function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMut
     return { kind: "refused", status: result.status, code: result.code };
   }
   if (result.kind === "not_sent") return { kind: "not_sent" };
-  return { kind: "unconfirmed", observed: observedAnswer(result) };
+  return { kind: "unconfirmed", observed: observedAnswer(result), status: "status" in result ? result.status : undefined };
 }
 
 /** Send one `insertAgent` command (mode frozen by the caller's `prepare`). */

@@ -62,6 +62,15 @@ function staleCredential(req, res) {
   if (req.url === "/Health" || req.url === "/FederationPeers") return ok(req, res);
   denied(req, res);
 }
+function staleAdmin(req, res) {
+  // Health and the preflight reads pass; the creation command alone refuses
+  // the credential, the way a Harper restarted with another data directory's
+  // admin password answers.
+  if (req.url === "/Health" || req.url === "/FederationPeers") return ok(req, res);
+  if (req.method === "POST" && req.url === "/AgentAdminMutation") return denied(req, res);
+  if (req.method === "GET" && /^\\/(Memory|Agent|OrgSkillAssignment)\\//.test(req.url)) return absent(req, res);
+  ok(req, res);
+}
 function denied(_req, res) {
   res.writeHead(401, { "content-type": "application/json" });
   res.end(JSON.stringify({ error: "Login failed" }));
@@ -76,7 +85,11 @@ function denied(_req, res) {
     const health = await listen(staleCredential);
     out.httpPort = health.address().port;
   }
-  if (role === "both" || role === "ops" || role === "stale-both") {
+  if (role === "stale-admin") {
+    const health = await listen(staleAdmin);
+    out.httpPort = health.address().port;
+  }
+  if (role === "both" || role === "ops" || role === "stale-both" || role === "stale-admin") {
     const ops = await listen(denied);
     out.opsPort = ops.address().port;
   }
@@ -142,7 +155,7 @@ interface StubReady {
   pid: number;
 }
 
-function startStub(rootPath: string, role: "both" | "http" | "ops" | "stale-both", logPath: string, harperEntry = false): Promise<StubReady> {
+function startStub(rootPath: string, role: "both" | "http" | "ops" | "stale-both" | "stale-admin", logPath: string, harperEntry = false): Promise<StubReady> {
   const scriptPath = harperEntry
     ? join(scratch!, "node_modules", "harper", "dist", "bin", "harper.js")
     : join(scratch!, `stub-${role}.js`);
@@ -543,6 +556,38 @@ describe("flair#1749 — init and a Harper this init did not start", () => {
     expect(output).not.toContain("Harper health check failed");
     expect(output).not.toContain("has the operator's id");
     expect(readStubLog(logPath).some(req => req.method === "POST")).toBe(false);
+  }, 40_000);
+
+  test.skipIf(!operationsFixtureSupported)("a 401 from init's creation command names the listener that answered", async () => {
+    scratch = mkdtempSync(join(tmpdir(), "flair-1749-"));
+    const home = join(scratch, "home");
+    const dataDir = join(scratch, "data");
+    const keysDir = join(scratch, "keys");
+    const logPath = join(scratch, "requests.log");
+    mkdirSync(home);
+    mkdirSync(dataDir);
+    chmodSync(dataDir, 0o700);
+    mkdirSync(keysDir);
+    writeFileSync(join(dataDir, "harper-config.yaml"), `rootPath: ${dataDir}\n`);
+    const listener = await startStub(dataDir, "stale-admin", logPath, true);
+    writeFileSync(join(dataDir, "hdb.pid"), String(listener.pid), { mode: 0o600 });
+    const agentId = "stale-holder-a";
+    const { stdout, stderr } = await runInit([
+      "--agent", agentId,
+      "--port", String(listener.httpPort), "--ops-port", String(listener.opsPort),
+      "--data-dir", dataDir, "--keys-dir", keysDir, "--admin-pass", "this-init-password",
+      "--no-mcp", "--skip-soul", "--skip-hook", "--skip-claude-md", "--skip-smoke",
+    ], isolatedEnv(home));
+    const output = stdout + stderr;
+    expect(output).not.toContain("Refusing init");
+    // The prepare read is the first admin call; its 401 names the one holder
+    // both reads agree on (flair#3489 slice 2b-i, restored from the retired
+    // operations-API insert).
+    expect(output).toContain("The outcome is not confirmed");
+    expect(output).toContain(`Port ${listener.httpPort}, pid ${listener.pid}: admin authentication failed.`);
+    expect(output).toContain("Remedy: check the admin password for this data directory, then rerun init.");
+    expect(existsSync(join(keysDir, `${agentId}.key`))).toBe(false);
+    expect(readStubLog(logPath).some(req => req.method === "POST" && req.url === "/AgentAdminMutation" && req.authorization !== null)).toBe(true);
   }, 40_000);
 
 });

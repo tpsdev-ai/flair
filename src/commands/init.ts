@@ -54,7 +54,10 @@ import { resolveHome } from "../lib/home.js";
 import { buildInitDirectConfig, buildInitDirectEnv, buildInitDirectLaunch, buildInitLaunchdConfig, initHarperSetConfig } from "../lib/init-launch-auth.js";
 import {
   foreignOccupiedListenerDetail,
+  occupiedListenerAuthFailure,
+  stableAnsweredHolder,
   type OccupiedHarperListener,
+  type OperationsPortAttribution,
 } from "../lib/init-occupied-listener.js";
 
 export type InitCli = {
@@ -357,6 +360,31 @@ function refuseOperatorAgentId(agentId: string | undefined, administratorNames: 
 
 function readOccupiedListener(port: number): OccupiedHarperListener {
   return cli.readOccupiedListener(port);
+}
+
+/**
+ * flair#3489 slice 2b-i — the 401 attribution moved with the write. When init
+ * did not start Harper itself, a 401 from the creation command is answered by
+ * a process init did not launch; name the one holder both reads agree on (the
+ * same helper the retired ops-API insert used). An instance init started keeps
+ * the plain refusal: its credential is the one it just wrote.
+ */
+function creationUnauthorizedDetail(
+  attribution: OperationsPortAttribution | undefined,
+  status: number | undefined,
+): string {
+  if (status !== 401 || attribution === undefined) return "";
+  let after: OccupiedHarperListener;
+  try {
+    after = attribution.reread();
+  } catch {
+    after = { port: attribution.before.port, pids: [], dataDirs: [], pidsKnown: false };
+  }
+  return "\n" + occupiedListenerAuthFailure({
+    lead: "",
+    bodyText: "",
+    listener: stableAnsweredHolder(attribution.before, after),
+  });
 }
 
 function shouldShowInlineSecretWarning(...args: any[]): any {
@@ -1684,6 +1712,11 @@ addAdminPassOptions(
         // leaves no Agent row behind.
         await attributeBeforeCredential(httpPort, httpBind.host);
         await preflightUsingFlairSkillViaRest(httpUrl, adminUser, adminPass);
+        // The holder of the HTTP port init did not start, read before the
+        // command and read again only if it answers 401 (flair#3489).
+        const attribution: OperationsPortAttribution | undefined = alreadyRunning
+          ? { before: readOccupiedListener(httpPort), reread: () => readOccupiedListener(httpPort) }
+          : undefined;
         // flair#3489 slice 2b-i — init always asks for bootstrap: it provisions
         // the principal, so a non-empty roster is a refusal, never an ordinary
         // create. The probe runs before any key file exists, and an instance
@@ -1702,7 +1735,8 @@ addAdminPassOptions(
         if (prepared.kind === "refused") {
           console.error(
             `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}); ` +
-              "no key or row was written.",
+              "no key or row was written." +
+              creationUnauthorizedDetail(attribution, prepared.status),
           );
           process.exit(1);
         }
@@ -1713,6 +1747,8 @@ addAdminPassOptions(
             httpUrl,
             prepared.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
           );
+          const unauthorized = creationUnauthorizedDetail(attribution, prepared.kind === "unconfirmed" ? prepared.status : undefined);
+          if (unauthorized) console.error(unauthorized);
           return;
         }
 
@@ -1742,7 +1778,8 @@ addAdminPassOptions(
         if (created.kind === "refused") {
           console.error(
             `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}); no row was written. ` +
-              `The key this run generated or reused stays at ${privPath}.`,
+              `The key this run generated or reused stays at ${privPath}.` +
+              creationUnauthorizedDetail(attribution, created.status),
           );
           process.exit(1);
         }
@@ -1753,6 +1790,8 @@ addAdminPassOptions(
             httpUrl,
             created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
           );
+          const unauthorized = creationUnauthorizedDetail(attribution, created.kind === "unconfirmed" ? created.status : undefined);
+          if (unauthorized) console.error(unauthorized);
           console.error(`   Private key: ${privPath}`);
           return;
         }
