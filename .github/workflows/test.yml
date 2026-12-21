@@ -1037,6 +1037,73 @@ jobs:
             exit 1
           fi
 
+  # flair#3489 slice 1 — the Agent write lock integration file's real-store
+  # cases run on both Harper versions. The test installs neither version: this
+  # job installs harper@<matrix> with `sfw npm install` into its own prefix and
+  # points the lifecycle helper at it (`FLAIR_TEST_HARPER_BIN_DIR`,
+  # `FLAIR_TEST_EXPECT_HARPER_VERSION`). The run step calls the lane script's env
+  # check, runs the file with Bun's JUnit reporter, calls its report check with
+  # the four case names, and, if the report check succeeds, exits with Bun's
+  # saved status. No test pins this job's content (follow-up).
+  agent-write-serialization:
+    name: Agent write serialization (Harper ${{ matrix.harper }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        harper: ["5.3.6", "5.4.6"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
+      - name: Cache bun install
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-
+      - run: sfw bun install --frozen-lockfile
+      - name: Install linux-x64 native binary for embeddings
+        run: |
+          node scripts/ci/install-llama-native.mjs
+      - name: Build Flair resources and CLI
+        run: bun run build && bun run build:cli
+      - name: Pre-download embedding model
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/fetch-model.sh" nomic-embed-text-v1.5.Q4_K_M.gguf "$GITHUB_WORKSPACE/models"
+      # Through the firewall set up above, like the checkout's install: the
+      # exact version pins harper itself, not its dependency tree.
+      - name: Install pinned harper into an isolated prefix
+        run: |
+          PREFIX="$RUNNER_TEMP/harper-${{ matrix.harper }}"
+          mkdir -p "$PREFIX"
+          (cd "$PREFIX" && npm init -y >/dev/null && sfw npm install --install-strategy=nested --no-save "harper@${{ matrix.harper }}")
+          node -e 'const p=require(process.argv[1]); if (p.version !== process.argv[2]) { console.error(`harper version ${p.version} != ${process.argv[2]}`); process.exit(1); }' "$PREFIX/node_modules/harper/package.json" "${{ matrix.harper }}"
+      - name: Run the Agent write lock integration file
+        env:
+          FLAIR_TEST_HARPER_BIN_DIR: ${{ runner.temp }}/harper-${{ matrix.harper }}
+          FLAIR_TEST_EXPECT_HARPER_VERSION: ${{ matrix.harper }}
+        run: |
+          node scripts/ci/check-agent-write-lane.mjs env "${{ matrix.harper }}" "$RUNNER_TEMP/harper-${{ matrix.harper }}"
+          report="$RUNNER_TEMP/agent-write-lock-${{ matrix.harper }}.xml"
+          set +e
+          bun test --reporter=junit --reporter-outfile="$report" test/integration/agent-write-lock-3489.test.ts
+          status=$?
+          set -e
+          node scripts/ci/check-agent-write-lane.mjs report "$report" \
+            "two calls on the same id exclude each other" \
+            "two different ids do not exclude each other" \
+            "a registration held at its transaction pause point excludes the helper on its id and not on another" \
+            "the component runs this lane's harper through its own link; the checkout's harper is unchanged"
+          exit $status
+
   test-integration-heavy:
     name: Integration Tests (heavy)
     runs-on: ubuntu-24.04
