@@ -143,6 +143,11 @@ function reindexPut(id: string, body: Record<string, unknown> = {}): Promise<Res
   return authSend(admin, "PUT", `/Memory/${id}`, { id, _reindex: true, ...body });
 }
 
+/** A re-PUT whose body carries no `id` at all (the URL-bound target stands). */
+function reindexPutWithoutId(id: string): Promise<Response> {
+  return authSend(admin, "PUT", `/Memory/${id}`, { _reindex: true });
+}
+
 async function waitFor(path: string, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -333,6 +338,30 @@ describe("flair#2656 — the _reindex re-PUT reads its committed row back (real 
     expect(response.status, text.slice(0, 200)).toBe(503);
     expect(JSON.parse(text).error).toBe("write_outcome_unknown");
     const next = await reindexPut(id);
+    const nextText = await next.clone().text();
+    expect(next.status, nextText.slice(0, 200)).toBe(503);
+    expect(JSON.parse(nextText).error).toBe("write_outcome_unknown");
+  }, 60_000);
+
+  it("an unreadable verification of an array-id row fences its URL address", async () => {
+    const address = `csr2-reidx-array-${Date.now()}`;
+    await insertRow("Memory", {
+      id: [address], agentId: owner.id, content: `reindex array ${address}`, contentHash: address,
+      durability: "persistent", visibility: "shared", archived: false,
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const fault = join(pauseDir, "fail.memory-reindex-verify");
+    writeFileSync(fault, "");
+    let response: Response;
+    try {
+      response = await reindexPutWithoutId(address);
+    } finally {
+      rmSync(fault, { force: true });
+    }
+    const text = await response.clone().text();
+    expect(response.status, text.slice(0, 200)).toBe(503);
+    expect(JSON.parse(text).error).toBe("write_outcome_unknown");
+    const next = await reindexPut(address);
     const nextText = await next.clone().text();
     expect(next.status, nextText.slice(0, 200)).toBe(503);
     expect(JSON.parse(nextText).error).toBe("write_outcome_unknown");
