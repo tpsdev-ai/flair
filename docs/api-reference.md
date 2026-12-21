@@ -234,7 +234,7 @@ registrations; its key field is the fingerprint, not the key.
 | GET | `/Memory`, `/Memory/<id>` | Ed25519 | Open-within-org base scope, with the additional current-authority check for non-admin reads of retained closed skills; denied by-id reads return 404 and denied collection rows are omitted. |
 | POST / PUT / PATCH | `/Memory` | Ed25519 | Own `agentId` only. Auto-embed on write. Visibility defaults from durability (`permanent`/`persistent` → `shared`, `standard`/`ephemeral` → `private`). Identified client older than 0.18.0 → **426** `stale_flair_client` (missing version is served). |
 | PATCH | `/Memory/<id>`, body `{"embedding": null, "embeddingModel": null}` | Ed25519 | Owner or admin. Re-embeds the stored row, writing `embedding`, `embeddingModel` and `updatedAt`, and answers `{ id, updatedAt }` (what `flair reembed` sends; it reads `embeddingModel` from the stored row afterwards). |
-| DELETE | `/Memory/<id>` | Ed25519 | Owner or admin. `permanent` owner-delete is allowed. |
+| DELETE | `/Memory/<id>` | Ed25519 | Owner or admin. `permanent` owner-delete is allowed. The row removal is ordered after the record versions the DELETE read; a row replaced since answers 409 `delete_not_applied` (see below). |
 | POST | `/SemanticSearch` | Ed25519 | Hybrid semantic + lexical. Same read-scope as Memory. Default scoring is `raw`. Results carry `provenance` (like the by-id and list reads); `includeTrust` and `abstain` stay opt-in. |
 | POST | `/BootstrapMemories` | Ed25519 | Cold-start context (soul + predicted memories + optional org events). |
 | POST | `/RecordUsage` | Ed25519 | Cross-agent usage signal (`Memory.usageCount`). No ownership requirement; counts only memories in the caller's read scope (`resolveReadScope`: own at any visibility, others' non-private), admin callers included even though admin Memory reads are unfiltered; an out-of-scope id is handled like a missing one. No existence oracle in the response. Prefer this over writing `/MemoryUsage` directly. |
@@ -273,6 +273,21 @@ retaining the Memory row. Skill writes through Memory POST/PUT and
 `FeedMemories` that supply a non-null `archived` value other than `false` or a
 nonempty `validTo` are refused with `400 skill_state_requires_delete`, so basementing a
 skill is refused.
+
+#### Memory delete ordering
+
+An owner DELETE reads the Memory row and its pointer row in one transaction and
+pins that transaction to the highest record version the read observed. The row
+removal is ordered after exactly those versions: a row replaced since (a newer
+version is stored at commit) stays stored, and the DELETE answers 409
+`delete_not_applied` with no deletion-history row. An unusable version, or no
+attempt transaction, refuses the same way with nothing deleted; there is no
+unpinned fallback. This is a conflict refusal, not a lock: the per-memory write
+lock (#2478) remains the only serialization boundary, so a writer outside that
+lock that sets its own timestamp below the DELETE's read version can still be
+overwritten by a concurrent DELETE. A delete event's `version` is a record
+version; `localTime` and the deletion-history `at` field are the ordering
+fields.
 
 #### Client version gate (HTTP 426 `stale_flair_client`)
 

@@ -184,6 +184,10 @@ add("bm25-index-service", ["alias-source:(databases as any).flair?.Memory#1"],
   "Read-only boot probe — checks Memory.search is a function before the background index build. No write through this handle.");
 add("Memory", ["alias-source:(databases as any).flair?.Memory#1"],
   "Read-only primaryStore handle for the dropped-removal evidence read (getEntry with uncachedRead); no write through this handle.");
+add("Memory", ["alias-source:(databases as any).flair.Memory#15", "alias-source:(databases as any).flair.Memory#16"],
+  "Read-only version handles for the DELETE pin's store reads and the post-commit replacement check; no write through these handles.");
+add("Memory", ["alias-source:flair?.Memory#1"],
+  "Read-only store-identity handle for the DELETE staged-write census; no write through this handle.");
 
 test("every raw Memory write site has an explicit policy (no unscanned skill-writer)", () => {
   const sites = [...new Glob("resources/**/*.ts").scanSync(".")].flatMap(file => rawTableWriteSites(file, readFileSync(file, "utf8"), "Memory"));

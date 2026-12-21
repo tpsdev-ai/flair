@@ -18,7 +18,11 @@ import { memoryLockDouble } from "./memory-lock-double";
 /** The shared, mutable state both files read and write. */
 export const harnessState = {
   memoryStore: new Map<string, any>(),
+  /** Record versions of the Memory rows, read back through `primaryStore.getEntry`
+   *  (Harper's store surface). A row defaults to version 1. */
+  memoryVersions: new Map<string, number>(),
   pointerStore: new Map<string, any>(),
+  pointerVersions: new Map<string, number>(),
   // flair#2213: Flair's deletion writers append records here in the row delete's transaction.
   deletionStore: new Map<string, any>(),
   // flair#2139 3b: instruction-version writes append one OrgEvent row in the same transaction.
@@ -43,7 +47,9 @@ export const harnessState = {
 
 export function resetHarnessState(): void {
   harnessState.memoryStore.clear();
+  harnessState.memoryVersions.clear();
   harnessState.pointerStore.clear();
+  harnessState.pointerVersions.clear();
   harnessState.deletionStore.clear();
   harnessState.eventStore.clear();
   harnessState.instanceRow = null;
@@ -125,7 +131,17 @@ export class BaseMemory {
   }
   /** flair#2478: Memory PUT/PATCH refuse a store with no per-id lock; this
    *  double injects one (test/helpers/memory-lock-double.ts). */
-  static primaryStore = memoryLockDouble();
+  static primaryStore = {
+    ...memoryLockDouble(),
+    /** Harper's store read: the row and its record version through the context's
+     *  read transaction (the mock has no snapshot, so it reads the live row). */
+    getEntry(id: unknown) {
+      const key = typeof id === "string" ? id : String((id as any)?.id ?? id);
+      const value = harnessState.memoryStore.get(key);
+      if (!value) return undefined;
+      return { value, version: harnessState.memoryVersions.get(key) ?? 1 };
+    },
+  };
   /** Real Harper binds the resource to the URL target (`getId()`); a PUT writes
    *  to THAT id. `_targetId` models the URL-bound target; unset for a direct
    *  in-process call, where the body id IS the write key. See
@@ -309,7 +325,7 @@ export class BaseMemoryHostSource {
     },
     getEntry(id: string) {
       const value = harnessState.pointerStore.get(id);
-      return value ? { value } : undefined;
+      return value ? { value, version: harnessState.pointerVersions.get(id) ?? 1 } : undefined;
     },
   };
   get(t?: any) {

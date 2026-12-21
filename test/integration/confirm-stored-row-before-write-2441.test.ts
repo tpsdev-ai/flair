@@ -686,7 +686,7 @@ describe("flair#2632 — an ordinary, non-skill owner DELETE confirms row remova
     insertRow({ id, agentId: owner.id, content: `delete ${id}`, contentHash: id, instanceToken: token, durability: "persistent" });
   const del = (id: string) => authSend(owner, "DELETE", `/Memory/${id}`);
 
-  it("a newer write committed while the DELETE is paused: 2xx and the row is gone after the retry", async () => {
+  it("a newer write committed while the DELETE is paused is refused and the row survives", async () => {
     const id = `csr-del-newer-${Date.now()}`;
     const token = randomUUID();
     await seed(id, token);
@@ -698,11 +698,12 @@ describe("flair#2632 — an ordinary, non-skill owner DELETE confirms row remova
     expect(paused, "the owner DELETE was not paused").toBe(true);
     expect(released).toBe("go");
     const text = await response.clone().text();
-    expect(response.status, text.slice(0, 300)).toBeLessThan(300);
-    expect(await readRow(id), "the DELETE answered success with the row still stored").toBeNull();
-    const history = await historyRows(id);
-    expect(history.length, "the confirmed removal must keep exactly one deletion-history record").toBe(1);
-    expect(history[0]?.memoryInstanceToken, "the kept history record is not this row's").toBe(token);
+    expect(response.status, text.slice(0, 300)).toBe(409);
+    expect(JSON.parse(text).error, "DELETE refusal error").toBe("delete_not_applied");
+    const survived = await readRow(id);
+    expect(survived, "the replacement was deleted although the DELETE never read it").not.toBeNull();
+    expect(survived?.content).toBe("a newer write committed while the delete was paused");
+    expect(await historyRows(id), "a delete that never landed kept a deletion-history record").toEqual([]);
   }, 60_000);
 
   it("a same-owner replacement before the first DELETE attempt is refused and unchanged", async () => {

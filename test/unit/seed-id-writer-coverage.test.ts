@@ -134,6 +134,10 @@ add("Memory", ["alias-source:(databases as any).flair.Memory#3"],
   "SERVER: confirmSkillDelete reads the committed row and supplies the guarded close retry's table handle; its put is classified above.");
 add("Memory", ["alias-source:(databases as any).flair?.Memory#1"],
   "SERVER: a read-only primaryStore handle for the dropped-removal evidence read (getEntry with uncachedRead); it writes no row.");
+add("Memory", ["alias-source:(databases as any).flair.Memory#15", "alias-source:(databases as any).flair.Memory#16"],
+  "SERVER: read-only version handles for the DELETE pin's store reads and the post-commit replacement check; they write no row.");
+add("Memory", ["alias-source:flair?.Memory#1"],
+  "SERVER: a read-only store-identity handle for the DELETE staged-write census; it writes no row.");
 for (const [file, alias] of [
   ["Memory", "alias-source:(databases as any).flair.Memory#1"],
   ["Memory", "alias-source:(databases as any).flair.Memory#4"],

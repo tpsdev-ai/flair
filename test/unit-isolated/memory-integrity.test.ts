@@ -141,7 +141,15 @@ function memorySearchGen(query: any) {
 class BaseMemory {
   /** flair#2478: Memory PUT/PATCH refuse a store with no per-id lock; this
    *  double injects one (test/helpers/memory-lock-double.ts). */
-  static primaryStore = memoryLockDouble();
+  static primaryStore = {
+    ...memoryLockDouble(),
+    // Harper's store surface: the DELETE pin and the post-commit replacement
+    // check read a row's record version here (flair#3508).
+    getEntry(id: string) {
+      const row = memoryStore.get(id);
+      return row ? { value: row, version: 1 } : undefined;
+    },
+  };
   // ── post()/put() return what REAL Harper returns, not the record ──────────
   // node_modules/harper/dist/resources/Resource.js's `async post(target,
   // newRecord)` returns `resource.#id` (or `newRecord?.[primaryKey]` on the

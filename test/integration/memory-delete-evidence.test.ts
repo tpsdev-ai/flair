@@ -1,20 +1,14 @@
 /**
  * memory-delete-evidence.test.ts — real Harper.
  *
- * An ordinary, non-skill Memory DELETE whose row removal does not land answers
- * 409 `delete_not_applied` after its attempts are spent. Each dropped attempt
- * attempts to log one line of diagnostic evidence: the attempt transaction's timestamp
- * and the stored entry's version (both can read `unknown`), and whether an
- * uncached read still finds the row.
- *
- * This test keeps a stored row's version above each attempt transaction's
- * timestamp: it holds the delete at `memory-delete`, commits an operations-API
- * upsert that changes only `content`, releases it, and re-arms for the next
- * attempt at `memory-delete-retry`. The delete's commit then removes nothing
- * (the stored entry's version is newer), the compensation drops the attempt's
- * deletion-history record, and the next attempt repeats. Pause points are from
- * resources/txn-pause-point.ts and are inert unless the fault-injection opt-in
- * is set for this file's Harper.
+ * An ordinary, non-skill Memory DELETE pins its attempt transaction to the
+ * versions its read context observed. A replacement committed while the DELETE
+ * is held past the transaction floor advance (11 s) carries a newer version, so
+ * the pinned row delete is skipped: the DELETE answers 409 `delete_not_applied`
+ * with the replacement present and no deletion-history row, instead of
+ * deleting a row it never read. The hold uses the existing `memory-delete`
+ * pause point (resources/txn-pause-point.ts), inert unless the fault-injection
+ * opt-in is set for this file's Harper.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -84,21 +78,6 @@ async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {
   }
   return false;
 }
-async function waitForLogLines(path: string, pattern: RegExp, count: number, timeoutMs: number): Promise<string[]> {
-  const deadline = Date.now() + timeoutMs;
-  let lines: string[] = [];
-  while (Date.now() < deadline) {
-    try {
-      lines = readFileSync(path, "utf8").split("\n").filter((line) => pattern.test(line));
-    } catch {
-      lines = [];
-    }
-    if (lines.length >= count) return lines;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  return lines;
-}
-
 async function waitForRelease(point: string, timeoutMs: number): Promise<string | null> {
   const path = join(pauseDir, `released.${point}`);
   const deadline = Date.now() + timeoutMs;
@@ -114,7 +93,6 @@ async function waitForRelease(point: string, timeoutMs: number): Promise<string 
   return null;
 }
 
-const ATTEMPTS = 3;
 const UPSERTED_CONTENT = "revised delete-evidence body, long enough for the gate.";
 const TARGET_ID = "delete-evidence-target";
 
@@ -156,8 +134,8 @@ afterAll(async () => {
   if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
 }, HARPER_STOP_BUDGET_MS);
 
-describe("a Memory DELETE whose removal is dropped records diagnostic evidence for each attempt (real Harper)", () => {
-  it("answers 409 delete_not_applied with the row, its content and the attempt evidence intact, then deletes", async () => {
+describe("a held Memory DELETE refuses a replacement it never read (real Harper)", () => {
+  it("answers 409 delete_not_applied with the replacement present after the hold passes the floor advance", async () => {
     const row = {
       id: TARGET_ID, agentId: owner.id,
       content: "delete-evidence target body, long enough for the gate.",
@@ -168,28 +146,18 @@ describe("a Memory DELETE whose removal is dropped records diagnostic evidence f
 
     await arm("memory-delete");
     const pending = authSend(harper, owner, "DELETE", `/Memory/${TARGET_ID}`);
-    for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
-      const paused = await waitForFile(markers("memory-delete").paused, 15_000);
-      expect(paused, `delete was not paused at memory-delete (attempt ${attempt})`).toBe(true);
-      const upsert = await adminOp(harper, {
-        operation: "upsert", database: "flair", table: "Memory",
-        records: [{ id: TARGET_ID, content: UPSERTED_CONTENT }],
-      });
-      expect(upsert.status, `upsert during attempt ${attempt} returned ${upsert.status}`).toBe(200);
-      // Arm the retry point while the delete is held here, so the next hold is
-      // armed before it can be reached.
-      if (attempt < ATTEMPTS) await arm("memory-delete-retry");
-      release("memory-delete");
-      if (attempt < ATTEMPTS) {
-        const retryPaused = await waitForFile(markers("memory-delete-retry").paused, 15_000);
-        expect(retryPaused, `delete was not paused at memory-delete-retry (attempt ${attempt})`).toBe(true);
-        await arm("memory-delete");
-        release("memory-delete-retry");
-        const retryReleased = await waitForRelease("memory-delete-retry", 15_000);
-        expect(retryReleased, `the retry pause did not finish (attempt ${attempt})`).not.toBeNull();
-        clean("memory-delete-retry");
-      }
-    }
+    const paused = await waitForFile(markers("memory-delete").paused, 15_000);
+    expect(paused, "delete was not paused at memory-delete").toBe(true);
+    // Hold past Harper's transaction floor advance (11 s), so the replacement
+    // below commits with a version above the DELETE's read without needing a
+    // clock race.
+    await new Promise((resolve) => setTimeout(resolve, 11_000));
+    const upsert = await adminOp(harper, {
+      operation: "upsert", database: "flair", table: "Memory",
+      records: [{ id: TARGET_ID, content: UPSERTED_CONTENT }],
+    });
+    expect(upsert.status, `upsert during the hold returned ${upsert.status}`).toBe(200);
+    release("memory-delete");
 
     const response = await pending;
     const text = await response.text();
@@ -197,25 +165,12 @@ describe("a Memory DELETE whose removal is dropped records diagnostic evidence f
     expect(JSON.parse(text).error, "DELETE refusal error").toBe("delete_not_applied");
 
     const survived = await readRow(harper, "Memory", "id", TARGET_ID);
-    expect(survived, "the row was deleted although every removal was dropped").not.toBeNull();
+    expect(survived, "the replacement was deleted although the DELETE never read it").not.toBeNull();
     expect(survived?.content, "the upserted content did not survive").toBe(UPSERTED_CONTENT);
+    expect(await readRow(harper, "MemoryDeletionHistory", "memoryId", TARGET_ID),
+      "the compensation left a deletion-history row").toBeNull();
 
-    const history = await readRow(harper, "MemoryDeletionHistory", "memoryId", TARGET_ID);
-    expect(history, "the compensation left a deletion-history row").toBeNull();
-
-    const pattern = new RegExp(`Memory delete not applied: id=${TARGET_ID} attempt=(\\d+)/${ATTEMPTS} txnTime=([\\d.]+) storedVersion=([\\d.]+) uncached=(\\w+)`);
-    const lines = await waitForLogLines(join(harper.installDir, "log", "hdb.log"), pattern, ATTEMPTS, 15_000);
-    expect(lines.length, `expected ${ATTEMPTS} evidence lines, saw ${lines.length}`).toBe(ATTEMPTS);
-    expect(lines.map((line) => Number(line.match(pattern)?.[1]))).toEqual([1, 2, 3]);
-    for (const line of lines) {
-      const match = line.match(pattern);
-      expect(match, `evidence line did not match: ${line}`).not.toBeNull();
-      expect(Number(match?.[2]), `attempt transaction timestamp is not below the stored version: ${line}`)
-        .toBeLessThan(Number(match?.[3]));
-      expect(match?.[4], `uncached read did not find the row: ${line}`).toBe("present");
-    }
-
-    for (const point of ["memory-delete", "memory-delete-retry"]) clean(point);
+    clean("memory-delete");
     const after = await authSend(harper, owner, "DELETE", `/Memory/${TARGET_ID}`);
     const afterText = await after.text();
     expect(after.status, `follow-up DELETE returned ${after.status}: ${afterText.slice(0, 300)}`).toBe(200);

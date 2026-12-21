@@ -3,9 +3,11 @@
 // A Memory DELETE whose removal never lands answers 409 `delete_not_applied`
 // and compensates. The attempted diagnostic log must not change that outcome
 // when the store read fails, when the store exposes no `getEntry`, or when the
-// logger itself throws. The harness models a dropped removal the way
-// memory-delete-bm25.test.ts does: the row delete returns true without
-// removing the row, so every attempt is compensated.
+// logger itself throws. flair#3508 pins each attempt to the versions its read
+// context observed: when that version is unusable the attempt is refused with
+// nothing deleted, before any diagnostic runs. The harness models a dropped
+// removal the way memory-delete-bm25.test.ts does: the row delete returns true
+// without removing the row, so every attempt is compensated.
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
   databasesMock,
@@ -21,6 +23,7 @@ delete (process.env as any).FLAIR_PUBLIC;
 const warnings: string[] = [];
 const logger = { warn: (message: string) => { warnings.push(message); } };
 const { Memory, _resetLocalInstanceIdCacheForTests } = await installMemoryHarperMock({ logger });
+const { registerMemoryDeletePin, assertMemoryDeleteWritePinned, censusStagedDeleteWrites } = await import("../../resources/Memory.ts");
 
 const memoryStore = harnessState.memoryStore;
 const pointerStore = harnessState.pointerStore;
@@ -92,9 +95,10 @@ beforeEach(() => {
 });
 
 describe("flair#3310 — dropped-removal evidence never changes the DELETE outcome", () => {
-  const cases: Array<{ name: string; expectLine: string | null; timestamp?: number; setup(): void }> = [
+  const cases: Array<{ name: string; expectLine: string | null; pinUnusable?: boolean; setup(): void }> = [
     {
       name: "the store read throws",
+      pinUnusable: true,
       expectLine: "storedVersion=unknown uncached=unreadable",
       setup() {
         const lock = memoryLockDouble();
@@ -106,6 +110,7 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
     },
     {
       name: "the store has no getEntry",
+      pinUnusable: true,
       expectLine: "storedVersion=unknown uncached=unreadable",
       setup() {
         (databasesMock.flair.Memory as any).primaryStore = memoryLockDouble();
@@ -120,6 +125,7 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
     },
     {
       name: "getEntry resolves undefined",
+      pinUnusable: true,
       expectLine: "storedVersion=unknown uncached=absent",
       setup() {
         (databasesMock.flair.Memory as any).primaryStore = {
@@ -130,6 +136,7 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
     },
     {
       name: "the stored entry's version is NaN",
+      pinUnusable: true,
       expectLine: "storedVersion=unknown uncached=present",
       setup() {
         (databasesMock.flair.Memory as any).primaryStore = {
@@ -140,32 +147,12 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
     },
     {
       name: "the stored entry's version is Infinity",
+      pinUnusable: true,
       expectLine: "storedVersion=unknown uncached=present",
       setup() {
         (databasesMock.flair.Memory as any).primaryStore = {
           ...memoryLockDouble(),
           getEntry: async () => ({ version: Number.POSITIVE_INFINITY }),
-        };
-      },
-    },
-    {
-      name: "the attempt transaction carries no timestamp",
-      expectLine: "txnTime=unknown ",
-      setup() {
-        (databasesMock.flair.Memory as any).primaryStore = {
-          ...memoryLockDouble(),
-          getEntry: async () => ({ version: 7 }),
-        };
-      },
-    },
-    {
-      name: "the attempt transaction carries a timestamp",
-      expectLine: "txnTime=12345 storedVersion=7 uncached=present",
-      timestamp: 12345,
-      setup() {
-        (databasesMock.flair.Memory as any).primaryStore = {
-          ...memoryLockDouble(),
-          getEntry: async () => ({ version: 7 }),
         };
       },
     },
@@ -180,24 +167,30 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
       let attempts = 0;
       const dropped = spyOn(databasesMock.flair.Memory, "delete").mockImplementation(async (_id: any, ctx: any) => {
         attempts++;
-        if (testCase.timestamp !== undefined && ctx?.transaction) ctx.transaction.timestamp = testCase.timestamp;
         return true;
       });
       try {
         const res = await memoryWithContext({ request: { tpsAgent: "agent-a" } }).delete(row.id);
         expect(res.status).toBe(409);
         expect((await res.json()).error).toBe("delete_not_applied");
-        expect(attempts).toBe(3);
-        expect(removals()).toBe(3);
+        if (testCase.pinUnusable) {
+          // flair#3508: an unusable pin refuses the attempt with nothing deleted.
+          expect(attempts).toBe(0);
+          expect(removals()).toBe(0);
+          expect(warnings.length).toBe(0);
+        } else {
+          expect(attempts).toBe(3);
+          expect(removals()).toBe(3);
+          if (testCase.expectLine !== null) {
+            expect(warnings.length).toBe(3);
+            for (const line of warnings) {
+              expect(line).toContain(testCase.expectLine);
+            }
+          }
+        }
         expect(harnessState.deletionStore.size).toBe(0);
         expect(memoryStore.get(row.id)).toEqual(row);
         expect(pointerStore.get(row.id)).toEqual(pointer);
-        if (testCase.expectLine !== null) {
-          expect(warnings.length).toBe(3);
-          for (const line of warnings) {
-            expect(line).toContain(testCase.expectLine);
-          }
-        }
       } finally {
         dropped.mockRestore();
       }
@@ -214,7 +207,7 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
       getEntry: (_id: string, opts?: { uncachedRead?: boolean; async?: boolean }) => {
         getEntryCalls++;
         if (lock.held.has(JSON.stringify(["memory", "mem-timeout-3334"]))) sawHeldLock = true;
-        if (!opts?.async) return { version: 99 };
+        if (!opts?.async) return { version: 1 };
         return new Promise((_resolve, reject) => { rejectLate = reject; });
       },
     };
@@ -233,7 +226,7 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
       expect((await res.json()).error).toBe("delete_not_applied");
       expect(attempts).toBe(3);
       expect(removals()).toBe(3);
-      expect(getEntryCalls).toBe(3);
+      expect(getEntryCalls).toBe(9);
       expect(sawHeldLock).toBe(true);
       expect(harnessState.deletionStore.size).toBe(0);
       expect(memoryStore.get(row.id)).toEqual(row);
@@ -249,4 +242,72 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
       dropped.mockRestore();
     }
   }, 10_000);
+});
+
+describe("flair#3508 — a DELETE attempt writes only the rows its pin read", () => {
+  it("census: the attempt's write keys are a subset of the keys read on the pin's context", () => {
+    const ctx: any = { transaction: {} };
+    expect(registerMemoryDeletePin(ctx, 7, ["Memory:a", "MemoryHostSource:a"])).toBe(true);
+    expect(ctx.transaction.timestamp).toBe(7);
+    expect(() => assertMemoryDeleteWritePinned(ctx, "Memory:a")).not.toThrow();
+    expect(() => assertMemoryDeleteWritePinned(ctx, "MemoryHostSource:a")).not.toThrow();
+    expect(() => assertMemoryDeleteWritePinned(ctx, "Memory:b"))
+      .toThrow("was not read through the pin's context");
+    expect(() => assertMemoryDeleteWritePinned({ transaction: {} }, "Memory:a"))
+      .toThrow("no pinned transaction");
+  });
+
+  it("census: a staged write to a row outside the read set throws", () => {
+    const store = (databasesMock as any).flair.Memory.primaryStore;
+    const ctx: any = { transaction: { writes: [{ key: "b", store }] } };
+    expect(registerMemoryDeletePin(ctx, 7, ["Memory:a"])).toBe(true);
+    expect(() => censusStagedDeleteWrites(ctx)).toThrow("was not read through the pin's context");
+    ctx.transaction.writes = [{ key: "a", store }];
+    expect(() => censusStagedDeleteWrites(ctx)).not.toThrow();
+    ctx.transaction.writes.push({ key: "history", store: {} });
+    expect(() => censusStagedDeleteWrites(ctx)).not.toThrow();
+  });
+
+  it("refuses an unusable version or no attempt transaction, so nothing is deleted unpinned", () => {
+    for (const version of [undefined, null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+      const ctx: any = { transaction: {} };
+      expect(registerMemoryDeletePin(ctx, version, ["Memory:a"])).toBe(false);
+      expect(ctx.transaction.timestamp).toBeUndefined();
+    }
+    expect(registerMemoryDeletePin({}, 7, ["Memory:a"])).toBe(false);
+  });
+
+  it("answers 409 delete_not_applied with the replacement present when its version is above the DELETE's read", async () => {
+    const row = seedMemory("mem-pinned-replacement");
+    const pointer = seedPointer(row);
+    installHistoryTable();
+    let replacements = 0;
+    const dropped = spyOn(databasesMock.flair.Memory, "delete").mockImplementation(async (id: any, ctx: any) => {
+      const key = typeof id === "string" ? id : id?.id;
+      const pin = ctx?.transaction?.timestamp;
+      if (typeof pin === "number") {
+        // A writer outside the per-memory lock replaces the row with a newer
+        // version while the attempt is staged. The version is explicit, so no
+        // floor advance is needed.
+        harnessState.memoryVersions.set(key, pin + 1);
+        harnessState.memoryStore.set(key, { ...harnessState.memoryStore.get(key), content: "replacement body" });
+        replacements++;
+        // Harper skips a write to a row newer than the write's timestamp.
+        return true;
+      }
+      harnessState.memoryStore.delete(key);
+      return true;
+    });
+    try {
+      const res = await memoryWithContext({ request: { tpsAgent: "agent-a" } }).delete(row.id);
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toBe("delete_not_applied");
+      expect(replacements).toBe(1);
+      expect(harnessState.memoryStore.get(row.id)?.content).toBe("replacement body");
+      expect(pointerStore.get(row.id)).toEqual(pointer);
+      expect(harnessState.deletionStore.size).toBe(0);
+    } finally {
+      dropped.mockRestore();
+    }
+  });
 });

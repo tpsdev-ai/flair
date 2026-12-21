@@ -69,7 +69,7 @@ const POLICY: Record<string, PolicyEntry[]> = {
     { count: 1, classification: "STAMPS", note: "FederationSync Memory receive create" },
   ],
   "resources/Memory.ts": [
-    { count: 16, classification: "TABLE_HANDLE", note: "committed-row, per-id lock and confirmation handles, and the dropped-removal evidence read" },
+    { count: 19, classification: "TABLE_HANDLE", note: "committed-row, per-id lock and confirmation handles, the dropped-removal evidence read, and the DELETE pin's store reads and staged-write census" },
     { count: 4, classification: "STAMPS", note: "cls.create, post() fallback, put() main persist and the row-creating patch()" },
     { count: 7, classification: "NON_CREATE", note: "supersede/granted/skill closes, re-embed, reindex re-PUT and delete" },
   ],
