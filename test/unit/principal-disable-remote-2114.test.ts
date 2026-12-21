@@ -158,6 +158,7 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
       ["stacked HTTPS prefixes", "https://https://flair.example:19926"],
       ["stacked HTTP prefixes", "http://http://flair.example:19926"],
       ["stacked target without repeating it", `https://https://user:${marker}@flair.example:19926`],
+      ["stacked target with user info", `https://outer:pass@https://user:${marker}@flair.example:19926`],
       ["hostname http", "https://http"],
       ["hostname https", "https://https:19926"],
       ["hostname http.", "https://http.:19926"],
