@@ -11,7 +11,7 @@ import { applyOrReportClaudeMdBootstrap } from "../doctor-client.js";
 import { applyOrRepinSessionStartHook } from "../lib/owned-pins.js";
 import { hookSettingsPath } from "../hook-install.js";
 import { ClientId, claudeCodeMcpEntry, detectClients, parseClientList, renderWiringSummary, wireAntigravity, wireClaudeCodeJson, wireCodex, wireCursor, wireGemini, wirePi } from "../install/clients.js";
-import { DEFAULT_ADMIN_USER, envAdminPass, ApiRequestOutcomeUnknown, addAdminPassOptions, authFetch, defaultAdminPassPath, defaultKeysDir, readAdminPassFileSecure, resolveAdminUser } from "../lib/auth-resolve.js";
+import { DEFAULT_ADMIN_USER, envAdminPass, ApiRequestOutcomeUnknown, addAdminPassOptions, adminPassSource, authFetch, defaultAdminPassPath, defaultKeysDir, readAdminPassFileSecure, recordProvisionedAdminPass, resolveAdminUser } from "../lib/auth-resolve.js";
 import {
   INIT_RESET_ADMIN_PASS_COMMAND,
   detectPersistedAdminUser,
@@ -21,7 +21,7 @@ import {
   resolveInitAdminPasswordSource,
 } from "../lib/init-admin-pass.js";
 import { canonicalLexicalPath } from "../lib/daemon-liveness.js";
-import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
+import { decideCredentialDestination, InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { mcpServerSpec, unpinnedSpecWarning } from "../lib/mcp-spec.js";
@@ -37,7 +37,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { stageRemoteAdminPassword, type RemoteAdminPassStage } from "../lib/remote-admin-pass.js";
-import type { FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
+import type { AgentInsertAttempt, FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
 
 import { join, resolve } from "node:path";
 import { localPortState, readinessDial } from "../lib/init-tcp-probe.js";
@@ -463,6 +463,108 @@ export interface RemoteInitLaterOptions {
   keysDir?: string;
 }
 
+/** One argument of a printed command, POSIX single-quoted unless every character is literal to the shell. */
+function shellArg(value: string): string {
+  return /^[A-Za-z0-9_@%+:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The reused cluster administrator's password file in a printed command: a shell variable the operator sets. */
+const CLUSTER_ADMIN_PASSWORD_FILE_ARG = '"${cluster_admin_password_file:?set the password file path}"';
+
+/**
+ * flair#2084 — the lines after a provisioning run's refusal of an agent
+ * registration it could neither confirm nor read back. Provisioning may
+ * already have completed, so the recovery resumes against the existing
+ * instance as the administrator this run selected, with that administrator's
+ * own password file: the Flair password saved at ~/.tps/secrets/flair-fabric-hdb
+ * when this run created or updated `admin`, never that file for a reused
+ * cluster administrator. The command clears FLAIR_CLUSTER_ADMIN_USER and
+ * FLAIR_CLUSTER_ADMIN_PASS for itself, so it cannot provision again. When the
+ * guard's endpoint rule would refuse a --admin-pass-file password for these
+ * endpoints, no command is printed. The recovery suppresses instructions to
+ * repeat provisioning: it says "Do not repeat provisioning." and prints the
+ * guard's endpointRemedy, which leaves out the instruction to run this
+ * command again, or else the guard's remedy verbatim; then how to resume
+ * afterwards as the selected administrator. A refusal the send check raises
+ * during the send, before anything is transmitted (a proxy variable, the
+ * local listener check), still gets the command, after
+ * unverifiedRegistrationError's line saying to correct it first. Nothing is
+ * retried here.
+ */
+export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, opts: RemoteInitLaterOptions): string[] {
+  const savedPassFile = join(resolveHome(), ".tps", "secrets", "flair-fabric-hdb");
+  const lead = principal.created
+    ? `  Fabric provisioning may already have completed: this run created or updated the administrator '${principal.username}', whose password is saved at ${savedPassFile}.`
+    : `  Fabric provisioning may already have completed: this run reused the super_user cluster administrator '${principal.username}'.`;
+  const omit = "  Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS.";
+  const reusedPassFile = `a file (mode 0600) holding the password of cluster administrator '${principal.username}' itself, not a saved Flair administrator password`;
+  const decision = decideCredentialDestination("--admin-pass-file", { httpUrl: opts.baseUrl, opsUrl: opts.opsUrl });
+  if (decision.kind === "refused") {
+    // The guard's endpoint correction, in this command's context: no command
+    // is printed, and the resume is described with the selected credential.
+    const same = [`--agent-id ${shellArg(opts.agentId ?? "")}`, opts.keysDir ? `--keys-dir ${shellArg(opts.keysDir)}` : "keys directory (no --keys-dir)",
+      opts.remote ? "--remote" : "no --remote"];
+    return [
+      lead,
+      `  No resume command is printed: flair would refuse to send the --admin-pass-file password to ${decision.destination}: ${decision.actor} ${decision.state}.`,
+      `  Do not repeat provisioning. ${decision.endpointRemedy ?? decision.remedy}`,
+      `  After correcting the endpoints, resume against the existing instance: run flair init with --target and --ops-target naming them, --force, the same ${same[0]}, ${same[1]} and ${same[2]} as this run, ` +
+        `--admin-user ${shellArg(principal.username)} and --admin-pass-file ${principal.created ? shellArg(savedPassFile) : `naming ${reusedPassFile}`}.`,
+      omit,
+    ];
+  }
+  const command = ["FLAIR_CLUSTER_ADMIN_USER= FLAIR_CLUSTER_ADMIN_PASS= flair init", `--target ${shellArg(opts.baseUrl)}`, `--ops-target ${shellArg(opts.opsUrl)}`, `--agent-id ${shellArg(opts.agentId ?? "")}`,
+    ...(opts.keysDir ? [`--keys-dir ${shellArg(opts.keysDir)}`] : []), ...(opts.remote ? ["--remote"] : []),
+    "--force", `--admin-user ${shellArg(principal.username)}`,
+    `--admin-pass-file ${principal.created ? shellArg(savedPassFile) : CLUSTER_ADMIN_PASSWORD_FILE_ARG}`].join(" ");
+  return [
+    lead,
+    ...(principal.created ? [] : [`  Set the shell variable cluster_admin_password_file to the path of ${reusedPassFile}.`]),
+    "  Resume against the existing instance, without provisioning:",
+    `    ${command}`,
+    omit,
+  ];
+}
+
+/**
+ * flair#2084 — the error lines before unverifiedRegistrationRecovery's, or
+ * undefined when `err` is neither an unverified nor an unknown registration.
+ * These error lines omit the guard's remedy, which can instruct the operator
+ * to repeat provisioning. The recovery supplies the applicable endpoint
+ * correction. When the recovery prints a resume command, the refusal is
+ * named by its reason, and a refusal the send check raised during the send,
+ * before anything was transmitted (a proxy variable, or the local listener
+ * check), is to be corrected first. When it prints none, only the first line is returned: the
+ * recovery then describes the endpoint refusal a --admin-pass-file password
+ * would meet, and its correction, in place of the refusal this read met.
+ */
+export function unverifiedRegistrationError(
+  err: unknown,
+  agentId: string,
+  endpoints: { baseUrl: string; opsUrl: string },
+  adminPass: string,
+): string[] | undefined {
+  const flags = err as { seedUnverified?: unknown; insertOutcomeUnknown?: unknown; insertAttempts?: AgentInsertAttempt[]; guardRefusal?: unknown } | null;
+  if (flags?.insertOutcomeUnknown === true) {
+    const attempts = flags.insertAttempts ?? [];
+    return [attempts.some((a) => a.answered)
+      ? `Error: the registration of agent '${agentId}' is unknown: its operations API insert was inconclusive ` +
+        `(${attempts.map((a, i) => `attempt ${i + 1} ${a.outcome}`).join("; ")}), so it may have landed.`
+      : `Error: the registration of agent '${agentId}' is unknown: its operations API insert got no answer, so it may have landed.`];
+  }
+  if (flags?.seedUnverified !== true) return undefined;
+  const refusal = flags.guardRefusal;
+  if (!(refusal instanceof InstanceGuardRefusal)) return [`Error: ${(err as Error).message}`];
+  const lines = [`Error: agent '${agentId}' was not confirmed as inserted, and its stored row could not be read; the seed was refused.`];
+  const destination = { httpUrl: endpoints.baseUrl, opsUrl: endpoints.opsUrl };
+  if (decideCredentialDestination("--admin-pass-file", destination).kind === "refused") return lines;
+  lines.push(`  That read was refused before it was sent: ${refusal.actor} ${refusal.state}.`);
+  if (decideCredentialDestination(adminPassSource(adminPass), destination).kind !== "refused") {
+    lines.push("  Correct that before resuming: if verification is needed again, the same check applies.");
+  }
+  return lines;
+}
+
 /**
  * The calls a `flair init` run makes after provisioning. On the provisioning
  * leg they are the flair_agent role and shared agent user (plus the
@@ -486,6 +588,13 @@ export async function finishRemoteInit(
   // flair#3126 — run the seed's checks before this function's role, user and
   // Agent writes.
   await preflightUsingFlairSkillViaRest(baseUrl, adminUser, adminPass);
+
+  // flair#2084 — record the label adminPassSource selects for this password
+  // when neither --admin-pass nor --admin-pass-file gave it: the administrator
+  // and password file unverifiedRegistrationRecovery selects. It is recorded
+  // even when a matching flag takes precedence. A guard refusal that names a
+  // credential names it by the label adminPassSource selects.
+  if (provisioningLeg) recordProvisionedAdminPass(adminPass, principal);
 
   if (provisioningLeg) {
     // Hub instances (--remote) receive federation pair requests and need
@@ -578,7 +687,22 @@ export async function finishRemoteInit(
 
       // Seed agent via remote ops API
       console.log(`Seeding agent '${agentId}' on ${baseUrl}...`);
-      await seedAgentWithLocalHome(opsUrl, agentId, pubKeyB64url, adminUser, adminPass);
+      try {
+        await seedAgentWithLocalHome(opsUrl, agentId, pubKeyB64url, adminUser, adminPass, undefined, undefined, baseUrl);
+      } catch (err) {
+        // flair#2084 — on the provisioning leg, a registration init could
+        // neither confirm nor read back, or whose insert outcome is unknown (no
+        // answer, or a failed retry after an attempt that may have landed), is
+        // refused with the recovery for the administrator this run selected.
+        const lines = provisioningLeg ? unverifiedRegistrationError(err, agentId, opts, adminPass) : undefined;
+        if (lines === undefined) throw err;
+        for (const line of [...lines, ...unverifiedRegistrationRecovery(principal, opts)]) console.error(line);
+        // Let the recovery reach a piped or backpressured stderr before exiting.
+        await new Promise<void>((resolve) => {
+          process.stderr.write("", () => resolve());
+        });
+        process.exit(1);
+      }
       console.log(`Agent '${agentId}' registered on remote instance ✓`);
     } else {
       // No agentId -- generate throwaway keypair for FederationInstance row
@@ -1688,7 +1812,7 @@ addAdminPassOptions(
         console.log(`Seeding agent '${agentId}' via operations API...`);
         const opsListener = skippedOwnStart ? operationsPortAttribution(opsPort) : undefined;
         await attributeBeforeCredential(opsPort, opsBindHost);
-        await seedAgentWithLocalHome(opsPort, agentId, pubKeyB64url, adminUser, adminPass, opsListener);
+        await seedAgentWithLocalHome(opsPort, agentId, pubKeyB64url, adminUser, adminPass, opsListener, undefined, httpUrl);
         console.log(`Agent '${agentId}' registered ✓`);
 
         // Verify Ed25519 auth
