@@ -112,6 +112,37 @@ describe("the recheck response validator (B6)", () => {
   });
 });
 
+describe("the strict success envelope (B10)", () => {
+  const stored = { id: "agent-a", status: "deactivated", defaultTrustTier: "endorsed", updatedAt: "2026-12-20T12:00:00.000Z" };
+  const status = { op: "status", id: "agent-a", status: "deactivated" } as const;
+  const promote = { op: "promote", id: "agent-a", defaultTrustTier: "endorsed" } as const;
+  const recheck = { op: "recheck", id: "agent-a" } as const;
+
+  for (const [label, command] of [["status", status], ["promote", promote], ["recheck", recheck]] as const) {
+    test(`${label}: an own error property refuses, whatever its value`, () => {
+      const body = { op: command.op, fence_cleared: false, update_hashes: ["agent-a"], skipped_hashes: [], stored };
+      expect(verifyAgentAdminMutationBody({ ...body, error: null }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...body, error: { nested: true } }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...body, error: "" }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody(body, command).ok).toBe(true);
+    });
+  }
+
+  for (const [label, command] of [["status", status], ["promote", promote]] as const) {
+    test(`${label}: a malformed acknowledgement element refuses without throwing`, () => {
+      const base = { op: command.op, skipped_hashes: [], stored };
+      const throwing = { toString() { throw new Error("no string form"); } };
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: [throwing] }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: [42] }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: [{ id: "agent-a" }] }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: ["agent-a", "agent-b"] }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: "agent-a" }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: ["agent-a"], skipped_hashes: ["agent-b"] }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: ["agent-a"], skipped_hashes: undefined }, command).ok).toBe(false);
+    });
+  }
+});
+
 describe("the public command's admission (m5)", () => {
   test("only the admin verdict admits", () => {
     expect(adminCommandAdmission("admin")).toEqual({ kind: "admit" });
