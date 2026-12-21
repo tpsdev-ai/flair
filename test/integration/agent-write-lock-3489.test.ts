@@ -114,6 +114,8 @@ export async function withAgentWriteLock(store, id, fn) {
   const value = await fn(controller.signal);
   return { kind: "done", value };
 }
+export const AGENT_LOCK_ATTEMPTS = 1;
+export const AGENT_LOCK_WAIT_MS = 0;
 export function agentLockRefusal() { return null; }
 export function agentWriteOutcomeUnknown() { return false; }
 export function clearAgentWriteOutcomeFence() {}

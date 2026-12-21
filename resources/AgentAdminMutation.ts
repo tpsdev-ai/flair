@@ -895,9 +895,12 @@ export class AgentAdminMutation extends Resource {
     if (command.op === "prepare") {
       try {
         const prepared = await prepareCommand(table, command);
-        return prepared.kind === "refused"
-          ? refusal(prepared.status, prepared.code)
-          : jsonResponse(200, prepared.stored);
+        if (prepared.kind === "refused") {
+          const refused = prepared as Extract<HeldOutcome, { kind: "refused" }>;
+          return refusal(refused.status, refused.code);
+        }
+        const answered = prepared as Extract<HeldOutcome, { kind: "prepared" }>;
+        return jsonResponse(200, answered.stored);
       } catch (err) {
         return lockedErrorResponse(err, command.op);
       }
@@ -949,19 +952,38 @@ export class AgentAdminMutation extends Resource {
     const afterUnlockPause = txnPausePoint("agent-admin-mutation-after-unlock");
     if (afterUnlockPause) await afterUnlockPause;
 
+    // The held outcome, read field by field: a non-strict build does not narrow
+    // this union, so each branch names the variant it handles.
     const value = (outcome as { kind: "done"; value: HeldOutcome }).value;
-    if (value.kind === "refused") return refusal(value.status, value.code);
+    if (value.kind === "refused") {
+      const refused = value as Extract<HeldOutcome, { kind: "refused" }>;
+      return refusal(refused.status, refused.code);
+    }
     if (value.kind === "unknown") return unknownOutcomeRefusal();
     if (value.kind === "rechecked") {
-      return jsonResponse(200, { op: "recheck", fence_cleared: value.fenceCleared, stored: value.stored });
+      const rechecked = value as Extract<HeldOutcome, { kind: "rechecked" }>;
+      return jsonResponse(200, { op: "recheck", fence_cleared: rechecked.fenceCleared, stored: rechecked.stored });
     }
-    if (value.kind === "prepared") return jsonResponse(200, value.stored);
+    if (value.kind === "prepared") {
+      const prepared = value as Extract<HeldOutcome, { kind: "prepared" }>;
+      return jsonResponse(200, prepared.stored);
+    }
+    if (value.kind === "written") {
+      const written = value as Extract<HeldOutcome, { kind: "written" }>;
+      return jsonResponse(200, {
+        op: command.op,
+        update_hashes: [written.key],
+        skipped_hashes: [],
+        stored: written.stored,
+      });
+    }
+    const mutated = value as Extract<HeldOutcome, { kind: "mutated" }>;
     return jsonResponse(200, {
       op: command.op,
-      effect: value.effect,
-      [value.ack]: [command.id],
+      effect: mutated.effect,
+      [mutated.ack]: [command.id],
       skipped_hashes: [],
-      stored: value.stored,
+      stored: mutated.stored,
     });
   }
 }

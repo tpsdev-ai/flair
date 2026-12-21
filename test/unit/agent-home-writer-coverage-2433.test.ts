@@ -42,10 +42,11 @@ test("files matching the ops-API Agent create pattern name shared home helpers",
   const files = agentCreateFiles("src");
   // The known creation paths must actually be detected — the enumeration is not
   // vacuous.
+  // flair#3489 slice 2b-i — `src/commands/principal.ts` no longer writes the
+  // Agent row through the ops API: its creation is one administrator command.
   for (const expected of [
     "src/cli.ts",
     "src/commands/mcp.ts",
-    "src/commands/principal.ts",
     "src/lib/mcp-enable.ts",
   ]) {
     expect(files, `${expected} is enumerated`).toContain(expected);
@@ -85,8 +86,18 @@ test("the Agent resource and named raw creator files contain the shared delegate
  */
 test("the named seed-based CLI Agent creation files contain awaited home-stamping seed calls", () => {
   const paths = ["src/commands/agent.ts", "src/commands/init.ts", "src/commands/import.ts"];
+  // flair#3489 slice 2b-i — `flair agent add` creates through the server's
+  // insert command, which stamps the home server-side; the other two still seed
+  // through the ops API in this slice.
+  const converted = new Map([["src/commands/agent.ts", "await insertAgentViaAdminMutation("]]);
   for (const file of paths) {
     const src = readFileSync(file, "utf8");
+    const call = converted.get(file);
+    if (call !== undefined) {
+      expect(src, `${file} names an awaited server creation call`).toContain(call);
+      expect(src.includes("await seedAgentWithLocalHome("), `${file} no longer seeds through the ops API`).toBe(false);
+      continue;
+    }
     // The home-stamping seed must appear as an AWAITED call in the file's text.
     expect(src, `${file} names an awaited home-stamping seed call`).toContain("await seedAgentWithLocalHome(");
     // The home-less seed may survive ONLY as its own passthrough definition

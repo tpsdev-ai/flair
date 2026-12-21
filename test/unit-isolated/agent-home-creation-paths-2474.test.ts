@@ -31,11 +31,14 @@ const LOCAL_ID = "inst-local-2474";
 let tmpHome: string;
 let keysDir: string;
 let server: Server;
+/** The served origin `flair agent add` sends its creation command to. */
+let mutationServer: Server;
 let agentInserts: any[];
 let agents: Array<Record<string, unknown>>;
 
 /** import sends its admin credential through the guard (flair#3232); the loopback pair is proven against a simulated Harper listener. */
 let restoreGuards: () => void = () => {};
+let mutationUrl = "";
 
 beforeEach(async () => {
   restoreGuards = simulateProvableInstances();
@@ -66,11 +69,42 @@ beforeEach(async () => {
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  // flair#3489 slice 2b-i — `flair agent add` creates through the administrator
+  // command resource on the SERVED origin; this second loopback listener answers
+  // its closed requests, stamped with this instance's home as the server does.
+  mutationServer = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      let answer: unknown = {};
+      if (body.op === "prepare") {
+        answer = { op: "prepare", for: body.for, id: body.id, protocol: 1, mode: "bootstrap", version: null };
+      } else if (body.op === "insertAgent") {
+        agentInserts.push({ id: body.id, mode: body.mode, originatorInstanceId: LOCAL_ID });
+        answer = {
+          op: "insertAgent", effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [],
+          stored: {
+            id: body.id, name: body.id, displayName: body.id, type: "agent", kind: "agent",
+            status: "active", admin: false, defaultTrustTier: "unverified", publicKey: body.publicKey,
+            createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+            originatorInstanceId: LOCAL_ID,
+          },
+        };
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(answer));
+    });
+  });
+  await new Promise<void>((resolve) => mutationServer.listen(0, "127.0.0.1", () => resolve()));
+  const address = mutationServer.address();
+  mutationUrl = typeof address === "object" && address ? `http://127.0.0.1:${address.port}` : "";
 });
 
 afterEach(async () => {
   restoreGuards();
   await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+  await new Promise<void>((resolve, reject) => mutationServer.close((e) => (e ? reject(e) : resolve())));
   rmSync(tmpHome, { recursive: true, force: true });
 });
 
@@ -112,15 +146,17 @@ describe("flair#2474 — each seed-based creation path stamps the local home", (
   test("flair agent add creates a row whose home is the local instance", async () => {
     const code = await run([
       "agent", "add", "path-agent",
-      "--port", "1",
+      "--target", mutationUrl,
       "--ops-target", opsUrl(),
       "--admin-pass", "throwaway-admin-pass-not-a-secret",
       "--keys-dir", keysDir,
     ]);
+    expect(lastErrors.join("\n")).not.toContain("Error");
     expect(code).toBe(0);
     expect(agentInserts).toHaveLength(1);
-    expect(agentInserts[0].records[0].id).toBe("path-agent");
-    expect(agentInserts[0].records[0].originatorInstanceId).toBe(LOCAL_ID);
+    expect(agentInserts[0].id).toBe("path-agent");
+    expect(agentInserts[0].mode).toBe("bootstrap");
+    expect(agentInserts[0].originatorInstanceId).toBe(LOCAL_ID);
   });
 
   test("flair import creates a row whose home is the local instance", async () => {

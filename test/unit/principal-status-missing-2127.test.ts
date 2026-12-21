@@ -286,15 +286,15 @@ describe("principal add keeps its pre-existing read guards (flair#2127)", () => 
   }
 
 
-  test("add: a skipped insert whose re-read is an error envelope refuses before any write-back", async () => {
+  test("add: a prepare answer that is not the closed shape refuses before any key or write", async () => {
     stub.seen.length = 0;
     stub.setMode("skip-insert-bad-reread");
-    const patches: string[] = [];
+    const requests: string[] = [];
     const listener = createServer((req: IncomingMessage, res: ServerResponse) => {
       let raw = "";
       req.on("data", (c) => (raw += c));
       req.on("end", () => {
-        patches.push(`${req.method} ${req.url}`);
+        requests.push(`${req.method} ${req.url}`);
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ id: "carol" }));
       });
@@ -315,9 +315,16 @@ describe("principal add keeps its pre-existing read guards (flair#2127)", () => 
         { HOME: scratch },
       );
       expect(result.code).not.toBe(0);
-      expect(result.stderr).toContain("could not read agent 'carol'");
-      expect(patches).toEqual([]);
-      expect(stub.seen.map((x) => x.operation)).toEqual(["sql", "search_by_id", "insert", "search_by_id"]);
+      // flair#3489 slice 2b-i — the create is one administrator command; this
+      // answer is not the closed prepare shape, so the command refuses with no
+      // key, no insert and no write-back.
+      expect(result.stderr).toContain("could not confirm that the preparation read");
+      // Either the destination guard refuses the pair before it leaves this
+      // process, or the answer is malformed: no write-back request follows
+      // either way.
+      expect(requests.every((line) => line === "POST /AgentAdminMutation")).toBe(true);
+      expect(stub.seen.map((x) => x.operation)).toEqual(["sql", "search_by_id"]);
+      expect(existsSync(join(scratch, "keys-skip", "carol.key"))).toBe(false);
     } finally {
       listener.closeAllConnections();
       await new Promise<void>((resolve) => listener.close(() => resolve()));
