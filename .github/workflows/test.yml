@@ -888,7 +888,7 @@ jobs:
           HARPER_START_CREDENTIALS: "admin:admin123"
         run: |
           # ops-nv9d slice 2: the E2E/Playwright lane deliberately leaves Harper
-          # on a WILDCARD bind (bare HTTP_PORT + NODE_HOSTNAME=0.0.0.0) so the
+          # on IPv4 wildcards for the CLI’s IPv4 listener proof and so the
           # published container port is reachable from the CI host. It is a
           # documented wildcard fixture, NOT the production narrow bind, and is
           # outside the production-constructor claim (127.0.0.1 / wildcard).
@@ -900,11 +900,12 @@ jobs:
             -e HDB_ADMIN_USERNAME=admin \
             -e HDB_ADMIN_PASSWORD=admin123 \
             -e NODE_HOSTNAME=0.0.0.0 \
-            -e OPERATIONSAPI_NETWORK_PORT=9925 \
-            -e HTTP_PORT=9926 \
+            -e OPERATIONSAPI_NETWORK_PORT=0.0.0.0:9925 \
+            -e HTTP_PORT=0.0.0.0:9926 \
             --entrypoint /bin/sh \
             harperfast/harper:${{ steps.harper-image.outputs.tag }} \
-            -c "harper install && harper dev /flair"
+            -c 'harper install && bin=$(readlink -f "$(command -v harper)") &&
+                cd "${bin%/dist/bin/harper.js}" && exec node dist/bin/harper.js dev /flair'
           # Poll against an elapsed budget, not a fixed poll count. A dead
           # container detected before the deadline stops polling; the waiter
           # prints its exit code and attempts `docker logs`, reporting a logs
@@ -917,6 +918,7 @@ jobs:
       - name: E2E CLI smoke test
         run: bash test/e2e-cli.sh
         env:
+          FLAIR_E2E_CONTAINER: harper-flair
           FLAIR_PORT: "9926"
           FLAIR_ADMIN_PASS: admin123
       # Cache key must track the resolved Playwright version, because a given

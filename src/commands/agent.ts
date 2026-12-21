@@ -100,7 +100,11 @@ export type AgentCli = {
     pubKeyB64url: string,
     adminUser: string,
     adminPass?: string,
+    occupiedListener?: undefined,
+    fetchImpl?: undefined,
+    httpUrl?: string,
   ) => Promise<void>;
+  resolveTarget: (opts: { target?: string }) => string | undefined;
   agentRecordIsAdmin: (record: any) => boolean;
 };
 
@@ -180,9 +184,10 @@ const seedAgentWithLocalHome = (
   agentId: string,
   pubKeyB64url: string,
   adminUser: string,
-  adminPass?: string,
+  adminPass: string | undefined,
+  httpUrl: string | undefined,
 ): Promise<void> =>
-  cli.seedAgentWithLocalHome(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass);
+  cli.seedAgentWithLocalHome(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass, undefined, undefined, httpUrl);
 const agentRecordIsAdmin = (record: any): boolean => cli.agentRecordIsAdmin(record);
 
 const INLINE_ADMIN_PASS_WARNING =
