@@ -428,8 +428,8 @@ success line; its fallback is described under the outcomes below.
     `no principal <id> on <instance>`. The recognized `401 authentication
     required` pair on `enable` adds a second line saying a deactivated principal
     cannot re-enable itself; any other `401` does not.
-  - **New server:** the success line appears only after the server acknowledges
-    exactly this id and returns the stored field it wrote.
+  - **Served route:** the success line appears only after the server
+    acknowledges exactly this id and returns the stored field it wrote.
   - **Unserved route, `disable` only:** a completed untyped `404`/`405` (a body
     read to the end that is not a JSON `{"error": ...}` envelope) permits one
     fallback to the operations-API write. It prints exactly one warning on
