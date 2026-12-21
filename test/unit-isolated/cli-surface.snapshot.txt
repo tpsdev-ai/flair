@@ -2,7 +2,7 @@
 # Byte-identical gate for src/cli.ts modularization. Do not edit by hand.
 # Refresh: UPDATE_CLI_SURFACE_SNAPSHOT=1 bun test test/unit-isolated/cli-surface-snapshot.test.ts
 # helpWidth=80 (pinned; TTY columns must not affect this file)
-# commands=150 options=709
+# commands=150 options=710
 #
 # TREE is registration order: every command/subcommand + declared options/args.
 # HELP is each command's outputHelp() (--help, including addHelpText).
@@ -740,8 +740,11 @@ flair principal recheck
       description: Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)
       attr: adminUser
     --ops-port <port>
-      description: Harper operations API port
+      description: Harper operations API port (local target)
       attr: opsPort
+    --instance <url>
+      description: Remote Flair instance (else FLAIR_URL); its ops API is derived as in mcp enable
+      attr: instance
 
 flair principal link
   description: Map one IdP login to an existing principal on an already-enabled instance — the identity-mapping step `flair mcp enable` runs, and nothing else. Targets a REMOTE instance: --instance must be HTTPS, and an unparseable URL, localhost, a .local name, or a loopback, unspecified, RFC1918, link-local or IPv6 unique-local address literal is refused before any request.
@@ -3930,7 +3933,9 @@ Options:
                             --admin-pass is a usage error.
   --admin-user <name>       Admin username for Basic auth (env:
                             FLAIR_ADMIN_USER; default: admin)
-  --ops-port <port>         Harper operations API port
+  --ops-port <port>         Harper operations API port (local target)
+  --instance <url>          Remote Flair instance (else FLAIR_URL); its ops API
+                            is derived as in mcp enable
   -h, --help                display help for command
 
 Global Options:
