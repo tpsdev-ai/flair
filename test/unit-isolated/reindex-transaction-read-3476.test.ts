@@ -117,7 +117,7 @@ beforeEach(() => {
   lexicalUpserts = [];
   readsAtCommit = -1;
   discardCommit = false;
-  preRow = { id: "mr", agentId: "alice", content: "note", meta: { a: 1, b: 2 }, retrievalCount: 3 };
+  preRow = { id: "mr", agentId: "alice", content: "note", createdAt: "2026-01-01T00:00:00.000Z", instanceToken: "token-a", meta: { a: 1, b: 2 }, retrievalCount: 3 };
   // A distinct object with the same value (key order differs; deep equality holds).
   inRow = { ...preRow, meta: { b: 2, a: 1 } };
   memoryStore.set("mr", preRow);

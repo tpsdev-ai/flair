@@ -379,15 +379,33 @@ describe("_reindex bookkeeping", () => {
       expect(memoryStore.get("pm")).toMatchObject(stored);
     });
 
-    test(`a row without a pair accepts ${field} alone`, async () => {
-      for (const absent of [undefined, null]) {
-        memoryStore.set("pm", { ...stored, embedding: absent, embeddingModel: absent });
+    for (const initial of ["absent", "null"] as const) {
+      test(`both stored values must be null or absent to add ${field} alone (initially ${initial})`, async () => {
+        const row = { ...plain(), createdAt: PAST };
+        memoryStore.set("pm", initial === "absent" ? row : { ...row, embedding: null, embeddingModel: null });
         expect(status(await reindex({ id: "pm", [field]: replacement[field] }))).toBe(200);
-        expect(memoryStore.get("pm")[field]).toEqual(replacement[field]);
-        expect(memoryStore.get("pm")[partner]).toBe(absent);
-      }
-    });
+        const afterFirst = structuredClone(memoryStore.get("pm"));
+        expect(afterFirst[field]).toEqual(replacement[field]);
+        if (initial === "absent") expect(Object.hasOwn(afterFirst, partner)).toBe(false);
+        else expect(afterFirst[partner]).toBeNull();
+
+        const result = await reindex({ id: "pm", [partner]: replacement[partner] });
+        expect(status(result)).toBe(409);
+        expect(await result.json()).toEqual({
+          error: "reindex_would_change_row",
+          message: `the _reindex re-PUT may not change '${partner}' without '${field}'`,
+        });
+        expect(memoryStore.get("pm")).toStrictEqual(afterFirst);
+      });
+    }
   }
+
+  test("an empty vector echoes a stored null embedding and keeps the model", async () => {
+    const row = { ...stored, embedding: null };
+    memoryStore.set("pm", structuredClone(row));
+    expect(status(await reindex({ id: "pm", embedding: [] }))).toBe(200);
+    expect(memoryStore.get("pm")).toMatchObject(row);
+  });
 
   test("two nulls clear the pair", async () => {
     const cleared = { embedding: null, embeddingModel: null };
@@ -395,7 +413,7 @@ describe("_reindex bookkeeping", () => {
     expect(memoryStore.get("pm")).toMatchObject({ ...stored, ...cleared });
   });
 
-  test("a null or empty token is generated and an empty vector becomes null", async () => {
+  test("a null or empty stored token is replaced with a nonempty token and an empty vector becomes null", async () => {
     for (const instanceToken of [null, ""]) {
       memoryStore.set("pm", { ...stored, instanceToken });
       expect(status(await reindex({ id: "pm", embedding: [], embeddingModel: null }))).toBe(200);

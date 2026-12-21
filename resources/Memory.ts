@@ -1091,7 +1091,8 @@ export function buildReindexRow(
   if (hasEmbedding !== hasModel && (existing.embedding != null || existing.embeddingModel != null)) {
     const field = hasEmbedding ? "embedding" : "embeddingModel";
     const partner = hasEmbedding ? "embeddingModel" : "embedding";
-    if (!sameDeclaredField(existing[field], content[field])) {
+    const normalized = (value: unknown) => hasEmbedding && isEmptyEmbedding(value) ? null : value;
+    if (!sameDeclaredField(normalized(existing[field]), normalized(content[field]))) {
       return { status: 409, error: "reindex_would_change_row", message: `the _reindex re-PUT may not change '${field}' without '${partner}'` };
     }
   }
