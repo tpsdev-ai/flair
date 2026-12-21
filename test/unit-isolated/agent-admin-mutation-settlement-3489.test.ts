@@ -91,6 +91,25 @@ mock.module("harper", () => {
       }
       return rows.get(text);
     },
+    async *search() {
+      for (const row of rows.values()) yield row;
+    },
+    async create(fields: Record<string, unknown>, ctx: any) {
+      const operation: Write = {
+        store,
+        key: fields.id,
+        commit() {
+          if (stageApplied) operation.stagedEntry = { value: { ...fields } };
+        },
+        apply() {
+          rows.set(String(fields.id), { ...fields });
+        },
+      };
+      if (typeof ctx?.transaction?.addWrite !== "function") throw new Error("no transaction on the context");
+      ctx.transaction.addWrite(operation);
+      // A create has no prior row: the journal records `before` as absent.
+      operation.commit(1, undefined);
+    },
     async update(id: string, fields: Record<string, unknown>, ctx: any) {
       if (updateThrows) throw new Error("the Agent table refused the update");
       const operation: Write = {
@@ -649,6 +668,7 @@ describe("recheck's contract (R4)", () => {
     expect(agentWriteOutcomeUnknown("agent-a"), "a mismatched row does not clear the fence").toBe(true);
   });
 
+
   test("an unreadable row keeps the fence", async () => {
     installTransaction("commit");
     const { markAgentWriteOutcomeUnknown } = await import("../../resources/agent-write-lock.ts");
@@ -663,5 +683,63 @@ describe("recheck's contract (R4)", () => {
     const response = await post({ op: "recheck", id: "agent-a" });
     expect(response.status).toBe(503);
     expect(agentWriteOutcomeUnknown("agent-a"), "an unreadable row does not clear the fence").toBe(true);
+  });
+});
+
+/**
+ * R3 — the creation path confirms its journal entry by the pre-stage basis it
+ * decided from. Each fault below is applied after the write landed and before
+ * the handler reads its confirmation, through the real `AgentAdminMutation.post`,
+ * the real `WriteJournal` and its own entry shape; only the host transaction and
+ * the `harper` module are faked.
+ */
+describe("R3 — the creation path's journal evidence (unit-isolated)", () => {
+  /** A canonical Ed25519 public key (32 zero bytes, base64url). */
+  const KEY = "A".repeat(43);
+
+  /** The creation path answers the unknown outcome and fences the id; the gate's own release overwrites `fenceAtUnlock`, so read the fence directly. */
+  async function expectCreationUnknown(response: { status: number; body: any }, id: string): Promise<void> {
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect(response.body.remedy).toBe(REMEDY);
+    expect(agentWriteOutcomeUnknown(id), "the id is fenced").toBe(true);
+  }
+
+  test("a create whose entry reads skipped during settlement answers write_outcome_unknown", async () => {
+    resetAgentWriteOutcomeUnknownForTest("agent-new");
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.skipped = true;
+    });
+    const response = await post({ op: "insertAgent", id: "agent-new", mode: "ordinary", publicKey: KEY });
+    await expectCreationUnknown(response, "agent-new");
+    expect(rows.get("agent-new")?.id, "the write applied and was not undone").toBe("agent-new");
+  });
+
+  test("a write-back whose entry reads superseded during settlement answers write_outcome_unknown", async () => {
+    resetAgentWriteOutcomeUnknownForTest("agent-a");
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.superseded = true;
+    });
+    const response = await post({
+      op: "addPrincipal", id: "agent-a", kind: "human", name: "Agent A", admin: false,
+      defaultTrustTier: "unverified", runtime: null, publicKey: KEY,
+    });
+    await expectCreationUnknown(response, "agent-a");
+    expect(rows.get("agent-a")?.name, "the write-back applied and was not undone").toBe("Agent A");
+  });
+
+  test("a write-back whose entry carries a different before than the basis answers write_outcome_unknown", async () => {
+    resetAgentWriteOutcomeUnknownForTest("agent-a");
+    installTransaction("commit", () => {
+      const journal = currentWriteJournal();
+      if (!journal || journal.entries.length !== 1) throw new Error("the journal did not hold this attempt's entry");
+      journal.entries[0].before = { ...journal.entries[0].before, status: "deactivated" };
+    });
+    const response = await post({
+      op: "addPrincipal", id: "agent-a", kind: "human", name: "Agent A", admin: false,
+      defaultTrustTier: "unverified", runtime: null, publicKey: KEY,
+    });
+    await expectCreationUnknown(response, "agent-a");
+    expect(rows.get("agent-a")?.name).toBe("Agent A");
   });
 });

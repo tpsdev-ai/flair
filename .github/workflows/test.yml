@@ -1037,14 +1037,15 @@ jobs:
             exit 1
           fi
 
-  # flair#3489 slice 1 — the Agent write lock integration file's real-store
-  # cases run on both Harper versions. The test installs neither version: this
-  # job installs harper@<matrix> with `sfw npm install` into its own prefix and
-  # points the lifecycle helper at it (`FLAIR_TEST_HARPER_BIN_DIR`,
-  # `FLAIR_TEST_EXPECT_HARPER_VERSION`). The run step calls the lane script's env
-  # check, runs the file with Bun's JUnit reporter, calls its report check with
-  # the four case names, and, if the report check succeeds, exits with Bun's
-  # saved status. No test pins this job's content (follow-up).
+  # flair#3489 slices 1 and 2b-i — the Agent write lock integration file and the
+  # admin-mutation creation file run on both Harper versions. The tests install
+  # neither version: this job installs harper@<matrix> with `sfw npm install`
+  # into its own prefix and points the lifecycle helper at it
+  # (`FLAIR_TEST_HARPER_BIN_DIR`, `FLAIR_TEST_EXPECT_HARPER_VERSION`). The run
+  # step calls the lane script's env check, runs each file with Bun's JUnit
+  # reporter, calls its report check with that file's case names, then exits
+  # with the first non-zero Bun status. No test pins this job's content
+  # (follow-up).
   agent-write-serialization:
     name: Agent write serialization (Harper ${{ matrix.harper }})
     runs-on: ubuntu-24.04
@@ -1092,17 +1093,35 @@ jobs:
           FLAIR_TEST_EXPECT_HARPER_VERSION: ${{ matrix.harper }}
         run: |
           node scripts/ci/check-agent-write-lane.mjs env "${{ matrix.harper }}" "$RUNNER_TEMP/harper-${{ matrix.harper }}"
-          report="$RUNNER_TEMP/agent-write-lock-${{ matrix.harper }}.xml"
+          lock_report="$RUNNER_TEMP/agent-write-lock-${{ matrix.harper }}.xml"
+          creation_report="$RUNNER_TEMP/agent-admin-creation-${{ matrix.harper }}.xml"
           set +e
-          bun test --reporter=junit --reporter-outfile="$report" test/integration/agent-write-lock-3489.test.ts
-          status=$?
+          bun test --reporter=junit --reporter-outfile="$lock_report" test/integration/agent-write-lock-3489.test.ts
+          lock_status=$?
+          bun test --reporter=junit --reporter-outfile="$creation_report" test/integration/agent-admin-creation-3489.test.ts
+          creation_status=$?
           set -e
-          node scripts/ci/check-agent-write-lane.mjs report "$report" \
+          node scripts/ci/check-agent-write-lane.mjs report "$lock_report" \
             "two calls on the same id exclude each other" \
             "two different ids do not exclude each other" \
             "a registration held at its transaction pause point excludes the helper on its id and not on another" \
             "the component runs this lane's harper through its own link; the checkout's harper is unchanged"
-          exit $status
+          node scripts/ci/check-agent-write-lane.mjs report "$creation_report" \
+            "an empty instance answers bootstrap for agentAdd and no mode for addPrincipal" \
+            "a deactivated row is still a roster row: bootstrap refuses, agentAdd answers ordinary" \
+            "an unimplemented purpose and an extra key are invalid commands" \
+            "a bootstrap create stores the seed row and acknowledges exactly its id" \
+            "a bootstrap create against a non-empty roster is refused with nothing written" \
+            "a duplicate create is refused with the stored row unchanged" \
+            "an ordinary create on a non-empty roster is a new row; on an empty one it is refused" \
+            "an absent basis creates the principal with its key and stamped home" \
+            "an existing row is written back with its key, creation time and home preserved" \
+            "a row whose home belongs to another instance is refused with nothing changed" \
+            "a non-actor stored kind is refused before any write" \
+            "with the gate held, exactly one first create lands and the other sees the roster non-empty" \
+            "with ONLY the creation gate disabled, both first creates pass the empty decision (control)"
+          if [ "$lock_status" -ne 0 ]; then exit "$lock_status"; fi
+          exit "$creation_status"
 
   test-integration-heavy:
     name: Integration Tests (heavy)
