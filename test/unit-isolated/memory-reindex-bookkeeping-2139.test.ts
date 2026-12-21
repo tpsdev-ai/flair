@@ -331,7 +331,10 @@ describe("_reindex object meta", () => {
 });
 
 test("partial reindex retains omitted declared fields", async () => {
-  const stored = { ...plain(), summary: "summary", subject: "subject", entities: ["entity"], derivedFrom: ["source"], _safetyFlags: ["flag"], createdAt: PAST, updatedAt: PAST };
+  const stored = {
+    ...plain(), summary: "summary", subject: "subject", entities: ["entity"], derivedFrom: ["source"], _safetyFlags: ["flag"], createdAt: PAST, updatedAt: PAST,
+    contentHash: "hash", retrievalCount: 2, lastRetrieved: FROM, usageCount: 3,
+  };
   memoryStore.set("pm", stored);
   expect(status(await reindex({ id: "pm" }))).toBe(200);
   expect(memoryStore.get("pm")).toMatchObject(stored);

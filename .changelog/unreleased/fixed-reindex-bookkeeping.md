@@ -1,0 +1,1 @@
+- **A sparse Memory reindex keeps the stored content hash, retrieval count, last retrieval time and usage count when omitted.** (#3482)

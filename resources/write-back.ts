@@ -144,7 +144,7 @@ export function storedRowChangedRefusal(tableName: string): Response {
   return new Response(
     JSON.stringify({
       error: "stored_row_changed",
-      message: `${tableName} row changed since it was read; not written`,
+      message: `${tableName} row changed since it was read`,
     }),
     { status: 409, headers: { "content-type": "application/json" } },
   );
@@ -218,8 +218,8 @@ export class CommittedRowChanged extends Error {
  * this read and before the commit is not seen by it.
  *
  * Exported so a writer that cannot hand its write to the helper (Memory.put,
- * which joins a request-owned transaction) runs the same re-read, with its own
- * predicate (the helper compares the whole row; Memory.put, sameStoredRow).
+ * which can join a request-owned transaction) runs the same re-read with its
+ * own predicate.
  */
 export async function confirmCommittedRow(
   table: Pick<WriteBackTable, "get">,
