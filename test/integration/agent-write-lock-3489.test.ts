@@ -305,7 +305,8 @@ async function mutateAt(h: HarperInstance, body: Record<string, unknown>): Promi
 
 /**
  * Every stored row of one id on one instance, read through the operations API.
- * A failed or ill-formed lookup throws rather than reading as an absent row.
+ * A non-2xx answer or a non-array body throws rather than reading as an absent
+ * row; the rows themselves are not validated here.
  */
 async function storedAgentRows(h: HarperInstance, id: string): Promise<any[]> {
   const result = await opsAt(h, {
@@ -387,15 +388,16 @@ beforeAll(async () => {
 
 afterAll(async () => {
   const failures: unknown[] = [];
-  // Each stop is attempted even when an earlier one fails; the errors are
-  // reported together below.
-  for (const instance of [freeHarper, prodHarper, rejectHarper, harper]) {
-    if (!instance) continue;
-    try {
-      await stopHarper(instance);
-    } catch (error) {
-      failures.push(error);
-    }
+  // Each stop is attempted even when another fails; the stops run concurrently
+  // so their stop deadlines cannot add up, and every error is reported together
+  // below.
+  const stopped = await Promise.allSettled(
+    [freeHarper, prodHarper, rejectHarper, harper]
+      .filter((instance): instance is HarperInstance => instance !== undefined)
+      .map((instance) => stopHarper(instance)),
+  );
+  for (const result of stopped) {
+    if (result.status === "rejected") failures.push(result.reason);
   }
   // stopHarper does not own these directories. Remove them whether or not a
   // stop rejected, one try per directory.
@@ -416,7 +418,7 @@ afterAll(async () => {
     }
   }
   if (failures.length > 0) throw new AggregateError(failures, "fixture teardown failed");
-}, HARPER_STOP_BUDGET_MS * 3);
+}, HARPER_STOP_BUDGET_MS * 2);
 
 /** Poll for a marker file. */
 async function waitFor(path: string, budgetMs: number): Promise<boolean> {
@@ -456,8 +458,7 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     writeFileSync(join(pauseDir, `arm.${point}`), "");
     const publicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
     // The seed leaves the row's `publicKey` at the `pending` sentinel; registration
-    // replaces it with the submitted key, and rotates it only when the row
-    // already exists.
+    // replaces it with the submitted key and refuses an already-registered one.
     await seedAgent(REGISTER_ID, { kind: "agent", status: "active" });
     // The registration body carries the id as a JSON number; it keys the lock as the string.
     const registration = post(`${main().httpURL}/AgentKeyRegister`, { agentId: Number(REGISTER_ID), publicKey });
@@ -521,7 +522,7 @@ describe("flair#3489 slice 2a — status, promotion and recheck on the real reso
     expect(await storedAgent("agent-s2a-surface"), "the whole surface row is unchanged").toEqual(before);
   }, 60_000);
 
-  test("a missing id is agent_not_found, a numeric id is invalid and an omitted id is a command error", async () => {
+  test("a nonexistent Agent row is agent_not_found, a numeric id is invalid and an omitted id is a command error", async () => {
     const missing = await mutate({ op: "recheck", id: "agent-s2a-absent" });
     expect(missing.status).toBe(404);
     expect(missing.body).toEqual({ error: "agent_not_found" });
@@ -575,7 +576,7 @@ describe("flair#3489 slice 2a — admission under the production authentication 
     return prodHarper;
   }
 
-  /** One POST with exactly the headers given (no default credential). */
+  /** One JSON POST with the given headers plus Content-Type (no default credential). */
   async function postWith(headers: Record<string, string>, body: unknown): Promise<{ status: number; body: any }> {
     const res = await fetch(`${prod().httpURL}/AgentAdminMutation`, {
       method: "POST",
@@ -586,7 +587,7 @@ describe("flair#3489 slice 2a — admission under the production authentication 
     return { status: res.status, body: await res.json().catch(() => null) };
   }
 
-  test("a credential-less request is refused 401 and leaves the row unchanged", async () => {
+  test("a credential-less request is refused 401 and leaves its stored status unchanged", async () => {
     await seedAgentAt(prod(), "agent-s2a-anon", { kind: "agent", status: "active" });
     const response = await postWith({}, { op: "status", id: "agent-s2a-anon", status: "deactivated" });
     expect(response.status).toBe(401);
@@ -600,7 +601,7 @@ describe("flair#3489 slice 2a — admission under the production authentication 
     expect(typeof response.body?.error).toBe("string");
   }, 60_000);
 
-  test("an addressed POST and a non-object body are refused after admission", async () => {
+  test("an addressed POST and a non-object body are refused 400", async () => {
     const res = await fetch(`${prod().httpURL}/AgentAdminMutation/agent-s2a-anon`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: adminAuth() },
@@ -799,7 +800,7 @@ async function runExclusionCase(h: HarperInstance, dir: string, spec: CaseSpec):
 
   if (!bAdmittedDuringHold) {
     const admittedAfterRelease = await waitFor(markerPath(dir, `paused.${LOCK_ADMITTED}`), 10_000);
-    if (!admittedAfterRelease) throw new Error(`fixture: B was neither admitted nor refused (${spec.key})`);
+    if (!admittedAfterRelease) throw new Error(`fixture: B was not admitted after A released (${spec.key})`);
     writeFileSync(markerPath(dir, `go.${LOCK_ADMITTED}`), "");
   }
   const b = await bPending;
@@ -848,7 +849,7 @@ describe("flair#3489 slice 2a — the exclusion matrix on the real primaryStore"
   for (const combo of MATRIX_COMBOS) {
     for (const stage of MATRIX_STAGES) {
       const spec: CaseSpec = { ...combo, stage };
-      test(`${combo.key}, A paused ${stage}: B does not enter, then sees A's change and both fields survive`, async () => {
+      test(`${combo.key}, A paused ${stage}: B is not admitted during the sample window; both writes then survive`, async () => {
         const obs = await runExclusionCase(main(), pauseDir, spec);
         assertExclusion(obs, spec);
         // B's own confirmation passed against the row A committed, so the shared
@@ -1001,7 +1002,7 @@ describe("flair#3489 R4 — recheck's server contract", () => {
     expect((await run({ op: "row-version", id })).version, "the row's version is unchanged").toBe(versionBefore);
   }, 60_000);
 
-  test("a fenced recheck clears the fence and still returns the stored row", async () => {
+  test("a fenced recheck clears the fence and returns selected stored fields", async () => {
     const id = "agent-s2a-r4-fenced-ok";
     await seedAgent(id, { kind: "agent", status: "deactivated", defaultTrustTier: "corroborated" });
     const before = await storedAgent(id);
@@ -1071,7 +1072,7 @@ describe("flair#3489 R4 — recheck's server contract", () => {
 });
 
 describe("flair#3489 slice 2a — negative control: the same cases against an always-free lock build", () => {
-  test("each exclusion case fails specifically because B entered during A's hold", async () => {
+  test("each exclusion case fails because B was admitted during A's pause", async () => {
     const h = freeHarper;
     if (!h) throw new Error("fixture: the control instance did not start");
     const wrong: string[] = [];

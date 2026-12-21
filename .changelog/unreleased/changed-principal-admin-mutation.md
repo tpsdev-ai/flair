@@ -6,7 +6,9 @@
   is fenced in that worker's memory: a later `promote` on it answers
   `write_outcome_unknown` with the recheck remedy, while a status write is still
   allowed. Inspecting the principal's state first is operator guidance, with no
-  enforced prerequisite.
+  enforced prerequisite. A `status` write applies no stored-kind refusal; only
+  `promote` checks the stored kind, so an administrator can still deactivate a
+  dormant or malformed row.
 
   > **Heads-up:** the marker is worker-local. Worker termination, including a
   > process restart, can discard it before it is cleared; a successful

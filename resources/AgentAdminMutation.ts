@@ -17,6 +17,10 @@
  *   {"op":"promote","id":"alice","defaultTrustTier":"endorsed"} — trust tier
  *   {"op":"recheck","id":"alice"}                          — clear the fence
  *
+ * `status` applies no stored-kind refusal; only `promote` checks the stored
+ * kind. That matches the CLI's existing status path, so an administrator can
+ * still deactivate a dormant or malformed row.
+ *
  * `recheck` writes no Agent row: it reads the row under the lock and clears an
  * outcome-unknown fence (R4), a marker in one worker's memory
  * (resources/agent-write-lock.ts); signed authentication may record a replay
@@ -103,7 +107,7 @@ function jsonResponse(status: number, body: unknown): Response {
  *  The signal can fire before a transaction opens. */
 class HoldLimitAborted extends Error {
   constructor() {
-    super("the Agent write lock hold limit expired; the transaction was aborted");
+    super("the Agent write lock hold limit expired; the command aborted");
     this.name = "HoldLimitAborted";
   }
 }
@@ -133,7 +137,7 @@ function urlBoundId(resource: any): string | number | null {
     const id = typeof getId === "function" ? getId.call(resource) : undefined;
     if (typeof id === "string" || typeof id === "number") return id;
   } catch {
-    /* getId() threw — no URL-bound target */
+    /* getId() threw: addressing unknown */
   }
   return null;
 }
@@ -295,12 +299,12 @@ async function executeHeld(
   const id = command.id;
   assertHeld(signal);
   const journal = new WriteJournal();
-  // Set as the last statement of this handler's own transaction callback, once
+  // Set as the last action before returning the prepared result, once
   // the staged write and every pre-commit check have returned. Every later
   // unresolved exception fences the id, including a settlement rejection, a
   // lost journal entry, a coverage failure, a late CommittedRowChanged and a
   // verification exception. A throw inside the callback before this assignment
-  // is a proven abort and leaves the fence clear.
+  // is a proven abort and leaves any existing fence unchanged.
   let commitMayHaveBegun = false;
   let staged:
     | { kind: "refused"; status: number; code: string }
@@ -464,8 +468,7 @@ export class AgentAdminMutation extends Resource {
     const ctx = (this as any).getContext?.() ?? {};
     // Snapshot the request before the first await; admission resolves the caller
     // from the request context and completes before any validation, read or
-    // acquisition, from the snapshot alone. (Caller policy resolution may itself
-    // read a row.)
+    // acquisition. (Caller policy resolution may itself read a row.)
     const snapshot = snapshotCommandInput(data);
     const denied = await admitAdmin(ctx);
     if (denied !== null) return denied;

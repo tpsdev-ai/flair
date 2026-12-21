@@ -26,7 +26,7 @@ import { soleAgentEntry } from "../../resources/write-journal-confirmation.js";
 
 const CONFIG = readFileSync(join(import.meta.dir, "..", "..", "config.yaml"), "utf8");
 
-/** Parse YAML and read `authentication.authorizeLocal` as the real parser does. */
+/** Parse YAML with js-yaml and read `authentication.authorizeLocal`. */
 function authorizeLocalOf(text: string): unknown {
   const doc = yaml.load(text) as { authentication?: { authorizeLocal?: unknown } } | undefined;
   return doc?.authentication?.authorizeLocal;

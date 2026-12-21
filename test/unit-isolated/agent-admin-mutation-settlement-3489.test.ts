@@ -10,10 +10,11 @@
  * journal, before settlement. Each case
  * substitutes the host transaction that `withOwnedTransaction` reaches through
  * `globalThis.transaction`, so the real journal, the real lock and the real
- * handler run. Most cases record the fence inside `store.unlock()`, against the
- * id of the key it releases; the recheck and snapshot cases read it after
- * `post()` instead. `recheck` runs under the lock but not in an owned
- * transaction.
+ * handler run. Most lock-acquiring cases assert the fence recorded inside
+ * `store.unlock()` against the released key's id; the recheck cases read
+ * `agentWriteOutcomeUnknown()` after `post()`, and the snapshot and pre-lock
+ * validation cases do not assert the fence. `recheck` runs under the lock but
+ * not in an owned transaction.
  */
 import { afterEach, describe, expect, mock, test } from "bun:test";
 
@@ -257,6 +258,16 @@ describe("the handler's settlement path (B1)", () => {
     await expectRefusalThenRecheck("agent-a");
   });
 
+  test("fulfilled settlement with an intact unapplied entry fences", async () => {
+    installTransaction("commit", undefined, false);
+    const response = await post({
+      op: "status", id: "agent-a", status: "deactivated",
+    });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+    await expectRefusalThenRecheck("agent-a");
+  });
+
   test("a fulfilled transaction whose lost entry fails the coverage check fences", async () => {
     installTransaction("commit", () => {
       const journal = currentWriteJournal();
@@ -461,6 +472,7 @@ describe("the stored row's classification (B17)", () => {
     const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     expect(rows.get("agent-a")?.status).toBe("deactivated");
+    expect(fenceAtUnlock).toBe(false);
   });
 
   test("a row with an explicitly null status accepts the status command", async () => {
@@ -469,6 +481,7 @@ describe("the stored row's classification (B17)", () => {
     const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     expect(rows.get("agent-a")?.status).toBe("deactivated");
+    expect(fenceAtUnlock).toBe(false);
   });
 
   test("a row with an unrecognized status is refused 409 and left unchanged", async () => {
@@ -569,30 +582,31 @@ describe("the closed command at receipt (B16)", () => {
     installTransaction("commit");
     const command = JSON.parse('{"op":"status","id":"agent-a","status":"deactivated","__proto__":{"extra":1}}');
     expect(Object.prototype.hasOwnProperty.call(command, "__proto__"), "the parsed key is an own key").toBe(true);
+    const before = structuredClone(rows);
     const response = await post(command);
     expect(response.status).toBe(400);
     expect(response.body).toEqual({ error: "invalid_agent_command" });
-    expect(rows.get("agent-a"), "the row is unchanged").toEqual({
-      id: "agent-a", kind: "agent", status: "active", updatedAt: "2000-01-01T00:00:00.000Z",
-    });
+    expect(rows, "every row is unchanged").toEqual(before);
     expect(lockAttempts, "no lock was acquired").toBe(0);
   });
 
   test("a command with an ordinary extra key is refused with its row unchanged and no lock taken", async () => {
     installTransaction("commit");
+    const before = structuredClone(rows);
     const response = await post({ op: "status", id: "agent-a", status: "deactivated", extra: 1 });
     expect(response.status).toBe(400);
     expect(response.body).toEqual({ error: "invalid_agent_command" });
-    expect(rows.get("agent-a")?.status).toBe("active");
+    expect(rows, "every row is unchanged").toEqual(before);
     expect(lockAttempts, "no lock was acquired").toBe(0);
   });
 
   test("an invalid string id is refused with its row unchanged and no lock taken", async () => {
     installTransaction("commit");
+    const before = structuredClone(rows);
     const response = await post({ op: "status", id: "a b", status: "deactivated" });
     expect(response.status).toBe(400);
     expect(response.body).toEqual({ error: "invalid_agent_id" });
-    expect(rows.get("agent-a")?.status).toBe("active");
+    expect(rows, "every row is unchanged").toEqual(before);
     expect(lockAttempts, "no lock was acquired").toBe(0);
   });
 });
