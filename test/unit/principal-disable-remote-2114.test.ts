@@ -150,27 +150,48 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
   }
 
   for (const verb of ["enable", "disable", "recheck"]) {
-    for (const target of ["https://https://flair.example:19926", "http://http://flair.example:19926"]) {
-      test(`${verb}: a scheme word as the host in ${target} refuses before sending`, async () => {
-        const result = await invoke([verb, "alice", "--instance", target, "--admin-pass", "pass"], () =>
-          verb === "recheck"
-            ? Response.json({ op: "recheck", stored: { id: "alice" }, fence_cleared: false })
-            : okBody("alice", verb === "enable" ? "active" : "deactivated"));
-        expect(result.code).toBe(1);
-        expect(result.calls).toHaveLength(0);
-        expect(result.logs).toBe("");
-        expect(result.errors).toContain("invalid --instance target");
-        expect(result.errors).toContain("Pass http://host:port or https://host:port");
+    const answer = () => verb === "recheck"
+      ? Response.json({ op: "recheck", stored: { id: "alice" }, fence_cleared: false })
+      : okBody("alice", verb === "enable" ? "active" : "deactivated");
+    const marker = "synthetic-pass-3511";
+    for (const [label, target] of [
+      ["stacked HTTPS prefixes", "https://https://flair.example:19926"],
+      ["stacked HTTP prefixes", "http://http://flair.example:19926"],
+      ["stacked target without repeating it", `https://https://user:${marker}@flair.example:19926`],
+      ["hostname http", "https://http"],
+      ["hostname https", "https://https:19926"],
+      ["hostname http.", "https://http.:19926"],
+      ["hostname https.", "https://https.:19926"],
+      ["second delimiter in the query", "https://flair.example:19926/?next=https://other.example/"],
+    ]) {
+      for (const source of ["--instance", "FLAIR_URL"]) {
+        test(`${verb}: refuses ${label} via ${source} before sending an admin request`, async () => {
+          const args = [verb, "alice", "--admin-pass", "pass"];
+          if (source === "--instance") args.push("--instance", target);
+          const result = await invoke(args, answer, source === "FLAIR_URL" ? { FLAIR_URL: target } : {});
+          expect(result.code).toBe(1);
+          expect(result.calls).toHaveLength(0);
+          expect(result.logs).not.toContain(marker);
+          expect(result.errors).not.toContain(marker);
+          expect(result.logs).toBe("");
+          expect(result.errors).toContain("Error: invalid --instance target.");
+          expect(result.errors).toContain("Pass http://host:port or https://host:port.");
+          expect(result.errors).toContain("Remote hosts require HTTPS.");
+          expect(result.errors).toContain("The hostname cannot be http or https.");
+          expect(result.errors).toContain("Remove any second ://.");
+        });
+      }
+    }
+    const targets = verb === "disable"
+      ? [REMOTE_INSTANCE, "https://https.example.com:19926", "https://http.example.com:19926"]
+      : [REMOTE_INSTANCE];
+    for (const target of targets) {
+      test(`${verb}: accepts ${target}`, async () => {
+        const result = await invoke([verb, "alice", "--instance", target, "--admin-pass", "target-pass-2114"], answer);
+        expect(result.code).toBe(0);
+        expect(result.calls).toHaveLength(1);
       });
     }
-    test(`${verb}: a well-formed instance URL still proceeds`, async () => {
-      const result = await invoke([verb, "alice", "--instance", REMOTE_INSTANCE, "--admin-pass", "target-pass-2114"], () =>
-        verb === "recheck"
-          ? Response.json({ op: "recheck", stored: { id: "alice" }, fence_cleared: false })
-          : okBody("alice", verb === "enable" ? "active" : "deactivated"));
-      expect(result.code).toBe(0);
-      expect(result.calls).toHaveLength(1);
-    });
   }
 
   test("disable accepts a scheme-less host with or without a port", async () => {

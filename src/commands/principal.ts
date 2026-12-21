@@ -252,10 +252,13 @@ function resolveAdminDestination(
       if (!(["http:", "https:"].includes(target.protocol) && target.hostname && !target.username && !target.password)) {
         throw new Error("invalid target");
       }
-      // Two stacked URLs parse the scheme word as the host. Refuse before any request.
+      // Stacked scheme prefixes can turn the second scheme into the host. Refuse before sending an admin request.
       const afterScheme = targetText.slice(target.protocol.length + 2);
-      if (["http", "https"].includes(target.hostname.toLowerCase()) || afterScheme.includes("://")) {
-        throw new Error("scheme host");
+      const hostname = target.hostname.toLowerCase().replace(/\.$/, "");
+      if (["http", "https"].includes(hostname) || afterScheme.includes("://")) {
+        console.error("Error: invalid --instance target. Pass http://host:port or https://host:port. Remote hosts require HTTPS. The hostname cannot be http or https. Remove any second ://.");
+        process.exitCode = 1;
+        return { kind: "refused" };
       }
       // mcp enable resolves the served instance to the ops API on its host.
       // Parse the result too: resolveOpsUrl preserves a malformed input as a
@@ -264,15 +267,11 @@ function resolveAdminDestination(
       opsUrl = resolveOpsUrl(httpUrl);
       const ops = new URL(opsUrl);
       if (!["http:", "https:"].includes(ops.protocol) || !ops.hostname) throw new Error("invalid ops URL");
-    } catch (err) {
+    } catch {
       // Show only a redacted http(s) URL: other schemes can keep credential-looking text in an opaque path.
       let shown = "<unparseable URL>";
       try { if (["http:", "https:"].includes(new URL(targetText).protocol)) shown = redactUrl(targetText); } catch { /* placeholder */ }
-      if (err instanceof Error && err.message === "scheme host") {
-        console.error(`Error: invalid --instance target ${shown}. Pass http://host:port or https://host:port; the host must not be a URL scheme word.`);
-      } else {
-        console.error(`Error: invalid --instance target ${shown}. Pass a valid http(s) Flair instance URL and check its operations API address.`);
-      }
+      console.error(`Error: invalid --instance target ${shown}. Pass a valid http(s) Flair instance URL and check its operations API address.`);
       process.exitCode = 1;
       return { kind: "refused" };
     }
