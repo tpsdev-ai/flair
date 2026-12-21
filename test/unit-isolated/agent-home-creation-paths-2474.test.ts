@@ -1,24 +1,18 @@
 /**
  * agent-home-creation-paths-2474.test.ts — flair#2474.
  *
- * Every CLI Agent creation path must stamp the local instance's home. This file
- * drives the paths that create the Agent row through the shared seed (`flair
- * agent add`, `flair import`) — the ones the writer-coverage test could not see,
- * because they call the seed rather than carrying the ops-API create literal
- * themselves — against an in-memory operations API and asserts the row they
- * create carries the local home.
+ * Agent add delegates the home stamp. Import still sends the home.
  *
  * NAMED GAP: `flair init`'s LOCAL path also reaches the seed (src/commands/init.ts,
  * seedAgentWithLocalHome), but is asserted at row level only for `--remote`
  * (init-remote-agent-home-2433.test.ts) — a row-level case for the local init
- * path needs a real Harper boot and is not in this file. The ops-literal creators
- * (principal/mcp/mcp-enable) are covered by their own tests.
+ * path needs a real Harper boot and is not in this file. The MCP creation paths have separate tests.
  *
  * Isolated because it drives the process-global commander `program` and stands
  * up an HTTP server in place of the operations API.
  */
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { chmodSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, fstatSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -81,13 +75,14 @@ beforeEach(async () => {
       if (body.op === "prepare") {
         answer = { op: "prepare", for: body.for, id: body.id, protocol: 1, mode: "bootstrap", version: null };
       } else if (body.op === "insertAgent") {
-        agentInserts.push({ id: body.id, mode: body.mode, originatorInstanceId: LOCAL_ID });
+        agentInserts.push(body);
+        const now = new Date().toISOString();
         answer = {
           op: "insertAgent", effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [],
           stored: {
             id: body.id, name: body.id, displayName: body.id, type: "agent", kind: "agent",
             status: "active", admin: false, defaultTrustTier: "unverified", publicKey: body.publicKey,
-            createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+            createdAt: now, updatedAt: now,
             originatorInstanceId: LOCAL_ID,
           },
         };
@@ -126,6 +121,8 @@ async function run(args: string[]): Promise<number> {
   process.exit = ((code?: number) => {
     throw new Error(`process.exit(${code ?? 0})`);
   }) as typeof process.exit;
+  const saved = process.exitCode;
+  process.exitCode = 0;
   let code = 0;
   try {
     await program.parseAsync([...args], { from: "user" });
@@ -135,6 +132,8 @@ async function run(args: string[]): Promise<number> {
     if (!match) throw err;
     code = Number(match[1]);
   } finally {
+    code ||= Number(process.exitCode);
+    process.exitCode = saved;
     process.exit = origExit;
     logSpy.mockRestore();
     errSpy.mockRestore();
@@ -142,8 +141,8 @@ async function run(args: string[]): Promise<number> {
   return code;
 }
 
-describe("flair#2474 — each seed-based creation path stamps the local home", () => {
-  test("flair agent add creates a row whose home is the local instance", async () => {
+describe("flair#2474 — home assignment on creation", () => {
+  test("flair agent add delegates the home stamp", async () => {
     const code = await run([
       "agent", "add", "path-agent",
       "--target", mutationUrl,
@@ -156,7 +155,7 @@ describe("flair#2474 — each seed-based creation path stamps the local home", (
     expect(agentInserts).toHaveLength(1);
     expect(agentInserts[0].id).toBe("path-agent");
     expect(agentInserts[0].mode).toBe("bootstrap");
-    expect(agentInserts[0].originatorInstanceId).toBe(LOCAL_ID);
+    expect(agentInserts[0]).not.toHaveProperty("originatorInstanceId");
   });
 
   test("flair import creates a row whose home is the local instance", async () => {
@@ -208,7 +207,7 @@ describe("flair#3077 — import checks the existing key file before reuse", () =
       ]);
 
       expect(code).toBe(1);
-      expect(lastErrors.join("\n")).toContain(`chmod 600 ${keyPath}`);
+      expect(lastErrors.join("\n")).toContain(`chmod 600 ${realpathSync(keyPath)}`);
       expect(readFileSync(keyPath).equals(prior)).toBe(true);
       expect(agentInserts).toHaveLength(0);
       expect(statSync(keyPath).mode & 0o777).toBe(0o644);

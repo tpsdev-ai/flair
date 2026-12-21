@@ -3,7 +3,9 @@
  * closed prepare request, its answer shapes, the refusals that prove no write,
  * the upgrade answer, and the journal basis R3 requires.
  */
-import { describe, expect, test } from "bun:test";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+import { observedAnswer, prepareAgentCreation } from "../../src/lib/agent-creation.js";
+import { describe, expect, test, spyOn } from "bun:test";
 import {
   isKnownNoWrite,
   isServerUpgradeAnswer,
@@ -13,9 +15,30 @@ import {
 } from "../../src/lib/agent-admin-mutation.js";
 import { soleAgentEntryForBasis } from "../../resources/write-journal-confirmation.js";
 
-const KEY = "a".repeat(43);
+const KEY = "A".repeat(43);
 
 describe("the closed prepare request this CLI sends (R2)", () => {
+  test("the sender stops an invalid id or purpose before fetch", async () => {
+    const restore = simulateProvableInstances();
+    const send = spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected send"));
+    try {
+      const target = { httpUrl: "http://127.0.0.1:29926", opsUrl: "http://127.0.0.1:29925", adminUser: "admin", adminPass: "test" };
+      for (const [id, purpose] of [["bad.id", "agentAdd"], ["agent-a", "rotateKey"]] as const) {
+        expect(await prepareAgentCreation(target, id, purpose as "agentAdd")).toEqual({ kind: "not_sent" });
+      }
+      expect(send).not.toHaveBeenCalled();
+      await prepareAgentCreation(target, "agent-a", "agentAdd");
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      send.mockRestore();
+      restore();
+    }
+  });
+
+  test("unrecognized errors are not echoed", () => {
+    expect(observedAnswer({ kind: "typed_error", status: 503, code: "untrusted" })).toBe("HTTP 503, unrecognized code");
+  });
+
   test("the three implemented purposes are the closed shape", () => {
     for (const purpose of ["bootstrap", "agentAdd", "addPrincipal"]) {
       expect(prepareRequestProblem({ op: "prepare", id: "agent-a", for: purpose })).toBeNull();
@@ -85,11 +108,20 @@ describe("the creation success shapes", () => {
       stored: {
         id: "agent-a", name: "agent-a", displayName: "agent-a", type: "agent", kind: "agent",
         status: "active", admin: false, defaultTrustTier: "unverified", publicKey: KEY,
-        createdAt: now, updatedAt: now,
+        createdAt: now, updatedAt: now, originatorInstanceId: null,
       },
     };
     const verdict = verifyAgentAdminMutationBody(body, command);
     expect(verdict.ok).toBe(true);
+    expect(verifyAgentAdminMutationBody({ ...body, update_hashes: [] }, command).ok).toBe(false);
+    for (const field of Object.keys(body.stored)) {
+      const stored: Record<string, unknown> = { ...body.stored };
+      delete stored[field];
+      expect(verifyAgentAdminMutationBody({ ...body, stored }, command).ok, field).toBe(false);
+    }
+    for (const bad of [{ originatorInstanceId: "" }, { originatorInstanceId: 1 }, { role: "admin" }, { updatedAt: "2026-01-01" }]) {
+      expect(verifyAgentAdminMutationBody({ ...body, stored: { ...body.stored, ...bad } }, command).ok).toBe(false);
+    }
     expect(verifyAgentAdminMutationBody({ ...body, inserted_hashes: ["agent-b"] }, command).ok).toBe(false);
     expect(verifyAgentAdminMutationBody({ ...body, skipped_hashes: ["agent-a"] }, command).ok).toBe(false);
     expect(verifyAgentAdminMutationBody({ ...body, effect: "updated" }, command).ok).toBe(false);
@@ -104,8 +136,8 @@ describe("the creation success shapes", () => {
       skipped_hashes: [],
       stored: {
         id: "agent-a", name: "agent-a", displayName: "agent-a", type: "agent", kind: "agent",
-        status: "active", admin: false, defaultTrustTier: "unverified", publicKey: "b".repeat(43),
-        createdAt: now, updatedAt: now,
+        status: "active", admin: false, defaultTrustTier: "unverified", publicKey: Buffer.alloc(32, 1).toString("base64url"),
+        createdAt: now, updatedAt: now, originatorInstanceId: null,
       },
     };
     expect(verifyAgentAdminMutationBody(body, command).ok).toBe(false);
@@ -124,7 +156,7 @@ describe("the creation success shapes", () => {
       stored: {
         id: "agent-a", name: "Agent A", displayName: "Agent A", kind: "agent", type: "agent",
         status: "active", publicKey: KEY, defaultTrustTier: "endorsed", role: "admin", admin: true,
-        runtime: null, createdAt: now, updatedAt: now,
+        runtime: null, createdAt: now, updatedAt: now, originatorInstanceId: null,
       },
     };
     expect(verifyAgentAdminMutationBody(created, command).ok).toBe(true);
@@ -140,25 +172,42 @@ describe("the creation success shapes", () => {
       },
     };
     expect(verifyAgentAdminMutationBody(writtenBack, command).ok).toBe(true);
+    for (const body of [writtenBack, created]) {
+      for (const field of Object.keys(body.stored)) {
+        const stored: Record<string, unknown> = { ...body.stored };
+        delete stored[field];
+        expect(verifyAgentAdminMutationBody({ ...body, stored }, command).ok, field).toBe(body === writtenBack && field === "runtime");
+        stored[field] = {};
+        expect(verifyAgentAdminMutationBody({ ...body, stored }, command).ok, field).toBe(false);
+      }
+    }
+    expect(verifyAgentAdminMutationBody(writtenBack, { ...command, runtime: "cli" }).ok).toBe(false);
+    for (const field of ["publicKey", "createdAt", "originatorInstanceId", "_syncedFrom", "_originatorInstanceId", "_syncedAt"]) {
+      const stored = { ...writtenBack.stored, [field]: null };
+      expect(verifyAgentAdminMutationBody({ ...writtenBack, stored }, command).ok, field).toBe(false);
+    }
+    expect(verifyAgentAdminMutationBody({ ...writtenBack, inserted_hashes: [] }, command).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...created, update_hashes: [] }, command).ok).toBe(false);
     expect(verifyAgentAdminMutationBody({ ...writtenBack, effect: "inserted" }, command).ok).toBe(false);
   });
 });
 
 describe("the refusals that prove no write, and the upgrade answer (R2, R5)", () => {
-  test("the three creation refusals are no-write for their verbs only", () => {
-    expect(isKnownNoWrite("insertAgent", 409, "bootstrap_roster_not_empty")).toBe(true);
-    expect(isKnownNoWrite("prepare", 409, "bootstrap_roster_not_empty")).toBe(true);
-    expect(isKnownNoWrite("addPrincipal", 409, "bootstrap_roster_not_empty")).toBe(false);
-    expect(isKnownNoWrite("insertAgent", 409, "agent_already_exists")).toBe(true);
-    expect(isKnownNoWrite("addPrincipal", 409, "originator_instance_immutable")).toBe(true);
-    expect(isKnownNoWrite("prepare", 409, "originator_instance_immutable")).toBe(false);
-  });
-
-  test("no 503 is a no-write answer for a creation command", () => {
-    for (const status of [503]) {
+  test("the no-write classifier scopes creation pairs by verb", () => {
+    for (const op of ["prepare", "insertAgent", "addPrincipal"] as const) {
+      for (const [status, code, expected] of [
+        [400, "invalid_agent_command", false], [400, "invalid_agent_id", false],
+        [401, "authentication required", true], [403, "forbidden", true],
+        [403, "surface_principal_dormant", op !== "insertAgent"], [403, "principal_policy_invalid", op !== "insertAgent"],
+        [409, "stored_row_changed", op !== "prepare"], [409, "bootstrap_roster_not_empty", op !== "addPrincipal"],
+        [409, "agent_already_exists", op === "insertAgent"], [409, "originator_instance_immutable", op === "addPrincipal"],
+      ] as const) {
+        expect(isKnownNoWrite(op, status, code)).toBe(expected);
+        expect(isKnownNoWrite(op, status + 1, code)).toBe(false);
+        expect(isKnownNoWrite(op, 503, code)).toBe(false);
+      }
       for (const code of ["agent_busy", "agent_lock_unavailable", "agent_write_unavailable", "principal_roster_unreadable", "write_outcome_unknown"]) {
-        expect(isKnownNoWrite("insertAgent", status, code)).toBe(false);
-        expect(isKnownNoWrite("addPrincipal", status, code)).toBe(false);
+        expect(isKnownNoWrite(op, 503, code)).toBe(false);
       }
     }
   });

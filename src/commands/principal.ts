@@ -33,7 +33,7 @@ import { defaultKeysDir,
 import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { resolveOpsUrl } from "../lib/mcp-enable.js";
 import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, readStoredAgentRow, resolveTargetInstanceId, type StoredAgentHomeRead } from "../lib/agent-home.js";
-import { addPrincipalViaAdminMutation, prepareAgentCreation, printCreationUnconfirmed, printServerUpgradeRequired } from "../lib/agent-creation.js";
+import { type RecoveryHint, recheckCommandFor, addPrincipalViaAdminMutation, prepareAgentCreation, printCreationUnconfirmed, printServerUpgradeRequired } from "../lib/agent-creation.js";
 import { redactUrl } from "./federation.js";
 import { proveLocalInstancePair } from "../lib/local-instance-pair.js";
 import {
@@ -122,27 +122,6 @@ function observedOf(result: AgentAdminMutationPostResult): string {
   }
   if (result.kind === "not_sent") return "refused before it was sent";
   return "malformed success response";
-}
-
-/** The instance a recovery command must address: the served origin, or the local ops port. */
-type RecoveryHint = { readonly remote: boolean; readonly target: string };
-
-/** One shell-safe argument for a printed command. */
-function shellArg(value: string): string {
-  return /^[A-Za-z0-9._:@/+-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-/**
- * The printed recheck command for the instance that answered. `--` separates
- * the positional id from the options, so an id beginning with `-` is not read
- * as an option. A remote target keeps the explicit-credential rule: the
- * password is a placeholder, never the value this process holds.
- */
-function recheckCommandFor(id: string, hint: RecoveryHint): string {
-  const flags = hint.remote
-    ? `--instance ${shellArg(hint.target)} --admin-pass '<password>'`
-    : `--ops-port ${hint.target}`;
-  return `flair principal recheck ${flags} -- ${shellArg(id)}`;
 }
 
 /**
@@ -475,9 +454,7 @@ export function register(program: Command): void {
     .option("--ops-port <port>", "Harper operations API port")
     .action(async (id: string, opts) => {
       // flair#2359 — the ONE shared agent-ID rule, before any key file is
-      // written or any insert is attempted. The upsert below writes the row
-      // through the operations API, so the Agent resource's own guard never
-      // runs on it.
+      // written or any insert is attempted.
       if (!isValidAgentId(id)) {
         console.error(`Error: ${invalidAgentIdMessage(id)}`);
         process.exit(1);
@@ -488,16 +465,8 @@ export function register(program: Command): void {
         console.error(`Error: ${invalidAgentKindMessage(opts.kind)}`);
         process.exit(1);
       }
-      // flair#2474 — pair the ops port and the HTTP port. `principal add` reads
-      // the stored home through the ops API and sends its guarded write-back to
-      // the Agent RESOURCE on the HTTP port; resolving the two INDEPENDENTLY
-      // would let `--ops-port` name one instance and `--port` another, so the
-      // home is read from the first and written to the second. A target the
-      // configured pair contradicts, or one with a single port named and no
-      // complete configured pair, is refused by name (`ambiguous_instance_target`)
-      // BEFORE any key file is written or any insert attempted. Two named ports
-      // that match neither side of the configured pair are used as given, without
-      // verification (see resolveAgentHomeTarget).
+      // Pair the ops preflight with the served mutation so a configured
+      // instance's home cannot be checked against a different instance (#2474).
       let target: { httpPort: number; opsPort: number };
       try {
         target = resolveAgentHomeTarget(opts);
@@ -536,22 +505,9 @@ export function register(program: Command): void {
       // behind. An unreadable read refuses too: no evidence is not "no row".
       const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
 
-      // flair#2433 / flair#2473 — the HOME ASSIGNMENT on a create is THIS
-      // instance's federation id, resolved through the one shared rule, and it
-      // rides on the `insert` itself — so a row created at write time carries it,
-      // even one deleted since this read. That assignment is CREATE-ONLY: an
-      // insert over a row that already exists is SKIPPED by Harper, so this insert
-      // does not replace a stored home (other fields of an existing row may still
-      // be updated by the write-back below). A row with a home that DIFFERS from
-      // this instance's is refused with `originator_instance_immutable` when this
-      // command's reads or the resource's reads see it; an insert the operations
-      // API reports neither inserted nor skipped is a failure, not a success. A
-      // failed read is UNREADABLE, not "no home", and refused.
+      // Refuse a known foreign home before generating a key. The server
+      // decides whether to stamp a home from the basis at write time.
       const opsUrl = `http://127.0.0.1:${opsPort}/`;
-      // The instance's HTTP port, where the Agent RESOURCE lives. The write-back
-      // goes to the resource (a guarded REST PATCH), not the raw ops API, so it
-      // runs in an owned transaction (flair#2473). `target` pairs this with the
-      // ops port above (flair#2474).
       const httpUrl = `http://127.0.0.1:${target.httpPort}/`;
       const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPort, adminUser, adminPass));
       const storedRow = await readStoredAgentRow({ opsUrl, authHeader: auth, id });
@@ -580,14 +536,17 @@ export function register(program: Command): void {
       const prepared = await prepareAgentCreation(creationTarget, id, "addPrincipal");
       if (prepared.kind === "upgrade_required") {
         printServerUpgradeRequired(httpUrl, "prepare");
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       if (prepared.kind === "refused") {
         console.error(`Error: the server refused to prepare principal '${id}' (HTTP ${prepared.status} ${prepared.code}); no key or row was written.`);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       if (prepared.kind !== "prepared" || prepared.mode !== null) {
-        printCreationUnconfirmed("the preparation read", id, httpUrl, "an unconfirmed answer");
+        printCreationUnconfirmed("the preparation read", id, creationTarget,
+          prepared.kind === "unconfirmed" ? prepared.observed : prepared.kind === "not_sent" ? "the request was not sent" : "unexpected mode");
         return;
       }
 
@@ -632,20 +591,21 @@ export function register(program: Command): void {
       if (created.kind === "refused") {
         const detail =
           created.code === "surface_principal_dormant" || created.code === "principal_policy_invalid"
-            ? `principal '${id}' has a stored kind that may not act`
+            ? `principal policy refused the request`
             : created.code === "originator_instance_immutable"
               ? `the stored row's home belongs to another instance`
               : `the server refused the write`;
         console.error(`Error: ${detail} (HTTP ${created.status} ${created.code}); no row was written.`);
         console.error(`   The key this run generated or reused stays at ${privPath}.`);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       if (created.kind !== "inserted" && created.kind !== "updated") {
         printCreationUnconfirmed(
           "the principal write",
           id,
-          httpUrl,
-          created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+          creationTarget,
+          created.kind === "unconfirmed" ? created.observed : "the request was not sent",
         );
         console.error(`   Private key: ${privPath}`);
         return;

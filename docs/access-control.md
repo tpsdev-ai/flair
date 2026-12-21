@@ -684,11 +684,18 @@ flair agent add bob-the-bot \
   --admin-pass-file ./target-admin-pass
 ```
 
-The password file must be mode `0600`. For an `https` target on port 443, the
-command sends the Agent record to the operations API on port 9925 of the <!-- docs-freshness-allow: hosted operations API port, not the data port -->
-same host; pass `--ops-target <url>` if yours is elsewhere. It writes a new key
-to `~/.flair/keys/bob-the-bot.key` (mode `0600`), or reuses the key already
-there, sends an `insert` for the Agent record, and prints, among other lines:
+Use an explicit admin password or a password file with mode `0600`.
+Remote creation requires the served HTTPS URL (`--target` or `FLAIR_TARGET`).
+The preliminary lookup uses the operations API on the same host, by default
+port 9925 for HTTPS on 443. <!-- docs-freshness-allow: hosted operations API port, not the data port -->
+`--ops-target` or `FLAIR_OPS_TARGET` can override that HTTPS endpoint.
+An operations URL alone is refused before lookup.
+
+After the lookup, `agent add` sends `prepare` to `POST /AgentAdminMutation`
+on the served URL. An untyped 404 or 405, or a 400 with
+`invalid_agent_command`, prompts an upgrade before key creation or mutation.
+After preparation it creates or reuses `~/.flair/keys/bob-the-bot.key`
+(mode `0600`) and sends `insertAgent` to the same resource. On success it prints
 
 ```
 ✅ Agent 'bob-the-bot' (bob-the-bot) registered (ops: <operations API URL>)
@@ -707,12 +714,8 @@ well as the Agent row. An adapter on another machine still loads the previous
 key until the new private key file is on that signing host. `FLAIR_KEY_PATH`
 only names a path on the host where the adapter runs. Point it at that
 local file when the key is not in the default location, then restart the
-adapter. A new id is inserted, then
-read back. The command prints the line above, and the public key on the
-following line, only when the stored public key matches the key generated or
-reused by this command. A skipped insert, a different stored key, or a row
-with no usable public key is an error. A row that exists without a usable
-public key is not reported as a missing row. Requests signed with a key that
+adapter. Registration requires a confirmed insert and a returned public key
+matching the local key. Requests signed with a key that
 does not match the stored one still get `invalid_signature` (below).
 
 Configure the stdio adapter (`@tpsdev-ai/flair-mcp`) on the bot's host with

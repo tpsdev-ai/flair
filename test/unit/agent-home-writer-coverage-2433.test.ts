@@ -42,8 +42,7 @@ test("files matching the ops-API Agent create pattern name shared home helpers",
   const files = agentCreateFiles("src");
   // The known creation paths must actually be detected — the enumeration is not
   // vacuous.
-  // flair#3489 slice 2b-i — `src/commands/principal.ts` no longer writes the
-  // Agent row through the ops API: its creation is one administrator command.
+  // flair#3489 slice 2b-i — `principal add` creates through the administrator command.
   for (const expected of [
     "src/cli.ts",
     "src/commands/mcp.ts",
@@ -72,19 +71,10 @@ test("the Agent resource and named raw creator files contain the shared delegate
  * flair#2474 — the writer-coverage test above sees only the file that carries
  * the ops-API create literal (cli.ts). A creation path that creates its Agent
  * row by CALLING the shared seed is invisible to it. This checks the source of
- * the THREE seed-based creation paths it names by file
- * (`src/commands/agent.ts`, `src/commands/init.ts`, `src/commands/import.ts`) by
- * TEXT: each must name an awaited STAMPING seed call (`seedAgentWithLocalHome`),
- * and must not name a call to the
- * home-less seed directly. The rows those paths create are asserted by
- * test/unit-isolated/agent-home-creation-paths-2474 (agent add, import), the
- * remote-init isolated test, and test/integration/agent-home-2433 (the seed
- * itself). The check is a text match over the RAW source, so it does NOT by
- * itself exclude a commented-out or otherwise unreachable `await
- * seedAgentWithLocalHome(` from satisfying it, and it says nothing about any
- * seed-based creation path NOT in that list.
+ * the three named callers for awaited creation calls. Raw source matches do not by
+ * themselves exclude commented-out or unreachable calls.
  */
-test("the named seed-based CLI Agent creation files contain awaited home-stamping seed calls", () => {
+test("the named CLI Agent creation files contain awaited creation calls", () => {
   const paths = ["src/commands/agent.ts", "src/commands/init.ts", "src/commands/import.ts"];
   // flair#3489 slice 2b-i — `flair agent add` creates through the server's
   // insert command, which stamps the home server-side; the other two still seed

@@ -12,7 +12,7 @@
  * The recheck and refusal cases run the built CLI against the second instance,
  * which serves the route: a fenced row, an unfenced row, a row without
  * `updatedAt`, and a non-admin caller. The stored-row cases compare the whole
- * Agent row and its numeric version, not selected fields.
+ * Agent row and its numeric version for recheck and non-admin refusals.
  *
  * This file runs in the regular integration shards; it makes no claim about
  * which Harper versions run it.
@@ -550,6 +550,10 @@ describe("refusals that prove no write on the real instance (B2)", () => {
   });
 
   for (const command of [
+    { label: "prepare", body: { op: "prepare", for: "agentAdd" } },
+    { label: "insert", body: { op: "insertAgent", mode: "ordinary", publicKey: "A".repeat(43) } },
+    { label: "add", body: { op: "addPrincipal", kind: "agent", admin: false, name: "Test",
+      defaultTrustTier: "unverified", runtime: null, publicKey: "A".repeat(43) } },
     { label: "status", body: { op: "status", status: "deactivated" } },
     { label: "promote", body: { op: "promote", defaultTrustTier: "endorsed" } },
   ] as const) {
@@ -615,14 +619,44 @@ async function routedRows(id: string): Promise<any[]> {
   return rows;
 }
 
-/**
- * A create takes the creation gate before the per-id lock, and the gate's waiter
- * budget is 200 attempts 10 ms apart. Holding one create past that budget makes
- * a second create answer `503 agent_busy` and write nothing, so a command that
- * only reads the roster and then inserts (the pre-slice behaviour) writes during
- * the hold instead. `agent_busy` is deliberately outside the CLI's proven-no-write
- * table, so the built CLI reports an unconfirmed outcome and exits 1.
- */
+for (const verb of ["agent", "principal"]) {
+  test(`${verb} add on a Harper without the route asks for an upgrade before publishing keys`, async () => {
+    const id = `upgrade-${verb}`;
+    const keys = newHome();
+    const result = await runCli([verb, "add", id, "--keys-dir", keys, ...pairedArgs(main())]);
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain("Upgrade the instance");
+    expect(existsSync(join(keys, id + ".key"))).toBe(false);
+    expect(existsSync(join(keys, id + ".pub"))).toBe(false);
+    expect(await storedAgentRows(id)).toEqual([]);
+  }, 120_000);
+
+  test(`${verb} add confirms the key stored by Harper`, async () => {
+    const h = routed();
+    const id = `created-${verb}`;
+    const keys = newHome();
+    const args = [verb, "add", id, "--keys-dir", keys, ...pairedArgs(h)];
+    const created = await runCli(verb === "principal" ? [...args, "--admin"] : args, h);
+    expect(created.code, created.stderr).toBe(0);
+    expect(created.stdout).toContain(verb === "agent" ? "registered" : `Principal '${id}' created`);
+    const [row] = await routedRows(id);
+    const key = nacl.sign.keyPair.fromSeed(readFileSync(join(keys, id + ".key")));
+    expect(row.publicKey).toBe(Buffer.from(key.publicKey).toString("base64url"));
+    expect(readFileSync(join(keys, id + ".pub"))).toEqual(Buffer.from(key.publicKey));
+    if (verb === "principal") {
+      expect(row.admin).toBe(true);
+      expect(row.runtime).toBeNull();
+      const updated = await runCli([...args, "--name", "Renamed"], h);
+      expect(updated.code, updated.stderr).toBe(0);
+      expect(updated.stdout).toContain(`Principal '${id}' updated`);
+      expect((await routedRows(id))[0]).toMatchObject({
+        name: "Renamed", publicKey: row.publicKey, createdAt: row.createdAt, originatorInstanceId: row.originatorInstanceId,
+      });
+    }
+  }, 200_000);
+}
+
+// Hold past the waiter budget to force agent_busy, an unconfirmed outcome.
 describe("a create held past the waiter budget is refused, not admitted (slice 2b-i)", () => {
   const GATE_POINT = "agent-admin-mutation-creation-after-roster";
   const KEY = "A".repeat(43);
@@ -661,6 +695,9 @@ describe("a create held past the waiter budget is refused, not admitted (slice 2
       const second = await runCli(["agent", "add", "agent-gate-b", ...pairedArgs(h)], h);
       expect(await routedRows("agent-gate-b"), "the refused create wrote no row").toEqual([]);
       expect(second.code, second.stderr.slice(0, 400)).toBe(1);
+      expect(second.stderr).toContain("could not confirm that the agent creation");
+      expect(second.stderr).toContain("HTTP 503 agent_busy");
+      expect(second.stderr).toContain(`flair principal recheck --ops-port ${new URL(h.opsURL).port} -- agent-gate-b`);
       expect(second.stdout, "the refused create prints no success line").not.toContain("registered");
       releasePoint(GATE_POINT);
       released = true;
@@ -710,6 +747,10 @@ describe("a create held past the waiter budget is refused, not admitted (slice 2
       const refused = await runCli(["principal", "add", id, ...pairedArgs(h)], h);
       expect(await routedRows(id), "the refused write-back left the whole row unchanged").toEqual([before]);
       expect(refused.code, refused.stderr.slice(0, 400)).toBe(1);
+      expect(refused.stderr).toContain("could not confirm that the principal write");
+      expect(refused.stderr).toContain("HTTP 503 agent_busy");
+      expect(refused.stderr).toContain(`flair principal recheck --ops-port ${new URL(h.opsURL).port} -- ${id}`);
+      expect(refused.stdout).not.toContain(`Principal '${id}'`);
       releasePoint("agent-key-register");
       released = true;
       const registered = await registration;

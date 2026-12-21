@@ -28,6 +28,7 @@
  * The caller decides what an untyped answer means; this module never retries
  * and never replays a mutation.
  */
+import { isValidAgentId } from "./agent-id-rule.js";
 import { adminPassSource } from "./auth-resolve.js";
 import { isDeepStrictEqual } from "node:util";
 import { fetchErrorLabel } from "../commands/federation.js";
@@ -70,7 +71,7 @@ export type AgentAdminMutationPostResult =
   | { readonly kind: "malformed_success"; readonly status: number };
 
 export interface PostAgentAdminMutationOptions {
-  /** The served origin the command is POSTed to, port preserved, no trailing slash. */
+  /** The served origin the command is POSTed to. */
   readonly httpUrl: string;
   /** The ops endpoint, for the credential guard's endpoint pair only. */
   readonly opsUrl: string;
@@ -253,6 +254,12 @@ export function verifyAgentAdminMutationBody(
 
   if (command.op === "recheck") return verifyRecheckBody(result, command);
   if (command.op === "prepare") return verifyPrepareAsMutationVerdict(result, command);
+  if (command.op === "insertAgent" || command.op === "addPrincipal") {
+    const ack = result.effect === "inserted" ? "inserted_hashes" : "update_hashes";
+    if (Object.keys(result).some((key) => key.endsWith("_hashes") && key !== ack && key !== "skipped_hashes")) {
+      return { ok: false, reason: "the response carries competing acknowledgements" };
+    }
+  }
   if (command.op === "insertAgent") return verifyInsertAgentBody(result, command);
   if (command.op === "addPrincipal") return verifyAddPrincipalBody(result, command);
 
@@ -297,6 +304,16 @@ function verifyPrepareAsMutationVerdict(
   return { ok: false, reason: verdict.reason };
 }
 
+function validCreationFields(row: Record<string, unknown>, principal: boolean): boolean {
+  const home = row.originatorInstanceId;
+  if (!Object.hasOwn(row, "originatorInstanceId") || !(home === null || isNonEmptyString(home))) return false;
+  if (!validTimestamp(row.createdAt) || row.updatedAt !== row.createdAt) return false;
+  const allowed = ["id", "name", "displayName", "type", "kind", "status", "admin", "defaultTrustTier",
+    "publicKey", "createdAt", "updatedAt", "originatorInstanceId", "__createdtime__", "__updatedtime__"];
+  if (principal) allowed.push("role", "runtime");
+  return Object.keys(row).every((key) => allowed.includes(key));
+}
+
 /** The `insertAgent` success shape: one inserted id, the whole seed row, exact values. */
 function verifyInsertAgentBody(
   result: Record<string, unknown>,
@@ -324,8 +341,8 @@ function verifyInsertAgentBody(
   if (row.admin !== false || row.defaultTrustTier !== "unverified") {
     return { ok: false, reason: "the stored row does not carry the seed defaults" };
   }
-  if (!validTimestamp(row.createdAt) || !validTimestamp(row.updatedAt)) {
-    return { ok: false, reason: "the stored row has no valid timestamp" };
+  if (!validCreationFields(row, false)) {
+    return { ok: false, reason: "invalid creation fields" };
   }
   return { ok: true, stored: row };
 }
@@ -369,8 +386,8 @@ function verifyAddPrincipalBody(
       return { ok: false, reason: "the stored row does not carry the requested trust tier" };
     }
     if (row.runtime !== command.runtime) return { ok: false, reason: "the stored row does not carry the requested runtime" };
-    if (!validTimestamp(row.createdAt) || !validTimestamp(row.updatedAt)) {
-      return { ok: false, reason: "the stored row has no valid timestamp" };
+    if (!validCreationFields(row, true)) {
+      return { ok: false, reason: "invalid creation fields" };
     }
     return { ok: true, stored: row };
   }
@@ -393,9 +410,13 @@ function verifyAddPrincipalBody(
       runtime: command.runtime,
     };
     for (const [field, value] of Object.entries(expected)) {
-      if (field in row && !isDeepStrictEqual(row[field], value)) {
+      if (field === "runtime" && value === null && !Object.hasOwn(row, field)) continue;
+      if (!Object.hasOwn(row, field) || !isDeepStrictEqual(row[field], value)) {
         return { ok: false, reason: `the stored row does not carry the requested ${field}` };
       }
+    }
+    if (Object.keys(row).some((field) => field !== "id" && field !== "updatedAt" && !Object.hasOwn(expected, field))) {
+      return { ok: false, reason: "unexpected write-back field" };
     }
     if (!validTimestamp(row.updatedAt)) return { ok: false, reason: "the stored row has no valid timestamp" };
     return { ok: true, stored: row };
@@ -422,10 +443,8 @@ function verifyStored(stored: unknown, command: AgentAdminMutationCommand): Agen
 }
 
 /**
- * The refusals that prove nothing was written: a closed (HTTP status, error
- * code, verbs) table. An entry stays here only while a server test asserts the
- * row is unchanged for it and every server site that emits it answers before
- * the command is staged. Upstream caller policy can answer further codes before
+ * The CLI's no-write classification by status, code and verb.
+ * Upstream caller policy can answer further codes before
  * command parsing; those are not listed here. `agent_busy`,
  * `agent_lookup_failed` and `agent_write_unavailable` are deliberately absent:
  * each has an emit site after a write was staged or committed, so they mean the
@@ -455,7 +474,7 @@ export const KNOWN_NO_WRITE: ReadonlyArray<{
   { status: 409, code: "originator_instance_immutable", verbs: ["addPrincipal"] },
 ];
 
-/** Whether this refusal pair, for this command, proves no write began. */
+/** Whether this refusal pair, for this command, is classified as no write. */
 export function isKnownNoWrite(
   op: AgentAdminMutationCommand["op"],
   status: number,
@@ -494,29 +513,19 @@ export function isServerRefusalCode(code: string): boolean {
   return SERVER_REFUSAL_CODES.includes(code);
 }
 
-/**
- * Why this `prepare` request is not one this CLI may send, or null when it is
- * the closed shape (R2: the CLI validates its OWN request before sending it, so
- * a 400 `invalid_agent_command` answer can only mean an old server).
- */
 export function prepareRequestProblem(command: unknown): string | null {
   if (command == null || typeof command !== "object" || Array.isArray(command)) return "the request is not an object";
   const body = command as Record<string, unknown>;
   if (Object.keys(body).sort().join(",") !== "for,id,op") return "the request is not the closed prepare shape";
   if (body.op !== "prepare") return "the request is not a prepare command";
-  if (typeof body.id !== "string" || body.id.length === 0) return "the request has no id";
+  if (typeof body.id !== "string" || !isValidAgentId(body.id)) return "the request has an invalid id";
   if (body.for !== "bootstrap" && body.for !== "agentAdd" && body.for !== "addPrincipal") {
     return "the request names an unimplemented purpose";
   }
   return null;
 }
 
-/**
- * Does this answer mean the server predates the command (R2)? A typed 400
- * `invalid_agent_command` for a request this CLI validated, and an untyped
- * 404/405, both do; neither enters {@link KNOWN_NO_WRITE} and neither falls
- * back to any other write path.
- */
+/** Upgrade classification for a locally validated preparation (R2), without a fallback write. */
 export function isServerUpgradeAnswer(result: AgentAdminMutationPostResult): boolean {
   if (result.kind === "typed_error" && result.status === 400 && result.code === "invalid_agent_command") return true;
   return result.kind === "untyped_status" && (result.status === 404 || result.status === 405);

@@ -614,6 +614,19 @@ describe("flair#3489 slice 2a — admission under the production authentication 
     expect((await storedAgentAt(prod(), "agent-s2a-anon")).status).toBe("active");
   }, 60_000);
 
+  test("unauthenticated creation commands leave the target absent", async () => {
+    const id = "agent-create-anon";
+    for (const command of [
+      { op: "prepare", for: "agentAdd" },
+      { op: "insertAgent", mode: "ordinary", publicKey: "A".repeat(43) },
+      { op: "addPrincipal", kind: "human", name: id, admin: false, runtime: null,
+        defaultTrustTier: "unverified", publicKey: "A".repeat(43) },
+    ]) {
+      expect(await postWith({}, { ...command, id })).toEqual({ status: 401, body: { error: "authentication required" } });
+      expect(await storedAgentRows(prod(), id)).toEqual([]);
+    }
+  }, 60_000);
+
   test("a Bearer token is refused 401", async () => {
     const response = await postWith({ Authorization: "Bearer not-a-flair-token" }, { op: "recheck", id: "agent-s2a-anon" });
     expect(response.status).toBe(401);
@@ -965,6 +978,63 @@ describe("flair#3489 R5 — an ordinary PATCH of the same id during a status com
     expect(a.body).toEqual({ error: "stored_row_changed" });
     expect((await storedAgent(id)).status, "the PATCH's status stands").toBe("active");
   }, 45_000);
+});
+
+describe("creation refusals under the Agent lock", () => {
+  const principal = { op: "addPrincipal", kind: "human", name: "New", admin: false,
+    runtime: null, defaultTrustTier: "endorsed", publicKey: "A".repeat(43) };
+  const insert = { op: "insertAgent", publicKey: principal.publicKey, mode: "ordinary" };
+
+  test("an existing fence blocks creates and write-back", async () => {
+    const id = "create-fenced";
+    expect((await run({ op: "mark", id })).marked).toBe(true);
+    try {
+      for (const command of [insert, { ...insert, mode: "bootstrap" }, principal]) {
+        expect(await mutate({ ...command, id })).toEqual({
+          status: 503, body: { error: "write_outcome_unknown", remedy: OUTCOME_REMEDY },
+        });
+        expect(await storedAgentRows(main(), id)).toEqual([]);
+        expect((await run({ op: "fence", id })).fenced).toBe(true);
+      }
+      await seedAgent(id, { kind: "agent", status: "active" });
+      const before = await storedAgent(id);
+      expect(await mutate({ ...principal, id })).toEqual({
+        status: 503, body: { error: "write_outcome_unknown", remedy: OUTCOME_REMEDY },
+      });
+      expect(await storedAgent(id)).toEqual(before);
+      expect((await run({ op: "fence", id })).fenced).toBe(true);
+    } finally {
+      await run({ op: "clear", id });
+    }
+  }, 60_000);
+
+  for (const [kind, error] of [["surface", "surface_principal_dormant"], ["service", "principal_policy_invalid"]]) {
+    test(`${kind} refusals preserve the row and version`, async () => {
+      const id = `admin-create-${kind}`;
+      await seedAgent(id, { kind });
+      const before = await storedAgent(id);
+      const version = (await run({ op: "row-version", id })).version;
+      expect(typeof version).toBe("number");
+      for (const command of [principal, { op: "prepare", for: "addPrincipal" }]) {
+        expect(await mutate({ ...command, id })).toEqual({ status: 403, body: { error } });
+        expect(await storedAgent(id)).toEqual(before);
+        expect((await run({ op: "row-version", id })).version).toBe(version);
+      }
+    }, 60_000);
+  }
+
+  test("duplicate id and foreign home conflicts preserve the row and version", async () => {
+    const id = "admin-create-foreign";
+    await seedAgent(id, { kind: "agent", originatorInstanceId: "foreign" });
+    const before = await storedAgent(id);
+    const version = (await run({ op: "row-version", id })).version;
+    expect(typeof version).toBe("number");
+    for (const [command, error] of [[insert, "agent_already_exists"], [principal, "originator_instance_immutable"]] as const) {
+      expect(await mutate({ ...command, id })).toEqual({ status: 409, body: { error } });
+      expect(await storedAgent(id)).toEqual(before);
+      expect((await run({ op: "row-version", id })).version).toBe(version);
+    }
+  }, 60_000);
 });
 
 describe("flair#3489 R4 — recheck on an absent id and a non-admin recheck", () => {

@@ -22,7 +22,7 @@ import { nodeBin } from "../helpers/node-runtime.js";
 import { bindCli, register } from "../../src/commands/principal.ts";
 import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
-import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+import { foreignLoopbackIo, simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 const EXIT = "__principal_exit__";
 const OPS_PORT = 21270;
@@ -50,7 +50,7 @@ async function runPrincipal(args: string[], answer: (call: Call) => Response) {
       calls.push(call);
       return answer(call);
     }) as typeof fetch;
-    bindCli({ resolveOpsPort: () => OPS_PORT } as any);
+    bindCli({ resolveOpsPort: () => OPS_PORT, resolveAgentHomeTarget: () => ({ httpPort: HTTP_PORT, opsPort: OPS_PORT }) } as any);
     const cmd = new Command();
     register(cmd);
     let exitCode: number | null = null;
@@ -135,16 +135,11 @@ describe("a missing principal (flair#2127)", () => {
   });
 });
 
-/**
- * The `flair principal add` regressions from before slice 2a, restored
- * unchanged: add still writes through the operations API, so its stub and its
- * spawned CLI are the ones those cases used.
- */
 const CHILD_DEADLINE_MS = 20_000;
 const CLI_PATH = join(import.meta.dirname ?? __dirname, "..", "..", "dist", "cli.js");
 
 interface Observed { operation: string; body: any }
-type Mode = "ok" | "missing" | "unreadable" | "envelope-empty" | "envelope-row" | "skip-insert-bad-reread";
+type Mode = "ok" | "missing" | "unreadable" | "envelope-empty" | "envelope-row";
 
 function runCli(args: string[], env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
@@ -174,7 +169,6 @@ async function startStub() {
   const seen: Observed[] = [];
   let mode: Mode = "ok";
   let readStatus = "deactivated";
-  let searchByIdReads = 0;
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
@@ -188,24 +182,6 @@ async function startStub() {
         res.writeHead(200);
         res.end(JSON.stringify({ update_hashes: [body.records[0].id], skipped_hashes: [] }));
         return;
-      }
-      if (mode === "skip-insert-bad-reread") {
-        if (body.operation === "sql") {
-          res.writeHead(200);
-          res.end("[]");
-          return;
-        }
-        if (body.operation === "search_by_id") {
-          searchByIdReads += 1;
-          res.writeHead(200);
-          res.end(searchByIdReads === 1 ? "[]" : '{"error":"read failed","results":[]}');
-          return;
-        }
-        if (body.operation === "insert") {
-          res.writeHead(200);
-          res.end(JSON.stringify({ inserted_hashes: [], skipped_hashes: [body.records[0].id] }));
-          return;
-        }
       }
       if (mode === "envelope-empty") {
         res.writeHead(200);
@@ -238,7 +214,7 @@ async function startStub() {
     server,
     seen,
     port,
-    setMode: (m: Mode) => { mode = m; searchByIdReads = 0; },
+    setMode: (m: Mode) => { mode = m; },
     setReadStatus: (s: string) => { readStatus = s; },
   };
 }
@@ -284,50 +260,27 @@ describe("principal add keeps its pre-existing read guards (flair#2127)", () => 
       expect(stub.seen.map((x) => x.operation)).not.toContain("update");
     }, 25_000);
   }
+});
 
+test("add: a foreign listener blocks preparation", async () => {
+  resetCommandInstanceGuards({ io: foreignLoopbackIo(), env: {} });
+  const result = await runPrincipal(statusArgs("add", "carol"), () => Response.json([]));
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain("the request was not sent");
+  expect(commandCalls(result.calls)).toEqual([]);
+});
 
-  test("add: a prepare answer that is not the closed shape refuses before any key or write", async () => {
-    stub.seen.length = 0;
-    stub.setMode("skip-insert-bad-reread");
-    const requests: string[] = [];
-    const listener = createServer((req: IncomingMessage, res: ServerResponse) => {
-      let raw = "";
-      req.on("data", (c) => (raw += c));
-      req.on("end", () => {
-        requests.push(`${req.method} ${req.url}`);
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ id: "carol" }));
-      });
-    });
-    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
-    const listenerAddress = listener.address();
-    const httpPort = typeof listenerAddress === "object" && listenerAddress ? listenerAddress.port : 0;
-    try {
-      const result = await runCli(
-        [
-          "principal", "add", "carol",
-          "--ops-port", String(stub.port),
-          "--port", String(httpPort),
-          "--admin-pass", "local-pass-2127",
-          "--admin-user", "admin",
-          "--keys-dir", join(scratch, "keys-skip"),
-        ],
-        { HOME: scratch },
-      );
-      expect(result.code).not.toBe(0);
-      // flair#3489 slice 2b-i — the create is one administrator command; this
-      // answer is not the closed prepare shape, so the command refuses with no
-      // key, no insert and no write-back.
-      expect(result.stderr).toContain("could not confirm that the preparation read");
-      // Either the destination guard refuses the pair before it leaves this
-      // process, or the answer is malformed: no write-back request follows
-      // either way.
-      expect(requests.every((line) => line === "POST /AgentAdminMutation")).toBe(true);
-      expect(stub.seen.map((x) => x.operation)).toEqual(["sql", "search_by_id"]);
-      expect(existsSync(join(scratch, "keys-skip", "carol.key"))).toBe(false);
-    } finally {
-      listener.closeAllConnections();
-      await new Promise<void>((resolve) => listener.close(() => resolve()));
-    }
-  }, 25_000);
+test("add: a malformed prepare answer refuses before key handling or mutation", async () => {
+  const keys = mkdtempSync(join(tmpdir(), "flair-2127-prepare-"));
+  try {
+    const result = await runPrincipal([...statusArgs("add", "carol"), "--keys-dir", keys], (call) =>
+      Response.json(call.url === POST_URL ? { id: "carol" } : []));
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("a malformed prepare answer");
+    expect(result.calls.map(({ body }) => body.operation ?? body.op)).toEqual(["sql", "search_by_id", "prepare"]);
+    expect(commandCalls(result.calls).map(({ body }) => body)).toEqual([{ op: "prepare", id: "carol", for: "addPrincipal" }]);
+    expect(readdirSync(keys)).toEqual([]);
+  } finally {
+    rmSync(keys, { recursive: true, force: true });
+  }
 });
