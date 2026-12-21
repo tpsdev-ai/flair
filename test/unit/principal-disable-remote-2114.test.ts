@@ -149,6 +149,30 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
     }
   }
 
+  for (const verb of ["enable", "disable", "recheck"]) {
+    for (const target of ["https://https://flair.example:19926", "http://http://flair.example:19926"]) {
+      test(`${verb}: a scheme word as the host in ${target} refuses before sending`, async () => {
+        const result = await invoke([verb, "alice", "--instance", target, "--admin-pass", "pass"], () =>
+          verb === "recheck"
+            ? Response.json({ op: "recheck", stored: { id: "alice" }, fence_cleared: false })
+            : okBody("alice", verb === "enable" ? "active" : "deactivated"));
+        expect(result.code).toBe(1);
+        expect(result.calls).toHaveLength(0);
+        expect(result.logs).toBe("");
+        expect(result.errors).toContain("invalid --instance target");
+        expect(result.errors).toContain("Pass http://host:port or https://host:port");
+      });
+    }
+    test(`${verb}: a well-formed instance URL still proceeds`, async () => {
+      const result = await invoke([verb, "alice", "--instance", REMOTE_INSTANCE, "--admin-pass", "target-pass-2114"], () =>
+        verb === "recheck"
+          ? Response.json({ op: "recheck", stored: { id: "alice" }, fence_cleared: false })
+          : okBody("alice", verb === "enable" ? "active" : "deactivated"));
+      expect(result.code).toBe(0);
+      expect(result.calls).toHaveLength(1);
+    });
+  }
+
   test("disable accepts a scheme-less host with or without a port", async () => {
     for (const target of [REMOTE_HOST, `${REMOTE_HOST}:19926`]) {
       const result = await invoke(["disable", "alice", "--instance", target, "--admin-pass", "pass"], () => okBody("alice", "deactivated"));
