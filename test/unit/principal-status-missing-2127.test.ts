@@ -9,8 +9,16 @@
  * (the pattern test/unit/principal-disable-remote-2114.test.ts uses) instead of
  * spawning a CLI against a stub that no listener proof could accept.
  */
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Command } from "commander";
+import { spawn } from "node:child_process";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { ensureCliBuild } from "../helpers/build-cli-once.js";
+import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
+import { nodeBin } from "../helpers/node-runtime.js";
 import { bindCli, register } from "../../src/commands/principal.ts";
 import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
@@ -23,7 +31,7 @@ const POST_URL = `http://127.0.0.1:${HTTP_PORT}/AgentAdminMutation`;
 
 interface Call { url: string; init: RequestInit; body: any }
 
-async function runCli(args: string[], answer: (call: Call) => Response) {
+async function runPrincipal(args: string[], answer: (call: Call) => Response) {
   const oldFetch = globalThis.fetch;
   const oldExit = process.exit;
   const oldExitCode = process.exitCode;
@@ -89,7 +97,7 @@ const commandCalls = (calls: Call[]) => calls.filter((call) => call.url === POST
 describe("a missing principal (flair#2127)", () => {
   for (const [verb, id] of [["disable", "alice"], ["enable", "bob"]] as const) {
     test(`${verb}: a missing id refuses by name and reports no success`, async () => {
-      const result = await runCli(statusArgs(verb, id), (call) =>
+      const result = await runPrincipal(statusArgs(verb, id), (call) =>
         call.url === POST_URL ? Response.json({ error: "agent_not_found" }, { status: 404 }) : pairAnswer(call));
       expect(result.exitCode).toBe(1);
       expect(result.stderr).toContain(`no principal ${id}`);
@@ -99,7 +107,7 @@ describe("a missing principal (flair#2127)", () => {
   }
 
   test("an existing principal prints the stored status", async () => {
-    const result = await runCli(statusArgs("disable", "alice"), (call) =>
+    const result = await runPrincipal(statusArgs("disable", "alice"), (call) =>
       call.url === POST_URL
         ? Response.json({ op: "status", update_hashes: ["alice"], skipped_hashes: [], stored: { id: "alice", status: "deactivated", updatedAt: "2026-12-20T12:00:00.000Z" } })
         : pairAnswer(call));
@@ -110,7 +118,7 @@ describe("a missing principal (flair#2127)", () => {
   });
 
   test("an unusable answer is never reported as a missing principal", async () => {
-    const result = await runCli(statusArgs("disable", "alice"), (call) =>
+    const result = await runPrincipal(statusArgs("disable", "alice"), (call) =>
       call.url === POST_URL ? Response.json({ error: "agent_lookup_failed" }, { status: 503 }) : pairAnswer(call));
     expect(result.exitCode).toBe(1);
     expect(result.stderr).not.toContain("no principal");
@@ -118,11 +126,201 @@ describe("a missing principal (flair#2127)", () => {
   });
 
   test("promote: an absent target refuses by name and reports no success", async () => {
-    const result = await runCli(promoteArgs("carol"), (call) =>
+    const result = await runPrincipal(promoteArgs("carol"), (call) =>
       call.url === POST_URL ? Response.json({ error: "agent_not_found" }, { status: 404 }) : pairAnswer(call));
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("no principal carol");
     expect(result.stdout).not.toContain("trust tier set");
     expect(commandCalls(result.calls)).toHaveLength(1);
   });
+});
+
+/**
+ * The `flair principal add` regressions from before slice 2a, restored
+ * unchanged: add still writes through the operations API, so its stub and its
+ * spawned CLI are the ones those cases used.
+ */
+const CHILD_DEADLINE_MS = 20_000;
+const CLI_PATH = join(import.meta.dirname ?? __dirname, "..", "..", "dist", "cli.js");
+
+interface Observed { operation: string; body: any }
+type Mode = "ok" | "missing" | "unreadable" | "envelope-empty" | "envelope-row" | "skip-insert-bad-reread";
+
+function runCli(args: string[], env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
+    const childEnv = { ...process.env, FLAIR_AGENT_ID: "", FLAIR_URL: "", FLAIR_OPS_PORT: "", FLAIR_TARGET: "", FLAIR_OPS_TARGET: "", ...env };
+    const child = spawn(nodeBin({ env: childEnv, cwd: env.HOME }), [CLI_PATH, ...args], {
+      cwd: env.HOME,
+      env: childEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 20_000,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("close", (code, signal) => {
+      if (signal !== null) {
+        reject(new Error(childOverranDeadline("flair CLI", cliLeg(args), CHILD_DEADLINE_MS, { status: code, signal, elapsedMs: Date.now() - startedAt, stdout, stderr })));
+        return;
+      }
+      resolve({ stdout, stderr, code });
+    });
+  });
+}
+
+async function startStub() {
+  const seen: Observed[] = [];
+  let mode: Mode = "ok";
+  let readStatus = "deactivated";
+  let searchByIdReads = 0;
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const body = JSON.parse(raw);
+      seen.push({ operation: body.operation, body });
+      res.setHeader("Content-Type", "application/json");
+      if (body.operation === "update") {
+        // Harper answers an update for an id with no row; the guard must not
+        // depend on this being false.
+        res.writeHead(200);
+        res.end(JSON.stringify({ update_hashes: [body.records[0].id], skipped_hashes: [] }));
+        return;
+      }
+      if (mode === "skip-insert-bad-reread") {
+        if (body.operation === "sql") {
+          res.writeHead(200);
+          res.end("[]");
+          return;
+        }
+        if (body.operation === "search_by_id") {
+          searchByIdReads += 1;
+          res.writeHead(200);
+          res.end(searchByIdReads === 1 ? "[]" : '{"error":"read failed","results":[]}');
+          return;
+        }
+        if (body.operation === "insert") {
+          res.writeHead(200);
+          res.end(JSON.stringify({ inserted_hashes: [], skipped_hashes: [body.records[0].id] }));
+          return;
+        }
+      }
+      if (mode === "envelope-empty") {
+        res.writeHead(200);
+        res.end('{"error":"read failed","results":[]}');
+        return;
+      }
+      if (mode === "envelope-row") {
+        res.writeHead(200);
+        res.end(JSON.stringify({ error: "read failed", results: [{ id: "carol", kind: "agent" }] }));
+        return;
+      }
+      if (mode === "missing") {
+        res.writeHead(200);
+        res.end("[]");
+        return;
+      }
+      if (mode === "unreadable") {
+        res.writeHead(200);
+        res.end('{"error":"secret-response-token"}');
+        return;
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify([{ id: body.search_value, status: readStatus }]));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  return {
+    server,
+    seen,
+    port,
+    setMode: (m: Mode) => { mode = m; searchByIdReads = 0; },
+    setReadStatus: (s: string) => { readStatus = s; },
+  };
+}
+
+let stub: Awaited<ReturnType<typeof startStub>>;
+let scratch: string;
+
+describe("principal add keeps its pre-existing read guards (flair#2127)", () => {
+  beforeAll(async () => {
+    ensureCliBuild();
+    scratch = mkdtempSync(join(tmpdir(), "flair-2127-home-"));
+    stub = await startStub();
+  }, 120_000);
+  afterAll(async () => {
+    stub.server.closeAllConnections();
+    await new Promise<void>((resolve) => stub.server.close(() => resolve()));
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  for (const [label, mode] of [
+    ["an error envelope with an empty results array", "envelope-empty"],
+    ["an error envelope with a matching row", "envelope-row"],
+  ] as const) {
+    test(`add: ${label} refuses before a key or row is written`, async () => {
+      stub.seen.length = 0;
+      stub.setMode(mode);
+      const keysDir = join(scratch, `keys-${mode}`);
+      const result = await runCli(
+        [
+          "principal", "add", "carol",
+          "--ops-port", String(stub.port),
+          "--port", "2",
+          "--admin-pass", "local-pass-2127",
+          "--admin-user", "admin",
+          "--keys-dir", keysDir,
+        ],
+        { HOME: scratch },
+      );
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain("could not read agent 'carol'");
+      expect(existsSync(keysDir) ? readdirSync(keysDir).filter((name) => name.startsWith("carol")) : []).toEqual([]);
+      expect(stub.seen.map((x) => x.operation)).not.toContain("insert");
+      expect(stub.seen.map((x) => x.operation)).not.toContain("update");
+    }, 25_000);
+  }
+
+
+  test("add: a skipped insert whose re-read is an error envelope refuses before any write-back", async () => {
+    stub.seen.length = 0;
+    stub.setMode("skip-insert-bad-reread");
+    const patches: string[] = [];
+    const listener = createServer((req: IncomingMessage, res: ServerResponse) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        patches.push(`${req.method} ${req.url}`);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: "carol" }));
+      });
+    });
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const listenerAddress = listener.address();
+    const httpPort = typeof listenerAddress === "object" && listenerAddress ? listenerAddress.port : 0;
+    try {
+      const result = await runCli(
+        [
+          "principal", "add", "carol",
+          "--ops-port", String(stub.port),
+          "--port", String(httpPort),
+          "--admin-pass", "local-pass-2127",
+          "--admin-user", "admin",
+          "--keys-dir", join(scratch, "keys-skip"),
+        ],
+        { HOME: scratch },
+      );
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain("could not read agent 'carol'");
+      expect(patches).toEqual([]);
+      expect(stub.seen.map((x) => x.operation)).toEqual(["sql", "search_by_id", "insert", "search_by_id"]);
+    } finally {
+      listener.closeAllConnections();
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    }
+  }, 25_000);
 });

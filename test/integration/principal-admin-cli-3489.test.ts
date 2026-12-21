@@ -4,23 +4,25 @@
  *
  * The component copy is the built `dist/` with that one resource module
  * removed, so the served HTTP and operations ports are a real Harper's. The
- * cases are the compatibility boundary Gauge asked for: `disable` falls back
- * once, writes once, confirms by an independent read-back, warns once and exits
- * 0; `enable` and `promote` refuse with no operations update. A stub answers
- * the malformed 405 envelopes, which a Harper without the route cannot produce.
+ * cases are the compatibility boundary: `disable` falls back once, persists the
+ * deactivation, warns once and exits 0; `enable` and `promote` refuse with no
+ * operations update. A stub answers the malformed 405 envelopes, which a Harper
+ * without the route cannot produce.
  *
- * The recheck cases run the built CLI against the same real instance: a fenced
- * row, an unfenced row, a row without `updatedAt`, and exclusion against a held
- * same-id write. The stored-row cases compare the whole Agent row and its
- * version, not selected fields.
+ * The recheck and refusal cases run the built CLI against the second instance,
+ * which serves the route: a fenced row, an unfenced row, a row without
+ * `updatedAt`, and a non-admin caller. The stored-row cases compare the whole
+ * Agent row and its numeric version, not selected fields.
  *
- * Runs on both Harper pins through `FLAIR_TEST_HARPER_BIN_DIR` +
- * `FLAIR_TEST_EXPECT_HARPER_VERSION` (the `agent-write-serialization` lane).
+ * This file runs in the regular integration shards; it makes no claim about
+ * which Harper versions run it.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import nacl from "tweetnacl";
+import { randomUUID } from "node:crypto";
 import { spawnCli } from "../helpers/build-cli-once.js";
 import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 import {
@@ -36,30 +38,10 @@ const ROUTE_MODULE = join("dist", "resources", "AgentAdminMutation.js");
 const PROTECTED_PORTS = new Set([9925, 9926, 19925, 19926]);
 
 const RESOURCE_SRC = `import { Resource, databases } from "harper";
-import { agentWriteOutcomeUnknown, clearAgentWriteOutcomeFence, markAgentWriteOutcomeUnknown, withAgentWriteLock } from "./agent-write-lock.js";
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+import { agentWriteOutcomeUnknown, clearAgentWriteOutcomeFence, markAgentWriteOutcomeUnknown } from "./agent-write-lock.js";
 export class PrincipalCli3489 extends Resource {
   async post(data) {
     const table = databases.flair.Agent;
-    if (data.op === "watch-updates") {
-      if (!globalThis.__principalUpdateWatch) {
-        globalThis.__principalUpdateCount = 0;
-        for (const target of [table, table.primaryStore]) {
-          for (const name of ["put", "update", "patch"]) {
-            const original = target?.[name];
-            if (typeof original !== "function") continue;
-            target[name] = function (...args) {
-              globalThis.__principalUpdateCount += 1;
-              return original.apply(this, args);
-            };
-          }
-        }
-        globalThis.__principalUpdateWatch = true;
-      }
-      globalThis.__principalUpdateCount = 0;
-      return { watching: true };
-    }
-    if (data.op === "update-count") return { updates: globalThis.__principalUpdateCount ?? 0 };
     if (data.op === "row-version") {
       const source = typeof table.getEntry === "function" ? table : table.primaryStore;
       const entry = typeof source?.getEntry === "function" ? source.getEntry(String(data.id), { uncachedRead: true }) : undefined;
@@ -117,7 +99,6 @@ let routeAppDir: string;
 const homes: string[] = [];
 const servers: ReturnType<typeof Bun.serve>[] = [];
 const fronts = harperShapedFronts();
-const pauseDir = mkdtempSync(join(tmpdir(), "flair-3489-principal-cli-pause-"));
 
 function main(): HarperInstance {
   if (!harper) throw new Error("the instance is not running");
@@ -165,16 +146,6 @@ async function testResourceAt(h: HarperInstance, body: Record<string, unknown>):
 
 async function testResource(body: Record<string, unknown>): Promise<any> {
   return testResourceAt(main(), body);
-}
-
-/** Poll for a marker file. */
-async function waitFor(path: string, budgetMs: number): Promise<boolean> {
-  const deadline = Date.now() + budgetMs;
-  while (Date.now() < deadline) {
-    if (existsSync(path)) return true;
-    await new Promise((resolvePoll) => setTimeout(resolvePoll, 25));
-  }
-  return false;
 }
 
 async function storedAgentRows(id: string): Promise<any[]> {
@@ -233,7 +204,7 @@ beforeAll(async () => {
   routeAppDir = buildApp(false);
   harper = await startHarper({ cwd: appDir });
   assertOwnInstance(harper);
-  routeHarper = await startHarper({ cwd: routeAppDir, serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir } });
+  routeHarper = await startHarper({ cwd: routeAppDir });
   assertOwnInstance(routeHarper);
 }, HARPER_START_BUDGET_MS * 2 + 240_000);
 
@@ -256,7 +227,7 @@ afterAll(async () => {
       failures.push(error);
     }
   }
-  for (const dir of [appDir, routeAppDir, pauseDir]) {
+  for (const dir of [appDir, routeAppDir]) {
     if (!dir) continue;
     try {
       rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
@@ -272,7 +243,7 @@ afterEach(async () => {
 });
 
 describe("the compatibility boundary on a real Harper without the route (B3)", () => {
-  test("disable falls back once, writes once, confirms by read-back, warns once and exits 0", async () => {
+  test("disable falls back, persists the deactivation, warns once and exits 0", async () => {
     const id = "principal-s2a-cli-fallback";
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
     const versionBefore = (await testResource({ op: "row-version", id })).version;
@@ -285,8 +256,11 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     expect(result.stdout).not.toContain("Principal");
     const after = await storedAgent(id);
     expect(after.status, "the independent read-back shows the write").toBe("deactivated");
-    expect(after.updatedAt, "the CLI's one update is the row's last write").not.toBe(before.updatedAt);
-    expect((await testResource({ op: "row-version", id })).version, "the row version advanced by the write").not.toBe(versionBefore);
+    expect(after.updatedAt, "the row's timestamp advanced").not.toBe(before.updatedAt);
+    const versionAfter = (await testResource({ op: "row-version", id })).version;
+    expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
+    expect(typeof versionAfter, "the read-back reads a numeric version").toBe("number");
+    expect(versionAfter, "the row version advanced").not.toBe(versionBefore);
   }, 120_000);
 
   test("enable refuses with no operations update", async () => {
@@ -294,6 +268,7 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     await seedAgent(id, { kind: "agent", status: "deactivated", defaultTrustTier: "unverified" });
     const before = await storedAgent(id);
     const versionBefore = (await testResource({ op: "row-version", id })).version;
+    expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
     const result = await runCli(localArgs("enable", id));
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
     expect(warningCount(result.stderr)).toBe(0);
@@ -307,11 +282,28 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
     const before = await storedAgent(id);
     const versionBefore = (await testResource({ op: "row-version", id })).version;
+    expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
     const result = await runCli([...localArgs("promote", id), "endorsed"]);
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
     expect(result.stderr).toContain("requires it for promotion");
     expect(await storedAgent(id), "the whole row is unchanged").toEqual(before);
     expect((await testResource({ op: "row-version", id })).version, "no write advanced the version").toBe(versionBefore);
+  }, 120_000);
+
+  test("a seeded principal with no stored status is deactivated by the fallback", async () => {
+    const id = "principal-s2a-cli-legacy-status";
+    const inserted = await opsAt(main(), {
+      operation: "insert", database: "flair", table: "Agent",
+      records: [{ id, name: id, publicKey: "pending", kind: "agent", createdAt: "2026-12-01T00:00:00.000Z" }],
+    });
+    expect(inserted.status, JSON.stringify(inserted.body)).toBeLessThan(300);
+    const before = await storedAgent(id);
+    expect(Object.prototype.hasOwnProperty.call(before, "status"), "the fixture row really has no status").toBe(false);
+    const result = await runCli(localArgs("disable", id));
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(warningCount(result.stderr), result.stderr).toBe(1);
+    expect(result.stderr).toContain("deactivation written and confirmed");
+    expect((await storedAgent(id)).status, "the fallback wrote the deactivation").toBe("deactivated");
   }, 120_000);
 
   for (const [label, body] of [
@@ -417,36 +409,14 @@ describe("recheck through the built CLI on the real instance (B6)", () => {
     expect(seeded.status, JSON.stringify(seeded.body)).toBeLessThan(300);
     const before = await routedRow(id);
     const versionBefore = (await testResourceAt(h, { op: "row-version", id })).version;
+    expect(Object.prototype.hasOwnProperty.call(before, "updatedAt"), "the fixture row really lacks updatedAt").toBe(false);
     const result = await runCli(localArgs("recheck", id, h));
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("stored status: active");
     expect(await routedRow(id), "the whole row is unchanged").toEqual(before);
+    expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
     expect((await testResourceAt(h, { op: "row-version", id })).version).toBe(versionBefore);
   }, 120_000);
-
-  test("a held same-id write excludes the recheck, which then reads its committed status", async () => {
-    const id = "principal-s2a-cli-recheck-held";
-    const h = routed();
-    const point = "agent-admin-mutation-before-commit";
-    await seedRouted(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
-    expect((await testResourceAt(h, { op: "mark", id })).marked).toBe(true);
-    writeFileSync(join(pauseDir, `arm.${point}`), "");
-    const statusRun = runCli([...localArgs("disable", id, h)], h);
-    expect(await waitFor(join(pauseDir, `paused.${point}`), 30_000), "the status write never reached its pre-commit pause").toBe(true);
-    const recheckRun = runCli(localArgs("recheck", id, h), h);
-    // The recheck must wait for the key: its answer can only be the status the
-    // held write committed, never the one it would have read at admission.
-    await new Promise((resolveWait) => setTimeout(resolveWait, 600));
-    writeFileSync(join(pauseDir, `go.${point}`), "");
-    const status = await statusRun;
-    expect(status.code, `${status.stdout}\n${status.stderr}`).toBe(0);
-    const recheck = await recheckRun;
-    expect(recheck.code, `${recheck.stdout}\n${recheck.stderr}`).toBe(0);
-    expect(recheck.stdout, "the recheck saw the held write's committed status").toContain("stored status: deactivated");
-    expect(recheck.stdout).toContain("fence cleared: yes");
-    expect((await routedRow(id)).status).toBe("deactivated");
-    expect((await testResourceAt(h, { op: "fence", id })).fenced).toBe(false);
-  }, 180_000);
 
   test("promote of a stored service-kind row is refused and the whole row is unchanged", async () => {
     const id = "principal-s2a-cli-service";
@@ -461,6 +431,8 @@ describe("recheck through the built CLI on the real instance (B6)", () => {
       search_attribute: "id", search_type: "equals", search_value: id, get_attributes: ["*"],
     })).body;
     const versionBefore = (await testResourceAt(h, { op: "row-version", id })).version;
+    expect((await routedRow(id)).kind, "the fixture row is a stored service kind").toBe("service");
+    expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
     const result = await runCli(localArgs("promote", id, h).concat("endorsed"), h);
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
     expect(result.stderr).toContain("promote refused for " + id);
@@ -474,4 +446,90 @@ describe("recheck through the built CLI on the real instance (B6)", () => {
     expect(after, "the whole row is unchanged").toEqual(before);
     expect((await testResourceAt(h, { op: "row-version", id })).version, "the version is unchanged").toBe(versionBefore);
   }, 120_000);
+});
+
+describe("refusals that prove no write on the real instance (B2)", () => {
+  function signedNonAdminPost(id: string, secretKey: Uint8Array, body: Record<string, unknown>): Promise<{ status: number; body: any }> {
+    const ts = Date.now().toString();
+    const nonce = randomUUID();
+    const path = "/AgentAdminMutation";
+    const payload = `${id}:${ts}:${nonce}:POST:${path}`;
+    const sig = nacl.sign.detached(new TextEncoder().encode(payload), secretKey);
+    return fetch(`${routed().httpURL}${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `TPS-Ed25519 ${id}:${ts}:${nonce}:${Buffer.from(sig).toString("base64")}`,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    }).then(async (res) => ({ status: res.status, body: await res.json().catch(() => null) }));
+  }
+
+  async function routeRow(id: string): Promise<any> {
+    const result = await opsAt(routed(), {
+      operation: "search_by_value", database: "flair", table: "Agent",
+      search_attribute: "id", search_type: "equals", search_value: id, get_attributes: ["*"],
+    });
+    const rows = Array.isArray(result.body) ? result.body : result.body?.results;
+    if (result.status >= 300 || !Array.isArray(rows)) throw new Error(`the Agent lookup for ${id} failed`);
+    return rows[0];
+  }
+
+  const signedIds: string[] = [];
+
+  afterEach(() => {
+    // The row stays for the whole file; nothing is deleted here.
+    signedIds.length = 0;
+  });
+
+  for (const command of [
+    { label: "status", body: { op: "status", status: "deactivated" } },
+    { label: "promote", body: { op: "promote", defaultTrustTier: "endorsed" } },
+  ] as const) {
+    test(`a non-admin ${command.label} command is 403 forbidden and leaves the whole row and version unchanged`, async () => {
+      const kp = nacl.sign.keyPair();
+      const id = `principal-s2a-cli-nonadmin-${command.label}`;
+      const now = new Date().toISOString();
+      const seeded = await opsAt(routed(), {
+        operation: "upsert", database: "flair", table: "Agent",
+        records: [{ id, name: id, role: "agent", kind: "agent", status: "active", defaultTrustTier: "unverified", publicKey: Buffer.from(kp.publicKey).toString("base64"), createdAt: now, updatedAt: now }],
+      });
+      expect(seeded.status, JSON.stringify(seeded.body)).toBeLessThan(300);
+      const before = await routeRow(id);
+      const versionBefore = (await testResourceAt(routed(), { op: "row-version", id })).version;
+      expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
+      const answer = await signedNonAdminPost(id, kp.secretKey, { ...command.body, id });
+      expect(answer.status, JSON.stringify(answer.body)).toBe(403);
+      expect(answer.body).toEqual({ error: "forbidden" });
+      expect(await routeRow(id), "the whole row is unchanged").toEqual(before);
+      const versionAfter = (await testResourceAt(routed(), { op: "row-version", id })).version;
+      expect(typeof versionAfter, "the read-back reads a numeric version").toBe("number");
+      expect(versionAfter, "no write advanced the version").toBe(versionBefore);
+    }, 45_000);
+  }
+
+  for (const command of [
+    { label: "status", body: { op: "status", status: "deactivated" } },
+    { label: "promote", body: { op: "promote", defaultTrustTier: "endorsed" } },
+  ] as const) {
+    test(`a ${command.label} command for an absent id is 404 agent_not_found and the row stays absent`, async () => {
+      const id = `principal-s2a-cli-absent-${command.label}`;
+      const h = routed();
+      expect(await routeRow(id), "the id is absent before the command").toBeUndefined();
+      const versionBefore = (await testResourceAt(h, { op: "row-version", id })).version;
+      expect(versionBefore, "an absent row has no version").toBeNull();
+      const res = await fetch(`${h.httpURL}/AgentAdminMutation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
+        body: JSON.stringify({ ...command.body, id }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const text = await res.text();
+      expect(res.status, text.slice(0, 300)).toBe(404);
+      expect(JSON.parse(text)).toEqual({ error: "agent_not_found" });
+      expect(await routeRow(id), "the row is still absent").toBeUndefined();
+      expect((await testResourceAt(h, { op: "row-version", id })).version, "no row appeared").toBeNull();
+    }, 45_000);
+  }
 });

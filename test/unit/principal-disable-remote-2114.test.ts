@@ -262,6 +262,15 @@ describe("disable's one-time fallback for a server without the route (R3, B4, B1
     expect(result.calls).toHaveLength(4);
   });
 
+  test("a scheme-less target whose query is a URL with userinfo is refused before any request", async () => {
+    const result = await invoke(["disable", "alice", "--instance", `user:pass@${REMOTE_HOST}:19926/?next=http://user:other@elsewhere.example/`, "--admin-pass", "other"], legacyAnswer());
+    expect(result.exited).toBe(true);
+    expect(result.errors).toContain("invalid --instance target");
+    expect(result.errors).not.toContain("other@");
+    expect(result.errors).not.toContain("elsewhere.example");
+    expect(result.calls).toHaveLength(0);
+  });
+
   test("a scheme-less target with userinfo is refused before any request", async () => {
     const result = await invoke(["disable", "alice", "--instance", `user:pass@${REMOTE_HOST}:19926/?token=topsecret`, "--admin-pass", "other"], legacyAnswer());
     expect(result.exited).toBe(true);
@@ -344,6 +353,91 @@ describe("disable's one-time fallback for a server without the route (R3, B4, B1
       expect(result.logs).not.toContain("Principal");
     });
   }
+
+  for (const [label, before] of [
+    ["an omitted stored status", () => Response.json([{ id: "alice" }])],
+    ["an explicit null stored status", () => Response.json([{ id: "alice", status: null }])],
+  ] as const) {
+    test(`a legacy row with ${label} is deactivated by the fallback`, async () => {
+      let reads = 0;
+      const result = await invoke(remoteArgs("disable"), (call) => {
+        if (call.url === REMOTE_POST) return UNTYPED_404();
+        if (call.body.operation === "update") return Response.json({ update_hashes: ["alice"], skipped_hashes: [] });
+        reads++;
+        return reads === 1 ? before() : Response.json([{ id: "alice", status: "deactivated" }]);
+      });
+      expect(result.code, result.errors).toBe(0);
+      expect(warningCount(result.errors)).toBe(1);
+      expect(result.calls.slice(1).map((call) => call.body.operation)).toEqual(["search_by_value", "update", "search_by_value"]);
+      expect(result.calls[2].body.records[0]).toMatchObject({ id: "alice", status: "deactivated" });
+    });
+  }
+
+  for (const [label, preRead] of [
+    ["a malformed stored status", () => Response.json([{ id: "alice", status: 7 }])],
+    ["an unrecognized stored status", () => Response.json([{ id: "alice", status: "pending" }])],
+  ] as const) {
+    test(`${label} is fail-closed: one warning and no update`, async () => {
+      const result = await invoke(remoteArgs("disable"), (call) =>
+        call.url === REMOTE_POST ? UNTYPED_404() : preRead());
+      expect(result.code).toBe(1);
+      expect(warningCount(result.errors)).toBe(1);
+      expect(result.calls.slice(1).map((call) => call.body.operation)).toEqual(["search_by_value"]);
+    });
+  }
+
+  test("a pre-read transport failure warns once and writes nothing", async () => {
+    const result = await invoke(remoteArgs("disable"), (call) => {
+      if (call.url === REMOTE_POST) return UNTYPED_404();
+      throw Object.assign(new Error("boom"), { cause: { code: "ECONNREFUSED" } });
+    });
+    expect(result.code).toBe(1);
+    expect(warningCount(result.errors)).toBe(1);
+    expect(result.calls.map((call) => call.url)).toEqual([REMOTE_POST, REMOTE_OPS]);
+    expect(result.calls.some((call) => call.body.operation === "update")).toBe(false);
+  });
+
+  for (const [label, update] of [
+    ["an error-free 500 whose body is a valid acknowledgement", () => new Response(JSON.stringify({ update_hashes: ["alice"], skipped_hashes: [] }), { status: 500 })],
+    ["an acknowledgement of this id that is also skipped", () => Response.json({ update_hashes: ["alice"], skipped_hashes: ["alice"] })],
+    ["an extra acknowledged id", () => Response.json({ update_hashes: ["alice", "bob"], skipped_hashes: [] })],
+    ["a nested acknowledged id", () => Response.json({ update_hashes: [["alice"]], skipped_hashes: [] })],
+    ["a null error beside a valid acknowledgement", () => Response.json({ update_hashes: ["alice"], skipped_hashes: [], error: null })],
+  ] as const) {
+    test(`${label} is not a confirmation: one warning and no read-back`, async () => {
+      let reads = 0;
+      const result = await invoke(remoteArgs("disable"), (call) => {
+        if (call.url === REMOTE_POST) return UNTYPED_404();
+        if (call.body.operation === "update") return update();
+        reads++;
+        return Response.json([{ id: "alice", status: "active" }]);
+      });
+      expect(result.code).toBe(1);
+      expect(warningCount(result.errors), result.errors).toBe(1);
+      expect(result.errors).toContain(warnLine(404, "write attempted, not confirmed"));
+      expect(result.calls.slice(1).map((call) => call.body.operation)).toEqual(["search_by_value", "update"]);
+    });
+  }
+
+  test("an acknowledgement element whose string conversion throws is a refusal, not an exception", async () => {
+    let reads = 0;
+    const result = await invoke(remoteArgs("disable"), (call) => {
+      if (call.url === REMOTE_POST) return UNTYPED_404();
+      if (call.body.operation === "update") {
+        return {
+          status: 200,
+          json: async () => ({ update_hashes: [Object.create(null)], skipped_hashes: [] }),
+        } as unknown as Response;
+      }
+      reads++;
+      return Response.json([{ id: "alice", status: "active" }]);
+    });
+    expect(reads).toBe(1);
+    expect(result.code).toBe(1);
+    expect(warningCount(result.errors), result.errors).toBe(1);
+    expect(result.errors).toContain(warnLine(404, "write attempted, not confirmed"));
+    expect(result.calls.slice(1).map((call) => call.body.operation)).toEqual(["search_by_value", "update"]);
+  });
 
   test("a read-back that is still active warns once and prints the stored status", async () => {
     const result = await invoke(remoteArgs("disable"), legacyAnswer("wrong-status"));
@@ -756,4 +850,94 @@ describe("a contradictory success envelope at the CLI (B10)", () => {
       expect(result.errors).toContain("malformed success response");
     });
   }
+});
+
+/**
+ * B8: one independent expected table. The pairs below are written out here
+ * rather than imported, so the implementation and this expectation cannot
+ * drift together. A pair proves no write only for the verbs listed; every
+ * other combination is an unconfirmed outcome.
+ */
+describe("the closed outcome table, all four verbs (B8)", () => {
+  type VerbName = "enable" | "disable" | "promote" | "recheck";
+  const VERBS: VerbName[] = ["enable", "disable", "promote", "recheck"];
+  const PAIRS: Array<{ status: number; code: string; verbs: VerbName[] }> = [
+    { status: 400, code: "invalid_agent_command", verbs: ["enable", "disable", "promote", "recheck"] },
+    { status: 400, code: "invalid_agent_id", verbs: ["enable", "disable", "promote", "recheck"] },
+    { status: 401, code: "authentication required", verbs: ["enable", "disable", "promote", "recheck"] },
+    { status: 403, code: "forbidden", verbs: ["enable", "disable", "promote", "recheck"] },
+    { status: 404, code: "agent_not_found", verbs: ["enable", "disable", "promote", "recheck"] },
+    { status: 403, code: "surface_principal_dormant", verbs: ["promote"] },
+    { status: 403, code: "principal_policy_invalid", verbs: ["promote"] },
+    { status: 409, code: "stored_row_changed", verbs: ["enable", "disable", "promote"] },
+    // Excluded: each has an emit site after a staged or committed write.
+    { status: 503, code: "agent_busy", verbs: [] },
+    { status: 503, code: "agent_lookup_failed", verbs: [] },
+    { status: 503, code: "agent_write_unavailable", verbs: [] },
+    // Also unconfirmed.
+    { status: 503, code: "write_outcome_unknown", verbs: [] },
+    { status: 503, code: "agent_lock_unavailable", verbs: [] },
+    // An unknown code, and a recognized code at a status it never uses.
+    { status: 418, code: "teapot_error", verbs: [] },
+    { status: 409, code: "forbidden", verbs: [] },
+  ];
+  const ORIGIN = REMOTE_INSTANCE.replace(/\/$/, "");
+  const secondLine = "A deactivated principal cannot re-enable itself; run enable as a different eligible administrator.";
+
+  for (const verb of VERBS) {
+    for (const pair of PAIRS) {
+      const known = pair.verbs.includes(verb);
+      const word = verb === "enable" ? "enable" : verb;
+      // promote writes only through the local pair, so it takes --ops-port.
+      const local = verb === "promote";
+      const args = local
+        ? [verb, "alice", "endorsed", "--ops-port", String(LOCAL_OPS_PORT), "--admin-pass", "local-pass"]
+        : [verb, "alice", "--instance", REMOTE_INSTANCE, "--admin-pass", "target-pass-2114"];
+      const origin = local ? `http://127.0.0.1:${LOCAL_HTTP_PORT}` : ORIGIN;
+      const answer = (call: Call): Response =>
+        local && call.body.operation === "get_configuration"
+          ? Response.json({ http: { port: `127.0.0.1:${LOCAL_HTTP_PORT}` }, operationsApi: { network: { port: LOCAL_OPS_PORT } } })
+          : Response.json({ error: pair.code }, { status: pair.status });
+      test(`${verb} + ${pair.status} ${pair.code}: ${known ? "no change was made" : "outcome not confirmed"}`, async () => {
+        const result = await invoke(args, answer);
+        const commands = result.calls.filter((call) => call.url.endsWith("/AgentAdminMutation"));
+        expect(result.code).toBe(1);
+        expect(commands).toHaveLength(1);
+        expect(commands[0].body.op).toBe(verb === "enable" || verb === "disable" ? "status" : verb);
+        expect(result.logs).not.toContain("Principal");
+        // An unrecognized code is never echoed: it reads as "unrecognized code".
+        const observed = pair.code === "teapot_error" ? `HTTP ${pair.status}, unrecognized code` : `HTTP ${pair.status} ${pair.code}`;
+        const hint = local ? `--ops-port ${LOCAL_OPS_PORT}` : `--instance ${ORIGIN} --admin-pass '<password>'`;
+        if (known) {
+          const subject = pair.status === 404 && pair.code === "agent_not_found" ? `no principal alice on ${origin}` : pair.code;
+          const lines = [`Error: ${word} refused for alice on ${origin}: ${subject}; no change was made`];
+          if (verb === "enable" && pair.status === 401) lines.push(secondLine);
+          expect(result.errors).toBe(lines.join("\n"));
+        } else if (verb === "recheck") {
+          expect(result.errors).toBe(
+            `Error: outcome not confirmed for alice on ${origin} (${observed}); retry the recheck, or inspect the principal on ${origin} directly.`,
+          );
+        } else {
+          expect(result.errors).toBe(
+            `Error: outcome not confirmed for alice on ${origin} (${observed}); check it with: flair principal recheck ${hint} -- alice`,
+          );
+        }
+      });
+    }
+  }
+
+  test("a 503 carrying agent_busy reports the code, not the 503 alone", async () => {
+    const result = await invoke(remoteArgs("disable"), () => Response.json({ error: "agent_busy" }, { status: 503 }));
+    expect(result.errors).toContain("HTTP 503 agent_busy");
+    expect(result.errors).not.toContain("no change was made");
+  });
+
+  test("a recognized code carrying an unknown remedy is still reported by code", async () => {
+    const result = await invoke(["promote", "alice", "endorsed", "--ops-port", String(LOCAL_OPS_PORT), "--admin-pass", "local-pass"], (call) =>
+      call.body.operation === "get_configuration"
+        ? Response.json({ http: { port: `127.0.0.1:${LOCAL_HTTP_PORT}` }, operationsApi: { network: { port: LOCAL_OPS_PORT } } })
+        : Response.json({ error: "forbidden", remedy: "REMEDY-MARKER" }, { status: 403 }));
+    expect(result.errors).toContain("promote refused for alice");
+    expect(result.errors).not.toContain("REMEDY-MARKER");
+  });
 });
