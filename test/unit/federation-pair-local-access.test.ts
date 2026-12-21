@@ -323,8 +323,11 @@ describe("pair-access remedies resolve against CLI / docs (PLAN ACCEPTED #820)",
     const src = readFileSync(join(import.meta.dir, "../../src/commands/principal.ts"), "utf8");
     expect(src).toContain('.command("add <id>")');
     expect(src).toContain('.option("--admin"');
-    expect(src).toContain("role: isAdmin ? ADMIN_ROLE");
     expect(src).toContain("admin: isAdmin");
+    // flair#3489 slice 2b-i: the server builds the record, so the role the gate
+    // reads is set from the same `admin` field this command sends.
+    const resource = readFileSync(join(import.meta.dir, "../../resources/AgentAdminMutation.ts"), "utf8");
+    expect(resource).toContain('role: command.admin ? "admin" : "agent"');
   });
 
   test("flair init --remote exists; flair_pair_initiator is the auth-middleware pairing role", () => {
