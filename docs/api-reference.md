@@ -279,10 +279,11 @@ skill is refused.
 An owner DELETE reads the Memory row and its pointer row in one transaction and
 pins that transaction to the highest record version the read observed. The row
 removal is ordered after exactly those versions: a row replaced since (a newer
-version is stored at commit) stays stored, and the DELETE answers 409
-`delete_not_applied` with no deletion-history row. An unusable version, or no
-attempt transaction, refuses the same way with nothing deleted; there is no
-unpinned fallback. This is a conflict refusal, not a lock: the per-memory write
+version is stored at commit) stays stored, and the DELETE refuses with nothing
+deleted — 409 `delete_not_applied`, or 500 `delete_compensation_failed` when
+the attempt's history or pointer write cannot be undone. An unusable version,
+or no attempt transaction, refuses with nothing deleted; there is no unpinned
+fallback. This is a conflict refusal, not a lock: the per-memory write
 lock (#2478) remains the only serialization boundary, so a writer outside that
 lock that sets its own timestamp below the DELETE's read version can still be
 overwritten by a concurrent DELETE. A delete event's `version` is a record
