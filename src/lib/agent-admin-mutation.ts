@@ -29,6 +29,7 @@
  * and never replays a mutation.
  */
 import { adminPassSource } from "./auth-resolve.js";
+import { isDeepStrictEqual } from "node:util";
 import { fetchErrorLabel } from "../commands/federation.js";
 import { writeConfirmed } from "./instance-identity-row.js";
 import { instanceTerminalRestFetcher, type InstanceCredential } from "./instance-credential-send.js";
@@ -380,8 +381,19 @@ function verifyAddPrincipalBody(
     if (!writeConfirmed(result, "update_hashes", command.id)) {
       return { ok: false, reason: "the response does not confirm this id's update" };
     }
-    for (const field of ["name", "displayName", "kind", "type", "status", "defaultTrustTier", "role", "admin", "runtime"] as const) {
-      if (field in row && !Object.is(row[field], (command as unknown as Record<string, unknown>)[field])) {
+    const expected: Record<string, unknown> = {
+      name: command.name,
+      displayName: command.name,
+      kind: command.kind,
+      type: command.kind === "human" ? "human" : "agent",
+      status: "active",
+      defaultTrustTier: command.defaultTrustTier,
+      role: command.admin ? "admin" : "agent",
+      admin: command.admin,
+      runtime: command.runtime,
+    };
+    for (const [field, value] of Object.entries(expected)) {
+      if (field in row && !isDeepStrictEqual(row[field], value)) {
         return { ok: false, reason: `the stored row does not carry the requested ${field}` };
       }
     }

@@ -54,6 +54,12 @@ import { acquireAgentRotationLock, agentRotationTestPause } from "../lib/agent-r
 import { agentKeyPath, agentPubKeyPath } from "../lib/key-dir.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import {
+  insertAgentViaAdminMutation,
+  prepareAgentCreation,
+  printCreationUnconfirmed,
+  printServerUpgradeRequired,
+} from "../lib/agent-creation.js";
+import {
   agentHomeEndpoint,
   readStoredAgentRow,
   resolveTargetInstanceId,
@@ -514,6 +520,42 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
+      // flair#3489 slice 2b-i — the create goes through the server's
+      // administrator command resource. A remote creation needs its SERVED
+      // origin: an ops-only remote invocation has no target to send it to.
+      if (isRemoteTarget && !opts.target) {
+        console.error(
+          "Error: creating an agent on a remote instance needs its served URL (--target or FLAIR_TARGET); " +
+            "--ops-target alone names the operations API, not the served origin. No key or row was written.",
+        );
+        process.exit(1);
+      }
+      const creationTarget = {
+        httpUrl: typeof opts.target === "string" && opts.target.length > 0
+          ? opts.target.replace(/\/+$/, "")
+          : `http://127.0.0.1:${httpPort}`,
+        opsUrl: typeof seedOpsTarget === "number" ? `http://127.0.0.1:${seedOpsTarget}/` : `${seedOpsTarget.replace(/\/$/, "")}/`,
+        adminUser,
+        adminPass,
+      };
+      // Probe before generating a key: the mode this create will freeze is the
+      // server's answer, and an instance that predates the command is refused
+      // here with nothing written.
+      const prepared = await prepareAgentCreation(creationTarget, id, "agentAdd");
+      if (prepared.kind === "upgrade_required") {
+        printServerUpgradeRequired(creationTarget.httpUrl, "prepare");
+        process.exit(1);
+      }
+      if (prepared.kind === "refused") {
+        console.error(`Error: the server refused to prepare agent '${id}' for creation (HTTP ${prepared.status} ${prepared.code}); no key or row was written.`);
+        process.exit(1);
+      }
+      if (prepared.kind !== "prepared" || (prepared.mode !== "bootstrap" && prepared.mode !== "ordinary")) {
+        printCreationUnconfirmed("the preparation read", id, creationTarget.httpUrl, prepared.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer");
+        return;
+      }
+      const createMode = prepared.mode;
+
       const privPath = privKeyPath(id, keysDir);
       const pubPath = pubKeyPath(id, keysDir);
       let pubKeyB64url: string;
@@ -538,9 +580,26 @@ export function register(program: Command): void {
         console.log(`Reusing existing key: ${privPath}`);
       }
 
-      await seedAgentWithLocalHome(seedOpsTarget, id, pubKeyB64url, adminUser, adminPass);
-      const stored = await readStoredAgent(seedOpsTarget, id, adminUser, adminPass);
-      if (!stored || stored.publicKey !== pubKeyB64url) {
+      const created = await insertAgentViaAdminMutation(creationTarget, id, createMode, pubKeyB64url);
+      if (created.kind === "refused") {
+        console.error(
+          `Error: the server refused to create agent '${id}' (HTTP ${created.status} ${created.code}); no row was written. ` +
+            `The key this run generated or reused stays at ${privPath}.`,
+        );
+        process.exit(1);
+      }
+      if (created.kind !== "inserted") {
+        printCreationUnconfirmed(
+          "the agent creation",
+          id,
+          creationTarget.httpUrl,
+          created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+        );
+        console.error(`   Private key: ${privPath}`);
+        return;
+      }
+      const stored: StoredAgent = { id, name: created.stored.name as string, publicKey: created.stored.publicKey as string };
+      if (stored.publicKey !== pubKeyB64url || typeof stored.name !== "string") {
         console.error(agentKeyNotStoredMessage(id, stored));
         process.exit(1);
       }

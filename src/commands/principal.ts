@@ -32,7 +32,8 @@ import { defaultKeysDir,
 } from "../lib/auth-resolve.js";
 import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { resolveOpsUrl } from "../lib/mcp-enable.js";
-import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, readStoredAgentRow, resolveTargetInstanceId, AGENT_HOME_IMMUTABLE_ERROR, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR, type StoredAgentHomeRead } from "../lib/agent-home.js";
+import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, readStoredAgentRow, resolveTargetInstanceId, type StoredAgentHomeRead } from "../lib/agent-home.js";
+import { addPrincipalViaAdminMutation, prepareAgentCreation, printCreationUnconfirmed, printServerUpgradeRequired } from "../lib/agent-creation.js";
 import { redactUrl } from "./federation.js";
 import { proveLocalInstancePair } from "../lib/local-instance-pair.js";
 import {
@@ -571,6 +572,25 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
+      // flair#3489 slice 2b-i — probe the server's administrator command before
+      // any key file is written. `addPrincipal` carries no mode: the server
+      // decides create versus write-back from the basis it reads under its
+      // locks.
+      const creationTarget = { httpUrl, opsUrl, adminUser, adminPass };
+      const prepared = await prepareAgentCreation(creationTarget, id, "addPrincipal");
+      if (prepared.kind === "upgrade_required") {
+        printServerUpgradeRequired(httpUrl, "prepare");
+        process.exit(1);
+      }
+      if (prepared.kind === "refused") {
+        console.error(`Error: the server refused to prepare principal '${id}' (HTTP ${prepared.status} ${prepared.code}); no key or row was written.`);
+        process.exit(1);
+      }
+      if (prepared.kind !== "prepared" || prepared.mode !== null) {
+        printCreationUnconfirmed("the preparation read", id, httpUrl, "an unconfirmed answer");
+        return;
+      }
+
       // Reuse an existing seed or create one for either kind and derive its public key.
       const privPath = privKeyPath(id, keysDir);
       const pubPath = pubKeyPath(id, keysDir);
@@ -595,108 +615,58 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
-      const record: Record<string, unknown> = {
+      // flair#3489 slice 2b-i — one administrator command creates the row, or
+      // writes back only the allow-listed fields of a row that already exists.
+      // The server builds both records; this command sends the fields and the
+      // key, and reports an insert and a write-back as the different things
+      // they are.
+      const created = await addPrincipalViaAdminMutation(creationTarget, {
         id,
+        kind: kind === "human" ? "human" : "agent",
         name,
-        displayName: name,
-        kind,
-        type: kind === "human" ? "human" : "agent",
-        status: "active",
-        publicKey: pubKeyB64url,
-        defaultTrustTier: trustTier,
-        // flair#941 — write BOTH. This is an ops-API upsert, so the Agent
-        // resource's reconciliation never runs; writing only the `admin` mirror
-        // is what made `--admin` a no-op at the gate for every principal this
-        // command has ever created.
-        role: isAdmin ? ADMIN_ROLE : "agent",
         admin: isAdmin,
+        defaultTrustTier: trustTier as "endorsed" | "corroborated" | "unverified",
         runtime: runtime ?? null,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-
-      // 1) Create-only. The home rides on THIS insert (so a row the insert
-      //    creates at write time carries it); over an existing row the insert is
-      //    skipped and the stored home stands.
-      const createRecord = { ...record, originatorInstanceId: home };
-      const createRes = await fetch(opsUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: auth },
-        body: JSON.stringify({ operation: "insert", database: "flair", table: "Agent", records: [createRecord] }),
+        publicKey: pubKeyB64url,
       });
-      if (!createRes.ok) {
-        const text = await createRes.text().catch(() => "");
-        console.error(`Error: ${createRes.status} ${text}`);
+      if (created.kind === "refused") {
+        const detail =
+          created.code === "surface_principal_dormant" || created.code === "principal_policy_invalid"
+            ? `principal '${id}' has a stored kind that may not act`
+            : created.code === "originator_instance_immutable"
+              ? `the stored row's home belongs to another instance`
+              : `the server refused the write`;
+        console.error(`Error: ${detail} (HTTP ${created.status} ${created.code}); no row was written.`);
+        console.error(`   The key this run generated or reused stays at ${privPath}.`);
         process.exit(1);
       }
-      const createBody = (await createRes.json().catch(() => null)) as
-        | { inserted_hashes?: unknown[]; skipped_hashes?: unknown[] }
-        | null;
-      const inserted = Array.isArray(createBody?.inserted_hashes) && createBody.inserted_hashes.map(String).includes(id);
-      const createSkipped = Array.isArray(createBody?.skipped_hashes) && createBody.skipped_hashes.map(String).includes(id);
-      if (!inserted) {
-        if (!createSkipped) {
-          console.error(
-            `Error: the create for principal '${id}' was not confirmed by the operations API (${JSON.stringify(createBody)}); no row is known to have been written.`,
-          );
-          process.exit(1);
-        }
-        // The row already exists — the one this read found, or one that APPEARED
-        // since. Its stored home STANDS. Re-read it now: a row this re-read sees
-        // with a home that differs from this instance's is refused here, before
-        // any write-back; an unreadable re-read is refused too.
-        const liveHome = await readStoredAgentHome({ opsUrl, authHeader: auth, id });
-        const livePlan = planAgentHomeWrite(liveHome, home, id);
-        if (livePlan.refuse) {
-          console.error(`Error: ${livePlan.message}`);
-          process.exit(1);
-        }
-        // Write back WITHOUT the home field, so THIS write does not change a
-        // stored home; other fields are written when the write-back is admitted
-        // and succeeds. The write goes to the Agent RESOURCE (a REST PATCH, never the
-        // raw ops API): the resource runs it in a fresh owned transaction (the
-        // request's transaction is detached), writes ONLY an allow-list of fields
-        // (a home or a federation stamp in the body is never carried), STAGES it,
-        // then re-reads the COMMITTED row and ABORTS — with
-        // `originator_instance_immutable` if a non-empty string stored home differs from
-        // the resolved local ID, or `agent_principal_write_back_no_row` if no row
-        // is returned — so a differing stored home seen by those reads is not changed,
-        // and a row they find deleted is not re-created (flair#2473). This write uses no
-        // compare-and-set, so a change committed after that confirmation read and
-        // before the commit is not seen: this narrows the race rather than closing
-        // it (per-id serialization: flair#2478).
-        const writeBackRes = await fetch(`${httpUrl}Agent/${encodeURIComponent(id)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json", Authorization: auth },
-          body: JSON.stringify({ ...record, [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true }),
-        });
-        if (!writeBackRes.ok) {
-          const body = (await writeBackRes.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
-          if (body?.error === AGENT_HOME_IMMUTABLE_ERROR) {
-            console.error(`Error: ${typeof body.message === "string" && body.message.length > 0 ? body.message : AGENT_HOME_IMMUTABLE_ERROR}`);
-          } else if (body?.error === "surface_principal_dormant" || body?.error === "principal_policy_invalid") {
-            // flair#2084 — the resource refused the write-back: the stored principal's kind may not act.
-            console.error(`Error: principal '${id}' was not changed (${body.error}): ${typeof body.message === "string" ? body.message : ""}`);
-          } else if (body?.error === AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR) {
-            console.error(
-              `Error: the write-back for principal '${id}' was refused: could not confirm a stored agent row, so it was not changed and not re-created. Re-run 'flair principal add ${id}' to create it afresh.`,
-            );
-          } else {
-            console.error(
-              `Error: the write-back for principal '${id}' failed (${writeBackRes.status}${body?.message ? `: ${String(body.message)}` : ""}); no row is known to have been changed. Re-run 'flair principal add ${id}'.`,
-            );
-          }
-          process.exit(1);
-        }
+      if (created.kind !== "inserted" && created.kind !== "updated") {
+        printCreationUnconfirmed(
+          "the principal write",
+          id,
+          httpUrl,
+          created.kind === "not_sent" ? "the request was not sent" : "an unconfirmed answer",
+        );
+        console.error(`   Private key: ${privPath}`);
+        return;
       }
+      const wroteBack = created.kind === "updated";
 
-      console.log(`✅ Principal '${id}' created`);
+      console.log(wroteBack ? `✅ Principal '${id}' updated` : `✅ Principal '${id}' created`);
       console.log(`   Kind:       ${kind}`);
       console.log(`   Trust:      ${trustTier}`);
       console.log(`   Admin:      ${isAdmin}`);
       if (runtime) console.log(`   Runtime:    ${runtime}`);
-      console.log(`   Public key: ${pubKeyB64url}`);
-      console.log(`   Private key: ${privPath}`);
+      if (wroteBack) {
+        // A write-back sets the allow-listed fields of an EXISTING row and
+        // leaves its key, creation time and home alone: this run's key is NOT
+        // registered by it.
+        console.log(`   Stored key: unchanged by this write-back`);
+        console.log(`   Local key:  ${privPath} (this run's key; not registered by the write-back)`);
+      } else {
+        console.log(`   Public key: ${pubKeyB64url}`);
+        console.log(`   Private key: ${privPath}`);
+      }
     });
 
   addAdminPassOptions(

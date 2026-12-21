@@ -56,6 +56,8 @@ import { soleAgentEntry, soleAgentEntryForBasis } from "./write-journal-confirma
 import { withKeyLock } from "./key-lock.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import {
+  AGENT_LOCK_ATTEMPTS,
+  AGENT_LOCK_WAIT_MS,
   agentLockRefusal,
   agentWriteOutcomeUnknown,
   clearAgentWriteOutcomeFence,
