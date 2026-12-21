@@ -59,7 +59,7 @@
  *       - commands/import.ts: import command read (reads: 1)
  *       - commands/integrity.ts: verify and repair reads (reads: 2)
  *       - commands/mcp.ts: dryRun read (reads: 1)
- *       - commands/principal.ts: create read (reads: 1), rotate-key and remove reads (reads: 2)
+ *       - commands/principal.ts: local status/promote/recheck read (reads: 1), list read (reads: 1)
  *       - commands/restore.ts: restore command read (reads: 1)
  *       - commands/test.ts: test guard condition check (reads: 1)
  */
@@ -257,15 +257,15 @@ export const ALLOWED_READS: AllowedRead[] = [
   },
   {
     file: "commands/principal.ts",
-    pattern: /adminPass = opts\.adminPass \?\? process\.env\.FLAIR_ADMIN_PASS;/,
+    pattern: /const adminPass: string = opts\.adminPass \?\? process\.env\.FLAIR_ADMIN_PASS \?\? "";/,
     reads: 1,
-    reason: "principal create intentionally reads only FLAIR_ADMIN_PASS",
+    reason: "principal list intentionally reads only FLAIR_ADMIN_PASS",
   },
   {
     file: "commands/principal.ts",
-    pattern: /const adminPass: string = opts\.adminPass \?\? process\.env\.FLAIR_ADMIN_PASS \?\? "";/,
-    reads: 2,
-    reason: "principal rotate-key and principal remove intentionally read only FLAIR_ADMIN_PASS",
+    pattern: /const adminPass = opts\.adminPass \?\? process\.env\.FLAIR_ADMIN_PASS;/,
+    reads: 1,
+    reason: "local status, promote and recheck intentionally read FLAIR_ADMIN_PASS",
   },
   {
     file: "commands/rem.ts",

@@ -21,6 +21,7 @@ import {
   resetAgentWriteOutcomeUnknownForTest,
 } from "../../resources/agent-write-lock.js";
 import { adminCommandAdmission } from "../../src/lib/agent-admin-admission.js";
+import { verifyAgentAdminMutationBody } from "../../src/lib/agent-admin-mutation.js";
 import { soleAgentEntry } from "../../resources/write-journal-confirmation.js";
 
 const CONFIG = readFileSync(join(import.meta.dir, "..", "..", "config.yaml"), "utf8");
@@ -90,6 +91,56 @@ describe("the outcome fence's clear path (R4)", () => {
     expect(agentWriteOutcomeUnknown("agent-b")).toBe(true);
     resetAgentWriteOutcomeUnknownForTest("agent-b");
   });
+});
+
+describe("the recheck response validator (B6)", () => {
+  const command = { op: "recheck", id: "agent-a" } as const;
+
+  test("a strict id, boolean verdict and no timestamp is accepted", () => {
+    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: false, stored: { id: "agent-a", status: "active" } }, command).ok).toBe(true);
+  });
+
+  test("a missing or nonboolean fence verdict is refused", () => {
+    expect(verifyAgentAdminMutationBody({ op: "recheck", stored: { id: "agent-a" } }, command).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: "no", stored: { id: "agent-a" } }, command).ok).toBe(false);
+  });
+
+  test("a contradictory error envelope, a wrong id and a wrong op are refused", () => {
+    expect(verifyAgentAdminMutationBody({ op: "recheck", error: "failed", fence_cleared: true, stored: { id: "agent-a" } }, command).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: true, stored: { id: "agent-b" } }, command).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ op: "status", fence_cleared: true, stored: { id: "agent-a" } }, command).ok).toBe(false);
+  });
+});
+
+describe("the strict success envelope (B10)", () => {
+  const stored = { id: "agent-a", status: "deactivated", defaultTrustTier: "endorsed", updatedAt: "2026-12-20T12:00:00.000Z" };
+  const status = { op: "status", id: "agent-a", status: "deactivated" } as const;
+  const promote = { op: "promote", id: "agent-a", defaultTrustTier: "endorsed" } as const;
+  const recheck = { op: "recheck", id: "agent-a" } as const;
+
+  for (const [label, command] of [["status", status], ["promote", promote], ["recheck", recheck]] as const) {
+    test(`${label}: an own error property refuses, whatever its value`, () => {
+      const body = { op: command.op, fence_cleared: false, update_hashes: ["agent-a"], skipped_hashes: [], stored };
+      expect(verifyAgentAdminMutationBody({ ...body, error: null }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...body, error: { nested: true } }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...body, error: "" }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody(body, command).ok).toBe(true);
+    });
+  }
+
+  for (const [label, command] of [["status", status], ["promote", promote]] as const) {
+    test(`${label}: a malformed acknowledgement element refuses without throwing`, () => {
+      const base = { op: command.op, skipped_hashes: [], stored };
+      const throwing = { toString() { throw new Error("no string form"); } };
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: [throwing] }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: [42] }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: [{ id: "agent-a" }] }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: ["agent-a", "agent-b"] }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: "agent-a" }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: ["agent-a"], skipped_hashes: ["agent-b"] }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...base, update_hashes: ["agent-a"], skipped_hashes: undefined }, command).ok).toBe(false);
+    });
+  }
 });
 
 describe("the public command's admission (m5)", () => {
