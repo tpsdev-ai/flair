@@ -53,6 +53,8 @@ beforeEach(async () => {
         const rec = body.records?.[0];
         if (rec && typeof rec.id === "string" && typeof rec.publicKey === "string") {
           table.set(rec.id, { id: rec.id, name: rec.name ?? rec.id, publicKey: rec.publicKey });
+          // Harper's insert result names the written id (flair#2084: a duplicate or an unconfirmed successful insert requires the stored-row read).
+          return json(res, 200, { inserted_hashes: [rec.id], skipped_hashes: [] });
         }
         return json(res, 200, { ok: true });
       }

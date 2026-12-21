@@ -73,6 +73,7 @@ import { harperPortValue } from "./lib/harper-port-value.js";
 import { flairConfigPath, flairDataDir } from "./lib/flair-paths.js";
 import { encodeRecordId } from "./lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./lib/agent-id-rule.js";
+import { storedAgentKindRefusal } from "./lib/principal-kind.js";
 import { agentHomeEndpoint, decideProbedPairIdentity, readHttpInstanceIdentity, resolveTargetInstanceId, resolveTargetInstanceIdentity, stampAgentHome, type ProbedPairIdentity } from "./lib/agent-home.js";
 import { IncompleteInstancePairError, proveLocalInstancePair, type LocalInstancePairProof } from "./lib/local-instance-pair.js";
 import { decideHttpListenerOwner, formatHttpListenerOwnerMessage, HTTP_READINESS_DIAL, HttpListenerOwnershipError, type ExpectedHttpOwnerPid, type ListenerDial } from "./lib/http-listener-owner.js";
@@ -142,9 +143,11 @@ import {
   KeyLoadError,
   isLocalBase,
   authedRequest,
+  adminPassSource,
   type AgentSigner,
   type RequestDeadlineSource,
 } from "./lib/auth-resolve.js";
+import { instanceOpsFetcher } from "./lib/instance-credential-send.js";
 import { forgetCommandInstanceGuards, InstanceGuardRefusal, isLoopbackHostname } from "./lib/guarded-instance-fetch.js";
 import {
   resolveSigningIdentity,
@@ -378,6 +381,7 @@ import {
   readInstanceRows,
   updateInstanceRole,
   verifyInstanceWrite,
+  writeConfirmed,
   type OpsEndpoint,
 } from "./lib/instance-identity-row.js";
 import {
@@ -3779,6 +3783,33 @@ interface OpsSeedRequest {
   auth401Friendly?: boolean;
   /** Kind-specific generic non-ok message (the existing text is preserved). */
   httpErrorMessage: (status: number, text: string) => string;
+  /**
+   * flair#2084 — set by the Agent seed, which decides on the stored row. The
+   * last attempt's successful answer whose body read times out returns as
+   * unreadable (empty text) instead of throwing. An insert whose outcome is
+   * unknown is thrown marked `insertOutcomeUnknown`, with `insertAttempts`:
+   * one whose attempts got no answer (each timed out before a response, or a
+   * request failed before one), or any failure after a retried attempt that
+   * may have landed: one that timed out before a response, or a successful
+   * response, whose headers arrived, with a body that did not arrive in time.
+   */
+  storedRowDecides?: boolean;
+}
+
+/** What one Agent insert attempt got: `answered` when a response arrived. */
+export interface AgentInsertAttempt {
+  answered: boolean;
+  outcome: string;
+}
+
+/**
+ * flair#2084 — mark an Agent insert whose outcome is unknown: it may have
+ * landed. `attempts` says what each attempt got, in order.
+ */
+function insertOutcomeUnknown(err: unknown, attempts: AgentInsertAttempt[]): Error {
+  const marked = err instanceof Error ? err : new Error(String(err), { cause: err });
+  Object.assign(marked, { insertOutcomeUnknown: true, insertAttempts: attempts });
+  return marked;
 }
 
 /**
@@ -3807,26 +3838,46 @@ function opsSeedBothAttemptsTimedOut(
  * deadline covers the body read too. Returns normally on success or on the
  * idempotent duplicate path; throws a named error otherwise.
  */
-async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<void> {
+async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<{ outcome: "inserted" | "already exists"; text: string }> {
   const sanitizedUrl = sanitizeOpsTargetUrl(req.url);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(req.auth ? { Authorization: `Basic ${req.auth}` } : {}),
   };
   const overallStart = Date.now();
+  // flair#2084 — each retried attempt, which may have landed. A later
+  // failure does not settle it: the Agent seed then throws that failure marked
+  // unknown. A later confirmation or duplicate is handled as usual.
+  const retried: AgentInsertAttempt[] = [];
+  const earlierNote = () =>
+    `\nAn earlier attempt ${retried.map((a) => a.outcome).join("; ")}, so that insert may have landed.`;
   for (let attempt = 1; attempt <= OPS_AGENT_SEED_ATTEMPTS; attempt++) {
     const attemptStart = Date.now();
     // A FRESH deadline per attempt; the response-body read runs under the SAME
     // signal, so it too is bounded by this attempt's timeout.
     const signal = AbortSignal.timeout(OPS_AGENT_SEED_TIMEOUT_MS);
     const fetchFn = req.fetchImpl ?? fetch;
+    let status: number | undefined;
     try {
-      const res = await fetchFn(req.url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(req.body),
-        signal,
-      });
+      let res: Response;
+      try {
+        res = await fetchFn(req.url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(req.body),
+          signal,
+        });
+      } catch (e: unknown) {
+        // flair#2084 — a request that failed before any response (not our
+        // timeout, not a guard refusal, which sends nothing) got no answer.
+        if (req.storedRowDecides && !isOwnedSeedTimeout(e, signal) && !(e instanceof InstanceGuardRefusal)) {
+          const marked = insertOutcomeUnknown(e, [...retried, { answered: false, outcome: "failed before an answer" }]);
+          if (retried.length > 0) marked.message += earlierNote();
+          throw marked;
+        }
+        throw e;
+      }
+      status = res.status;
       let text: string;
       try {
         text = await res.text();
@@ -3838,7 +3889,10 @@ async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<void> {
         // 409/marker → duplicate) instead of retrying away the real error. A 401
         // whose body read stalls must stay the auth error, not become a
         // bogus "timed out on both attempts".
-        if (res.ok && isOwnedSeedTimeout(e, signal)) throw e;
+        // flair#2084: the Agent seed's LAST attempt keeps the unreadable 2xx
+        // instead, and the caller decides on the stored row.
+        const lastAgentAttempt = req.storedRowDecides === true && attempt === OPS_AGENT_SEED_ATTEMPTS;
+        if (res.ok && isOwnedSeedTimeout(e, signal) && !lastAgentAttempt) throw e;
         text = "";
       }
       // flair#1790 review C2: 401 FIRST. An auth failure must never be masked by
@@ -3860,20 +3914,39 @@ async function opsSeedInsertWithRetry(req: OpsSeedRequest): Promise<void> {
             `total ${Date.now() - overallStart} ms.`,
         );
       }
-      return;
+      return { outcome, text };
     } catch (err) {
       // Auth / HTTP / other network errors are answers, not stalls: never retried.
-      if (!isOwnedSeedTimeout(err, signal)) throw err;
+      if (!isOwnedSeedTimeout(err, signal)) {
+        // flair#2084 — after a retried attempt this failure stays terminal
+        // and keeps its status and message, with the earlier attempt noted, but
+        // leaves the registration unknown.
+        if (req.storedRowDecides && retried.length > 0 && (err as { insertOutcomeUnknown?: unknown }).insertOutcomeUnknown !== true) {
+          const marked = insertOutcomeUnknown(err, [...retried, status === undefined
+            ? { answered: false, outcome: "was refused before it was sent" }
+            : { answered: true, outcome: `was refused with HTTP ${status}` }]);
+          marked.message += earlierNote();
+          throw marked;
+        }
+        throw err;
+      }
+      const timedOut: AgentInsertAttempt = status === undefined
+        ? { answered: false, outcome: "timed out before an answer" }
+        : { answered: true, outcome: `returned HTTP ${status}, whose body did not arrive in time` };
       if (attempt < OPS_AGENT_SEED_ATTEMPTS) {
         console.warn(
           `${req.kind} seed attempt ${attempt} timed out after ${OPS_AGENT_SEED_TIMEOUT_MS} ms; retrying once. ` +
             `Target: ${sanitizedUrl} (${req.noun} '${req.id}').`,
         );
+        retried.push(timedOut);
         continue;
       }
-      throw opsSeedBothAttemptsTimedOut(req, sanitizedUrl, err);
+      const exhausted = opsSeedBothAttemptsTimedOut(req, sanitizedUrl, err);
+      throw req.storedRowDecides ? insertOutcomeUnknown(exhausted, [...retried, timedOut]) : exhausted;
     }
   }
+  // Not reached: the last attempt returns or throws.
+  throw new Error(`${req.kind} seed made no attempt`);
 }
 
 export async function seedAgentViaOpsApi(
@@ -3904,6 +3977,13 @@ export async function seedAgentViaOpsApi(
   homeInstanceId?: string | null,
   /** A credential helper's fetch, which carries the admin credential itself; `adminPass` is then omitted. */
   fetchImpl?: (input: string, init: RequestInit) => Promise<Response>,
+  /**
+   * The instance's HTTP endpoint, as the caller resolved it (flair#2084).
+   * With `adminPass` and no `fetchImpl`, a stored-row read after an insert
+   * that was not confirmed goes through this command's instance guard for
+   * this endpoint and the ops endpoint; without it that read is refused.
+   */
+  httpUrl?: string,
 ): Promise<void> {
   // flair#2359 — the ONE agent-ID rule, before the operations-API insert. This
   // is the write path for `flair agent add`, `flair import` and `flair init`,
@@ -3947,7 +4027,7 @@ export async function seedAgentViaOpsApi(
     table: "Agent",
     records: [record],
   };
-  await opsSeedInsertWithRetry({
+  const answer = await opsSeedInsertWithRetry({
     url,
     auth,
     ...(fetchImpl ? { fetchImpl } : {}),
@@ -3974,7 +4054,113 @@ export async function seedAgentViaOpsApi(
     },
     auth401Friendly: occupiedListener !== undefined,
     httpErrorMessage: (status, text) => `Operations API insert failed (${status}): ${text}`,
+    storedRowDecides: true,
   });
+  // flair#2084 — only an insert Harper CONFIRMS wrote this row: its
+  // inserted_hashes is exactly this one id, its skipped_hashes is absent or
+  // empty, and it carries no error (agentInsertConfirmed). A duplicate, or a
+  // success that is not that confirmation (a skip, or a body that is
+  // unreadable or malformed), requires the stored-row read. The seed is
+  // refused unless that read answers exactly one row with this id whose kind
+  // may act; a guard can refuse the read before it is sent, which refuses the
+  // seed too. A non-duplicate HTTP failure (and any 401, even with a duplicate
+  // marker) was already thrown above, with no read; another non-OK response
+  // with HTTP 409 or a recognized duplicate marker is treated as a duplicate,
+  // which requires the read.
+  if (answer.outcome === "inserted" && agentInsertConfirmed(answer.text, agentId)) return;
+  await requireActingStoredAgent({ url, httpUrl, adminUser, adminPass, fetchImpl }, agentId);
+}
+
+/**
+ * Whether the Agent insert's answer CONFIRMS this id. The seed submits one
+ * record, so a confirmation is an object whose inserted_hashes is exactly
+ * `[agentId]` and whose skipped_hashes is absent or an empty array, and which
+ * also passes writeConfirmed's shared rule (no error). Any other id list or
+ * skip list is not a confirmation.
+ */
+function agentInsertConfirmed(text: string, agentId: string): boolean {
+  const result = parsedJsonOrNull(text);
+  if (result === null || typeof result !== "object" || Array.isArray(result)) return false;
+  const { inserted_hashes: inserted, skipped_hashes: skipped } = result as Record<string, unknown>;
+  if (!Array.isArray(inserted) || inserted.length !== 1 || inserted[0] !== agentId) return false;
+  if (skipped !== undefined && !(Array.isArray(skipped) && skipped.length === 0)) return false;
+  return writeConfirmed(result, "inserted_hashes", agentId);
+}
+
+function parsedJsonOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read the stored Agent row after an insert that was not confirmed, and throw
+ * unless the read answers exactly one row with this id whose kind may act.
+ * With `adminPass` and no caller fetch, this read's credential goes only
+ * through this command's instance guard for the instance's HTTP and ops
+ * endpoints (instanceOpsFetcher, src/lib/instance-credential-send.ts), which
+ * sets the Authorization header; when the guard refuses, or there is no HTTP
+ * endpoint to give it, the read is refused before anything is sent. (The
+ * insert before it sent Basic credentials directly.) A caller's fetch, which
+ * carries its own credential, or a credential-free local call sends it
+ * directly.
+ */
+async function requireActingStoredAgent(
+  target: {
+    url: string;
+    httpUrl: string | undefined;
+    adminUser: string;
+    adminPass: string | undefined;
+    fetchImpl: ((input: string, init: RequestInit) => Promise<Response>) | undefined;
+  },
+  agentId: string,
+): Promise<void> {
+  const { url, httpUrl, adminUser, adminPass, fetchImpl } = target;
+  // `seedUnverified`: the registration was neither confirmed nor read back,
+  // so it may or may not have landed (on flair init's provisioning leg,
+  // finishRemoteInit names the recovery).
+  const fail = (message: string, seedUnverified = true) => Object.assign(new Error(message), { flairFriendly: true, seedUnverified });
+  const unconfirmed = `agent '${agentId}' was not confirmed as inserted`;
+  let send: (input: string, init: RequestInit) => Promise<Response>;
+  if (fetchImpl !== undefined) send = fetchImpl;
+  else if (adminPass === undefined) send = fetch;
+  else if (httpUrl === undefined) {
+    throw fail(`${unconfirmed}, so its stored row must be read, and that read was refused before it was sent: this command sends the admin credential for it only through the instance guard, which needs the instance's HTTP endpoint, and this command did not resolve one. Re-run with --target <the instance's URL>. The seed was refused. The insert may already have landed, so the re-run can find agent '${agentId}' already present.`);
+  } else {
+    send = instanceOpsFetcher(
+      { httpUrl, opsUrl: url },
+      { scheme: "basic", user: adminUser, secret: adminPass, source: adminPassSource(adminPass) },
+    );
+  }
+  let res: Response;
+  let text: string;
+  try {
+    res = await send(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operation: "search_by_id", database: "flair", table: "Agent", ids: [agentId], get_attributes: ["*"] }),
+      signal: AbortSignal.timeout(OPS_AGENT_SEED_TIMEOUT_MS),
+    });
+    text = await res.text();
+  } catch (err) {
+    const failure = fail(`${unconfirmed}, and its stored row could not be read (${err instanceof Error ? err.message : String(err)}); the seed was refused.`);
+    // A guard refusal, which sent nothing, stays whole for a caller that words
+    // its own recovery (flair init's provisioning leg).
+    if (err instanceof InstanceGuardRefusal) Object.assign(failure, { guardRefusal: err });
+    throw failure;
+  }
+  if (!res.ok) throw fail(`${unconfirmed}, and reading its stored row failed (${res.status}); the seed was refused.`);
+  const rows = parsedJsonOrNull(text);
+  const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : undefined;
+  if (row === null || typeof row !== "object" || Array.isArray(row) || (row as { id?: unknown }).id !== agentId) {
+    throw fail(`${unconfirmed}, and the stored-row read did not answer exactly one row for it; the seed was refused.`);
+  }
+  const refusal = storedAgentKindRefusal((row as { kind?: unknown }).kind);
+  if (refusal) {
+    throw fail(`agent '${agentId}' already exists with a stored kind that may not act (${refusal}), so the seed was refused.`, false);
+  }
 }
 
 // NOTE: agent records are seeded exclusively via the Harper operations API
@@ -3999,9 +4185,11 @@ export async function seedAgentWithLocalHome(
   occupiedListener?: OperationsPortAttribution,
   /** A credential helper's fetch for both requests, which carries the admin credential itself; `adminPass` is then omitted. */
   fetchImpl?: (input: string, init: RequestInit) => Promise<Response>,
+  /** The instance's HTTP endpoint, as the caller resolved it; see seedAgentViaOpsApi. */
+  httpUrl?: string,
 ): Promise<void> {
   const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPortOrUrl, adminUser, adminPass, fetchImpl as typeof fetch | undefined));
-  await seedAgentViaOpsApi(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass, occupiedListener, home, fetchImpl);
+  await seedAgentViaOpsApi(opsPortOrUrl, agentId, pubKeyB64url, adminUser, adminPass, occupiedListener, home, fetchImpl, httpUrl);
 }
 
 // ─── FederationInstance seed via ops API ──────────────────────────────────────
@@ -5288,6 +5476,7 @@ bindAgentCli({
   resolveEffectiveOpsUrl,
   seedAgentViaOpsApi,
   seedAgentWithLocalHome,
+  resolveTarget,
   agentRecordIsAdmin,
 });
 registerAgent(program);
@@ -9576,6 +9765,7 @@ bindDoctorCli({
   planLaunchdRepairFor,
   probeFlairReachable,
   readHarperConfig,
+  readHttpBindFromConfig,
   readPortFromConfig,
   relativeTime,
   repairLaunchdManagement,
@@ -9870,6 +10060,11 @@ async function runCli(): Promise<void> {
     // naming the actor, state and remedy; print it without the undici stack.
     if (err && typeof err === "object" && err.flairFriendly === true) {
       console.error(err.message);
+      // flair#2084 — let the message (such as the Agent seed's refusal and its
+      // remedy) reach a piped or backpressured stderr before exiting.
+      await new Promise<void>((resolve) => {
+        process.stderr.write("", () => resolve());
+      });
       process.exit(1);
     }
     throw err;
