@@ -384,10 +384,10 @@ answer's stored row names that id, the requested field and a parseable
 timestamp. `disable` after an untyped 404/405 prints no success line; its
 fallback is described under the outcomes below.
 
-- `enable` and `disable` POST one `{"op":"status","id":...,"status":...}`
-  command, `promote` one `{"op":"promote",...}` and `recheck` one
-  `{"op":"recheck","id":...}`, to the served instance's
-  `POST /AgentAdminMutation`. On a server that serves that route, the instance
+- After target selection and destination approval, the CLI sends one command
+  to the served HTTP origin at `POST /AgentAdminMutation`. The operation is
+  `status` for `enable` and `disable`, `promote` for `promote` and `recheck` for
+  `recheck`. On a server that serves that route, the instance
   writes a status or trust-tier change under its per-principal Agent write
   lock. A server may not serve it, and an untyped 404/405 is the only answer
   that permits `disable`'s fallback (see the outcomes below); it proves neither
@@ -398,83 +398,58 @@ fallback is described under the outcomes below.
   the operations port it was asked on, and a loopback or all-interfaces HTTP
   bind; one process with a Harper command line listens on that HTTP port, and
   it is the same process; and a second observation finds that process, with
-  the same birth identity, on both ports. Only then does it POST to that served
-  HTTP port. The port precedence is a valid
+  the same birth identity, on both ports. The port precedence is a valid
   explicit `--ops-port`, then `FLAIR_OPS_PORT`, then `opsPort` in the local
   Flair config, then one less than the resolved HTTP port. An invalid explicit
   `--ops-port` is refused with a remedy; it never falls through to a
   lower-precedence port.
-- For `enable`, `disable` and `recheck`, `--instance` selects a remote target,
-  else `FLAIR_URL` does when `--ops-port` is absent; `promote` takes the local
-  path only. A remote command POSTs to that served origin, port preserved, and
-  derives the operations endpoint that the credential guard checks and that
-  `disable`'s fallback would use. A remote target requires a credential on the
-  command: `--admin-pass` or `--admin-pass-file`. The guard sends the command
-  POST only to https HTTP and operations endpoints on one host that is not a
-  loopback address, or to loopback endpoints over http whose instance pair it
-  proves, and refuses any other destination before sending. `disable`'s
-  fallback sends its operations requests with a direct fetch, not through that
-  guard.
-  `FLAIR_ADMIN_PASS` and `~/.flair/admin-pass` are this machine's local
-  credentials and are never used for a remote target; a value passed explicitly
-  is sent wherever the guard allows, so it may itself be a value that also
-  exists locally. `FLAIR_TARGET` and `FLAIR_OPS_TARGET` do not select a
-  principal target. Principal command diagnostics omit URL userinfo, query
-  values and unexpected response values. An unparseable target appears as
-  `<unparseable URL>`. A local pair-proof failure names the selected operations
-  port and omits configuration values from the response. Neither the
-  command POST nor the fallback's operations requests follow a redirect.
+- For `enable`, `disable` and `recheck`, `--instance` overrides `--ops-port` and
+  `FLAIR_URL`. Without `--instance`, pass `--ops-port` to select the local pair
+  under `FLAIR_URL`. Without either flag, `disable` uses `FLAIR_URL` if set.
+  A remote command requires `--admin-pass` or `--admin-pass-file`. The guard
+  checks the HTTP/operations pair. The command POST goes to the approved
+  served HTTP origin. The `disable` fallback uses the operations endpoint
+  directly, outside that guard.
+  An unparseable target appears as `<unparseable URL>`. A local pair-proof
+  failure names the selected operations port.
 - Disable sets the principal's `status` to `deactivated`; enable sets it to
   `active`. Both update its `updatedAt` and nothing else: the principal's
   memories and its login mapping stay. From the command endpoint, only a typed
   `404` with `{"error":"agent_not_found"}` is reported as `no principal <id>`;
-  the `disable` fallback also reports `no principal <id>` when its own pre-read
-  finds no row, and an unreadable or ambiguous answer is not read as absence.
+  the `disable` fallback reports it for an empty lookup array.
 - Outcomes. A remote command can also print one `Notice:` line naming the
   destination origin its explicit credential is sent to; that notice is not one
   of the result lines below.
   - **Proven refusal:** a refusal from a recognized (status, code) pair for that
-    command prints one line, `Error: <verb> refused for <id> on <instance>:
+    command prints `Error: <verb> refused for <id> on <instance>:
     <code>; no change was made`, and exits 1. A `404 agent_not_found` reads
     `no principal <id> on <instance>`. The recognized `401 authentication
-    required` pair on `enable` adds a second line saying a deactivated principal
-    cannot re-enable itself; any other `401` does not.
+    required` pair on `enable` adds the self-lockout remedy.
   - **Success:** for `enable`, `disable` and `promote`, the success line appears
     only after the server acknowledges exactly this id and returns the stored
     field the command requested with a parseable timestamp. For `recheck`, it
     appears after an answer that names the matching id and carries a boolean
     fence verdict.
-  - **Untyped 404/405, `disable` only:** a completed untyped `404`/`405` from
-    the command endpoint (a body read to the end that is not a JSON object with
-    an `error` property) permits one fallback to the operations-API write. It
+  - **Untyped 404/405, `disable` only:** an untyped `404`/`405`, such as
+    an HTML 404 or an empty 405, permits fallback to the operations API. It
     prints one warning on stderr: `warning: <instance> answered the
     AgentAdminMutation command with an untyped HTTP <status>; fell back to the
     operations API without the server's Agent write lock: <outcome>`, where the
     outcome is `deactivation written and confirmed`, `write attempted, not
-    confirmed`, or `no update attempted (lookup failed)`. A pre-read that finds
-    no row, or a read-back still showing `active`, adds one detail line after
-    it. Exit 0 requires a verified operations-API acknowledgement and an
-    independent read-back showing `deactivated`. There is no success line.
+    confirmed`, or `no update attempted (lookup failed)`. Exit 0 requires a
+    verified operations-API acknowledgement and an independent read-back
+    showing `deactivated`. There is no success line.
     The HTTP status establishes neither that the route is absent nor the
-    server's age. A timeout, a `5xx`, a redirect or any JSON object with an
-    `error` property never falls back. `enable`, `promote` and `recheck` never
-    fall back; on an untyped 404/405, `enable` and `promote` refuse and say to
-    upgrade the instance if it does not serve the command, and `recheck`
-    reports the unconfirmed outcome. The fallback needs operations-API access
-    with the same credential; without it the warning reports a failed lookup or
-    an unconfirmed write and nothing is claimed.
-  - **Not confirmed:** for `enable`, `disable` and `promote`, an answer not
-    listed above — a status/code pair outside that command's proven refusals, a code
-    this CLI does not know, a `5xx`, a redirect, a timeout, a lost response, a
-    malformed success body — prints `Error: outcome not confirmed for <id> on
-    <instance> (<observed>); check it with: flair principal recheck <target
-    flags> -- <id>` and exits 1. The target flags are `--instance <origin>
-    --admin-pass '<password>'` for a remote target and `--ops-port <port>` for a
-    local one. It prints no success line and does not retry. `recheck` prints
-    instead that the operator should retry the recheck or inspect the
-    principal, not a recheck command as if it were a different action. When
-    the destination guard refuses the command request, the command reports
-    that it refused the request before transmitting it.
+    server's age. A timeout, a `5xx`, a redirect or an error envelope does
+    not trigger fallback. On an untyped 404/405, `enable` and `promote` refuse
+    and say to upgrade the instance if it does not serve the command.
+    `recheck` reports the unconfirmed outcome.
+  - **Not confirmed:** a write that receives `503 agent_busy`, for example,
+    reports `outcome not confirmed` and exits 1. Use the printed
+    `flair principal recheck` command for the selected instance. Its target
+    flags are `--instance <origin> --admin-pass '<password>'` for a remote
+    target and `--ops-port <port>` for a local one. If `recheck` receives
+    `503 agent_busy`, retry it or inspect the principal.
   - **The excluded 503 pairs:** `agent_busy`, `agent_lookup_failed` and
     `agent_write_unavailable` are unconfirmed outcomes, not "no change was
     made", because each has a server site after a write was staged or
@@ -616,7 +591,7 @@ surface answers.
 
 **Check:** in Claude, `bootstrap` returns `"agentId": "alice"` and
 `"isAdmin": false` in `scope`.
-**Revoke:** `flair principal disable alice` on the Flair host. The command handler writes under the server's Agent write lock. On a server that answers `POST /AgentAdminMutation` with an untyped 404/405, `disable` prints one warning and falls back to the operations API without the lock. Only its `deactivation written and confirmed` outcome exits 0: it needs a strict acknowledgement of the update and a read-back showing `deactivated`. Its `no update attempted (lookup failed)` outcome means the fallback did not attempt the update. Its `write attempted, not confirmed` outcome may already have taken effect: inspect the principal's stored status before acting. If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. Each `outcome not confirmed` result of a write command prints a `flair principal recheck` command for the instance that answered. Revocation follows the stored `deactivated` status; verify it before relying on it.
+**Revoke:** `flair principal disable alice` on the Flair host. The command handler writes under the server's Agent write lock. On a server that answers `POST /AgentAdminMutation` with an untyped 404/405, `disable` prints one warning and falls back to the operations API without the lock. Only its `deactivation written and confirmed` outcome exits 0: it needs a strict acknowledgement of the update and a read-back showing `deactivated`. Its `no update attempted (lookup failed)` outcome means the fallback did not attempt the update. Its `write attempted, not confirmed` outcome may already have taken effect: inspect the principal's stored status before acting. If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. If a write prints a `flair principal recheck` command, run it for the selected instance. Revocation follows the stored `deactivated` status; verify it before relying on it.
 
 #### 2. The same person, a second app: shared or separate
 
@@ -655,7 +630,7 @@ shares her connector's memories.
 memories. Keep two when you want to revoke or audit them separately.
 
 **Check:** `bootstrap` in each app returns the `agentId` you chose.
-**Revoke:** `flair principal disable` for the principal you want to stop. The command handler writes under the server's Agent write lock. On a server that answers `POST /AgentAdminMutation` with an untyped 404/405, `disable` prints one warning and falls back to the operations API without the lock. Only its `deactivation written and confirmed` outcome exits 0: it needs a strict acknowledgement of the update and a read-back showing `deactivated`. Its `no update attempted (lookup failed)` outcome means the fallback did not attempt the update. Its `write attempted, not confirmed` outcome may already have taken effect: inspect the principal's stored status before acting. If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. Each `outcome not confirmed` result of a write command prints a `flair principal recheck` command for the instance that answered. Revocation follows the stored `deactivated` status; verify it before relying on it.
+**Revoke:** `flair principal disable` for the principal you want to stop. The command handler writes under the server's Agent write lock. On a server that answers `POST /AgentAdminMutation` with an untyped 404/405, `disable` prints one warning and falls back to the operations API without the lock. Only its `deactivation written and confirmed` outcome exits 0: it needs a strict acknowledgement of the update and a read-back showing `deactivated`. Its `no update attempted (lookup failed)` outcome means the fallback did not attempt the update. Its `write attempted, not confirmed` outcome may already have taken effect: inspect the principal's stored status before acting. If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. If a write prints a `flair principal recheck` command, run it for the selected instance. Revocation follows the stored `deactivated` status; verify it before relying on it.
 
 #### 3. A small team, and someone leaves
 
@@ -682,7 +657,7 @@ non-private ones.
 `"agentId": "dave"` for dave.
 
 **Revoke:** when dave leaves, run `flair principal disable dave` on the Flair
-host. The command handler writes under the server's Agent write lock. On a server that answers `POST /AgentAdminMutation` with an untyped 404/405, `disable` prints one warning and falls back to the operations API without the lock. Only its `deactivation written and confirmed` outcome exits 0: it needs a strict acknowledgement of the update and a read-back showing `deactivated`. Its `no update attempted (lookup failed)` outcome means the fallback did not attempt the update. Its `write attempted, not confirmed` outcome may already have taken effect: inspect the principal's stored status before acting. If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. Each `outcome not confirmed` result of a write command prints a `flair principal recheck` command for the instance that answered. Revocation follows the stored `deactivated` status; verify it before relying on it. His app may still hold an access token that passes the OAuth check until
+host. The command handler writes under the server's Agent write lock. On a server that answers `POST /AgentAdminMutation` with an untyped 404/405, `disable` prints one warning and falls back to the operations API without the lock. Only its `deactivation written and confirmed` outcome exits 0: it needs a strict acknowledgement of the update and a read-back showing `deactivated`. Its `no update attempted (lookup failed)` outcome means the fallback did not attempt the update. Its `write attempted, not confirmed` outcome may already have taken effect: inspect the principal's stored status before acting. If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. If a write prints a `flair principal recheck` command, run it for the selected instance. Revocation follows the stored `deactivated` status; verify it before relying on it. His app may still hold an access token that passes the OAuth check until
 it expires, but his next `tools/call` for a known tool gets:
 
 ```json
@@ -725,8 +700,8 @@ Harper runs, inside its container if applicable.
 If the lookup finds no row, `agent add` attempts `prepare` on the served
 origin at `POST /AgentAdminMutation`. An untyped 404 or 405, or a 400 with
 `invalid_agent_command`, prompts an upgrade before key creation or mutation.
-After successful preparation it creates or reuses `~/.flair/keys/bob-the-bot.key`.
-New POSIX keys use mode `0600`. Reused keys may have another owner-only mode.
+After successful preparation it attempts to create or reuse `~/.flair/keys/bob-the-bot.key`.
+New POSIX private keys use mode `0600`. Reused private keys may have another owner-only mode.
 If key handling succeeds, it attempts `insertAgent` on the same resource. On success it prints
 
 ```
@@ -783,9 +758,8 @@ strict acknowledgement of the update and a read-back showing `deactivated`. Its
 `no update attempted (lookup failed)` outcome means the fallback did not
 attempt the update. Its `write attempted, not confirmed` outcome may already
 have taken effect: inspect the principal's stored status before acting.
-If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. Each `outcome not
-confirmed` result of a write command prints a `flair principal recheck` command
-for the instance that answered. Revocation follows the stored `deactivated` status;
+If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. If a write
+prints a `flair principal recheck` command, run it for the selected instance. Revocation follows the stored `deactivated` status;
 verify it before relying on it. Once it is stored, the bot's next otherwise
 valid request that is subject to the principal status check gets
 `{"error":"principal_deactivated"}`. Flair ends non-admin
@@ -896,7 +870,7 @@ Why a separate principal:
   Non-private memories are readable by both. A `memory_store` without a
   `visibility` and with the default `standard` durability is `private`.
 - **Revocation.** `flair principal disable bob-the-bot` gets the job's requests
-  refused and leaves alice working. The command handler writes under the server's Agent write lock. On a server that answers `POST /AgentAdminMutation` with an untyped 404/405, `disable` prints one warning and falls back to the operations API without the lock. Only its `deactivation written and confirmed` outcome exits 0: it needs a strict acknowledgement of the update and a read-back showing `deactivated`. Its `no update attempted (lookup failed)` outcome means the fallback did not attempt the update. Its `write attempted, not confirmed` outcome may already have taken effect: inspect the principal's stored status before acting. If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. Each `outcome not confirmed` result of a write command prints a `flair principal recheck` command for the instance that answered. Revocation follows the stored `deactivated` status; verify it before relying on it. A job that runs as `alice` cannot be cut
+  refused and leaves alice working. The command handler writes under the server's Agent write lock. On a server that answers `POST /AgentAdminMutation` with an untyped 404/405, `disable` prints one warning and falls back to the operations API without the lock. Only its `deactivation written and confirmed` outcome exits 0: it needs a strict acknowledgement of the update and a read-back showing `deactivated`. Its `no update attempted (lookup failed)` outcome means the fallback did not attempt the update. Its `write attempted, not confirmed` outcome may already have taken effect: inspect the principal's stored status before acting. If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. If a write prints a `flair principal recheck` command, run it for the selected instance. Revocation follows the stored `deactivated` status; verify it before relying on it. A job that runs as `alice` cannot be cut
   off without cutting off alice too.
 
 What the bot reads follows [What they can touch](#3-what-they-can-touch): its
@@ -906,4 +880,4 @@ that, because reads do not consult memory grants.
 **Check:** `flair bootstrap --agent bob-the-bot --url https://flair.example.com --json`
 on the build server returns `"agentId": "bob-the-bot"` and `"isAdmin": false`
 in `scope`.
-**Revoke:** `flair principal disable bob-the-bot` on the Flair host. The command handler writes under the server's Agent write lock. On a server that answers `POST /AgentAdminMutation` with an untyped 404/405, `disable` prints one warning and falls back to the operations API without the lock. Only its `deactivation written and confirmed` outcome exits 0: it needs a strict acknowledgement of the update and a read-back showing `deactivated`. Its `no update attempted (lookup failed)` outcome means the fallback did not attempt the update. Its `write attempted, not confirmed` outcome may already have taken effect: inspect the principal's stored status before acting. If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. Each `outcome not confirmed` result of a write command prints a `flair principal recheck` command for the instance that answered. Revocation follows the stored `deactivated` status; verify it before relying on it.
+**Revoke:** `flair principal disable bob-the-bot` on the Flair host. The command handler writes under the server's Agent write lock. On a server that answers `POST /AgentAdminMutation` with an untyped 404/405, `disable` prints one warning and falls back to the operations API without the lock. Only its `deactivation written and confirmed` outcome exits 0: it needs a strict acknowledgement of the update and a read-back showing `deactivated`. Its `no update attempted (lookup failed)` outcome means the fallback did not attempt the update. Its `write attempted, not confirmed` outcome may already have taken effect: inspect the principal's stored status before acting. If `enable` receives an untyped 404/405, it refuses and suggests an upgrade. If a write prints a `flair principal recheck` command, run it for the selected instance. Revocation follows the stored `deactivated` status; verify it before relying on it.

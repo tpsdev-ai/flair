@@ -1,7 +1,5 @@
 /**
- * flair#2127 — `flair principal disable|enable|promote` must refuse a missing
- * principal by name, never report success, and never treat an unreadable
- * answer as absence.
+ * flair#2127 — missing principals on the command endpoint.
  *
  * After flair#3489 slice 2a the local path sends one command to the served
  * HTTP port discovered from the proven ops/HTTP pair, so this file runs the
@@ -114,7 +112,7 @@ describe("a missing principal (flair#2127)", () => {
     expect(commandCalls(result.calls)[0].body).toEqual({ op: "status", id: "alice", status: "deactivated" });
   });
 
-  test("an unusable answer is never reported as a missing principal", async () => {
+  test("disable does not report 503 agent_lookup_failed as a missing principal", async () => {
     const result = await runPrincipal(statusArgs("disable", "alice"), (call) =>
       call.url === POST_URL ? Response.json({ error: "agent_lookup_failed" }, { status: 503 }) : pairAnswer(call));
     expect(result.exitCode).toBe(1);

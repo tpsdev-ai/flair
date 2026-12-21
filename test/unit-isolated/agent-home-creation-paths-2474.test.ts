@@ -118,6 +118,22 @@ describe("flair#2474 — home assignment on creation", () => {
     expect(agentInserts[0]).not.toHaveProperty("originatorInstanceId");
   });
 
+  for (const [url, message] of [
+    ["https://remote.invalid:9926/space", "without a path prefix"],
+    ["http://[::1]:29926", "IPv4 loopback for local recovery"],
+  ]) {
+    test(`import refuses ${url} before sending a request`, async () => {
+      restoreGuards();
+      restoreGuards = simulateProvableInstances("::1");
+      const path = join(tmpHome, "agent-export.json");
+      writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
+      const code = await run(["import", path, "--url", url, "--admin-pass", "fixture-pass", "--keys-dir", keysDir]);
+      expect(code).toBe(1);
+      expect(calls).toEqual([]);
+      expect(lastErrors.join("\n")).toContain(message);
+    });
+  }
+
   test("flair import delegates the home stamp at the supplied URL", async () => {
     mutationUrl = "https://remote.invalid:9926";
     const exportPath = join(tmpHome, "agent-export.json");

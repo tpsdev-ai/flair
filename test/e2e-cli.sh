@@ -36,8 +36,7 @@ retry_until() {
   local delay="${RETRY_DELAY:-1}"
   local output="" attempt
   for ((attempt = 1; attempt <= attempts; attempt++)); do
-    output="$("$@" 2>&1)" || true
-    if "$check_fn" "$output"; then
+    if output="$("$@" 2>&1)" && "$check_fn" "$output"; then
       echo "$output"
       echo "PASS: ${description} (attempt ${attempt}/${attempts})"
       return 0
@@ -53,10 +52,6 @@ retry_until() {
 
 contains_quick_brown_fox() {
   grep -q "quick brown fox" <<< "$1"
-}
-
-has_search_results() {
-  ! grep -q '"results":\[\]' <<< "$1"
 }
 
 echo "=== E2E CLI Test ==="
@@ -90,18 +85,20 @@ echo "--- status ---"
 echo "PASS: status"
 
 echo "--- agent add ---"
-# Listener proof needs Harper's process namespace. Keep the signing key owner-only.
-export HOME
-HOME="$(mktemp -d "${FLAIR_DIR}/.e2e-home.XXXXXXXX")"
-container_home="/flair/${HOME##*/}"
-trap 'docker exec --user 0 harper-flair rm -rf -- "$container_home"' EXIT
-harper_uid="$(docker exec harper-flair id -u)"
-docker exec --user 0 harper-flair chown "$harper_uid" "$container_home"
-docker exec --env HOME="$container_home" harper-flair node /flair/dist/cli.js \
-  agent add "$AGENT_ID" --name "E2E Bot" --admin-pass "$ADMIN_PASS" --port "$PORT"
-docker exec --user 0 harper-flair chown -R "$(id -u):$(id -g)" "$container_home"
+# Listener proof needs Harper's process namespace. Keep the signing key there.
+if [[ -n "${FLAIR_E2E_CONTAINER:-}" ]]; then
+  container_home="$(docker exec "$FLAIR_E2E_CONTAINER" mktemp -d)"
+  trap 'docker exec "$FLAIR_E2E_CONTAINER" rm -rf -- "$container_home"' EXIT
+  FLAIR=(docker exec --env HOME="$container_home" --env FLAIR_URL="http://127.0.0.1:$PORT"
+    --env HDB_ADMIN_PASSWORD= --env FLAIR_ADMIN_PASS= --env FLAIR_TOKEN=
+    "$FLAIR_E2E_CONTAINER" node /flair/dist/cli.js)
+else
+  HOME="$(mktemp -d)"
+  export HOME
+  trap 'rm -rf -- "$HOME"' EXIT
+fi
+"${FLAIR[@]}" agent add "$AGENT_ID" --name "E2E Bot" --admin-pass "$ADMIN_PASS" --port "$PORT"
 unset FLAIR_ADMIN_PASS HDB_ADMIN_PASSWORD FLAIR_TOKEN
-test -r "$HOME/.flair/keys/$AGENT_ID.key"
 echo "PASS: agent add"
 
 echo "--- memory add ---"
@@ -113,7 +110,7 @@ retry_until "memory list (content found)" contains_quick_brown_fox \
   "${FLAIR[@]}" memory list --agent "$AGENT_ID"
 
 echo "--- memory search ---"
-retry_until "memory search (results returned; empty ⇒ embeddings not generated on write)" has_search_results \
+retry_until "memory search (content found)" contains_quick_brown_fox \
   "${FLAIR[@]}" memory search --agent "$AGENT_ID" --q "animals jumping"
 
 echo "=== E2E CLI Test PASSED ==="

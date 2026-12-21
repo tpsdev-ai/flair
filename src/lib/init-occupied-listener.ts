@@ -44,7 +44,7 @@ export function listenerFromLookup(port: number, lookup: OccupiedListenerLookup)
 /**
  * Snapshot taken before a POST, plus a second read used only
  * if that POST returns 401. Comparing the first list with itself would
- * hide a change of holder between snapshots.
+ * hide differing PID lists.
  */
 export interface OperationsPortAttribution {
   before: OccupiedHarperListener;

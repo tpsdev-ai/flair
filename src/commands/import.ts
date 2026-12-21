@@ -263,6 +263,16 @@ addAdminPassOptions(
     } satisfies InstanceCredential;
     const creationTarget = { ...endpoints, adminUser: credential.user, adminPass };
 
+    const served = new URL(baseUrl);
+    if (served.pathname !== "/") {
+      console.error("Error: import requires a served origin without a path prefix.");
+      process.exit(1);
+    }
+    if (served.hostname === "[::1]") {
+      console.error("Error: import requires IPv4 loopback for local recovery.");
+      process.exit(1);
+    }
+
     // Freeze the answered mode before preparing a new key.
     const prepared = await prepareAgentCreation(creationTarget, agentId, "agentAdd");
     if (prepared.kind === "upgrade_required") {

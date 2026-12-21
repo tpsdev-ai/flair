@@ -17,7 +17,7 @@ export const HTTP_PORT = 20991;
 export const OPS_PORT = 20990;
 const OWN_PID = 4242;
 
-type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "sidecar-health-reject" | "sidecar-health-reject-exit" | "sidecar-health-reject-throw" | "own" | "own-sidecar" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
+type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "sidecar-health-reject" | "sidecar-health-reject-exit" | "sidecar-health-reject-throw" | "own" | "own-sidecar" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "creation-pair" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
 
 export const EXISTING_SIDECAR = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
 
@@ -29,6 +29,7 @@ interface Event {
 }
 
 function preparePlain(scenario: Scenario, probePort: number, authenticates: boolean, watch: boolean, options: { writePidFile?: boolean; realProcessExit?: boolean; selfMonitor?: boolean } = {}) {
+  const creationPair = scenario === "creation-pair" || (scenario === "real-decoy" && probePort === OPS_PORT);
   const requested = scenario;
   const healthReject = requested === "sidecar-health-reject" || requested === "sidecar-health-reject-throw" || requested === "sidecar-health-reject-exit";
   const childExitsInHealthWait = requested === "sidecar-health-reject-exit";
@@ -242,6 +243,9 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       if (running && ${scenario === "real-decoy"} && String(url).includes(":" + ${probePort} + "/")) return realFetch(url, options);
       const authorized = new Headers(options.headers).get("Authorization") !== null;
       log({ kind: authorized ? "auth" : "fetch", url: String(url) });
+      if (${creationPair} && options.method === "POST" && String(url).endsWith("/AgentAdminMutation")) {
+        return Response.json({ error: "bootstrap_roster_not_empty" }, { status: 409 });
+      }
       if (${relisten} && !relistened && /:${HTTP_PORT}\\/Health$/.test(String(url))) {
         relistened = true;
         log({ kind: "relisten", port: ${HTTP_PORT} });
@@ -251,6 +255,19 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       return new Response(JSON.stringify(stored.get(String(url)) ?? {}), { status: stored.has(String(url)) || /\\/health$/i.test(String(url)) ? 200 : 404 });
     };
     const { program, setOccupiedListenerLookupForTests } = await import(${JSON.stringify(CLI)});
+    if (${creationPair}) {
+      const { provableLoopbackIo } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "test/helpers/simulated-instance-guard.ts")).href)});
+      const { resetCommandInstanceGuards } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/guarded-instance-fetch.js")).href)});
+      const io = provableLoopbackIo();
+      const run = io.run;
+      io.run = (file, args) => {
+        if (!file.endsWith("/lsof")) return run(file, args);
+        const opsPid = decoy ? process.pid : ownChild.pid;
+        return ["p" + ownChild.pid, "f10", "tIPv4", "n127.0.0.1:${HTTP_PORT}",
+          "p" + opsPid, "f11", "tIPv4", "n127.0.0.1:${OPS_PORT}", ""].join("\\n");
+      };
+      resetCommandInstanceGuards({ io, env: {} });
+    }
     if (${scenario === "explicit-bind"}) {
       const owner = await import(${JSON.stringify(OWNER)});
       owner.setHttpListenerOwnerReadForTests(() => ({ kind: "sockets", sockets: [{ port: ${HTTP_PORT}, pid: ownChild.pid, address: "127.0.0.1", family: 4 }] }));
@@ -264,7 +281,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
     ${realProcessExit ? "" : `process.exit = code => { throw Object.assign(new Error("fixture exit"), { exitCode: code }); };`}
     try {
     await program.parseAsync(${JSON.stringify([
-      "init", ...(scenario === "real-decoy" || relisten ? ["--agent", "canary"] : []), ...(scenario === "explicit-bind" ? ["--http-bind", "0.0.0.0"] : []), "--port", String(HTTP_PORT), "--ops-port", String(OPS_PORT),
+      "init", ...(scenario === "real-decoy" || creationPair || relisten ? ["--agent", "canary"] : []), ...(scenario === "explicit-bind" ? ["--http-bind", "0.0.0.0"] : []), "--port", String(HTTP_PORT), "--ops-port", String(OPS_PORT),
       "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md",
     ])}, { from: "user" });
     } catch (error) {
