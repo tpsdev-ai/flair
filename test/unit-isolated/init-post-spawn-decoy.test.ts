@@ -32,7 +32,7 @@ test("a matching listener pair reaches bootstrap preparation", () => {
   expect(result.status, result.stdout + result.stderr).toBe(1);
   expect(result.stderr).toContain("bootstrap_roster_not_empty");
   expect(mutations(events)).toEqual([["auth", { op: "prepare", id: "canary", for: "bootstrap" }]]);
-  expect(existsSync(join(home, ".flair", "keys", "canary.key"))).toBe(false);
+  expect(existsSync(join(home, ".flair", "keys"))).toBe(false);
   expect(result.stdout).not.toContain("Generating Ed25519 keypair");
 }, 30_000);
 
@@ -53,6 +53,12 @@ function mutations(events: ReturnType<typeof runPlain>["events"]) {
   return events.filter(e => e.url?.endsWith("/AgentAdminMutation")).map(e => [e.kind, e.mutation]);
 }
 
+function expectVerifiedRequest(events: ReturnType<typeof runPlain>["events"]) {
+  expect(events.filter(e => e.verification).map(e => [e.url, e.verification])).toEqual([
+    [`http://127.0.0.1:${HTTP_PORT}/Agent/canary`, { signedBy: "canary", wired: false }],
+  ]);
+}
+
 test("a matching re-run sends no Agent prepare or insert command", () => {
   const { result, events, home } = runPlain("reuse-agent");
   expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -60,8 +66,20 @@ test("a matching re-run sends no Agent prepare or insert command", () => {
   expect(result.stderr).not.toContain("bootstrap_roster_not_empty");
   expect(agentLookups(events)).toEqual([["auth", `http://127.0.0.1:${OPS_PORT}/`, ["canary"]]]);
   expect(mutations(events)).toEqual([]);
+  expectVerifiedRequest(events);
   expect(result.stdout).toContain("Ed25519 auth verified");
   expect(JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")).mcpServers.flair.env.FLAIR_AGENT_ID).toBe("canary");
+}, 30_000);
+
+test("a matching re-run stops before client wiring on verification HTTP 403", () => {
+  const { result, events, home } = runPlain("reuse-verify-403");
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(agentLookups(events)).toEqual([["auth", `http://127.0.0.1:${OPS_PORT}/`, ["canary"]]]);
+  expect(mutations(events)).toEqual([]);
+  expectVerifiedRequest(events);
+  expect(result.stderr).toContain("Ed25519 auth verification failed: 403");
+  expect(result.stdout).not.toContain("Flair initialized successfully");
+  expect(existsSync(join(home, ".claude.json"))).toBe(false);
 }, 30_000);
 
 for (const scenario of ["reuse-other-key", "reuse-other-id", "reuse-503"] as const) {
@@ -74,7 +92,7 @@ for (const scenario of ["reuse-other-key", "reuse-other-id", "reuse-503"] as con
   }, 30_000);
 }
 
-test("a re-run with different listener PIDs stops before Agent lookup and registration", () => {
+test("a re-run with different listener PIDs stops before the requested agent's `search_by_id` reuse lookup and registration", () => {
   const run = runPlain("reuse-split");
   expectStopped(run);
   expect(run.result.stderr).toContain("unproven_local_instance");
@@ -92,12 +110,15 @@ test.skipIf(process.platform === "win32")("a matching re-run tightens the keys d
 for (const [scenario, reason] of [
   ["reuse-dir-link", "keys is a symlink"],
   ["reuse-key-link", "canary.key is a symlink"],
-  ["reuse-sync-error", "fixture reuse sync failed"],
+  ["reuse-unsafe-prefix", "has ancestor"],
+  ["reuse-parent-sync-error", "could not sync parent directory"],
+  ["reuse-sync-error", "could not sync keys directory"],
 ] as const) {
-  test.skipIf(process.platform === "win32")(`a re-run stops before Agent lookup on ${scenario}`, () => {
+  test.skipIf(process.platform === "win32")(`a re-run stops before the requested agent's \`search_by_id\` reuse lookup on ${scenario}`, () => {
     const run = runPlain(scenario);
     expectStopped(run);
     expect(run.result.stderr).toContain(reason);
+    if (scenario.endsWith("sync-error")) expect(run.result.stderr).toContain("fixture reuse sync failed");
     expect(agentLookups(run.events)).toEqual([]);
     expect(mutations(run.events)).toEqual([]);
   }, 30_000);

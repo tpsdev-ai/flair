@@ -557,9 +557,14 @@ function removePublishedKey(privateKeyPath: string, identity: KeyFileIdentity): 
  * unchecked.
  */
 export function ensureAgentKeysDir(keysDir: string): void {
+  prepareAgentKeysDir(keysDir, "create");
+}
+
+function prepareAgentKeysDir(keysDir: string, mode: "create" | "existing"): boolean {
   if (WIN32) {
+    if (mode === "existing") return !!lstatSync(keysDir, { throwIfNoEntry: false });
     mkdirSync(keysDir, { recursive: true });
-    return;
+    return true;
   }
 
   const uid = currentUid();
@@ -575,6 +580,7 @@ export function ensureAgentKeysDir(keysDir: string): void {
   }
 
   if (missing) {
+    if (mode === "existing") return false;
     // The directory is owner-only from creation: the umask can only narrow the
     // mode, never widen it past 0700. No later chmod is involved.
     testHooks?.beforeKeysDirCreate?.(keysDir);
@@ -602,7 +608,7 @@ export function ensureAgentKeysDir(keysDir: string): void {
       // mkdir; its entry in its parent still needs the same sync.
       syncKeysParent(resolved, `keys directory ${keysDir}`);
     }
-    return;
+    return true;
   }
 
   const resolved = realpathSync.native(keysDir);
@@ -612,6 +618,7 @@ export function ensureAgentKeysDir(keysDir: string): void {
   // A retry repeats the sync of the keys directory's own entry in its parent.
   // Upper levels a recursive first run created are synced only by that first run.
   syncKeysParent(resolved, `keys directory ${keysDir}`);
+  return true;
 }
 
 /**
@@ -1022,8 +1029,8 @@ function checkedAgentKey(privateKeyPath: string) {
   return { keyPath, existing };
 }
 
-export function readAgentKeyForReuse(privateKeyPath: string): Uint8Array | null {
-  if (!lstatSync(dirname(privateKeyPath), { throwIfNoEntry: false })) return null;
+export function readAgentKeyForReuse(keysDir: string, privateKeyPath: string): Uint8Array | null {
+  if (!prepareAgentKeysDir(keysDir, "existing")) return null;
   return checkedAgentKey(privateKeyPath).existing;
 }
 

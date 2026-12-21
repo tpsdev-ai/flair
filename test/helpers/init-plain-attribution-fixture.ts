@@ -19,7 +19,8 @@ export const OPS_PORT = 20990;
 const OWN_PID = 4242;
 
 type ReuseScenario = "reuse-agent" | "reuse-other-key" | "reuse-other-id" | "reuse-503" | "reuse-split"
-  | "reuse-loose-dir" | "reuse-dir-link" | "reuse-key-link" | "reuse-sync-error";
+  | "reuse-loose-dir" | "reuse-dir-link" | "reuse-key-link" | "reuse-unsafe-prefix"
+  | "reuse-parent-sync-error" | "reuse-sync-error" | "reuse-verify-403";
 type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "sidecar-health-reject" | "sidecar-health-reject-exit" | "sidecar-health-reject-throw" | "own" | "own-sidecar" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "creation-pair" | ReuseScenario | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
 
 export const EXISTING_SIDECAR = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
@@ -30,6 +31,7 @@ interface Event {
   port?: number;
   url?: string;
   lookupIds?: string[];
+  verification?: { signedBy?: string; wired: boolean };
   mutation?: { op: string; id: string; for?: string };
   method?: string;
 }
@@ -58,6 +60,11 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
   const relisten = scenario === "own-relisten";
   if (relisten) scenario = "own";
   const home = tempDir("ipa-");
+  const unsafe = join(home, "unsafe");
+  if (requested === "reuse-unsafe-prefix") {
+    mkdirSync(unsafe);
+    chmodSync(unsafe, 0o777);
+  }
   if (reuseAgent) {
     const keys = join(home, ".flair", "keys");
     const dir = requested === "reuse-dir-link" ? keys + "-target" : keys;
@@ -101,7 +108,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
     import * as childProcess from "node:child_process";
     const realSpawn = childProcess.spawn;
     import { EventEmitter } from "node:events";
-    import { appendFileSync, readFileSync, writeFileSync, mkdirSync, statSync, symlinkSync } from "node:fs";
+    import { appendFileSync, existsSync, fstatSync, fsyncSync, readFileSync, writeFileSync, mkdirSync, statSync, symlinkSync } from "node:fs";
     import { join } from "node:path";
     const events = ${JSON.stringify(events)};
     const actionsPath = ${JSON.stringify(actions)};
@@ -212,10 +219,15 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       const startTime = await import(${JSON.stringify(PROCESS_START_TIME)});
       mock.module(${JSON.stringify(PROCESS_START_TIME)}, () => ({ ...startTime, readProcessStartTimeMs: () => null }));
     }
-    if (${requested === "reuse-sync-error" || requested === "reuse-loose-dir"}) {
+    if (${requested === "reuse-sync-error" || requested === "reuse-parent-sync-error" || requested === "reuse-loose-dir"}) {
       const keys = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/agent-key-file.js")).href)});
-      keys.setAgentKeyFileTestHooks(${requested === "reuse-sync-error"} ? {
-        syncKeysDir: () => { throw new Error("fixture reuse sync failed"); },
+      const target = statSync(${JSON.stringify(join(home, ".flair", requested === "reuse-parent-sync-error" ? "" : "keys"))});
+      keys.setAgentKeyFileTestHooks(${requested !== "reuse-loose-dir"} ? {
+        syncKeysDir: fd => {
+          const dir = fstatSync(fd);
+          if (dir.dev === target.dev && dir.ino === target.ino) throw new Error("fixture reuse sync failed");
+          fsyncSync(fd);
+        },
       } : {
         beforeKeyRead: () => {
           if ((statSync(join(process.env.HOME, ".flair", "keys")).mode & 0o777) !== 0o700) throw new Error("unexpected directory mode before read");
@@ -272,11 +284,21 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
         log({ kind: "pidfile" });
       }
       if (running && ${scenario === "real-decoy"} && String(url).includes(":" + ${probePort} + "/")) return realFetch(url, options);
-      const authorized = new Headers(options.headers).get("Authorization") !== null;
+      const authorization = new Headers(options.headers).get("Authorization");
+      const authorized = authorization !== null;
+      let verification;
+      if (${reuseAgent} && options.method === "GET" && String(url).endsWith("/Agent/canary")) {
+        const { parseTpsEd25519Header, importEd25519Key } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "resources/ed25519-auth.ts")).href)});
+        const auth = parseTpsEd25519Header(authorization);
+        const payload = auth && [auth.agentId, auth.tsRaw, auth.nonce, "GET", "/Agent/canary"].join(":");
+        const valid = auth && await crypto.subtle.verify("Ed25519", await importEd25519Key(${JSON.stringify(reusePublicKey)}),
+          Buffer.from(auth.signatureB64, "base64"), Buffer.from(payload));
+        verification = { signedBy: valid ? auth.agentId : undefined, wired: existsSync(join(process.env.HOME, ".claude.json")) };
+      }
       const command = ${guardedPair} && options.method === "POST" ? (() => { try { return JSON.parse(options.body); } catch { return undefined; } })() : undefined;
       const lookup = command?.operation === "search_by_id" && command.table === "Agent";
       const mutation = String(url).endsWith("/AgentAdminMutation");
-      log({ kind: authorized ? "auth" : "fetch", url: String(url), method: options.method,
+      log({ kind: authorized ? "auth" : "fetch", url: String(url), method: options.method, verification,
         lookupIds: lookup ? command.ids : undefined, mutation: mutation ? command : undefined });
       if (${guardedPair} && mutation) return Response.json({ error: "bootstrap_roster_not_empty" }, { status: 409 });
       if (${reuseAgent}) {
@@ -284,6 +306,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
           if (${requested === "reuse-503"}) return new Response("busy", { status: 503 });
           return Response.json([{ id: ${JSON.stringify(requested === "reuse-other-id" ? "other" : "canary")}, kind: "agent", publicKey: ${JSON.stringify(reusePublicKey)} }]);
         }
+        if (verification && ${requested === "reuse-verify-403"}) return new Response("forbidden", { status: 403 });
         if (options.method === "GET" && String(url).includes("/Agent/")) return Response.json({ id: "canary" });
       }
       if (${relisten} && !relistened && /:${HTTP_PORT}\\/Health$/.test(String(url))) {
@@ -323,6 +346,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
     try {
     await program.parseAsync(${JSON.stringify([
       "init", ...(scenario === "real-decoy" || creationPair || relisten || reuseAgent ? ["--agent", "canary"] : []), ...(scenario === "explicit-bind" ? ["--http-bind", "0.0.0.0"] : []), "--port", String(HTTP_PORT), "--ops-port", String(OPS_PORT),
+      ...(requested === "reuse-unsafe-prefix" ? ["--keys-dir", `${unsafe}/../.flair/keys`] : []),
       ...(reuseAgent ? ["--client", "claude-code"] : ["--no-mcp"]), "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md",
     ])}, { from: "user" });
     } catch (error) {

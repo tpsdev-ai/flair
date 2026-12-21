@@ -1890,7 +1890,7 @@ addAdminPassOptions(
         // re-run skips registration. New keys must wait for preparation.
         let existingSeed: Uint8Array | null;
         try {
-          existingSeed = readAgentKeyForReuse(privPath);
+          existingSeed = readAgentKeyForReuse(keysDir, privPath);
         } catch (err: unknown) {
           console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
           process.exit(1);
