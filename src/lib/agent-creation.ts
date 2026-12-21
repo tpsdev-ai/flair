@@ -71,7 +71,19 @@ export type AgentPrepareOutcome =
   | { readonly kind: "upgrade_required" }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
   | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
-  | { readonly kind: "not_sent" };
+  | { readonly kind: "not_sent"; readonly refusal?: string };
+
+/**
+ * A creation request the credential guard refused before sending: print its
+ * named refusal and stop, exactly as the pre-move callers did. Only a guard
+ * refusal carries a message; a request never sent for another reason keeps
+ * the unconfirmed wording.
+ */
+export function printNotSentRefusal(refusal: string | undefined): boolean {
+  if (refusal === undefined) return false;
+  console.error(`Error: ${refusal}`);
+  return true;
+}
 
 /**
  * Send one `prepare` command and validate its answer. The request is checked
@@ -99,7 +111,7 @@ export async function prepareAgentCreation(
   if (result.kind === "typed_error" && isKnownNoWrite("prepare", result.status, result.code)) {
     return { kind: "refused", status: result.status, code: result.code };
   }
-  if (result.kind === "not_sent") return { kind: "not_sent" };
+  if (result.kind === "not_sent") return { kind: "not_sent", refusal: result.refusal };
   return { kind: "unconfirmed", observed: observedAnswer(result), status: "status" in result ? result.status : undefined };
 }
 
@@ -108,7 +120,7 @@ export type AgentCreationOutcome =
   | { readonly kind: "updated"; readonly stored: Record<string, unknown> }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
   | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
-  | { readonly kind: "not_sent" };
+  | { readonly kind: "not_sent"; readonly refusal?: string };
 
 /** Classify one creation answer that is not a validated success. */
 function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMutationCommand["op"]): AgentCreationOutcome {
@@ -116,7 +128,7 @@ function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMut
   if (result.kind === "typed_error" && isKnownNoWrite(op, result.status, result.code)) {
     return { kind: "refused", status: result.status, code: result.code };
   }
-  if (result.kind === "not_sent") return { kind: "not_sent" };
+  if (result.kind === "not_sent") return { kind: "not_sent", refusal: result.refusal };
   return { kind: "unconfirmed", observed: observedAnswer(result), status: "status" in result ? result.status : undefined };
 }
 

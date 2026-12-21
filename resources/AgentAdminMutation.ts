@@ -734,7 +734,7 @@ async function executeCreationHeld(
           basis = { ...row };
         }
         assertHeld(signal);
-        const afterReadPause = txnPausePoint("agent-admin-mutation-after-read");
+        const afterReadPause = txnPausePoint("agent-admin-mutation-creation-after-read");
         if (afterReadPause) await afterReadPause;
 
         const now = new Date().toISOString();
@@ -766,12 +766,12 @@ async function executeCreationHeld(
         assertHeld(signal);
         await confirmBasis(table, id, basis);
         assertHeld(signal);
-        const beforeCommitPause = txnPausePoint("agent-admin-mutation-before-commit");
+        const beforeCommitPause = txnPausePoint("agent-admin-mutation-creation-before-commit");
         if (beforeCommitPause) await beforeCommitPause;
         if (effect === "inserted") await table.create(delta, c);
         else await table.update(id, delta, c);
         assertHeld(signal);
-        const afterStagePause = txnPausePoint("agent-admin-mutation-after-stage");
+        const afterStagePause = txnPausePoint("agent-admin-mutation-creation-after-stage");
         if (afterStagePause) await afterStagePause;
         await confirmBasis(table, id, basis);
 
@@ -804,7 +804,7 @@ async function executeCreationHeld(
     const { basis, delta, effect, ack, entry: stagedEntry, operation: stagedOperation } = staged;
     // Test-only: holds the command after settlement and before the committed
     // read-back.
-    const settledPause = txnPausePoint("agent-admin-mutation-settled");
+    const settledPause = txnPausePoint("agent-admin-mutation-creation-settled");
     if (settledPause) await settledPause;
     // R3: one Agent operation for this store and strict id, applied, neither
     // skipped nor superseded, whose `before` is the pre-stage basis.

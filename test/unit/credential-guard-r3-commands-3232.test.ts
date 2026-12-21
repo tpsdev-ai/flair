@@ -192,7 +192,9 @@ interface Case {
 const CASES: Case[] = [
   { name: "backup", first: "ops", args: (dir, http, ops) => ["backup", "--url", http, "--ops-target", ops, "--output", join(dir, "out.json")] },
   { name: "export", first: "http", args: (dir, http) => ["export", "agent-a", "--url", http, "--output", join(dir, "agent-a.json")] },
-  { name: "import", first: "ops", args: (dir, http, ops) => ["import", join(dir, "export.json"), "--url", http, "--ops-target", ops, "--keys-dir", join(dir, "import-keys")] },
+  // flair#3489 slice 2b-i: import's first credentialed request is the prepare
+  // command on the HTTP endpoint; the ops endpoint stays the guard's pair.
+  { name: "import", first: "http", args: (dir, http, ops) => ["import", join(dir, "export.json"), "--url", http, "--ops-target", ops, "--keys-dir", join(dir, "import-keys")] },
   { name: "restore", first: "http", args: (dir, http) => ["restore", join(dir, "archive.json"), "--url", http] },
   { name: "federation sync", first: "ops", args: (_dir, _http, ops) => ["federation", "sync", "--ops-target", ops], env: (http) => ({ FLAIR_URL: http, FLAIR_AGENT_ID: "agent-a" }) },
   { name: "federation token", first: "ops", args: (_dir, _http, ops) => ["federation", "token", "--ops-target", ops], env: (http) => ({ FLAIR_URL: http }) },

@@ -31,6 +31,7 @@ import {
   insertAgentViaAdminMutation,
   prepareAgentCreation,
   printCreationUnconfirmed,
+  printNotSentRefusal,
   printServerUpgradeRequired,
 } from "../lib/agent-creation.js";
 import { decodeEd25519SeedBytes, decodeExportedPrivateKey } from "../lib/agent-export-private-key.js";
@@ -294,6 +295,7 @@ addAdminPassOptions(
       process.exit(1);
     }
     if (prepared.kind !== "prepared" || (prepared.mode !== "bootstrap" && prepared.mode !== "ordinary")) {
+      if (prepared.kind === "not_sent" && printNotSentRefusal(prepared.refusal)) process.exit(1);
       printCreationUnconfirmed(
         "the preparation read",
         agentId,
@@ -346,6 +348,7 @@ addAdminPassOptions(
       process.exit(1);
     }
     if (created.kind !== "inserted") {
+      if (created.kind === "not_sent" && printNotSentRefusal(created.refusal)) process.exit(1);
       printCreationUnconfirmed(
         "the agent creation",
         agentId,

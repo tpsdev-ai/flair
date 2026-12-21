@@ -66,7 +66,7 @@ export type AgentAdminMutationPostResult =
   | { readonly kind: "untyped_status"; readonly status: number }
   | { readonly kind: "redirect"; readonly status: number }
   | { readonly kind: "transport_error"; readonly reason: string }
-  | { readonly kind: "not_sent" }
+  | { readonly kind: "not_sent"; readonly refusal?: string }
   | { readonly kind: "malformed_success"; readonly status: number };
 
 export interface PostAgentAdminMutationOptions {
@@ -136,8 +136,9 @@ export async function postAgentAdminMutation(opts: PostAgentAdminMutationOptions
     });
   } catch (err) {
     // A guard refusal happens before the request leaves this process: it is
-    // neither a connection failure nor an unknown outcome.
-    if (err instanceof InstanceGuardRefusal) return { kind: "not_sent" };
+    // neither a connection failure nor an unknown outcome. Its named refusal
+    // is kept so the caller prints the remedy, not a generic "not sent".
+    if (err instanceof InstanceGuardRefusal) return { kind: "not_sent", refusal: err.message };
     return { kind: "transport_error", reason: fetchErrorLabel(err) };
   }
 
