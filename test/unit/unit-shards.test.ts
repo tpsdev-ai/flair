@@ -1,5 +1,6 @@
 import { shellScript } from "../helpers/shell-script.ts";
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +9,7 @@ import {
   REQUIRED_UNIT_FILES, ROOT, SHARDS, assignShards, coverageReport, listUnitFiles, requiredFileProblems, shardFiles, verifyShards,
 } from "../../scripts/ci/unit-shards.mjs";
 import { unitPlan } from "../../scripts/test-unit.ts";
+import { LANE_SHARDS, assignLaneShards } from "../../scripts/ci/lane-shards.mjs";
 import { testFilesUnder } from "../../scripts/ci/check-cli-spawn-budgets.mjs";
 import { checkCoverageGate, gateCases, parseWorkflows, respacedGate, type Gate } from "../helpers/workflow-gate";
 
@@ -146,6 +148,40 @@ describe("unit-shards — assignment", () => {
     const dropped = shards[0][0];
     expect(coverageReport(ALL, shards.map((shard, i) => i === 0 ? shard.slice(1) : shard)).missing).toEqual([dropped]);
     expect(coverageReport(ALL, [...shards, [ALL[0]]]).duplicated).toEqual([ALL[0]]);
+  });
+});
+
+describe("unit-shards — slow-file pins", () => {
+  const DEPLOY = "test/unit/deploy-discovery-2283.test.ts";
+  const WAIT = "test/unit/wait-for-harper.test.ts";
+  const hashShard = (file: string, of: number): number =>
+    (createHash("sha256").update(file).digest().readUInt32BE(0) % of) + 1;
+  const shardsHolding = (shards: string[][], file: string): number[] =>
+    shards.flatMap((shard, at) => (shard.includes(file) ? [at + 1] : []));
+
+  test("each slow file is pinned once at the default root count", () => {
+    const shards = assignShards(ALL, SHARDS);
+    expect(SHARDS).toBe(6);
+    expect(shardsHolding(shards, DEPLOY)).toEqual([2]);
+    expect(shardsHolding(shards, WAIT)).toEqual([6]);
+  });
+
+  test("the composed lane plan puts the two slow files in different lane shards", () => {
+    const lanes = assignLaneShards(unitPlan(ROOT), LANE_SHARDS).map(
+      steps => steps.flatMap(step => step.files),
+    );
+    const deploy = lanes.flatMap((files, at) => (files.includes(join(ROOT, DEPLOY)) ? [at + 1] : []));
+    const wait = lanes.flatMap((files, at) => (files.includes(join(ROOT, WAIT)) ? [at + 1] : []));
+    expect(deploy).toHaveLength(1);
+    expect(wait).toHaveLength(1);
+    expect(deploy).not.toEqual(wait);
+  });
+
+  test("an alternate root count keeps the hash assignment", () => {
+    const of = 7;
+    const shards = assignShards(ALL, of);
+    expect(shardsHolding(shards, DEPLOY)).toEqual([hashShard(DEPLOY, of)]);
+    expect(shardsHolding(shards, WAIT)).toEqual([hashShard(WAIT, of)]);
   });
 });
 
