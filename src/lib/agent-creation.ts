@@ -53,7 +53,7 @@ export type AgentPrepareOutcome =
   | { readonly kind: "upgrade_required" }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
   | { readonly kind: "unconfirmed"; readonly observed: string }
-  | { readonly kind: "not_sent" };
+  | { readonly kind: "not_sent"; readonly remedy?: string };
 
 /**
  * Send one `prepare` command and validate its answer. The request is checked
@@ -81,7 +81,7 @@ export async function prepareAgentCreation(
   if (result.kind === "typed_error" && isKnownNoWrite("prepare", result.status, result.code)) {
     return { kind: "refused", status: result.status, code: result.code };
   }
-  if (result.kind === "not_sent") return { kind: "not_sent" };
+  if (result.kind === "not_sent") return result;
   return { kind: "unconfirmed", observed: observedAnswer(result) };
 }
 
@@ -90,7 +90,7 @@ export type AgentCreationOutcome =
   | { readonly kind: "updated"; readonly stored: Record<string, unknown> }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
   | { readonly kind: "unconfirmed"; readonly observed: string }
-  | { readonly kind: "not_sent" };
+  | { readonly kind: "not_sent"; readonly remedy?: string };
 
 /** Classify one creation answer that is not a validated success. */
 function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMutationCommand["op"]): AgentCreationOutcome {
@@ -98,7 +98,7 @@ function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMut
   if (result.kind === "typed_error" && isKnownNoWrite(op, result.status, result.code)) {
     return { kind: "refused", status: result.status, code: result.code };
   }
-  if (result.kind === "not_sent") return { kind: "not_sent" };
+  if (result.kind === "not_sent") return result;
   return { kind: "unconfirmed", observed: observedAnswer(result) };
 }
 
@@ -139,7 +139,6 @@ export async function addPrincipalViaAdminMutation(
   return effect === "updated" ? { kind: "updated", stored: verdict.stored } : { kind: "inserted", stored: verdict.stored };
 }
 
-/** The instance a recovery command must address: the served origin, or the local ops port. */
 export type RecoveryHint = { readonly remote: boolean; readonly target: string };
 
 /** One shell-safe argument for a printed command. */
@@ -148,16 +147,19 @@ function shellArg(value: string): string {
 }
 
 /**
- * The printed recheck command for the instance that answered. `--` separates
- * the positional id from the options, so an id beginning with `-` is not read
- * as an option. A remote target keeps the explicit-credential rule: the
- * password is a placeholder, never the value this process holds.
+ * `--` keeps an id beginning with `-` positional. Use a placeholder
+ * for the password so the hint does not disclose it.
  */
-export function recheckCommandFor(id: string, hint: RecoveryHint): string {
-  const flags = hint.remote
-    ? `--instance ${shellArg(hint.target)} --admin-pass '<password>'`
-    : `--ops-port ${hint.target}`;
-  return `flair principal recheck ${flags} -- ${shellArg(id)}`;
+export function recheckCommandFor(id: string, hint: RecoveryHint, adminUser?: string): string {
+  const flags = hint.remote ? `--instance ${shellArg(hint.target)}` : `--ops-port ${hint.target}`;
+  const user = adminUser === undefined ? "" : ` --admin-user ${shellArg(adminUser)}`;
+  const pass = hint.remote || adminUser !== undefined ? " --admin-pass '<password>'" : "";
+  return `flair principal recheck ${flags}${user}${pass} -- ${shellArg(id)}`;
+}
+
+export function printCreationNotSent(what: string, remedy?: string): void {
+  console.error(`Error: the ${what} request was not sent. ${remedy ?? ""}`.trimEnd());
+  process.exitCode = 1;
 }
 
 export function printCreationUnconfirmed(what: string, id: string, target: AgentCreationTarget, observed: string): void {
@@ -166,10 +168,10 @@ export function printCreationUnconfirmed(what: string, id: string, target: Agent
   const hint = local
     ? { remote: false, target: new URL(target.opsUrl).port || "80" }
     : { remote: true, target: url.origin };
-  const command = recheckCommandFor(id, hint);
+  const command = recheckCommandFor(id, hint, target.adminUser);
   console.error(
     `Error: could not confirm that ${what} for principal '${id}' on ${url.origin} (${observed}). ` +
-      `Inspect the principal's state, then recheck on the answering worker: ${local ? "env -u FLAIR_URL " : ""}${command}` +
+      `Inspect the principal's state, then recheck on the same worker: ${local ? "env -u FLAIR_URL " : ""}${command}` +
       (observed === "HTTP 503 write_outcome_unknown" ? "\nIf the row is absent and fenced, inspect the outcome before restarting the worker." : ""),
   );
   process.exitCode = 1;

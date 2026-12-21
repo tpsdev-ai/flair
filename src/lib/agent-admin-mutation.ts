@@ -2,11 +2,12 @@
  * agent-admin-mutation.ts — the typed client for POST /AgentAdminMutation
  * (flair#3489 slice 2a).
  *
- * `flair principal enable/disable/promote/recheck` send one command here
- * instead of the operations API's unserialized Agent table write, so the
- * server runs the write under its per-Agent write lock. A disable against a
- * server older than this CLI may still fall back once to the operations API
- * (see src/commands/principal.ts); no other command falls back.
+ * `flair principal enable/disable/promote` send one command here instead of
+ * the operations API's unserialized Agent table write, so the server runs the
+ * write under its per-Agent write lock. `flair principal recheck` sends one
+ * read-only command here. A disable whose command answers a completed untyped
+ * 404/405 may fall back once to the operations API (see
+ * src/commands/principal.ts); no other command falls back.
  *
  * Success is confirmed, never assumed. A status/promote answer needs HTTP 200,
  * a JSON object, the requested op, `writeConfirmed` for exactly this id,
@@ -14,17 +15,18 @@
  * field and a parseable timestamp. A recheck answer needs the recheck op, a
  * boolean fence verdict, a strict stored id and no error envelope, and does not
  * need a timestamp. The strict acknowledgement arrays are validated before the
- * coercive `writeConfirmed` (src/lib/instance-identity-row.ts); the same strict
- * check guards the one-time operations fallback, which otherwise calls the
- * coercive helper directly. Any own `error` property refuses, `null` included.
+ * coercive `writeConfirmed` (src/lib/instance-identity-row.ts); the one-time
+ * operations fallback calls the same strict check directly. Any own `error`
+ * property refuses, `null` included.
  *
- * A redirect is classified before the status is read. A non-200 answer whose
- * JSON body has an `error` property is the server's typed refusal (a malformed
- * value still refuses); any error-free non-JSON or JSON body — a JSON scalar or
- * array included — is an untyped status (an older server's 404/405, a proxy
- * error page, a 5xx). A server answer whose body cannot be read is a transport
- * error; a 200 whose body cannot be read is a malformed success. A request the
- * destination guard refuses is its own outcome and never leaves this process.
+ * A 3xx status is classified as a redirect before the body is read. A non-200
+ * answer whose body is a JSON object with an `error` property is the server's
+ * typed refusal (a malformed value still refuses); any other completed body —
+ * non-JSON text, a JSON scalar or array, an error-free object — is an untyped
+ * status (a 404/405, a proxy error page, a 5xx). A non-200 answer whose body
+ * cannot be read is a transport error; a 200 whose body cannot be read or is
+ * not a JSON object is a malformed success. A request the destination guard
+ * refuses is its own outcome and never leaves this process.
  * The caller decides what an untyped answer means; this module never retries
  * and never replays a mutation.
  */
@@ -67,7 +69,7 @@ export type AgentAdminMutationPostResult =
   | { readonly kind: "untyped_status"; readonly status: number }
   | { readonly kind: "redirect"; readonly status: number }
   | { readonly kind: "transport_error"; readonly reason: string }
-  | { readonly kind: "not_sent" }
+  | { readonly kind: "not_sent"; readonly remedy: string }
   | { readonly kind: "malformed_success"; readonly status: number };
 
 export interface PostAgentAdminMutationOptions {
@@ -82,10 +84,11 @@ export interface PostAgentAdminMutationOptions {
 }
 
 /**
- * A response body read: a JSON object, a completed non-JSON body, or a
- * transport failure while reading. The three are never conflated: a failed
- * read cannot authorize a fallback, and a JSON object carrying an `error`
- * property is a refusal even when its value is malformed.
+ * A response body read: a JSON object, a completed body that is not a JSON
+ * object (non-JSON text, a JSON scalar or an array), or a failure while
+ * reading. The three are never conflated: a failed read cannot authorize a
+ * fallback, and a JSON object carrying an `error` property is a refusal even
+ * when its value is malformed.
  */
 type ResponseBody =
   | { readonly kind: "json"; readonly value: Record<string, unknown> }
@@ -138,7 +141,7 @@ export async function postAgentAdminMutation(opts: PostAgentAdminMutationOptions
   } catch (err) {
     // A guard refusal happens before the request leaves this process: it is
     // neither a connection failure nor an unknown outcome.
-    if (err instanceof InstanceGuardRefusal) return { kind: "not_sent" };
+    if (err instanceof InstanceGuardRefusal) return { kind: "not_sent", remedy: err.remedy };
     return { kind: "transport_error", reason: fetchErrorLabel(err) };
   }
 
@@ -410,7 +413,6 @@ function verifyAddPrincipalBody(
       runtime: command.runtime,
     };
     for (const [field, value] of Object.entries(expected)) {
-      if (field === "runtime" && value === null && !Object.hasOwn(row, field)) continue;
       if (!Object.hasOwn(row, field) || !isDeepStrictEqual(row[field], value)) {
         return { ok: false, reason: `the stored row does not carry the requested ${field}` };
       }
@@ -443,8 +445,12 @@ function verifyStored(stored: unknown, command: AgentAdminMutationCommand): Agen
 }
 
 /**
- * The CLI's no-write classification by status, code and verb.
- * Upstream caller policy can answer further codes before
+ * The refusals that prove this command committed no change: a closed (HTTP
+ * status, error code, verbs) table. An entry stays here only while a server
+ * test asserts the row is unchanged for it and every server site that emits it
+ * answers before any commit can begin: before staging, or, for
+ * `409 stored_row_changed`, by aborting a staged write inside the owned
+ * transaction. Upstream caller policy can answer further codes before
  * command parsing; those are not listed here. `agent_busy`,
  * `agent_lookup_failed` and `agent_write_unavailable` are deliberately absent:
  * each has an emit site after a write was staged or committed, so they mean the
@@ -474,7 +480,7 @@ export const KNOWN_NO_WRITE: ReadonlyArray<{
   { status: 409, code: "originator_instance_immutable", verbs: ["addPrincipal"] },
 ];
 
-/** Whether this refusal pair, for this command, is classified as no write. */
+/** Whether this refusal pair, for this command, proves the command committed no change. */
 export function isKnownNoWrite(
   op: AgentAdminMutationCommand["op"],
   status: number,
@@ -484,9 +490,9 @@ export function isKnownNoWrite(
 }
 
 /**
- * The refusal codes this endpoint can answer. A diagnostic prints a code only
- * from this list; anything else (a proxy's error page, a malformed envelope) is
- * reported as "unrecognized code" instead of echoing supplied text.
+ * The endpoint's own refusal codes. Upstream caller policy can answer other
+ * codes (such as `principal_policy_unavailable`). HTTP error diagnostics
+ * use "unrecognized code" for typed errors outside this list.
  */
 const SERVER_REFUSAL_CODES: ReadonlyArray<string> = [
   "invalid_agent_command",

@@ -3,8 +3,9 @@
  * onto the server-side AgentAdminMutation command by flair#3489 slice 2a).
  *
  * The stored-kind decision is the server's now (it reads the row under the
- * Agent write lock). These socket-free cases only pin the CLI's response
- * rendering. test/integration/principal-promote-kind-3452.test.ts exercises
+ * Agent write lock). These socket-free cases pin the CLI's response
+ * rendering, command construction, credential use and tier validation.
+ * test/integration/principal-promote-kind-3452.test.ts exercises
  * the actual stored-kind decision and the unchanged row on real Harper.
  * The CLI still checks the tier argument, requires the local proven target and
  * the resolved admin credential, and requires the answer to confirm the
@@ -155,7 +156,7 @@ describe("principal promote CLI response rendering after slice 2a", () => {
     expect(result.errors).toContain("malformed success response");
   });
 
-  test("only a missing-route status recommends the upgrade", async () => {
+  test("an untyped 404 names the upgrade and a 502 does not", async () => {
     const missing = await invokePromote((call) => (call.url === POST_URL ? new Response("not found", { status: 404 }) : configAnswer(call)));
     expect(missing.exitCode).toBe(1);
     expect(missing.errors).toContain("Upgrade the instance");

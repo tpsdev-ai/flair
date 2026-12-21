@@ -11,7 +11,10 @@
  */
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { mkdtempSync, rmSync, readdirSync, existsSync } from "node:fs";
-import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
+import { LISTENER_VISIBILITY_REMEDY } from "../../src/lib/listener-table.ts";
+import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
+import { foreignLoopbackIo, simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { program } from "../../src/cli.js";
@@ -25,6 +28,8 @@ const target = "http://127.0.0.1:21261";
 let urls: string[];
 let prepareStatus: number;
 let mutationError: string | undefined;
+let mutationStatus: number;
+let recoveryAuth: string | null;
 let ops: string[];
 let table: Map<string, { id: string; name: string; publicKey: string }>;
 
@@ -36,6 +41,8 @@ beforeEach(async () => {
   restoreGuard = simulateProvableInstances();
   prepareStatus = 200;
   mutationError = undefined;
+  mutationStatus = 503;
+  recoveryAuth = null;
   urls = [];
   globalThis.fetch = (async (url, init) => {
     urls.push(String(url));
@@ -46,12 +53,20 @@ beforeEach(async () => {
       const row = table.get(body.search_value);
       return Response.json(row ? [row] : []);
     }
+    if (operation === "get_configuration") {
+      return Response.json({ http: { port: 21261 }, operationsApi: { network: { port: 21260 } } });
+    }
+    if (op === "recheck") {
+      recoveryAuth = new Headers(init?.headers).get("authorization");
+      return Response.json({ op, stored: { id }, fence_cleared: false });
+    }
     if (op === "prepare") {
+      if (prepareStatus === 403) return Response.json({ error: "forbidden" }, { status: 403 });
       if (prepareStatus !== 200) return Response.json({ error: "invalid_agent_command" }, { status: prepareStatus });
       return Response.json({ ...body, protocol: 1, version: null, mode: "bootstrap" });
     }
     if (op !== "insertAgent") throw new Error("unexpected command");
-    if (mutationError) return Response.json({ error: mutationError }, { status: 503 });
+    if (mutationError) return Response.json({ error: mutationError }, { status: mutationStatus });
     const now = new Date().toISOString();
     const stored = { id, name: id, displayName: id, kind: "agent", type: "agent", status: "active",
       admin: false, defaultTrustTier: "unverified", originatorInstanceId: null, createdAt: now, updatedAt: now,
@@ -64,10 +79,11 @@ beforeEach(async () => {
 afterEach(async () => {
   globalThis.fetch = originalFetch;
   restoreGuard();
+  setInstancePairOsReadsForTests(null);
   rmSync(tmpHome, { recursive: true, force: true });
 });
 
-async function agentAdd(id: string, flags = ["--target", target, "--ops-target", baseUrl]): Promise<{ code: number; stdout: string; stderr: string }> {
+async function agentAdd(id: string, flags = ["--target", target, "--ops-target", baseUrl], ambient = false): Promise<{ code: number; stdout: string; stderr: string }> {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const logSpy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
@@ -91,8 +107,7 @@ async function agentAdd(id: string, flags = ["--target", target, "--ops-target",
       "add",
       id,
       ...flags,
-      "--admin-pass",
-      "throwaway-admin-pass-not-a-secret",
+      ...(ambient ? [] : ["--admin-pass", "throwaway-admin-pass-not-a-secret"]),
       "--keys-dir",
       keysDir,
     ]);
@@ -156,18 +171,22 @@ describe("flair#2359 — agent add refuses an id outside the shared rule before 
 
   test("explicit target and operations override take precedence over the environment", async () => {
     const saved = process.env.FLAIR_TARGET;
+    const savedOps = process.env.FLAIR_OPS_TARGET;
     process.env.FLAIR_TARGET = "other.example";
+    process.env.FLAIR_OPS_TARGET = "https://other.example:8765";
     try {
       const result = await agentAdd("explicit", ["--target", "https://hub.example", "--ops-target", "https://hub.example:8765"]);
       expect(result.code, result.stderr).toBe(0);
       expect(urls).toEqual(["https://hub.example:8765/", "https://hub.example/AgentAdminMutation", "https://hub.example/AgentAdminMutation"]);
     } finally {
+      if (savedOps === undefined) delete process.env.FLAIR_OPS_TARGET;
+      else process.env.FLAIR_OPS_TARGET = savedOps;
       if (saved === undefined) delete process.env.FLAIR_TARGET;
       else process.env.FLAIR_TARGET = saved;
     }
   });
 
-  for (const flags of [["--target", "http://remote.example"], ["--target", "https://hub.example?marker"],
+  for (const flags of [["--target", "https://hub.example/space"], ["--target", "http://remote.example"], ["--target", "https://hub.example?marker"],
     ["--target", "https://hub.example", "--ops-target", "https://other.example"],
     ["--port", "21261", "--ops-port", "21261"]]) {
     test(`unsupported pair refuses before lookup: ${flags.join(" ")}`, async () => {
@@ -179,12 +198,77 @@ describe("flair#2359 — agent add refuses an id outside the shared rule before 
     });
   }
 
+  test("a foreign listener receives no preflight or preparation", async () => {
+    resetCommandInstanceGuards({ io: foreignLoopbackIo(), env: {} });
+    const saved = process.env.FLAIR_ADMIN_PASS;
+    process.env.FLAIR_ADMIN_PASS = "local-pass-2359";
+    try {
+      const result = await agentAdd("forwarded", ["--port", "21261", "--ops-port", "21260"], true);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(LISTENER_VISIBILITY_REMEDY);
+      expect(urls).toEqual([]);
+      expect(existsSync(keysDir)).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env.FLAIR_ADMIN_PASS;
+      else process.env.FLAIR_ADMIN_PASS = saved;
+    }
+  });
+
+  test("a refused preparation stops before key handling", async () => {
+    prepareStatus = 403;
+    const result = await agentAdd("denied");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("refused to prepare");
+    expect(result.stderr).toContain("HTTP 403 forbidden");
+    expect(result.stderr).not.toContain("recheck");
+    expect(ops).toEqual(["search_by_value", "prepare"]);
+    expect(existsSync(keysDir)).toBe(false);
+  });
+
+  test("a refused insert keeps the key and reports no write", async () => {
+    mutationStatus = 409;
+    mutationError = "agent_already_exists";
+    const result = await agentAdd("conflict");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("no row was written");
+    expect(result.stderr).toContain("HTTP 409 agent_already_exists");
+    expect(result.stderr).not.toContain("recheck");
+    expect(ops).toEqual(["search_by_value", "prepare", "insertAgent"]);
+    expect(existsSync(join(keysDir, "conflict.key"))).toBe(true);
+  });
+
+  test("a local recheck uses the printed port and administrator with an explicit password", async () => {
+    mutationError = "agent_busy";
+    setInstancePairOsReadsForTests({
+      listeners: () => ({ kind: "listeners", pids: [4242] }),
+      birth: () => ({ kind: "birth", id: "pid-4242" }),
+      commandLine: () => "/usr/bin/node node_modules/harper/dist/bin/harper.js",
+    });
+    const result = await agentAdd("local", ["--port", "21261", "--ops-port", "21260", "--admin-user", "alice"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("HTTP 503 agent_busy");
+    expect(result.stderr).not.toContain("throwaway-admin-pass-not-a-secret");
+    const hint = result.stderr.match(/env -u FLAIR_URL flair (principal recheck [^\n]+)/)?.[1];
+    expect(hint).toBe("principal recheck --ops-port 21260 --admin-user alice --admin-pass '<password>' -- local");
+    const before = process.exitCode;
+    try {
+      process.exitCode = 0;
+      await program.parseAsync(["node", "flair", ...hint!.replace("'<password>'", "test-password").split(" ")]);
+      expect(process.exitCode).toBe(0);
+    } finally {
+      process.exitCode = before;
+    }
+    expect(ops).toEqual(["search_by_value", "prepare", "insertAgent", "get_configuration", "recheck"]);
+    expect(urls.slice(-2)).toEqual([baseUrl + "/", target + "/AgentAdminMutation"]);
+    expect(recoveryAuth).toBe("Basic " + Buffer.from("alice:test-password").toString("base64"));
+  });
+
   test("an unconfirmed remote write names the instance and keeps the key", async () => {
     mutationError = "write_outcome_unknown";
     const result = await agentAdd("unknown", ["--target", "https://hub.example:9002"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("HTTP 503 write_outcome_unknown");
-    expect(result.stderr).toContain("flair principal recheck --instance https://hub.example:9002 --admin-pass '<password>' -- unknown");
+    expect(result.stderr).toContain("flair principal recheck --instance https://hub.example:9002 --admin-user admin --admin-pass '<password>' -- unknown");
     expect(result.stderr).toContain("restarting the worker");
     expect(result.stderr).not.toContain("throwaway-admin-pass-not-a-secret");
     expect(result.stdout).not.toContain("registered");

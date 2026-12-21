@@ -10,6 +10,7 @@ import { chmodSync, fstatSync, realpathSync, mkdtempSync, rmSync, mkdirSync, wri
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import nacl from "tweetnacl";
 import { randomBytes } from "node:crypto";
 import { program } from "../../src/cli.js";
 import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.js";
@@ -176,6 +177,21 @@ describe("flair#2126 — agent add does not claim a registration it did not stor
     expect(result.stdout).toContain(`Public key:  ${stored!.publicKey}`);
     expect(existsSync(join(keysDir, `${id}.key`))).toBe(true);
     expect(readFileSync(join(keysDir, `${id}.key`)).length).toBe(32);
+  });
+
+  test("an owner-only key is reused and the banner names the stored agent", async () => {
+    const id = "reuse-2126";
+    mkdirSync(keysDir);
+    const path = join(keysDir, id + ".key");
+    const seed = randomBytes(32);
+    writeFileSync(path, seed, { mode: 0o400 });
+    const expected = Buffer.from(nacl.sign.keyPair.fromSeed(seed).publicKey).toString("base64url");
+    const result = await agentAdd(id, ["--target", target, "--ops-target", baseUrl, "--name", "Requested"]);
+    expect(result.code, result.stderr).toBe(0);
+    expect(readFileSync(path).equals(seed)).toBe(true);
+    expect(table.get(id)?.publicKey).toBe(expected);
+    expect(result.stdout).toContain(`Agent '${id}' (${id}) registered`);
+    expect(result.stdout).not.toContain("Requested");
   });
 
   test("an insert that is skipped cannot produce a success message", async () => {

@@ -709,11 +709,13 @@ describe("flair#2433 — `flair principal add` over an existing row (real subpro
     expect(after._syncedFrom).toBe(PEER_ID);
   }, 60_000);
 
-  test("an unreadable read refuses and writes nothing", async () => {
+  test("an ops port with no listener this CLI can see refuses before any read and writes nothing", async () => {
+    // The guarded preflight read refuses before sending; the read-failure message itself is covered in
+    // test/unit-isolated/principal-add-home-2433.test.ts.
     const id = `pa-unreadable-${sfx}`;
     const r = await runPrincipalAdd(id, await closedPort());
     expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(1);
-    expect(r.stderr).toContain(`could not read agent '${id}'`);
+    expect(r.stderr).toContain("unproven_local_instance");
     expect(await rowIn("Agent", id), "a row was written").toBeNull();
     expect(existsSync(join(cliHome, "keys", `${id}.key`)), "a private key file was written").toBe(false);
     expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "a public key file was written").toBe(false);

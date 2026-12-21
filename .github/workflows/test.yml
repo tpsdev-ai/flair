@@ -159,7 +159,7 @@ jobs:
         # pins this list to LANE_SHARDS. The added value keeps the matrix legs'
         # check names distinct; the required check stays the aggregate
         # "Unit Tests" gate (test-unit-gate) below.
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - name: "Record lane timing reference"
         run: echo "FLAIR_UNIT_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -257,7 +257,7 @@ jobs:
         run: node scripts/ci/unit-shards.mjs --verify
       # flair#2311: verify command/file agreement and the lane partition.
       - name: Verify lane shard coverage
-        run: node scripts/ci/lane-shards.mjs --verify --of 2
+        run: node scripts/ci/lane-shards.mjs --verify --of 3
       # The waiter suite runs here as a named step as well as through the
       # lane's file discovery; the darwin lane below runs it under bash 3.2.
       - name: Waiter unit tests (bash docker stub)
@@ -273,7 +273,7 @@ jobs:
         # (scripts/ci/lane-shards.mjs); each shard runs the lane's shared setup
         # steps plus its own test-bearing steps, and every shard keeps the
         # per-step limits and keep-going semantics described above.
-        run: bun run test:unit --keep-going --shard ${{ matrix.shard }} --of 2
+        run: bun run test:unit --keep-going --shard ${{ matrix.shard }} --of 3
       # Keep the platform execution/skip check visible independently of the unit lane.
       - name: "Darwin-gated unit tests: report skip count (flair#1012)"
         run: bun scripts/check-darwin-gated-tests.mjs

@@ -402,10 +402,11 @@ describe("addPrincipal creates, or writes back only the allow-listed fields", ()
 
   test("an existing row is written back with its key, creation time and home preserved", async () => {
     const stamps = { _syncedFrom: "peer", _originatorInstanceId: "source", _syncedAt: new Date().toISOString() };
-    await seedRow(instance(), "principal-a", { kind: "human", originatorInstanceId: HOME_ID, ...stamps });
+    await seedRow(instance(), "principal-a", { kind: "human", runtime: "openclaw", originatorInstanceId: HOME_ID, ...stamps });
     const before = await storedRow(instance(), "principal-a");
     expect(before.originatorInstanceId).toBe(HOME_ID);
     expect(before).toMatchObject(stamps);
+    expect(before.runtime).toBe("openclaw");
     const updated = await mutateAt(instance(), {
       op: "addPrincipal", id: "principal-a", kind: "agent", name: "Principal A2", admin: false,
       defaultTrustTier: "corroborated", runtime: null, publicKey: publicKeyOf(),
@@ -415,6 +416,8 @@ describe("addPrincipal creates, or writes back only the allow-listed fields", ()
     expect(updated.body.update_hashes).toEqual(["principal-a"]);
     expect(updated.body.skipped_hashes).toEqual([]);
     const stored = await storedRow(instance(), "principal-a");
+    expect(updated.body.stored.runtime).toBeNull();
+    expect(stored.runtime).toBeNull();
     expect(stored.publicKey).toBe(before.publicKey);
     expect(stored.createdAt).toBe(before.createdAt);
     expect(stored.originatorInstanceId).toBe(before.originatorInstanceId);

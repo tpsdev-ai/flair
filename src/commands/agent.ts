@@ -18,6 +18,7 @@
  *
  * Compiled with the rest of src/ under tsconfig.check.src.json (strict).
  */
+import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { Command } from "commander";
 import nacl from "tweetnacl";
 import { existsSync, writeFileSync, unlinkSync, realpathSync, readdirSync } from "node:fs";
@@ -58,6 +59,7 @@ import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import {
   insertAgentViaAdminMutation,
   prepareAgentCreation,
+  printCreationNotSent,
   printCreationUnconfirmed,
   printServerUpgradeRequired,
 } from "../lib/agent-creation.js";
@@ -289,17 +291,15 @@ function agentKeyNotStoredMessage(id: string, stored: StoredAgent | null): strin
  * when the body is a JSON `[]`.
  */
 async function readStoredAgent(
-  opsPortOrUrl: number | string,
+  opsUrl: string,
   id: string,
-  adminUser: string,
-  adminPass: string,
+  send: ReturnType<typeof instanceOpsFetcher>,
 ): Promise<StoredAgent | null> {
-  const auth = Buffer.from(`${adminUser}:${adminPass}`).toString("base64");
   let res: Response;
   try {
-    res = await fetch(opsApiUrl(opsPortOrUrl), {
+    res = await send(opsApiUrl(opsUrl), {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Basic ${auth}` },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         operation: "search_by_value",
         database: "flair",
@@ -537,9 +537,17 @@ export function register(program: Command): void {
         process.exitCode = 1;
         return;
       }
+      if (new URL(httpUrl).pathname !== "/") {
+        console.error("Error: agent add requires a served origin without a path prefix.");
+        process.exitCode = 1;
+        return;
+      }
       // Harper can skip duplicate inserts. Refuse an existing id before key
       // handling and verify the server's committed key for a later race.
-      const existing = await readStoredAgent(seedOpsTarget, id, adminUser, adminPass);
+      const send = instanceOpsFetcher(creationTarget, {
+        scheme: "basic", user: adminUser, secret: adminPass, source: adminPassSource(adminPass),
+      });
+      const existing = await readStoredAgent(creationTarget.opsUrl, id, send);
       if (existing) {
         console.error(agentAlreadyExistsMessage(id));
         process.exit(1);
@@ -547,6 +555,7 @@ export function register(program: Command): void {
 
       // Freeze the prepared mode before generating a key.
       const prepared = await prepareAgentCreation(creationTarget, id, "agentAdd");
+      if (prepared.kind === "not_sent") return printCreationNotSent("preparation", prepared.remedy);
       if (prepared.kind === "upgrade_required") {
         printServerUpgradeRequired(creationTarget.httpUrl, "prepare");
         process.exitCode = 1;
@@ -559,7 +568,7 @@ export function register(program: Command): void {
       }
       if (prepared.kind !== "prepared" || (prepared.mode !== "bootstrap" && prepared.mode !== "ordinary")) {
         printCreationUnconfirmed("the preparation read", id, creationTarget,
-          prepared.kind === "unconfirmed" ? prepared.observed : prepared.kind === "not_sent" ? "the request was not sent" : "unexpected mode");
+          prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode");
         return;
       }
       const createMode = prepared.mode;
@@ -589,6 +598,11 @@ export function register(program: Command): void {
       }
 
       const created = await insertAgentViaAdminMutation(creationTarget, id, createMode, pubKeyB64url);
+      if (created.kind === "not_sent") {
+        printCreationNotSent("creation", created.remedy);
+        console.error(`   Private key: ${privPath}`);
+        return;
+      }
       if (created.kind === "refused") {
         console.error(
           `Error: the server refused to create agent '${id}' (HTTP ${created.status} ${created.code}); no row was written. ` +
@@ -602,7 +616,7 @@ export function register(program: Command): void {
           "the agent creation",
           id,
           creationTarget,
-          created.kind === "unconfirmed" ? created.observed : "the request was not sent",
+          created.kind === "unconfirmed" ? created.observed : "unexpected effect",
         );
         console.error(`   Private key: ${privPath}`);
         return;

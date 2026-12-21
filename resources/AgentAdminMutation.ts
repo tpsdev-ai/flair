@@ -491,6 +491,7 @@ async function executeHeld(
       markAgentWriteOutcomeUnknown(id);
       return { kind: "unknown" };
     }
+    if (err instanceof CommittedRowChanged) return { kind: "refused", status: 409, code: "stored_row_changed" };
     throw err;
   }
 
@@ -796,6 +797,7 @@ async function executeCreationHeld(
       markAgentWriteOutcomeUnknown(id);
       return { kind: "unknown" };
     }
+    if (err instanceof CommittedRowChanged) return { kind: "refused", status: 409, code: "stored_row_changed" };
     throw err;
   }
 
@@ -844,14 +846,12 @@ async function executeCreationHeld(
   }
 }
 
-/** The refusal for a hold that threw before a confirmed write. */
 function lockedErrorResponse(err: unknown, op: string): Response {
   if (err instanceof HoldLimitAborted) return refusal(503, "agent_busy");
   if (err instanceof RosterUnreadable) return refusal(503, "principal_roster_unreadable");
   if (err instanceof LookupFailed) return refusal(503, "agent_lookup_failed");
-  if (err instanceof CommittedRowChanged) return refusal(409, "stored_row_changed");
   // Constant format string + a structured data object.
-  console.error("[agent-admin-mutation] the command failed before a confirmed write", { op, err });
+  console.error("[agent-admin-mutation] the command failed", { op, err });
   return refusal(503, "agent_write_unavailable");
 }
 

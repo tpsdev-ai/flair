@@ -66,6 +66,8 @@ describe("a prepare answer is validated against the purpose it answered", () => 
 
   test("a different purpose, a version, or a mode that is not a mode is not this request's answer", () => {
     const base = { op: "prepare", for: "agentAdd", id: "agent-a", protocol: 1, mode: "bootstrap", version: null };
+    expect(verifyAgentPrepareBody({ ...base, op: "insertAgent" }, command).verdict).toBe("invalid");
+    expect(verifyAgentPrepareBody({ ...base, id: "other" }, command).verdict).toBe("invalid");
     expect(verifyAgentPrepareBody({ ...base, for: "addPrincipal" }, command).verdict).toBe("invalid");
     expect(verifyAgentPrepareBody({ ...base, version: "3" }, command).verdict).toBe("invalid");
     expect(verifyAgentPrepareBody({ ...base, mode: null }, command).verdict).toBe("invalid");
@@ -173,10 +175,18 @@ describe("the creation success shapes", () => {
     };
     expect(verifyAgentAdminMutationBody(writtenBack, command).ok).toBe(true);
     for (const body of [writtenBack, created]) {
+      const ack = body === writtenBack ? "update_hashes" : "inserted_hashes";
+      const missing: Record<string, unknown> = { ...body };
+      delete missing[ack];
+      expect(verifyAgentAdminMutationBody(missing, command).ok).toBe(false);
+      for (const hashes of [["other"], [command.id, command.id], [[command.id]], command.id]) {
+        expect(verifyAgentAdminMutationBody({ ...body, [ack]: hashes }, command).ok).toBe(false);
+      }
+      expect(verifyAgentAdminMutationBody({ ...body, skipped_hashes: [command.id] }, command).ok).toBe(false);
       for (const field of Object.keys(body.stored)) {
         const stored: Record<string, unknown> = { ...body.stored };
         delete stored[field];
-        expect(verifyAgentAdminMutationBody({ ...body, stored }, command).ok, field).toBe(body === writtenBack && field === "runtime");
+        expect(verifyAgentAdminMutationBody({ ...body, stored }, command).ok, field).toBe(false);
         stored[field] = {};
         expect(verifyAgentAdminMutationBody({ ...body, stored }, command).ok, field).toBe(false);
       }

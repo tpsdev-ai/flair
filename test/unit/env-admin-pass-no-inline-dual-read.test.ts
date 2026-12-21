@@ -59,7 +59,7 @@
  *       - commands/import.ts: import command read (reads: 1)
  *       - commands/integrity.ts: verify and repair reads (reads: 2)
  *       - commands/mcp.ts: dryRun read (reads: 1)
- *       - commands/principal.ts: local status/promote/recheck read (reads: 1), list read (reads: 1)
+ *       - commands/principal.ts: local status/promote/recheck read, never an automatic remote fallback (reads: 1), list read (reads: 1)
  *       - commands/restore.ts: restore command read (reads: 1)
  *       - commands/test.ts: test guard condition check (reads: 1)
  */
@@ -265,7 +265,7 @@ export const ALLOWED_READS: AllowedRead[] = [
     file: "commands/principal.ts",
     pattern: /const adminPass = opts\.adminPass \?\? process\.env\.FLAIR_ADMIN_PASS;/,
     reads: 1,
-    reason: "local status, promote and recheck intentionally read FLAIR_ADMIN_PASS; a remote target takes an explicit credential and never this value",
+    reason: "local status, promote and recheck intentionally read FLAIR_ADMIN_PASS; a remote target never falls back to it automatically, though an operator can pass an equal value explicitly",
   },
   {
     file: "commands/rem.ts",

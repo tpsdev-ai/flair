@@ -2,14 +2,12 @@
  * Socket-free command tests for the remote principal admin control.
  *
  * Slice 2a moved `flair principal disable|enable` onto the served instance's
- * `POST /AgentAdminMutation`, so these cases assert the command's target
- * selection, its one request, and what counts as success. The stored-status
- * edge cases and the unserved-route fallback are covered by
+ * `POST /AgentAdminMutation`. These cases cover target selection, the one
+ * command request, success for a confirmed matching answer, refusal of a
+ * wrong-id answer and of wrong, missing, null and unexpected stored statuses,
+ * an unrecognized refusal code and a redirect. Further stored-status cases and
+ * the untyped 404/405 fallback are in
  * test/unit/principal-disable-remote-2114.test.ts.
- *
- * test/unit/principal-status-missing-2127.test.ts replaces its legacy
- * disable/enable operations-path cases with in-process command cases; it keeps
- * the `flair principal add` regressions unchanged.
  */
 import { describe, expect, test } from "bun:test";
 import { Command } from "commander";
@@ -96,7 +94,7 @@ describe("principal state command, socket-free", () => {
     expect(result.logs).toContain("deactivated");
   });
 
-  test("enable requires a confirmed active stored status", async () => {
+  test("enable reports success for a confirmed matching active answer", async () => {
     const result = await invoke("enable", remote, (call) =>
       (call.body.op === "status" && call.body.status !== "active" ? Response.json({ error: "invalid_agent_command" }, { status: 400 }) : confirmed("alice", "active")));
     expect(result.exited).toBe(false);
@@ -125,9 +123,10 @@ describe("principal state command, socket-free", () => {
     });
   }
 
-  test("a denial names no response text, and a redirect is refused before any fallback", async () => {
+  test("a denial does not echo an unrecognized code, and a redirect is refused before any fallback", async () => {
     const denied = await invoke("disable", remote, () => Response.json({ error: "secret-response-token" }, { status: 400 }));
     expect(denied.exited).toBe(true);
+    expect(denied.logs).toBe("");
     expect(denied.errors).not.toContain("secret-response-token");
     expect(denied.errors).toContain("HTTP 400, unrecognized code");
     const redirected = await invoke("disable", remote, () => new Response(null, { status: 307, headers: { Location: "https://elsewhere.example" } }));
@@ -141,6 +140,7 @@ describe("principal state command, socket-free", () => {
       throw Object.assign(new Error("raw fetch topsecret user:pass"), { cause: { code: "ECONNREFUSED" } });
     });
     expect(result.exited).toBe(true);
+    expect(result.logs).toBe("");
     expect(result.errors).not.toContain("topsecret");
     expect(result.errors).not.toContain("raw fetch");
     expect(result.errors).toContain("connection failed");

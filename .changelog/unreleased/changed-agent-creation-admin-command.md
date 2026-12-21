@@ -3,7 +3,10 @@
   for preparation and creation. An eligible existing principal keeps its key,
   creation time and home during write-back.
 
-  For remote `agent add`, supply the served HTTPS URL with `--target` or
+  A Docker published port or an `ssh -L` tunnel can prevent local listener
+  verification. Run the command where Harper runs.
+
+  For remote `agent add`, supply the served HTTPS origin without a path prefix via `--target` or
   `FLAIR_TARGET` and explicit credentials with `--admin-pass-file` or `--admin-pass`.
   An operations override (`--ops-target` or `FLAIR_OPS_TARGET`) must use HTTPS on
   the same host. An override alone now fails before lookup.

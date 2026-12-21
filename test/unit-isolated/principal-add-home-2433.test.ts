@@ -21,6 +21,7 @@ let updates: any[];
 let invalidUpdate = false;
 let prepareStatus = 200;
 let logs: string[];
+let requests: string[];
 let storedRows: Array<Record<string, unknown>>;
 /** Runs between the command's pre-read and its insert, so a test can commit a competing change in that gap. */
 let onInsert: (() => void) | undefined;
@@ -42,8 +43,10 @@ beforeEach(async () => {
   prepareStatus = 200;
   invalidUpdate = false;
   logs = [];
+  requests = [];
   globalThis.fetch = (async (url, init) => {
     const body = JSON.parse(String(init?.body));
+    requests.push(body.operation ?? body.op);
     if (String(url) === "http://127.0.0.1:24330/") {
       if (body.operation === "sql") return Response.json([{ id: "inst-local-2433" }]);
       if (body.operation === "search_by_id") return Response.json(storedRows, { status: readFails ? 500 : 200 });
@@ -166,17 +169,27 @@ describe("flair#2433/#2473 — principal add's home assignment on insert is crea
     expect(await principalAdd("appeared-id", opsPort())).toBe(1);
     expect(inserts).toHaveLength(0);
     expect(updates).toHaveLength(1);
-    expect(lastErrors.join(" ")).toContain("originator_instance_immutable");
+    expect(lastErrors.join(" ")).toContain("HTTP 409 originator_instance_immutable");
+    expect(lastErrors.join(" ")).toContain("could not confirm that the stored home is local");
+    expect(lastErrors.join(" ")).toContain("no row was written");
+    expect(lastErrors.join(" ")).not.toContain("recheck");
+    expect(requests).toEqual(["sql", "search_by_id", "prepare", "addPrincipal"]);
+    expect(existsSync(join(keysDir, "appeared-id.key"))).toBe(true);
     expect(storedRows[0].originatorInstanceId).toBe("peer-inst");
   });
 
   test("an incomplete write-back is unconfirmed and retains the key", async () => {
     invalidUpdate = true;
+    let seed: Buffer | undefined;
+    onInsert = () => { seed = readFileSync(join(keysDir, "partial.key")); };
     storedRows = [{ id: "partial", originatorInstanceId: null }];
     expect(await principalAdd("partial", opsPort())).toBe(1);
     expect(updates).toHaveLength(1);
     expect(lastErrors.join(" ")).toContain("malformed success answer");
-    expect(lastErrors.join(" ")).toContain("env -u FLAIR_URL flair principal recheck --ops-port 24330 -- partial");
+    expect(lastErrors.join(" ")).toContain("env -u FLAIR_URL flair principal recheck --ops-port 24330 --admin-user admin --admin-pass '<password>' -- partial");
+    expect(requests).toEqual(["sql", "search_by_id", "prepare", "addPrincipal"]);
+    expect(seed?.length).toBe(32);
+    expect(readFileSync(join(keysDir, "partial.key")).equals(seed!)).toBe(true);
     expect(lastErrors.join(" ")).toContain(join(keysDir, "partial.key"));
     expect(logs.join(" ")).not.toContain("updated");
     expect(logs.join(" ")).not.toContain("Admin:");
