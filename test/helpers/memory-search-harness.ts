@@ -88,14 +88,21 @@ export function mockTransaction(ctx: any, cb: (txn: any) => any): any {
   const context = ctx && typeof ctx === "object" ? ctx : {};
   if (context.transaction && context.transaction.open === 1) return cb(context.transaction);
   const staged: Array<() => void> = [];
+  const snapshot = {
+    memoryStore: new Map(harnessState.memoryStore), memoryVersions: new Map(harnessState.memoryVersions),
+    pointerStore: new Map(harnessState.pointerStore), pointerVersions: new Map(harnessState.pointerVersions),
+  };
   const txn: any = {
+    writes: [],
+    getReadTxn: () => snapshot,
     open: 1,
     saveCommits: false,
     staged,
     aborted: false,
     // Harper passes a commit-time guard its commit time and the stored entry.
     addWrite(write: any) {
-      staged.push(() => write.commit(1, write.store.getEntry(write.key)));
+      this.writes.push(write);
+      staged.push(() => write.commit(this.timestamp ?? 1, write.chainsStagedState ? undefined : write.store.getEntry(write.key)));
       return write;
     },
     abort() { this.open = 0; this.aborted = true; staged.length = 0; },
@@ -113,16 +120,18 @@ export function mockTransaction(ctx: any, cb: (txn: any) => any): any {
 
 /** Stage `apply` into `ctx`'s mock transaction when it has one (see
  *  mockTransaction); otherwise run it now. */
-function stageOrRun(ctx: any, apply: () => void): void {
+function stageOrRun(ctx: any, apply: () => void, operation?: { key: string; store: unknown; pendingChanges?: any; fullUpdate?: boolean }): void {
   const txn = ctx?.transaction;
-  if (txn && txn.open === 1 && Array.isArray(txn.staged)) txn.staged.push(apply);
+  if (txn?.open === 1 && Array.isArray(txn.staged) && operation && txn.addWrite) {
+    txn.addWrite({ ...operation, chainsStagedState: true, commit: apply });
+  } else if (txn && txn.open === 1 && Array.isArray(txn.staged)) txn.staged.push(apply);
   else apply();
 }
 
 export class BaseMemory {
   /** Harper's table validator surface (flair#2997's pre-staging check). */
   static validate() {}
-  static _readTxnForContext(_ctx: any) { return undefined; }
+  static _readTxnForContext(ctx: any) { return ctx?.transaction?.getReadTxn?.(); }
   static transformEntryForSelect(select: any) {
     return ({ value: row }: any) => {
       if (typeof select === "string") return row[select];
@@ -133,13 +142,12 @@ export class BaseMemory {
    *  double injects one (test/helpers/memory-lock-double.ts). */
   static primaryStore = {
     ...memoryLockDouble(),
-    /** Harper's store read: the row and its record version through the context's
-     *  read transaction (the mock has no snapshot, so it reads the live row). */
-    getEntry(id: unknown) {
+    getEntry(id: unknown, options?: { transaction?: any }) {
+      const source = options?.transaction ?? harnessState;
       const key = typeof id === "string" ? id : String((id as any)?.id ?? id);
-      const value = harnessState.memoryStore.get(key);
+      const value = source.memoryStore.get(key);
       if (!value) return undefined;
-      return { value, version: harnessState.memoryVersions.get(key) ?? 1 };
+      return { value, version: source.memoryVersions.get(key) ?? 1 };
     },
   };
   /** Real Harper binds the resource to the URL target (`getId()`); a PUT writes
@@ -204,7 +212,11 @@ export class BaseMemory {
     return { ...harnessState.memoryStore.get(id) };
   }
   async delete(id: any, ctx?: any) {
-    stageOrRun(ctx, () => harnessState.memoryStore.delete(typeof id === "string" ? id : id?.id));
+    const key = typeof id === "string" ? id : id?.id;
+    const txn = ctx?.transaction;
+    stageOrRun(ctx, () => {
+      if ((harnessState.memoryVersions.get(key) ?? 1) <= (txn?.timestamp ?? Infinity)) harnessState.memoryStore.delete(key);
+    }, { key, store: BaseMemory.primaryStore });
     return true;
   }
   search(query?: any) {
@@ -287,7 +299,8 @@ function mhsDelete(id: any, ctx?: any) {
     harnessState.failNextPointerDelete = false;
     return Promise.reject(new Error("boom: pointer delete down"));
   }
-  stageOrRun(ctx, () => harnessState.pointerStore.delete(typeof id === "string" ? id : id?.memoryId));
+  const key = typeof id === "string" ? id : id?.memoryId;
+  stageOrRun(ctx, () => harnessState.pointerStore.delete(key), { key, store: BaseMemoryHostSource.primaryStore });
   return Promise.resolve({ ok: true });
 }
 function mhsSearch(query?: any) {
@@ -315,6 +328,7 @@ function mhsSearch(query?: any) {
   })();
 }
 export class BaseMemoryHostSource {
+  static _readTxnForContext = BaseMemory._readTxnForContext;
   static primaryStore = {
     // Harper 5.4.6 needs a populated `rootStore` for
     // `originClosedFloor.registryFor`. The 5.3.6 fixture could omit it.
@@ -323,9 +337,10 @@ export class BaseMemoryHostSource {
       getUserSharedBuffer: (_key: string, buffer: ArrayBuffer) => buffer,
       getMonotonicTimestamp: () => Date.now(),
     },
-    getEntry(id: string) {
-      const value = harnessState.pointerStore.get(id);
-      return value ? { value, version: harnessState.pointerVersions.get(id) ?? 1 } : undefined;
+    getEntry(id: string, options?: { transaction?: any }) {
+      const source = options?.transaction?.pointerStore ? options.transaction : harnessState;
+      const value = source.pointerStore.get(id);
+      return value ? { value, version: source.pointerVersions.get(id) ?? 1 } : undefined;
     },
   };
   get(t?: any) {
@@ -371,8 +386,12 @@ export class BaseMemoryHostSource {
 }
 
 export class BaseMemoryDeletionHistory {
+  static primaryStore = {};
+  static get(id: string) { return harnessState.deletionStore.get(id) ?? null; }
   async put(row: any, ctx?: any) {
-    stageOrRun(ctx, () => harnessState.deletionStore.set(row.id, { ...row }));
+    stageOrRun(ctx, () => harnessState.deletionStore.set(row.id, { ...row }), {
+      key: row.id, store: BaseMemoryDeletionHistory.primaryStore, pendingChanges: row, fullUpdate: true,
+    });
     return { ...row };
   }
   static put(row: any, ctx?: any) {

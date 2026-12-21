@@ -234,7 +234,7 @@ registrations; its key field is the fingerprint, not the key.
 | GET | `/Memory`, `/Memory/<id>` | Ed25519 | Open-within-org base scope, with the additional current-authority check for non-admin reads of retained closed skills; denied by-id reads return 404 and denied collection rows are omitted. |
 | POST / PUT / PATCH | `/Memory` | Ed25519 | Own `agentId` only. Auto-embed on write. Visibility defaults from durability (`permanent`/`persistent` → `shared`, `standard`/`ephemeral` → `private`). Identified client older than 0.18.0 → **426** `stale_flair_client` (missing version is served). |
 | PATCH | `/Memory/<id>`, body `{"embedding": null, "embeddingModel": null}` | Ed25519 | Owner or admin. Re-embeds the stored row, writing `embedding`, `embeddingModel` and `updatedAt`, and answers `{ id, updatedAt }` (what `flair reembed` sends; it reads `embeddingModel` from the stored row afterwards). |
-| DELETE | `/Memory/<id>` | Ed25519 | Owner or admin. `permanent` owner-delete is allowed. The row removal is ordered after the record versions the DELETE read; a row replaced since answers 409 `delete_not_applied` (see below). |
+| DELETE | `/Memory/<id>` | Ed25519 | Owner or admin. `permanent` owner-delete is allowed. For ordinary physical removal, see [Memory delete ordering](#memory-delete-ordering). |
 | POST | `/SemanticSearch` | Ed25519 | Hybrid semantic + lexical. Same read-scope as Memory. Default scoring is `raw`. Results carry `provenance` (like the by-id and list reads); `includeTrust` and `abstain` stay opt-in. |
 | POST | `/BootstrapMemories` | Ed25519 | Cold-start context (soul + predicted memories + optional org events). |
 | POST | `/RecordUsage` | Ed25519 | Cross-agent usage signal (`Memory.usageCount`). No ownership requirement; counts only memories in the caller's read scope (`resolveReadScope`: own at any visibility, others' non-private), admin callers included even though admin Memory reads are unfiltered; an out-of-scope id is handled like a missing one. No existence oracle in the response. Prefer this over writing `/MemoryUsage` directly. |
@@ -276,19 +276,23 @@ skill is refused.
 
 #### Memory delete ordering
 
-An owner DELETE reads the Memory row and its pointer row in one transaction and
-pins that transaction to the highest record version the read observed. The row
-removal is ordered after exactly those versions: a row replaced since (a newer
-version is stored at commit) stays stored, and the DELETE refuses with nothing
-deleted — 409 `delete_not_applied`, or 500 `delete_compensation_failed` when
-the attempt's history or pointer write cannot be undone. An unusable version,
-or no attempt transaction, refuses with nothing deleted; there is no unpinned
-fallback. This is a conflict refusal, not a lock: the per-memory write
-lock (#2478) remains the only serialization boundary, so a writer outside that
-lock that sets its own timestamp below the DELETE's read version can still be
-overwritten by a concurrent DELETE. A delete event's `version` is a record
-version; `localTime` and the deletion-history `at` field are the ordering
-fields.
+For ordinary physical removal, `DELETE /Memory/<id>` pins the transaction
+timestamp to the highest Memory or host-pointer record version in its snapshot.
+A replacement committed before removal with a version strictly above that pin
+survives. An unusable pin stops the attempt before staging.
+
+- HTTP 409 `delete_not_applied` covers an unusable pin, a content-only replacement above the pin or an unreadable surviving version.
+- HTTP 409 `owner_changed` indicates failed ownership confirmation for a non-admin.
+- HTTP 409 `stored_row_changed` indicates another identity mismatch, such as a changed incarnation token.
+- HTTP 500 `delete_compensation_failed` means cleanup could not be confirmed. A history entry may remain or a pointer may be missing.
+
+The refusal is not a lock. The per-memory write lock (#2478) remains the
+serialization boundary. An out-of-lock write at or below the pin can still
+be overwritten by a concurrent DELETE.
+
+In Harper 5.4.x, as read from `harper/resources/Table.ts`, a delete event's
+`version` is its record version. Use `localTime` for log ordering and
+`MemoryDeletionHistory.at` for deletion time.
 
 #### Client version gate (HTTP 426 `stale_flair_client`)
 

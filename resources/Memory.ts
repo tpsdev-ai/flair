@@ -521,98 +521,117 @@ async function verifyWrittenRow(
 // DELETE_APPLY_ATTEMPTS and logDroppedRemoval live in ./memory-delete-diagnostics.js.
 
 /**
- * flair#2632 — 409 when an ordinary, non-skill Memory DELETE exhausts its
- * removal attempts. The skill path closes the live head instead of removing it.
+ * flair#2632 — 409 when ordinary Memory removal is unconfirmed.
+ * The skill path closes the live head instead of removing it.
  */
-function deleteNotAppliedRefusal(tableName: string, attempts: number): Response {
+function deleteNotAppliedRefusal(tableName: string, attempts?: number): Response {
   return new Response(
     JSON.stringify({
       error: "delete_not_applied",
-      message: `${tableName} row removal was not applied after ${attempts} attempts; not deleted`,
+      message: attempts === undefined ? `${tableName} row removal could not be confirmed` :
+        `${tableName} row removal was not applied after ${attempts} attempts; not deleted`,
     }),
     { status: 409, headers: { "content-type": "application/json" } },
   );
 }
 
-/** flair#3508 — the rows one DELETE attempt read through its pin context, and
- *  the highest version that context observed. Every existing row the attempt
- *  removes or writes must be in `reads`: a write to a row the attempt never
- *  read would land at the pinned timestamp without the row ever being seen. */
+/** A blind write would share the pin without contributing its version. */
 interface MemoryDeletePin {
+  readonly transaction: any;
+  readonly snapshot: object;
   readonly pin: number;
-  readonly reads: ReadonlySet<string>;
+  readonly reads: ReadonlyMap<unknown, { key: string; version: number }>;
 }
 
-const MEMORY_DELETE_PINS = new WeakMap<object, MemoryDeletePin>();
-
-function memoryDeletePinKey(table: "Memory" | "MemoryHostSource", id: string): string {
-  return `${table}:${id}`;
+function usableDeleteVersion(version: unknown): version is number {
+  return typeof version === "number" && version > 0 && version < 8.64e15;
 }
 
-/** The version of row `id` as `c`'s read transaction observes it, or null when
- *  the table, its store or the entry cannot be read. A store read that fails is
- *  unknown, never zero. */
-async function observedRowVersion(c: any, table: any, id: string): Promise<number | null> {
-  const store = table?.primaryStore;
-  if (typeof store?.getEntry !== "function") return null;
+function deleteSnapshot(c: any, table: any): object | null {
   try {
-    const readTxn = typeof c?.transaction?.getReadTxn === "function" ? c.transaction.getReadTxn() : undefined;
-    const entry = await store.getEntry(id, readTxn ? { transaction: readTxn, uncachedRead: true } : { uncachedRead: true });
-    const version = entry?.version;
-    return typeof version === "number" && Number.isFinite(version) && version > 0 && version <= Number.MAX_SAFE_INTEGER
-      ? version : null;
+    // Let Harper bind the owned transaction to the table's database first.
+    const snapshot = table._readTxnForContext(c);
+    return snapshot && typeof snapshot === "object" && !snapshot.snapshotDisabled &&
+      snapshot === c.transaction.getReadTxn() ? snapshot : null;
   } catch {
     return null;
   }
 }
 
-/** Pin one DELETE attempt's transaction to `version` — EXACTLY the highest
- *  record version its read context observed — and record the rows it read.
- *  Returns false when the version is unusable or the attempt has no
- *  transaction, so the caller refuses instead of deleting unpinned. */
-export function registerMemoryDeletePin(c: any, version: unknown, readKeys: readonly string[]): boolean {
-  const usable = typeof version === "number" && Number.isFinite(version) && version > 0 &&
-    version <= Number.MAX_SAFE_INTEGER;
-  const txn = c?.transaction;
-  if (!usable || !txn || typeof c !== "object") return false;
-  txn.timestamp = version;
-  MEMORY_DELETE_PINS.set(c, { pin: version, reads: new Set(readKeys) });
-  return true;
+async function committedRowVersion(table: any, id: string): Promise<number | null> {
+  try {
+    const entry = await table.primaryStore.getEntry(id, { uncachedRead: true });
+    return usableDeleteVersion(entry?.version) ? entry.version : null;
+  } catch {
+    return null;
+  }
 }
 
-/** Throw unless `key` was read through this attempt's pin context. The owned
- *  transaction aborts, so a row the attempt never read is never written at the
- *  pinned timestamp. */
-export function assertMemoryDeleteWritePinned(c: any, key: string): void {
-  const facts = c && typeof c === "object" ? MEMORY_DELETE_PINS.get(c) : undefined;
-  if (!facts) throw new Error(`Memory delete: no pinned transaction for ${key}`);
-  if (!facts.reads.has(key)) throw new Error(`Memory delete: ${key} was not read through the pin's context`);
-}
-
-/** The table a staged write targets, by its store; null for any other table
- *  (the deletion-history insert is exempt). */
-function deleteWriteKind(store: unknown): "Memory" | "MemoryHostSource" | null {
+async function pinMemoryDelete(c: any, snapshot: object, id: string, hasPointer: boolean): Promise<MemoryDeletePin | null> {
   const flair = (databases as any)?.flair;
-  if (store && store === flair?.Memory?.primaryStore) return "Memory";
-  if (store && store === flair?.MemoryHostSource?.primaryStore) return "MemoryHostSource";
-  return null;
+  const reads = new Map<unknown, { key: string; version: number }>();
+  const transaction = c.transaction;
+  try {
+    for (const table of [flair?.Memory, flair?.MemoryHostSource]) {
+      const store = table.primaryStore;
+      if (deleteSnapshot(c, table) !== snapshot || reads.has(store)) return null;
+      const entry = await store.getEntry(id, { transaction: snapshot, uncachedRead: true });
+      if (table === flair.MemoryHostSource && !hasPointer) {
+        if (entry != null) return null;
+        continue;
+      }
+      if (!usableDeleteVersion(entry?.version)) return null;
+      reads.set(store, { key: id, version: entry.version });
+    }
+    if (transaction !== c.transaction || transaction.getReadTxn() !== snapshot) return null;
+  } catch {
+    return null;
+  }
+  // The pointer delete shares the timestamp. A higher pin could also remove
+  // a version outside the snapshot, a lower one could miss the pointer.
+  const pin = Math.max(...Array.from(reads.values(), read => read.version));
+  transaction.timestamp = pin;
+  return { transaction, snapshot, pin, reads };
 }
 
-/** Census of the writes the attempt has staged: every row it removes or writes
- *  is one the pin context read. A fresh insert (the deletion-history row) is in
- *  no read set and is exempt by table. */
-export function censusStagedDeleteWrites(c: any): void {
-  const facts = c && typeof c === "object" ? MEMORY_DELETE_PINS.get(c) : undefined;
-  if (!facts) return;
-  const writes = Array.isArray(c?.transaction?.writes) ? c.transaction.writes : [];
-  for (const write of writes) {
-    const kind = deleteWriteKind(write?.store);
-    if (!kind || typeof write?.key !== "string") continue;
-    const key = memoryDeletePinKey(kind, write.key);
-    if (!facts.reads.has(key)) {
-      throw new Error(`Memory delete: staged write ${key} was not read through the pin's context`);
+function assertMemoryDeleteWritePinned(c: any, facts: MemoryDeletePin, store: unknown, key: string): void {
+  const read = facts.reads.get(store);
+  if (c.transaction !== facts.transaction || c.transaction.timestamp !== facts.pin ||
+      c.transaction.getReadTxn() !== facts.snapshot ||
+      !read || read.key !== key || !usableDeleteVersion(read.version) || read.version > facts.pin) {
+    throw new Error("Memory delete: write outside pinned reads");
+  }
+}
+
+/** Check even early returns before the owned transaction can commit. */
+function censusStagedDeleteWrites(
+  c: any, owned: any, facts: MemoryDeletePin | null, staged: boolean, historyId: string | null, id: string,
+): void {
+  if (!owned || c.transaction !== owned || (staged && !facts)) throw new Error("Memory delete: missing owned transaction or pin");
+  const removals = new Set();
+  const seen = new Set();
+  let historyPending = historyId !== null;
+  for (let txn = owned; txn != null; txn = txn.next) {
+    if (seen.has(txn) || !Array.isArray(txn.writes)) throw new Error("Memory delete: invalid write chain");
+    seen.add(txn);
+    for (const write of txn.writes) {
+      if (!staged || !facts || txn !== owned || !write?.store || typeof write.key !== "string" ||
+          write.chainsStagedState !== true || typeof write.commit !== "function") {
+        throw new Error("Memory delete: unexpected staged write");
+      }
+      if (historyPending && write.store === (databases as any).flair.MemoryDeletionHistory?.primaryStore &&
+          write.key === historyId && write.fullUpdate === true && write.pendingChanges?.id === historyId && write.pendingChanges.memoryId === id) {
+        historyPending = false;
+        continue;
+      }
+      assertMemoryDeleteWritePinned(c, facts, write.store, write.key);
+      if (removals.has(write.store) || "pendingChanges" in write || "fullUpdate" in write) {
+        throw new Error("Memory delete: unexpected staged operation");
+      }
+      removals.add(write.store);
     }
   }
+  if (staged && (removals.size !== facts?.reads.size || historyPending)) throw new Error("Memory delete: missing staged write");
 }
 
 /** 500 when ordinary DELETE compensation cannot confirm history removal or
@@ -740,11 +759,9 @@ async function persistPointerRow(
  *  delete fails the whole operation atomically; failures are NEVER swallowed.
  *  Returns null on success, a fixed 500 body on failure (after aborting the
  *  request transaction so nothing commits). */
-async function deletePointerRow(memoryId: string, ctx: any, pinned = false): Promise<Response | null> {
-  // flair#3508: an owner DELETE's attempt pinned its transaction to the versions
-  // it read; the pointer row must be one of them. Throws — the owned
-  // transaction aborts — before anything is deleted.
-  if (pinned) assertMemoryDeleteWritePinned(ctx, memoryDeletePinKey("MemoryHostSource", memoryId));
+async function deletePointerRow(memoryId: string, ctx: any, facts?: MemoryDeletePin): Promise<Response | null> {
+  // Throw outside the adapter catch so the owned transaction aborts.
+  if (facts) assertMemoryDeleteWritePinned(ctx, facts, (databases as any).flair.MemoryHostSource.primaryStore, memoryId);
   try {
     // The pointer-table ADAPTER (A1-iv item 6); a missing table throws (fail
     // closed, never a silent skip).
@@ -4568,22 +4585,25 @@ export class Memory extends (databases as any).flair.Memory {
     type DeleteAttempt =
       | { kind: "absent" }
       | { kind: "response"; response: Response }
-      | { kind: "staged" };
+      | { kind: "aborted"; response: Response }
+      | { kind: "staged"; facts: MemoryDeletePin };
     // flair#2632: ordinary, non-skill DELETE confirms committed row absence.
     // Retry dropped removals with fresh reads; refuse a changed id/owner/token.
     const targetIdProbe = typeof id === "string" ? id : record?.id;
+    const nonAdmin = auth.kind === "agent" && !auth.isAdmin;
     let applied = false;
     for (let attempt = 1; attempt <= DELETE_APPLY_ATTEMPTS; attempt++) {
       let historyId: string | null = null;
       let pointerBefore: any = null;
-      let attemptTxnTime: number | null = null;
-      let attemptPin: number | null = null;
-      const outcome = await withOwnedTransaction<DeleteAttempt>(ctx, async (c): Promise<DeleteAttempt> => {
-        const deletedId = typeof id === "string" ? id : record?.id;
+      const deletedId = targetIdProbe;
+      const refused = (): DeleteAttempt => ({ kind: "response", response: deleteNotAppliedRefusal("Memory") });
+      const stageAttempt = async (c: any): Promise<DeleteAttempt> => {
         if (typeof deletedId !== "string" || !deletedId) return { kind: "absent" };
+        const table = (databases as any).flair.Memory;
+        const snapshot = deleteSnapshot(c, table);
+        if (!snapshot) return refused();
         const stored = await (databases as any).flair.Memory.get(deletedId, c);
         if (!stored) return { kind: "absent" };
-        const nonAdmin = auth.kind === "agent" && !auth.isAdmin;
         if (nonAdmin && isForbiddenOwnerMutation(stored, RECORD_TYPES.Memory.ownerField, auth.agentId)) {
           // The caller passed the owner check at the pre-read above, so a
           // mismatch here is a change committed since — refuse it, do not delete.
@@ -4595,22 +4615,14 @@ export class Memory extends (databases as any).flair.Memory {
         // Captured for compensation: this attempt's pointer delete may land even
         // when its row removal is dropped. Read through the attempt's context,
         // before the pin, so the pin covers the row this attempt removes.
-        pointerBefore = await loadStoredPointer(deletedId, c);
-        // flair#3508: pin the attempt's transaction to EXACTLY the highest
-        // version its read context observed (never a clock, floor or commit
-        // value), so the row delete is ordered after the versions it read. An
-        // unusable version, or no attempt transaction, refuses with nothing
-        // deleted: there is no unpinned fallback.
-        const pinnedReads = [memoryDeletePinKey("Memory", deletedId), memoryDeletePinKey("MemoryHostSource", deletedId)];
-        const memoryVersion = await observedRowVersion(c, (databases as any).flair.Memory, deletedId);
-        const pointerVersion = pointerBefore
-          ? await observedRowVersion(c, (databases as any).flair.MemoryHostSource, deletedId) : null;
-        const observed = memoryVersion !== null && (!pointerBefore || pointerVersion !== null)
-          ? Math.max(memoryVersion, pointerVersion ?? 0) : null;
-        if (!registerMemoryDeletePin(c, observed, pinnedReads)) {
-          return { kind: "response", response: deleteNotAppliedRefusal("Memory", DELETE_APPLY_ATTEMPTS) };
+        if (typeof (databases as any).flair.MemoryHostSource?.search !== "function") return refused();
+        try {
+          pointerBefore = await loadStoredPointer(deletedId, c);
+        } catch {
+          return refused();
         }
-        attemptPin = observed;
+        const facts = await pinMemoryDelete(c, snapshot, deletedId, pointerBefore != null);
+        if (!facts) return refused();
         if (nonAdmin) {
           // Test-only: the transaction pauses between its ownership read and its
           // delete.
@@ -4623,30 +4635,34 @@ export class Memory extends (databases as any).flair.Memory {
             return { kind: "response", response: ownerChangedRefusal("Memory") };
           }
         }
-        assertMemoryDeleteWritePinned(c, memoryDeletePinKey("Memory", deletedId));
+        assertMemoryDeleteWritePinned(c, facts, table.primaryStore, deletedId);
         const d = await (databases as any).flair.Memory.delete(deletedId, c);
         if (d !== true) throw new Error("Memory row delete was not confirmed");
-        // This attempt's transaction timestamp, fixed when its native
-        // transaction was created; the staged delete already read it.
-        const stagedTime = (c as any)?.transaction?.timestamp;
-        attemptTxnTime = typeof stagedTime === "number" && Number.isFinite(stagedTime) && stagedTime > 0 ? stagedTime : null;
-        // The pointer row is one of the rows this attempt read; assert only when
-        // there is an existing row to remove.
-        const pointerDenial = await deletePointerRow(deletedId, c, pointerBefore != null);
-        if (pointerDenial) return { kind: "response", response: pointerDenial };
+        if (pointerBefore) {
+          const pointerDenial = await deletePointerRow(deletedId, c, facts);
+          if (pointerDenial) return { kind: "aborted", response: pointerDenial };
+        }
         historyId = await recordMemoryDeletion({
           memoryId: deletedId,
           memoryInstanceToken: stored.instanceToken ?? null,
           durability: stored.durability ?? null,
           actor: deletionActor,
           sourceClass: deletionSourceClass,
-        }, c);
-        // Census of everything this attempt staged: every existing row it
-        // removes was read through the pin's context.
-        censusStagedDeleteWrites(c);
-        return { kind: "staged" };
+        }, c, { requireFresh: true });
+        return { kind: "staged", facts };
+      };
+      const outcome = await withOwnedTransaction<DeleteAttempt>(ctx, async (shared) => {
+        const owned = shared.transaction;
+        if (!owned) return refused();
+        // A prior delete can leave lastModified at Infinity on the request.
+        const c = { ...shared, lastModified: undefined };
+        const result = await stageAttempt(c);
+        if (result.kind === "aborted" && owned.open === 0) return result;
+        const facts = result.kind === "staged" ? result.facts : null;
+        censusStagedDeleteWrites(c, owned, facts, result.kind === "staged", historyId, deletedId);
+        return result;
       });
-      if (outcome.kind === "response") return outcome.response;
+      if (outcome.kind === "response" || outcome.kind === "aborted") return outcome.response;
       if (outcome.kind === "absent") return false;
       // The owned transaction has committed. Its success is not proof that the
       // queued delete was applied: confirm against the committed store.
@@ -4656,31 +4672,22 @@ export class Memory extends (databases as any).flair.Memory {
         applied = true;
         break;
       }
-      // flair#3508: the row is still stored. When its committed version is above
-      // this attempt's pin, it is a replacement the attempt never read — the
-      // pinned delete was skipped, and retrying would delete a row the DELETE
-      // did not read. Undo the attempt's other writes and refuse. An unreadable
-      // version is unknown, never "the row we read": refuse too.
-      const afterVersion = await observedRowVersion(undefined, (databases as any).flair.Memory, targetId);
-      if (attemptPin !== null && (afterVersion === null || afterVersion > attemptPin)) {
-        const replacementCompensation = await compensateDroppedRemoval(targetId, historyId, pointerBefore, ctx);
-        if (replacementCompensation) return replacementCompensation;
-        // A replacement that changed the row's identity (owner or incarnation
-        // token) keeps the existing answer; a content-only replacement is the
-        // row this DELETE never read.
-        const identityChanged = after != null && target != null &&
-          (String(after.id) !== target.id || (after[RECORD_TYPES.Memory.ownerField] ?? null) !== target.owner ||
-            (after.instanceToken ?? null) !== target.token);
-        return identityChanged ? storedRowChangedRefusal("Memory") : deleteNotAppliedRefusal("Memory", DELETE_APPLY_ATTEMPTS);
-      }
-      // Still stored: the removal was dropped while this attempt's history and
-      // pointer writes landed. Undo them before recording diagnostic evidence so
-      // this attempt's cleanup and any `delete_compensation_failed` refusal do
-      // not wait on diagnostics (the final `409 delete_not_applied` still runs
-      // after the last attempt's diagnostics).
+      // A surviving version outside the pinned snapshot does not establish
+      // whether removal landed. Do not retry against it or an unknown version.
+      const afterVersion = await committedRowVersion((databases as any).flair.Memory, targetId);
+      const attemptPin = outcome.facts.pin;
       const compensation = await compensateDroppedRemoval(targetId, historyId, pointerBefore, ctx);
       if (compensation) return compensation;
-      await logDroppedRemoval(targetId, attempt, attemptTxnTime, {
+      if (nonAdmin && isForbiddenOwnerMutation(after, RECORD_TYPES.Memory.ownerField, auth.agentId)) {
+        return ownerChangedRefusal("Memory");
+      }
+      if (afterVersion === null || afterVersion > attemptPin) {
+        return target && sameDeleteTarget(after, target, RECORD_TYPES.Memory.ownerField)
+          ? deleteNotAppliedRefusal("Memory") : storedRowChangedRefusal("Memory");
+      }
+      // Cleanup precedes diagnostics so a failed cleanup need not wait for
+      // the evidence read. txnTime is the timestamp assigned before staging.
+      await logDroppedRemoval(targetId, attempt, attemptPin, {
         primaryStore: (databases as any).flair?.Memory?.primaryStore,
         logger: (harper as { logger?: { warn?: (message: string) => void } }).logger,
       });

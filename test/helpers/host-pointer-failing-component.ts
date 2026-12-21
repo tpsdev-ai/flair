@@ -158,7 +158,7 @@ function repoRoot(): string {
 
 /** Compose a private copy of the built component with `files` (path relative
  *  to the copy → contents) written over or beside the built files. */
-function composeComponent(files: Record<string, string>, sourceRoot: string): FailingComponent {
+export function composeComponent(files: Record<string, string>, sourceRoot: string): FailingComponent {
   const sourceAdapter = join(sourceRoot, ADAPTER_REL);
   if (!existsSync(sourceAdapter)) {
     throw new Error(`composeComponent: source adapter not found at ${sourceAdapter} — run \`bun run build\`.`);

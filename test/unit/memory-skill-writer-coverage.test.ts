@@ -187,7 +187,7 @@ add("Memory", ["alias-source:(databases as any).flair?.Memory#1"],
 add("Memory", ["alias-source:(databases as any).flair.Memory#15", "alias-source:(databases as any).flair.Memory#16"],
   "Read-only version handles for the DELETE pin's store reads and the post-commit replacement check; no write through these handles.");
 add("Memory", ["alias-source:flair?.Memory#1"],
-  "Read-only store-identity handle for the DELETE staged-write census; no write through this handle.");
+  "Read-only store handle for the DELETE snapshot and staged-write census; no write through this handle.");
 
 test("every raw Memory write site has an explicit policy (no unscanned skill-writer)", () => {
   const sites = [...new Glob("resources/**/*.ts").scanSync(".")].flatMap(file => rawTableWriteSites(file, readFileSync(file, "utf8"), "Memory"));

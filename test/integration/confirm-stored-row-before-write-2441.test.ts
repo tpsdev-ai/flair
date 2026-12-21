@@ -686,7 +686,7 @@ describe("flair#2632 — an ordinary, non-skill owner DELETE confirms row remova
     insertRow({ id, agentId: owner.id, content: `delete ${id}`, contentHash: id, instanceToken: token, durability: "persistent" });
   const del = (id: string) => authSend(owner, "DELETE", `/Memory/${id}`);
 
-  it("a newer write committed while the DELETE is paused is refused and the row survives", async () => {
+  it("the paused DELETE is refused and the newer write survives", async () => {
     const id = `csr-del-newer-${Date.now()}`;
     const token = randomUUID();
     await seed(id, token);
@@ -701,9 +701,9 @@ describe("flair#2632 — an ordinary, non-skill owner DELETE confirms row remova
     expect(response.status, text.slice(0, 300)).toBe(409);
     expect(JSON.parse(text).error, "DELETE refusal error").toBe("delete_not_applied");
     const survived = await readRow(id);
-    expect(survived, "the replacement was deleted although the DELETE never read it").not.toBeNull();
+    expect(survived, "the replacement did not survive").not.toBeNull();
     expect(survived?.content).toBe("a newer write committed while the delete was paused");
-    expect(await historyRows(id), "a delete that never landed kept a deletion-history record").toEqual([]);
+    expect(await historyRows(id), "the unconfirmed removal kept a deletion-history record").toEqual([]);
   }, 60_000);
 
   it("a same-owner replacement before the first DELETE attempt is refused and unchanged", async () => {
@@ -737,7 +737,7 @@ describe("flair#2632 — an ordinary, non-skill owner DELETE confirms row remova
     expect(await pointerRows(id)).toEqual(originalPointers);
   }, 60_000);
 
-  it("a same-id replacement with a new token while the DELETE is paused is refused and not deleted", async () => {
+  it("the paused DELETE refuses a same-id replacement with a new token", async () => {
     const id = `csr-del-replaced-${Date.now()}`;
     const token = randomUUID();
     const replacementToken = randomUUID();
@@ -802,7 +802,7 @@ describe("flair#2632 — an ordinary, non-skill owner DELETE confirms row remova
     }, 60_000);
   }
 
-  it("an owner change committed while the DELETE is paused is refused and the row survives", async () => {
+  it("the paused DELETE is refused after an owner change and the row survives", async () => {
     const id = `csr-del-owner-${Date.now()}`;
     const token = randomUUID();
     const other = mkAgent("csr-other");

@@ -1,2 +1,2 @@
-- **Flair attempts to undo partial writes from a dropped non-skill Memory deletion before logging diagnostics.** ([#3311](https://github.com/tpsdev-ai/flair/pull/3311), [#3404](https://github.com/tpsdev-ai/flair/pull/3404))
-  If cleanup fails, the delete returns HTTP 500 `delete_compensation_failed`. After successful cleanup, Flair tries to log the row ID, attempt number and version information. If no attempts remain, it returns HTTP 409 `delete_not_applied`.
+- **Flair attempts cleanup before logging diagnostics for a dropped physical Memory removal.** ([#3311](https://github.com/tpsdev-ai/flair/pull/3311), [#3404](https://github.com/tpsdev-ai/flair/pull/3404))
+  Unconfirmed cleanup returns HTTP 500 `delete_compensation_failed`. On the retry path, Flair tries to log the row ID, attempt number and version information. Exhaustion returns HTTP 409 `delete_not_applied`. An unusable pin or a newer or unreadable surviving version ends the attempt before diagnostics.

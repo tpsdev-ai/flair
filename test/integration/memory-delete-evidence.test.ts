@@ -1,15 +1,5 @@
-/**
- * memory-delete-evidence.test.ts — real Harper.
- *
- * An ordinary, non-skill Memory DELETE pins its attempt transaction to the
- * versions its read context observed. A replacement committed while the DELETE
- * is held past the transaction floor advance (11 s) carries a newer version, so
- * the pinned row delete is skipped: the DELETE answers 409 `delete_not_applied`
- * with the replacement present and no deletion-history row, instead of
- * deleting a row it never read. The hold uses the existing `memory-delete`
- * pause point (resources/txn-pause-point.ts), inert unless the fault-injection
- * opt-in is set for this file's Harper.
- */
+/** A held physical DELETE and the staged-write census on real Harper. */
+import { composeComponent } from "../helpers/host-pointer-failing-component";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -96,6 +86,9 @@ async function waitForRelease(point: string, timeoutMs: number): Promise<string 
 const UPSERTED_CONTENT = "revised delete-evidence body, long enough for the gate.";
 const TARGET_ID = "delete-evidence-target";
 
+const ROLLBACK_ID = "delete-census-target";
+const UNREAD_ID = "delete-census-unread";
+let component: ReturnType<typeof composeComponent>;
 let harper: HarperInstance;
 let pauseDir: string;
 const owner = mkAgent("lde-owner");
@@ -120,7 +113,24 @@ function release(point: string): void {
 
 beforeAll(async () => {
   pauseDir = mkdtempSync(join(tmpdir(), "flair-delete-evidence-pause-"));
-  harper = await startHarper({ serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir } });
+  component = composeComponent({
+    "dist/resources/zz-test-delete-census.js": `
+      import { databases } from "harper";
+      import { writeFileSync } from "node:fs";
+      import { join } from "node:path";
+      const { Memory, MemoryDeletionHistory } = databases.flair;
+      const put = MemoryDeletionHistory.put;
+      MemoryDeletionHistory.put = async function (row, ctx) {
+        const result = await put.call(this, row, ctx);
+        if (row.memoryId === ${JSON.stringify(ROLLBACK_ID)}) {
+          await Memory.delete(${JSON.stringify(UNREAD_ID)}, ctx);
+          writeFileSync(join(process.env.FLAIR_TEST_PAUSE_DIR, "staged"), JSON.stringify(ctx.transaction.writes.map(w => w.key)));
+        }
+        return result;
+      };
+    `,
+  }, process.cwd());
+  harper = await startHarper({ cwd: component.dir, harperBinDir: process.cwd(), serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir } });
   assertOwnInstance(harper);
   const res = await adminOp(harper, {
     operation: "insert", database: "flair", table: "Agent",
@@ -131,11 +141,12 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (harper) await stopHarper(harper);
+  component?.cleanup();
   if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
 }, HARPER_STOP_BUDGET_MS);
 
-describe("a held Memory DELETE refuses a replacement it never read (real Harper)", () => {
-  it("answers 409 delete_not_applied with the replacement present after the hold passes the floor advance", async () => {
+describe("ordinary Memory DELETE (real Harper)", () => {
+  it("refuses a replacement outside the pinned snapshot after an 11 s hold", async () => {
     const row = {
       id: TARGET_ID, agentId: owner.id,
       content: "delete-evidence target body, long enough for the gate.",
@@ -148,24 +159,23 @@ describe("a held Memory DELETE refuses a replacement it never read (real Harper)
     const pending = authSend(harper, owner, "DELETE", `/Memory/${TARGET_ID}`);
     const paused = await waitForFile(markers("memory-delete").paused, 15_000);
     expect(paused, "delete was not paused at memory-delete").toBe(true);
-    // Hold past Harper's transaction floor advance (11 s), so the replacement
-    // below commits with a version above the DELETE's read without needing a
-    // clock race.
+    // The hold gives Harper time to advance its transaction floor.
     await new Promise((resolve) => setTimeout(resolve, 11_000));
     const upsert = await adminOp(harper, {
       operation: "upsert", database: "flair", table: "Memory",
-      records: [{ id: TARGET_ID, content: UPSERTED_CONTENT }],
+      records: [{ ...row, content: UPSERTED_CONTENT }],
     });
     expect(upsert.status, `upsert during the hold returned ${upsert.status}`).toBe(200);
     release("memory-delete");
 
     const response = await pending;
+    expect(await waitForRelease("memory-delete", 5_000)).toBe("go");
     const text = await response.text();
     expect(response.status, `DELETE returned ${response.status}: ${text.slice(0, 300)}`).toBe(409);
     expect(JSON.parse(text).error, "DELETE refusal error").toBe("delete_not_applied");
 
     const survived = await readRow(harper, "Memory", "id", TARGET_ID);
-    expect(survived, "the replacement was deleted although the DELETE never read it").not.toBeNull();
+    expect(survived, "the replacement did not survive").not.toBeNull();
     expect(survived?.content, "the upserted content did not survive").toBe(UPSERTED_CONTENT);
     expect(await readRow(harper, "MemoryDeletionHistory", "memoryId", TARGET_ID),
       "the compensation left a deletion-history row").toBeNull();
@@ -176,4 +186,31 @@ describe("a held Memory DELETE refuses a replacement it never read (real Harper)
     expect(after.status, `follow-up DELETE returned ${after.status}: ${afterText.slice(0, 300)}`).toBe(200);
     expect(await readRow(harper, "Memory", "id", TARGET_ID), "the row survived a clean owner delete").toBeNull();
   }, 120_000);
+
+  it("rolls back the Memory, pointer, history and unread write together", async () => {
+    const createdAt = new Date().toISOString();
+    const row = {
+      id: ROLLBACK_ID, agentId: owner.id, createdAt, instanceToken: randomUUID(),
+      content: "census target", durability: "persistent", visibility: "shared",
+    };
+    await insertRow(harper, "Memory", { id: UNREAD_ID, agentId: owner.id, createdAt, content: "unread" });
+    await insertRow(harper, "Memory", row);
+    await insertRow(harper, "MemoryHostSource", {
+      memoryId: row.id, authorId: owner.id, receivedAt: createdAt, memoryInstanceToken: row.instanceToken,
+      hostSource: JSON.stringify({ v: 1, host: "host-a", kind: "run", id: "run-a" }),
+    });
+    const rows = () => Promise.all([
+      readRow(harper, "Memory", "id", row.id),
+      readRow(harper, "Memory", "id", UNREAD_ID),
+      readRow(harper, "MemoryHostSource", "memoryId", row.id),
+      readRow(harper, "MemoryDeletionHistory", "memoryId", row.id),
+    ]);
+    const before = await rows();
+    expect(before).toEqual([expect.any(Object), expect.any(Object), expect.any(Object), null]);
+    const response = await authSend(harper, owner, "DELETE", `/Memory/${row.id}`);
+    expect(response.status).toBe(500);
+    expect(JSON.parse(readFileSync(join(pauseDir, "staged"), "utf8")))
+      .toEqual([row.id, row.id, expect.any(String), UNREAD_ID]);
+    expect(await rows()).toEqual(before);
+  }, 60_000);
 });
