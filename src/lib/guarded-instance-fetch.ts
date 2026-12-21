@@ -55,8 +55,21 @@ export const OPERATOR_SUPPLIED_SOURCES = ["--admin-pass", "--admin-pass-file"] a
 /** Credential sources the command picked up from its environment or the local file. */
 export const AMBIENT_SOURCES = ["FLAIR_ADMIN_PASS", "HDB_ADMIN_PASSWORD", "FLAIR_TOKEN", "~/.flair/admin-pass"] as const;
 
+/**
+ * The label adminPassSource selects for the administrator password `flair
+ * init` provisioning selected, when neither --admin-pass nor
+ * --admin-pass-file gave that password: the created or updated administrator
+ * with the saved Flair password file, or a reused cluster administrator with
+ * a file holding its own password, as the init recovery selects it.
+ * Provisioning records it even when a matching flag takes precedence; a
+ * refusal need not name a credential.
+ */
+export type ProvisionedAdminSource =
+  | `administrator '${string}' (~/.tps/secrets/flair-fabric-hdb)`
+  | `cluster administrator '${string}' (a file holding its own password)`;
+
 /** Where a request's admin credential came from. */
-export type AdminCredentialSource = (typeof OPERATOR_SUPPLIED_SOURCES)[number] | (typeof AMBIENT_SOURCES)[number];
+export type AdminCredentialSource = (typeof OPERATOR_SUPPLIED_SOURCES)[number] | (typeof AMBIENT_SOURCES)[number] | ProvisionedAdminSource;
 
 /** Whether `source` was given on this command (`--admin-pass` or `--admin-pass-file`). */
 export function isOperatorSupplied(source: AdminCredentialSource): boolean {
@@ -72,7 +85,15 @@ export interface CredentialDestination {
 export type CredentialDestinationDecision =
   | { kind: "prove-local"; http: LoopbackEndpoint; ops: LoopbackEndpoint }
   | { kind: "remote"; httpOrigin: string; opsOrigin: string }
-  | { kind: "refused"; destination: string; actor: string; state: string; remedy: string };
+  | {
+    kind: "refused"; destination: string; actor: string; state: string; remedy: string;
+    /**
+     * flair#2084 — the endpoint correction alone, for a caller that says
+     * itself which command to run next (flair init's recovery). Set where
+     * `remedy` also tells the operator to run this command.
+     */
+    endpointRemedy?: string;
+  };
 
 /** Proxy variables a runtime's fetch may route a request through. */
 const PROXY_VARIABLES = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] as const;
@@ -116,8 +137,8 @@ interface ParsedEndpoint {
 
 type Refused = Extract<CredentialDestinationDecision, { kind: "refused" }>;
 
-function refused(destination: string, actor: string, state: string, remedy: string): Refused {
-  return { kind: "refused", destination, actor, state, remedy };
+function refused(destination: string, actor: string, state: string, remedy: string, endpointRemedy?: string): Refused {
+  return { kind: "refused", destination, actor, state, remedy, ...(endpointRemedy === undefined ? {} : { endpointRemedy }) };
 }
 
 function parseEndpoint(label: "HTTP" | "ops", raw: string): ParsedEndpoint | Refused {
@@ -179,17 +200,19 @@ export function decideCredentialDestination(source: AdminCredentialSource, desti
   if (!isOperatorSupplied(source)) {
     const remote = http.loopback === null ? http : ops;
     return refused(target, `the admin credential from ${source}`,
-      `was not given on this command, and ${remote.url.origin} is not a loopback address`,
+      `was not supplied through --admin-pass or --admin-pass-file, and ${remote.url.origin} is not a loopback address`,
       "Give this command the remote instance's admin password with --admin-pass-file <path>.");
   }
   if (http.loopback !== null || ops.loopback !== null || http.url.hostname !== ops.url.hostname) {
     return refused(target, `the ops endpoint ${ops.url.origin}`, `is not on the HTTP endpoint's host (${http.url.hostname})`,
-      "Point the ops endpoint at the HTTP endpoint's host (clear a conflicting --ops-target or FLAIR_OPS_TARGET), then re-run this command.");
+      "Point the ops endpoint at the HTTP endpoint's host (clear a conflicting --ops-target or FLAIR_OPS_TARGET), then re-run this command.",
+      "Point the ops endpoint at the HTTP endpoint's host.");
   }
   for (const end of [http, ops]) {
     if (end.url.protocol !== "https:") {
       return refused(target, `the ${end.label} endpoint ${end.url.origin}`, "is not a loopback address and does not use https",
-        "Use the instance's https URL, or run this command on the instance's host against its loopback endpoints.");
+        "Use the instance's https URL, or run this command on the instance's host against its loopback endpoints.",
+        "Use the instance's https URLs, or its loopback endpoints from the instance's own host.");
     }
   }
   return { kind: "remote", httpOrigin: http.url.origin, opsOrigin: ops.url.origin };

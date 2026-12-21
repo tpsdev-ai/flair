@@ -25,10 +25,10 @@ import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 const PASS = "fixture-admin-pass-2889";
 const ADMIN_USER = "admin";
 const CASES = [
-  { name: "principal disable", args: ["principal", "disable", "principal-a"] },
-  { name: "principal enable", args: ["principal", "enable", "principal-a"] },
+  { name: "principal disable", args: ["principal", "disable", "principal-a"], front: true },
+  { name: "principal enable", args: ["principal", "enable", "principal-a"], front: true },
   { name: "idp list", args: ["idp", "list"] },
-  { name: "federation instance list", args: ["federation", "instance", "list"], front: true },
+  { name: "federation instance list", args: ["federation", "instance", "list"], front: true, portFlag: true },
 ] as const;
 
 const fronts = harperShapedFronts();
@@ -37,11 +37,15 @@ afterEach(async () => {
 });
 
 /** The endpoint flags for `stub`: its port as --ops-port, or a Harper-shaped front's ports relaying to it. */
-async function endpointArgs(stub: Stub, front: boolean): Promise<string[]> {
+async function endpointArgs(stub: Stub, front: boolean, portFlag = false): Promise<string[]> {
   if (!front) return ["--ops-port", String(stub.port)];
   const stubUrl = `http://127.0.0.1:${stub.port}`;
   const { url, opsUrl } = await fronts.pair(stubUrl, stubUrl);
-  return ["--port", new URL(url).port, "--ops-port", new URL(opsUrl).port];
+  stub.config.http = Number(new URL(url).port);
+  stub.config.ops = Number(new URL(opsUrl).port);
+  return portFlag
+    ? ["--port", new URL(url).port, "--ops-port", new URL(opsUrl).port]
+    : ["--ops-port", new URL(opsUrl).port];
 }
 
 const homes: string[] = [];
@@ -55,17 +59,35 @@ afterAll(() => {
 interface Stub {
   port: number;
   requests: { auth: string; body: any }[];
+  /** The ports the configuration answer reports (the Harper-shaped front's). */
+  config: { http: number; ops: number };
 }
 
 function startStub(): Stub {
   let principalStatus = "active";
   const requests: { auth: string; body: any }[] = [];
+  const config = { http: 0, ops: 0 };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
       const body = await req.json().catch(() => ({}));
       requests.push({ auth: req.headers.get("authorization") ?? "", body });
+      if (new URL(req.url).pathname === "/AgentAdminMutation") {
+        principalStatus = body.status ?? principalStatus;
+        return Response.json({
+          op: body.op,
+          update_hashes: [body.id],
+          skipped_hashes: [],
+          stored: { id: body.id, status: principalStatus, updatedAt: new Date().toISOString() },
+        });
+      }
+      if (body.operation === "get_configuration") {
+        return Response.json({
+          http: { port: `127.0.0.1:${config.http}` },
+          operationsApi: { network: { port: config.ops } },
+        });
+      }
       if (body.operation === "update") {
         principalStatus = body.records?.[0]?.status ?? principalStatus;
         return Response.json({ update_hashes: [body.records[0].id] });
@@ -77,7 +99,7 @@ function startStub(): Stub {
     },
   });
   servers.push(server);
-  return { port: Number(server.port), requests };
+  return { port: Number(server.port), requests, config };
 }
 
 function run(args: string[], passFile: string, endpoint: string[]) {
@@ -116,7 +138,7 @@ describe("flair#2889 — the pair is applied before the action for the sampled w
   for (const testCase of CASES) {
     test(`${testCase.name}: a 0644 file exits 1 with the permission text and sends nothing`, async () => {
       const stub = startStub();
-      const result = await run([...testCase.args], passFile(0o644), await endpointArgs(stub, "front" in testCase));
+      const result = await run([...testCase.args], passFile(0o644), await endpointArgs(stub, "front" in testCase, "portFlag" in testCase));
       expect(result.code).toBe(1);
       expect(result.stderr).toContain("permissions 644 are too open");
       expect(result.stderr).toContain("chmod 600");
@@ -126,7 +148,7 @@ describe("flair#2889 — the pair is applied before the action for the sampled w
 
     test(`${testCase.name}: a 0600 file sends its password as Basic auth`, async () => {
       const stub = startStub();
-      const result = await run([...testCase.args], passFile(0o600), await endpointArgs(stub, "front" in testCase));
+      const result = await run([...testCase.args], passFile(0o600), await endpointArgs(stub, "front" in testCase, "portFlag" in testCase));
       if (result.code !== 0) throw new Error(`${testCase.name} failed:\n${result.stdout}\n${result.stderr}`);
       expect(result.code).toBe(0);
       expect(stub.requests.length).toBeGreaterThan(0);

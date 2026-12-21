@@ -13,8 +13,12 @@ import { createServer, type IncomingMessage, type ServerResponse, type Server } 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
-import { program } from "../../src/cli.js";
+import nacl from "tweetnacl";
+import { runCli } from "../../src/cli.js";
 import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.js";
+import { forgetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.js";
+import { startHarperShapedFront } from "../helpers/harper-shaped-instance.ts";
+import { ensureCliBuild, spawnCli } from "../helpers/build-cli-once.ts";
 
 interface AgentRow {
   id: string;
@@ -26,6 +30,7 @@ interface OpsBody {
   operation?: string;
   table?: string;
   search_value?: string;
+  ids?: string[];
   records?: Array<{ id?: string; name?: string; publicKey?: string }>;
 }
 
@@ -39,6 +44,8 @@ let ops: string[];
 let storePublicKey: string | null;
 /** When set, an insert returns OK and stores nothing. */
 let skipInsert: boolean;
+/** When set, stored once the first Agent search has selected its answer and before that answer is sent: a row that appears between agent add's lookup and its insert. */
+let rowAfterLookup: (AgentRow & { kind?: string }) | null;
 /**
  * How Agent searches answer.
  * `table`: the stored row, or `[]` when that id is absent.
@@ -67,6 +74,7 @@ beforeEach(async () => {
   ops = [];
   storePublicKey = null;
   skipInsert = false;
+  rowAfterLookup = null;
   searchMode = "table";
 
   server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -115,19 +123,28 @@ beforeEach(async () => {
           return json(res, 200, [row]);
         }
         const row = table.get(searched);
+        if (rowAfterLookup && !table.has(rowAfterLookup.id)) table.set(rowAfterLookup.id, rowAfterLookup);
+        return json(res, 200, row ? [row] : []);
+      }
+      if (body.operation === "search_by_id" && body.table === "Agent") {
+        // flair#2084 — the seed's stored-row read after an unconfirmed insert.
+        ops.push("search_by_id");
+        const row = table.get(String(body.ids?.[0] ?? ""));
         return json(res, 200, row ? [row] : []);
       }
       if (body.operation === "insert" && body.table === "Agent") {
         ops.push("insert");
         const rec = body.records?.[0];
-        if (!skipInsert && rec && typeof rec.id === "string" && typeof rec.publicKey === "string" && !table.has(rec.id)) {
-          table.set(rec.id, {
-            id: rec.id,
-            name: typeof rec.name === "string" ? rec.name : rec.id,
-            publicKey: storePublicKey ?? rec.publicKey,
+        const wrote = !skipInsert && rec && typeof rec.id === "string" && typeof rec.publicKey === "string" && !table.has(rec.id);
+        if (wrote) {
+          table.set(rec.id!, {
+            id: rec.id!,
+            name: typeof rec.name === "string" ? rec.name : rec.id!,
+            publicKey: storePublicKey ?? rec.publicKey!,
           });
         }
-        return json(res, 200, { ok: true });
+        // Harper's insert result: the written id in inserted_hashes, a skipped one in skipped_hashes.
+        return json(res, 200, { inserted_hashes: wrote ? [rec!.id] : [], skipped_hashes: wrote ? [] : [rec?.id] });
       }
       if (body.operation === "sql") {
         // flair#2433 — the create path resolves the instance's own id from the
@@ -148,36 +165,59 @@ beforeEach(async () => {
 afterEach(async () => {
   await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
   rmSync(tmpHome, { recursive: true, force: true });
+  forgetCommandInstanceGuards();
 });
 
-async function agentAdd(id: string): Promise<{ code: number; stdout: string; stderr: string }> {
+/** Record the chunks written synchronously to one stream, and call any write callback. */
+function streamSink(sink: string[]): typeof process.stdout.write {
+  return ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    const encoding = typeof rest[0] === "string" ? (rest[0] as BufferEncoding) : "utf8";
+    sink.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(encoding));
+    const done = rest.find((arg) => typeof arg === "function") as ((err?: Error | null) => void) | undefined;
+    done?.();
+    return true;
+  }) as typeof process.stdout.write;
+}
+
+/**
+ * Run `flair agent add <id>` through the CLI's own entry (runCli), whose error
+ * handler prints a refusal and exits. The helper records console calls (log
+ * and info as stdout, error and warn as stderr), synchronous writes to
+ * process.stdout and process.stderr in the order written, and the exit status
+ * from an intercepted process.exit. `endpoints` give the instance (default:
+ * the mock as --ops-target alone); `env` is set for the run.
+ */
+async function agentAdd(
+  id: string,
+  endpoints: string[] = ["--ops-target", baseUrl],
+  env: Record<string, string> = {},
+): Promise<{ code: number; stdout: string; stderr: string }> {
   const stdout: string[] = [];
   const stderr: string[] = [];
-  const logSpy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
-    stdout.push(args.map((a) => String(a)).join(" "));
-  });
-  const errSpy = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
-    stderr.push(args.map((a) => String(a)).join(" "));
-  });
+  const line = (sink: string[]) => (...args: unknown[]) => {
+    sink.push(args.map((a) => String(a)).join(" ") + "\n");
+  };
+  const consoleSpies = [
+    spyOn(console, "log").mockImplementation(line(stdout)),
+    spyOn(console, "info").mockImplementation(line(stdout)),
+    spyOn(console, "error").mockImplementation(line(stderr)),
+    spyOn(console, "warn").mockImplementation(line(stderr)),
+  ];
+  const origStdoutWrite = process.stdout.write;
+  const origStderrWrite = process.stderr.write;
+  process.stdout.write = streamSink(stdout);
+  process.stderr.write = streamSink(stderr);
   const origExit = process.exit;
   process.exit = ((code?: number) => {
     throw new Error(`process.exit(${code ?? 0})`);
   }) as typeof process.exit;
+  const origArgv = process.argv;
+  const priorEnv = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  process.argv = ["node", "flair", "agent", "add", id, ...endpoints, "--admin-pass", "throwaway-admin-pass-not-a-secret", "--keys-dir", keysDir];
   let code = 0;
   try {
-    await program.parseAsync([
-      "node",
-      "flair",
-      "agent",
-      "add",
-      id,
-      "--ops-target",
-      baseUrl,
-      "--admin-pass",
-      "throwaway-admin-pass-not-a-secret",
-      "--keys-dir",
-      keysDir,
-    ]);
+    await runCli();
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     const match = message.match(/^process\.exit\((\d+)\)$/);
@@ -185,10 +225,16 @@ async function agentAdd(id: string): Promise<{ code: number; stdout: string; std
     code = Number(match[1]);
   } finally {
     process.exit = origExit;
-    logSpy.mockRestore();
-    errSpy.mockRestore();
+    process.argv = origArgv;
+    for (const [key, value] of Object.entries(priorEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    process.stdout.write = origStdoutWrite;
+    process.stderr.write = origStderrWrite;
+    for (const spy of consoleSpies) spy.mockRestore();
   }
-  return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+  return { code, stdout: stdout.join(""), stderr: stderr.join("") };
 }
 
 function outputHasRegistered(stdout: string, stderr: string): boolean {
@@ -235,15 +281,64 @@ describe("flair#2126 — agent add does not claim a registration it did not stor
     const id = "skipped-2126";
     skipInsert = true;
 
+    // flair#2084: this skipped successful insert requires the stored-row
+    // read, and an --ops-target alone gives the guard no HTTP endpoint for it,
+    // so the read is refused before it is sent; the CLI's error handler prints
+    // the refusal and exits 1, before agent add's read-back or success line.
     const result = await agentAdd(id);
 
     expect(result.code).toBe(1);
-    expect(ops).toEqual(["search_by_value", "sql", "insert", "search_by_value"]);
-    expect(table.has(id)).toBe(false);
-    expect(result.stderr).toContain(`Agent '${id}'`);
-    expect(result.stderr).toContain(`no Agent row for '${id}'`);
     expect(outputHasRegistered(result.stdout, result.stderr)).toBe(false);
+    expect(result.stderr).toBe(
+      `agent '${id}' was not confirmed as inserted, so its stored row must be read, and that read was refused before it was sent: ` +
+        "this command sends the admin credential for it only through the instance guard, which needs the instance's HTTP endpoint, " +
+        "and this command did not resolve one. Re-run with --target <the instance's URL>. The seed was refused. " +
+        `The insert may already have landed, so the re-run can find agent '${id}' already present.\n`,
+    );
+    expect(ops).toEqual(["search_by_value", "sql", "insert"]);
+    expect(table.has(id)).toBe(false);
   });
+
+  // The refusal is written just before the CLI exits. Under node, with each
+  // synchronous burst of stderr writes held until the next turn of the event
+  // loop, it arrives only because the CLI waits for stderr before exiting.
+  test("agent-add:refusal-reaches-held-stderr", async () => {
+    ensureCliBuild();
+    const id = "held-stderr-2084";
+    skipInsert = true;
+    const preload = join(tmpHome, "hold-stderr.cjs");
+    writeFileSync(preload, [
+      "const stderr = process.stderr;",
+      "const write = stderr.write;",
+      "stderr.write = function (...args) {",
+      "  if (stderr.writableCorked === 0) { stderr.cork(); setImmediate(() => stderr.uncork()); }",
+      "  return write.apply(this, args);",
+      "};",
+      "",
+    ].join("\n"));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
+    const child = spawnCli(
+      ["agent", "add", id, "--ops-target", baseUrl, "--admin-pass", "throwaway-admin-pass-not-a-secret", "--keys-dir", keysDir],
+      { env: { ...env, HOME: tmpHome }, cwd: tmpHome, timeout: 30_000, preload },
+    );
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
+    const code = await new Promise<number | null>((resolve) => child.on("close", (status) => resolve(status)));
+    const stdout = Buffer.concat(out).toString("utf8");
+    const stderr = Buffer.concat(err).toString("utf8");
+
+    expect(code, stdout + stderr).toBe(1);
+    expect(outputHasRegistered(stdout, stderr)).toBe(false);
+    expect(stderr).toBe(
+      `agent '${id}' was not confirmed as inserted, so its stored row must be read, and that read was refused before it was sent: ` +
+        "this command sends the admin credential for it only through the instance guard, which needs the instance's HTTP endpoint, " +
+        "and this command did not resolve one. Re-run with --target <the instance's URL>. The seed was refused. " +
+        `The insert may already have landed, so the re-run can find agent '${id}' already present.\n`,
+    );
+    expect(ops).toEqual(["search_by_value", "sql", "insert"]);
+  }, 180_000);
 
   test("an insert that stores a different public key cannot produce a success message", async () => {
     const id = "mismatch-2126";
@@ -383,4 +478,132 @@ describe("flair#2126 — a failed lookup is not absence", () => {
     expect(result.stderr).toContain("someone-else");
     expect(result.stderr).not.toContain("no Agent row");
   });
+});
+
+// flair#2084: the resolved HTTP endpoint (--target, FLAIR_TARGET, or a local
+// instance's HTTP port) allows the guard to evaluate the pair for a skipped
+// insert's stored-row read. The read occurs when the guard permits it, and
+// agent add's final key check follows successful verification. The
+// split-host and stored-surface cases are the exceptions.
+describe("flair#2084 — after a skipped insert, agent add reads the stored row only when the instance guard permits it", () => {
+  const INSTANCE = "https://agents.invalid";
+  /** An ops endpoint on another host than INSTANCE: the guard refuses the stored-row read for the pair. */
+  const OTHER_OPS_HOST = "https://ops.invalid";
+
+  /** Send the remote instance's requests (either host) to the mock for the length of `run`. */
+  async function viaRemote<T>(run: () => Promise<T>): Promise<T> {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const routed = url.hostname === "agents.invalid" || url.hostname === "ops.invalid";
+      return realFetch(routed ? `${baseUrl}${url.pathname}${url.search}` : input, init);
+    }) as typeof fetch;
+    try {
+      return await run();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
+  const forms = [
+    { name: "--target", run: (id: string) => viaRemote(() => agentAdd(id, ["--target", `${INSTANCE}:9926`, "--ops-target", `${INSTANCE}:9925`])) },
+    { name: "FLAIR_TARGET", run: (id: string) => viaRemote(() => agentAdd(id, ["--ops-target", `${INSTANCE}:9925`], { FLAIR_TARGET: `${INSTANCE}:9926` })) },
+    {
+      name: "the local endpoint",
+      run: async (id: string) => {
+        // A Harper-shaped process holds both local ports, so the guard's listener proof passes; it relays to the mock.
+        const front = await startHarperShapedFront(join(tmpHome, "front"), baseUrl, baseUrl);
+        try {
+          // No proxy variable: the guard refuses a loopback send while one is set.
+          const noProxy = { HTTP_PROXY: "", http_proxy: "", HTTPS_PROXY: "", https_proxy: "", ALL_PROXY: "", all_proxy: "" };
+          return await agentAdd(id, ["--port", String(front.httpPort), "--ops-port", String(front.opsPort)], noProxy);
+        } finally {
+          await front.stop();
+        }
+      },
+    },
+  ];
+
+  /** A key file for `id`, and the public key agent add derives from it. */
+  function existingKey(id: string): string {
+    mkdirSync(keysDir, { recursive: true });
+    const seed = randomBytes(32);
+    writeFileSync(join(keysDir, `${id}.key`), seed, { mode: 0o600 });
+    return Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(seed)).publicKey).toString("base64url");
+  }
+
+  for (const form of forms) {
+    test(`agent-add:skipped-insert-verified (${form.name})`, async () => {
+      const id = "verified-2084";
+      const key = existingKey(id);
+      skipInsert = true;
+      rowAfterLookup = { id, name: id, publicKey: key };
+
+      const result = await form.run(id);
+
+      expect(result.code, result.stdout + result.stderr).toBe(0);
+      expect(ops).toEqual(["search_by_value", "sql", "insert", "search_by_id", "search_by_value"]);
+      expect(result.stdout).toContain(`Agent '${id}' (${id}) registered`);
+      expect(result.stdout).toContain(`Public key:  ${key}`);
+      expect(result.stderr).not.toContain("Re-run with --target");
+    }, 60_000);
+
+    test(`agent-add:skipped-insert-key-check (${form.name})`, async () => {
+      const id = "other-key-2084";
+      existingKey(id);
+      skipInsert = true;
+      rowAfterLookup = { id, name: id, publicKey: "a-key-this-command-did-not-write" };
+
+      const result = await form.run(id);
+
+      expect(result.code, result.stdout + result.stderr).toBe(1);
+      expect(ops).toEqual(["search_by_value", "sql", "insert", "search_by_id", "search_by_value"]);
+      expect(outputHasRegistered(result.stdout, result.stderr)).toBe(false);
+      expect(result.stderr).toContain("a-key-this-command-did-not-write");
+      expect(result.stderr).toContain("generated or reused by this command");
+    }, 60_000);
+  }
+
+  // The stored-row request carries the credential to the ops endpoint, after
+  // the guard checks it against the resolved HTTP endpoint (from --target or
+  // FLAIR_TARGET). Different hosts refuse the request before transmission,
+  // and nothing follows the insert.
+  const splitHost = [
+    { name: "--target", run: (id: string) => viaRemote(() => agentAdd(id, ["--target", `${INSTANCE}:9926`, "--ops-target", `${OTHER_OPS_HOST}:9925`])) },
+    { name: "FLAIR_TARGET", run: (id: string) => viaRemote(() => agentAdd(id, ["--ops-target", `${OTHER_OPS_HOST}:9925`], { FLAIR_TARGET: `${INSTANCE}:9926` })) },
+  ];
+  for (const form of splitHost) {
+    test(`agent-add:skipped-insert-split-host (${form.name})`, async () => {
+      const id = "split-host-2084";
+      const key = existingKey(id);
+      skipInsert = true;
+      rowAfterLookup = { id, name: id, publicKey: key };
+
+      const result = await form.run(id);
+
+      expect(result.code, result.stdout + result.stderr).toBe(1);
+      expect(ops).toEqual(["search_by_value", "sql", "insert"]);
+      expect(outputHasRegistered(result.stdout, result.stderr)).toBe(false);
+      expect(result.stderr).toBe(
+        `agent '${id}' was not confirmed as inserted, and its stored row could not be read (credential_destination_refused: ` +
+          `refusing to send the admin credential to ${INSTANCE}:9926 (ops ${OTHER_OPS_HOST}:9925): the ops endpoint ` +
+          `${OTHER_OPS_HOST}:9925 is not on the HTTP endpoint's host (agents.invalid). Point the ops endpoint at the HTTP ` +
+          "endpoint's host (clear a conflicting --ops-target or FLAIR_OPS_TARGET), then re-run this command.); the seed was refused.\n",
+      );
+    }, 60_000);
+  }
+
+  test("agent-add:skipped-insert-stored-surface (--target)", async () => {
+    const id = "surface-2084";
+    existingKey(id);
+    skipInsert = true;
+    rowAfterLookup = { id, name: id, publicKey: "surface-key", kind: "surface" };
+
+    const result = await forms[0].run(id);
+
+    expect(result.code, result.stdout + result.stderr).toBe(1);
+    expect(ops).toEqual(["search_by_value", "sql", "insert", "search_by_id"]);
+    expect(outputHasRegistered(result.stdout, result.stderr)).toBe(false);
+    expect(result.stderr).toContain(`agent '${id}' already exists with a stored kind that may not act (surface_principal_dormant), so the seed was refused.`);
+  }, 60_000);
 });

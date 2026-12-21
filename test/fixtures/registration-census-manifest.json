@@ -309,6 +309,25 @@
       ],
       "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
     },
+    "AgentAdminMutation": {
+      "category": "resource",
+      "value": "class AgentAdminMutation",
+      "route": "static",
+      "source": "dist/resources/AgentAdminMutation.js",
+      "suppliers": [
+        "dist/resources/AgentAdminMutation.js#AgentAdminMutation"
+      ],
+      "static": [
+        "AgentAdminMutation subscribe=assigned",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "AgentAdminMutation allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
     "AgentKeyRegister": {
       "category": "resource",
       "value": "class AgentKeyRegister",
@@ -2321,6 +2340,9 @@
       "dist/resources/Agent.js": [
         "Agent"
       ],
+      "dist/resources/AgentAdminMutation.js": [
+        "AgentAdminMutation"
+      ],
       "dist/resources/AgentCard.js": [
         "AgentCard"
       ],
@@ -2494,6 +2516,7 @@
       "dist/resources/agent-auth.js": [],
       "dist/resources/agent-read-position-lib.js": [],
       "dist/resources/agent-read-position.js": [],
+      "dist/resources/agent-write-lock.js": [],
       "dist/resources/agent-status-guard.js": [],
       "dist/resources/agentcard-fields.js": [],
       "dist/resources/auth-middleware.js": [],
@@ -2655,6 +2678,7 @@
       "dist/resources/usage-recording.js": [],
       "dist/resources/version.js": [],
       "dist/resources/write-back.js": [],
+      "dist/resources/write-journal-confirmation.js": [],
       "dist/resources/write-journal-context.js": [],
       "dist/resources/write-journal.js": []
     },

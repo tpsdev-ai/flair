@@ -104,6 +104,8 @@ beforeEach(async () => {
           !agents.has(rec.id)
         ) {
           agents.set(rec.id, { id: rec.id, name: rec.name, publicKey: pub });
+          // Harper's insert result names the written id (flair#2084: a duplicate or an unconfirmed successful insert requires the stored-row read).
+          return json(res, 200, { inserted_hashes: [rec.id], skipped_hashes: [] });
         }
         return json(res, 200, { ok: true });
       }

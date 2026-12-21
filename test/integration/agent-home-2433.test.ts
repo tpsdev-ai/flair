@@ -47,6 +47,7 @@ import { childOverranDeadline, cliLeg } from "../helpers/child-deadline";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { signBodyFresh } from "../../resources/federation-crypto.js";
 import { seedAgentWithLocalHome } from "../../src/cli.js";
+import { escapePathForMessage } from "../../src/commands/principal.js";
 import {
   AGENT_HOME_STAMP_REMEDY,
   agentHomeEndpoint,
@@ -741,6 +742,12 @@ describe("flair#2433 — `flair principal add` over an existing row (real subpro
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
     expect(result.stderr).toContain("originator_instance_immutable");
     expect(result.stderr).toContain("the stored home differs from the resolved local ID");
+    // flair#3452 — the files this run created are REPORTED and kept.
+    // The notice escapes each path for display, so compare against the escaped form.
+    expect(result.stderr).toContain(`This run created \`${escapePathForMessage(join(cliHome, "keys", `${id}.key`))}\` and \`${escapePathForMessage(join(cliHome, "keys", `${id}.pub`))}\`.`);
+    expect(result.stderr).toContain("Before removing these files, stop competing key operations.");
+    expect(existsSync(join(cliHome, "keys", `${id}.key`)), "the private key file this run created was not kept").toBe(true);
+    expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "the public key file this run created was not kept").toBe(true);
     const row = await rowIn("Agent", id);
     expect(row.originatorInstanceId, "the stored home was overwritten").toBe(PEER_ID);
     expect(row.publicKey, "the aborted write-back still changed the row").toBe("pk-pa-race-2433");
@@ -849,10 +856,13 @@ describe("flair#2473 — the guarded principal write-back cannot change a stored
   }, 60_000);
 });
 
-// flair#2084: the PATCH paths (ordinary, principal write-back, home stamp)
-// and `flair principal add` refuse a supplied kind other than "agent", "human"
-// or absent, and a stored row whose kind may not act.
-describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind that may not act", () => {
+// flair#2084: the PATCH paths (ordinary, principal write-back, home stamp) and
+// `flair principal add` refuse a supplied kind other than "agent", "human" or
+// absent, and a stored row whose kind may not act. The operations seed always
+// submits kind "agent"; a skipped insert leaves the existing row's kind
+// unchanged, and when the insert needs verification the seed refuses an
+// existing row whose stored kind may not act.
+describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind that may not act, and the operations seed a stored one", () => {
   const k = `${sfx}-k`;
   const insertAgent = (id: string, extra: Record<string, unknown> = {}) => ops({
     operation: "insert",
@@ -1127,6 +1137,25 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
     expect(row.kind).toBe("agent");
     expect(row.displayName).toBe(id);
   }, 60_000);
+
+  test("ops-seed:reject-existing-surface", async () => {
+    const id = `kind-seed-r-${k}`;
+    await insertAgent(id, { kind: "surface", originatorInstanceId: LOCAL_ID });
+    const err = await seedAgentWithLocalHome(opsPort(), id, "pk-seeded", harper.admin.username, harper.admin.password, undefined, undefined, harper.httpURL).then(() => null, (e: Error) => e);
+    expect(err?.message).toContain(`agent '${id}' already exists with a stored kind that may not act (surface_principal_dormant)`);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.publicKey).toBe(`pk-${id}`);
+  }, 30_000);
+
+  test("ops-seed:reuse-absent-kind", async () => {
+    const id = `kind-seed-c-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    await seedAgentWithLocalHome(opsPort(), id, "pk-seeded", harper.admin.username, harper.admin.password, undefined, undefined, harper.httpURL);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBeUndefined();
+    expect(row.publicKey).toBe(`pk-${id}`);
+  }, 30_000);
 });
 
 // The staging helper with a simulated handler in place of a Harper request.

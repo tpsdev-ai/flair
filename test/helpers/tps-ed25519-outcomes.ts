@@ -24,6 +24,7 @@ export const TPS_GET_ROUTE_STATUS: Record<string, number | readonly number[]> = 
   AdminMemoryCandidates: 403,
   AdminPrincipals: 403,
   Agent: 200,
+  AgentAdminMutation: POST_ONLY_ROUTE_GET,
   AgentCard: 400,
   AgentKeyRegister: POST_ONLY_ROUTE_GET,
   AgentKeyRegistration: 403,
