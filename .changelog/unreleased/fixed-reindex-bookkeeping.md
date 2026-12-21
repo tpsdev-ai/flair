@@ -1,1 +1,1 @@
-- **A sparse Memory reindex keeps the stored content hash, retrieval count, last retrieval time and usage count when omitted.** (#3482)
+- **A sparse Memory reindex keeps omitted `contentHash`, `retrievalCount`, `lastRetrieved` and `usageCount`.** Omit both `embedding` and `embeddingModel` to keep the pair, supply both to replace it or send two nulls to clear it. An unchanged one-sided echo is accepted. A one-sided change returns 409 unless both stored values are null or absent. Token generation and empty-embedding normalization are unchanged. (#3482)

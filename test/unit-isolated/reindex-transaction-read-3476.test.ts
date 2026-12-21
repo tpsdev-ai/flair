@@ -162,7 +162,7 @@ test("a refused post-commit verification does not call the lexical hook", async 
   expect(result.status).toBe(409);
   const body = await result.json();
   expect(body.error).toBe("stored_row_changed");
-  expect(body.message).toBe("Memory row changed since it was read");
+  expect(body.message).toBe("Memory row did not match the expected state");
   expect(putCalls).toHaveLength(1);
   // The verification read ran after the commit, and refused.
   expect(readsAtCommit).toBeGreaterThanOrEqual(2);

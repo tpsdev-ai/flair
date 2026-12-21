@@ -1086,6 +1086,15 @@ export function buildReindexRow(
   if (drift) {
     return { status: 409, error: "reindex_would_change_row", message: `the _reindex re-PUT may not change '${drift}'` };
   }
+  const hasEmbedding = Object.hasOwn(content, "embedding");
+  const hasModel = Object.hasOwn(content, "embeddingModel");
+  if (hasEmbedding !== hasModel && (existing.embedding != null || existing.embeddingModel != null)) {
+    const field = hasEmbedding ? "embedding" : "embeddingModel";
+    const partner = hasEmbedding ? "embeddingModel" : "embedding";
+    if (!sameDeclaredField(existing[field], content[field])) {
+      return { status: 409, error: "reindex_would_change_row", message: `the _reindex re-PUT may not change '${field}' without '${partner}'` };
+    }
+  }
   stampInstanceToken(content, existing);
   for (const field of DECLARED_MEMORY_ATTRIBUTES) {
     if (!Object.prototype.hasOwnProperty.call(content, field) && existing[field] !== undefined) {
@@ -3776,7 +3785,9 @@ export class Memory extends (databases as any).flair.Memory {
           await confirmCommittedRow((databases as any).flair.Memory, reindexExisting!.id, (committed) => sameFullStoredRow(committed, confirmed));
           // A writer outside the id lock can commit between confirmation and
           // commit. Admin reindex tolerates this gap because the lock spans
-          // commit and read-back rejects a visible mismatch.
+          // commit and read-back rejects a missing row or a mismatch in
+          // identity or staged application fields. The two pre-commit
+          // checks compare the whole row.
           // Test-only pause in that gap.
           const confirmedPause = txnPausePoint("memory-reindex-confirmed");
           if (confirmedPause) await confirmedPause;

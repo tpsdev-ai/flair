@@ -130,11 +130,7 @@ export function sameFullStoredRow(row: any, basis: any): boolean {
 }
 
 /**
- * The named 409 for a write refused because the row it read is no longer the
- * stored one: the row is gone (a delete or a purge committed) or its identity
- * changed (a same-id replace committed: a field {@link sameStoredRow} compares,
- * such as the incarnation token, differs; Memory.put's `_reindex` branch refuses
- * on a difference in any stored field, through {@link sameFullStoredRow}).
+ * The named 409 for a missing row or a mismatch against the expected state.
  * Nothing was written when the refusal comes from a pre-commit check; a
  * post-commit verification refusal can follow a committed write. A writer's
  * final confirmation and its commit are separate operations, so a change
@@ -144,7 +140,7 @@ export function storedRowChangedRefusal(tableName: string): Response {
   return new Response(
     JSON.stringify({
       error: "stored_row_changed",
-      message: `${tableName} row changed since it was read`,
+      message: `${tableName} row did not match the expected state`,
     }),
     { status: 409, headers: { "content-type": "application/json" } },
   );

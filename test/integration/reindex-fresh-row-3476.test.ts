@@ -405,6 +405,29 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     }
   }, 120_000);
 
+  it("an id-only re-PUT keeps bookkeeping, a pair replaces both fields and a one-sided change is refused", async () => {
+    const id = `frr2-pair-${Date.now()}`;
+    const bookkeeping = {
+      contentHash: "stored-hash", retrievalCount: 6, lastRetrieved: "2026-01-01T00:00:00.000Z", usageCount: 4,
+      embedding: [1, ...Array(383).fill(0)], embeddingModel: "model-a",
+    };
+    await seed(id, bookkeeping);
+    const sparse = await reindexPut(id);
+    expect(sparse.status, await sparse.text()).toBe(204);
+    expect(await readRow("Memory", id)).toMatchObject(bookkeeping);
+
+    const replacement = { embedding: [0, 1, ...Array(382).fill(0)], embeddingModel: "model-b" };
+    const replaced = await reindexPut(id, replacement);
+    expect(replaced.status, await replaced.text()).toBe(204);
+    const row = await readRow("Memory", id);
+    expect(row).toMatchObject({ ...bookkeeping, ...replacement });
+
+    const refused = await reindexPut(id, { embeddingModel: "model-c" });
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toBe("reindex_would_change_row");
+    expect(await readRow("Memory", id)).toEqual(row);
+  }, 90_000);
+
   it("CONTROL: a re-PUT with no concurrent change answers 204 and stores the supplied bookkeeping field", async () => {
     const id = `frr2-ok-${Date.now()}`;
     const TOKEN = randomUUID();
