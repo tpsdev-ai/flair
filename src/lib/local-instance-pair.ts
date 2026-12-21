@@ -162,17 +162,22 @@ export async function proveLocalInstancePair(
   } catch {
     return unproven("the configuration answer is not JSON");
   }
-  const httpPort = harperPortValue(config?.http?.port);
+  // A configured port is a string or a number. Any other shape is refused
+  // before it is converted to text, for both ports.
+  const configuredPort = (value: unknown): number | null =>
+    typeof value === "string" || typeof value === "number" ? harperPortValue(value) : null;
+  const rawHttpPort: unknown = config?.http?.port;
+  if (typeof rawHttpPort !== "string" && typeof rawHttpPort !== "number") {
+    return unproven("its configuration records no usable HTTP port");
+  }
+  const httpPort = configuredPort(rawHttpPort);
   if (httpPort === null) return unproven("its configuration records no usable HTTP port");
-  const configuredOpsPort = harperPortValue(config?.operationsApi?.network?.port);
+  const configuredOpsPort = configuredPort(config?.operationsApi?.network?.port);
   if (configuredOpsPort !== opsPort) {
     return unproven(`its configuration records ops port ${configuredOpsPort ?? "none"}, not ${opsPort}`);
   }
-  // `harperPortValue` accepted the value, so a numeric one is safe to read;
-  // any other shape has no host half to read.
-  const binding = typeof config?.http?.port === "string" || typeof config?.http?.port === "number"
-    ? String(config.http.port)
-    : "";
+  // The HTTP port is a string or a number here; its host half, if any, is the bind.
+  const binding = String(rawHttpPort);
   const separator = binding.lastIndexOf(":");
   const host = separator < 0 ? "127.0.0.1" : binding.slice(0, separator);
   if (!LOCAL_HTTP_BIND_HOSTS.includes(host)) {

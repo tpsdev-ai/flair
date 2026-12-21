@@ -1,18 +1,20 @@
 /**
- * principal-admin-cli-3489.test.ts — flair#3489 slice 2a CLI, built CLI against
- * a real Harper that does not serve `POST /AgentAdminMutation`.
+ * principal-admin-cli-3489.test.ts — flair#3489 slice 2a CLI.
  *
- * The component copy is the built `dist/` with that one resource module
- * removed, so the served HTTP and operations ports are a real Harper's. The
- * cases are the compatibility boundary: `disable` falls back once, persists the
- * deactivation, warns once and exits 0; `enable` and `promote` refuse with no
- * operations update. A stub answers the malformed 405 envelopes, which a Harper
- * without the route cannot produce.
+ * The first instance is a component copy of the built `dist/` with the
+ * `AgentAdminMutation` resource module removed, so its served HTTP and
+ * operations ports are a real Harper's. The built CLI runs against it:
+ * `disable` falls back once, warns once and exits 0, and the stored row shows
+ * `deactivated` with a larger numeric version and a later `updatedAt`;
+ * `enable` and `promote` refuse, and the whole row and its numeric version are
+ * unchanged. A `Bun.serve` stub, not Harper, answers the three malformed 405
+ * envelopes; those cases count the operations requests the stub receives.
  *
- * The recheck and refusal cases run the built CLI against the second instance,
- * which serves the route: a fenced row, an unfenced row, a row without
- * `updatedAt`, and a non-admin caller. The stored-row cases compare the whole
- * Agent row and its numeric version, not selected fields.
+ * The second instance serves the route. The built CLI runs recheck on a fenced
+ * row, an unfenced row and a row without `updatedAt`, and promote on a stored
+ * service-kind row; each compares the whole Agent row and its numeric version.
+ * The non-admin 403 and absent-id 404 cases POST directly to the resource, not
+ * through the CLI.
  *
  * This file runs in the regular integration shards; it makes no claim about
  * which Harper versions run it.
@@ -259,19 +261,20 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
     const versionBefore = (await testResource({ op: "row-version", id })).version;
     const before = await storedAgent(id);
+    expect(before.status, "the fixture row starts active").toBe("active");
+    expect(Number.isFinite(versionBefore), "the fixture reads a finite numeric version").toBe(true);
     const result = await runCli(localArgs("disable", id));
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(warningCount(result.stderr), result.stderr).toBe(1);
-    expect(result.stderr).toContain("with no AgentAdminMutation route");
+    expect(result.stderr).toContain("answered the AgentAdminMutation command with an untyped HTTP 404");
     expect(result.stderr).toContain("deactivation written and confirmed");
     expect(result.stdout).not.toContain("Principal");
     const after = await storedAgent(id);
     expect(after.status, "the independent read-back shows the write").toBe("deactivated");
-    expect(after.updatedAt, "the row's timestamp advanced").not.toBe(before.updatedAt);
+    expect(Date.parse(after.updatedAt), "the stored updatedAt is later than the seeded one").toBeGreaterThan(Date.parse(before.updatedAt));
     const versionAfter = (await testResource({ op: "row-version", id })).version;
-    expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
-    expect(typeof versionAfter, "the read-back reads a numeric version").toBe("number");
-    expect(versionAfter, "the row version advanced").not.toBe(versionBefore);
+    expect(Number.isFinite(versionAfter), "the read-back reads a finite numeric version").toBe(true);
+    expect(versionAfter, "the row version advanced").toBeGreaterThan(versionBefore);
   }, 120_000);
 
   test("enable refuses with no operations update", async () => {
@@ -283,7 +286,8 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     const result = await runCli(localArgs("enable", id));
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
     expect(warningCount(result.stderr)).toBe(0);
-    expect(result.stderr).toContain("will not enable a principal without it");
+    expect(result.stderr).toContain("enables a principal only through that command");
+    expect(result.stderr).toContain("Upgrade the instance if it does not serve the command, then retry");
     expect(await storedAgent(id), "the whole row is unchanged").toEqual(before);
     expect((await testResource({ op: "row-version", id })).version, "no write advanced the version").toBe(versionBefore);
   }, 120_000);
@@ -296,7 +300,7 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
     const result = await runCli([...localArgs("promote", id), "endorsed"]);
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
-    expect(result.stderr).toContain("requires it for promotion");
+    expect(result.stderr).toContain("promotes a principal only through that command");
     expect(await storedAgent(id), "the whole row is unchanged").toEqual(before);
     expect((await testResource({ op: "row-version", id })).version, "no write advanced the version").toBe(versionBefore);
   }, 120_000);
@@ -317,7 +321,7 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     expect((await storedAgent(id)).status, "the fallback wrote the deactivation").toBe("deactivated");
   }, 120_000);
 
-  test("a slow stderr reader still receives exactly one warning", async () => {
+  test("a paused stderr reader receives exactly one warning after it resumes", async () => {
     const id = "principal-s2a-cli-slow-reader";
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
     const child = spawnCli(localArgs("disable", id), { env: cliEnv(newHome()), timeout: 90_000 });
@@ -329,8 +333,9 @@ describe("the compatibility boundary on a real Harper without the route (B3)", (
     });
     child.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });
     child.stderr?.on("data", (d: Buffer) => { stderr += d.toString(); });
-    // Stop reading stderr while the command runs: the warning must still be
-    // delivered once the reader resumes, not lost to an immediate exit.
+    // Stop reading stderr while the command runs, then resume. One warning
+    // fits the pipe buffer, so this case does not distinguish an immediate
+    // exit after the warning.
     child.stderr?.pause();
     await new Promise((resolveWait) => setTimeout(resolveWait, 750));
     child.stderr?.resume();
@@ -424,6 +429,7 @@ describe("recheck through the built CLI on the real instance (B6)", () => {
     await seedRouted(id, { kind: "agent", status: "deactivated", defaultTrustTier: "endorsed" });
     const before = await routedRow(id);
     const versionBefore = (await testResourceAt(h, { op: "row-version", id })).version;
+    expect(typeof versionBefore, "the fixture reads a numeric version").toBe("number");
     expect((await testResourceAt(h, { op: "mark", id })).marked).toBe(true);
     const result = await runCli(localArgs("recheck", id, h));
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
@@ -434,7 +440,7 @@ describe("recheck through the built CLI on the real instance (B6)", () => {
     expect((await testResourceAt(h, { op: "row-version", id })).version).toBe(versionBefore);
   }, 120_000);
 
-  test("a row without updatedAt answers with no timestamp and no version change", async () => {
+  test("a row without updatedAt is rechecked with the whole row and version unchanged", async () => {
     const id = "principal-s2a-cli-recheck-no-timestamp";
     const h = routed();
     const seeded = await opsAt(h, {

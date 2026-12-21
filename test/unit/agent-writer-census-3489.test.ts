@@ -159,14 +159,14 @@ const DECLARED: DeclaredRow[] = [
   { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "pending-slice-2", detection: "declared-not-detected" },
 ];
 
-/** The (file, kind) keys slice 2a converts. */
+/** The (file, kind) keys slice 2a converts, plus its named compatibility exception (disable's operations fallback). */
 const CONVERTED_SLICE_2A = [
   "src/commands/principal.ts\u0000ops-update",
   "src/commands/principal.ts\u0000admin-mutation-client",
   "resources/AgentAdminMutation.ts\u0000agent-table-update",
 ];
 
-/** The (file, kind) keys still written by the CLI's operations-API path. */
+/** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
 const PENDING_2A_CLI: string[] = [];
 
 /** The classification problems of a census table (empty when it matches). */

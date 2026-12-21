@@ -5,9 +5,11 @@
  *
  * After flair#3489 slice 2a the local path sends one command to the served
  * HTTP port discovered from the proven ops/HTTP pair, so this file runs the
- * command in-process with an injected fetch and a simulated listener table
- * (the pattern test/unit/principal-disable-remote-2114.test.ts uses) instead of
- * spawning a CLI against a stub that no listener proof could accept.
+ * converted disable, enable and promote commands in-process with an injected
+ * fetch and a simulated listener table (the pattern
+ * test/unit/principal-disable-remote-2114.test.ts uses) instead of spawning a
+ * CLI against a stub that no listener proof could accept. Its restored
+ * `flair principal add` cases still spawn the CLI.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Command } from "commander";
