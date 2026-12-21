@@ -33,8 +33,8 @@ function occurrences(text: string, needle: string): number {
 describe("the census-to-branch map", () => {
   test("map:every-census-identity-has-a-branch-or-a-named-exclusion", () => {
     const identities = censusIdentities(registration, surface);
-    // The counts the manifests record today: 84 registrations, 2 state resources, 13 mounts, 55 protocol entries.
-    expect(identities.length).toBe(84 + 2 + 13 + 55);
+    // The counts the manifests record today: 83 registrations, 2 state resources, 13 mounts, 55 protocol entries.
+    expect(identities.length).toBe(83 + 2 + 13 + 55);
     expect(mapProblems(registration, surface)).toEqual([]);
   });
 

@@ -25,7 +25,7 @@ import { join } from "node:path";
 type Kind =
   | "raw" | "super-post" | "super-put" | "super-patch" | "super-delete"
   | "agent-table-update" | "ops-insert" | "ops-upsert" | "ops-update" | "ops-delete"
-  | "sql-write" | "federation-receive";
+  | "sql-write" | "federation-receive" | "admin-mutation-client";
 
 /** Writers the scanner cannot see, inventoried by hand. */
 type DeclaredKind = "inherited-delete" | "delegated-write";
@@ -33,6 +33,7 @@ type DeclaredKind = "inherited-delete" | "delegated-write";
 interface Row { file: string; kind: Kind; sites: number; label: string; status: string }
 interface DeclaredRow { file: string; kind: DeclaredKind; sites: number; label: string; status: string; detection: "declared-not-detected" }
 
+const ADMIN_MUTATION_CLIENT_RE = /postAgentAdminMutation\(\{/g;
 const RAW_RE = /\.flair\.Agent\.(put|post|patch|delete)\s*\(/g;
 const SUPER_POST_RE = /super\.post\(/g;
 const SUPER_PUT_RE = /super\.put\(/g;
@@ -113,6 +114,7 @@ function scanSource(file: string, text: string): Map<Kind, number> {
   }
   if (file === "resources/AgentKeyRegister.ts" || file === "resources/AgentAdminMutation.ts") add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
   if (file === "resources/Federation.ts") add("federation-receive", count(src, FEDERATION_RECEIVE_RE));
+  if (file === "src/commands/principal.ts") add("admin-mutation-client", count(src, ADMIN_MUTATION_CLIENT_RE));
   return found;
 }
 
@@ -137,7 +139,8 @@ const TABLE: Row[] = [
   { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
   { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "agent insert", status: "pending-slice-2" },
   { file: "src/commands/principal.ts", kind: "ops-insert", sites: 1, label: "principal insert", status: "pending-slice-2" },
-  { file: "src/commands/principal.ts", kind: "ops-update", sites: 2, label: "the CLI's operations-API writer for disable, enable and promote", status: "pending-2a-cli" },
+  { file: "src/commands/principal.ts", kind: "ops-update", sites: 1, label: "disable's one-time fallback for a server without the route", status: "converted-slice-2a" },
+  { file: "src/commands/principal.ts", kind: "admin-mutation-client", sites: 3, label: "status, promotion and recheck commands", status: "converted-slice-2a" },
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 1, label: "status and promotion under the Agent write lock", status: "converted-slice-2a" },
   { file: "src/commands/agent.ts", kind: "ops-update", sites: 1, label: "key rotation update", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "ops-delete", sites: 1, label: "removal delete", status: "pending-slice-2" },
@@ -156,11 +159,15 @@ const DECLARED: DeclaredRow[] = [
   { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "pending-slice-2", detection: "declared-not-detected" },
 ];
 
-/** The (file, kind) keys slice 2a's server half converts. */
-const CONVERTED_SLICE_2A = ["resources/AgentAdminMutation.ts\u0000agent-table-update"];
+/** The (file, kind) keys slice 2a converts. */
+const CONVERTED_SLICE_2A = [
+  "src/commands/principal.ts\u0000ops-update",
+  "src/commands/principal.ts\u0000admin-mutation-client",
+  "resources/AgentAdminMutation.ts\u0000agent-table-update",
+];
 
 /** The (file, kind) keys still written by the CLI's operations-API path. */
-const PENDING_2A_CLI = ["src/commands/principal.ts\u0000ops-update"];
+const PENDING_2A_CLI: string[] = [];
 
 /** The classification problems of a census table (empty when it matches). */
 function censusClassificationProblems(table: Row[]): string[] {

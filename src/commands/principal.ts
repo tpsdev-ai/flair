@@ -35,6 +35,8 @@ import { resolveOpsUrl } from "../lib/mcp-enable.js";
 import { writeConfirmed } from "../lib/instance-identity-row.js";
 import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, readStoredAgentRow, resolveTargetInstanceId, AGENT_HOME_IMMUTABLE_ERROR, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR, type StoredAgentHomeRead } from "../lib/agent-home.js";
 import { fetchErrorLabel, redactUrl } from "./federation.js";
+import { proveLocalInstancePair } from "../lib/local-instance-pair.js";
+import { postAgentAdminMutation, verifyAgentAdminMutationBody } from "../lib/agent-admin-mutation.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { invalidAgentKindMessage, isActingPrincipalKind } from "../lib/principal-kind.js";
@@ -76,6 +78,64 @@ const resolveAgentHomeTarget = (opts: { port?: string | number; opsPort?: string
 
 const PRINCIPAL_OPS_TIMEOUT_MS = 10_000;
 
+/**
+ * The operator-facing lines for a typed AgentAdminMutation refusal. Dispatch
+ * uses the HTTP status and the recognized code together; remedies are built
+ * locally (server-supplied text is never echoed) and name the served instance
+ * plus a state-check instruction.
+ */
+function printStatusRefusal(
+  status: number,
+  code: string,
+  id: string,
+  action: string,
+  requested: "active" | "deactivated",
+  httpUrl: string,
+): void {
+  const stateCheck = `Check principal '${id}' on ${httpUrl} (flair principal show ${id}) before retrying.`;
+  if (code === "write_outcome_unknown") {
+    console.error(
+      `Error: the ${action} of principal '${id}' has an unknown outcome; the stored state is unconfirmed. ` +
+        `Read it, then run \`flair principal recheck ${id}\` on ${httpUrl}.`,
+    );
+    return;
+  }
+  if (status === 401) {
+    if (requested === "active") {
+      console.error(
+        `Error: ${httpUrl} answered 401 for the enable of principal '${id}'; a deactivated principal cannot re-enable itself. ` +
+          `Run this as another administrator or as the instance's Harper admin user. ${stateCheck}`,
+      );
+      return;
+    }
+    console.error(
+      `Error: ${httpUrl} answered 401 for the ${action} of principal '${id}': the admin credential was not accepted. ` +
+        `Check --admin-pass/--admin-user. ${stateCheck}`,
+    );
+    return;
+  }
+  if (status === 404 && code === "agent_not_found") {
+    console.error(`Error: no principal ${id} at ${httpUrl} — nothing to ${action}. Check the id and the target.`);
+    return;
+  }
+  if (code === "agent_busy" || code === "agent_lock_unavailable") {
+    console.error(`Error: ${httpUrl} could not serialize the ${action} of principal '${id}' (${code}); nothing was changed. Retry.`);
+    return;
+  }
+  if (code === "stored_row_changed") {
+    console.error(
+      `Error: ${httpUrl} refused the ${action} of principal '${id}': the stored row changed, or its status is not a recognized value; ` +
+        `nothing was changed. ${stateCheck}`,
+    );
+    return;
+  }
+  if (code === "surface_principal_dormant" || code === "principal_policy_invalid" || code === "principal_deactivated") {
+    console.error(`Error: ${httpUrl} refused the ${action} of principal '${id}': principal policy (${code}); nothing was changed. ${stateCheck}`);
+    return;
+  }
+  console.error(`Error: ${httpUrl} refused the ${action} of principal '${id}' (HTTP ${status}); nothing was confirmed changed. ${stateCheck}`);
+}
+
 /** Only a principal that exists, a confirmed update for it, and a read-back of the requested status are success. */
 async function setPrincipalStatus(id: string, status: "active" | "deactivated", opts: {
   instance?: string; adminPass?: string; adminUser?: string; opsPort?: string | number;
@@ -91,6 +151,7 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
   const remote = Boolean(instance);
   const targetText = instance && !instance.includes("://") ? `https://${instance}` : (instance ?? "");
   let opsUrl: string;
+  let opsPort: number | undefined;
   try {
     if (remote) {
       const target = new URL(targetText);
@@ -104,7 +165,8 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
       const ops = new URL(opsUrl);
       if (!["http:", "https:"].includes(ops.protocol) || !ops.hostname) throw new Error("invalid ops URL");
     } else {
-      opsUrl = resolveOpsUrl(resolveOpsPort(opts));
+      opsPort = resolveOpsPort(opts);
+      opsUrl = resolveOpsUrl(opsPort);
     }
   } catch {
     // Show only a redacted http(s) URL: other schemes can keep credential-looking text in an opaque path.
@@ -134,6 +196,10 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
   const safeUrl = redactUrl(opsUrl);
   const action = status === "active" ? "enable" : "disable";
   const remedy = `Check --instance, the target's operations API, and --admin-pass/--admin-user; then check the principal's status on that instance before retrying.`;
+
+  // ── Today's operations-API sequence, kept ONLY for R3's one-time fallback ──
+  // (disable on a server older than this CLI). Never used twice, never
+  // replayed, and reports success only after a confirmed read-back.
   const post = async (body: Record<string, unknown>, stage: string): Promise<Response> => {
     try {
       return await fetch(opsUrl, {
@@ -188,38 +254,122 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
     return { kind: "unreadable" };
   };
 
-  // Read the principal BEFORE the update. Harper answers an update for an id
-  // with no row, so existence has to come from a read, not from the update's
-  // status. An unreadable read is refused separately — never treated as absent.
-  const before = await readPrincipal(`${action} lookup`);
-  if (before.kind === "absent") {
-    console.error(`Error: no principal ${id} at ${safeUrl} — nothing to ${action}. Check the id and the target, then create it with \`flair principal add\` or name an existing principal.`);
-    process.exit(1);
+  /** R3: write the deactivation through the operations API, once, and confirm by read-back. */
+  const legacyDeactivate = async (servedOrigin: string): Promise<never> => {
+    const before = await readPrincipal("disable lookup");
+    if (before.kind === "absent") {
+      console.error(`Error: no principal ${id} at ${safeUrl} — nothing to disable. Check the id and the target, then create it with \`flair principal add\` or name an existing principal.`);
+      process.exit(1);
+    }
+    if (before.kind === "unreadable") {
+      console.error(`Error: ${safeUrl} could not read principal ${id} before the disable; the read did not return the single requested record, so no change was made. ${remedy}`);
+      process.exit(1);
+    }
+    const updated = await post({
+      operation: "update", database: "flair", table: "Agent",
+      records: [{ id, status: "deactivated", updatedAt: new Date().toISOString() }],
+    }, "disable update");
+    checkResponse(updated, "update");
+    let updateBody: unknown;
+    try { updateBody = await updated.json(); } catch { updateBody = null; }
+    if (!writeConfirmed(updateBody, "update_hashes", id)) {
+      console.error(`Error: ${safeUrl} did not confirm the update for principal '${id}'; its stored status is unverified. Check that the principal exists on the target and verify its status before retrying.`);
+      process.exit(1);
+    }
+    const after = await readPrincipal("disable read-back");
+    if (after.kind === "absent" || after.kind === "unreadable") {
+      console.error(`warning: ${servedOrigin} has no AgentAdminMutation route; the deactivation was sent through the legacy operations API, but the read-back did not return principal '${id}', so its stored status is unverified. ${remedy}`);
+      process.exit(1);
+    }
+    if (after.status !== "deactivated") {
+      console.error(`warning: ${servedOrigin} has no AgentAdminMutation route; the legacy update was acknowledged, but principal '${id}' reads as ${String(after.status)} on ${safeUrl}; the stored status is not deactivated.`);
+      process.exit(1);
+    }
+    console.error(`warning: ${servedOrigin} has no AgentAdminMutation route (older than this CLI); the deactivation was written without the server's Agent write lock`);
+    process.exit(0);
+  };
+
+  // ── The server-side command ──────────────────────────────────────────────
+  let httpUrl: string;
+  if (remote) {
+    // The supplied served origin, port preserved.
+    httpUrl = new URL(targetText).origin;
+  } else {
+    // A local target must be one proven instance: the ops configuration names
+    // the served HTTP port, and both ports belong to one Harper process.
+    const pair = await proveLocalInstancePair(opsPort!, auth);
+    if (pair.kind !== "proven") {
+      console.error(
+        `Error: could not prove that the operations endpoint on ${opsPort} belongs to one local Flair instance ` +
+          `(${pair.detail}); refusing the ${action} before any write.` +
+          (pair.remedy ? ` ${pair.remedy}` : ""),
+      );
+      process.exit(1);
+    }
+    httpUrl = `http://127.0.0.1:${pair.httpPort}`;
   }
-  if (before.kind === "unreadable") {
-    console.error(`Error: ${safeUrl} could not read principal ${id} before the ${action}; the read did not return the single requested record, so no change was made. ${remedy}`);
+
+  const command = { op: "status", id, status } as const;
+  const result = await postAgentAdminMutation({
+    httpUrl,
+    opsUrl,
+    adminUser: resolveAdminUser(opts.adminUser),
+    adminPass,
+    command,
+  });
+
+  if (result.kind === "ok") {
+    const verdict = verifyAgentAdminMutationBody(result.body, command);
+    if (verdict.ok === false) {
+      console.error(
+        `Error: ${httpUrl} answered the ${action} without a confirmed stored status (${verdict.reason}); ` +
+          `check the principal's status on that instance before retrying.`,
+      );
+      process.exit(1);
+    }
+    const storedStatus = String(verdict.stored.status);
+    console.log(`✅ Principal '${id}' ${status === "active" ? "activated" : "deactivated"} (stored status: ${storedStatus})`);
+    return;
+  }
+
+  if (result.kind === "typed_error") {
+    printStatusRefusal(result.status, result.code, id, action, status, httpUrl);
     process.exit(1);
   }
 
-  const updated = await post({
-    operation: "update", database: "flair", table: "Agent",
-    records: [{ id, status, updatedAt: new Date().toISOString() }],
-  }, `${action} update`);
-  checkResponse(updated, "update");
-  let updateBody: unknown;
-  try { updateBody = await updated.json(); } catch { updateBody = null; }
-  if (!writeConfirmed(updateBody, "update_hashes", id)) {
-    console.error(`Error: ${safeUrl} did not confirm the update for principal '${id}'. Check that the principal exists on the target and verify its status before retrying.`);
+  if (result.kind === "untyped_status" && result.status === 401) {
+    // An untyped 401 is answered by status, with the same enable remedy a typed
+    // 401 gets (the promise does not depend on the server's error code).
+    printStatusRefusal(result.status, "", id, action, status, httpUrl);
     process.exit(1);
   }
 
-  const after = await readPrincipal(`${action} read-back`);
-  const storedStatus = after.kind === "found" ? after.status : "no single record";
-  if (storedStatus !== status) {
-    console.error(`Error: ${safeUrl} did not confirm principal '${id}' is ${status}; the stored status is not ${status}. Check the principal's status on that instance.`);
+  if (result.kind === "untyped_status" && (result.status === 404 || result.status === 405)) {
+    if (status === "deactivated") await legacyDeactivate(httpUrl);
+    console.error(
+      `Error: ${httpUrl} does not serve the AgentAdminMutation route (HTTP ${result.status}) and this CLI ` +
+        `will not enable a principal without it. Upgrade the instance, then retry; check the principal's status first.`,
+    );
     process.exit(1);
   }
-  console.log(`✅ Principal '${id}' ${status === "active" ? "activated" : "deactivated"} (stored status: ${storedStatus})`);
+
+  if (result.kind === "untyped_status") {
+    console.error(`Error: ${httpUrl} refused the ${action} (HTTP ${result.status}). ${remedy}`);
+    process.exit(1);
+  }
+  if (result.kind === "redirect") {
+    console.error(`Error: ${httpUrl} redirected the ${action} (HTTP ${result.status}); refused to forward the admin credential. ${remedy}`);
+    process.exit(1);
+  }
+  if (result.kind === "transport_error") {
+    console.error(`Error: could not ${action} principal at ${httpUrl} (${result.reason}). ${remedy}`);
+    process.exit(1);
+  }
+  console.error(
+    `Error: ${httpUrl} answered the ${action} without a usable success body; the write may have committed. ` +
+      `Check the principal's status on that instance before retrying.`,
+  );
+  process.exit(1);
 }
 
 /** Both state verbs accept the same target and admin credentials. */
@@ -650,8 +800,8 @@ export function register(program: Command): void {
     .option("--admin-user <name>", "Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)")
     .option("--ops-port <port>", "Harper operations API port")
     .action(async (id: string, tier: string, opts) => {
-      const validTiers = ["endorsed", "corroborated", "unverified"];
-      if (!validTiers.includes(tier)) {
+      const validTiers = ["endorsed", "corroborated", "unverified"] as const;
+      if (!(validTiers as readonly string[]).includes(tier)) {
         console.error(`Error: tier must be one of: ${validTiers.join(", ")}`);
         process.exit(1);
       }
@@ -662,40 +812,111 @@ export function register(program: Command): void {
         console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required");
         process.exit(1);
       }
+      const adminUser = resolveAdminUser(opts.adminUser);
+      const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
 
-      const auth = `Basic ${Buffer.from(`${resolveAdminUser(opts.adminUser)}:${adminPass}`).toString("base64")}`;
-      // flair#3452 — classify the STORED row before the first durable change.
-      // An unreadable read refuses: an unknown row is not an eligible one.
-      const storedRow = await readStoredAgentRow({ opsUrl: `http://127.0.0.1:${opsPort}/`, authHeader: auth, id });
-      if (storedRow.state === "unreadable") {
-        console.error(`Error: could not read principal '${id}' before promoting it (${storedRow.reason}); the trust tier was not changed.`);
+      // Promotion stays local: the served HTTP port comes from the proven pair.
+      const pair = await proveLocalInstancePair(opsPort, auth);
+      if (pair.kind !== "proven") {
+        console.error(
+          `Error: could not prove that the operations endpoint on ${opsPort} belongs to one local Flair instance ` +
+            `(${pair.detail}); refusing the promotion before any write.` +
+            (pair.remedy ? ` ${pair.remedy}` : ""),
+        );
         process.exit(1);
       }
-      if (storedRow.state === "absent") {
-        console.error(`Error: no principal '${id}' exists; the trust tier was not changed.`);
-        process.exit(1);
-      }
-      if (storedRow.state === "found" && storedRow.kindRefusal !== null) {
-        console.error(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); the trust tier was not changed.`);
-        process.exit(1);
-      }
-      const res = await fetch(`http://127.0.0.1:${opsPort}/`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: auth },
-        body: JSON.stringify({
-          operation: "update",
-          database: "flair",
-          table: "Agent",
-          records: [{ id, defaultTrustTier: tier, updatedAt: new Date().toISOString() }],
-        }),
-      });
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        console.error(`Error: ${res.status} ${text}`);
-        process.exit(1);
-      }
+      const httpUrl = `http://127.0.0.1:${pair.httpPort}`;
+      const opsUrl = `http://127.0.0.1:${opsPort}`;
+      const command = { op: "promote", id, defaultTrustTier: tier as (typeof validTiers)[number] } as const;
+      const result = await postAgentAdminMutation({ httpUrl, opsUrl, adminUser, adminPass, command });
 
-      console.log(`✅ Principal '${id}' trust tier set to '${tier}'`);
+      if (result.kind === "ok") {
+        const verdict = verifyAgentAdminMutationBody(result.body, command);
+        if (verdict.ok === false) {
+          console.error(
+            `Error: ${httpUrl} answered the promotion without a confirmed stored trust tier (${verdict.reason}); ` +
+              "check the principal's trust tier before retrying.",
+          );
+          process.exit(1);
+        }
+        console.log(`✅ Principal '${id}' trust tier set to '${tier}'`);
+        return;
+      }
+      if (result.kind === "typed_error") {
+        printStatusRefusal(result.status, result.code, id, "promotion", "deactivated", httpUrl);
+        process.exit(1);
+      }
+      if (result.kind === "redirect") {
+        console.error(`Error: ${httpUrl} redirected the promotion (HTTP ${result.status}); refused to forward the admin credential.`);
+        process.exit(1);
+      }
+      if (result.kind === "transport_error") {
+        console.error(`Error: could not promote principal '${id}' at ${httpUrl} (${result.reason}); check the target and the admin credential.`);
+        process.exit(1);
+      }
+      if (result.kind === "untyped_status") {
+        if (result.status === 404 || result.status === 405) {
+          console.error(`Error: ${httpUrl} does not serve the AgentAdminMutation route (HTTP ${result.status}); this CLI requires it for promotion. Upgrade the instance, then retry.`);
+        } else {
+          console.error(`Error: ${httpUrl} refused the promotion (HTTP ${result.status}); nothing was confirmed changed. Check the target and the admin credential, then read the principal's trust tier before retrying.`);
+        }
+        process.exit(1);
+      }
+      console.error(
+        `Error: ${httpUrl} answered the promotion without a usable success body; the write may have committed. ` +
+          "Check the principal's trust tier before retrying.",
+      );
+      process.exit(1);
+    });
+
+  addAdminPassOptions(principal.command("recheck <id>").description("Clear an unknown-outcome write fence for a principal after reading its state"), "Admin password")
+    .option("--admin-user <name>", "Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)")
+    .option("--ops-port <port>", "Harper operations API port")
+    .action(async (id: string, opts) => {
+      const opsPort = resolveOpsPort(opts);
+      const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
+      if (!adminPass) {
+        console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required");
+        process.exit(1);
+      }
+      const adminUser = resolveAdminUser(opts.adminUser);
+      const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
+      const pair = await proveLocalInstancePair(opsPort, auth);
+      if (pair.kind !== "proven") {
+        console.error(
+          `Error: could not prove that the operations endpoint on ${opsPort} belongs to one local Flair instance ` +
+            `(${pair.detail}); refusing the recheck.` +
+            (pair.remedy ? ` ${pair.remedy}` : ""),
+        );
+        process.exit(1);
+      }
+      const httpUrl = `http://127.0.0.1:${pair.httpPort}`;
+      const command = { op: "recheck", id } as const;
+      const result = await postAgentAdminMutation({ httpUrl, opsUrl: `http://127.0.0.1:${opsPort}`, adminUser, adminPass, command });
+      if (result.kind === "ok") {
+        const verdict = verifyAgentAdminMutationBody(result.body, command);
+        if (verdict.ok === false) {
+          console.error(`Error: ${httpUrl} answered the recheck without a usable stored row (${verdict.reason}).`);
+          process.exit(1);
+        }
+        const cleared = result.body.fence_cleared === true ? "yes" : "no";
+        const storedStatus =
+          verdict.stored.status === "active" || verdict.stored.status === "deactivated"
+            ? verdict.stored.status
+            : "unspecified";
+        console.log(`✅ Principal '${id}' recheck complete (fence cleared: ${cleared}; stored status: ${storedStatus})`);
+        return;
+      }
+      if (result.kind === "typed_error" && result.code === "agent_not_found") {
+        console.error(`Error: no principal ${id} at ${httpUrl}; the fence was not cleared.`);
+        process.exit(1);
+      }
+      if (result.kind === "typed_error") {
+        printStatusRefusal(result.status, result.code, id, "recheck", "deactivated", httpUrl);
+        process.exit(1);
+      }
+      console.error(`Error: ${httpUrl} could not run the recheck (${result.kind}); check the target and the admin credential.`);
+      process.exit(1);
     });
 
   // ── flair principal link / unlink / links (flair#2115) ─────────────────────

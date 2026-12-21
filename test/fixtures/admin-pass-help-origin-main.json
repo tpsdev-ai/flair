@@ -292,6 +292,14 @@
     ],
     "adminPass": "Admin password"
   },
+  "flair principal recheck": {
+    "options": [
+      "--admin-pass",
+      "--admin-user",
+      "--ops-port"
+    ],
+    "adminPass": "Admin password"
+  },
   "flair principal link": {
     "options": [
       "--idp-subject",

@@ -21,6 +21,7 @@ import {
   resetAgentWriteOutcomeUnknownForTest,
 } from "../../resources/agent-write-lock.js";
 import { adminCommandAdmission } from "../../src/lib/agent-admin-admission.js";
+import { verifyAgentAdminMutationBody } from "../../src/lib/agent-admin-mutation.js";
 import { soleAgentEntry } from "../../resources/write-journal-confirmation.js";
 
 const CONFIG = readFileSync(join(import.meta.dir, "..", "..", "config.yaml"), "utf8");
@@ -89,6 +90,25 @@ describe("the outcome fence's clear path (R4)", () => {
     expect(agentWriteOutcomeUnknown("agent-a")).toBe(false);
     expect(agentWriteOutcomeUnknown("agent-b")).toBe(true);
     resetAgentWriteOutcomeUnknownForTest("agent-b");
+  });
+});
+
+describe("the recheck response validator (B6)", () => {
+  const command = { op: "recheck", id: "agent-a" } as const;
+
+  test("a strict id, boolean verdict and no timestamp is accepted", () => {
+    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: false, stored: { id: "agent-a", status: "active" } }, command).ok).toBe(true);
+  });
+
+  test("a missing or nonboolean fence verdict is refused", () => {
+    expect(verifyAgentAdminMutationBody({ op: "recheck", stored: { id: "agent-a" } }, command).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: "no", stored: { id: "agent-a" } }, command).ok).toBe(false);
+  });
+
+  test("a contradictory error envelope, a wrong id and a wrong op are refused", () => {
+    expect(verifyAgentAdminMutationBody({ op: "recheck", error: "failed", fence_cleared: true, stored: { id: "agent-a" } }, command).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ op: "recheck", fence_cleared: true, stored: { id: "agent-b" } }, command).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ op: "status", fence_cleared: true, stored: { id: "agent-a" } }, command).ok).toBe(false);
   });
 });
 
