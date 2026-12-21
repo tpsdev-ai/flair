@@ -1893,11 +1893,12 @@ addAdminPassOptions(
         };
         const prepareListener = creationListener(listenerPort);
 
-        // flair#3506 — a re-run for an agent this machine registered prepares
-        // and inserts nothing; it only reads the stored row once. The decision needs
-        // this machine's key, so a first run (no key file yet) creates nothing
-        // here and falls through to the creation flow; an instance that already
-        // has agents keeps its roster refusal for any other id or key. Reading
+        // flair#3506 — the re-run decision for an agent this machine registered:
+        // a stored row carrying this machine's key means no preparation and no
+        // insert. The decision needs this machine's key, so a first run (no
+        // key file yet) creates nothing here and falls through to the creation
+        // flow; an instance that already has agents keeps its roster refusal
+        // for any other id or key. Reading
         // or deriving the key is local; no request carries a credential unless
         // the stored row must be compared through the instance guard.
         const existingSeed = (() => {
