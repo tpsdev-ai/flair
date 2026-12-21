@@ -22,19 +22,22 @@
  */
 import { Command } from "commander";
 import nacl from "tweetnacl";
-import { writeFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import * as render from "../render.js";
 import { defaultKeysDir,
   resolveLocalAdminPass,
   resolveAdminUser,
   addAdminPassOptions,
+  boundServerText,
 } from "../lib/auth-resolve.js";
-import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
+import { createAgentKeyFile, ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
+import { keyFingerprint } from "../lib/agent-key-register.js";
 import { resolveOpsUrl } from "../lib/mcp-enable.js";
 import { writeConfirmed } from "../lib/instance-identity-row.js";
 import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, readStoredAgentRow, resolveTargetInstanceId, AGENT_HOME_IMMUTABLE_ERROR, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR, type StoredAgentHomeRead } from "../lib/agent-home.js";
 import { fetchErrorLabel, redactUrl } from "./federation.js";
+import { escapeTerminalText } from "../lib/terminal-text.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { invalidAgentKindMessage, isActingPrincipalKind } from "../lib/principal-kind.js";
@@ -75,6 +78,52 @@ const resolveAgentHomeTarget = (opts: { port?: string | number; opsPort?: string
   cli.resolveAgentHomeTarget(opts);
 
 const PRINCIPAL_OPS_TIMEOUT_MS = 10_000;
+
+function errnoCode(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException).code;
+}
+
+/**
+ * flair#3452 — Escape a path for display in the key-file notice. The path itself
+ * is printed in full.
+ */
+export function escapePathForMessage(path: string): string {
+  return escapeTerminalText(path.replace(/\\/g, "\\\\").replace(/`/g, "\\`"));
+}
+
+/** Print the final diagnostic and wait for queued stderr output before exiting. */
+async function failWithDiagnostic(message: string): Promise<never> {
+  console.error(message);
+  await new Promise<void>((done) => process.stderr.write("", () => done()));
+  process.exit(1);
+}
+
+/** The advice appended to a refusal, and only for a pair THIS run published. */
+function freshKeyFilesNotice(privatePath: string, publicPath: string, fingerprint: string): string {
+  return (
+    ` This run created \`${escapePathForMessage(privatePath)}\` and \`${escapePathForMessage(publicPath)}\`. ` +
+    `Its insert was skipped and this run did not register the public key (fingerprint \`${fingerprint}\`). ` +
+    `Another command may have registered it. A later run can reuse it.\n` +
+    `Before removing these files, stop competing key operations. Verify that both files still match this fingerprint ` +
+    `and that no instance uses the key or has a registration pending. Remove only that verified pair. If unsure, keep both.`
+  );
+}
+
+type PrincipalInsertOutcome = "inserted" | "skipped" | "uncertain";
+
+/**
+ * flair#3452 — three outcomes from an HTTP-successful insert reply. Both arrays
+ * must be present, no `error` may accompany them, and exactly one of them must
+ * hold this id alone, as a string.
+ */
+function classifyPrincipalInsert(body: unknown, id: string): PrincipalInsertOutcome {
+  if (body === null || typeof body !== "object" || "error" in body) return "uncertain";
+  const { inserted_hashes, skipped_hashes } = body as { inserted_hashes?: unknown; skipped_hashes?: unknown };
+  if (!Array.isArray(inserted_hashes) || !Array.isArray(skipped_hashes)) return "uncertain";
+  if (inserted_hashes.length === 1 && inserted_hashes[0] === id && skipped_hashes.length === 0) return "inserted";
+  if (skipped_hashes.length === 1 && skipped_hashes[0] === id && inserted_hashes.length === 0) return "skipped";
+  return "uncertain";
+}
 
 /** Only a principal that exists, a confirmed update for it, and a read-back of the requested status are success. */
 async function setPrincipalStatus(id: string, status: "active" | "deactivated", opts: {
@@ -279,14 +328,12 @@ export function register(program: Command): void {
       // through the operations API, so the Agent resource's own guard never
       // runs on it.
       if (!isValidAgentId(id)) {
-        console.error(`Error: ${invalidAgentIdMessage(id)}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${invalidAgentIdMessage(id)}`);
       }
       // flair#2084 — the kind is "agent" or "human", checked before any key
       // file is written or any insert is attempted.
       if (!isActingPrincipalKind(opts.kind ?? "agent")) {
-        console.error(`Error: ${invalidAgentKindMessage(opts.kind)}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${invalidAgentKindMessage(opts.kind)}`);
       }
       // flair#2474 — pair the ops port and the HTTP port. `principal add` reads
       // the stored home through the ops API and sends its guarded write-back to
@@ -302,8 +349,7 @@ export function register(program: Command): void {
       try {
         target = resolveAgentHomeTarget(opts);
       } catch (err: any) {
-        console.error(`Error: ${err.message}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${err.message}`);
       }
       const opsPort = target.opsPort;
       const keysDir: string = opts.keysDir ?? defaultKeysDir();
@@ -318,16 +364,14 @@ export function register(program: Command): void {
       try {
         adminPass = resolveLocalAdminPass(opts.adminPass);
       } catch (err: any) {
-        console.error(`Error: ${err.message}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${err.message}`);
       }
 
       if (!adminPass) {
-        console.error(
+        return failWithDiagnostic(
           "Error: --admin-pass or FLAIR_ADMIN_PASS required (or ensure ~/.flair/admin-pass exists, " +
           "created by `flair init`)"
         );
-        process.exit(1);
       }
 
       // flair#3452 — the stored row is read and classified BEFORE any key file
@@ -356,44 +400,66 @@ export function register(program: Command): void {
       const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPort, adminUser, adminPass));
       const storedRow = await readStoredAgentRow({ opsUrl, authHeader: auth, id });
       if (storedRow.state === "unreadable") {
-        console.error(`Error: could not read agent '${id}' before writing it (${storedRow.reason}); no key or row was written.`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: could not read agent '${id}' before writing it (${boundServerText(storedRow.reason)}); no key or row was written.`);
       }
       if (storedRow.state === "found" && storedRow.kindRefusal !== null) {
-        console.error(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); no key or row was written.`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); no key or row was written.`);
       }
       const existingHome: StoredAgentHomeRead = storedRow.state === "absent"
         ? { state: "absent" }
         : { state: "found", home: typeof storedRow.row.originatorInstanceId === "string" && storedRow.row.originatorInstanceId.length > 0 ? storedRow.row.originatorInstanceId : null };
       const homePlan = planAgentHomeWrite(existingHome, home, id);
       if (homePlan.refuse) {
-        console.error(`Error: ${homePlan.message}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${boundServerText(homePlan.message)}`);
       }
 
       // Reuse an existing seed or create one for either kind and derive its public key.
       const privPath = privKeyPath(id, keysDir);
       const pubPath = pubKeyPath(id, keysDir);
       let pubKeyB64url: string;
+      let keyCreated = false;
+      let createdKeyFingerprint = "";
 
       try {
         ensureAgentKeysDir(keysDir);
         const keyFile = readOrCreateAgentKey(privPath, () => {
+          // Check the public path before generating a seed (lstat: a symlink or
+          // a directory at that path is occupied too).
+          let occupied = true;
+          try {
+            lstatSync(pubPath);
+          } catch (err) {
+            if (errnoCode(err) !== "ENOENT") throw err;
+            occupied = false;
+          }
+          if (occupied) {
+            throw new Error(`public key file ${escapePathForMessage(pubPath)} already exists; refusing to replace it`);
+          }
           const kp = nacl.sign.keyPair();
           return Buffer.from(kp.secretKey.slice(0, 32));
         });
+        keyCreated = keyFile.created;
         const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
         pubKeyB64url = b64url(kp.publicKey);
         if (keyFile.created) {
-          writeFileSync(pubPath, Buffer.from(kp.publicKey));
+          try {
+            // Publish the public file exclusively: a bare writeFileSync here
+            // would replace an occupant.
+            createAgentKeyFile(pubPath, Buffer.from(kp.publicKey));
+          } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : String(err);
+            return failWithDiagnostic(
+              `Error: ${message} This run created the private key file \`${escapePathForMessage(privPath)}\`; ` +
+                `no insert was sent, and this command did not remove it.`,
+            );
+          }
+          createdKeyFingerprint = await keyFingerprint(pubKeyB64url);
           console.log(`Keypair written: ${privPath}`);
         } else {
           console.log(`Reusing existing key: ${privPath}`);
         }
       } catch (err: unknown) {
-        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-        process.exit(1);
+        return failWithDiagnostic(`Error: ${err instanceof Error ? err.message : String(err)}`);
       }
 
       const record: Record<string, unknown> = {
@@ -403,7 +469,6 @@ export function register(program: Command): void {
         kind,
         type: kind === "human" ? "human" : "agent",
         status: "active",
-        publicKey: pubKeyB64url,
         defaultTrustTier: trustTier,
         // flair#941 — write BOTH. This is an ops-API upsert, so the Agent
         // resource's reconciliation never runs; writing only the `admin` mirror
@@ -416,41 +481,52 @@ export function register(program: Command): void {
         updatedAt: new Date().toISOString(),
       };
 
-      // 1) Create-only. The home rides on THIS insert (so a row the insert
-      //    creates at write time carries it); over an existing row the insert is
-      //    skipped and the stored home stands.
-      const createRecord = { ...record, originatorInstanceId: home };
-      const createRes = await fetch(opsUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: auth },
-        body: JSON.stringify({ operation: "insert", database: "flair", table: "Agent", records: [createRecord] }),
-      });
-      if (!createRes.ok) {
-        const text = await createRes.text().catch(() => "");
-        console.error(`Error: ${createRes.status} ${text}`);
-        process.exit(1);
+      // 1) Create-only. The home AND the public key ride on THIS insert (so a
+      //    row the insert creates at write time carries both), and the guarded
+      //    write-back below carries neither: whether this invocation's insert
+      //    registered the key is decided by its own outcome, not by a later PATCH.
+      const createRecord = { ...record, publicKey: pubKeyB64url, originatorInstanceId: home };
+      let createRes: Response;
+      try {
+        createRes = await fetch(opsUrl, {
+          method: "POST",
+          redirect: "manual",
+          headers: { "Content-Type": "application/json", Authorization: auth },
+          body: JSON.stringify({ operation: "insert", database: "flair", table: "Agent", records: [createRecord] }),
+        });
+      } catch (err) {
+        return failWithDiagnostic(
+          `Error: the insert for principal '${id}' did not complete (${boundServerText(fetchErrorLabel(err))}); ` +
+            `the registration outcome is uncertain and this command did not remove any key files this run created.`,
+        );
       }
-      const createBody = (await createRes.json().catch(() => null)) as
-        | { inserted_hashes?: unknown[]; skipped_hashes?: unknown[] }
-        | null;
-      const inserted = Array.isArray(createBody?.inserted_hashes) && createBody.inserted_hashes.map(String).includes(id);
-      const createSkipped = Array.isArray(createBody?.skipped_hashes) && createBody.skipped_hashes.map(String).includes(id);
-      if (!inserted) {
-        if (!createSkipped) {
-          console.error(
-            `Error: the create for principal '${id}' was not confirmed by the operations API (${JSON.stringify(createBody)}); no row is known to have been written.`,
-          );
-          process.exit(1);
-        }
-        // The row already exists — the one this read found, or one that APPEARED
-        // since. Its stored home STANDS. Re-read it now: a row this re-read sees
+      if (!createRes.ok) {
+        const text = boundServerText(await createRes.text().catch(() => ""));
+        return failWithDiagnostic(
+          `Error: the insert for principal '${id}' failed (${createRes.status}${text.length > 0 ? `: ${text}` : ""}); ` +
+            `the registration outcome is uncertain and this command did not remove any key files this run created.`,
+        );
+      }
+      const createBody: unknown = await createRes.json().catch(() => null);
+      const outcome = classifyPrincipalInsert(createBody, id);
+      if (outcome === "uncertain") {
+        return failWithDiagnostic(
+          `Error: the insert for principal '${id}' was not confirmed by the operations API (unexpected reply shape); ` +
+            `the registration outcome is uncertain and this command did not remove any key files this run created.`,
+        );
+      }
+      if (outcome === "skipped") {
+        // After a confirmed skip, append the key-file notice only if this run
+        // published the pair (flair#3452). A reused key gets the refusal alone.
+        const refuseSkippedInsert = (message: string): Promise<never> =>
+          failWithDiagnostic(keyCreated ? `${message}${freshKeyFilesNotice(privPath, pubPath, createdKeyFingerprint)}` : message);
+        // Re-read it now: a row this re-read sees
         // with a home that differs from this instance's is refused here, before
         // any write-back; an unreadable re-read is refused too.
         const liveHome = await readStoredAgentHome({ opsUrl, authHeader: auth, id });
         const livePlan = planAgentHomeWrite(liveHome, home, id);
         if (livePlan.refuse) {
-          console.error(`Error: ${livePlan.message}`);
-          process.exit(1);
+          return refuseSkippedInsert(`Error: ${boundServerText(livePlan.message)}`);
         }
         // Write back WITHOUT the home field, so THIS write does not change a
         // stored home; other fields are written when the write-back is admitted
@@ -466,28 +542,39 @@ export function register(program: Command): void {
         // compare-and-set, so a change committed after that confirmation read and
         // before the commit is not seen: this narrows the race rather than closing
         // it (per-id serialization: flair#2478).
-        const writeBackRes = await fetch(`${httpUrl}Agent/${encodeURIComponent(id)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json", Authorization: auth },
-          body: JSON.stringify({ ...record, [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true }),
-        });
+        let writeBackRes: Response;
+        try {
+          writeBackRes = await fetch(`${httpUrl}Agent/${encodeURIComponent(id)}`, {
+            method: "PATCH",
+            redirect: "manual",
+            headers: { "Content-Type": "application/json", Authorization: auth },
+            body: JSON.stringify({ ...record, [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true }),
+          });
+        } catch (err) {
+          return refuseSkippedInsert(
+            `Error: the write-back for principal '${id}' did not complete (${boundServerText(fetchErrorLabel(err))}); the PATCH outcome is uncertain.`,
+          );
+        }
         if (!writeBackRes.ok) {
           const body = (await writeBackRes.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
+          // Only a nonempty string message is printed; an object-valued message is ignored.
+          const bodyMessage = typeof body?.message === "string" && body.message.length > 0 ? boundServerText(body.message) : "";
           if (body?.error === AGENT_HOME_IMMUTABLE_ERROR) {
-            console.error(`Error: ${typeof body.message === "string" && body.message.length > 0 ? body.message : AGENT_HOME_IMMUTABLE_ERROR}`);
+            return refuseSkippedInsert(`Error: ${bodyMessage.length > 0 ? bodyMessage : AGENT_HOME_IMMUTABLE_ERROR}`);
           } else if (body?.error === "surface_principal_dormant" || body?.error === "principal_policy_invalid") {
             // flair#2084 — the resource refused the write-back: the stored principal's kind may not act.
-            console.error(`Error: principal '${id}' was not changed (${body.error}): ${typeof body.message === "string" ? body.message : ""}`);
+            return refuseSkippedInsert(
+              `Error: principal '${id}' was not changed (${body.error})${bodyMessage.length > 0 ? `: ${bodyMessage}` : ""}`,
+            );
           } else if (body?.error === AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR) {
-            console.error(
-              `Error: the write-back for principal '${id}' was refused: could not confirm a stored agent row, so it was not changed and not re-created. Re-run 'flair principal add ${id}' to create it afresh.`,
+            return refuseSkippedInsert(
+              `Error: the write-back for principal '${id}' was refused: could not confirm a stored agent row, so it was not changed and not re-created.`,
             );
           } else {
-            console.error(
-              `Error: the write-back for principal '${id}' failed (${writeBackRes.status}${body?.message ? `: ${String(body.message)}` : ""}); no row is known to have been changed. Re-run 'flair principal add ${id}'.`,
+            return refuseSkippedInsert(
+              `Error: the write-back for principal '${id}' failed (${writeBackRes.status}${bodyMessage.length > 0 ? `: ${bodyMessage}` : ""}); the PATCH outcome is uncertain.`,
             );
           }
-          process.exit(1);
         }
       }
 
