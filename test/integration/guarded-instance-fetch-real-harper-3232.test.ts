@@ -42,6 +42,26 @@ function assertOwnInstance(h: HarperInstance): void {
 
 const LOOPBACK = { 4: "127.0.0.1", 6: "[::1]" } as const;
 
+/** The addresses the real reader reports for `port`'s listeners. */
+function listenerAddresses(port: number): string[] {
+  return listenerSockets(port).map((s) => s.address).filter((a, i, all) => all.indexOf(a) === i);
+}
+
+/** The address and family of each listening socket on `port`, from the real reader. */
+function listenerSockets(port: number): Array<{ address: string; family: 4 | 6 }> {
+  const read = readTcpListenerSockets([port]);
+  if (read.kind !== "sockets") throw new Error(`the listener table could not be read: ${read.reason}`);
+  return read.sockets.map((s) => ({ address: s.address, family: s.family }));
+}
+
+/** The family's wildcard `port`'s listener is bound to (`::` or `0.0.0.0`), or null. */
+function wildcardAddress(port: number): string | null {
+  const addresses = listenerAddresses(port);
+  if (addresses.includes("::")) return "::";
+  if (addresses.includes("0.0.0.0")) return "0.0.0.0";
+  return null;
+}
+
 /** The address family of the socket Harper listens on at `port`, read through the real reader. */
 function listenerFamily(port: number): 4 | 6 {
   const read = readTcpListenerSockets([port]);
@@ -120,9 +140,10 @@ describe("flair#3232: the listener proof and the guarded fetch against Harper's 
   }, 60_000);
 
   test.skipIf(LINUX)("not Linux: the wildcard ops listener is refused before any request, with the remedy to bind it to the endpoint's exact address", async () => {
-    const family = listenerFamily(opsPort);
+    const wildcard = wildcardAddress(opsPort);
+    if (wildcard === null) throw new Error(`the ops listener is not a wildcard: ${JSON.stringify(listenerAddresses(opsPort))}`);
+    const family = wildcard === "::" ? 6 : 4;
     const address = family === 4 ? "127.0.0.1" : "::1";
-    const wildcard = family === 4 ? "0.0.0.0" : "::";
     const destination = {
       httpUrl: `http://${LOOPBACK[listenerFamily(httpPort)]}:${httpPort}`,
       opsUrl: `http://${LOOPBACK[family]}:${opsPort}`,
@@ -172,7 +193,22 @@ describe("flair#3232: the listener proof and the guarded fetch against Harper's 
       }
       expect(refusal).toBeInstanceOf(InstanceGuardRefusal);
       const address = other === 4 ? "127.0.0.1" : "::1";
-      expect((refusal as InstanceGuardRefusal).state).toContain(LINUX ? `not to ${address} or the IPv${other} wildcard` : `not to ${address} exactly`);
+      const onPort = listenerSockets(port);
+      const listenerSide = other === 4 ? 6 : 4;
+      const listenerWildcard = other === 4 ? "::" : "0.0.0.0";
+      const endpointWildcard = other === 4 ? "0.0.0.0" : "::";
+      if (onPort.every((s) => s.family === listenerSide && s.address === listenerWildcard)) {
+        expect((refusal as InstanceGuardRefusal).state).toBe(
+          `is bound to the IPv${listenerSide} wildcard (${listenerWildcard}); this command connects to ${address} over IPv${other}, ` +
+          `and the IPv${listenerSide} wildcard is not accepted for it`);
+        expect((refusal as InstanceGuardRefusal).remedy).toBe(label === "ops"
+          ? `Bind that instance's ops listener to ${address} and restart it, then point this command at ${address}.`
+          : "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.");
+      } else if (onPort.some((s) => s.family === other && s.address === endpointWildcard)) {
+        expect((refusal as InstanceGuardRefusal).state).toContain(`is bound to the IPv${other} wildcard (${endpointWildcard});`);
+      } else {
+        expect((refusal as InstanceGuardRefusal).state).toContain(LINUX ? `not to ${address} or the IPv${other} wildcard` : `not to ${address} exactly`);
+      }
       expect(calls).toEqual([]);
     }
   }, 60_000);

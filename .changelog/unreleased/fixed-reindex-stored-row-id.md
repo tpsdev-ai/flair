@@ -1,0 +1,1 @@
+- **An omitted-id single-row reindex keeps a stored row id that differs in form from its address.**

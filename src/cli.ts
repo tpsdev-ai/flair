@@ -9765,6 +9765,7 @@ bindDoctorCli({
   planLaunchdRepairFor,
   probeFlairReachable,
   readHarperConfig,
+  readHttpBindFromConfig,
   readPortFromConfig,
   relativeTime,
   repairLaunchdManagement,

@@ -27,7 +27,7 @@ import {
   unitPlan,
   verifyLaneShards,
 } from "../../scripts/ci/lane-shards.mjs";
-import { REQUIRED_UNIT_FILES } from "../../scripts/ci/unit-shards.mjs";
+import { REQUIRED_UNIT_FILES, SHARDS } from "../../scripts/ci/unit-shards.mjs";
 import { effectiveMatrix, shardValues, verifyWorkflowMatrix } from "../../scripts/ci/check-lane-matrix.mjs";
 import { parseUnitLaneArgs } from "../../scripts/test-unit.ts";
 import { checkCoverageGate, gateCases, parseWorkflows, respacedGate, type Gate } from "../helpers/workflow-gate";
@@ -251,7 +251,7 @@ test("coverage rejects setup assigned to one shard", () => {
 
 test("coverage rejects a test-bearing build command", () => {
   const plan = unitPlan(ROOT).map(step => step.shard?.index === 1 ? { ...step, args: ["run", "build:cli"] } : step);
-  expect(verifyLaneShards(2, plan).invalidTestSteps).toEqual(["root unit tests (shard 1/4)"]);
+  expect(verifyLaneShards(2, plan).invalidTestSteps).toEqual(["root unit tests (shard 1/6)"]);
 });
 
 test("coverage rejects a test command with no declared files", () => {
@@ -348,7 +348,7 @@ describe("lane-shards — required root unit files", () => {
       .toEqual([`${file} is in 0 root unit shard steps and 0 test steps`]);
     const doubled = unitPlan(ROOT).map(step => step.shard && !step.files.includes(path) ? { ...step, files: [...step.files, path] } : step);
     expect(requiredLaneProblems(doubled, laneShardPlans(doubled, LANE_SHARDS), [file], ROOT))
-      .toEqual([`${file} is in 4 root unit shard steps and 4 test steps`]);
+      .toEqual([`${file} is in ${SHARDS} root unit shard steps and ${SHARDS} test steps`]);
   });
 
   test("a required file whose root unit shard step is in no lane shard or in two is named by path", () => {
@@ -420,8 +420,8 @@ describe("lane-shards — CLI", () => {
       const result = spawnSync("node", [modulePath, "--verify", "--of", "2"], { cwd: root, encoding: "utf8", timeout: 20_000 });
       expect(result.status).toBe(1);
       expect(result.stderr).toContain(mutation === "setup" ? "setup not once in every shard: build root CLI"
-        : mutation === "build command" ? "partitioned steps must only run tests: root unit tests (shard 1/4)"
-          : "command/files mismatch: root unit tests (shard 1/4); declared only:");
+        : mutation === "build command" ? "partitioned steps must only run tests: root unit tests (shard 1/6)"
+          : "command/files mismatch: root unit tests (shard 1/6); declared only:");
       if (mutation === "one command file") {
         expect(result.stderr).toContain("extra-");
         expect(result.stdout).not.toContain(" covered, 0 missing");
@@ -478,7 +478,7 @@ function workflowMatrix(text: string): Matrix {
 
 const LANE_GATE: Gate = {
   step: "Verify lane shard coverage",
-  command: "node scripts/ci/lane-shards.mjs --verify --of 2",
+  command: "node scripts/ci/lane-shards.mjs --verify --of 3",
 };
 
 describe("lane-shards — the workflow runs it", () => {
@@ -501,7 +501,7 @@ describe("lane-shards — the workflow runs it", () => {
   }
 
   test("the workflow matrix contains every required shard index", () => {
-    expect(workflow).toMatch(/run: bun run test:unit --keep-going --shard \$\{\{ matrix\.shard \}\} --of 2/);
+    expect(workflow).toMatch(/run: bun run test:unit --keep-going --shard \$\{\{ matrix\.shard \}\} --of 3/);
     expect(shardValues(workflowMatrix(workflow))).toEqual(Array.from({ length: LANE_SHARDS }, (_, i) => i + 1));
   });
 
@@ -515,7 +515,7 @@ describe("lane-shards — the workflow runs it", () => {
     const mutated = workflow.replace(/^( {8}shard: \[[^\]]*\]\n)/m, "$1        exclude:\n          - shard: 2\n");
     expect(mutated).not.toBe(workflow);
     expect(shardValues(workflowMatrix(mutated))).not.toEqual(Array.from({ length: LANE_SHARDS }, (_, i) => i + 1));
-    expect(shardValues(workflowMatrix(mutated))).toEqual([1]);
+    expect(shardValues(workflowMatrix(mutated))).toEqual([1, 3]);
   });
 
   test("the matrix checker runs in unsharded doclint", () => {
@@ -572,7 +572,7 @@ describe("lane-shards — the workflow runs it", () => {
   test("the runner selects the shared setup plus one shard's steps", () => {
     const plan = unitPlan(ROOT);
     for (const [index, shard] of laneShardPlans(plan, LANE_SHARDS).entries()) {
-      const result = spawnSync(process.execPath, ["scripts/test-unit.ts", "--list", "--shard", String(index + 1), "--of", "2"], {
+      const result = spawnSync(process.execPath, ["scripts/test-unit.ts", "--list", "--shard", String(index + 1), "--of", String(LANE_SHARDS)], {
         cwd: ROOT, encoding: "utf8", timeout: 20_000,
       });
       expect(result.status).toBe(0);
