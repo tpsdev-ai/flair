@@ -5,8 +5,9 @@
  * longer matches fails. Counts are per file and kind, so a removed site
  * replaced by another matching site in the same file and kind is not detected.
  * Writers the patterns cannot see are listed separately as
- * declared-not-detected. Nothing is converted in this slice: every status is
- * `pending-slice-<N>`.
+ * declared-not-detected. Slice 2a's server half converts the endpoint's status
+ * and promotion write; its other statuses are `pending-slice-<N>`, and the
+ * CLI's own operations-API writer for the same commands is `pending-2a-cli`.
  *
  * Patterns: the raw table write (`.flair.Agent.put|post|patch|delete(`), the
  * Agent resource's own `super.<verb>(` calls and its Agent-table alias
@@ -110,7 +111,7 @@ function scanSource(file: string, text: string): Map<Kind, number> {
     add("super-delete", count(src, SUPER_DELETE_RE));
     add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
   }
-  if (file === "resources/AgentKeyRegister.ts") add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
+  if (file === "resources/AgentKeyRegister.ts" || file === "resources/AgentAdminMutation.ts") add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
   if (file === "resources/Federation.ts") add("federation-receive", count(src, FEDERATION_RECEIVE_RE));
   return found;
 }
@@ -136,7 +137,8 @@ const TABLE: Row[] = [
   { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
   { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "agent insert", status: "pending-slice-2" },
   { file: "src/commands/principal.ts", kind: "ops-insert", sites: 1, label: "principal insert", status: "pending-slice-2" },
-  { file: "src/commands/principal.ts", kind: "ops-update", sites: 2, label: "principal updates", status: "pending-slice-2" },
+  { file: "src/commands/principal.ts", kind: "ops-update", sites: 2, label: "the CLI's operations-API writer for disable, enable and promote", status: "pending-2a-cli" },
+  { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 1, label: "status and promotion under the Agent write lock", status: "converted-slice-2a" },
   { file: "src/commands/agent.ts", kind: "ops-update", sites: 1, label: "key rotation update", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "ops-delete", sites: 1, label: "removal delete", status: "pending-slice-2" },
   { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 1, label: "grant insert", status: "pending-slice-2" },
@@ -154,6 +156,34 @@ const DECLARED: DeclaredRow[] = [
   { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "pending-slice-2", detection: "declared-not-detected" },
 ];
 
+/** The (file, kind) keys slice 2a's server half converts. */
+const CONVERTED_SLICE_2A = ["resources/AgentAdminMutation.ts\u0000agent-table-update"];
+
+/** The (file, kind) keys still written by the CLI's operations-API path. */
+const PENDING_2A_CLI = ["src/commands/principal.ts\u0000ops-update"];
+
+/** The classification problems of a census table (empty when it matches). */
+function censusClassificationProblems(table: Row[]): string[] {
+  const problems: string[] = [];
+  const keyed = (status: string) => table.filter((row) => row.status === status).map((row) => `${row.file}\u0000${row.kind}`).sort();
+  if (JSON.stringify(keyed("converted-slice-2a")) !== JSON.stringify([...CONVERTED_SLICE_2A].sort())) {
+    problems.push(`converted set is ${JSON.stringify(keyed("converted-slice-2a"))}`);
+  }
+  if (JSON.stringify(keyed("pending-2a-cli")) !== JSON.stringify([...PENDING_2A_CLI].sort())) {
+    problems.push(`pending-2a-cli set is ${JSON.stringify(keyed("pending-2a-cli"))}`);
+  }
+  return problems;
+}
+
+test("the converted and pending-2a-cli sets are exact, and a changed row fails", () => {
+  expect(censusClassificationProblems(TABLE)).toEqual([]);
+  const mutated = TABLE.map((row) => ({ ...row }));
+  const endpoint = mutated.find((row) => row.file === "resources/AgentAdminMutation.ts");
+  if (!endpoint) throw new Error("census fixture lost its endpoint row");
+  endpoint.status = "pending-2a-cli";
+  expect(censusClassificationProblems(mutated)).not.toEqual([]);
+});
+
 test("every detected Agent write site is listed exactly once, with its count", () => {
   const found = scan();
   const listed = new Map<string, Row>();
@@ -161,7 +191,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^pending-slice-[2-5]$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a)$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);
