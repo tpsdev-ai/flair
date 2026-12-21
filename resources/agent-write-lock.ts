@@ -4,8 +4,9 @@
  * `Agent.primaryStore`'s lock, `["flair-agent-key-register", id]` — the key
  * registration already uses (resources/AgentKeyRegister.ts), so a converted
  * writer interlocks with registration from its first deploy. This slice adds
- * the helper, its admission markers and the writer census; no production write
- * path is converted yet.
+ * the helper, its admission markers and the writer census;
+ * `AgentAdminMutation.post` uses it for status and promotion writes, and only
+ * the remaining writers are deferred.
  *
  * Evaluation order: a call on an id its own async call chain already holds
  * throws first (re-entrancy, below). Otherwise each attempt checks the outcome
@@ -100,7 +101,16 @@ export function agentWriteOutcomeUnknown(id: string | number): boolean {
   return outcomeUnknown.has(String(id));
 }
 
-/** TEST-ONLY: forget the marker for `id`; production has no clear path. */
+/**
+ * Clear the marker for `id`. Its one production caller is the administrator
+ * `recheck` command, after a read under the lock of an object whose `id` is the
+ * requested id; that read establishes nothing wider about the row.
+ */
+export function clearAgentWriteOutcomeFence(id: string | number): void {
+  outcomeUnknown.delete(String(id));
+}
+
+/** TEST-ONLY: forget the marker for `id` without the recheck precondition. */
 export function resetAgentWriteOutcomeUnknownForTest(id: string | number): void {
   outcomeUnknown.delete(String(id));
 }
