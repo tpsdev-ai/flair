@@ -88,11 +88,8 @@ const PRINCIPAL_OPS_TIMEOUT_MS = 10_000;
 type Verb = "enable" | "disable" | "promote" | "recheck";
 
 /**
- * The line for a refusal pair that proves no write was made: fixed local text
- * per code, omitting the server's remedy, detail and configuration
- * values. `enable`'s `401 authentication required` adds a second
- * line, the self-lockout remedy. It sets the exit code and returns; the caller
- * returns too.
+ * Use local text for proven refusals. Enable's recognized 401 adds the
+ * self-lockout remedy.
  */
 function printKnownNoWrite(verb: Verb, id: string, instance: string, status: number, code: string): void {
   const subject = status === 404 && code === "agent_not_found" ? `no principal ${id} on ${instance}` : code;
@@ -129,7 +126,7 @@ function shellArg(value: string): string {
 }
 
 /**
- * The printed recheck command for the instance that answered. `--` separates
+ * The printed recheck command for the selected instance. `--` separates
  * the positional id from the options, so an id beginning with `-` is not read
  * as an option. A remote target keeps the explicit-credential rule: the
  * password is a placeholder, never the value this process holds.
@@ -142,11 +139,8 @@ function recheckCommandFor(id: string, hint: RecoveryHint): string {
 }
 
 /**
- * The line for an answer that is not a success, a proven refusal, a guard
- * refusal or a write verb's untyped 404/405: no success banner, no retry, and
- * for a write verb a recheck command whose flags select the instance that
- * answered. A recheck that could not be confirmed says to retry it, and does
- * not point back at itself as if it were a different action.
+ * For a write, suggest rechecking the selected instance. For a recheck,
+ * suggest retry or inspection instead of referring back to itself.
  */
 function printUnconfirmed(verb: Verb, id: string, instance: string, observed: string, hint: RecoveryHint): void {
   if (verb === "recheck") {
@@ -162,9 +156,7 @@ function printUnconfirmed(verb: Verb, id: string, instance: string, observed: st
 }
 
 /**
- * The destination guard refused the command POST before transmitting it: its
- * own diagnostic, never "connection failed". On the local path this can
- * follow the configuration request, which was sent.
+ * A local guard refusal can follow a configuration request.
  */
 function printNotSent(verb: Verb, id: string, instance: string): void {
   console.error(
@@ -174,14 +166,8 @@ function printNotSent(verb: Verb, id: string, instance: string): void {
 }
 
 /**
- * The destination and credential of one state command. `--instance` (else
- * FLAIR_URL, when `--ops-port` is absent) selects a remote served origin, its
- * port preserved and its ops API derived as `flair mcp enable` derives it; a
- * remote target takes its password from `--admin-pass` or
- * `--admin-pass-file` only, never FLAIR_ADMIN_PASS or ~/.flair/admin-pass.
- * For a local target, the caller proves the served HTTP port for the
- * selected ops port with `proveLocalInstancePair`. Promotion passes
- * allowRemote: false and always takes the local path.
+ * A remote command needs an explicit password. For a local target, the
+ * caller proves the served HTTP port for the selected operations port.
  */
 type AdminDestination =
   | { kind: "remote"; opsUrl: string; httpUrl: string; adminPass: string; adminUser: string }
@@ -203,10 +189,16 @@ function resolveAdminDestination(
   }
   const adminUser = resolveAdminUser(opts.adminUser);
   if (instance) {
-    const targetText = instance.includes("://") ? instance : `https://${instance}`;
+    let targetText = "";
     let httpUrl: string;
     let opsUrl: string;
     try {
+      const input = instance.trim();
+      // A broken scheme delimiter must not turn the scheme into the host.
+      if (/[\t\r\n]/.test(input) || (/^https?[:/\\]/i.test(input) && !/^https?:\/\/[^/\\\s]/i.test(input))) {
+        throw new Error("invalid target");
+      }
+      targetText = input.includes("://") ? input : `https://${input}`;
       const target = new URL(targetText);
       if (!(["http:", "https:"].includes(target.protocol) && target.hostname && !target.username && !target.password)) {
         throw new Error("invalid target");
@@ -214,10 +206,10 @@ function resolveAdminDestination(
       // mcp enable resolves the served instance to the ops API on its host.
       // Parse the result too: resolveOpsUrl preserves a malformed input as a
       // string for its own caller's error path.
-      opsUrl = resolveOpsUrl(instance);
+      httpUrl = target.origin;
+      opsUrl = resolveOpsUrl(httpUrl);
       const ops = new URL(opsUrl);
       if (!["http:", "https:"].includes(ops.protocol) || !ops.hostname) throw new Error("invalid ops URL");
-      httpUrl = target.origin;
     } catch {
       // Show only a redacted http(s) URL: other schemes can keep credential-looking text in an opaque path.
       let shown = "<unparseable URL>";
@@ -246,9 +238,7 @@ function resolveAdminDestination(
 }
 
 /**
- * The served origin of the local instance whose ops port this is, or null after
- * one bounded refusal line. The refusal names the selected ops port, and no
- * value from the configuration answer and no per-pair detail.
+ * Report the selected operations port if the local pair proof fails.
  */
 async function proveLocalServedOrigin(
   opsPort: number,
@@ -269,7 +259,6 @@ async function proveLocalServedOrigin(
   return `http://127.0.0.1:${pair.httpPort}`;
 }
 
-/** Only a principal that exists, a confirmed update for it, and a read-back of the requested status are success. */
 async function setPrincipalStatus(id: string, status: "active" | "deactivated", opts: {
   instance?: string; adminPass?: string; adminUser?: string; opsPort?: string | number;
 }): Promise<void> {
@@ -281,10 +270,8 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
   const opsUrl = destination.opsUrl;
   const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
 
-  // ── Today's operations-API sequence, kept ONLY for R3's one-time fallback ──
-  // (disable on a server that answers the command with an untyped 404/405).
-  // Used once, never replayed, and reports success only after a confirmed
-  // read-back.
+  // Compatibility fallback for disable on an untyped 404/405.
+  // Do not replay an update after an inconclusive read-back. It may have committed.
   const opsSend = async (body: Record<string, unknown>): Promise<{ kind: "response"; res: Response } | { kind: "failed" }> => {
     try {
       return {
@@ -332,17 +319,13 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
     if (row?.id !== id) return { kind: "unverified" };
     const rawStatus = row.status;
     if (rawStatus === "active" || rawStatus === "deactivated") return { kind: "found", status: rawStatus };
-    // A missing or null status (the pre-#2378 legacy shape) proceeds to the
-    // update. Any other value is unverified.
+    // Keep pre-#2378 rows with missing or null status eligible for deactivation.
     if (rawStatus === undefined || rawStatus === null) return { kind: "legacy" };
     return { kind: "unverified" };
   };
 
   /**
-   * R3: the one-time operations-API fallback, taken when the served origin
-   * answers the command with a completed untyped 404/405. Every path prints one
-   * warning that states what happened, and only a read-back of `deactivated`
-   * exits 0.
+   * A fallback needs a read-back of `deactivated` to confirm success.
    */
   const legacyDeactivate = async (servedOrigin: string, routeStatus: number): Promise<void> => {
     const outcome = (text: string, detail?: string): void => {
@@ -366,8 +349,8 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
     if (sent.res.status < 200 || sent.res.status >= 300) return outcome("write attempted, not confirmed");
     let updateBody: unknown;
     try { updateBody = await sent.res.json(); } catch { updateBody = null; }
-    // The same strict acknowledgement the endpoint requires: the coercive
-    // helper alone accepts contradictory or malformed arrays.
+    // Use the same acknowledgement check as the CLI's endpoint-response
+    // validator. The coercive helper alone accepts contradictory or malformed arrays.
     if (!strictUpdateAcknowledgement(updateBody, id)) return outcome("write attempted, not confirmed");
 
     const after = await readPrincipal();
@@ -426,7 +409,6 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
 
   if (result.kind === "not_sent") return printNotSent(verb, id, httpUrl);
 
-  // Every other answer: no success banner and no retry, one fixed message.
   printUnconfirmed(verb, id, httpUrl, observedOf(result), hint);
 }
 
@@ -435,7 +417,7 @@ function registerPrincipalStatusCommand(command: Command, status: "active" | "de
   addAdminPassOptions(command, "Admin password; required explicitly for a remote --instance")
     .option("--admin-user <name>", "Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)")
     .option("--ops-port <port>", "Harper operations API port (local target)")
-    .option("--instance <url>", "Remote Flair instance (else FLAIR_URL when --ops-port is absent); its ops API is derived as in mcp enable")
+    .option("--instance <url>", "Remote Flair instance (overrides --ops-port and FLAIR_URL)")
     .action(async (id: string, opts) => setPrincipalStatus(id, status, opts));
 }
 
@@ -865,7 +847,7 @@ export function register(program: Command): void {
         return;
       }
 
-      // Promotion writes only through the local instance's proven pair.
+      // Require a proven local pair for promotion.
       const destination = resolveAdminDestination(opts, "promotion of a principal", { allowRemote: false });
       if (destination.kind !== "local") return;
       const { opsPort, adminUser, adminPass } = destination;
@@ -903,7 +885,7 @@ export function register(program: Command): void {
   addAdminPassOptions(principal.command("recheck <id>").description("Clear an unknown-outcome write fence for a principal after reading its state"), "Admin password")
     .option("--admin-user <name>", "Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)")
     .option("--ops-port <port>", "Harper operations API port (local target)")
-    .option("--instance <url>", "Remote Flair instance (else FLAIR_URL when --ops-port is absent); its ops API is derived as in mcp enable")
+    .option("--instance <url>", "Remote Flair instance (overrides --ops-port and FLAIR_URL)")
     .action(async (id: string, opts) => {
       const destination = resolveAdminDestination(opts, "recheck of a principal");
       if (destination.kind === "refused") return;

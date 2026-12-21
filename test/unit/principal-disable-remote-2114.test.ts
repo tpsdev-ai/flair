@@ -1,25 +1,6 @@
 /**
- * Remote principal state changes after flair#3489 slice 2a: `flair principal
- * disable|enable` sends ONE command to the served instance's
- * `POST /AgentAdminMutation` instead of the operations API's read/update/
- * read-back sequence. (The historical #2114 change concerns disable/enable;
- * promote left the operations API in slice 2a.) The remote cases stay
- * socket-free with an injected fetch (the pattern
- * test/unit/principal-link.test.ts uses).
- *
- * Assertions carried from the old wire fixtures: an explicit --instance wins
- * over the ambient targets these cases set, a remote credential must be
- * explicit, the 2xx shapes below that do not confirm the stored status do not
- * report success, a redirect from the served origin is not followed, and the
- * marker checks cover console.error and console.log.
- *
- * In the cases below, only a pair from KNOWN_NO_WRITE prints "no change was
- * made". A write verb's other unconfirmed answers print one "outcome not
- * confirmed" line naming the recheck command for the instance that answered;
- * an unconfirmed recheck says to retry it; a guard refusal reports that the
- * command was not transmitted; and a write verb's untyped 404/405 takes the
- * disable fallback or the enable/promote refusal. The fallback cases each
- * count one warning.
+ * Remote principal commands with injected fetch, plus a live redirect case.
+ * The typed outcome table checks recovery for the selected instance.
  */
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Command } from "commander";
@@ -143,6 +124,7 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
       expect(result.logs).toContain(`Principal 'alice' ${word}`);
       expect(result.calls).toHaveLength(1);
       expect(result.calls[0].url).toBe(REMOTE_POST);
+      expect(result.calls[0].init.method).toBe("POST");
       expect(result.calls[0].body).toEqual({ op: "status", id: "alice", status });
       expect(new Headers(result.calls[0].init.headers).get("authorization")).toBe(
         `Basic ${Buffer.from("admin:target-pass-2114").toString("base64")}`,
@@ -152,7 +134,28 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
     });
   }
 
-  test("FLAIR_URL supplies the instance when --instance is absent", async () => {
+  for (const verb of ["enable", "disable", "recheck"]) {
+    test(`${verb}: malformed HTTPS prefix refuses before sending`, async () => {
+      const result = await invoke([verb, "alice", "--instance", "https:/flair.example:19926", "--admin-pass", "pass"], () =>
+        verb === "recheck"
+          ? Response.json({ op: "recheck", stored: { id: "alice" }, fence_cleared: false })
+          : okBody("alice", verb === "enable" ? "active" : "deactivated"));
+      expect(result.code).toBe(1);
+      expect(result.calls).toHaveLength(0);
+      expect(result.logs).toBe("");
+      expect(result.errors).toContain("invalid --instance target");
+    });
+  }
+
+  test("disable accepts a scheme-less host with or without a port", async () => {
+    for (const target of [REMOTE_HOST, `${REMOTE_HOST}:19926`]) {
+      const result = await invoke(["disable", "alice", "--instance", target, "--admin-pass", "pass"], () => okBody("alice", "deactivated"));
+      expect(result.code).toBe(0);
+      expect(result.calls.map((call) => call.url)).toEqual([`https://${target}/AgentAdminMutation`]);
+    }
+  });
+
+  test("disable uses FLAIR_URL without target flags", async () => {
     const result = await invoke(["disable", "alice", "--admin-pass", "target-pass-2114"], () => okBody("alice", "deactivated"), {
       FLAIR_URL: REMOTE_INSTANCE,
       FLAIR_OPS_TARGET: SINK,
@@ -226,7 +229,7 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
   }
 });
 
-describe("disable's one-time fallback after an untyped 404/405 (R3, B4, B12)", () => {
+describe("disable's fallback after an untyped 404/405 (R3, B4, B12)", () => {
   const warnLine = (status: number, outcome: string) =>
     `warning: ${REMOTE_INSTANCE} answered the AgentAdminMutation command with an untyped HTTP ${status}; ` +
     `fell back to the operations API without the server's Agent write lock: ${outcome}`;
@@ -264,7 +267,7 @@ describe("disable's one-time fallback after an untyped 404/405 (R3, B4, B12)", (
     }
   });
 
-  test("an untyped 405 takes the same one-time fallback", async () => {
+  test("an untyped 405 confirms deactivation after four requests", async () => {
     const ops = legacyAnswer();
     const result = await invoke(remoteArgs("disable"), (call) =>
       call.url === REMOTE_POST ? new Response("", { status: 405 }) : ops(call));
@@ -568,6 +571,7 @@ describe("target and credential handling (restored from #2114)", () => {
     expect(result.exited).toBe(true);
     expect(result.errors).toContain("outcome not confirmed");
     expect(result.errors).toContain("connection failed");
+    expect(result.errors).toContain(`on ${REMOTE_INSTANCE} (connection failed)`);
     expect(result.errors).not.toContain("topsecret");
     expect(result.logs).toBe("");
     expect(result.errors).not.toContain("user:pass");
@@ -591,8 +595,8 @@ describe("target and credential handling (restored from #2114)", () => {
     const started = Date.now();
     const result = await invoke(remoteArgs("disable"), (call) => new Promise<Response>((_resolve, reject) => {
       const signal = call.init.signal as AbortSignal | undefined;
-      // The request's own deadline: AbortSignal.timeout rejects with its
-      // TimeoutError, which is the shape the transport reports.
+      // The signal aborts with a TimeoutError reason. The listener rejects
+      // the promise with that reason.
       if (signal) signal.addEventListener("abort", () => reject(signal.reason));
     }));
     expect(result.exited).toBe(true);
@@ -657,7 +661,7 @@ describe("fallback boundaries and refusal dispatch (B3, B5)", () => {
     expect(result.errors).not.toContain("A deactivated principal cannot re-enable itself");
   });
 
-  test("a typed 401 authentication required on enable is a proven refusal with the self-lockout line", async () => {
+  test("a typed 401 authentication required on enable is a proven refusal with the self-lockout remedy", async () => {
     const result = await invoke(remoteArgs("enable"), () => Response.json({ error: "authentication required" }, { status: 401 }));
     expect(result.exited).toBe(true);
     expect(result.code).toBe(1);
@@ -770,7 +774,7 @@ describe("the recheck CLI (B6)", () => {
     expect(badVerdict.logs).not.toContain("recheck complete");
   });
 
-  test("an unconfirmed recheck says to retry it and never points back at a recheck command", async () => {
+  test("recheck on 503 agent_busy suggests retry or inspection", async () => {
     const result = await invoke(localArgs, (call) =>
       call.body.operation === "get_configuration"
         ? configAnswer()
@@ -915,8 +919,8 @@ describe("a contradictory success envelope at the CLI (B10)", () => {
 /**
  * B8: one independent expected table. The pairs below are written out here
  * rather than imported, so the implementation and this expectation cannot
- * drift together. A pair proves no write only for the verbs listed; every
- * other combination is an unconfirmed outcome.
+ * drift together. In the typed status/code rows, a pair proves no write
+ * for the listed verbs. Other verbs have an unconfirmed outcome.
  */
 describe("the closed outcome table, all four verbs (B8)", () => {
   type VerbName = "enable" | "disable" | "promote" | "recheck";
@@ -1036,18 +1040,16 @@ describe("the closed outcome table, all four verbs (B8)", () => {
         ? Response.json({ http: { port: `127.0.0.1:${LOCAL_HTTP_PORT}` }, operationsApi: { network: { port: LOCAL_OPS_PORT } } })
         : Response.json({ error: "forbidden", remedy: "REMEDY-MARKER" }, { status: 403 }));
     expect(result.errors).toContain("promote refused for alice");
+    expect(result.errors).toContain("forbidden");
     expect(result.logs).toBe("");
     expect(result.errors).not.toContain("REMEDY-MARKER");
   });
 });
 
 /**
- * B4: the local pair proof's own failures stay bounded. The real
- * `proveLocalInstancePair` runs (only the OS reads and the configuration
- * answer are supplied); the refusal names the selected ops port and no value
- * from these configuration answers, and no mutation request is sent.
+ * The real `proveLocalInstancePair` runs with simulated OS reads and configuration.
  */
-describe("local proof failures are bounded, for every verb (B4)", () => {
+describe("local pair proof refusals (B4)", () => {
   const refusalText = (verb: string) =>
     `Error: could not prove that the operations endpoint on ${LOCAL_OPS_PORT} belongs to one local Flair instance; ` +
     `refusing to ${verb} the principal before any write. Run flair doctor to check this instance.`;
@@ -1103,7 +1105,7 @@ describe("local proof failures are bounded, for every verb (B4)", () => {
     }
   }
 
-  test("a mismatched operations port in the configuration is one bounded line", async () => {
+  test("disable reports the selected port on a configuration mismatch", async () => {
     const result = await invoke(verbs[0].args, () => Response.json({
       http: { port: `127.0.0.1:${LOCAL_HTTP_PORT}` },
       operationsApi: { network: { port: LOCAL_OPS_PORT + 1 } },
@@ -1130,11 +1132,11 @@ function shellWords(command: string): string[] {
 
 /**
  * B3: for the disable, promote and option-like-id cases below, the printed
- * recovery command names the instance that answered and replays through the
+ * recovery command names the selected instance and replays through the
  * real Commander registration; the remote recheck cases render the stored
  * trust tier. Ambient target variables are decoys in the replays.
  */
-describe("the recovery command replays against the instance that answered (B3)", () => {
+describe("the recovery command replays against the selected instance (B3)", () => {
   // For a remote command `--instance` wins over an ambient FLAIR_URL; for a
   // local command the explicit --ops-port does. FLAIR_ADMIN_PASS is the local
   // credential a printed local command relies on.

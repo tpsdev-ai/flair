@@ -120,7 +120,7 @@ describe("principal state command, socket-free", () => {
     ["null-status", { op: "status", update_hashes: ["alice"], skipped_hashes: [], stored: { id: "alice", status: null, updatedAt: "2026-12-20T12:00:00.000Z" } }],
     ["unexpected-status", { op: "status", update_hashes: ["alice"], skipped_hashes: [], stored: { id: "alice", status: "suspended", updatedAt: "2026-12-20T12:00:00.000Z" } }],
   ] as const) {
-    test(`disable: a ${label} in the answer never reports success or prints it`, async () => {
+    test(`disable: a ${label} answer exits unsuccessfully with empty console.log`, async () => {
       const result = await invoke("disable", remote, () => Response.json(body));
       expect(result.exited).toBe(true);
       expect(result.logs).toBe("");

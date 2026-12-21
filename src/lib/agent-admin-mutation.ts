@@ -2,11 +2,10 @@
  * agent-admin-mutation.ts — the typed client for POST /AgentAdminMutation
  * (flair#3489 slice 2a).
  *
- * `flair principal enable/disable/promote` send one command here instead of
- * the operations API's unserialized Agent table write, so the server runs the
- * write under its per-Agent write lock. `flair principal recheck` sends one
- * read-only command here. A disable whose command answers a completed untyped
- * 404/405 may fall back once to the operations API (see
+ * After destination approval, the CLI sends status and promotion commands
+ * here so the server writes under its per-Agent lock. Recheck is read-only.
+ * A disable whose command answers a completed untyped
+ * 404/405 may fall back to the operations API (see
  * src/commands/principal.ts); no other command falls back.
  *
  * Success is confirmed, never assumed. A status/promote answer needs HTTP 200,
@@ -15,18 +14,13 @@
  * field and a parseable timestamp. A recheck answer needs the recheck op, a
  * boolean fence verdict, a strict stored id and no error envelope, and does not
  * need a timestamp. The strict acknowledgement arrays are validated before the
- * coercive `writeConfirmed` (src/lib/instance-identity-row.ts); the one-time
+ * coercive `writeConfirmed` (src/lib/instance-identity-row.ts); the
  * operations fallback calls the same strict check directly. Any own `error`
  * property refuses, `null` included.
  *
- * A 3xx status is classified as a redirect before the body is read. A non-200
- * answer whose body is a JSON object with an `error` property is the server's
- * typed refusal (a malformed value still refuses); any other completed body —
- * non-JSON text, a JSON scalar or array, an error-free object — is an untyped
- * status (a 404/405, a proxy error page, a 5xx). A non-200 answer whose body
- * cannot be read is a transport error; a 200 whose body cannot be read or is
- * not a JSON object is a malformed success. A request the destination guard
- * refuses is its own outcome and never leaves this process.
+ * For non-200 responses outside 3xx, an own `error` marks a typed refusal,
+ * even if malformed. Outside 3xx, an unreadable non-200 body is a transport
+ * error. An unreadable 200 body is a malformed success.
  * The caller decides what an untyped answer means; this module never retries
  * and never replays a mutation.
  */
@@ -66,11 +60,8 @@ export interface PostAgentAdminMutationOptions {
 }
 
 /**
- * A response body read: a JSON object, a completed body that is not a JSON
- * object (non-JSON text, a JSON scalar or an array), or a failure while
- * reading. The three are never conflated: a failed read cannot authorize a
- * fallback, and a JSON object carrying an `error` property is a refusal even
- * when its value is malformed.
+ * Keep failed reads distinct from completed bodies so an interrupted
+ * response cannot authorize fallback.
  */
 type ResponseBody =
   | { readonly kind: "json"; readonly value: Record<string, unknown> }
