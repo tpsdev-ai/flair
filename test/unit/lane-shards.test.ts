@@ -549,17 +549,44 @@ describe("lane-shards — the workflow runs it", () => {
     expect(step?.["continue-on-error"]).toBeUndefined();
   });
 
+  function runChecker(text: string) {
+    const dir = mkdtempSync(join(tmpdir(), "flair-matrix-"));
+    fixtures.push(dir);
+    const path = join(dir, "test.yml");
+    writeFileSync(path, text);
+    return spawnSync("node", ["scripts/ci/check-lane-matrix.mjs", path], { cwd: ROOT, encoding: "utf8" });
+  }
+
+  test("the standalone checker accepts the committed workflow", () => {
+    expect(runChecker(workflow).status).toBe(0);
+  });
+
+  for (const count of [LANE_SHARDS + 1, LANE_SHARDS - 1]) {
+    test(`the standalone checker refuses runner --of ${count}`, () => {
+      const command = RUNNER_GATE.command.replace(`--of ${LANE_SHARDS}`, `--of ${count}`);
+      const [mutated] = respacedGate(workflowDir, { ...RUNNER_GATE, command });
+      const result = runChecker(JSON.stringify(mutated));
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`"${RUNNER_GATE.step}" must run exactly "${RUNNER_GATE.command}"`);
+    });
+  }
+
+  test("an extra lane shard fails the standalone checker", () => {
+    const extra = LANE_SHARDS + 1;
+    const mutated = workflow.replace(/^( {8}shard: \[[^\]]*)\]/m, `$1, ${extra}]`);
+    expect(mutated).not.toBe(workflow);
+    const result = runChecker(mutated);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`unexpected lane shards: ${extra}`);
+  });
+
   test("excluding the test file's lane shard fails the standalone checker", () => {
     const checkerFile = join(ROOT, "test/unit/lane-shards.test.ts");
     const owner = laneShardPlans(unitPlan(ROOT)).findIndex(shard => shard.some(step => step.files.includes(checkerFile))) + 1;
     expect(owner).toBeGreaterThan(0);
     const mutated = workflow.replace(/^( {8}shard: \[[^\]]*\]\n)/m, `$1        exclude:\n          - shard: ${owner}\n`);
     expect(mutated).not.toBe(workflow);
-    const dir = mkdtempSync(join(tmpdir(), "flair-matrix-"));
-    fixtures.push(dir);
-    const path = join(dir, "test.yml");
-    writeFileSync(path, mutated);
-    const result = spawnSync("node", ["scripts/ci/check-lane-matrix.mjs", path], { cwd: ROOT, encoding: "utf8" });
+    const result = runChecker(mutated);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`missing lane shards: ${owner}`);
     expect(() => verifyWorkflowMatrix(workflow)).not.toThrow();
