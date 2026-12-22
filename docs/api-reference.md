@@ -277,8 +277,10 @@ skill is refused.
 #### Memory delete ordering
 
 For ordinary physical removal, `DELETE /Memory/<id>` pins the transaction
-timestamp to the maximum version of Memory and any live pointer row being removed
-in its snapshot.
+timestamp to the newest version read across Memory and any live pointer row
+being removed in its snapshot. When that row was written on another node, the
+pin is the next number above it. A DELETE of a row whose writer's clock is
+ahead of this node answers 409 `delete_not_applied`.
 A replacement committed before removal with a version strictly above that pin
 survives. An unusable pin stops the attempt before staging.
 

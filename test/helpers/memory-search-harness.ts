@@ -21,8 +21,16 @@ export const harnessState = {
   /** Record versions of the Memory rows, read back through `primaryStore.getEntry`
    *  (Harper's store surface). A row defaults to version 1. */
   memoryVersions: new Map<string, number>(),
+  /** The node a Memory row was written on, as the store entry reports it.
+   *  A row this node wrote carries 0; a test that models a row from another
+   *  node sets a positive id here. */
+  memoryNodeIds: new Map<string, number>(),
   pointerStore: new Map<string, any>(),
   pointerVersions: new Map<string, number>(),
+  pointerNodeIds: new Map<string, number>(),
+  /** The read snapshot's `getTimestamp()`: a version this node's clock has
+   *  already passed. Defaults to the last usable version. */
+  snapshotTimestamp: 8.64e15 - 1,
   // flair#2213: Flair's deletion writers append records here in the row delete's transaction.
   deletionStore: new Map<string, any>(),
   // flair#2139 3b: instruction-version writes append one OrgEvent row in the same transaction.
@@ -48,8 +56,11 @@ export const harnessState = {
 export function resetHarnessState(): void {
   harnessState.memoryStore.clear();
   harnessState.memoryVersions.clear();
+  harnessState.memoryNodeIds.clear();
   harnessState.pointerStore.clear();
   harnessState.pointerVersions.clear();
+  harnessState.pointerNodeIds.clear();
+  harnessState.snapshotTimestamp = 8.64e15 - 1;
   harnessState.deletionStore.clear();
   harnessState.eventStore.clear();
   harnessState.instanceRow = null;
@@ -90,7 +101,10 @@ export function mockTransaction(ctx: any, cb: (txn: any) => any): any {
   const staged: Array<() => void> = [];
   const snapshot = {
     memoryStore: new Map(harnessState.memoryStore), memoryVersions: new Map(harnessState.memoryVersions),
+    memoryNodeIds: new Map(harnessState.memoryNodeIds),
     pointerStore: new Map(harnessState.pointerStore), pointerVersions: new Map(harnessState.pointerVersions),
+    pointerNodeIds: new Map(harnessState.pointerNodeIds),
+    getTimestamp: () => harnessState.snapshotTimestamp,
   };
   const txn: any = {
     writes: [],
@@ -147,7 +161,7 @@ export class BaseMemory {
       const key = typeof id === "string" ? id : String((id as any)?.id ?? id);
       const value = source.memoryStore.get(key);
       if (!value) return undefined;
-      return { value, version: source.memoryVersions.get(key) ?? 1 };
+      return { value, version: source.memoryVersions.get(key) ?? 1, nodeId: source.memoryNodeIds?.get(key) ?? 0 };
     },
   };
   /** Real Harper binds the resource to the URL target (`getId()`); a PUT writes
@@ -340,7 +354,7 @@ export class BaseMemoryHostSource {
     getEntry(id: string, options?: { transaction?: any }) {
       const source = options?.transaction?.pointerStore ? options.transaction : harnessState;
       const value = source.pointerStore.get(id);
-      return value ? { value, version: source.pointerVersions.get(id) ?? 1 } : undefined;
+      return value ? { value, version: source.pointerVersions.get(id) ?? 1, nodeId: source.pointerNodeIds?.get(id) ?? 0 } : undefined;
     },
   };
   get(t?: any) {

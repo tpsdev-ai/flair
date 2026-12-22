@@ -126,7 +126,7 @@ describe("flair#3310 — diagnostics after a dropped removal", () => {
       (memory as any).primaryStore = {
         ...memoryLockDouble(),
         getEntry: (_id: string, options: any) => {
-          if (!options.async) return { version: 5 };
+          if (!options.async) return { version: 5, nodeId: 0 };
           counts.push(removals());
           return diagnostic();
         },
@@ -170,7 +170,7 @@ describe("flair#3310 — diagnostics after a dropped removal", () => {
       getEntry: (_id: string, opts?: { uncachedRead?: boolean; async?: boolean }) => {
         getEntryCalls++;
         if (lock.held.has(JSON.stringify(["memory", "mem-timeout-3334"]))) sawHeldLock = true;
-        if (!opts?.async) return { version: 1 };
+        if (!opts?.async) return { version: 1, nodeId: 0 };
         return new Promise((_resolve, reject) => { rejectLate = reject; });
       },
     };
@@ -376,6 +376,7 @@ describe("flair#3508 — staged write census", () => {
     ["put in place of delete", (t: any) => { t.writes[0].pendingChanges = {}; }],
     ["duplicate", (t: any) => t.writes.push(t.writes[0])],
     ["wrong history key", (t: any) => { t.writes[2].key = "other"; }],
+    ["wrong history key without pendingChanges", (t: any) => { delete t.writes[2].pendingChanges; t.writes[2].key = "other"; }],
     ["history patch", (t: any) => { t.writes[2].fullUpdate = false; }],
     ["history delete", (t: any) => { delete t.writes[2].pendingChanges; delete t.writes[2].fullUpdate; }],
     ["wrong history store with pendingChanges", (t: any) => { t.writes[2].store = {}; }],
@@ -516,7 +517,7 @@ describe("flair#3508 — the pointer store holds a delete marker", () => {
   it("accepts an entry with a null value and stages no pointer write", async () => {
     const row = seedMemory("marker");
     harnessState.memoryVersions.set(row.id, 9);
-    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42, value: null }) };
+    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42, nodeId: 0, value: null }) };
     let attempt: any;
     onTransaction(txn => { attempt = txn; });
     expect(await remove(row.id)).toBe(true);
@@ -532,7 +533,7 @@ describe("flair#3508 — the pointer store holds a delete marker", () => {
   it("preserves a version-10 replacement above Memory 9 despite a null marker at 42", async () => {
     const row = seedMemory("marker-replacement");
     harnessState.memoryVersions.set(row.id, 9);
-    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42, value: null }) };
+    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42, nodeId: 0, value: null }) };
     const replacement = { ...row, content: "replacement" };
     installHistoryTable();
     const stage = memory.delete;
@@ -555,7 +556,7 @@ describe("flair#3508 — the pointer store holds a delete marker", () => {
 
   it("refuses a live entry when the logical read found no pointer", async () => {
     const row = seedMemory("live-pointer");
-    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42, value: { memoryId: row.id } }) };
+    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42, nodeId: 0, value: { memoryId: row.id } }) };
     const response = await remove(row.id);
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: "delete_not_applied", message: earlyMessage });
@@ -565,11 +566,140 @@ describe("flair#3508 — the pointer store holds a delete marker", () => {
 
   it("refuses an entry whose value cannot be read", async () => {
     const row = seedMemory("unreadable-pointer");
-    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42 }) };
+    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42, nodeId: 0 }) };
     const response = await remove(row.id);
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: "delete_not_applied", message: earlyMessage });
     expect(memoryStore.get(row.id)).toEqual(row);
     expect(harnessState.deletionStore.size).toBe(0);
   });
+});
+
+describe("flair#3508 — a row last written on another node", () => {
+  function captureAttempt() {
+    const box: { txn?: any } = {};
+    onTransaction(txn => { box.txn = txn; });
+    return box;
+  }
+  /** The next representable number above `n`, the pin a foreign row forces. */
+  function nextAbove(n: number): number {
+    const next = new Float64Array([n]);
+    new BigUint64Array(next.buffer)[0]++;
+    return next[0];
+  }
+
+  it("pins one above a foreign row at the maximum", async () => {
+    const row = seedMemory("foreign-max");
+    harnessState.memoryVersions.set(row.id, 100);
+    harnessState.memoryNodeIds.set(row.id, 7);
+    const box = captureAttempt();
+    expect(await remove(row.id)).toBe(true);
+    expect(box.txn.timestamp).toBe(nextAbove(100));
+    expect(memoryStore.has(row.id)).toBe(false);
+    expect(harnessState.deletionStore.size).toBe(1);
+  });
+
+  it("pins the local maximum when a foreign row sits below it", async () => {
+    const row = seedMemory("foreign-below");
+    seedPointer(row);
+    harnessState.memoryVersions.set(row.id, 100);
+    harnessState.pointerVersions.set(row.id, 50);
+    harnessState.pointerNodeIds.set(row.id, 7);
+    const box = captureAttempt();
+    expect(await remove(row.id)).toBe(true);
+    expect(box.txn.timestamp).toBe(100);
+  });
+
+  it("pins one above a tie at the maximum that includes a foreign row", async () => {
+    const row = seedMemory("foreign-tie");
+    seedPointer(row);
+    harnessState.memoryVersions.set(row.id, 100);
+    harnessState.pointerVersions.set(row.id, 100);
+    harnessState.pointerNodeIds.set(row.id, 7);
+    const box = captureAttempt();
+    expect(await remove(row.id)).toBe(true);
+    expect(box.txn.timestamp).toBe(nextAbove(100));
+  });
+
+  it("treats a row with no nodeId as another node", async () => {
+    const row = seedMemory("no-node-id");
+    harnessState.memoryVersions.set(row.id, 100);
+    const read = basePrimaryStore.getEntry;
+    (memory as any).primaryStore = { ...basePrimaryStore, getEntry(id: string, options: any) {
+      const entry = read(id, options);
+      return entry && { value: entry.value, version: entry.version };
+    } };
+    const box = captureAttempt();
+    expect(await remove(row.id)).toBe(true);
+    expect(box.txn.timestamp).toBe(nextAbove(100));
+  });
+
+  it("refuses before staging when the pin passes the snapshot timestamp", async () => {
+    const row = seedMemory("clock-ahead");
+    harnessState.memoryVersions.set(row.id, 100);
+    harnessState.memoryNodeIds.set(row.id, 7);
+    harnessState.snapshotTimestamp = 100;
+    const deletion = spyOn(memory, "delete");
+    const history = spyOn(baseHistoryTable, "put");
+    try {
+      const response = await remove(row.id);
+      expect(response.status).toBe(409);
+      const body = await response.json();
+      expect(body.error).toBe("delete_not_applied");
+      expect(body.message).toContain("clock");
+      expect(deletion).not.toHaveBeenCalled();
+      expect(history).not.toHaveBeenCalled();
+      expect(harnessState.deletionStore.size).toBe(0);
+      expect(memoryStore.get(row.id)).toEqual(row);
+    } finally {
+      deletion.mockRestore();
+      history.mockRestore();
+    }
+  });
+
+  for (const [name, change] of [
+    ["version", () => harnessState.memoryVersions.set("changed", 6)],
+    ["node id", () => harnessState.memoryNodeIds.set("changed", 7)],
+  ] as const) {
+    it(`refuses when the row's ${name} changes between attempts`, async () => {
+      const row = seedMemory("changed");
+      const pointer = seedPointer(row);
+      harnessState.memoryVersions.set(row.id, 5);
+      const removals = installHistoryTable();
+      const read = basePrimaryStore.getEntry;
+      let reads = 0;
+      (memory as any).primaryStore = { ...basePrimaryStore, getEntry(id: string, options: any) {
+        if (options?.transaction) {
+          reads++;
+          if (reads === 2) {
+            change();
+            memoryStore.set(id, { ...row, content: "replacement" });
+            options.transaction.memoryVersions.set(id, harnessState.memoryVersions.get(id));
+            options.transaction.memoryNodeIds.set(id, harnessState.memoryNodeIds.get(id) ?? 0);
+          }
+        }
+        return read(id, options);
+      } };
+      const stage = memory.delete;
+      let calls = 0;
+      const deletion = spyOn(memory, "delete").mockImplementation(async (id, ctx) => {
+        calls++;
+        const result = await stage(id, ctx);
+        ctx.transaction.staged.pop();
+        return result;
+      });
+      try {
+        const response = await remove(row.id);
+        expect(response.status).toBe(409);
+        expect((await response.json()).error).toBe("delete_not_applied");
+        expect(calls).toBe(1);
+        expect(removals()).toBe(1);
+        expect(memoryStore.get(row.id)?.content).toBe("replacement");
+        expect(pointerStore.get(row.id)).toEqual(pointer);
+        expect(harnessState.deletionStore.size).toBe(0);
+      } finally {
+        deletion.mockRestore();
+      }
+    });
+  }
 });

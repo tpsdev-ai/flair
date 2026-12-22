@@ -148,7 +148,7 @@ class BaseMemory {
     // check read a row's record version here (flair#3508).
     getEntry(id: string) {
       const row = memoryStore.get(id);
-      return row ? { value: row, version: 1 } : undefined;
+      return row ? { value: row, version: 1, nodeId: 0 } : undefined;
     },
   };
   // ── post()/put() return what REAL Harper returns, not the record ──────────

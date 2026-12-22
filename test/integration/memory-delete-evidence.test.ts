@@ -128,6 +128,30 @@ export class PointerEntryProbe extends Resource {
 }
 `;
 
+// Test-only resource: seeds one row under a named node's log and reports the
+// fresh stored entry's nodeId and version. Seeding under another node id is how
+// a single Harper holds a row it would otherwise never write itself.
+const ORIGIN_MODULE_REL = "dist/resources/zz-test-origin-probe.js";
+const ORIGIN_MODULE_SRC = `import { Resource, databases, server, transaction } from "harper";
+const T = (n) => databases.flair[n];
+function meta(e) { return e == null ? null : { nodeId: e.nodeId === undefined ? "undefined" : e.nodeId, version: e.version, valueIsNull: e.value === null }; }
+export class OriginProbe extends Resource {
+  async post(data) {
+    if (data.op === "entry") return { local: server.hostname, entry: meta(T(data.table).primaryStore.getEntry(data.id, { uncachedRead: true })) };
+    if (data.op === "seed") {
+      const t = T(data.table), a = t.auditStore, name = data.name;
+      const key = data.row.memoryId ?? data.row.id;
+      const nodeId = a.addLogToMaps(name, a.rootStore.useLog(name));
+      const version = t.primaryStore.rootStore.getMonotonicTimestamp() + (data.skew || 0);
+      const c = { sourceApply: true, timestamp: version };
+      const o = { nodeId, viaNodeId: nodeId, version, isNotification: true, ensureLoaded: false, isCopyApply: false, async: true };
+      await transaction(c, async () => { const r = await t.getResource({ id: key }, c, o); await r._writeUpdate(key, data.row, true, o); });
+      return { nodeId, name, local: server.hostname, entry: meta(t.primaryStore.getEntry(key, { uncachedRead: true })) };
+    }
+  }
+}
+`;
+
 const UPSERTED_CONTENT = "revised delete-evidence body, long enough for the gate.";
 const TARGET_ID = "delete-evidence-target";
 
@@ -178,6 +202,7 @@ beforeAll(async () => {
       };
     `,
     [PROBE_MODULE_REL]: PROBE_MODULE_SRC,
+    [ORIGIN_MODULE_REL]: ORIGIN_MODULE_SRC,
   }, process.cwd());
   // The component links the harper package this lane runs, never the checkout's
   // whole node_modules: a lane on another Harper version must not have the
@@ -201,6 +226,36 @@ afterAll(async () => {
   component?.cleanup();
   if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
 }, HARPER_STOP_BUDGET_MS);
+
+async function origin(body: Record<string, unknown>): Promise<any> {
+  const res = await fetch(`${harper.httpURL}/OriginProbe`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(40_000),
+  });
+  const text = await res.text();
+  expect(res.status, `origin probe returned ${res.status}: ${text.slice(0, 400)}`).toBe(200);
+  return JSON.parse(text);
+}
+function originRow(id: string): Record<string, unknown> {
+  return {
+    id, agentId: owner.id, content: "origin probe body, long enough for the gate.",
+    contentHash: id, durability: "persistent", visibility: "shared", archived: false,
+    instanceToken: randomUUID(), createdAt: "2026-01-01T00:00:00.000Z",
+  };
+}
+async function deleteRow(id: string): Promise<Response> {
+  return authSend(harper, owner, "DELETE", `/Memory/${id}`);
+}
+async function historyRows(id: string): Promise<any[]> {
+  const res = await adminOp(harper, {
+    operation: "search_by_value", database: "flair", table: "MemoryDeletionHistory",
+    search_attribute: "memoryId", search_type: "equals", search_value: id, get_attributes: ["*"],
+  });
+  const text = await res.text();
+  expect(res.status, `history read for ${id} returned ${res.status}: ${text.slice(0, 200)}`).toBe(200);
+  return JSON.parse(text) as any[];
+}
 
 describe("ordinary Memory DELETE (real Harper)", () => {
   it("refuses a replacement outside the pinned snapshot after an 11 s hold", async () => {
@@ -322,5 +377,69 @@ describe("owner DELETE after maintenance archived the memory (real Harper)", () 
     const text = await response.text();
     expect(response.status, `DELETE returned ${response.status}: ${text.slice(0, 300)}`).toBe(200);
     expect(await readRow(harper, "Memory", "id", ARCHIVE_NOPTR_ID), "the archived row survived its owner's DELETE").toBeNull();
+  }, 120_000);
+});
+
+describe("owner DELETE of a row written on another node (real Harper)", () => {
+  it("deletes a Memory whose row was written under a node whose name sorts later", async () => {
+    const id = "foreign-later";
+    const seeded = await origin({ op: "seed", table: "Memory", name: "zzzz-node", row: originRow(id) });
+    expect(seeded.entry, "the foreign seed did not store a row").not.toBeNull();
+    expect(seeded.entry.nodeId, "the seeded entry is not attributed to another node").toBeGreaterThan(0);
+
+    const response = await deleteRow(id);
+    const text = await response.text();
+    expect(response.status, `DELETE returned ${response.status}: ${text.slice(0, 300)}`).toBe(200);
+    expect(await readRow(harper, "Memory", "id", id), "the foreign row survived its owner's DELETE").toBeNull();
+    expect(await historyRows(id), "the DELETE did not leave exactly one history record").toHaveLength(1);
+  }, 120_000);
+
+  it("deletes a Memory whose row was written under a node whose name sorts earlier (control)", async () => {
+    const id = "foreign-earlier";
+    const seeded = await origin({ op: "seed", table: "Memory", name: "!!!-node", row: originRow(id) });
+    expect(seeded.entry, "the foreign seed did not store a row").not.toBeNull();
+    expect(seeded.entry.nodeId, "the seeded entry is not attributed to another node").toBeGreaterThan(0);
+
+    const response = await deleteRow(id);
+    const text = await response.text();
+    expect(response.status, `DELETE returned ${response.status}: ${text.slice(0, 300)}`).toBe(200);
+    expect(await readRow(harper, "Memory", "id", id), "the foreign row survived its owner's DELETE").toBeNull();
+    expect(await historyRows(id), "the DELETE did not leave exactly one history record").toHaveLength(1);
+  }, 120_000);
+
+  it("refuses a foreign row whose writer's clock is ahead, and leaves it unchanged", async () => {
+    const id = "foreign-clock-ahead";
+    const seeded = await origin({ op: "seed", table: "Memory", name: "zzzz-node", skew: 60_000, row: originRow(id) });
+    expect(seeded.entry, "the foreign seed did not store a row").not.toBeNull();
+    expect(seeded.entry.nodeId, "the seeded entry is not attributed to another node").toBeGreaterThan(0);
+    const before = await readRow(harper, "Memory", "id", id);
+    expect(before, "the seeded row is not readable").not.toBeNull();
+
+    const response = await deleteRow(id);
+    const text = await response.text();
+    expect(response.status, `DELETE returned ${response.status}: ${text.slice(0, 300)}`).toBe(409);
+    expect(JSON.parse(text).error, "DELETE refusal error").toBe("delete_not_applied");
+    expect(JSON.parse(text).message, "the refusal does not name the clock").toContain("clock");
+    expect(JSON.parse(text).message, "the refusal does not name the clock").toContain("ahead");
+
+    const after = await readRow(harper, "Memory", "id", id);
+    expect(after, "the refused row was removed anyway").not.toBeNull();
+    expect(after?.content, "the refused row changed").toBe(before?.content);
+    expect(await historyRows(id), "the refusal left a deletion-history record").toHaveLength(0);
+  }, 120_000);
+
+  it("deletes a local Memory together with a pointer row written on another node", async () => {
+    const id = "local-with-foreign-pointer";
+    await insertRow(harper, "Memory", originRow(id));
+    const pointer = { memoryId: id, authorId: owner.id, receivedAt: new Date().toISOString(), hostSource: JSON.stringify({ v: 1, host: "host-a", kind: "run", id: "run-a" }) };
+    const seeded = await origin({ op: "seed", table: "MemoryHostSource", name: "zzzz-node", row: pointer });
+    expect(seeded.entry, "the pointer seed did not store a row").not.toBeNull();
+    expect(seeded.entry.nodeId, "the seeded pointer is not attributed to another node").toBeGreaterThan(0);
+
+    const response = await deleteRow(id);
+    const text = await response.text();
+    expect(response.status, `DELETE returned ${response.status}: ${text.slice(0, 300)}`).toBe(200);
+    expect(await readRow(harper, "Memory", "id", id), "the local Memory survived its owner's DELETE").toBeNull();
+    expect(await readRow(harper, "MemoryHostSource", "memoryId", id), "the foreign pointer survived the Memory DELETE").toBeNull();
   }, 120_000);
 });

@@ -524,23 +524,25 @@ async function verifyWrittenRow(
  * flair#2632 — 409 when ordinary Memory removal is unconfirmed.
  * The skill path closes the live head instead of removing it.
  */
-function deleteNotAppliedRefusal(tableName: string, attempts?: number): Response {
+function deleteNotAppliedRefusal(tableName: string, attempts?: number, reason?: string): Response {
   return new Response(
     JSON.stringify({
       error: "delete_not_applied",
-      message: attempts === undefined ? `${tableName} row removal could not be confirmed` :
-        `${tableName} row removal was not applied after ${attempts} attempts; not deleted`,
+      message: reason ?? (attempts === undefined ? `${tableName} row removal could not be confirmed` :
+        `${tableName} row removal was not applied after ${attempts} attempts; not deleted`),
     }),
     { status: 409, headers: { "content-type": "application/json" } },
   );
 }
+
+type DeleteRead = { key: string; version: number; nodeId?: number };
 
 /** A blind write would share the pin without contributing its version. */
 interface MemoryDeletePin {
   readonly transaction: any;
   readonly snapshot: object;
   readonly pin: number;
-  readonly reads: ReadonlyMap<unknown, { key: string; version: number }>;
+  readonly reads: ReadonlyMap<unknown, DeleteRead>;
 }
 
 function usableDeleteVersion(version: unknown): version is number {
@@ -567,9 +569,9 @@ async function committedRowVersion(table: any, id: string): Promise<number | nul
   }
 }
 
-async function pinMemoryDelete(c: any, snapshot: object, id: string, hasPointer: boolean): Promise<MemoryDeletePin | null> {
+async function pinMemoryDelete(c: any, snapshot: object, id: string, hasPointer: boolean): Promise<MemoryDeletePin | "clock-ahead" | null> {
   const flair = (databases as any)?.flair;
-  const reads = new Map<unknown, { key: string; version: number }>();
+  const reads = new Map<unknown, DeleteRead>();
   const transaction = c.transaction;
   try {
     for (const table of [flair?.Memory, flair?.MemoryHostSource]) {
@@ -585,7 +587,7 @@ async function pinMemoryDelete(c: any, snapshot: object, id: string, hasPointer:
         continue;
       }
       if (!usableDeleteVersion(entry?.version)) return null;
-      reads.set(store, { key: id, version: entry.version });
+      reads.set(store, { key: id, version: entry.version, nodeId: entry.nodeId });
     }
     if (transaction !== c.transaction || transaction.getReadTxn() !== snapshot) return null;
   } catch {
@@ -593,7 +595,19 @@ async function pinMemoryDelete(c: any, snapshot: object, id: string, hasPointer:
   }
   // The pointer delete shares the timestamp. A higher pin could also remove
   // a version outside the snapshot, a lower one could miss the pointer.
-  const pin = Math.max(...Array.from(reads.values(), read => read.version));
+  const rows = [...reads.values()];
+  let pin = Math.max(...rows.map(read => read.version));
+  if (rows.some(read => read.version === pin && read.nodeId !== 0)) {
+    // Harper breaks an exact version tie by node name, so a row written on
+    // another node could win against its own delete. Use the next number up.
+    const next = new Float64Array([pin]);
+    new BigUint64Array(next.buffer)[0]++;
+    pin = next[0];
+    const start = (snapshot as any).getTimestamp?.();
+    if (!usableDeleteVersion(pin) || !usableDeleteVersion(start)) return null;
+    // That node's clock is ahead of this one: refuse before staging anything.
+    if (pin > start) return "clock-ahead";
+  }
   transaction.timestamp = pin;
   return { transaction, snapshot, pin, reads };
 }
@@ -4598,6 +4612,7 @@ export class Memory extends (databases as any).flair.Memory {
     const targetIdProbe = typeof id === "string" ? id : record?.id;
     const nonAdmin = auth.kind === "agent" && !auth.isAdmin;
     let applied = false;
+    let firstRead: DeleteRead | undefined;
     for (let attempt = 1; attempt <= DELETE_APPLY_ATTEMPTS; attempt++) {
       let historyId: string | null = null;
       let pointerBefore: any = null;
@@ -4629,6 +4644,14 @@ export class Memory extends (databases as any).flair.Memory {
         }
         const facts = await pinMemoryDelete(c, snapshot, deletedId, pointerBefore != null);
         if (!facts) return refused();
+        if (facts === "clock-ahead") {
+          return { kind: "response", response: deleteNotAppliedRefusal("Memory", undefined,
+            "Memory row or its source pointer was last written by a node whose clock is ahead of this one; not deleted, retry later") };
+        }
+        // A retry removes only the row version the first attempt read.
+        const read = facts.reads.get(table.primaryStore);
+        firstRead ??= read;
+        if (!read || read.version !== firstRead?.version || read.nodeId !== firstRead?.nodeId) return refused();
         if (nonAdmin) {
           // Test-only: the transaction pauses between its ownership read and its
           // delete.
