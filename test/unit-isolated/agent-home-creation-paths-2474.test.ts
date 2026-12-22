@@ -187,6 +187,30 @@ describe("flair#2474 — home assignment on creation", () => {
     });
   }
 
+  for (const opsTarget of ["https:/hub.invalid:9925", "http://http:9925", "http://user@hub.invalid:9925", "ftp://hub.invalid:9925"]) {
+    test(`import refuses FLAIR_OPS_TARGET=${opsTarget} before sending a request`, async () => {
+      const path = join(tmpHome, "agent-export.json");
+      writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
+      const before = process.env.FLAIR_OPS_TARGET;
+      process.env.FLAIR_OPS_TARGET = opsTarget;
+      let code: number;
+      try {
+        code = await run(["import", path, "--url", "https://hub.invalid:9926", "--admin-pass", "fixture-pass", "--keys-dir", keysDir]);
+      } finally {
+        if (before === undefined) delete process.env.FLAIR_OPS_TARGET;
+        else process.env.FLAIR_OPS_TARGET = before;
+      }
+      expect(code).toBe(1);
+      expect(calls).toEqual([]);
+      expect(existsSync(join(keysDir, "imported-agent.key"))).toBe(false);
+      const errors = lastErrors.join("\n");
+      expect(errors).toContain("invalid import URL");
+      expect(errors).toContain("FLAIR_OPS_TARGET");
+      expect(errors).toContain("https://host:port");
+      expect(errors).not.toContain(opsTarget);
+    });
+  }
+
   for (const stage of ["prepare", "insertAgent"]) {
     test(`import replays local recovery after a lost ${stage} answer`, async () => {
       failure = stage === "prepare" ? "prepare lost" : "lost";

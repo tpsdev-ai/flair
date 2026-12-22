@@ -182,6 +182,9 @@ function resolveOpsPort(...args: any[]): any {
   return cli.resolveOpsPort(...args);
 }
 
+const INVALID_IMPORT_TARGET =
+  "Error: invalid import URL. Give --url, and --ops-target or FLAIR_OPS_TARGET when set, as http://host:port or https://host:port, with no user name or password.";
+
 /** A target this command refuses before it derives an endpoint from it. */
 function importTargetRefused(raw: string): boolean {
   if (instanceTargetFault(raw) !== null) return true;
@@ -211,8 +214,9 @@ addAdminPassOptions(
   .option("--admin-user <name>", "Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)")
   .option("--keys-dir <dir>", "Keys directory", defaultKeysDir())
   .action(async (importPath, opts) => {
-    if ((opts.url !== undefined && importTargetRefused(opts.url)) || (opts.opsTarget !== undefined && importTargetRefused(opts.opsTarget))) {
-      console.error("Error: invalid import URL.");
+    const givenOpsTarget: string | undefined = opts.opsTarget || process.env.FLAIR_OPS_TARGET || undefined;
+    if ((opts.url !== undefined && importTargetRefused(opts.url)) || (givenOpsTarget !== undefined && importTargetRefused(givenOpsTarget))) {
+      console.error(INVALID_IMPORT_TARGET);
       process.exit(1);
     }
     const baseUrl: string = opts.url ?? `http://127.0.0.1:${resolveHttpPort(opts)}`;
@@ -222,7 +226,7 @@ addAdminPassOptions(
     try {
       seedOpsTarget = resolveEffectiveOpsUrl({ target: opts.url, opsTarget: opts.opsTarget }) ?? opsPort;
     } catch {
-      console.error("Error: invalid import URL.");
+      console.error(INVALID_IMPORT_TARGET);
       process.exit(1);
     }
     const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";

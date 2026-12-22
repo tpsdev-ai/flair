@@ -278,6 +278,29 @@ describe("flair init --remote hub registration (flair#2433)", () => {
     expect(calls.filter(c => c.path === "/AgentAdminMutation").map(c => c.op)).toEqual(["prepare", "insertAgent"]);
   }, 60_000);
 
+  for (const [name, target, opsTarget, guard, refusal] of [
+    ["a remote HTTPS target", "https://hub.invalid:9926", "https://hub.invalid:9925", undefined, null],
+    ["a proven local instance", "http://127.0.0.1:29926", "http://127.0.0.1:29925", "matching", null],
+    ["a remote plain HTTP target", "http://hub.invalid:9926", "http://hub.invalid:9925", undefined, "credential_destination_refused"],
+    ["a local listener that is not Harper", "http://127.0.0.1:29926", "http://127.0.0.1:29925", "foreign", "unproven_local_instance"],
+    ["a local target behind a proxy setting", "http://127.0.0.1:29926", "http://127.0.0.1:29925", "proxy", "HTTP_PROXY"],
+  ] as const) {
+    test(`remote init without --agent-id ${refusal ? "refuses" : "accepts"} ${name}`, () => {
+      const home = tempDir("irh-no-agent-");
+      const result = runRemoteInit(home, { guard, replay: ["init", "--target", target, "--ops-target", opsTarget,
+        "--remote", "--force", "--admin-pass", "fixture-admin-pass", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"] });
+      const out = result.stdout + result.stderr;
+      expect(result.status, out).toBe(refusal ? 1 : 0);
+      expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(refusal === null);
+      if (refusal) {
+        expect(out).toContain(refusal);
+        expect(out).not.toContain("Remote Flair initialized");
+      } else {
+        expect(out).toContain("Remote Flair initialized");
+      }
+    }, 60_000);
+  }
+
   const forms: Array<[string, (bytes: Buffer) => string, boolean]> = [
     ["base64url", (b) => b.toString("base64url"), true],
     ["padded base64url", (b) => b.toString("base64url") + "=", true],
