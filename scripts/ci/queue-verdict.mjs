@@ -286,13 +286,21 @@ export async function run(env = process.env) {
 function writeOutput(name, value) {
   const path = process.env.GITHUB_OUTPUT;
   if (!path) return;
-  appendFileSync(path, `${name}=${value}\n`);
+  try {
+    appendFileSync(path, `${name}=${value}\n`);
+  } catch {
+    // An output write failure leaves passed empty, so the gated jobs run.
+  }
 }
 
 function writeSummary(text) {
   const path = process.env.GITHUB_STEP_SUMMARY;
   if (!path) return;
-  appendFileSync(path, `${text}\n`);
+  try {
+    appendFileSync(path, `${text}\n`);
+  } catch {
+    // The verdict is already in GITHUB_OUTPUT; a summary write is best effort.
+  }
 }
 
 async function cli() {
