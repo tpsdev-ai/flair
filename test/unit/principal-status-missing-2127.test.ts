@@ -10,10 +10,13 @@
  */
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Command } from "commander";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import nacl from "tweetnacl";
 import { bindCli, register } from "../../src/commands/principal.ts";
+import { agentKeyPath, agentPubKeyPath } from "../../src/lib/key-dir.ts";
 import { LISTENER_VISIBILITY_REMEDY } from "../../src/lib/listener-table.ts";
 import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
@@ -45,7 +48,13 @@ async function runPrincipal(args: string[], answer: (call: Call) => Response) {
       calls.push(call);
       return answer(call);
     }) as typeof fetch;
-    bindCli({ resolveOpsPort: () => OPS_PORT, resolveAgentHomeTarget: () => ({ httpPort: HTTP_PORT, opsPort: OPS_PORT }) } as any);
+    bindCli({
+      resolveOpsPort: () => OPS_PORT,
+      resolveAgentHomeTarget: () => ({ httpPort: HTTP_PORT, opsPort: OPS_PORT }),
+      privKeyPath: (id: string, dir: string) => agentKeyPath(dir, id),
+      pubKeyPath: (id: string, dir: string) => agentPubKeyPath(dir, id),
+      b64url: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url"),
+    } as any);
     const cmd = new Command();
     register(cmd);
     let exitCode: number | null = null;
@@ -177,6 +186,38 @@ for (const last of ["sql", "search_by_id"]) {
     expect(result.stderr).not.toContain("recheck");
   });
 }
+
+test("add: losing listener proof after prepare blocks creation and reports the retained key pair", async () => {
+  const io = provableLoopbackIo();
+  resetCommandInstanceGuards({ io, env: {} });
+  const keys = mkdtempSync(join(tmpdir(), "flair-2127-keys\n-"));
+  try {
+    const result = await runPrincipal([...statusArgs("add", "carol"), "--keys-dir", keys], (call) => {
+      if (call.body.op !== "prepare") return Response.json([]);
+      io.run = () => "";
+      return Response.json({ op: "prepare", id: "carol", for: "addPrincipal", protocol: 1, mode: null, version: null });
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.calls.map(({ body }) => body.operation ?? body.op)).toEqual(["sql", "search_by_id", "prepare"]);
+    expect(commandCalls(result.calls).map(({ body }) => body)).toEqual([{ op: "prepare", id: "carol", for: "addPrincipal" }]);
+    expect(result.stderr).toContain("the creation request was not sent");
+    expect(result.stderr).toContain(LISTENER_VISIBILITY_REMEDY);
+    expect(readdirSync(keys).sort()).toEqual(["carol.key", "carol.pub"]);
+    const seed = readFileSync(join(keys, "carol.key"));
+    const derived = Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(seed)).publicKey);
+    expect(readFileSync(join(keys, "carol.pub"))).toEqual(derived);
+    const fingerprint = createHash("sha256").update(derived.toString("base64url")).digest("hex");
+    const escaped = keys.replace("\n", "\\u{0a}");
+    expect(result.stderr).toContain(`This run created \`${join(escaped, "carol.key")}\` and \`${join(escaped, "carol.pub")}\`.`);
+    expect(result.stderr).not.toContain(keys);
+    expect(result.stderr).toContain(`This run did not register the public key (fingerprint \`${fingerprint}\`).`);
+    expect(result.stderr).toContain("Before removing these files, stop competing key operations.");
+    expect(result.stderr).toContain("Verify that both files still match this fingerprint and that no instance uses the key or has a registration pending.");
+    expect(result.stderr).toContain("Remove only that verified pair. If unsure, keep both.");
+  } finally {
+    rmSync(keys, { recursive: true, force: true });
+  }
+});
 
 test("add: a malformed prepare answer refuses before key handling or mutation", async () => {
   const keys = mkdtempSync(join(tmpdir(), "flair-2127-prepare-"));

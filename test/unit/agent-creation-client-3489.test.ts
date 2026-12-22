@@ -126,6 +126,7 @@ describe("the creation success shapes", () => {
     }
     expect(verifyAgentAdminMutationBody({ ...body, inserted_hashes: ["agent-b"] }, command).ok).toBe(false);
     expect(verifyAgentAdminMutationBody({ ...body, skipped_hashes: ["agent-a"] }, command).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, skipped_hashes: ["other"] }, command).ok).toBe(false);
     expect(verifyAgentAdminMutationBody({ ...body, effect: "updated" }, command).ok).toBe(false);
   });
 
@@ -183,6 +184,7 @@ describe("the creation success shapes", () => {
         expect(verifyAgentAdminMutationBody({ ...body, [ack]: hashes }, command).ok).toBe(false);
       }
       expect(verifyAgentAdminMutationBody({ ...body, skipped_hashes: [command.id] }, command).ok).toBe(false);
+      expect(verifyAgentAdminMutationBody({ ...body, skipped_hashes: ["other"] }, command).ok).toBe(false);
       for (const field of Object.keys(body.stored)) {
         const stored: Record<string, unknown> = { ...body.stored };
         delete stored[field];
