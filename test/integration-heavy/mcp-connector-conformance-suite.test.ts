@@ -69,7 +69,6 @@ import { conform, has } from "../helpers/mcp-conformance";
 // here for the POSITIVE CONTROL (the fixture must seed rows it actually
 // flags); the invariant itself runs inside conform().
 import { isZeroRowNoOpEvent } from "../../resources/memory-bootstrap-lib";
-import { getModelId } from "../../resources/embeddings-provider";
 
 const REPO_ROOT = process.cwd();
 const FIXTURE = join(REPO_ROOT, "test", "fixtures", "inproc-app");
@@ -208,14 +207,20 @@ beforeAll(async () => {
   });
 
   // A memory carrying both internal fields (memory_get leak differential). Its
-  // stamp is the current model's: with any other, a scan that reads this row
-  // finds a mixed embedding space, and no similar write gets a similarTo.
+  // stamp is the server's own, asked of the server because Harper does not inherit
+  // this process's embedding-model settings. The former `seed-fixture` stamp made
+  // a scan that read this row report a mixed embedding space, disabling
+  // similarity reporting.
+  const model = await fleet("embeddingModelId");
+  expect(typeof model.value, `embeddingModelId → ${JSON.stringify(model)}`).toBe("string");
   await seedInsert("Memory", {
     id: GET_ID, agentId: AGENT, content: GET_CONTENT,
     durability: "standard", visibility: "private",
-    embedding: EMBEDDING, embeddingModel: getModelId(),
+    embedding: EMBEDDING, embeddingModel: model.value,
     createdAt: new Date().toISOString(), validFrom: new Date().toISOString(),
   });
+  const [seeded] = await opsSearchEquals("Memory", "id", GET_ID);
+  expect(seeded?.embeddingModel, "the seeded row carries the server's stamp").toBe(model.value);
 
   // Own memories so bootstrap.memories is non-empty (count==delivered, container
   // rules bite) and search has hits.
