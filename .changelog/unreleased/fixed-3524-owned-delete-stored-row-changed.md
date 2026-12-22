@@ -1,0 +1,1 @@
+- **An owner-scoped delete that a newer committed write makes Harper drop now answers HTTP 409 `stored_row_changed` instead of reporting the row deleted.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))

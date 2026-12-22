@@ -32,6 +32,9 @@ const usage = new Map<string, any>();
 const usageReadThrow = new Set<string>();
 /** Every ledger id written through MemoryUsage.put, to prove none is overwritten. */
 const usageWrites: string[] = [];
+/** A row a competing contribution stored first for a ledger id: the claim's
+ *  put is then dropped, as Harper drops a write under a newer version. */
+const usageCompetitorBeforePut = new Map<string, any>();
 /** Per-id queue of rows Memory.get returns before falling back to `memory`,
  *  so a test can change a row between the core's two reads of it. */
 const memoryReadScript = new Map<string, any[]>();
@@ -95,6 +98,11 @@ mock.module("harper", () => ({
         },
         put: async (row: any) => {
           usageWrites.push(row.id);
+          const competitor = usageCompetitorBeforePut.get(row.id);
+          if (competitor) {
+            usage.set(row.id, { ...competitor });
+            return;
+          }
           usage.set(row.id, { ...row });
         },
         // Fake per-key lock for serialization within one Harper process.
@@ -131,6 +139,7 @@ beforeEach(() => {
   usage.clear();
   usageReadThrow.clear();
   usageWrites.length = 0;
+  usageCompetitorBeforePut.clear();
   memoryReadScript.clear();
   competitorBeforeWrite.clear();
   memory.set("own-private", { id: "own-private", agentId: REPORTER, visibility: "private", content: "own" });
@@ -148,6 +157,20 @@ describe("recordUsageContribution — the contributing agent's read scope", () =
     await contribute("own-private");
     expect(usage.has(`${REPORTER}:own-private`)).toBe(true);
     expect(memory.get("own-private").usageCount).toBe(1);
+  });
+
+  it("its own ledger row is the one that counted: one bump", async () => {
+    await contribute("own-private");
+    expect(usage.get(`${REPORTER}:own-private`).createdAt, "the staged record is stored").toBe(NOW);
+    expect(memory.get("own-private").usageCount, "one bump").toBe(1);
+  });
+
+  it("a foreign ledger row stored first is kept and the count is not bumped", async () => {
+    const ledgerId = `${REPORTER}:own-private`;
+    usageCompetitorBeforePut.set(ledgerId, { id: ledgerId, agentId: REPORTER, memoryId: "own-private", createdAt: "2026-09-30T00:00:00.000Z", attribution: "first" });
+    await contribute("own-private");
+    expect(usage.get(ledgerId).attribution, "the row another contribution counted first is kept").toBe("first");
+    expect(memory.get("own-private").usageCount, "no count bump").toBeUndefined();
   });
 
   it("counts another agent's shared memory", async () => {

@@ -8,8 +8,8 @@
  * twice, once held 11 s and once with no hold as the control. A place is LOST
  * only when the control keeps the newer write and the held run loses it.
  *
- * No fix is made here. A LOST row's assertion is the behaviour the fix changes
- * and names #3524.
+ * Rows marked LOST are measured only; their fix is left to a follow-up. The
+ * places fixed in this branch assert KEPT and the HTTP answer.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -159,11 +159,11 @@ describe("owner-delete-recheck (MemoryGrant, WorkspaceState)", () => {
   ];
   for (const c of cases) {
     for (const [mode, holdMs] of [["control", 0], ["held", HOLD_MS]] as const) {
-      it(`${c.name} ${mode}: is the competing same-owner write still stored?`, async () => {
+      it(`${c.name} ${mode}: a newer write is kept and the delete answers 409 stored_row_changed`, async () => {
         const id = `census-${c.table}-${mode}`;
         await insertRow(c.table, c.seed(id));
         const field = c.name === "MemoryGrant" ? "scope" : "ref";
-        const { paused, released, competed } = await withPaused(
+        const { paused, released, competed, response } = await withPaused(
           c.point,
           () => authSend(owner, "DELETE", `/${c.table}/${id}`),
           () => adminOp({ operation: "update", database: "flair", table: c.table, records: [{ id, [field]: c.newer }] }).then((r) => r.status),
@@ -174,9 +174,11 @@ describe("owner-delete-recheck (MemoryGrant, WorkspaceState)", () => {
         expect(released).toBe("go");
         const row = await readRow(c.table, id);
         measured(`${c.table}:${c.point}:${mode}`, row, field, c.newer);
-        // flair#3524 LOST when held: the delete removes the newer same-owner write.
-        if (mode === "control") expect(row?.[field], "control keeps the newer write").toBe(c.newer);
-        else expect(row === null || row[field] !== c.newer, "held run loses the newer write").toBe(true);
+        // flair#3524 KEPT: the delete keeps the read's start time, so the newer
+        // write survives and the post-commit read reports it.
+        expect(row?.[field], "the newer write is kept").toBe(c.newer);
+        expect(response.status, "the delete answer").toBe(409);
+        expect((await response.json()).error, "the delete answer body").toBe("stored_row_changed");
       }, 90_000);
     }
   }
@@ -212,7 +214,7 @@ describe("Agent PUT (agent-put-commit)", () => {
 
 describe("usage-contribution-claim (ledger row)", () => {
   for (const [mode, holdMs] of [["control", 0], ["held", HOLD_MS]] as const) {
-    it(`usage-contribution-claim ${mode}: is the competing ledger write still stored?`, async () => {
+    it(`usage-contribution-claim ${mode}: the newer ledger row is kept and the count is not bumped`, async () => {
       const memoryId = `census-usage-${mode}`;
       const ledgerId = `${owner.id}:${memoryId}`;
       await insertRow("Memory", {
@@ -221,7 +223,7 @@ describe("usage-contribution-claim (ledger row)", () => {
         createdAt: "2026-01-01T00:00:00.000Z", embedding: [0.1, 0.1, 0.1], embeddingModel: getModelId(),
       });
       const newer = `newer-${mode}`;
-      const { paused, released, competed } = await withPaused(
+      const { paused, released, competed, response } = await withPaused(
         "usage-contribution-claim",
         () => authSend(owner, "POST", "/RecordUsage", { memoryIds: [memoryId] }),
         () => adminOp({ operation: "insert", database: "flair", table: "MemoryUsage", records: [{ id: ledgerId, agentId: owner.id, memoryId, createdAt: new Date().toISOString(), attribution: newer }] }).then((r) => r.status),
@@ -233,9 +235,12 @@ describe("usage-contribution-claim (ledger row)", () => {
       const row = await readRow("MemoryUsage", ledgerId);
       console.log(`CENSUS-ROW usage ${JSON.stringify(row)}`);
       measured(`usage-recording:usage-contribution-claim:${mode}`, row, "attribution", newer);
-      // flair#3524 LOST when held: the ledger put replaces the newer write.
-      if (mode === "control") expect(row?.attribution).toBe(newer);
-      else expect(row?.attribution).not.toBe(newer);
+      // flair#3524 KEPT: the claim keeps the read's start time, so the newer
+      // ledger row survives; the post-commit read then skips the count bump.
+      expect(row?.attribution, "the newer ledger row is kept").toBe(newer);
+      expect((await readRow("Memory", memoryId))?.usageCount, "the count is not bumped").toBe(0);
+      expect(response.status, "the RecordUsage answer").toBe(200);
+      expect((await response.json()).recorded).toBe(true);
     }, 90_000);
   }
 });
@@ -321,15 +326,15 @@ describe("MemoryMaintenance expiry and archive (maintenance-expiry, maintenance-
   }
 });
 
-describe("AgentKeyRegister commit gap (agent-key-register-commit)", () => {
+describe("AgentKeyRegister commit gap (agent-key-register)", () => {
   for (const [mode, holdMs] of [["control", 0], ["held", HOLD_MS]] as const) {
-    it(`AgentKeyRegister ${mode}: is the competing newer key write still stored?`, async () => {
+    it(`AgentKeyRegister ${mode}: the post-read compare refuses with 409 and keeps the newer key`, async () => {
       const id = `census-akr-${mode}`;
       const registrationKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
       await insertRow("Agent", { id, name: id, role: "agent", status: "active", publicKey: "pending", createdAt: "2026-01-01T00:00:00.000Z" });
       const newer = `census-key-${mode}`;
-      const { paused, released, competed } = await withPaused(
-        "agent-key-register-commit",
+      const { paused, released, competed, response } = await withPaused(
+        "agent-key-register",
         () => adminFetch("POST", "/AgentKeyRegister", { agentId: id, publicKey: registrationKey }),
         async () => {
           const committed = await readRow("Agent", id);
@@ -339,17 +344,20 @@ describe("AgentKeyRegister commit gap (agent-key-register-commit)", () => {
         holdMs,
       );
       expect(competed).toBe(200);
-      expect(paused, "the registration commit pause was reached").toBe(true);
+      expect(paused, "the registration pause was reached").toBe(true);
       expect(released).toBe("go");
       const row = await readRow("Agent", id);
-      measured(`AgentKeyRegister:agent-key-register-commit:${mode}`, row, "publicKey", newer);
-      // KEPT: the newer key write survives; the registration reports unconfirmed.
-      expect(row?.publicKey).toBe(newer);
+      measured(`AgentKeyRegister:agent-key-register:${mode}`, row, "publicKey", newer);
+      // KEPT: the in-transaction compare after staging refuses the registration
+      // and the newer key write survives.
+      expect(row?.publicKey, "the newer key write is kept").toBe(newer);
+      expect(response.status, "the registration answer").toBe(409);
+      expect((await response.json()).error).toBe("registration_conflict");
     }, 90_000);
   }
 });
 
-describe("MemoryPurge (memory-purge-staged)", () => {
+describe("MemoryPurge (memory-purge-before-delete)", () => {
   for (const [mode, holdMs] of [["control", 0], ["held", HOLD_MS]] as const) {
     it(`MemoryPurge ${mode}: is the competing Memory write still stored?`, async () => {
       const id = `census-purge-${mode}`;
@@ -359,7 +367,7 @@ describe("MemoryPurge (memory-purge-staged)", () => {
       });
       const newer = `newer-purge-${mode}`;
       const { paused, released, competed } = await withPaused(
-        "memory-purge-staged",
+        "memory-purge-before-delete",
         () => adminFetch("POST", "/MemoryPurge", { ids: [id] }),
         () => adminOp({ operation: "update", database: "flair", table: "Memory", records: [{ id, content: newer }] }).then((r) => r.status),
         holdMs,
@@ -368,9 +376,11 @@ describe("MemoryPurge (memory-purge-staged)", () => {
       expect(paused, "the purge pause was reached").toBe(true);
       expect(released).toBe("go");
       const row = await readRow("Memory", id);
-      measured(`MemoryPurge:memory-purge-staged:${mode}`, row, "content", newer);
-      // KEPT: the purge's post-commit read finds the row and reports it still stored.
-      expect(row?.content).toBe(newer);
+      measured(`MemoryPurge:memory-purge-before-delete:${mode}`, row, "content", newer);
+      // flair#3524 LOST when held: the delete staged after the read removes the
+      // newer write.
+      if (mode === "control") expect(row?.content, "control keeps the newer write").toBe(newer);
+      else expect(row === null || row.content !== newer, "held run loses the newer write").toBe(true);
     }, 90_000);
   }
 });
@@ -419,7 +429,7 @@ describe("Agent home stamp and principal write-back", () => {
   }
 });
 
-describe("memory-write-transaction (memory-locked-staged, via MemoryArchive)", () => {
+describe("memory-write-transaction (memory-archive-read, via MemoryArchive)", () => {
   for (const [mode, holdMs] of [["control", 0], ["held", HOLD_MS]] as const) {
     it(`MemoryArchive basement ${mode}: is the competing Memory write still stored?`, async () => {
       const id = `census-locked-${mode}`;
@@ -429,7 +439,7 @@ describe("memory-write-transaction (memory-locked-staged, via MemoryArchive)", (
       });
       const newer = `newer-locked-${mode}`;
       const { paused, released, competed } = await withPaused(
-        "memory-locked-staged",
+        "memory-archive-read",
         () => authSend(owner, "POST", "/MemoryArchive", { id, action: "basement" }),
         () => adminOp({ operation: "update", database: "flair", table: "Memory", records: [{ id, content: newer }] }).then((r) => r.status),
         holdMs,
@@ -438,9 +448,11 @@ describe("memory-write-transaction (memory-locked-staged, via MemoryArchive)", (
       expect(paused, "the locked write pause was reached").toBe(true);
       expect(released).toBe("go");
       const row = await readRow("Memory", id);
-      measured(`memory-write-transaction:memory-locked-staged:${mode}`, row, "content", newer);
-      // KEPT: the checked put's post-commit confirmation keeps the newer write.
-      expect(row?.content).toBe(newer);
+      measured(`memory-write-transaction:memory-archive-read:${mode}`, row, "content", newer);
+      // flair#3524 LOST when held: the put staged after the read overwrites the
+      // newer write.
+      if (mode === "control") expect(row?.content, "control keeps the newer write").toBe(newer);
+      else expect(row?.content, "held run loses the newer write").not.toBe(newer);
     }, 90_000);
   }
 });
@@ -457,7 +469,7 @@ async function readPointer(memoryId: string): Promise<any> {
 
 describe("MemoryPurge pointer delete (memory-purge-pointer-staged)", () => {
   for (const [mode, holdMs] of [["control", 0], ["held", HOLD_MS]] as const) {
-    it(`pointer delete ${mode}: is the competing pointer write still stored?`, async () => {
+    it(`pointer delete ${mode}: the newer pointer row is kept and reported as left, not removed`, async () => {
       const id = `census-ptr-${mode}`;
       await insertRow("Memory", {
         id, agentId: id, content: "stored", contentHash: id, visibility: "shared", archived: false,
@@ -468,7 +480,7 @@ describe("MemoryPurge pointer delete (memory-purge-pointer-staged)", () => {
         authorId: id, memoryInstanceToken: randomUUID(), receivedAt: new Date().toISOString(),
       });
       const newer = JSON.stringify({ id: `newer-${mode}` });
-      const { paused, released, competed } = await withPaused(
+      const { paused, released, competed, response } = await withPaused(
         "memory-purge-pointer-staged",
         () => adminFetch("POST", "/MemoryPurge", { ids: [id] }),
         () => adminOp({ operation: "update", database: "flair", table: "MemoryHostSource", records: [{ memoryId: id, hostSource: newer }] }).then((r) => r.status),
@@ -479,11 +491,80 @@ describe("MemoryPurge pointer delete (memory-purge-pointer-staged)", () => {
       expect(released).toBe("go");
       const pointer = await readPointer(id);
       measured(`MemoryPurge:memory-purge-pointer-staged:${mode}`, pointer, "hostSource", newer);
-      // flair#3524 LOST when held: the pointer delete removes the newer pointer write.
-      if (mode === "control") expect(pointer?.hostSource).toBe(newer);
-      else expect(pointer?.hostSource).not.toBe(newer);
+      // flair#3524 KEPT: the pointer delete keeps the read's start time and is
+      // dropped; the confirmation reports the pointer row as left.
+      expect(pointer?.hostSource, "the newer pointer write is kept").toBe(newer);
+      expect(response.status, "the purge answer").toBe(500);
+      const body = await response.json();
+      expect(body.error).toBe("memory_purge_pointer_cleanup_failed");
+      expect(body.ids, "reported as left").toContain(id);
+      expect(body.removedIds, "the memory row is still reported removed").toContain(id);
     }, 90_000);
   }
+});
+
+describe("timing acquisition: one table, one write kind per case", () => {
+  const PAST = "2020-01-01T00:00:00.000Z";
+  const memorySeed = (id: string, extra: Record<string, unknown> = {}) => ({
+    id, agentId: id, content: "stored", contentHash: id, visibility: "shared", archived: false,
+    instanceToken: randomUUID(), createdAt: PAST, embedding: [0.1, 0.1, 0.1], embeddingModel: getModelId(), ...extra,
+  });
+  it("update: an update flushed early by a later write loses the shared field", async () => {
+    const id = "census-timing-update";
+    await insertRow("Memory", memorySeed(id, { durability: "standard", validTo: PAST }));
+    const newer = "newer-timing-update";
+    const { paused, released, competed } = await withPaused(
+      "maintenance-archive-staged",
+      () => adminFetch("POST", "/MemoryMaintenance", { agentId: id }),
+      () => adminOp({ operation: "update", database: "flair", table: "Memory", records: [{ id, archivedAt: newer }] }).then((r) => r.status),
+      HOLD_MS,
+    );
+    expect(competed).toBe(200);
+    expect(paused, "the archive pause was reached").toBe(true);
+    expect(released).toBe("go");
+    const row = await readRow("Memory", id);
+    console.log(`TIMING ${JSON.stringify({ write: "update", stored: row?.archivedAt, archived: row?.archived, newer })}`);
+    // The update is staged, then a delete in the same transaction flushes it
+    // with that delete's (earlier) time, so the competing patch wins the field.
+    expect(row?.archived, "this transaction's update still landed").toBe(true);
+    expect(row?.archivedAt, "the competing patch wins the shared field").toBe(newer);
+  }, 90_000);
+  it("put: a put staged before the competing write is dropped", async () => {
+    const id = "census-timing-put";
+    await insertRow("Memory", memorySeed(id, { agentId: owner.id }));
+    const newer = "newer-timing-put";
+    const { paused, released, competed } = await withPaused(
+      "memory-locked-staged",
+      () => authSend(owner, "POST", "/MemoryArchive", { id, action: "basement" }),
+      () => adminOp({ operation: "update", database: "flair", table: "Memory", records: [{ id, content: newer }] }).then((r) => r.status),
+      HOLD_MS,
+    );
+    expect(competed).toBe(200);
+    expect(paused, "the locked-write pause was reached").toBe(true);
+    expect(released).toBe("go");
+    const row = await readRow("Memory", id);
+    console.log(`TIMING ${JSON.stringify({ write: "put", stored: row?.content, newer })}`);
+    // The put's time is set when it is staged, before the competing write, so it loses.
+    expect(row?.content, "the put is dropped and the competing write is kept").toBe(newer);
+  }, 90_000);
+  it("delete: a delete staged before the competing write is dropped", async () => {
+    const id = "census-timing-delete";
+    await insertRow("Memory", memorySeed(id));
+    const newer = "newer-timing-delete";
+    const { paused, released, competed } = await withPaused(
+      "memory-purge-staged",
+      () => adminFetch("POST", "/MemoryPurge", { ids: [id] }),
+      () => adminOp({ operation: "update", database: "flair", table: "Memory", records: [{ id, content: newer }] }).then((r) => r.status),
+      HOLD_MS,
+    );
+    expect(competed).toBe(200);
+    expect(paused, "the purge pause was reached").toBe(true);
+    expect(released).toBe("go");
+    const row = await readRow("Memory", id);
+    console.log(`TIMING ${JSON.stringify({ write: "delete", stored: row?.content, newer })}`);
+    // The delete's time is set when it is staged, before the competing write, so it loses.
+    expect(row?.content, "the delete is dropped and the competing write is kept").toBe(newer);
+  }, 90_000);
 });
 
 describe("MemoryMaintenance orphan sweep (maintenance-orphan)", () => {

@@ -61,7 +61,7 @@ import { Resource, databases } from "harper";
 import { resolveAgentAuth } from "./agent-auth.js";
 import { soulWriteSource } from "./soul-write-policy.js";
 import { recordMemoryDeletion, removeMemoryDeletionRecords } from "./memory-deletion-history.js";
-import { withOwnedTransaction } from "./request-transaction.js";
+import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
 import { deletePointerRowViaTable } from "./host-pointer-adapter.js";
 import { storedPointerIds } from "./memory-host-source.js";
 import {
@@ -228,6 +228,10 @@ export class MemoryPurge extends Resource {
         for (const id of targets.keys()) {
           const stored = await memory.get(id, c);
           if (!stored) throw new MissingTarget([id]);
+          // Test-only: the read that decides the delete has run and the delete
+          // is not staged yet (flair#3524).
+          const beforeDelete = txnPausePoint("memory-purge-before-delete");
+          if (beforeDelete) await beforeDelete;
           await memory.delete(id, c);
           // Test-only: the row delete is staged and the transaction has not
           // committed. The lock is held.
@@ -283,13 +287,22 @@ export class MemoryPurge extends Resource {
     }
 
     // 4. Pointer rows of the rows step 2 found gone. A row stored again under
-    // the same id before this transaction keeps its pointer row.
+    // the same id before this transaction keeps its pointer row. The
+    // transaction keeps the start time of its first read, so its pointer delete
+    // cannot land above a newer committed pointer write; a pointer row still
+    // stored after the commit is reported as left below.
     let pointerError: string | null = null;
     if (removedIds.length > 0) {
       try {
         await withOwnedTransaction(ctx, async (c) => {
+          let startKept = false;
           for (const id of removedIds) {
-            if (!(await memory.get(id, c))) {
+            const stored = await memory.get(id, c);
+            if (!startKept) {
+              keepStartTime(c);
+              startKept = true;
+            }
+            if (!stored) {
               // Test-only: after the read that decides the pointer delete, before
               // the delete is staged (flair#3524).
               const pointerStaged = txnPausePoint("memory-purge-pointer-staged");

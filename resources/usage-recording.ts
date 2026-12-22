@@ -56,7 +56,7 @@
 import { databases } from "harper";
 import { withKeyLock } from "./key-lock.js";
 import { withDetachedTxn } from "./table-helpers.js";
-import { withOwnedTransaction } from "./request-transaction.js";
+import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
 import { WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
 import { withMemoryWriteLockOnce } from "./memory-write-lock.js";
 import { pauseLimitMs, txnPausePoint } from "./txn-pause-point.js";
@@ -215,6 +215,8 @@ async function recordUsageContributionLocked(
   canRead: CanReadMemory,
 ): Promise<void> {
   const ledgerId = `${agentId}:${memoryId}`;
+  const ledgerRecord: Record<string, unknown> = { id: ledgerId, agentId, memoryId, createdAt: now };
+  if (attribution) ledgerRecord.attribution = attribution;
 
   // Within one Harper process, the ledger check and any create share an owned
   // transaction that commits before the contribution lock releases. The count
@@ -232,6 +234,10 @@ async function recordUsageContributionLocked(
     } catch (err) {
       throw new UsageLedgerReadError(ledgerId, err);
     }
+    // Keep this attempt's read time as the transaction's start time: the ledger
+    // put staged after the floor has passed this read can otherwise land above a
+    // newer committed ledger row (flair#3491, #3520, #3524).
+    keepStartTime(owned);
     if (existingContribution) return null; // already counted by this agent — silent no-op
 
     // Test-only: pause after finding no ledger row. Creation and the count bump
@@ -244,8 +250,6 @@ async function recordUsageContributionLocked(
     const memory = await (databases as any).flair.Memory.get(memoryId, owned).catch(() => null);
     if (!memory || !canRead(memory)) return null;
 
-    const ledgerRecord: Record<string, unknown> = { id: ledgerId, agentId, memoryId, createdAt: now };
-    if (attribution) ledgerRecord.attribution = attribution;
     // .put(), not .post(): Harper's raw TableResource has no default post()
     // implementation for a static-style (non-`isCollection`-instantiated)
     // call — confirmed live ("The MemoryUsage does not have a post method
@@ -258,6 +262,22 @@ async function recordUsageContributionLocked(
     return memory;
   });
   if (!prepared) return;
+
+  // Harper can drop the ledger put when another contribution committed a newer
+  // ledger row first, and still report the transaction committed. The stored
+  // row, read after the commit in a fresh context, decides whether this call's
+  // contribution is the one that counted (flair#3524).
+  let claimed: any;
+  try {
+    claimed = await (databases as any).flair.MemoryUsage.get(ledgerId, {});
+  } catch (err) {
+    throw new UsageLedgerReadError(ledgerId, err);
+  }
+  if (!claimed || Object.keys(ledgerRecord).some((key) => claimed[key] !== ledgerRecord[key])) {
+    // Another contribution was counted first: no count bump, exactly like the
+    // already-counted branch above.
+    return;
+  }
 
   await writeBackCommittedRow(
     (databases as any).flair.Memory,

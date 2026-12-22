@@ -16,8 +16,12 @@
  * pauses (a test-only point) between that read and the delete and re-reads the
  * COMMITTED row before the delete is staged. A row whose owner had changed by
  * that confirmation read is refused (`owner_changed`) and not deleted; a row
- * absent at the first read is reported absent. A change committed after the
- * confirmation read is not caught.
+ * absent at the first read is reported absent. The transaction keeps the start
+ * time of its first read (keepStartTime), so its delete cannot land above a
+ * newer committed write. Harper then drops such a delete silently, so after the
+ * commit the helper reads the stored row in a fresh context: a row still
+ * stored is refused (`stored_row_changed`), and an unreadable read is an
+ * error.
  *
  * The owner field is immutable to a non-admin's own writes
  * (guardOwnerFieldImmutable, resources/owner-field-guard.ts), so the change this
@@ -30,11 +34,14 @@
  * read snapshot (flair#2147), and a by-id read on the request Resource
  * instance reads that instance's request-time entry.
  */
-import { withOwnedTransaction } from "./request-transaction.js";
+import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 
 /** The named error for a delete refused because the row's owner changed (flair#2355). */
 export const OWNER_CHANGED_ERROR = "owner_changed";
+
+/** The named error for a delete whose write left the row stored (flair#3524). */
+export const STORED_ROW_CHANGED_ERROR = "stored_row_changed";
 
 /** The named 409 for a delete refused because an owner confirmation failed. */
 export function ownerChangedRefusal(tableName: string): Response {
@@ -45,6 +52,28 @@ export function ownerChangedRefusal(tableName: string): Response {
     }),
     { status: 409, headers: { "content-type": "application/json" } },
   );
+}
+
+/** The named 409 for a delete whose commit left the row stored (flair#3524). */
+export function storedRowChangedRefusal(tableName: string): Response {
+  return new Response(
+    JSON.stringify({
+      error: STORED_ROW_CHANGED_ERROR,
+      message: `${tableName} row changed while it was being deleted; not deleted`,
+    }),
+    { status: 409, headers: { "content-type": "application/json" } },
+  );
+}
+
+/**
+ * The error a delete throws when the post-commit confirmation read itself
+ * fails: an unreadable confirmation is never a success (flair#3524).
+ */
+export class StoredRowConfirmationError extends Error {
+  constructor(readonly tableName: string, readonly id: string, cause: unknown) {
+    super(`${tableName} row confirmation read failed for ${id}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = "StoredRowConfirmationError";
+  }
 }
 
 /** The raw table seam the confirmation reaches, injectable for unit tests. */
@@ -84,9 +113,13 @@ export interface OwnerDeleteSpec {
  * partial.
  */
 export async function deleteOwnedRow(ctx: unknown, spec: OwnerDeleteSpec): Promise<OwnerDeleteOutcome> {
-  return withOwnedTransaction(ctx, async (c) => {
+  const outcome = await withOwnedTransaction(ctx, async (c) => {
     const stored = await spec.table.get(spec.id, c);
     if (!stored) return { kind: "absent" } as OwnerDeleteOutcome;
+    // Keep the transaction's read time as its start time: a delete staged after
+    // the timestamp floor has passed this read's time can otherwise land above a
+    // newer committed write (flair#3491, #3520, #3524).
+    keepStartTime(c);
     if (stored[spec.ownerField] !== spec.callerId) {
       return { kind: "refused", response: ownerChangedRefusal(spec.tableName) } as OwnerDeleteOutcome;
     }
@@ -103,4 +136,16 @@ export async function deleteOwnedRow(ctx: unknown, spec: OwnerDeleteSpec): Promi
     if (result !== true) throw new Error(`${spec.tableName} row delete was not confirmed`);
     return { kind: "deleted", result } as OwnerDeleteOutcome;
   });
+  if (outcome.kind !== "deleted") return outcome;
+  // Harper can resolve the commit while dropping the delete (a newer write to
+  // the same row has a later version) and still report it applied. The stored
+  // row, read after the commit in a fresh context, decides what to report.
+  let remaining: Record<string, unknown> | null;
+  try {
+    remaining = await spec.table.get(spec.id, {});
+  } catch (err) {
+    throw new StoredRowConfirmationError(spec.tableName, spec.id, err);
+  }
+  if (remaining) return { kind: "refused", response: storedRowChangedRefusal(spec.tableName) };
+  return outcome;
 }
