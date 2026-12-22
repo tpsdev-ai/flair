@@ -9,7 +9,9 @@ import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { chmodSync, existsSync, fstatSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { program } from "../../src/cli.js";
+import { b64url, program, resolveEffectiveOpsUrl, resolveHttpPort, resolveOpsPort } from "../../src/cli.js";
+import { bindCli as bindImportCli } from "../../src/commands/import.js";
+import { agentKeyPath } from "../../src/lib/key-dir.js";
 import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.js";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.js";
 import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
@@ -203,7 +205,7 @@ describe("flair#2474 — home assignment on creation", () => {
       .map((ops) => [`FLAIR_OPS_TARGET "${ops}"`, ["--url", goodUrl], ops] as const),
     ['--ops-target "" with a usable FLAIR_OPS_TARGET', ["--url", goodUrl, "--ops-target", ""], "https://hub.invalid:9925"] as const,
   ]) {
-    test(`import refuses ${name} with one message, before it reads --ops-port`, async () => {
+    test(`the import action refuses ${name} with one target diagnostic before validating --ops-port`, async () => {
       const path = join(tmpHome, "agent-export.json");
       writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
       // The invalid --ops-port has its own refusal, so its absence shows which check ran first.
@@ -213,6 +215,45 @@ describe("flair#2474 — home assignment on creation", () => {
       expect(output).toEqual([]);
       expect(calls).toEqual([]);
       expect(existsSync(join(keysDir, "imported-agent.key"))).toBe(false);
+    });
+  }
+
+  for (const [name, flags, env, valid] of [
+    ['an empty --ops-target', ["--ops-target", ""], undefined, false],
+    ['a malformed --ops-target', ["--ops-target", "https:/hub.invalid:9925"], undefined, false],
+    ['a malformed FLAIR_OPS_TARGET', [], "https:/hub.invalid:9925", false],
+    ['a usable --ops-target', ["--ops-target", opsUrl], undefined, true],
+  ] as const) {
+    test(`the import action without --url ${valid ? "accepts" : "refuses"} ${name} ${valid ? "and uses" : "before it uses"} an endpoint resolver`, async () => {
+      const resolved: string[] = [];
+      const own = { b64url, privKeyPath: (id: string, dir: string) => agentKeyPath(dir, id) };
+      bindImportCli({
+        ...own,
+        resolveHttpPort: () => { resolved.push("http port"); return 29926; },
+        resolveOpsPort: () => { resolved.push("ops port"); return 29925; },
+        resolveEffectiveOpsUrl: (opts) => { resolved.push("ops url"); return resolveEffectiveOpsUrl(opts); },
+      });
+      try {
+        const path = join(tmpHome, "agent-export.json");
+        writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
+        const code = await withOpsTargetEnv(env, () => run(["import", path, ...flags, "--admin-pass", "fixture-pass", "--keys-dir", keysDir]));
+        if (valid) {
+          expect(lastErrors).toEqual([]);
+          expect(code).toBe(0);
+          expect(new Set(resolved)).toEqual(new Set(["http port", "ops port", "ops url"]));
+          expect(agentInserts).toHaveLength(1);
+        } else {
+          expect(code).toBe(1);
+          expect(lastErrors).toHaveLength(1);
+          expect(lastErrors[0]).toStartWith("Error: invalid import URL.");
+          expect(resolved).toEqual([]);
+          expect(output).toEqual([]);
+          expect(calls).toEqual([]);
+          expect(existsSync(join(keysDir, "imported-agent.key"))).toBe(false);
+        }
+      } finally {
+        bindImportCli({ ...own, resolveHttpPort, resolveOpsPort, resolveEffectiveOpsUrl });
+      }
     });
   }
 

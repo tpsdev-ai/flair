@@ -199,6 +199,14 @@ for (const { skipStart, occupied } of [
     expect(JSON.parse(readFileSync(log, "utf8")), result.stdout + result.stderr).toEqual(skipStart ? ["install"] : ["install", "run"]);
     const sent = readFileSync(requests, "utf8").trim().split("\n").map(line => JSON.parse(line));
     expect(sent.some(r => r.authorization !== null)).toBe(!skipStart);
+    if (!skipStart) {
+      // No separate preflight without an agent: the seed's own checks are the only ones before its first write.
+      const firstWrite = sent.findIndex(r => r.method === "PUT" && r.path.startsWith("/Memory/"));
+      expect(firstWrite).toBeGreaterThan(0);
+      expect(sent.slice(0, firstWrite).filter(r => r.method === "GET" && r.path.startsWith("/OrgSkillAssignment/"))).toHaveLength(1);
+      // The audit read would be a POST to the operations root.
+      expect(sent.filter(r => r.method === "POST" && r.path === "/")).toEqual([]);
+    }
   }, 30_000);
 }
 
