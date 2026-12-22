@@ -383,7 +383,7 @@ const FINDING_A_REWORDED =
   if (ctx?.transaction && ctx.transaction.open === 1) return cb(ctx.transaction);
   // Static puts made through this context are staged, applied at commit and
   // discarded on abort.
-  const snapshot = {};
+  const snapshot = { getTimestamp: () => 1_700_000_000_000 };
   const txn: any = {
     writes: [], getReadTxn: () => snapshot,
     open: 1, saveCommits: false, staged: [] as any[],

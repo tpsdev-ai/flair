@@ -277,14 +277,15 @@ skill is refused.
 #### Memory delete ordering
 
 For ordinary physical deletion, Flair uses the highest version read across the
-Memory and live pointer rows. If any row at that maximum has a nonzero or
-missing node ID, Flair uses the next representable timestamp. If that timestamp
-is usable but exceeds the snapshot timestamp, Flair refuses the deletion before
-staging with HTTP 409 `delete_not_applied`.
+Memory and live pointer rows; a null-valued archived pointer entry does not
+raise it. If any row at that maximum has a nonzero or missing node ID, Flair
+uses the next representable timestamp. If that timestamp is usable but exceeds
+the snapshot timestamp, Flair refuses the deletion before anything is staged,
+with HTTP 409 `delete_not_applied`.
 A replacement committed before removal with a version strictly above that pin
-survives. An unusable pin stops the attempt before staging.
+survives. An unusable pin is refused before anything is staged.
 
-- HTTP 409 `delete_not_applied` covers an unusable pin or a content-only replacement above the pin, following confirmed cleanup.
+- HTTP 409 `delete_not_applied` covers three paths: an unusable pin, a content-only replacement above the pin found after confirmed cleanup, and no confirmed removal after three attempts.
 - HTTP 409 `owner_changed` indicates failed ownership confirmation for a non-admin.
 - HTTP 409 `stored_row_changed` indicates another identity mismatch, such as a changed incarnation token.
 - HTTP 500 `delete_compensation_failed` means cleanup could not be confirmed. A history entry may remain or a pointer may be missing.

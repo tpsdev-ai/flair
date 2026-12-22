@@ -535,7 +535,7 @@ describe("OrgEventMaintenance expiry", () => {
     const maintText = await res.text();
     expect(res.status, `maintenance ${res.status}: ${maintText.slice(0, 300)}`).toBeLessThan(300);
 
-    expect(JSON.parse(maintText)).toEqual({ deleted: 1, skipped: 0, failed: 0 });
+    expect(JSON.parse(maintText)).toEqual({ deleted: 1, skipped: 0, failed: 0, ahead: 0 });
     expect(await readEvent(reserved)).not.toBeNull();
     expect(await readEvent(expiredReserved)).not.toBeNull();
     expect(await readEvent(expired)).toBeNull();
@@ -590,6 +590,19 @@ async function pausedSweep(point: string, compete: () => Promise<void>): Promise
   return response.json();
 }
 
+/** The origin-closed timestamp floor advances about every 5 s; hold past one. */
+const FLOOR_ADVANCE_HOLD_MS = 11_000;
+
+/** An OrgEvent row written at an explicit version (see the version probe in
+ *  test/fixtures/orgevent-hook-2139/probe.js). */
+async function probeEvent(body: Record<string, unknown>): Promise<{ version: number | null }> {
+  const res = await fetch(`${harper.httpURL}/OrgEventVersionProbe`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: basic() }, body: JSON.stringify(body),
+  });
+  expect(res.status, await res.clone().text()).toBe(200);
+  return await res.json() as { version: number | null };
+}
+
 describe("OrgEventMaintenance interleavings", () => {
   for (const point of ["org-event-expiry-pre", "org-event-expiry-read", "org-event-expiry-commit"]) {
     it(`${point}: a selected row changed to reserved survives and counts as skipped`, async () => {
@@ -607,7 +620,7 @@ describe("OrgEventMaintenance interleavings", () => {
         });
         expect(await readEvent(id)).toEqual(newer);
         expect(newer.kind).toBe("soul.changed");
-        expect(result).toEqual({ deleted: 0, skipped: 1, failed: 0 });
+        expect(result).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
       } finally {
         await deleteEvent(id);
       }
@@ -629,11 +642,50 @@ describe("OrgEventMaintenance interleavings", () => {
       });
       expect(await readEvent(id)).toEqual(newer);
       expect(newer.summary).toBe("newer ordinary");
-      expect(result).toEqual({ deleted: 0, skipped: 1, failed: 0 });
+      expect(result).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
     } finally {
       await deleteEvent(id);
     }
   }, 45_000);
+
+  it("org-event-expiry-read held past a floor advance: the newer write survives and counts as skipped", async () => {
+    const id = `expiry-held-${randomUUID()}`;
+    await plantEvent(id, { kind: "status", expiresAt: "2001-01-01T00:00:00.000Z" });
+    let newer: any;
+    try {
+      const result = await pausedSweep("org-event-expiry-read", async () => {
+        const before = await readEvent(id);
+        await adminOp({ operation: "update", table: "OrgEvent", records: [{
+          id, authorId: before.authorId, kind: before.kind, summary: "held newer",
+          createdAt: before.createdAt, expiresAt: before.expiresAt,
+        }] });
+        newer = await readEvent(id);
+        await new Promise((resolve) => setTimeout(resolve, FLOOR_ADVANCE_HOLD_MS));
+      });
+      expect(await readEvent(id)).toEqual(newer);
+      expect(newer.summary).toBe("held newer");
+      expect(result).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
+    } finally {
+      await deleteEvent(id);
+    }
+  }, 60_000);
+
+  it("counts a row stored above the start time as ahead and leaves it", async () => {
+    const id = `expiry-ahead-${randomUUID()}`;
+    const version = Date.now() + 60_000;
+    await probeEvent({ id, version, record: {
+      authorId: agent.id, kind: "status", summary: "ahead",
+      createdAt: new Date().toISOString(), expiresAt: "2001-01-01T00:00:00.000Z",
+    } });
+    try {
+      const res = await send(adminAgent, "POST", "/OrgEventMaintenance/", {});
+      expect(res.status, (await res.clone().text()).slice(0, 300)).toBe(200);
+      expect(await res.json()).toEqual({ deleted: 0, skipped: 0, failed: 0, ahead: 1 });
+      expect(await readEvent(id)).not.toBeNull();
+    } finally {
+      await probeEvent({ id, removeAt: version + 1 });
+    }
+  }, 60_000);
 });
 
 describe("OrgEvent write interleavings with the operations API", () => {

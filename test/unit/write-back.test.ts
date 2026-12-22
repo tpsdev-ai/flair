@@ -118,9 +118,25 @@ function stagedTable(seed: Row[]) {
 }
 
 let savedTransaction: unknown;
+/** A stand-in for Harper's `transaction`: it opens on the caller's context and
+ *  hands the attempt a read handle with a start time the helper keeps. */
+async function fakeTransaction(ctx: any, cb: (txn: any) => unknown): Promise<unknown> {
+  const shared = ctx ?? {};
+  const txn = {
+    open: 1,
+    timestamp: 0,
+    getReadTxn: () => ({ getTimestamp: () => 1_700_000_000_000 }),
+  };
+  shared.transaction = txn;
+  try {
+    return await cb(txn);
+  } finally {
+    txn.open = 0;
+  }
+}
 beforeAll(() => {
   savedTransaction = (globalThis as { transaction?: unknown }).transaction;
-  (globalThis as { transaction?: unknown }).transaction = (_ctx: unknown, cb: () => unknown) => cb();
+  (globalThis as { transaction?: unknown }).transaction = fakeTransaction;
 });
 afterAll(() => {
   (globalThis as { transaction?: unknown }).transaction = savedTransaction;
@@ -169,8 +185,8 @@ describe("writeBackCommittedRow — staged values in the committed row", () => {
     try {
       process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION = "1";
       process.env.FLAIR_TEST_PAUSE_DIR = dir;
-      host.transaction = async (_ctx: unknown, cb: () => unknown) => {
-        const result = await cb();
+      host.transaction = async (ctx: any, cb: () => unknown) => {
+        const result = await fakeTransaction(ctx, cb);
         ready();
         await settlement;
         return result;

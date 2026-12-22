@@ -52,7 +52,14 @@ mock.module("../../resources/key-lock.js", () => ({
   withKeyLock: async (_store: unknown, _key: unknown, fn: () => Promise<unknown>) => ({ kind: "done", value: await fn() }),
 }));
 mock.module("../../resources/request-transaction.js", () => ({
-  withOwnedTransaction: async (_ctx: unknown, fn: (txn: unknown) => Promise<unknown>) => fn({}),
+  withOwnedTransaction: async (_ctx: unknown, fn: (txn: unknown) => Promise<unknown>) => fn({
+    transaction: { open: 1, timestamp: 0, getReadTxn: () => ({ getTimestamp: () => 1_700_000_000_000 }) },
+  }),
+  keepStartTime: (c: any) => {
+    const start = c.transaction.getReadTxn().getTimestamp();
+    c.transaction.timestamp = start;
+    return start;
+  },
 }));
 mock.module("../../resources/instance-identity.js", () => ({
   localInstanceId: async () => "inst-local",

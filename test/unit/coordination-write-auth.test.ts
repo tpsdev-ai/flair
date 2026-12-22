@@ -47,6 +47,15 @@ let afterEventCommit: (() => void) | undefined;
 // In-memory OrgEvent store, keyed by id — backs OrgEvent.post()'s ownership read
 // (`databases.flair.OrgEvent.get`) and static put().
 let orgEventStore: Map<string, any>;
+// The sweep compares a row's stored version with the start time its read was
+// given. Versions come from a low counter and read starts from a high one, so
+// a stored row is not ahead of the sweep's clock unless a test sets it so.
+let eventVersion = 1_000;
+let eventReadStart = 1_000_000;
+const orgEventVersions = new Map<string, number>();
+function touchVersion(id: any): void {
+  orgEventVersions.set(String(id), ++eventVersion);
+}
 
 // In-memory WorkspaceState store, keyed by id — backs get()/search() for the
 // allowRead/get() ownership-scoping tests below. post()/put() still also set
@@ -152,6 +161,7 @@ const databasesMock = {
         orgEventPut = content;
         beforeEventWrite?.(ctx);
         for (const row of Array.isArray(content) ? content : [content]) {
+          touchVersion(row.id);
           (ctx?.transaction?.writes ?? orgEventStore).set(row.id, { ...row });
         }
         return { ok: true, ...content };
@@ -162,6 +172,13 @@ const databasesMock = {
         (ctx?.transaction?.writes ?? orgEventStore).set(id, { ...(orgEventStore.get(id) ?? { id }), ...content });
       },
       search: async function* () { yield* orgEventStore.values(); afterEventSelection?.(); },
+      primaryStore: {
+        async getEntry(id: any) {
+          const key = String(id);
+          if (!orgEventVersions.has(key)) touchVersion(key);
+          return { version: orgEventVersions.get(key) };
+        },
+      },
     }),
     Agent: { get: async () => null, search: async () => [] },
   },
@@ -176,7 +193,10 @@ mock.module("harper", () => ({ server: { http: () => {}, getUser: async () => nu
   const previous = ctx.transaction;
   const deletes: string[] = [];
   const writes = new Map();
-  ctx.transaction = { open: 1, deletes, writes };
+  ctx.transaction = {
+    open: 1, deletes, writes,
+    getReadTxn: () => ({ getTimestamp: () => ++eventReadStart }),
+  };
   try {
     const result = await cb();
     for (const [id, row] of writes) orgEventStore.set(id, row);
@@ -840,7 +860,7 @@ describe("OrgEventMaintenance deletion counts", () => {
     }
     const r: any = new (OrgEventMaintenance as any)();
     r.getContext = () => ({ request: agentCtx("agent-admin", true) });
-    expect(await r.post({})).toEqual({ deleted: 1, skipped: 0, failed: 1 });
+    expect(await r.post({})).toEqual({ deleted: 1, skipped: 0, failed: 1, ahead: 0 });
     expect(orgEventStore.has(DELETE_FAILS_MARKER)).toBe(true);
     expect(orgEventStore.has("deleted-after-failure")).toBe(false);
   });
@@ -866,7 +886,7 @@ describe("OrgEventMaintenance skipped selections", () => {
       orgEventStore.set(id, expired());
       const newer = { ...expired(), ...change };
       afterEventSelection = () => { orgEventStore.set(id, newer); };
-      expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0 });
+      expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
       expect(orgEventStore.get(id)).toEqual(newer);
     });
   }
@@ -874,12 +894,12 @@ describe("OrgEventMaintenance skipped selections", () => {
   it("skips a selection removed before its transactional read", async () => {
     orgEventStore.set(id, expired());
     afterEventSelection = () => { orgEventStore.delete(id); };
-    expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0 });
+    expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
   });
 
   it("skips a resolved delete whose committed row remains", async () => {
     orgEventStore.set(DELETE_DROPPED_MARKER, { ...expired(), id: DELETE_DROPPED_MARKER });
-    expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0 });
+    expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
     expect(orgEventStore.has(DELETE_DROPPED_MARKER)).toBe(true);
   });
 });
