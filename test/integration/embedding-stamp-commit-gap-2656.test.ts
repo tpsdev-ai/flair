@@ -17,6 +17,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
+import { warmInstanceEmbeddings } from "../../scripts/ci/embedding-readiness.mjs";
 import { getModelId } from "../../resources/embeddings-provider.ts";
 import { computeContentHash } from "../../resources/memory-feed-lib.ts";
 
@@ -93,11 +94,48 @@ async function waitForRunTouching(id: string, timeoutMs: number) {
   return null;
 }
 
+const serverEnv = () => ({ FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir });
+
+/** Poll until the server reports its current migration cycle done. */
+async function waitForCycleDone(timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await fetch(`${harper.httpURL}/HealthDetail`, { headers: { Authorization: authHeader } });
+    if (res.ok && (await res.json() as any)?.migrations?.cyclePhase === "done") return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return false;
+}
+function armOnly(point: string): void {
+  for (const marker of ["claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
+  writeFileSync(join(pauseDir, `arm.${point}`), "");
+}
+/**
+ * Store stale rows and have the next boot's migration cycle re-embed them, held
+ * at `point`. A cycle runs at boot; without a restart the rows would wait for
+ * the server's 30 s or 120 s follow-up cycle.
+ */
+async function insertAndPauseNextBootCycle(rows: Record<string, unknown>[], point: string): Promise<void> {
+  expect(await waitForCycleDone(90_000), "the previous migration cycle did not finish").toBe(true);
+  // Armed before the insert too: a follow-up cycle that starts before the stop
+  // is held, not allowed to finish the rows.
+  armOnly(point);
+  await opsCall({ operation: "insert", database: "flair", table: "Memory", records: rows });
+  const installDir = harper.installDir;
+  await stopHarper(harper, { keepInstallDir: true });
+  armOnly(point);
+  harper = await startHarper({ installDir, serverEnv: serverEnv() });
+  expect(await waitFor(join(pauseDir, `paused.${point}`), 30_000), `the boot migration cycle did not pause at ${point}`).toBe(true);
+}
+
 beforeAll(async () => {
   pauseDir = mkdtempSync(join(tmpdir(), "flair-esc-gap-pause-"));
-  harper = await startHarper({ serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir } });
+  harper = await startHarper({ serverEnv: serverEnv() });
   authHeader = "Basic " + Buffer.from(`${harper.admin.username}:${harper.admin.password}`).toString("base64");
-}, 180_000);
+  // Load the embedding model first: with no model on disk, the first case's boot
+  // cycle did not reach the re-embed within 30 s.
+  await warmInstanceEmbeddings({ baseUrl: harper.httpURL, opsUrl: harper.opsURL, authHeader, deadlineMs: 120_000 });
+}, 240_000);
 
 afterAll(async () => {
   if (harper) {
@@ -109,16 +147,10 @@ afterAll(async () => {
 
 describe("flair#2656 — the `.content`-suffix re-embed under a write committed in its commit gap (real Harper)", () => {
   it("the re-embed is retried after the gap, and the stored vector is bound to the newer text", async () => {
-    writeFileSync(join(pauseDir, `arm.${POINT}`), "");
-    await opsCall({
-      operation: "insert", database: "flair", table: "Memory",
-      records: [{
-        id: LEGACY_ID, agentId: "esc-gap-agent", content: ORIGINAL,
-        embedding: STALE_EMBEDDING, embeddingModel: STALE_MODEL, createdAt: new Date().toISOString(),
-      }],
-    });
-    const paused = await waitFor(join(pauseDir, `paused.${POINT}`), 150_000);
-    expect(paused, "no migration cycle paused at the re-embed's commit gap").toBe(true);
+    await insertAndPauseNextBootCycle([{
+      id: LEGACY_ID, agentId: "esc-gap-agent", content: ORIGINAL,
+      embedding: STALE_EMBEDDING, embeddingModel: STALE_MODEL, createdAt: new Date().toISOString(),
+    }], POINT);
     try {
       await opsCall({
         operation: "update", database: "flair", table: "Memory", records: [{ id: LEGACY_ID, content: EDITED }],
@@ -146,15 +178,10 @@ describe("flair#2656 — the `.content`-suffix re-embed under a write committed 
 
   it("a text edit committed after the vector's commit and before its read-back is not counted as that vector's", async () => {
     const EDITED_AFTER = "a text edit committed after the vector's commit, before its read-back";
-    await opsCall({
-      operation: "insert", database: "flair", table: "Memory",
-      records: [{
-        id: VERIFY_ID, agentId: "esc-verify-agent", content: ORIGINAL,
-        embedding: STALE_EMBEDDING, embeddingModel: STALE_MODEL, createdAt: new Date().toISOString(),
-      }],
-    });
-    writeFileSync(join(pauseDir, `arm.${VERIFY_POINT}`), "");
-    expect(await waitFor(join(pauseDir, `paused.${VERIFY_POINT}`), 150_000), "no migration cycle paused after the re-embed's commit").toBe(true);
+    await insertAndPauseNextBootCycle([{
+      id: VERIFY_ID, agentId: "esc-verify-agent", content: ORIGINAL,
+      embedding: STALE_EMBEDDING, embeddingModel: STALE_MODEL, createdAt: new Date().toISOString(),
+    }], VERIFY_POINT);
     try {
       await opsCall({
         operation: "update", database: "flair", table: "Memory", records: [{ id: VERIFY_ID, content: EDITED_AFTER }],
@@ -181,22 +208,10 @@ describe("flair#2656 — the `.content`-suffix re-embed under a write committed 
 
   it("deletion after commit and before read-back leaves the row uncounted and processes the next candidate", async () => {
     const ids = ["esc-deleted-a.content", "esc-deleted-b.content"];
-    for (const marker of ["claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${marker}.${VERIFY_POINT}`), { force: true });
-    writeFileSync(join(pauseDir, `arm.${VERIFY_POINT}`), "");
-    await opsCall({
-      operation: "insert", database: "flair", table: "Memory",
-      records: ids.map((id) => ({
-        id, agentId: "esc-deleted-agent", content: ORIGINAL,
-        embedding: STALE_EMBEDDING, embeddingModel: STALE_MODEL, createdAt: new Date().toISOString(),
-      })),
-    });
-    const installDir = harper.installDir;
-    await stopHarper(harper, { keepInstallDir: true });
-    harper = await startHarper({
-      installDir,
-      serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir },
-    });
-    expect(await waitFor(join(pauseDir, `paused.${VERIFY_POINT}`), 150_000), "no migration cycle paused before read-back").toBe(true);
+    await insertAndPauseNextBootCycle(ids.map((id) => ({
+      id, agentId: "esc-deleted-agent", content: ORIGINAL,
+      embedding: STALE_EMBEDDING, embeddingModel: STALE_MODEL, createdAt: new Date().toISOString(),
+    })), VERIFY_POINT);
     let deletedId = "";
     let nextId = "";
     try {
