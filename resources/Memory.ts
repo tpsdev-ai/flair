@@ -598,14 +598,22 @@ async function pinMemoryDelete(c: any, snapshot: object, id: string, hasPointer:
   const rows = [...reads.values()];
   let pin = Math.max(...rows.map(read => read.version));
   if (rows.some(read => read.version === pin && read.nodeId !== 0)) {
-    // Harper breaks an exact version tie by node name, so a row written on
-    // another node could win against its own delete. Use the next number up.
+    // For ordinary physical deletion, Flair uses the highest version read
+    // across the Memory and live pointer rows. If any row at that maximum has a
+    // nonzero or missing node ID, Flair uses the next representable timestamp.
+    // If that timestamp is usable but exceeds the snapshot timestamp, Flair
+    // refuses the deletion before staging with HTTP 409 delete_not_applied.
     const next = new Float64Array([pin]);
     new BigUint64Array(next.buffer)[0]++;
     pin = next[0];
-    const start = (snapshot as any).getTimestamp?.();
+    let start: unknown;
+    try {
+      start = (snapshot as any).getTimestamp?.();
+    } catch {
+      return null;
+    }
     if (!usableDeleteVersion(pin) || !usableDeleteVersion(start)) return null;
-    // That node's clock is ahead of this one: refuse before staging anything.
+    // The next timestamp is ahead of this node's snapshot: refuse before staging.
     if (pin > start) return "clock-ahead";
   }
   transaction.timestamp = pin;
@@ -4646,9 +4654,10 @@ export class Memory extends (databases as any).flair.Memory {
         if (!facts) return refused();
         if (facts === "clock-ahead") {
           return { kind: "response", response: deleteNotAppliedRefusal("Memory", undefined,
-            "Memory row or its source pointer was last written by a node whose clock is ahead of this one; not deleted, retry later") };
+            "The required deletion timestamp is ahead of this node's snapshot; not deleted. The writer's clock may be ahead. Retry later") };
         }
-        // A retry removes only the row version the first attempt read.
+        // Before staging a retry, Flair verifies that the Memory version and
+        // node ID in its snapshot still match the first attempt's read.
         const read = facts.reads.get(table.primaryStore);
         firstRead ??= read;
         if (!read || read.version !== firstRead?.version || read.nodeId !== firstRead?.nodeId) return refused();

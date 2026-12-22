@@ -407,13 +407,15 @@ describe("owner DELETE of a row written on another node (real Harper)", () => {
     expect(await historyRows(id), "the DELETE did not leave exactly one history record").toHaveLength(1);
   }, 120_000);
 
-  it("refuses a foreign row whose writer's clock is ahead, and leaves it unchanged", async () => {
+  it("refuses a stored version seeded 60 seconds ahead, and leaves the row and its entry unchanged", async () => {
     const id = "foreign-clock-ahead";
     const seeded = await origin({ op: "seed", table: "Memory", name: "zzzz-node", skew: 60_000, row: originRow(id) });
     expect(seeded.entry, "the foreign seed did not store a row").not.toBeNull();
     expect(seeded.entry.nodeId, "the seeded entry is not attributed to another node").toBeGreaterThan(0);
     const before = await readRow(harper, "Memory", "id", id);
     expect(before, "the seeded row is not readable").not.toBeNull();
+    const beforeEntry = (await origin({ op: "entry", table: "Memory", id })).entry;
+    expect(beforeEntry, "the seeded entry is not readable").not.toBeNull();
 
     const response = await deleteRow(id);
     const text = await response.text();
@@ -423,8 +425,11 @@ describe("owner DELETE of a row written on another node (real Harper)", () => {
     expect(JSON.parse(text).message, "the refusal does not name the clock").toContain("ahead");
 
     const after = await readRow(harper, "Memory", "id", id);
-    expect(after, "the refused row was removed anyway").not.toBeNull();
-    expect(after?.content, "the refused row changed").toBe(before?.content);
+    expect(after, "the refused row was removed anyway").toEqual(before);
+    const afterEntry = (await origin({ op: "entry", table: "Memory", id })).entry;
+    expect(afterEntry, "the refused row's entry changed").toEqual(beforeEntry);
+    expect(afterEntry.nodeId, "the refused row's entry lost its node id").toBe(beforeEntry.nodeId);
+    expect(afterEntry.version, "the refused row's entry lost its version").toBe(beforeEntry.version);
     expect(await historyRows(id), "the refusal left a deletion-history record").toHaveLength(0);
   }, 120_000);
 

@@ -1,2 +1,2 @@
-- **Memory DELETE pins its transaction timestamp to the newest version read, or the next number above it when that row came from another node.**
-  A DELETE of a row whose writer's clock is ahead answers 409 `delete_not_applied`. The refusal is 409 `delete_not_applied`, `stored_row_changed` or `owner_changed`. Unconfirmed history or pointer cleanup returns 500 `delete_compensation_failed`.
+- **A delayed Memory deletion preserves concurrent edits whose versions exceed the deletion timestamp.**
+  A row last written on another node at the maximum pins the deletion to the next representable timestamp; if that timestamp exceeds this node's snapshot, the deletion is refused before staging. Refusals are 409 `delete_not_applied`, `stored_row_changed` or `owner_changed`; unconfirmed history or pointer cleanup returns 500 `delete_compensation_failed`.

@@ -141,10 +141,11 @@ describe("flair#3310 — diagnostics after a dropped removal", () => {
         expect(counts).toEqual([1, 2, 3]);
         if (expected !== null) {
           expect(warnings).toHaveLength(3);
-          for (const line of warnings) {
+          warnings.forEach((line, index) => {
+            expect(line).toContain(`id=${row.id} attempt=${index + 1}/3`);
             expect(line).toContain("txnTime=5 storedVersion=unknown");
             expect(line).toContain(`uncached=${expected}`);
-          }
+          });
         }
         expect(harnessState.deletionStore.size).toBe(0);
         expect(memoryStore.get(row.id)).toEqual(row);
@@ -581,7 +582,7 @@ describe("flair#3508 — a row last written on another node", () => {
     onTransaction(txn => { box.txn = txn; });
     return box;
   }
-  /** The next representable number above `n`, the pin a foreign row forces. */
+  /** The next representable number above `n`: the pin only when a row from another node is at the maximum. */
   function nextAbove(n: number): number {
     const next = new Float64Array([n]);
     new BigUint64Array(next.buffer)[0]++;
@@ -655,6 +656,43 @@ describe("flair#3508 — a row last written on another node", () => {
       deletion.mockRestore();
       history.mockRestore();
     }
+  });
+
+  async function refusedForeignAtMaximum(change: (snapshot: any) => void) {
+    onTransaction(txn => change(txn.getReadTxn()));
+    harnessState.memoryVersions.set("unusable", 5);
+    harnessState.memoryNodeIds.set("unusable", 7);
+    await refusedBeforeStaging();
+  }
+
+  for (const [name, change] of [
+    ["missing", (snapshot: any) => { delete snapshot.getTimestamp; }],
+    ["not a function", (snapshot: any) => { snapshot.getTimestamp = 5; }],
+    ["throwing", (snapshot: any) => { snapshot.getTimestamp = () => { throw new Error("unavailable"); }; }],
+    ["NaN", (snapshot: any) => { snapshot.getTimestamp = () => NaN; }],
+    ["Infinity", (snapshot: any) => { snapshot.getTimestamp = () => Infinity; }],
+  ] as const) {
+    it(`refuses before staging when the snapshot timestamp is ${name}`, async () => {
+      await refusedForeignAtMaximum(change);
+    });
+  }
+
+  it("refuses before staging when the next number above the maximum is out of range", async () => {
+    harnessState.memoryVersions.set("unusable", 8.64e15 - 1);
+    harnessState.memoryNodeIds.set("unusable", 7);
+    await refusedBeforeStaging();
+  });
+
+  it("pins at a timestamp exactly equal to the snapshot timestamp and deletes", async () => {
+    const row = seedMemory("foreign-equal");
+    harnessState.memoryVersions.set(row.id, 100);
+    harnessState.memoryNodeIds.set(row.id, 7);
+    harnessState.snapshotTimestamp = nextAbove(100);
+    const box = captureAttempt();
+    expect(await remove(row.id)).toBe(true);
+    expect(box.txn.timestamp).toBe(nextAbove(100));
+    expect(memoryStore.has(row.id)).toBe(false);
+    expect(harnessState.deletionStore.size).toBe(1);
   });
 
   for (const [name, change] of [

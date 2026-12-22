@@ -276,11 +276,11 @@ skill is refused.
 
 #### Memory delete ordering
 
-For ordinary physical removal, `DELETE /Memory/<id>` pins the transaction
-timestamp to the newest version read across Memory and any live pointer row
-being removed in its snapshot. When that row was written on another node, the
-pin is the next number above it. A DELETE of a row whose writer's clock is
-ahead of this node answers 409 `delete_not_applied`.
+For ordinary physical deletion, Flair uses the highest version read across the
+Memory and live pointer rows. If any row at that maximum has a nonzero or
+missing node ID, Flair uses the next representable timestamp. If that timestamp
+is usable but exceeds the snapshot timestamp, Flair refuses the deletion before
+staging with HTTP 409 `delete_not_applied`.
 A replacement committed before removal with a version strictly above that pin
 survives. An unusable pin stops the attempt before staging.
 
