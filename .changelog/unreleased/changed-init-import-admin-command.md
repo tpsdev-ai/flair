@@ -4,5 +4,9 @@
   Preparation precedes new agent keys.
   Earlier setup and key files may remain after a refusal. Local init with an
   agent ID and `--skip-start` defers key generation and registration.
-  Import, local init and init on a running remote instance resume with the same key and an acting stored kind; a different key is refused.
+  Local init, init on a running remote instance, and import can be run again
+  after their Agent was created. They continue when the stored kind may act and
+  the stored public key is exactly the unpadded base64url form of the key
+  derived from the selected private key. Init needs a raw 32-byte seed file for
+  this. Import uses a private key already on disk in place of the exported one.
   Fabric provisioning keeps its existing creation path.

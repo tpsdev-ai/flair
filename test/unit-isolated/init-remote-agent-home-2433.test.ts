@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, realpathSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -172,14 +172,17 @@ describe("flair init --remote hub registration (flair#2433)", () => {
     }, 60_000);
   }
 
-  test("remote init re-run after a lost insert answer seeds skills with the registered key", () => {
+  for (const kind of ["agent", "human", "no kind"] as const) test(`remote init re-run matches the registered key, skips Agent creation and seeds the skill and assignment: ${kind}`, () => {
     const home = tempDir("irh-rerun-");
     const first = runRemoteInit(home, { stage: "insertAgent", failure: "lost" });
     expect(first.status, first.stdout + first.stderr).toBe(1);
     const log = join(home, "ops.jsonl");
     const before = readFileSync(log, "utf8").trim().split("\n").length;
     const key = readFileSync(join(home, "keys", "hub-first.key"));
-    const result = runRemoteInit(home);
+    const storedAgent = JSON.parse(readFileSync(join(home, "stored-agent.json"), "utf8"));
+    if (kind === "no kind") delete storedAgent.kind;
+    else storedAgent.kind = kind;
+    const result = runRemoteInit(home, { storedAgent });
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(readFileSync(join(home, "keys", "hub-first.key"))).toEqual(key);
     expect(result.stdout).toContain("already registered with this key");
@@ -194,14 +197,31 @@ describe("flair init --remote hub registration (flair#2433)", () => {
     ]);
   }, 60_000);
 
-  for (const refusal of ["different key", "non-acting kind"] as const) {
+  test("remote init re-run with the kept key registers the agent when no row is stored", () => {
+    const home = tempDir("irh-rerun-absent-");
+    const first = runRemoteInit(home, { stage: "insertAgent", failure: "lost" });
+    expect(first.status, first.stdout + first.stderr).toBe(1);
+    const key = readFileSync(join(home, "keys", "hub-first.key"));
+    rmSync(join(home, "stored-agent.json"));
+    const log = join(home, "ops.jsonl");
+    const before = readFileSync(log, "utf8").trim().split("\n").length;
+    const result = runRemoteInit(home);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(readFileSync(join(home, "keys", "hub-first.key"))).toEqual(key);
+    expect(result.stdout).toContain("registered on remote instance");
+    expect(result.stdout).not.toContain("already registered with this key");
+    const calls = readFileSync(log, "utf8").trim().split("\n").slice(before).map(line => JSON.parse(line));
+    expect(calls.filter(c => c.path === "/AgentAdminMutation").map(c => c.op)).toEqual(["prepare", "insertAgent"]);
+  }, 60_000);
+
+  for (const refusal of ["different key", "kind surface", "kind service", "kind null"] as const) {
     test(`remote init re-run attempts bootstrap for a stored row with a ${refusal}`, () => {
       const home = tempDir("irh-rerun-refused-");
       const first = runRemoteInit(home, { stage: "insertAgent", failure: "lost" });
       expect(first.status, first.stdout + first.stderr).toBe(1);
       const storedAgent = JSON.parse(readFileSync(join(home, "stored-agent.json"), "utf8"));
       if (refusal === "different key") storedAgent.publicKey = Buffer.alloc(32, 8).toString("base64url");
-      else storedAgent.kind = "surface";
+      else storedAgent.kind = { "kind surface": "surface", "kind service": "service", "kind null": null }[refusal];
       const log = join(home, "ops.jsonl");
       const before = readFileSync(log, "utf8").trim().split("\n").length;
       const result = runRemoteInit(home, { storedAgent });

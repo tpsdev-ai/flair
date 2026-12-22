@@ -23,9 +23,9 @@ let agentInserts: any[];
 let calls: string[];
 let mode: "bootstrap" | "ordinary";
 let failure: string | undefined;
-let storedKind: string | undefined;
+let storedKind: string | null | undefined;
 let storedPublicKey: string | undefined;
-let lookup: "ok" | "status503" | "mismatch";
+let lookup: "ok" | "status503" | "mismatch" | "absent" | "no kind";
 let afterDuplicateRefusal: (() => void) | undefined;
 let restoreGuards: () => void;
 let restoreFetch: () => void;
@@ -51,9 +51,11 @@ beforeEach(() => {
     if (body.operation === "get_configuration") {
       return Response.json({ http: { port: 29926 }, operationsApi: { network: { port: 29925 } } });
     }
-    if (body.operation === "search_by_id" && storedKind && new Headers(init?.headers).has("authorization")) {
+    if (body.operation === "search_by_id" && storedKind !== undefined && new Headers(init?.headers).has("authorization")) {
       if (lookup === "status503") return new Response("busy", { status: 503 });
       if (lookup === "mismatch") return Response.json([{ id: "some-other-agent", kind: storedKind }]);
+      if (lookup === "absent") return Response.json([]);
+      if (lookup === "no kind") return Response.json([{ id: body.ids[0], publicKey: storedPublicKey }]);
       return Response.json([{ id: body.ids[0], kind: storedKind, publicKey: storedPublicKey }]);
     }
     if (init?.method === "PUT" && (url === mutationUrl + "/Soul/s" || url === mutationUrl + "/Memory/m")) return Response.json({});
@@ -213,8 +215,16 @@ describe("flair#2474 — home assignment on creation", () => {
     });
   }
 
-  for (const kind of ["agent", "surface"] as const) {
-    test(`import re-run after a lost insert answer with the same key and stored kind ${kind}`, async () => {
+  for (const [row, kind, answer, continues, kindRefusal] of [
+    ["kind agent", "agent", "ok", true, null],
+    ["kind human", "human", "ok", true, null],
+    ["no kind", "agent", "no kind", true, null],
+    ["kind surface", "surface", "ok", false, "surface_principal_dormant"],
+    ["kind service", "service", "ok", false, "principal_policy_invalid"],
+    ["kind null", null, "ok", false, "principal_policy_invalid"],
+    ["no stored row", "agent", "absent", false, null],
+  ] as const) {
+    test(`import re-run after a lost insert answer with the same key: ${row}`, async () => {
       failure = "lost";
       const path = join(tmpHome, "agent-export.json");
       writeFileSync(path, JSON.stringify({
@@ -230,23 +240,27 @@ describe("flair#2474 — home assignment on creation", () => {
       failure = "agent_already_exists";
       mode = "ordinary";
       storedKind = kind;
+      lookup = answer;
       calls = [];
       agentInserts = [];
-      expect(await run(args), lastErrors.join("\n")).toBe(kind === "agent" ? 0 : 1);
+      expect(await run(args), lastErrors.join("\n")).toBe(continues ? 0 : 1);
       expect(readFileSync(join(keysDir, "duplicate.key"))).toEqual(key);
       expect(agentInserts).toHaveLength(1);
       expect(calls).toEqual([
         `POST ${mutationUrl}/AgentAdminMutation prepare`,
         `POST ${mutationUrl}/AgentAdminMutation insertAgent`,
         `POST ${opsUrl}/ search_by_id`,
-        ...(kind === "agent" ? [`PUT ${mutationUrl}/Soul/s `, `PUT ${mutationUrl}/Memory/m `] : []),
+        ...(continues ? [`PUT ${mutationUrl}/Soul/s `, `PUT ${mutationUrl}/Memory/m `] : []),
       ]);
       expect(output.join("\n")).not.toContain("Agent registered");
-      if (kind === "agent") {
+      if (continues) {
         expect(output.join("\n")).toContain("already registered with this key; import continues.");
       } else {
-        expect(lastErrors.join("\n")).toContain("agent_already_exists");
-        expect(lastErrors.join("\n")).toContain("surface_principal_dormant");
+        const errors = lastErrors.join("\n");
+        expect(errors).toContain("Creation was refused because the agent ID already exists (HTTP 409 agent_already_exists).");
+        if (kindRefusal) expect(errors).toContain(`A subsequent lookup returned ${kindRefusal}.`);
+        else expect(errors).not.toContain("A subsequent lookup returned");
+        expect(errors).toContain("Existing private key retained at");
         expect(output.join("\n")).not.toContain("import continues");
       }
     });
