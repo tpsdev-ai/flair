@@ -139,9 +139,18 @@ function memorySearchGen(query: any) {
 }
 
 class BaseMemory {
+  static _readTxnForContext(ctx: any) { return ctx.transaction.getReadTxn(); }
   /** flair#2478: Memory PUT/PATCH refuse a store with no per-id lock; this
    *  double injects one (test/helpers/memory-lock-double.ts). */
-  static primaryStore = memoryLockDouble();
+  static primaryStore = {
+    ...memoryLockDouble(),
+    // Harper's store surface: the DELETE pin and the post-commit replacement
+    // check read a row's record version here (flair#3508).
+    getEntry(id: string) {
+      const row = memoryStore.get(id);
+      return row ? { value: row, version: 1, nodeId: 0 } : undefined;
+    },
+  };
   // ── post()/put() return what REAL Harper returns, not the record ──────────
   // node_modules/harper/dist/resources/Resource.js's `async post(target,
   // newRecord)` returns `resource.#id` (or `newRecord?.[primaryKey]` on the
@@ -236,8 +245,10 @@ class BaseMemory {
     memoryStore.set(id, { ...row });
     return { ...row };
   }
-  static async delete(id: any) {
-    memoryStore.delete(typeof id === "string" ? id : id?.id);
+  static async delete(id: any, ctx?: any) {
+    const key = typeof id === "string" ? id : id?.id;
+    ctx?.transaction?.writes.push({ key, store: BaseMemory.primaryStore, chainsStagedState: true, commit() {} });
+    memoryStore.delete(key);
     return true;
   }
 }
@@ -245,6 +256,20 @@ class BaseMemory {
 const databasesMock = {
   flair: {
     Memory: BaseMemory,
+    MemoryHostSource: {
+      _readTxnForContext: BaseMemory._readTxnForContext,
+      primaryStore: { getEntry: () => undefined },
+      search: () => [],
+    },
+    MemoryDeletionHistory: {
+      primaryStore: {},
+      get: () => null,
+      put(row: any, ctx: any) {
+        ctx.transaction.writes.push({
+          key: row.id, store: this.primaryStore, pendingChanges: row, fullUpdate: true, chainsStagedState: true, commit() {},
+        });
+      },
+    },
     MemoryGrant: {
       search: (query: any) => {
         const conditions = Array.isArray(query?.conditions) ? query.conditions : [];
@@ -358,7 +383,9 @@ const FINDING_A_REWORDED =
   if (ctx?.transaction && ctx.transaction.open === 1) return cb(ctx.transaction);
   // Static puts made through this context are staged, applied at commit and
   // discarded on abort.
+  const snapshot = {};
   const txn: any = {
+    writes: [], getReadTxn: () => snapshot,
     open: 1, saveCommits: false, staged: [] as any[],
     abort() { this.open = 0; this.staged = []; },
     commit() {

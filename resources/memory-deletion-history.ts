@@ -22,13 +22,16 @@ export interface MemoryDeletionInput {
 }
 
 /** Returns the record's id, or null when the durability needs no record. */
-export async function recordMemoryDeletion(input: MemoryDeletionInput, ctx?: unknown): Promise<string | null> {
+export async function recordMemoryDeletion(input: MemoryDeletionInput, ctx?: unknown, options?: { requireFresh: boolean }): Promise<string | null> {
   if (input.durability !== "permanent" && input.durability !== "persistent") return null;
   const table = (databases as any).flair?.[MEMORY_DELETION_HISTORY_TABLE];
   if (!table?.put) {
     throw new Error(`${MEMORY_DELETION_HISTORY_TABLE} table unavailable`);
   }
   const id = randomUUID();
+  if (options?.requireFresh && await table.get(id, ctx) != null) {
+    throw new Error("Memory delete: history id already stored");
+  }
   await table.put(
     {
       id,

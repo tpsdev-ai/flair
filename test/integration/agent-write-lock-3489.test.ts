@@ -16,9 +16,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import nacl from "tweetnacl";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
   HARPER_START_BUDGET_MS,
   HARPER_STOP_BUDGET_MS,
@@ -192,30 +192,8 @@ async function waitForText(path: string, ms: number): Promise<string | null> {
   return null;
 }
 
-/** The harper package this lane runs: the matrix prefix's, else the checkout's. */
-function expectedHarperRoot(): string {
-  const binDir = process.env.FLAIR_TEST_HARPER_BIN_DIR;
-  return realpathSync(join(binDir ? binDir : resolve("."), "node_modules", "harper"));
-}
-
-/**
- * The component's own node_modules: harper linked directly to the package this
- * lane runs, and each other runtime dependency linked by name. Harper's loader
- * replaces a component's `node_modules/harper` that is not the running package;
- * here that entry is the component's own link, never the checkout's.
- */
-function linkComponentDependencies(dir: string): void {
-  const modules = join(dir, "node_modules");
-  mkdirSync(modules);
-  symlinkSync(expectedHarperRoot(), join(modules, "harper"), "dir");
-  const deps = Object.keys(JSON.parse(readFileSync(resolve("package.json"), "utf8")).dependencies ?? {});
-  for (const name of deps) {
-    if (name === "harper" || name.startsWith("@types/")) continue;
-    const target = join(modules, name);
-    mkdirSync(dirname(target), { recursive: true });
-    symlinkSync(realpathSync(resolve("node_modules", name)), target, "dir");
-  }
-}
+/** The harper package this lane runs, and the component's own dependency links. */
+import { expectedHarperRoot, linkComponentDependencies } from "../helpers/component-harper-links";
 
 let harper: HarperInstance | undefined;
 let appDir: string;
