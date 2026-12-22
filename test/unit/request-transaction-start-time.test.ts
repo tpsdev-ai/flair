@@ -103,4 +103,24 @@ describe("writeBackCommittedRow with an unusable start time", () => {
     expect(puts).toBe(0);
     expect(store.get("m1")).toEqual({ id: "m1", content: "a" });
   });
+
+  it("refuses by name before a plan that would skip runs", async () => {
+    let plans = 0;
+    const table = {
+      async get() { return { id: "m1", content: "a" }; },
+      async put(): Promise<never> { throw new Error("must not write"); },
+    };
+    await expect(writeBackCommittedRow(table, "m1", (): { skip: true } => { plans++; return { skip: true }; }, { label: "unit" }))
+      .rejects.toBeInstanceOf(StartTimeRefused);
+    expect(plans, "the plan never ran").toBe(0);
+  });
+
+  it("refuses by name before a matches that would filter the row", async () => {
+    const table = {
+      async get() { return { id: "m1", content: "a" }; },
+      async put(): Promise<never> { throw new Error("must not write"); },
+    };
+    await expect(writeBackCommittedRow(table, "m1", (): { skip: true } => ({ skip: true }), { label: "unit", matches: () => false }))
+      .rejects.toBeInstanceOf(StartTimeRefused);
+  });
 });

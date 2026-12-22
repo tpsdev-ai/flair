@@ -93,8 +93,8 @@ export async function withOwnedTransaction<T>(ctx: any, fn: (shared: any) => Pro
  *  refuses instead of re-stamping. A Symbol, so no request body can set it. */
 const START_TIME_KEPT = Symbol("flair.transactionStartTimeKept");
 
-/** The named refusal {@link keepStartTime} throws: no read time to keep, or a
- *  transaction whose key is already decided. */
+/** The named refusal {@link keepStartTime} throws: no usable read time, a
+ *  transaction that already holds a staged write, or a second call. */
 export class StartTimeRefused extends Error {
   constructor(reason: string) {
     super(`flair: refusing to keep the transaction start time — ${reason}`);
@@ -103,22 +103,21 @@ export class StartTimeRefused extends Error {
 }
 
 /**
- * Tie an OWNED transaction's writes to the version its read saw: set the
- * transaction's timestamp to the read handle's start time, and return it.
- * Harper 5.4.x can give a transaction a fresh version once its timestamp floor
- * has passed the read handle's time, above a write committed in between; the
- * elapsed time alone does not prove that it did (flair#3491, flair#3520). This
- * keeps the read handle's START TIME, not the version of the row it read. Call
- * it right after the transaction's first read, and only in a transaction the
- * call site OWNS ({@link withOwnedTransaction}): an error that leaves the
- * callback aborts the whole transaction, which in a joined one is the caller's
- * request.
+ * Give an OWNED transaction's writes the start time of its read handle: set
+ * the transaction's timestamp to it, and return it. This is the handle's START
+ * TIME, not the version of the row it read. Harper 5.4.x can otherwise give a
+ * transaction a fresh version once its timestamp floor has passed the read
+ * handle's time, above a write committed in between; the elapsed time alone
+ * does not prove that it did (flair#3491, flair#3520). Call it right after the
+ * transaction's first read, and only in a transaction the call site OWNS
+ * ({@link withOwnedTransaction}): an error that leaves the owning callback
+ * aborts that transaction.
  *
- * Two Harper mechanisms carry it, by function name: `DatabaseTransaction.save()`
- * stores a write at an explicit `this.timestamp` instead of minting one, and
- * `originClosedFloor`'s `reserve()` keeps a fresh log key beside that explicit
- * value (a caller's value is never admitted as the log key), so the write keeps
- * its version and still takes a key no other local writer holds.
+ * On Harper 5.4.6's local RocksDB write path two mechanisms carry it, by
+ * function name: `DatabaseTransaction.save()` stores a write at an explicit
+ * `this.timestamp` instead of minting one, and `originClosedFloor`'s
+ * `reserve()` keeps a fresh log key beside that value, so the write keeps its
+ * version and takes its own log key.
  *
  * The window that stays open: a writer that started earlier, keeps its older
  * version and commits after our last check can still be overwritten, including
@@ -126,10 +125,10 @@ export class StartTimeRefused extends Error {
  * changed here.
  *
  * Throws {@link StartTimeRefused} when the context has no transaction with
- * `getReadTxn`, when the read time is not a positive finite number (Harper
- * ignores 0 or NaN, which brings the defect back silently), when the
- * transaction already holds a staged write, and on a second call — a later
- * stamp has no effect once Harper has reserved a key.
+ * `getReadTxn`, and when the read time is not a positive finite number (Harper
+ * ignores 0 or NaN, which brings the defect back silently). It also refuses, as
+ * a precaution, a transaction that already holds a staged write, and a second
+ * call.
  */
 export function keepStartTime(c: any): number {
   const transaction = c?.transaction;

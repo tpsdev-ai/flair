@@ -590,8 +590,9 @@ async function pausedSweep(point: string, compete: () => Promise<void>): Promise
   return response.json();
 }
 
-/** The origin-closed timestamp floor advances about every 5 s; hold past one. */
-const FLOOR_ADVANCE_HOLD_MS = 11_000;
+/** Each sweep case here waits 11 seconds, to give Harper 5.4.6 an opportunity
+ *  to advance its timestamp floor. */
+const HOLD_MS = 11_000;
 
 /** What the version probe reads back from the store after the call: the
  *  version the row is stored at, and the value stored there. */
@@ -661,7 +662,7 @@ describe("OrgEventMaintenance interleavings", () => {
     }
   }, 45_000);
 
-  it("org-event-expiry-read held past a floor advance: the newer write survives and counts as skipped", async () => {
+  it("org-event-expiry-read held 11 s: the newer write survives and counts as skipped", async () => {
     const id = `expiry-held-${randomUUID()}`;
     await plantEvent(id, { kind: "status", expiresAt: "2001-01-01T00:00:00.000Z" });
     let newer: any;
@@ -673,7 +674,7 @@ describe("OrgEventMaintenance interleavings", () => {
           createdAt: before.createdAt, expiresAt: before.expiresAt,
         }] });
         newer = await readEvent(id);
-        await new Promise((resolve) => setTimeout(resolve, FLOOR_ADVANCE_HOLD_MS));
+        await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
       });
       expect(await readEvent(id)).toEqual(newer);
       expect(newer.summary).toBe("held newer");

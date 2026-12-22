@@ -483,16 +483,33 @@ describe("writeBackCommittedRow — verifyAlso and pauseAfterStage (flair#2478)"
     expect(commits).toHaveLength(1);
   });
 
-  test("pauseAfterStage runs after the write is staged and before the confirmation", async () => {
+  test("runs the six pauses in order, handing the four inside the transaction the attempt's start time", async () => {
     const { table, writes } = stagedTable([{ id: "m1", content: "a" }]);
     const order: string[] = [];
+    const calls: Record<string, unknown[]> = {};
+    const record = (name: string, at?: () => string) => (...args: unknown[]): undefined => {
+      order.push(at ? `${name}:${at()}` : name);
+      calls[name] = args;
+    };
     await writeBackCommittedRow(table, "m1", () => ({ idempotent: true, update: { vector: [1] } }), {
-      label: "after-stage",
-      pausePoint: () => { order.push(`pausePoint:${writes.length}`); return undefined; },
-      pauseAfterStage: () => { order.push(`pauseAfterStage:${writes.length}`); return undefined; },
-      confirmPoint: () => { order.push("confirmPoint"); return undefined; },
+      label: "pause-order",
+      pausePre: record("pausePre"),
+      pausePoint: record("pausePoint", () => String(writes.length)),
+      pauseAfterStage: record("pauseAfterStage", () => String(writes.length)),
+      confirmPoint: record("confirmPoint"),
+      pauseBeforeCommit: record("pauseBeforeCommit"),
+      pauseBeforeVerify: record("pauseBeforeVerify"),
     });
-    expect(order).toEqual(["pausePoint:0", "pauseAfterStage:1", "confirmPoint"]);
+    expect(order).toEqual([
+      "pausePre", "pausePoint:0", "pauseAfterStage:1", "confirmPoint", "pauseBeforeCommit", "pauseBeforeVerify",
+    ]);
+    const start = { start: 1_700_000_000_000 };
+    for (const name of ["pausePoint", "pauseAfterStage", "confirmPoint", "pauseBeforeCommit"]) {
+      expect(calls[name], `${name} was given the attempt's start time`).toEqual([start]);
+    }
+    for (const name of ["pausePre", "pauseBeforeVerify"]) {
+      expect(calls[name], `${name} takes no argument`).toEqual([]);
+    }
   });
 });
 

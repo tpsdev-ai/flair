@@ -79,11 +79,42 @@ async function putRow(harper: HarperInstance, row: Record<string, unknown>): Pro
   const res = await adminOp(harper, { operation: "put", database: "flair", table: "Memory", records: [row] });
   return res.status;
 }
-/** The start time a paused attempt was given, as the pause recorded it. */
-function pausedStart(point: string): number {
-  const payload = JSON.parse(readFileSync(join(pauseDir, `paused.${point}`), "utf8"));
-  expect(typeof payload.start, `paused.${point} carried no start time`).toBe("number");
-  return payload.start;
+/** The start time a paused attempt was given, as the pause recorded it. The
+ *  marker file exists before its content is written, so poll until it parses. */
+async function pausedStart(point: string, timeoutMs = 20_000): Promise<number> {
+  const path = join(pauseDir, `paused.${point}`);
+  const deadline = Date.now() + timeoutMs;
+  let seen = "nothing";
+  while (Date.now() < deadline) {
+    try {
+      const payload = JSON.parse(readFileSync(path, "utf8"));
+      if (typeof payload?.start === "number") return payload.start;
+      seen = JSON.stringify(payload);
+    } catch (err) {
+      seen = String(err);
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`paused.${point} never carried a start time within ${timeoutMs} ms (last read: ${seen})`);
+}
+
+/** The settled outcome lines one write-back wrote, once `expected` of them are
+ *  in the attempt log: the outcome line can land after the row is visible. */
+async function settledAttempts(prefix: string, expected: number, timeoutMs: number): Promise<string[]> {
+  const path = join(pauseDir, "attempts.write-back");
+  const deadline = Date.now() + timeoutMs;
+  let lines: string[] = [];
+  while (Date.now() < deadline) {
+    try {
+      lines = readFileSync(path, "utf8").split("\n")
+        .filter((line) => line.startsWith(prefix) && line.split("\t").length === 4);
+    } catch {
+      lines = [];
+    }
+    if (lines.length >= expected) return lines;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return lines;
 }
 /** What the version probe (test/fixtures/write-back-app/WriteBackVersionProbe.js)
  *  reads back from the store after the call. */
@@ -576,29 +607,28 @@ describe("flair#2653 — usage contributions across agents (real Harper)", () =>
   }, 60_000);
 });
 
-describe("flair#3491 — a write-back held past a timestamp-floor advance (real Harper)", () => {
-  // Harper 5.4.x can give a transaction a fresh version once its timestamp floor
-  // has passed the read handle's time; the elapsed time alone does not prove that
-  // it did, so these cases hold past a floor advance and compare versions. The
-  // floor advances about every 5 s.
-  const FLOOR_ADVANCE_HOLD_MS = 11_000;
+describe("flair#3491 — a write-back held 11 s (real Harper)", () => {
+  // Each case waits 11 seconds, to give Harper 5.4.6 an opportunity to advance
+  // its timestamp floor. Only the uncontended case and the retry compare the
+  // stored version with the attempt's start time.
+  const HOLD_MS = 11_000;
 
-  it("lands at the start time its read was given, not one minted after the floor advanced", async () => {
+  it("lands at the start time its read was given after an 11 s hold", async () => {
     const id = "wbc-keep-start";
     await insertRow(harper, { id, agentId: reflectAgent.id, content: "keep start", contentHash: id, instanceToken: randomUUID(), usageCount: 0 });
     const { response, paused, released } = await withPaused("usage-count-commit",
       () => authSend(harper, reflectAgent, "POST", "/RecordUsage", { memoryIds: [id] }),
-      () => new Promise<void>((resolve) => setTimeout(resolve, FLOOR_ADVANCE_HOLD_MS)));
+      () => new Promise<void>((resolve) => setTimeout(resolve, HOLD_MS)));
     expect(paused).toBe(true);
     expect(released).toBe("go");
-    const start = pausedStart("usage-count-commit");
+    const start = await pausedStart("usage-count-commit");
     expect(response.status, (await response.clone().text()).slice(0, 300)).toBe(200);
     expect(await response.json()).toEqual({ recorded: true });
     expect((await readRow(harper, id))?.usageCount).toBe(1);
     expect(await storedVersion(harper, "Memory", id), "the stored version is the start time the read was given").toBe(start);
   }, 90_000);
 
-  it("keeps a newer committed write when its own commit is held past the floor advance", async () => {
+  it("keeps a newer committed write when its own commit is held 11 s", async () => {
     const id = "wbc-keep-start-contended";
     await insertRow(harper, { id, agentId: reflectAgent.id, content: "keep start contended", contentHash: id, instanceToken: randomUUID(), usageCount: 3 });
     const attemptLog = join(pauseDir, "attempts.write-back");
@@ -607,7 +637,7 @@ describe("flair#3491 — a write-back held past a timestamp-floor advance (real 
       async () => {
         const marker = randomUUID();
         expect(await updateRow(harper, { id, usageCount: 9, writeBackWriteId: marker })).toBe(200);
-        await new Promise((resolve) => setTimeout(resolve, FLOOR_ADVANCE_HOLD_MS));
+        await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
         return marker;
       });
     expect(paused).toBe(true);
@@ -669,21 +699,21 @@ describe("flair#3491 — a write-back held past a timestamp-floor advance (real 
     writeFileSync(marker("arm"), "");
     const pending = authSend(harper, reflectAgent, "PATCH", `/Memory/${id}`, { subject: "retry start subject" });
     expect(await waitFor(marker("paused"), 20_000), "the first attempt was not paused at its commit gap").toBe(true);
-    const firstStart = pausedStart(point);
+    const firstStart = await pausedStart(point);
     const newer = `retry start newer ${randomUUID()}`;
     const current = await readRow(harper, id);
     expect(await putRow(harper, { ...current, subject: newer }), "the competing full write").toBe(200);
     const competingVersion = await storedVersion(harper, "Memory", id);
     expect(competingVersion, "the competing write is stored at a version").not.toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, FLOOR_ADVANCE_HOLD_MS));
-    // Re-arm the same point for the retry: this attempt's markers are removed (its
-    // open handles keep them alive for it) and the point armed again. This attempt
-    // ends at its pause limit; the retry then takes the armed point.
+    await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
+    // The first attempt times out at its pause limit; it keeps only its `paused`
+    // and `released` descriptors open, so removing the three markers and arming
+    // the point again gives the point to the retry.
     for (const name of ["claimed", "paused", "released"]) rmSync(marker(name), { force: true });
     writeFileSync(marker("arm"), "");
     expect(await waitFor(marker("paused"), 40_000), "the retry was not paused at the same point").toBe(true);
-    const retryStart = pausedStart(point);
-    await new Promise((resolve) => setTimeout(resolve, FLOOR_ADVANCE_HOLD_MS));
+    const retryStart = await pausedStart(point);
+    await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
     writeFileSync(marker("go"), "");
     const response = await pending;
     expect(response.status, (await response.clone().text()).slice(0, 300)).toBeLessThan(300);
@@ -696,8 +726,7 @@ describe("flair#3491 — a write-back held past a timestamp-floor advance (real 
     expect(stored, "the retry stored a version").not.toBeNull();
     expect(stored as number, "the stored version is the start time the retry was given").toBe(retryStart);
     expect(stored as number, "the stored version is later than the competing write's").toBeGreaterThan(competingVersion as number);
-    const settled = readFileSync(join(pauseDir, "attempts.write-back"), "utf8").split("\n")
-      .filter((line) => line.startsWith(`backfillEmbedding\t${id}\t`) && line.split("\t").length === 4);
+    const settled = await settledAttempts(`backfillEmbedding\t${id}\t`, 2, 30_000);
     expect(settled).toEqual([
       `backfillEmbedding\t${id}\t1\tunconfirmed`,
       `backfillEmbedding\t${id}\t2\tapplied`,
