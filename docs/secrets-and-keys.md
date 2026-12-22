@@ -11,7 +11,7 @@ For each registered agent, Flair stores:
 
 Agents sign requests to Flair with this key. The server verifies signatures against the registered public key. The signed payload is `<agentId>:<timestamp>:<nonce>:<METHOD>:<path+query>` with a 30-second replay window and nonce dedup — replays inside that window are rejected.
 
-Lose the key file and the agent is locked out (`flair agent rotate-key <id>` to issue a new pair).
+Lose the key file and the agent is locked out (`flair agent rotate-key <id>` to issue a new pair). A rotation writes the new public key through the instance's `AgentAdminMutation` command, so the instance must run a server that has it; against an older server the command stops with an upgrade message before it generates, backs up or stages a key.
 
 ## Flair admin password (Harper instance)
 - Fresh local `flair init` writes the supplied or generated admin password to `~/.flair/admin-pass` (mode `0o600`).

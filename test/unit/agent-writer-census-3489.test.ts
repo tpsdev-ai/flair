@@ -157,12 +157,12 @@ const TABLE: Row[] = [
   { file: "src/commands/agent.ts", kind: "creation-client", sites: 2, label: "agent add's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/init.ts", kind: "creation-client", sites: 4, label: "local and remote init's bootstrap prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/import.ts", kind: "creation-client", sites: 2, label: "import's prepare and insert", status: "converted-slice-2b-i" },
-  { file: "src/lib/agent-creation.ts", kind: "admin-mutation-client", sites: 3, label: "the creation calls: prepare, insertAgent, addPrincipal", status: "converted-slice-2b-i" },
+  { file: "src/lib/agent-creation.ts", kind: "admin-mutation-client", sites: 4, label: "the creation calls: prepare, insertAgent, addPrincipal, rotateKey", status: "converted-slice-2b-i" },
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-create", sites: 1, label: "the insert commands' one staged create", status: "converted-slice-2b-i" },
   { file: "src/commands/principal.ts", kind: "ops-update", sites: 1, label: "disable's operations fallback (deliberate compatibility exception: no Agent write lock)", status: "converted-slice-2a" },
   { file: "src/commands/principal.ts", kind: "admin-mutation-client", sites: 3, label: "the three principal command call sites: status and promote write, recheck reads only", status: "converted-slice-2a" },
-  { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 2, label: "2a status/promotion and 2b-i principal write-back", status: "converted-slice-2a" },
-  { file: "src/commands/agent.ts", kind: "ops-update", sites: 1, label: "key rotation update", status: "pending-slice-2" },
+  { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 3, label: "2a status/promotion, 2b-i principal write-back and 2b-ii rotation", status: "converted-slice-2a" },
+  { file: "src/commands/agent.ts", kind: "ops-update", sites: 0, label: "key rotation update (now the rotateKey command)", status: "converted-slice-2b-ii" },
   { file: "src/commands/agent.ts", kind: "ops-delete", sites: 1, label: "removal delete", status: "pending-slice-2" },
   { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 1, label: "grant insert", status: "pending-slice-2" },
   { file: "src/commands/mcp.ts", kind: "ops-delete", sites: 1, label: "grant delete", status: "pending-slice-2" },
@@ -195,6 +195,9 @@ const CONVERTED_SLICE_2B_I = [
   "src/commands/import.ts\u0000creation-client",
 ];
 
+/** The (file, kind) keys slice 2b-ii converts. */
+const CONVERTED_SLICE_2B_II = ["src/commands/agent.ts\u0000ops-update"];
+
 /** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
 const PENDING_2A_CLI: string[] = [];
 
@@ -210,6 +213,9 @@ function censusClassificationProblems(table: Row[]): string[] {
   }
   if (JSON.stringify(keyed("converted-slice-2b-i")) !== JSON.stringify([...CONVERTED_SLICE_2B_I].sort())) {
     problems.push(`converted 2b-i set is ${JSON.stringify(keyed("converted-slice-2b-i"))}`);
+  }
+  if (JSON.stringify(keyed("converted-slice-2b-ii")) !== JSON.stringify([...CONVERTED_SLICE_2B_II].sort())) {
+    problems.push(`converted 2b-ii set is ${JSON.stringify(keyed("converted-slice-2b-ii"))}`);
   }
   return problems;
 }
@@ -230,7 +236,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i)$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i|converted-slice-2b-ii)$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);

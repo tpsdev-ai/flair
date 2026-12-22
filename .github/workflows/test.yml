@@ -1039,8 +1039,8 @@ jobs:
             exit 1
           fi
 
-  # flair#3489 slices 1 and 2b-i — the Agent write lock integration file and the
-  # admin-mutation creation file run on both Harper versions. The tests install
+  # flair#3489 slices 1, 2b-i and 2b-ii — the Agent write lock integration file
+  # and the admin-mutation creation file run on both Harper versions. The tests install
   # neither version: this job installs harper@<matrix> with `sfw npm install`
   # into its own prefix and points the lifecycle helper at it
   # (`FLAIR_TEST_HARPER_BIN_DIR`, `FLAIR_TEST_EXPECT_HARPER_VERSION`). The run
@@ -1106,7 +1106,13 @@ jobs:
             "two calls on the same id exclude each other" \
             "two different ids do not exclude each other" \
             "a registration held at its transaction pause point excludes the helper on its id and not on another" \
-            "the component runs this lane's harper through its own link; the checkout's harper is unchanged"
+            "the component runs this lane's harper through its own link; the checkout's harper is unchanged" \
+            "a held id refuses the rotation with agent_busy and writes nothing" \
+            "a status change then a rotation of the same id: B is not admitted during the hold and both writes survive" \
+            "a rotation then a status change of the same id: B is not admitted during the hold and both writes survive" \
+            "a wrong expectedVersion answers 409 and leaves the row unchanged" \
+            "a rotation whose prepare found no row answers 404 agent_not_found" \
+            "negative control: with acquisition disabled, B is admitted during A's hold in both orders"
           node scripts/ci/check-agent-write-lane.mjs report "$creation_report" \
             "an empty instance answers bootstrap for agentAdd and no mode for addPrincipal" \
             "a deactivated row is still a roster row: bootstrap refuses, agentAdd answers ordinary" \
