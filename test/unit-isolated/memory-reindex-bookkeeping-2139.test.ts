@@ -407,6 +407,14 @@ describe("_reindex bookkeeping", () => {
     expect(memoryStore.get("pm")).toMatchObject(row);
   });
 
+  test("a stored empty vector with a null model accepts either field alone", async () => {
+    for (const field of ["embedding", "embeddingModel"] as const) {
+      memoryStore.set("pm", { ...structuredClone(stored), embedding: [], embeddingModel: null });
+      expect(status(await reindex({ id: "pm", [field]: replacement[field] }))).toBe(200);
+      expect(memoryStore.get("pm")).toMatchObject({ ...stored, embedding: null, embeddingModel: null, [field]: replacement[field] });
+    }
+  });
+
   test("two nulls clear the pair", async () => {
     const cleared = { embedding: null, embeddingModel: null };
     expect(status(await reindex({ id: "pm", ...cleared }))).toBe(200);

@@ -1088,7 +1088,8 @@ export function buildReindexRow(
   }
   const hasEmbedding = Object.hasOwn(content, "embedding");
   const hasModel = Object.hasOwn(content, "embeddingModel");
-  if (hasEmbedding !== hasModel && (existing.embedding != null || existing.embeddingModel != null)) {
+  const storedVector = isEmptyEmbedding(existing.embedding) ? null : existing.embedding;
+  if (hasEmbedding !== hasModel && (storedVector != null || existing.embeddingModel != null)) {
     const field = hasEmbedding ? "embedding" : "embeddingModel";
     const partner = hasEmbedding ? "embeddingModel" : "embedding";
     const normalized = (value: unknown) => hasEmbedding && isEmptyEmbedding(value) ? null : value;
