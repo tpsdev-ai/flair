@@ -115,4 +115,52 @@ describe("flair principal link / unlink / links pre-flight (flair#2115)", () => 
       expect(out.stdout).toBe("");
     }, 25_000);
   }
+
+  // A badly written target is refused by the shared form check, before the admin
+  // password is read and before any call — on every mapping command.
+  const BAD_TARGETS: Array<[string, string]> = [
+    ["https://https://flair.example:19926", "a stacked https scheme"],
+    ["http://http://flair.example:19926", "a stacked http scheme"],
+    ["https://https", "a hostname of https"],
+    ["https://http.:19926", "a hostname of http with a trailing dot"],
+    ["https://flair.example/?next=https://other.example/", "a second :// in the query"],
+    ["https:/flair.example", "a broken scheme delimiter"],
+    ["https:flair.example", "a missing :// delimiter"],
+  ];
+
+  const MAPPING_COMMANDS: Array<[string, string[]]> = [
+    ["link", ["principal", "link", "alice", "--idp-subject", "octocat"]],
+    ["unlink", ["principal", "unlink", "alice", "--idp-subject", "octocat"]],
+    ["links", ["principal", "links", "alice"]],
+  ];
+
+  for (const [instance, what] of BAD_TARGETS) {
+    for (const [command, argv] of MAPPING_COMMANDS) {
+      test(`refuses ${what} before any call (${command})`, async () => {
+        const out = await runCli([...argv, "--instance", instance, "--admin-pass", "pw-marker-3511"]);
+        expect(out.code).toBe(1);
+        expect(out.stdout).toBe("");
+        expect(out.stderr).toContain("Error: invalid --instance target.");
+        expect(out.stderr).not.toContain("pw-marker-3511");
+        expect(out.stderr).not.toMatch(/fetch failed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|HTTP \d/);
+      }, 25_000);
+    }
+  }
+
+  test("a badly written target is refused before the admin password is read", async () => {
+    const out = await runCli(["principal", "links", "alice", "--instance", "https://https"]);
+    expect(out.code).toBe(1);
+    expect(out.stdout).toBe("");
+    expect(out.stderr).toContain("Error: invalid --instance target.");
+    expect(out.stderr).not.toContain("--admin-pass <pass> is required");
+  }, 25_000);
+
+  test("a cleanly formed target is still judged by the old rules", async () => {
+    const rfc1918 = await runCli(["principal", "links", "alice", "--instance", "https://10.0.0.1", "--admin-pass", "pw"]);
+    expect(rfc1918.code).toBe(1);
+    expect(rfc1918.stderr).toContain("--instance must be an HTTPS URL whose host is not");
+    const noPass = await runCli(["principal", "link", "alice", "--idp-subject", "octocat", "--instance", UNREACHABLE]);
+    expect(noPass.code).toBe(1);
+    expect(noPass.stderr).toContain("--admin-pass <pass> is required for a REMOTE target");
+  }, 25_000);
 });
