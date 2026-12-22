@@ -211,10 +211,6 @@ export class MemoryArchive extends Resource {
         // returns 404.
         const merged = await rereadAndMerge(id, lockedTransactionContext(tx), persistedBasis, archived, auth.agentId);
         if (merged instanceof Response) return merged;
-        // Test-only: the read this transaction's write is built from has run and
-        // no write is staged yet (flair#3524).
-        const beforeStage = txnPausePoint("memory-archive-read");
-        if (beforeStage) await beforeStage;
         // Memory.put()'s write body, joined to this transaction: its ownership
         // gate (stampAttribution) applies, so a non-admin caller cannot flip
         // another agent's memory (403).

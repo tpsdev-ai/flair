@@ -228,10 +228,6 @@ export class MemoryPurge extends Resource {
         for (const id of targets.keys()) {
           const stored = await memory.get(id, c);
           if (!stored) throw new MissingTarget([id]);
-          // Test-only: the read that decides the delete has run and the delete
-          // is not staged yet (flair#3524).
-          const beforeDelete = txnPausePoint("memory-purge-before-delete");
-          if (beforeDelete) await beforeDelete;
           await memory.delete(id, c);
           // Test-only: the row delete is staged and the transaction has not
           // committed. The lock is held.
@@ -287,10 +283,11 @@ export class MemoryPurge extends Resource {
     }
 
     // 4. Pointer rows of the rows step 2 found gone. A row stored again under
-    // the same id before this transaction keeps its pointer row. The
-    // transaction keeps the start time of its first read, so its pointer delete
-    // cannot land above a newer committed pointer write; a pointer row still
-    // stored after the commit is reported as left below.
+    // the same id before this transaction keeps its pointer row. The transaction
+    // keeps the start time of its first read, so its delete cannot land above a
+    // write with a later version. A pointer row confirmed still stored while its
+    // Memory is absent is reported in ids of memory_purge_pointer_cleanup_failed,
+    // unless unconfirmed history cleanup is reported first.
     let pointerError: string | null = null;
     if (removedIds.length > 0) {
       try {

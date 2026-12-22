@@ -359,6 +359,38 @@ describe("flair#2333 slice 3 — decision writes serialize within one Harper pro
     expect(await memoryUsageCount(memId)).toBe(1);
   }, 60_000);
 
+  it("a competing ledger insert survives a held usage claim without a count bump", async () => {
+    const agent = byId["agent-a"];
+    const memId = `held-claim-${randomUUID()}`;
+    await putMemory(agent, memId, { agentId: agent.id, content: "held usage claim memory, long enough for the gate.", visibility: "shared" });
+    const before = await searchById("Memory", memId);
+    expect(before).toHaveLength(1);
+    const competitor = {
+      id: `${agent.id}:${memId}`, agentId: agent.id, memoryId: memId,
+      createdAt: "2026-01-01T00:00:00.000Z", attribution: "competing claim",
+    };
+    let stored: any;
+    const { response, paused, released } = await withPaused(
+      "usage-contribution-claim",
+      () => recordUsage(agent, [memId]),
+      async () => {
+        await ops({ operation: "insert", database: "flair", table: "MemoryUsage", records: [competitor] });
+        const rows = await searchById("MemoryUsage", competitor.id);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject(competitor);
+        stored = rows[0];
+        await new Promise((resolve) => setTimeout(resolve, 11_000));
+      },
+    );
+    expect(paused).toBe(true);
+    expect(released).toBe("go");
+    expect(response.status).toBe(200);
+    expect(await searchById("MemoryUsage", competitor.id)).toEqual([stored]);
+    const after = await searchById("Memory", memId);
+    expect(after).toHaveLength(1);
+    expect(after[0].usageCount ?? 0).toBe(before[0].usageCount ?? 0);
+  }, 60_000);
+
   it("H7: within one Harper process, two concurrent RecordUsage calls for one (agent, memory) bump the count once", async () => {
     const memId = `race-mem-${randomUUID().slice(0, 8)}`;
     await putMemory(byId["agent-a"], memId, { agentId: "agent-a", content: "contended memory, long enough for the dedup gate.", durability: "standard", visibility: "shared" });

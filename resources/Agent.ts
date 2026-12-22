@@ -430,11 +430,6 @@ export class Agent extends (databases as any).flair.Agent {
       await applyOriginatorInstanceId(content, stored);
       applyFederationBookkeeping(content, stored);
 
-      // Test-only: inside this owned transaction, after the re-read and before
-      // the write it stages (flair#3524).
-      const commitPause = txnPausePoint("agent-put-commit");
-      if (commitPause) await commitPause;
-
       // The resource's write joins the owned transaction: Harper resolves an
       // instance write's transaction from its context at write time. A resource
       // bound to a URL target writes to that target. An in-process call on a

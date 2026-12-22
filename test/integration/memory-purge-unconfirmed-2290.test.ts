@@ -18,7 +18,8 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import {
@@ -30,6 +31,7 @@ import {
 
 let harper: HarperInstance;
 let component: FailingComponent;
+let pauseDir: string;
 
 const adminBasic = () => `Basic ${btoa(`${harper.admin.username}:${harper.admin.password}`)}`;
 const POINTER = { v: 1, host: "openclaw", kind: "run", id: "run-bbbbbbbb" };
@@ -80,7 +82,10 @@ async function purge(ids: string[]): Promise<{ status: number; body: any }> {
 beforeAll(async () => {
   if (process.env.HARPER_HTTP_URL) throw new Error("requires an isolated Harper; unset HARPER_HTTP_URL");
   component = componentWithConcurrentWrites();
-  harper = await startHarper({ cwd: component.dir });
+  pauseDir = mkdtempSync(join(tmpdir(), "purge-pointer-pause-"));
+  harper = await startHarper({ cwd: component.dir, serverEnv: {
+    FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir,
+  } });
   for (const url of [harper.httpURL, harper.opsURL]) {
     expect(["9925", "9926"], `${url} must be this test's own Harper`).not.toContain(new URL(url).port);
   }
@@ -89,9 +94,53 @@ beforeAll(async () => {
 afterAll(async () => {
   if (harper) await stopHarper(harper);
   if (component) component.cleanup();
+  if (pauseDir) rmSync(pauseDir, { recursive: true, force: true });
 }, HARPER_STOP_BUDGET_MS);
 
+async function waitFor(path: string): Promise<boolean> {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    if (existsSync(path)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
 describe("POST /MemoryPurge", () => {
+  it("a competing pointer write survives held step 4 and is reported in ids", async () => {
+    const id = `purge-held-pointer-${randomUUID()}`;
+    await seed(id, true);
+    const original = await rows("MemoryHostSource", "memoryId", id);
+    expect(original).toHaveLength(1);
+    const point = "memory-purge-pointer-staged";
+    const marker = (kind: string) => join(pauseDir, `${kind}.${point}`);
+    for (const kind of ["claimed", "paused", "released", "go"]) rmSync(marker(kind), { force: true });
+    writeFileSync(marker("arm"), "");
+    const pending = purge([id]);
+    const value = JSON.stringify({ ...POINTER, id: "run-competing" });
+    let stored: any;
+    let result: Awaited<ReturnType<typeof purge>>;
+    try {
+      expect(await waitFor(marker("paused"))).toBe(true);
+      await adminOp({ operation: "update", database: "flair", table: "MemoryHostSource",
+        records: [{ ...original[0], hostSource: value }],
+      });
+      const competing = await rows("MemoryHostSource", "memoryId", id);
+      expect(Array.isArray(competing)).toBe(true);
+      expect(competing).toHaveLength(1);
+      expect(competing[0].hostSource).toBe(value);
+      stored = competing[0];
+      await new Promise((resolve) => setTimeout(resolve, 11_000));
+    } finally {
+      writeFileSync(marker("go"), "");
+      result = await pending;
+    }
+    expect(readFileSync(marker("released"), "utf8")).toBe("go");
+    expect(result.status).toBe(500);
+    expect(result.body).toMatchObject({ error: "memory_purge_pointer_cleanup_failed", ids: [id] });
+    expect(await rows("MemoryHostSource", "memoryId", id)).toEqual([stored]);
+  }, 60_000);
+
   it("healthy purge confirms pointer cleanup after a contextless read pins the request snapshot", async () => {
     const id = `purge-pinned-pointer-snapshot-${Date.now()}`;
     await seed(id, true);

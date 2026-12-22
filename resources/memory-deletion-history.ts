@@ -4,7 +4,6 @@
  */
 import { randomUUID } from "node:crypto";
 import { databases } from "harper";
-import { txnPausePoint } from "./txn-pause-point.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 
 export const MEMORY_DELETION_HISTORY_TABLE = "MemoryDeletionHistory";
@@ -63,10 +62,6 @@ export async function removeMemoryDeletionRecords(ids: readonly string[], ctx?: 
   }
   await withOwnedTransaction(ctx, async (c) => {
     for (const id of ids) await table.delete(id, c);
-    // Test-only: the deletes are staged and the transaction has not committed
-    // (flair#3524).
-    const staged = txnPausePoint("deletion-history-delete-staged");
-    if (staged) await staged;
   });
   const stillStored: string[] = [];
   await withOwnedTransaction(ctx, async (c) => {
