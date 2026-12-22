@@ -582,7 +582,7 @@ describe("flair#3508 — a row last written on another node", () => {
     onTransaction(txn => { box.txn = txn; });
     return box;
   }
-  /** The next representable number above `n`: the pin only when a row from another node is at the maximum. */
+  /** The next representable number above `n`, used when any maximum-version row has a nonzero or missing node ID. */
   function nextAbove(n: number): number {
     const next = new Float64Array([n]);
     new BigUint64Array(next.buffer)[0]++;

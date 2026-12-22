@@ -603,6 +603,8 @@ async function pinMemoryDelete(c: any, snapshot: object, id: string, hasPointer:
     // nonzero or missing node ID, Flair uses the next representable timestamp.
     // If that timestamp is usable but exceeds the snapshot timestamp, Flair
     // refuses the deletion before staging with HTTP 409 delete_not_applied.
+    // The next timestamp is needed because Harper breaks an exact version tie by
+    // node name, so a row written on another node could win against its delete.
     const next = new Float64Array([pin]);
     new BigUint64Array(next.buffer)[0]++;
     pin = next[0];

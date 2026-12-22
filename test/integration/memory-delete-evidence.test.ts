@@ -407,7 +407,7 @@ describe("owner DELETE of a row written on another node (real Harper)", () => {
     expect(await historyRows(id), "the DELETE did not leave exactly one history record").toHaveLength(1);
   }, 120_000);
 
-  it("refuses a stored version seeded 60 seconds ahead, and leaves the row and its entry unchanged", async () => {
+  it("refuses a stored version seeded 60 seconds ahead, and leaves the row, its version, node ID and null-value status unchanged", async () => {
     const id = "foreign-clock-ahead";
     const seeded = await origin({ op: "seed", table: "Memory", name: "zzzz-node", skew: 60_000, row: originRow(id) });
     expect(seeded.entry, "the foreign seed did not store a row").not.toBeNull();
