@@ -527,6 +527,8 @@ describe("/mcp connector conformance — each tool honors its declared contract"
     const res = await tool("memory_store", { content, type: "decision", durability: "standard" });
     conform("memory_store", res, C("memory_store"));
     expect(has(res, "similarTo"), "a first store has no similarTo").toBe(false);
+    expect(has(res, "deduplicated"), "a first store carries no deduplicated").toBe(false);
+    expect(has(res, "matchedId"), "a first store carries no matchedId").toBe(false);
     // round-trip (Kern #3): the write actually landed and reads back.
     const back = await tool("memory_get", { id: res.id });
     expect(back?.content, "memory_store → memory_get round-trip").toBe(content);
@@ -548,8 +550,11 @@ describe("/mcp connector conformance — each tool honors its declared contract"
       expect(typeof answer.id, "every answer has a string id").toBe("string");
       expect(answer.id.length > 0, "every answer has a non-empty id").toBe(true);
       expect(earlier, "every answer has a new id").not.toContain(answer.id);
-      const namesAnId = typeof answer.similarTo === "string" && answer.similarTo.length > 0;
-      if (namesAnId || retries === 6) break;
+      expect(has(answer, "error"), "no answer is an error").toBe(false);
+      expect(has(answer, "deduplicated"), "no answer carries deduplicated").toBe(false);
+      expect(has(answer, "matchedId"), "no answer carries matchedId").toBe(false);
+      // Retry only when the field is absent: an empty one stops here and fails below.
+      if (has(answer, "similarTo") || retries === 6) break;
       earlier.push(answer.id);
       await new Promise((resolve) => setTimeout(resolve, 500));
       answer = await store();
@@ -557,8 +562,8 @@ describe("/mcp connector conformance — each tool honors its declared contract"
     expect(typeof answer.similarTo, "the similar write names a record").toBe("string");
     expect(answer.similarTo.length > 0, "the named record is a non-empty id").toBe(true);
     expect(earlier, "the answer names an earlier copy").toContain(answer.similarTo);
-    expect(has(answer, "deduplicated"), "the answer carries no deduplicated").toBe(false);
-    expect(has(answer, "matchedId"), "the answer carries no matchedId").toBe(false);
+    const backNamed = await tool("memory_get", { id: answer.similarTo });
+    expect(backNamed?.content, "the named row is readable").toBe(content);
     const backFirst = await tool("memory_get", { id: earlier[0] });
     const backLast = await tool("memory_get", { id: answer.id });
     expect(backFirst?.id, "the first row reads back by its id").toBe(earlier[0]);

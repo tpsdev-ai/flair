@@ -1327,7 +1327,7 @@ export const TOOLS: Record<string, ToolEntry> = bindNativeTools({
   memory_store: {
         impl: memoryStore,
     contract: {
-      summary: "Write echo { id, written:true, similarTo? } — the new id + confirmation; `similarTo` names a similar existing memory's id when the server reported one. No internal embedding fields; round-trips via memory_get. After a server-side redaction the echo also carries `redactedValues` and the stored `content` (with `summary`/`trigger` when written) from the write's own response; if that response returned no stored `content`, the echo omits those fields and sets `contentWithheld:true`.",
+      summary: "Write echo { id, written:true, similarTo? } — the new id + confirmation; `similarTo` is the matched memory's id, present when the server reported a match with a non-empty string id. No internal embedding fields; round-trips via memory_get. After a server-side redaction the echo also carries `redactedValues` and the stored `content` (with `summary`/`trigger` when written) from the write's own response; if that response returned no stored `content`, the echo omits those fields and sets `contentWithheld:true`.",
       requiredFields: ["id", "written"],
       fieldTypes: { id: "string", written: "boolean", similarTo: "string" },
       forbiddenFields: INTERNAL_MEMORY_FIELDS,

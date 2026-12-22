@@ -34,6 +34,10 @@ beforeEach(() => {
 describe("memory_store answer shape — native /mcp tool (flair#3475)", () => {
   const rows: Array<{ name: string; answer: Record<string, unknown>; similarTo?: string }> = [
     {
+      name: "an ordinary fresh write",
+      answer: { id: "mem-new", written: true, deduplicated: false },
+    },
+    {
       name: "deduplicated:false with an id",
       answer: { id: "mem-new", written: true, deduplicated: false, matchedId: "old" },
     },

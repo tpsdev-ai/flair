@@ -184,7 +184,7 @@ export const TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
   },
   {
     "name": "memory_store",
-    "description": "Save information to persistent memory. Use for lessons, decisions, preferences, facts. Attributed to your authenticated agent. Similarity never suppresses a write; when the server reports a similar memory, the answer names its id in similarTo. hostSource is the writer's unverified claim about an external source, stored with the writer's authenticated agent id; Flair does not verify it.",
+    "description": "Save information to persistent memory. Use for lessons, decisions, preferences, facts. Attributed to your authenticated agent. Similarity never suppresses a write; when the server reports a match with a non-empty string id, the answer returns that id in similarTo. hostSource is the writer's unverified claim about an external source, stored with the writer's authenticated agent id; Flair does not verify it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -259,7 +259,7 @@ export const TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
         "content"
       ]
     },
-    "outputShape": "Write echo { id, written:true, similarTo? } — the new id + confirmation; `similarTo` names a similar existing memory's id when the server reported one. No internal embedding fields; round-trips via memory_get. After a server-side redaction the echo also carries `redactedValues` and the stored `content` (with `summary`/`trigger` when written) from the write's own response; if that response returned no stored `content`, the echo omits those fields and sets `contentWithheld:true`.",
+    "outputShape": "Write echo { id, written:true, similarTo? } — the new id + confirmation; `similarTo` is the matched memory's id, present when the server reported a match with a non-empty string id. No internal embedding fields; round-trips via memory_get. After a server-side redaction the echo also carries `redactedValues` and the stored `content` (with `summary`/`trigger` when written) from the write's own response; if that response returned no stored `content`, the echo omits those fields and sets `contentWithheld:true`.",
     "stdioOmitProperties": [
       "hostSource",
       "hostSourceScope",

@@ -222,7 +222,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "memory_store",
     label: "Store Memory in Flair",
-    description: "Save information to persistent memory. Use for lessons, decisions, preferences, facts. Similarity never suppresses a write; when the server reports a similar memory, the answer names its id in similarTo.",
+    description: "Save information to persistent memory. Use for lessons, decisions, preferences, facts. Similarity never suppresses a write; when the server reports a match with a non-empty string id, the answer returns that id in similarTo.",
     promptSnippet: "Store memories for future recall.",
     promptGuidelines: [
       "Use memory_store to record important decisions, lessons learned, or preferences.",

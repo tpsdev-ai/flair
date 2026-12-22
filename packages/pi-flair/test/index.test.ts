@@ -284,6 +284,7 @@ describe("memory_store response shape — real extension (flair#1384)", () => {
   });
 
   const rows: Array<{ name: string; answer: Record<string, unknown>; similarTo?: string }> = [
+    { name: "an ordinary fresh write", answer: { id: "pi-test-new-1", written: true, deduplicated: false } },
     { name: "deduplicated:false with an id", answer: { id: "pi-test-new-1", written: true, deduplicated: false, matchedId: "pi-test-existing-1" } },
     { name: 'deduplicated as the string "true"', answer: { id: "pi-test-new-1", written: true, deduplicated: "true", matchedId: "pi-test-existing-1" } },
     { name: "matchedId as a number", answer: { id: "pi-test-new-1", written: true, deduplicated: true, matchedId: 7 } },
@@ -306,6 +307,16 @@ describe("memory_store response shape — real extension (flair#1384)", () => {
       else expect(result.content[0].text).toContain(`similar to existing memory (id: ${row.similarTo}) — both are kept`);
     });
   }
+
+  test("a redacted match names the record; a redacted match without an id does not", async () => {
+    const redacted = { id: "pi-test-new-1", written: true, deduplicated: true, redactedValues: 1, stored: { content: "a [redacted] note" } };
+    const matched = await executeMemoryStore({ ...redacted, matchedId: "pi-test-existing-1" }, { content: "a note" });
+    expect(matched.details).toEqual({ id: "pi-test-new-1", written: true, redactedValues: 1, similarTo: "pi-test-existing-1" });
+    expect(matched.content[0].text).toContain("similar to existing memory (id: pi-test-existing-1) — both are kept");
+    const unnamed = await executeMemoryStore(redacted, { content: "a note" });
+    expect(unnamed.details).toEqual({ id: "pi-test-new-1", written: true, redactedValues: 1 });
+    expect(unnamed.content[0].text).not.toContain("similar to existing memory");
+  });
 
   test("an authority-guard refusal from the write is returned as field_refused with isError (flair#3397)", async () => {
     const body = '{"error":"forbidden: promotionStatus is set by the promotion workflow"}';

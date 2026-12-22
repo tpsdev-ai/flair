@@ -3627,7 +3627,7 @@ describe("flair#2537 — memory_store replies report the STORED (redacted) conte
   });
 
   test("a redacted near-duplicate names the match and previews the stored text, not the input", async () => {
-    const { res } = await storeWith(
+    const { res, calls } = await storeWith(
       (call) => ({ id: (call.body as any)?.id, written: true, deduplicated: true, matchedId: "A-older", redactedValues: 1, stored: { content: STORED } }),
       ORIGINAL,
     );
@@ -3636,6 +3636,21 @@ describe("flair#2537 — memory_store replies report the STORED (redacted) conte
       [`Memory stored (id: ${id}) — similar to existing memory id=A-older`, `Preview: ${STORED}`, "Redacted 1 credential-shaped value(s) before storing."].join("\n"),
     );
     expect(res.content[0].text).not.toContain(TOKEN);
+    const put = calls.find((c) => c.method === "PUT" && /\/Memory\//.test(c.url))!;
+    expect(id).toBe((put.body as any).id);
+    expect(res.details).toEqual({ written: true, id, supersedeClosed: false, errors: [], redactedValues: 1, similarTo: "A-older" });
+  });
+
+  test("a redacted match without an id names no record", async () => {
+    const { res } = await storeWith(
+      (call) => ({ id: (call.body as any)?.id, written: true, deduplicated: true, redactedValues: 1, stored: { content: STORED } }),
+      ORIGINAL,
+    );
+    const id = res.details.id;
+    expect(res.content[0].text).toBe(
+      [`Memory stored (id: ${id})`, `Preview: ${STORED}`, "Redacted 1 credential-shaped value(s) before storing."].join("\n"),
+    );
+    expect(res.details).toEqual({ written: true, id, supersedeClosed: false, errors: [], redactedValues: 1 });
   });
 
   test("a count without stored text shows no preview, states the count and sets contentWithheld", async () => {
@@ -3691,6 +3706,7 @@ describe("flair#3475 — memory_store's answer says what happened", () => {
   }
 
   const rows: Array<{ name: string; answer: Record<string, unknown>; similarTo?: string }> = [
+    { name: "an ordinary fresh write", answer: { id: "mem-abc", written: true, deduplicated: false } },
     { name: "deduplicated:false with an id", answer: { id: "mem-abc", written: true, deduplicated: false, matchedId: "old" } },
     { name: 'deduplicated as the string "true"', answer: { id: "mem-abc", written: true, deduplicated: "true", matchedId: "old" } },
     { name: "matchedId as a number", answer: { id: "mem-abc", written: true, deduplicated: true, matchedId: 7 } },

@@ -47,6 +47,7 @@ import { TOOLS, TOOL_NAME_OVERRIDES, mcpToolName } from "../../resources/mcp-too
 import {
   NATIVE_TOOL_DESCRIPTORS,
   STDIO_TOOL_DESCRIPTORS,
+  toStdioMcpToolDef,
   descriptorNames,
   toMcpToolDef,
 } from "../../packages/flair-tool-descriptors/src/index.ts";
@@ -260,12 +261,16 @@ describe("MCP surface tripwire — derived set == descriptor set (flair#1580)", 
 });
 
 /**
- * flair#3475 — memory_store's declared answer: the contract and both
- * descriptors (plus pi-flair's own registration) name a similar record in
- * `similarTo`, and the old REST-only fields are not declared.
+ * flair#3475 — memory_store's declaration. The native contract types
+ * `similarTo` as an optional string and does not declare `deduplicated` or
+ * `matchedId`. The description each surface registers (native, stdio, pi)
+ * states when the answer carries `similarTo`.
  */
 describe("memory_store declaration — similarTo (flair#3475)", () => {
-  it("declares similarTo as an optional string on every surface, never the old fields", async () => {
+  const CONDITION =
+    "Similarity never suppresses a write; when the server reports a match with a non-empty string id, the answer returns that id in similarTo.";
+
+  it("the native contract types similarTo as an optional string; each registered description states its condition", async () => {
     const { default: registerPiFlair } = await import("../../packages/pi-flair/src/index.ts");
     const contract = TOOLS.memory_store.contract;
     expect(contract.fieldTypes?.similarTo).toBe("string");
@@ -276,9 +281,11 @@ describe("memory_store declaration — similarTo (flair#3475)", () => {
     for (const list of [NATIVE_TOOL_DESCRIPTORS, STDIO_TOOL_DESCRIPTORS]) {
       const descriptor = list.find((d) => d.name === "memory_store");
       expect(descriptor, "memory_store is on the surface").toBeDefined();
-      expect(descriptor!.description).toContain("similarTo");
       expect(descriptor!.outputShape).toContain("similarTo");
     }
+    expect(TOOLS.memory_store.def.description).toContain(CONDITION);
+    const stdio = STDIO_TOOL_DESCRIPTORS.find((d) => d.name === "memory_store")!;
+    expect(toStdioMcpToolDef(stdio).description).toContain(CONDITION);
 
     const tools = new Map<string, any>();
     const previousAgentId = process.env.FLAIR_AGENT_ID;
@@ -294,6 +301,6 @@ describe("memory_store declaration — similarTo (flair#3475)", () => {
       if (previousAgentId === undefined) delete process.env.FLAIR_AGENT_ID;
       else process.env.FLAIR_AGENT_ID = previousAgentId;
     }
-    expect(tools.get("memory_store")?.description).toContain("similarTo");
+    expect(tools.get("memory_store")?.description).toContain(CONDITION);
   });
 });

@@ -43,7 +43,7 @@ A bare `memory_store` often lands **private** because the default durability is 
 
 1. Draft one concise `content` string. Prefer the user's wording over a paraphrase when they said "remember this".
 2. Call `memory_store` with `type`, `durability`, optional `tags`, and `visibility` when sharing matters.
-3. Read the result. If it carries `similarTo`, a similar memory with that id exists and both rows were kept — offer `memory_update` on that id instead of leaving a duplicate. Use the update skill.
+3. Read the result. If it carries `similarTo`, the server matched an existing memory with that id, and both rows were kept. Tell the user. If they want one record, compare both ids, ask which one to keep, correct that one with the update skill if needed, and remove the other with the forget skill. Updating one row does not remove the other.
 4. Confirm to the user with the new `id` and a short preview (not the full blob).
 
 ## Do not

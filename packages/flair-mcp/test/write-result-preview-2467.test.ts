@@ -295,6 +295,7 @@ describe("flair#3475 — memory_store's answer says what happened", () => {
     STDIO_TOOL_HANDLERS.memory_store({ content: "a note", tags: [] }, ctxWith({ write: async () => result }) as any);
 
   const rows: Array<{ name: string; answer: Record<string, unknown>; similarTo?: string }> = [
+    { name: "an ordinary fresh write", answer: { id: "mem-2", written: true, deduplicated: false } },
     { name: "deduplicated:false with an id", answer: { id: "mem-2", written: true, deduplicated: false, matchedId: "old" } },
     { name: 'deduplicated as the string "true"', answer: { id: "mem-2", written: true, deduplicated: "true", matchedId: "old" } },
     { name: "matchedId as a number", answer: { id: "mem-2", written: true, deduplicated: true, matchedId: 7 } },
@@ -316,4 +317,14 @@ describe("flair#3475 — memory_store's answer says what happened", () => {
       else expect(res.content[0].text).toContain(`similar to existing memory id=${row.similarTo} — both are kept`);
     });
   }
+
+  test("a redacted match names the record; a redacted match without an id does not", async () => {
+    const redacted = { id: "mem-2", written: true, deduplicated: true, redactedValues: 1, content: STORED };
+    const matched: any = await store({ ...redacted, matchedId: "old" });
+    expect(matched.structuredContent).toEqual({ id: "mem-2", written: true, redactedValues: 1, similarTo: "old" });
+    expect(matched.content[0].text).toContain("similar to existing memory id=old — both are kept");
+    const unnamed: any = await store(redacted);
+    expect(unnamed.structuredContent).toEqual({ id: "mem-2", written: true, redactedValues: 1 });
+    expect(unnamed.content[0].text).not.toContain("similar to existing memory");
+  });
 });
