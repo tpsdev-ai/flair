@@ -2,10 +2,11 @@
  * OrgEventMaintenance.ts — Maintenance worker for expired OrgEvents.
  *
  * POST /OrgEventMaintenance/ — attempts expired ordinary deletions.
- * Counts staged deletes with confirmed committed absence as `deleted`; reports
- * a selection that is no longer eligible as `skipped`; an error for one row as
- * `failed` (a failed scan ends the request); and an expired row that is still
- * eligible in the re-read and is stored above the start time as `ahead`.
+ * Counts staged deletes with confirmed committed absence as `deleted`; counts
+ * a selection that is no longer eligible, and a staged delete whose absence is
+ * not confirmed, as `skipped`; an error for one row as `failed` (a failed scan
+ * ends the request); and an expired row that is still eligible in the re-read
+ * and is stored above the start time as `ahead`.
  * Auth: admin only.
  */
 
