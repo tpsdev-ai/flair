@@ -30,7 +30,10 @@ const CASES: Array<[target: string, fault: InstanceTargetFault | null, mappingRe
   ["ftp://http.:bad", null, false],
   ["https://?", null, false],
   ["https://:443", null, false],
+  // Without :// the admin check reads the value as https and sees the hostname ftp.
+  // The mapping check parses it as given and sees flair.example or https.
   ["ftp:/flair.example", null, false],
+  ["ftp:/https", null, true],
   // URL drops leading control characters; three of them move the first :// into the rest.
   ["\u0001\u0001https://flair.example", null, false],
   ["\u0001\u0001\u0001https://flair.example", "scheme-host", true],

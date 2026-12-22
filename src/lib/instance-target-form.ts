@@ -25,14 +25,6 @@ function withScheme(input: string): string {
   return input.includes("://") ? input : `https://${input}`;
 }
 
-function parseTarget(input: string): URL | null {
-  try {
-    return new URL(withScheme(input));
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The form check of `flair principal enable`, `disable` and `recheck`. After
  * trimming, in this order:
@@ -48,7 +40,7 @@ export function instanceTargetFault(raw: string): InstanceTargetFault | null {
   if (/[\t\r\n]/.test(input) || (/^https?[:/\\]/i.test(input) && !/^https?:\/\/[^/\\\s]/i.test(input))) {
     return "delimiter";
   }
-  const target = parseTarget(input);
+  const target = URL.parse(withScheme(input));
   if (!target || !["http:", "https:"].includes(target.protocol) || !target.hostname) return null;
   // The offset counts from the start of the text. URL drops leading control
   // characters; with three or more of them the first :// is in the rest too.
@@ -59,14 +51,16 @@ export function instanceTargetFault(raw: string): InstanceTargetFault | null {
 /**
  * The form check of `flair principal link`, `unlink` and `links`: every fault above.
  * Also refused: a second :// in a value that does not parse or has another scheme,
- * and a hostname http or https under another scheme. A value that does not parse has
- * no hostname to check, so `https://https:bad` is left to the caller.
+ * and a hostname http or https under another scheme. That scheme needs no ://
+ * (`ftp:/https`), so the value is parsed as given, as the caller parses it. A value
+ * that does not parse has no hostname to check: `https://https:bad` is left to the
+ * caller.
  */
 export function isMalformedMappingTarget(raw: string): boolean {
   const input = raw.trim();
   return (
     instanceTargetFault(input) !== null ||
     input.split("://").length > 2 ||
-    isSchemeName(parseTarget(input)?.hostname ?? "")
+    isSchemeName(URL.parse(input)?.hostname ?? "")
   );
 }

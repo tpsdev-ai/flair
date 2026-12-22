@@ -130,6 +130,7 @@ describe("flair principal link / unlink / links pre-flight (flair#2115)", () => 
     ["https://https..", "a hostname of https with two trailing dots"],
     ["ftp://https", "a hostname of https under another scheme"],
     ["ftp://http.", "a hostname of http with a trailing dot under another scheme"],
+    ["ftp:/https", "a hostname of https after one slash under another scheme"],
     ["https://flair.example/?next=https://other.example/", "a second :// in the query"],
     ["https://flair.example:bad/?next=https://other.example/", "a second :// after an unreadable port"],
     ["ftp://flair.example/?next=https://other.example/", "a second :// under another scheme"],
