@@ -52,7 +52,7 @@ describe("flair#3389 — smoke helper refuses to fall back to the default port w
       throw new Error("unexpected network request");
     }) as unknown as typeof fetch;
 
-    await expect(resolveFlairInstance({ fetchImpl })).rejects.toThrow(/must not contain a backslash/);
+    await expect(resolveFlairInstance({ fetchImpl })).rejects.toThrow(/FLAIR_TEST_URL must not contain a backslash/);
     expect(requests).toBe(0);
   });
 
