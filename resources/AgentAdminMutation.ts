@@ -555,12 +555,15 @@ async function executeHeld(
 
 /**
  * Run one `rotateKey` command while the Agent lock is held (section 2). The
- * basis is the fresh unprojected row in one owned transaction; the uncached
- * entry must match it and carry the prepared version, or the command refuses
- * `stored_row_changed` with nothing staged. Exactly `{publicKey, updatedAt}`
- * is staged with one `table.update`. R3: the settled journal entry must be
- * applied, neither skipped nor superseded, and carry this basis as `before`,
- * and the committed read must show the new key and timestamp.
+ * basis is the fresh unprojected row in one owned transaction. A row, entry or
+ * version that cannot be read is a lookup failure (503). A readable entry that
+ * does not match the row, or does not carry the prepared version, refuses 409
+ * `stored_row_changed` with nothing staged. Exactly `{publicKey, updatedAt}` is
+ * staged with one `table.update`; a basis that differs at the check after
+ * staging aborts the transaction and answers the same 409. R3: the settled
+ * journal entry must be applied, neither skipped nor superseded, and carry this
+ * basis as `before`, and the committed read must show the new key and
+ * timestamp; otherwise the id is fenced and the outcome is unknown.
  */
 async function executeRotationHeld(
   table: any,

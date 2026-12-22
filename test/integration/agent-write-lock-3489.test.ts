@@ -1053,7 +1053,7 @@ describe("flair#3489 R4 — recheck on an absent id and a non-admin recheck", ()
     expect((await run({ op: "fence", id })).fenced).toBe(false);
   }, 45_000);
 
-  test("a non-admin recheck and rotateKey are 403 forbidden over the wire", async () => {
+  test("a non-admin recheck, rotation preparation and rotateKey are 403 forbidden over the wire and leave the row and version unchanged", async () => {
     const kp = nacl.sign.keyPair();
     const id = "agent-s2a-r4-nonadmin";
     await seedAgent(id, { kind: "agent", role: "agent", status: "active", publicKey: Buffer.from(kp.publicKey).toString("base64") });
@@ -1074,10 +1074,18 @@ describe("flair#3489 R4 — recheck on an absent id and a non-admin recheck", ()
       });
       return { status: res.status, body: await res.json().catch(() => null) };
     };
-    for (const body of [{ op: "recheck", id }, { op: "rotateKey", id, expectedVersion: "1", publicKey: "A".repeat(43) }]) {
+    const before = await storedAgent(id);
+    const version = await rowVersionAt(main(), id);
+    for (const body of [
+      { op: "recheck", id },
+      { op: "prepare", id, for: "rotateKey" },
+      { op: "rotateKey", id, expectedVersion: version, publicKey: "A".repeat(43) },
+    ]) {
       const answer = await signedPost(body);
       expect(answer.status, `${body.op}: ${JSON.stringify(answer.body)}`).toBe(403);
       expect(answer.body).toEqual({ error: "forbidden" });
+      expect(await storedAgent(id), `${body.op}: the whole row is unchanged`).toEqual(before);
+      expect(await rowVersionAt(main(), id), `${body.op}: the stored version is unchanged`).toBe(version);
     }
   }, 45_000);
 });
@@ -1238,7 +1246,7 @@ describe("flair#3489 slice 2a — a rejected settlement result after the owned t
 
 // ---- slice 2b-ii: rotateKey under the Agent lock ---------------------------
 
-/** A canonical base64url public-key encoding (32 bytes of one value; not a curve point). */
+/** The canonical base64url encoding of 32 bytes of one value. */
 function seededKey(seed: number): string {
   return Buffer.alloc(32, seed).toString("base64url");
 }
@@ -1258,12 +1266,12 @@ interface RotationExclusion {
 
 /**
  * A status change and a rotation of one id, A first: A is paused at its basis
- * read inside the lock; B's request is armed and sampled for admission inside
- * A's hold, then A is released and B runs to completion. With `aRotation`, A is
- * the rotation (a version captured before the hold) and B is the status change;
+ * read; B's admission is sampled for ADMISSION_WINDOW_MS while A is paused,
+ * then A is released and B runs to completion. With `aRotation`, A is the
+ * rotation (a version captured before the pause) and B is the status change;
  * otherwise A is the status change and B is a rotateKey whose prepare ran
- * before the hold, so B carries the pre-hold version and answers 409 after A's
- * change.
+ * before A, so B's version predates A's change. With acquisition enabled that
+ * B answers 409.
  */
 async function runRotationExclusion(h: HarperInstance, dir: string, aRotation: boolean): Promise<RotationExclusion> {
   const id = aRotation ? "agent-s2b-rx-rotate-first" : "agent-s2b-rx-status-first";
@@ -1299,7 +1307,7 @@ async function runRotationExclusion(h: HarperInstance, dir: string, aRotation: b
 
   armPoint(dir, LOCK_ADMITTED);
   writeFileSync(markerPath(dir, `go.${LOCK_ARRIVED}`), "");
-  if (!(await waitForText(markerPath(dir, `released.${LOCK_ARRIVED}`), 10_000))) throw new Error("fixture: B's arrival was not released");
+  if ((await waitForText(markerPath(dir, `released.${LOCK_ARRIVED}`), 10_000)) !== "go") throw new Error("fixture: B's arrival was not released by its go marker");
   const admittedDuringHold = await waitFor(markerPath(dir, `paused.${LOCK_ADMITTED}`), ADMISSION_WINDOW_MS);
   if (admittedDuringHold) writeFileSync(markerPath(dir, `go.${LOCK_ADMITTED}`), "");
 
@@ -1310,8 +1318,8 @@ async function runRotationExclusion(h: HarperInstance, dir: string, aRotation: b
       throw new Error("fixture: B was never admitted after A's release");
     }
     writeFileSync(markerPath(dir, `go.${LOCK_ADMITTED}`), "");
-    if (!(await waitForText(markerPath(dir, `released.${LOCK_ADMITTED}`), 10_000))) {
-      throw new Error("fixture: B's admission was not released");
+    if ((await waitForText(markerPath(dir, `released.${LOCK_ADMITTED}`), 10_000)) !== "go") {
+      throw new Error("fixture: B's admission was not released by its go marker");
     }
   }
   const b = await bPending;
@@ -1343,17 +1351,17 @@ describe("flair#3489 slice 2b-ii — rotateKey under the Agent lock", () => {
     expect(holder.status, "the holder outlived its hold limit").toBe(503);
   }, 90_000);
 
-  test("a status change then a rotation prepared before the hold: B is not admitted while A is paused after its basis read, then answers 409 and the row is A's", async () => {
+  test("a status change then a rotation prepared before it: B is not admitted during the sampled window of A's pause after its basis read, then answers 409 and leaves A's status and the old key", async () => {
     const obs = await runRotationExclusion(main(), pauseDir, false);
     expect(obs.admittedDuringHold, "B was admitted during A's pause").toBe(false);
     expect(obs.a.status, JSON.stringify(obs.a.body)).toBe(200);
     expect(obs.b.status, JSON.stringify(obs.b.body)).toBe(409);
     expect(obs.b.body.error).toBe("stored_row_changed");
-    expect(obs.row.status, "the row is A's result").toBe("deactivated");
+    expect(obs.row.status, "A's status is stored").toBe("deactivated");
     expect(obs.row.publicKey, "the rotation was refused, not applied").toBe(seededKey(1));
   }, 90_000);
 
-  test("a rotation then a status change of the same id: B is not admitted during the hold and both writes survive", async () => {
+  test("a rotation then a status change of the same id: B is not admitted during the sampled window of A's pause after its basis read, and both writes survive", async () => {
     const obs = await runRotationExclusion(main(), pauseDir, true);
     expect(obs.admittedDuringHold, "B was admitted during A's pause").toBe(false);
     expect(obs.a.status, JSON.stringify(obs.a.body)).toBe(200);
@@ -1387,7 +1395,7 @@ describe("flair#3489 slice 2b-ii — rotateKey under the Agent lock", () => {
     expect(rotated.body.error).toBe("agent_not_found");
   }, 60_000);
 
-  test("negative control: with acquisition disabled, B is admitted during A's hold in both orders", async () => {
+  test("negative control: with acquisition disabled, B is admitted during the sampled window of A's pause in both orders", async () => {
     const h = freeHarper;
     if (!h) throw new Error("fixture: the control instance did not start");
     for (const aRotation of [false, true]) {

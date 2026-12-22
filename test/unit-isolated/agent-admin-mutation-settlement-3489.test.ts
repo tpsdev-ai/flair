@@ -36,7 +36,7 @@ let staged: { key?: unknown; duplicate?: boolean; swapped?: boolean; skipped?: b
 let getFaults = new Map<string, number[]>();
 const getCalls = new Map<string, number>();
 let updateThrows = false;
-/** When set, the uncached entry answers this version instead of the stored one. */
+/** The version the uncached entry answers. */
 let entryVersion: unknown = 1;
 /** When set, the uncached entry's value is built from the row through this. */
 let entryValueHook: ((row: any) => any) | null = null;
@@ -49,8 +49,6 @@ const entryReads: Array<{ id: string; options: any }> = [];
 const updateCalls: Array<{ id: string; fields: Record<string, unknown> }> = [];
 let readThrows = false;
 let adminReadHook: (() => Promise<void>) | null = null;
-/** Runs after each non-recheck row read, so a case can change the row between reads. */
-let afterGet: ((id: string, call: number) => void) | null = null;
 /** Per-case replacement for the row `recheck` reads. */
 let recheckRow: (() => any) | null = null;
 let fenceAtUnlock: boolean | null = null;
@@ -125,11 +123,7 @@ mock.module("harper", () => {
         adminReadHook = null;
         await hook();
       }
-      const found = rows.get(text);
-      // After the read has its row: a case can change the stored row before the
-      // next confirmation.
-      afterGet?.(text, call);
-      return found;
+      return rows.get(text);
     },
     async *search() {
       for (const row of rows.values()) yield row;
@@ -265,7 +259,6 @@ afterEach(() => {
   entryCalls.clear();
   entryReads.length = 0;
   updateCalls.length = 0;
-  afterGet = null;
   readThrows = false;
   adminReadHook = null;
   recheckRow = null;
@@ -479,39 +472,47 @@ describe("the handler's journal evidence (B2)", () => {
     tableStore = store;
   });
 
-  test("an operation substituted after the journal's coverage check, retaining its entry, key and store, fences", async () => {
-    const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const dir = mkdtempSync(join(tmpdir(), "flair-3489-substitute-"));
-    const point = "agent-admin-mutation-settled";
-    process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION = "1";
-    process.env.FLAIR_TEST_PAUSE_DIR = dir;
-    let captured: any = null;
-    try {
-      installTransaction("commit", () => {
-        captured = currentWriteJournal();
-        if (!captured || captured.entries.length !== 1) throw new Error("the journal did not hold this attempt's entry");
-      });
-      writeFileSync(join(dir, `arm.${point}`), "");
-      const pending = post({ op: "status", id: "agent-a", status: "deactivated" });
-      const deadline = Date.now() + 10_000;
-      while (!existsSync(join(dir, `paused.${point}`)) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+  for (const [command, point, applied] of [
+    [{ op: "status", id: "agent-a", status: "deactivated" }, "agent-admin-mutation-settled", { status: "deactivated" }],
+    [
+      { op: "rotateKey", id: "agent-a", expectedVersion: "1", publicKey: "Q".repeat(43) },
+      "agent-admin-mutation-rotation-settled",
+      { publicKey: "Q".repeat(43) },
+    ],
+  ] as const) {
+    test(`${command.op}: an operation substituted after the journal's coverage check, retaining its entry, key and store, fences`, async () => {
+      const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const dir = mkdtempSync(join(tmpdir(), "flair-3489-substitute-"));
+      process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION = "1";
+      process.env.FLAIR_TEST_PAUSE_DIR = dir;
+      let captured: any = null;
+      try {
+        installTransaction("commit", () => {
+          captured = currentWriteJournal();
+          if (!captured || captured.entries.length !== 1) throw new Error("the journal did not hold this attempt's entry");
+        });
+        writeFileSync(join(dir, `arm.${point}`), "");
+        const pending = post({ ...command });
+        const deadline = Date.now() + 10_000;
+        while (!existsSync(join(dir, `paused.${point}`)) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(existsSync(join(dir, `paused.${point}`)), "the command never paused after settlement").toBe(true);
+        const entry = captured.entries[0];
+        entry.operation = { store, key: "agent-a", entry: entry.operation.entry };
+        writeFileSync(join(dir, `go.${point}`), "");
+        const response = await pending;
+        await expectFencedUnknown(response);
+        expect(rows.get("agent-a")).toMatchObject(applied);
+      } finally {
+        delete process.env.FLAIR_TEST_PAUSE_DIR;
+        delete process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION;
+        rmSync(dir, { recursive: true, force: true });
       }
-      expect(existsSync(join(dir, `paused.${point}`)), "the command never paused after settlement").toBe(true);
-      const entry = captured.entries[0];
-      entry.operation = { store, key: "agent-a", entry: entry.operation.entry };
-      writeFileSync(join(dir, `go.${point}`), "");
-      const response = await pending;
-      await expectFencedUnknown(response);
-      expect(rows.get("agent-a")?.status).toBe("deactivated");
-    } finally {
-      delete process.env.FLAIR_TEST_PAUSE_DIR;
-      delete process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION;
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+    });
+  }
 
   test("a write superseded during settlement fences instead of confirming", async () => {
     installTransaction("commit", (writes) => {
@@ -747,7 +748,7 @@ describe("recheck's contract (R4)", () => {
  * decided from. Journal faults in afterCommit run after application.
  */
 describe("R3 — the creation path's journal evidence (unit-isolated)", () => {
-  /** A canonical public-key encoding (32 zero bytes, base64url; not a curve point). */
+  /** The canonical base64url encoding of 32 zero bytes. */
   const KEY = "A".repeat(43);
 
   const insert = { op: "insertAgent", id: "agent-new", mode: "ordinary", publicKey: KEY };
@@ -917,7 +918,7 @@ describe("R3 — the creation path's journal evidence (unit-isolated)", () => {
  * decided from, and a release failure after the commit answers unknown.
  */
 describe("R3 — the rotation path's journal evidence (unit-isolated)", () => {
-  /** A canonical public-key encoding (32 zero bytes, base64url; not a curve point). */
+  /** The canonical base64url encoding of 32 zero bytes. */
   const OLD_KEY = "A".repeat(43);
   const NEW_KEY = "Q".repeat(43);
   const rotate = { op: "rotateKey", id: "agent-a", expectedVersion: "1", publicKey: NEW_KEY };
@@ -1034,11 +1035,12 @@ describe("rotation refusals (B1, B2)", () => {
     installTransaction("commit");
     for (const [label, kind, status, code] of cases) {
       rows.set("agent-a", { ...rows.get("agent-a"), kind });
+      const before = structuredClone(rows.get("agent-a"));
       const response = await post({ ...rotate });
       expect(response.status, `${label}: ${JSON.stringify(response.body)}`).toBe(status);
       expect(response.body.error, label).toBe(code);
       expect(events, `${label}: no stage`).not.toContain("stage");
-      expect(rows.get("agent-a")?.publicKey, `${label}: row unchanged`).toBeUndefined();
+      expect(rows.get("agent-a"), `${label}: row unchanged`).toEqual(before);
     }
     installTransaction("commit");
     const absent = await post({ ...rotate, id: "agent-new" });
@@ -1073,6 +1075,7 @@ describe("the entry's agreement with the row (B3, B4)", () => {
 
   test("a differing entry value refuses prepare 503 agent_lookup_failed and rotateKey 409 stored_row_changed", async () => {
     installTransaction("commit");
+    const before = structuredClone(rows.get("agent-a"));
     entryValueHook = (row) => ({ ...row, publicKey: "A".repeat(43) });
     const prepared = await post({ ...prepare });
     expect(prepared.status).toBe(503);
@@ -1082,22 +1085,27 @@ describe("the entry's agreement with the row (B3, B4)", () => {
     expect(rotated.status).toBe(409);
     expect(rotated.body.error).toBe("stored_row_changed");
     expect(events).not.toContain("stage");
-    expect(rows.get("agent-a")?.publicKey, "the row is unchanged").toBeUndefined();
+    expect(rows.get("agent-a"), "the row is unchanged").toEqual(before);
   });
 
-  test("an entry read that throws refuses 503 for both commands", async () => {
-    entryFaults = new Map([["agent-a", [1]]]);
-    const prepared = await post({ ...prepare });
-    expect(prepared.status).toBe(503);
-    expect(prepared.body.error).toBe("agent_lookup_failed");
-    entryCalls.clear();
-    entryFaults = new Map([["agent-a", [1]]]);
-    installTransaction("commit");
-    const rotated = await post({ ...rotate });
-    expect(rotated.status).toBe(503);
-    expect(rotated.body.error).toBe("agent_lookup_failed");
-    expect(events).not.toContain("stage");
-  });
+  const failures: Array<[string, () => void, string]> = [
+    ["a row read that throws", () => void (getFaults = new Map([["agent-a", [1]]])), "agent_lookup_failed"],
+    ["an entry read that throws", () => void (entryFaults = new Map([["agent-a", [1]]])), "agent_lookup_failed"],
+    ["a store without a lock", () => void (tableStore = {}), "agent_lock_unavailable"],
+    ["a table without a store", () => void (tableStore = undefined), "agent_write_unavailable"],
+  ];
+  for (const [label, arrange, code] of failures) {
+    for (const command of [prepare, rotate]) {
+      test(`${label} refuses ${command.op} 503 ${code} and stages nothing`, async () => {
+        installTransaction("commit");
+        const before = structuredClone(rows.get("agent-a"));
+        arrange();
+        expect(await post({ ...command })).toEqual({ status: 503, body: { error: code } });
+        expect(events).not.toContain("stage");
+        expect(rows.get("agent-a")).toEqual(before);
+      });
+    }
+  }
 
   test("an entry version of NaN or a string refuses prepare 503", async () => {
     for (const version of [NaN, "one"]) {
@@ -1120,23 +1128,25 @@ describe("the entry's agreement with the row (B3, B4)", () => {
     expect(rows.get("agent-a")?.publicKey).toBe(NEW_KEY);
   });
 
-  test("every entry read is uncached", async () => {
-    installTransaction("commit");
-    await post({ ...rotate });
-    expect(entryReads.length).toBeGreaterThan(0);
-    for (const read of entryReads) expect(read.options).toEqual({ uncachedRead: true });
-  });
+  for (const command of [prepare, rotate]) {
+    test(`${command.op} reads the entry once, uncached`, async () => {
+      installTransaction("commit");
+      expect((await post({ ...command })).status).toBe(200);
+      expect(entryReads).toEqual([{ id: "agent-a", options: { uncachedRead: true } }]);
+    });
+  }
 
-  test("a row that changes between the basis read and the confirmation before staging answers 409 and stages nothing", async () => {
+  test("a row that changes after the entry read is refused 409 by the confirmation before staging", async () => {
     installTransaction("commit");
-    afterGet = (id, call) => {
-      if (id === "agent-a" && call === 1) rows.set("agent-a", { ...rows.get("agent-a"), name: "changed" });
+    const original = structuredClone(rows.get("agent-a"));
+    entryValueHook = (row) => {
+      rows.set("agent-a", { ...row, name: "changed" });
+      return { ...row };
     };
-    const response = await post({ ...rotate });
-    expect(response.status).toBe(409);
-    expect(response.body.error).toBe("stored_row_changed");
-    expect(events, "nothing was staged").not.toContain("stage");
-    expect(rows.get("agent-a")?.publicKey, "the staged key was not applied").toBeUndefined();
+    expect(await post({ ...rotate })).toEqual({ status: 409, body: { error: "stored_row_changed" } });
+    const trace = events.filter((event) => event === "stage" || event.startsWith("read "));
+    expect(trace, "the basis read and the confirmation, no stage").toEqual(["read agent-a", "read agent-a"]);
+    expect(rows.get("agent-a"), "the competing change is preserved").toEqual({ ...original, name: "changed" });
   });
 });
 
@@ -1144,7 +1154,7 @@ describe("the entry's agreement with the row (B3, B4)", () => {
  * B7/B8 — after the rotation has staged its write, a settlement or committed-row
  * failure answers write_outcome_unknown with the fence set before unlock.
  */
-describe("a post-stage rotation failure fences (B7, B8)", () => {
+describe("a rotation's settlement or committed-read failure fences (B7, B8)", () => {
   const OLD_KEY = "A".repeat(43);
   const rotate = { op: "rotateKey", id: "agent-a", expectedVersion: "1", publicKey: "Q".repeat(43) } as const;
   const journal = () => {
