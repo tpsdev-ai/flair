@@ -167,6 +167,7 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
       ["hostname https.", "https://https.:19926"],
       ["hostname https..", "https://https..:19926"],
       ["second delimiter in the query", "https://flair.example:19926/?next=https://other.example/"],
+      ["leading control characters", "\u0001\u0001\u0001https://flair.example"],
     ]) {
       for (const source of ["--instance", "FLAIR_URL"]) {
         test(`${verb}: refuses ${label} via ${source} before sending an admin request`, async () => {

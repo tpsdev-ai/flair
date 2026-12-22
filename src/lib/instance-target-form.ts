@@ -1,6 +1,6 @@
 /**
  * instance-target-form.ts — recognises a badly written target URL: a broken
- * scheme delimiter, a hostname that is itself http or https, or a second ://.
+ * http(s) prefix, a parsed hostname that is itself http or https, or a second ://.
  *
  * Each caller prints its own refusal and applies its own further rules; passing
  * the check here does not mean the target is accepted.
@@ -20,21 +20,28 @@ function isSchemeName(hostname: string): boolean {
   return /^https?\.*$/i.test(hostname);
 }
 
-/** Parse a target, reading a value without :// as https. Null if it does not parse. */
+/** The text to parse: a value without :// is read as https. */
+function withScheme(input: string): string {
+  return input.includes("://") ? input : `https://${input}`;
+}
+
 function parseTarget(input: string): URL | null {
   try {
-    return new URL(input.includes("://") ? input : `https://${input}`);
+    return new URL(withScheme(input));
   } catch {
     return null;
   }
 }
 
 /**
- * The form check of `flair principal enable`, `disable` and `recheck`, in this order:
- * 1. "delimiter": the trimmed value contains a tab or line break, or starts like an
- *    http(s) URL but does not continue with :// and a host.
- * 2. null: it does not parse, is not http(s), or has no hostname. The caller reports it.
- * 3. "scheme-host": the hostname is http or https, or a second :// follows.
+ * The form check of `flair principal enable`, `disable` and `recheck`. After
+ * trimming, in this order:
+ * 1. "delimiter": a tab, CR or LF inside the value, or a value that starts with
+ *    http or https and then :, / or \, but not with :// and a character other than
+ *    whitespace, / or \.
+ * 2. null: the value does not parse, is not http(s), or has no hostname. The caller
+ *    reports it.
+ * 3. "scheme-host": the hostname is http or https, or :// occurs after the scheme.
  */
 export function instanceTargetFault(raw: string): InstanceTargetFault | null {
   const input = raw.trim();
@@ -43,18 +50,23 @@ export function instanceTargetFault(raw: string): InstanceTargetFault | null {
   }
   const target = parseTarget(input);
   if (!target || !["http:", "https:"].includes(target.protocol) || !target.hostname) return null;
-  return isSchemeName(target.hostname) || hasSecondDelimiter(input) ? "scheme-host" : null;
-}
-
-function hasSecondDelimiter(input: string): boolean {
-  return input.split("://").length > 2;
+  // The offset counts from the start of the text. URL drops leading control
+  // characters; with three or more of them the first :// is in the rest too.
+  const afterScheme = withScheme(input).slice(target.protocol.length + 2);
+  return isSchemeName(target.hostname) || afterScheme.includes("://") ? "scheme-host" : null;
 }
 
 /**
- * The form check of `flair principal link`, `unlink` and `links`: every fault above,
- * and the two "scheme-host" rules also for a value step 2 leaves to the caller.
+ * The form check of `flair principal link`, `unlink` and `links`: every fault above.
+ * Also refused: a second :// in a value that does not parse or has another scheme,
+ * and a hostname http or https under another scheme. A value that does not parse has
+ * no hostname to check, so `https://https:bad` is left to the caller.
  */
 export function isMalformedMappingTarget(raw: string): boolean {
   const input = raw.trim();
-  return instanceTargetFault(input) !== null || hasSecondDelimiter(input) || isSchemeName(parseTarget(input)?.hostname ?? "");
+  return (
+    instanceTargetFault(input) !== null ||
+    input.split("://").length > 2 ||
+    isSchemeName(parseTarget(input)?.hostname ?? "")
+  );
 }

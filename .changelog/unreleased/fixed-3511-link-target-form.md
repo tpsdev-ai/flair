@@ -1,2 +1,2 @@
-- **`flair principal link`, `unlink` and `links` refuse hostnames `http` and `https`, targets with a second `://`, and a broken scheme delimiter such as `https:/host`.** ([#3511](https://github.com/tpsdev-ai/flair/issues/3511))
-  The commands exit 1 for these targets before reading `--admin-pass-file` or sending an operations request.
+- **`flair principal link`, `unlink` and `links` refuse a badly written target URL, such as `https:/host` or `https://https://host`.** ([#3511](https://github.com/tpsdev-ai/flair/issues/3511))
+  Refused: a parsed hostname of `http` or `https` under any scheme, a second literal `://` even when parsing fails, and a broken `http` or `https` prefix. The commands exit 1 for these targets before reading `--admin-pass-file` or sending an operations request.
