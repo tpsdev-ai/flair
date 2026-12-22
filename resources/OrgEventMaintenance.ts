@@ -2,9 +2,10 @@
  * OrgEventMaintenance.ts — Maintenance worker for expired OrgEvents.
  *
  * POST /OrgEventMaintenance/ — attempts expired ordinary deletions.
- * Counts staged deletes with confirmed committed absence as `deleted`;
- * reports skipped selections as `skipped`, thrown errors as `failed`, and a
- * row stored above the start time as `ahead`.
+ * Counts staged deletes with confirmed committed absence as `deleted`; reports
+ * a selection that is no longer eligible as `skipped`; an error for one row as
+ * `failed` (a failed scan ends the request); and an expired row that is still
+ * eligible in the re-read and is stored above the start time as `ahead`.
  * Auth: admin only.
  */
 
@@ -57,13 +58,14 @@ export class OrgEventMaintenance extends Resource {
       try {
         const staged = await withOwnedTransaction((this as any).getContext?.(), async (c) => {
           const row = await table.get(id, c);
-          // Keep this attempt's start time: a delete staged after the floor
-          // advances would otherwise land above a newer write (flair#3520).
+          // Keep this attempt's start time: a delete staged after the floor has
+          // passed this read's time can otherwise land above a newer write
+          // (flair#3520).
           const start = keepStartTime(c);
           if (!row || !sameStoredRow(row, basis) || isReservedEventRecord(row) ||
               !row.expiresAt || row.expiresAt >= now) return "skipped";
-          // A row already stored above the start time is newer than this delete
-          // can be; deleting it would be a lost write, so leave it and say so.
+          // The row is already stored above the start time, so a staged delete
+          // is one Harper would discard: choose not to stage it, and say so.
           const entry = await table.primaryStore.getEntry(id, { transaction: c.transaction.getReadTxn(), uncachedRead: true });
           if (typeof entry?.version !== "number" || !(entry.version > 0)) {
             throw new Error("OrgEvent maintenance: no stored version to compare with the start time");

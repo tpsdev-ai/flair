@@ -13,9 +13,11 @@ export interface WriteBackTable {
   update?(id: string, patch: Record<string, unknown>, ctx?: any): Promise<any>;
 }
 
-/** A call site's test-only pause: its own `txnPausePoint("<name>")` call. It is
- *  offered the attempt's start time ({@link keepStartTime}), so a test can
- *  compare it with the version the row is stored at (flair#3491). */
+/** A call site's test-only pause: its own `txnPausePoint("<name>")` call. The
+ *  pauses inside the owned transaction (`pausePoint`, `pauseAfterStage`,
+ *  `confirmPoint`, `pauseBeforeCommit`) are offered the attempt's start time
+ *  ({@link keepStartTime}), so a test can compare it with the version the row is
+ *  stored at (flair#3491); `pausePre` and `pauseBeforeVerify` receive nothing. */
 export type WriteBackPause = (facts?: { start: number }) => Promise<void> | undefined;
 
 /** What the `plan` callback decides for the row it was handed.
@@ -360,8 +362,9 @@ export async function writeBackCommittedRow(
     try {
       decision = await withOwnedTransaction<WriteBackPlan>(opts.ctx, async (c) => {
         const row = await table.get(id, c);
-        // Keep this attempt's start time: a write staged after the floor advances
-        // would otherwise land above a newer committed write (flair#3491).
+        // Keep this attempt's start time: a write staged after the floor has
+        // passed this read's time can otherwise land above a newer committed
+        // write (flair#3491).
         const start = keepStartTime(c);
         if (opts.matches && !opts.matches(row)) return { skip: true };
         const decision = await plan(row);

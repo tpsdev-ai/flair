@@ -103,15 +103,16 @@ export class StartTimeRefused extends Error {
 }
 
 /**
- * Tie an OWNED transaction's writes to the version it read: set the transaction's
- * timestamp to the read handle's timestamp, and return it. On Harper 5.4.x a
- * transaction held past a timestamp-floor advance (about every 5 s) otherwise
- * writes at a fresh version and beats a newer committed write (flair#3491,
- * flair#3520). Call it right after the transaction's first read, and only in a
- * transaction the call site OWNS ({@link withOwnedTransaction}): a throw in a
- * JOINED request transaction aborts the caller's whole request. It suits a
- * write path that reads the row it writes and notices afterwards that its
- * write did not land; a writer that never re-reads gains nothing from it.
+ * Tie an OWNED transaction's writes to the version its read saw: set the
+ * transaction's timestamp to the read handle's start time, and return it.
+ * Harper 5.4.x can give a transaction a fresh version once its timestamp floor
+ * has passed the read handle's time, above a write committed in between; the
+ * elapsed time alone does not prove that it did (flair#3491, flair#3520). This
+ * keeps the read handle's START TIME, not the version of the row it read. Call
+ * it right after the transaction's first read, and only in a transaction the
+ * call site OWNS ({@link withOwnedTransaction}): an error that leaves the
+ * callback aborts the whole transaction, which in a joined one is the caller's
+ * request.
  *
  * Two Harper mechanisms carry it, by function name: `DatabaseTransaction.save()`
  * stores a write at an explicit `this.timestamp` instead of minting one, and
@@ -119,10 +120,10 @@ export class StartTimeRefused extends Error {
  * value (a caller's value is never admitted as the log key), so the write keeps
  * its version and still takes a key no other local writer holds.
  *
- * The window that stays open: a writer that keeps its own start time, began
- * before ours, and commits between our last check and our commit is still
- * overwritten, as on Harper 5.3.6. A new start-time writer on OrgEvent would
- * reopen it for the sweep. Request-owned transactions are not changed here.
+ * The window that stays open: a writer that started earlier, keeps its older
+ * version and commits after our last check can still be overwritten, including
+ * by the OrgEvent sweep, as on Harper 5.3.6. Request-owned transactions are not
+ * changed here.
  *
  * Throws {@link StartTimeRefused} when the context has no transaction with
  * `getReadTxn`, when the read time is not a positive finite number (Harper

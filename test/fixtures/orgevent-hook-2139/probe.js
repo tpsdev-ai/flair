@@ -20,8 +20,9 @@ export class OrgEventHookProbe extends OrgEvent {
   put() { return { verbReached: true, promised }; }
 }
 
-/** Test-only: report an id's stored version, plant a row at an explicit
- *  (ahead-of-clock) version, or remove one at such a version. */
+/** Test-only: report what a row is stored as — the version and the value
+ *  stored at that version, read back uncached after the call — plant a row at
+ *  an explicit (ahead-of-clock) version, or remove one at such a version. */
 export class OrgEventVersionProbe extends Resource {
   allowCreate() { return true; }
   async post({ id, record, version, removeAt } = {}) {
@@ -33,9 +34,8 @@ export class OrgEventVersionProbe extends Resource {
         if (record) await table.put({ ...record, id }, c);
         else await table.delete(id, c);
       });
-      return { written: true };
     }
     const entry = await table.primaryStore.getEntry(id, { uncachedRead: true });
-    return { version: entry?.version ?? null };
+    return { version: entry?.version ?? null, value: entry?.value ?? null };
   }
 }
