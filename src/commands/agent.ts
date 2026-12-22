@@ -879,11 +879,13 @@ export function register(program: Command): void {
         if (prepared.kind === "refused") {
           if (prepared.status === 404 && prepared.code === "agent_not_found") {
             console.error(`Error: no agent '${id}' exists; no key was generated, backed up or updated.`);
-          } else {
+          } else if (prepared.status === 403 && (prepared.code === "surface_principal_dormant" || prepared.code === "principal_policy_invalid")) {
             console.error(
-              `Error: the server refused to prepare key rotation for '${id}' (HTTP ${prepared.status} ${prepared.code}); no key was generated, backed up or updated. ` +
+              `Error: the server refused to prepare key rotation for '${id}' (HTTP 403 ${prepared.code}); no key was generated, backed up or updated. ` +
                 `This code can refer to the calling administrator or to '${id}'.`,
             );
+          } else {
+            console.error(`Error: the server refused to prepare key rotation for '${id}' (HTTP ${prepared.status} ${prepared.code}); no key was generated, backed up or updated.`);
           }
           process.exitCode = 1;
           return;
