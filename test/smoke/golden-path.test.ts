@@ -9,10 +9,10 @@
  *   4. Bootstrap context
  *   5. Cleanup
  *
- * Uses FLAIR_TEST_URL if set (CI), or auto-detects at localhost:9926 (local dev).
+ * Requires FLAIR_TEST_URL (no fallback to localhost:9926).
  * Each step is timed and reports duration.
  *
- * Run: FLAIR_ADMIN_PASS=... bun test test/smoke/golden-path.test.ts
+ * Run: FLAIR_TEST_URL=http://127.0.0.1:19926 FLAIR_ADMIN_PASS=... bun test test/smoke/golden-path.test.ts
  */
 
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
