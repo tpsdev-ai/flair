@@ -623,8 +623,7 @@ function censusStagedDeleteWrites(
           write.chainsStagedState !== true || typeof write.commit !== "function") {
         throw new Error("Memory delete: unexpected staged write");
       }
-      // Harper 5.3.x staged writes have no `pendingChanges`; the fresh history
-      // id is the identity there.
+      // Harper 5.3.6 omits `pendingChanges`; use the fresh history id there.
       if (historyPending && write.store === (databases as any).flair.MemoryDeletionHistory?.primaryStore &&
           write.key === historyId && write.fullUpdate === true &&
           (!("pendingChanges" in write) || (write.pendingChanges?.id === historyId && write.pendingChanges.memoryId === id))) {

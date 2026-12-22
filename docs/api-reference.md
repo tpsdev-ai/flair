@@ -277,11 +277,12 @@ skill is refused.
 #### Memory delete ordering
 
 For ordinary physical removal, `DELETE /Memory/<id>` pins the transaction
-timestamp to the highest Memory or host-pointer record version in its snapshot.
+timestamp to the maximum version of Memory and any live pointer row being removed
+in its snapshot.
 A replacement committed before removal with a version strictly above that pin
 survives. An unusable pin stops the attempt before staging.
 
-- HTTP 409 `delete_not_applied` covers an unusable pin or a content-only replacement above the pin.
+- HTTP 409 `delete_not_applied` covers an unusable pin or a content-only replacement above the pin, following confirmed cleanup.
 - HTTP 409 `owner_changed` indicates failed ownership confirmation for a non-admin.
 - HTTP 409 `stored_row_changed` indicates another identity mismatch, such as a changed incarnation token.
 - HTTP 500 `delete_compensation_failed` means cleanup could not be confirmed. A history entry may remain or a pointer may be missing.

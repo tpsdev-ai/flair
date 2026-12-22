@@ -378,6 +378,13 @@ describe("flair#3508 — staged write census", () => {
     ["wrong history key", (t: any) => { t.writes[2].key = "other"; }],
     ["history patch", (t: any) => { t.writes[2].fullUpdate = false; }],
     ["history delete", (t: any) => { delete t.writes[2].pendingChanges; delete t.writes[2].fullUpdate; }],
+    ["wrong history store with pendingChanges", (t: any) => { t.writes[2].store = {}; }],
+    ["wrong history store without pendingChanges", (t: any) => { t.writes[2].store = {}; delete t.writes[2].pendingChanges; }],
+    ["wrong pendingChanges.id", (t: any) => { t.writes[2].pendingChanges.id = "other"; }],
+    ["wrong pendingChanges.memoryId", (t: any) => { t.writes[2].pendingChanges.memoryId = "other"; }],
+    ["undefined pendingChanges", (t: any) => { t.writes[2].pendingChanges = undefined; }],
+    ["legacy Memory put in place of delete", (t: any) => { t.writes[0].fullUpdate = true; }],
+    ["non-chaining operation", (t: any) => { t.writes[0].chainsStagedState = false; }],
     ["mismatched history identity", (t: any) => { t.writes[2].pendingChanges = { id: "other", memoryId: "other" }; }],
     ["other history", (t: any) => t.writes.push({ ...t.writes[2], key: "old" })],
     ["missing writes", (t: any) => { delete t.writes; }],
@@ -510,9 +517,40 @@ describe("flair#3508 — the pointer store holds a delete marker", () => {
     const row = seedMemory("marker");
     harnessState.memoryVersions.set(row.id, 9);
     (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42, value: null }) };
+    let attempt: any;
+    onTransaction(txn => { attempt = txn; });
     expect(await remove(row.id)).toBe(true);
+    expect(attempt.timestamp).toBe(9);
+    expect(attempt.writes.map((write: any) => [write.store, write.key])).toEqual([
+      [memory.primaryStore, row.id],
+      [baseHistoryTable.primaryStore, expect.any(String)],
+    ]);
     expect(memoryStore.has(row.id)).toBe(false);
     expect(harnessState.deletionStore.size).toBe(1);
+  });
+
+  it("preserves a version-10 replacement above Memory 9 despite a null marker at 42", async () => {
+    const row = seedMemory("marker-replacement");
+    harnessState.memoryVersions.set(row.id, 9);
+    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42, value: null }) };
+    const replacement = { ...row, content: "replacement" };
+    installHistoryTable();
+    const stage = memory.delete;
+    const removal = spyOn(memory, "delete").mockImplementation(async (id, ctx) => {
+      memoryStore.set(id, replacement);
+      harnessState.memoryVersions.set(id, 10);
+      return stage(id, ctx);
+    });
+    try {
+      const response = await remove(row.id);
+      expect(response.status).toBe(409);
+      expect((await response.json()).error).toBe("delete_not_applied");
+      expect(removal).toHaveBeenCalledTimes(1);
+      expect(memoryStore.get(row.id)).toEqual(replacement);
+      expect(harnessState.deletionStore.size).toBe(0);
+    } finally {
+      removal.mockRestore();
+    }
   });
 
   it("refuses a live entry when the logical read found no pointer", async () => {

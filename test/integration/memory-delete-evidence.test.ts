@@ -109,8 +109,8 @@ async function waitForRelease(point: string, timeoutMs: number): Promise<string 
 }
 
 // Test-only resource: one fresh primary-store read of a MemoryHostSource key.
-// It reports whether the store returned an entry, whether the entry's value is
-// null, and the entry's own fields other than the value and size.
+// Returns a projection of enumerable fields, excluding value and size,
+// with entry presence, strict null and version checks.
 const PROBE_MODULE_REL = "dist/resources/zz-test-pointer-entry-probe.js";
 const PROBE_MODULE_SRC = `import { Resource, databases } from "harper";
 export class PointerEntryProbe extends Resource {
@@ -123,7 +123,7 @@ export class PointerEntryProbe extends Resource {
       const value = entry[name];
       fields[name] = typeof value === "bigint" ? String(value) : value;
     }
-    return { found: true, valueIsNull: entry.value == null, version: typeof entry.version === "number" ? entry.version : null, fields };
+    return { found: true, valueIsNull: entry.value === null, version: typeof entry.version === "number" ? entry.version : null, fields };
   }
 }
 `;
@@ -274,7 +274,7 @@ describe("ordinary Memory DELETE (real Harper)", () => {
 
 describe("owner DELETE after maintenance archived the memory (real Harper)", () => {
   /** Seeds one expired memory, optional pointer row, runs the owner's maintenance
-   *  and returns the raw MemoryHostSource store entry for its id. */
+   *  and returns a projection of its MemoryHostSource entry. */
   async function archive(id: string, withPointer: boolean): Promise<any> {
     const createdAt = new Date().toISOString();
     const instanceToken = randomUUID();
@@ -299,7 +299,11 @@ describe("owner DELETE after maintenance archived the memory (real Harper)", () 
   it("accepts the owner's DELETE after archiving a memory that had a host pointer", async () => {
     const raw = await archive(ARCHIVE_POINTER_ID, true);
     console.log(`pointer store entry for ${ARCHIVE_POINTER_ID}: ${JSON.stringify(raw)}`);
-    expect(raw.found, `store entry: ${JSON.stringify(raw)}`).toBe(true);
+    expect(raw.found).toBe(true);
+    expect(raw.valueIsNull).toBe(true);
+    expect(typeof raw.version).toBe("number");
+    expect(raw.version).toBeGreaterThan(0);
+    expect(raw.version).toBeLessThan(8.64e15);
     const response = await authSend(harper, owner, "DELETE", `/Memory/${ARCHIVE_POINTER_ID}`);
     const text = await response.text();
     expect(response.status, `DELETE returned ${response.status}: ${text.slice(0, 300)}`).toBe(200);
@@ -309,6 +313,11 @@ describe("owner DELETE after maintenance archived the memory (real Harper)", () 
   it("accepts the owner's DELETE after archiving a memory that never had a pointer", async () => {
     const raw = await archive(ARCHIVE_NOPTR_ID, false);
     console.log(`pointer store entry for ${ARCHIVE_NOPTR_ID}: ${JSON.stringify(raw)}`);
+    expect(raw.found).toBe(true);
+    expect(raw.valueIsNull).toBe(true);
+    expect(typeof raw.version).toBe("number");
+    expect(raw.version).toBeGreaterThan(0);
+    expect(raw.version).toBeLessThan(8.64e15);
     const response = await authSend(harper, owner, "DELETE", `/Memory/${ARCHIVE_NOPTR_ID}`);
     const text = await response.text();
     expect(response.status, `DELETE returned ${response.status}: ${text.slice(0, 300)}`).toBe(200);
