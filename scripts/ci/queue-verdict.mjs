@@ -456,7 +456,7 @@ async function cli() {
   const published = writeOutput("passed", result.passed ? "true" : "false");
   const notice = published
     ? ""
-    : " no verdict was published (GITHUB_OUTPUT write failed), so no job is skipped because of it.";
+    : " no verdict was published (GITHUB_OUTPUT write failed). The gated jobs keep their other conditions and push-caches is skipped.";
   writeSummary(`queue-verdict: passed=${result.passed} run=${result.runId ?? "none"} - ${result.reason}${notice}`);
   process.exitCode = 0;
 }

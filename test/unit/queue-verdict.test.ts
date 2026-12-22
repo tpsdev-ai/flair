@@ -639,7 +639,8 @@ describe("queue-gated jobs in test.yml", () => {
   });
 
   // The three Node matrices are shortened on pull requests only. A queue run and a
-  // push both get the full list, so the verdict can require every leg of it.
+  // push select the same full list, so the manifest can use its size as the required
+  // count of distinct successful matching names.
   const FULL_NODE_LIST = ["22", "24", "26"];
   const SHORT_ON_PULL_REQUESTS: Record<string, string> = {
     "test-unit":
@@ -905,9 +906,9 @@ writeFileSync(
 const plan = JSON.parse(readFileSync(process.env.QUEUE_VERDICT_PLAN, "utf8"));
 globalThis.fetch = async (input) => {
   const url = String(input);
-  // Answers are used in order, so the order and the parameters are checked too.
+  // Answers are used in order, so the order and the full URLs are checked too.
   const entry = plan.shift();
-  if (!entry || !url.endsWith(entry.match)) throw new Error("fixture: unplanned request " + url);
+  if (!entry || url !== "https://api.github.com" + entry.match) throw new Error("fixture: unplanned request " + url);
   if (entry.text !== undefined) return new Response(entry.text, { status: entry.status ?? 200 });
   return new Response(JSON.stringify(entry.body), { status: entry.status ?? 200 });
 };
@@ -951,7 +952,7 @@ function passingPlan(sha: string, jobs = answerJobs()): Array<Record<string, unk
     },
     { match: jobsUrl(1), body: { total_count: jobs.length, jobs } },
     {
-      match: `/actions/runs/${RUN_ID}`,
+      match: `/repos/${REPO}/actions/runs/${RUN_ID}`,
       body: { id: RUN_ID, run_attempt: 1, status: "completed", conclusion: "success" },
     },
   ];
@@ -1121,7 +1122,7 @@ describe("queue-verdict entry point in a real repository", () => {
     const { third, second } = repoShas();
     const plan = passingPlan(third);
     plan[2] = {
-      match: `/actions/runs/${RUN_ID}`,
+      match: `/repos/${REPO}/actions/runs/${RUN_ID}`,
       body: { id: RUN_ID, run_attempt: 2, status: "in_progress", conclusion: null },
     };
     const run = runEntry("attempt", { sha: third, before: second, plan });
@@ -1136,7 +1137,7 @@ describe("queue-verdict entry point in a real repository", () => {
     expect(run.output).toBe("");
     expect(run.summary).toContain("passed=true");
     expect(run.summary).toContain("no verdict was published");
-    expect(run.summary).toContain("so no job is skipped because of it");
+    expect(run.summary).toContain("The gated jobs keep their other conditions and push-caches is skipped.");
     for (const text of [run.output, run.summary, run.stdout, run.stderr]) {
       expect(text.includes(TOKEN)).toBe(false);
     }
