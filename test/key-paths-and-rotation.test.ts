@@ -77,6 +77,8 @@ async function runRotate(opts: {
     stderr.push(args.map((a) => String(a)).join(" "));
   });
   const origExit = process.exit;
+  const savedExitCode = process.exitCode;
+  process.exitCode = 0;
   process.exit = ((code?: number) => {
     throw new Error(`process.exit(${code ?? 0})`);
   }) as typeof process.exit;
@@ -106,6 +108,9 @@ async function runRotate(opts: {
     code = Number(match[1]);
   } finally {
     process.exit = origExit;
+    // The command sets process.exitCode on the paths that report and return;
+    // leave the test process clean.
+    process.exitCode = savedExitCode;
     logSpy.mockRestore();
     errSpy.mockRestore();
   }
