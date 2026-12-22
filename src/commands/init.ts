@@ -30,6 +30,7 @@ import {
 } from "../lib/agent-creation.js";
 import { canonicalLexicalPath } from "../lib/daemon-liveness.js";
 import { readStoredAgentRow } from "../lib/agent-home.js";
+import { storedAgentKeyMatches } from "../lib/agent-public-key.js";
 import { instanceOpsFetcher, type InstanceCredential } from "../lib/instance-credential-send.js";
 import { decideCredentialDestination, InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
@@ -401,7 +402,7 @@ function bootstrapRefusal(code: string): string {
 async function storedAgentCarriesKey(
   target: { httpUrl: string; opsUrl: string; adminUser: string; adminPass: string },
   agentId: string,
-  pubKeyB64url: string,
+  publicKey: Uint8Array,
 ): Promise<boolean> {
   const credential: InstanceCredential = {
     scheme: "basic", user: target.adminUser, secret: target.adminPass, source: adminPassSource(target.adminPass),
@@ -410,7 +411,7 @@ async function storedAgentCarriesKey(
     opsUrl: target.opsUrl, id: agentId,
     fetchImpl: instanceOpsFetcher(target, credential) as typeof fetch,
   });
-  return stored.state === "found" && stored.kindRefusal === null && stored.row.publicKey === pubKeyB64url;
+  return stored.state === "found" && stored.kindRefusal === null && storedAgentKeyMatches(stored.row.publicKey, publicKey);
 }
 
 // Derive locally and compare through the instance guard so a matching
@@ -432,7 +433,7 @@ async function reusableAgentPublicKey(
     try {
       const publicKey = nacl.sign.keyPair.fromSeed(new Uint8Array(existingSeed)).publicKey;
       const encoded = b64url(publicKey);
-      if (await storedAgentCarriesKey(target, agentId, encoded)) return encoded;
+      if (await storedAgentCarriesKey(target, agentId, publicKey)) return encoded;
     } catch {
       return null;
     }
@@ -651,9 +652,11 @@ export async function finishRemoteInit(
 
   const creationTarget = { httpUrl: baseUrl, opsUrl, adminUser, adminPass };
   let skillFetch: typeof fetch | undefined;
-  if (agentId && !provisioningLeg) {
-    checkCreationDestination(creationTarget);
+  let opsFetch: typeof fetch | undefined;
+  if (!provisioningLeg) {
+    if (agentId) checkCreationDestination(creationTarget);
     skillFetch = credentialFetch(adminPassSource(adminPass), { baseUrl, opsUrl }) as typeof fetch;
+    opsFetch = skillFetch;
   }
 
   // flair#3126 — run the seed's checks before this function's role, user and
@@ -709,6 +712,7 @@ export async function finishRemoteInit(
         { instanceId, publicKey },
         adminUser,
         adminPass,
+        opsFetch ? { fetchImpl: opsFetch } : undefined,
       );
     } catch (err: any) {
       // A refusal (two rows) or an unreachable ops API — both are this
@@ -1890,6 +1894,11 @@ addAdminPassOptions(
     // without `--skip-start`.) A refusal fails this run rather than reporting a
     // successful init without the skill, so both local paths call it before
     // they print their success summary.
+    const localHttpUrl = `http://127.0.0.1:${httpPort}`;
+    const localOpsUrl = `http://127.0.0.1:${opsPort}`;
+    const localCredentialFetch = (): typeof fetch =>
+      credentialFetch(adminPassSource(adminPass), { baseUrl: localHttpUrl, opsUrl: localOpsUrl }) as typeof fetch;
+    let localGuardFetch: typeof fetch | undefined;
     const seedUsingFlairSkillOnInstall = async (): Promise<void> => {
       if (opts.skipStart) {
         if (dataDir === defaultDataDir()) {
@@ -1901,23 +1910,24 @@ addAdminPassOptions(
         return;
       }
       await attributeBeforeCredential(httpPort, httpBind.host);
-      await seedUsingFlairSkillViaRest(`http://127.0.0.1:${httpPort}`, adminUser, adminPass);
+      await seedUsingFlairSkillViaRest(localHttpUrl, adminUser, adminPass, localGuardFetch ?? localCredentialFetch());
       clearSkillSeedPending(dataDir);
     };
 
     if (agentId) {
       const privPath = privKeyPath(agentId, keysDir);
       const pubPath = pubKeyPath(agentId, keysDir);
-      const httpUrl = `http://127.0.0.1:${httpPort}`;
+      const httpUrl = localHttpUrl;
       if (!opts.skipStart) {
         // flair#3126 — check the seed before the agent write, so a refusal
         // leaves no Agent row behind.
         await attributeBeforeCredential(httpPort, httpBind.host);
-        await preflightUsingFlairSkillViaRest(httpUrl, adminUser, adminPass);
+        localGuardFetch = localCredentialFetch();
+        await preflightUsingFlairSkillViaRest(httpUrl, adminUser, adminPass, localGuardFetch);
         const listenerPort = alreadyRunning ? httpPort : undefined;
         const creationTarget = {
           httpUrl,
-          opsUrl: `http://127.0.0.1:${opsPort}/`,
+          opsUrl: localOpsUrl,
           adminUser,
           adminPass,
         };
@@ -2042,7 +2052,7 @@ addAdminPassOptions(
         // nodes whose audit trail is empty (base-copy elision, harper#2212).
         // Same surface as the semantic-search check above.
         console.log("Verifying audit log...");
-        const auditCheck = await verifyAuditLog(httpUrl, agentId, keysDir, `http://127.0.0.1:${opsPort}`, adminUser, adminPass);
+        const auditCheck = await verifyAuditLog(httpUrl, agentId, keysDir, localOpsUrl, adminUser, adminPass, localGuardFetch);
         if (auditCheck.state === "ok") {
           // Present tense ONLY: the probe proves current recording, never
           // historical completeness — see AuditVerifyResult's doc comment.

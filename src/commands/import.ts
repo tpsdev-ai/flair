@@ -24,6 +24,7 @@ import {
   type InstanceCredential,
   type InstanceEndpoints,
 } from "../lib/instance-credential-send.js";
+import { storedAgentKeyMatches } from "../lib/agent-public-key.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { readStoredAgentRow } from "../lib/agent-home.js";
@@ -37,6 +38,7 @@ import {
   printServerUpgradeRequired,
 } from "../lib/agent-creation.js";
 import { decodeEd25519SeedBytes, decodeExportedPrivateKey } from "../lib/agent-export-private-key.js";
+import { instanceTargetFault } from "../lib/instance-target-form.js";
 import { SOUL_SCOPE_FIELDS_REFUSAL, suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
 import * as render from "../render.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -180,6 +182,18 @@ function resolveOpsPort(...args: any[]): any {
   return cli.resolveOpsPort(...args);
 }
 
+/** A target this command refuses before it derives an endpoint from it. */
+function importTargetRefused(raw: string): boolean {
+  if (instanceTargetFault(raw) !== null) return true;
+  let target: URL;
+  try {
+    target = new URL(raw.trim());
+  } catch {
+    return true;
+  }
+  return !["http:", "https:"].includes(target.protocol) || !target.hostname || target.username !== "" || target.password !== "";
+}
+
 export function register(program: Command): void {
 // ─── flair import ────────────────────────────────────────────────────────────
 
@@ -197,6 +211,10 @@ addAdminPassOptions(
   .option("--admin-user <name>", "Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)")
   .option("--keys-dir <dir>", "Keys directory", defaultKeysDir())
   .action(async (importPath, opts) => {
+    if ((opts.url !== undefined && importTargetRefused(opts.url)) || (opts.opsTarget !== undefined && importTargetRefused(opts.opsTarget))) {
+      console.error("Error: invalid import URL.");
+      process.exit(1);
+    }
     const baseUrl: string = opts.url ?? `http://127.0.0.1:${resolveHttpPort(opts)}`;
     const opsPort = resolveOpsPort(opts);
     // Pair the operations endpoint with the import destination (#514).
@@ -341,7 +359,7 @@ addAdminPassOptions(
         const stored = await readStoredAgentRow({
           opsUrl: endpoints.opsUrl, id: agentId, fetchImpl: instanceOpsFetcher(endpoints, credential) as typeof fetch,
         });
-        if (stored.state === "found" && stored.kindRefusal === null && stored.row.publicKey === pubKeyB64url) {
+        if (stored.state === "found" && stored.kindRefusal === null && storedAgentKeyMatches(stored.row.publicKey, pubKey)) {
           alreadyRegistered = true;
           console.log(`  Agent '${agentId}' is already registered with this key; import continues.`);
         } else if (stored.state === "found" && stored.kindRefusal !== null) {

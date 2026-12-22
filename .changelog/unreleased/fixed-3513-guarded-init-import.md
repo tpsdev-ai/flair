@@ -1,0 +1,1 @@
+- **`flair init` and `flair import` send the administrator credential only through the guarded instance sender.** Import also refuses a malformed `--url` or `--ops-target` before deriving an endpoint or preparing a key.

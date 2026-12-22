@@ -14,6 +14,18 @@ import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.js";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.js";
 import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
 import { provableLoopbackIo, simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+import nacl from "tweetnacl";
+
+/** A seed whose public key's standard base64 contains `+` or `/`. */
+function seedWithUrlAlphabet(): Buffer {
+  for (let i = 0; i < 1000; i++) {
+    const seed = Buffer.alloc(32);
+    seed[0] = i & 0xff;
+    seed[1] = (i >> 8) & 0xff;
+    if (Buffer.from(nacl.sign.keyPair.fromSeed(seed).publicKey).toString("base64").match(/[+/]/)) return seed;
+  }
+  throw new Error("no seed found");
+}
 
 let mutationUrl: string;
 const opsUrl = "http://127.0.0.1:29925";
@@ -156,6 +168,11 @@ describe("flair#2474 — home assignment on creation", () => {
     ["http://127.0.0.2:29926", "local recovery requires 127.0.0.1", opsUrl],
     ["http://127.0.0.1:29926", "local recovery requires 127.0.0.1", "http://[::1]:29925"],
     ["http://[", "invalid import URL"],
+    ["ftp://hub.invalid:9926", "invalid import URL"],
+    ["http:/hub.invalid:9926", "invalid import URL"],
+    ["http://http:9926", "invalid import URL"],
+    ["http://user:pass@127.0.0.1:29926", "invalid import URL"],
+    ["https://hub.invalid:9926", "invalid import URL", "http://user@hub.invalid:9925"],
   ]) {
     test(`import refuses ${url} before sending a request`, async () => {
       restoreGuards();
@@ -165,6 +182,7 @@ describe("flair#2474 — home assignment on creation", () => {
       const code = await run(["import", path, "--url", url, ...(ops ? ["--ops-target", ops] : []), "--admin-pass", "fixture-pass", "--keys-dir", keysDir]);
       expect(code).toBe(1);
       expect(calls).toEqual([]);
+      expect(existsSync(join(keysDir, "imported-agent.key"))).toBe(false);
       expect(lastErrors.join("\n")).toContain(message);
     });
   }
@@ -223,15 +241,21 @@ describe("flair#2474 — home assignment on creation", () => {
     ["kind service", "service", "ok", false, "principal_policy_invalid"],
     ["kind null", null, "ok", false, "principal_policy_invalid"],
     ["no stored row", "agent", "absent", false, null],
-    ["stored key in padded base64", "agent", "ok", false, null],
-    ["stored key in hex", "agent", "ok", false, null],
+    ["stored key in padded base64", "agent", "ok", true, null],
+    ["stored key in base64 without padding", "agent", "ok", true, null],
+    ["stored key in hex", "agent", "ok", true, null],
+    ["a different key as base64url", "agent", "ok", false, null],
+    ["a different key in padded base64", "agent", "ok", false, null],
+    ["a different key in standard base64 without padding", "agent", "ok", false, null],
+    ["a different key in hex", "agent", "ok", false, null],
+    ["a stored value that is not a key", "agent", "ok", false, null],
     ["a different exported private key", "agent", "ok", true, null],
   ] as const) {
     test(`import re-run after a lost insert answer with the same key: ${row}`, async () => {
       failure = "lost";
       const path = join(tmpHome, "agent-export.json");
       const exported = {
-        type: "agent-export", agent: { id: "duplicate" },
+        type: "agent-export", agent: { id: "duplicate" }, privateKey: seedWithUrlAlphabet().toString("base64"),
         souls: [{ id: "s", agentId: "duplicate", key: "name", value: "v", createdAt: new Date().toISOString() }],
         memories: [{ id: "m", agentId: "duplicate", content: "content", createdAt: new Date().toISOString() }],
       };
@@ -243,7 +267,13 @@ describe("flair#2474 — home assignment on creation", () => {
       const key = readFileSync(join(keysDir, "duplicate.key"));
       const publicKey: string = agentInserts[0].publicKey;
       if (row === "stored key in padded base64") storedPublicKey = Buffer.from(publicKey, "base64url").toString("base64");
+      if (row === "stored key in base64 without padding") storedPublicKey = Buffer.from(publicKey, "base64url").toString("base64").replace(/=+$/, "");
       if (row === "stored key in hex") storedPublicKey = Buffer.from(publicKey, "base64url").toString("hex");
+      if (row === "a different key as base64url") storedPublicKey = Buffer.alloc(32, 8).toString("base64url");
+      if (row === "a different key in padded base64") storedPublicKey = Buffer.alloc(32, 8).toString("base64");
+      if (row === "a different key in standard base64 without padding") storedPublicKey = Buffer.alloc(32, 8).toString("base64").replace(/=+$/, "");
+      if (row === "a different key in hex") storedPublicKey = Buffer.alloc(32, 8).toString("hex");
+      if (row === "a stored value that is not a key") storedPublicKey = "not a key";
       if (row === "a different exported private key") {
         writeFileSync(path, JSON.stringify({ ...exported, privateKey: Buffer.alloc(32, 8).toString("base64") }));
       }

@@ -1,0 +1,1 @@
+- **`flair import` and a re-run of remote `flair init` recognise an existing agent whose public key is stored as hex, padded base64 or base64url.** They compare the 32 key bytes, so an import resumes instead of refusing the existing agent id.

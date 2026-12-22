@@ -51,6 +51,10 @@ function listenerScript(options: {
   watch: boolean;
   selfMonitor?: boolean;
   denyCreation?: boolean;
+  agent?: boolean;
+  allowCreation?: boolean;
+  guard?: "matching" | "foreign" | "proxy";
+  switchAfter?: { path: string; method?: string; nth: number; change: "holder" | "proxy" };
 }): string {
   const { home, log, requests, skipStart, occupied, watch, selfMonitor = true } = options;
   const pidFile = join(home, "keepalive-child.pid");
@@ -60,7 +64,7 @@ function listenerScript(options: {
       import * as childProcess from "node:child_process";
       const realSpawn = childProcess.spawn;
     import { EventEmitter } from "node:events";
-      import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+      import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
       import { join } from "node:path";
       const { keepAliveChildScript } = await import(${JSON.stringify(KEEP_ALIVE_CHILD)});
       const { stopChildOnExit } = await import(${JSON.stringify(STOP_CHILD_ON_EXIT)});
@@ -104,16 +108,44 @@ function listenerScript(options: {
           if (!${occupied} && (!running || !existsSync(join(process.env.HOME, ".flair/data/harper-config.yaml")))) throw new Error("own install/start missing");
         },
       }) }));
-      if (${!!options.denyCreation}) {
-        const { provableLoopbackIo } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "test/helpers/simulated-instance-guard.ts")).href)});
+      {
+        const { foreignLoopbackIo, provableLoopbackIo } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "test/helpers/simulated-instance-guard.ts")).href)});
         const { resetCommandInstanceGuards } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/guarded-instance-fetch.js")).href)});
-        resetCommandInstanceGuards({ io: provableLoopbackIo(), env: {} });
+        const guard = ${JSON.stringify(options.guard ?? "matching")};
+        let guardPid = 4242;
+        const guardEnv = guard === "proxy" ? { HTTP_PROXY: "http://proxy.invalid" } : {};
+        const baseIo = guard === "foreign" ? foreignLoopbackIo() : provableLoopbackIo();
+        const io = { ...baseIo, run: (file, args) => guard === "foreign" ? baseIo.run(file, args) : baseIo.run(file, args).replace(/^p\\d+/m, "p" + guardPid) };
+        resetCommandInstanceGuards({ io, env: guardEnv });
+        globalThis.__guardSwitchIo = (change) => { if (change === "proxy") guardEnv.HTTP_PROXY = "http://proxy.invalid"; else guardPid++; };
       }
+      const switchAfter = ${JSON.stringify(options.switchAfter ?? null)};
+      let switchSeen = 0;
+      const switchFile = ${JSON.stringify(join(home, "switch.at"))};
       const stored = new Map();
       globalThis.fetch = async (url, options = {}) => {
-        appendFileSync(${JSON.stringify(requests)}, JSON.stringify({ authorization: new Headers(options.headers).get("Authorization") }) + "\\n");
+        const record = { path: new URL(String(url)).pathname, method: options.method ?? "GET", authorization: new Headers(options.headers).get("Authorization") };
+        appendFileSync(${JSON.stringify(requests)}, JSON.stringify(record) + "\\n");
+        if (switchAfter && (switchAfter.path === "/" ? record.path === "/" : record.path.startsWith(switchAfter.path)) &&
+            (switchAfter.method === undefined || record.method === switchAfter.method) &&
+            ++switchSeen === switchAfter.nth) {
+          globalThis.__guardSwitchIo(switchAfter.change);
+          const sent = readFileSync(${JSON.stringify(requests)}, "utf8").trim().split("\\n").filter((line) => ["Basic", "Bearer"].includes((JSON.parse(line).authorization ?? "").split(" ")[0])).length;
+          writeFileSync(switchFile, String(sent));
+        }
         if (!running && !${occupied}) throw new Error("released port");
-        if (String(url).endsWith("/AgentAdminMutation")) return Response.json({ error: "authentication required" }, { status: 401 });
+        if (String(url).endsWith("/AgentAdminMutation")) {
+          if (!${!!options.allowCreation}) return Response.json({ error: "authentication required" }, { status: 401 });
+          const body = JSON.parse(options.body);
+          if (body.op === "prepare") return Response.json({ ...body, mode: "bootstrap", protocol: 1, version: null });
+          const now = new Date().toISOString();
+          return Response.json({ op: body.op, effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [],
+            stored: { id: body.id, name: body.id, displayName: body.id, type: "agent", kind: "agent", status: "active",
+              admin: false, defaultTrustTier: "unverified", publicKey: body.publicKey, createdAt: now, updatedAt: now,
+              originatorInstanceId: "instance-a" } });
+        }
+        if (options.method === "PATCH") return Response.json({});
+        if (options.method === "GET" && new URL(String(url)).pathname.startsWith("/Agent/")) return Response.json({ id: decodeURIComponent(new URL(String(url)).pathname.split("/").pop()) });
         if (options.method === "PUT") stored.set(String(url), { id: decodeURIComponent(String(url).split("/").pop()), ...JSON.parse(options.body) });
         return new Response(JSON.stringify(stored.get(String(url)) ?? {}), { status: stored.has(String(url)) ? 200 : 404 });
       };
@@ -121,7 +153,7 @@ function listenerScript(options: {
       setOccupiedListenerLookupForTests({ pids: () => { if (${occupied}) return [42]; return running ? [ownChild.pid] : []; }, rootPath: () => ({ rootPath: null, environReadable: false }) });
       ${watch ? `process.exit = code => { throw Object.assign(new Error("fixture exit"), { exitCode: code }); };` : ""}
       try {
-      await program.parseAsync(${JSON.stringify(["init", "--port", "20991", "--ops-port", "20990", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md", ...(skipStart ? ["--skip-start"] : []), ...(options.denyCreation ? ["--agent", "self-first"] : [])])}, { from: "user" });
+      await program.parseAsync(${JSON.stringify(["init", "--port", "20991", "--ops-port", "20990", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md", ...(skipStart ? ["--skip-start"] : []), ...(options.denyCreation ? ["--agent", "self-first"] : []), ...(options.agent ? ["--agent", "self-first"] : [])])}, { from: "user" });
       } catch (error) {
         if (typeof error.exitCode !== "number") throw error;
         process.exitCode = error.exitCode;
@@ -168,6 +200,37 @@ for (const { skipStart, occupied } of [
     const sent = readFileSync(requests, "utf8").trim().split("\n").map(line => JSON.parse(line));
     expect(sent.some(r => r.authorization !== null)).toBe(!skipStart);
   }, 30_000);
+}
+
+for (const [name, opts, change] of [
+  ["the skill preflight", { guard: "foreign" as const }, "holder"],
+  ["the skill preflight", { guard: "proxy" as const }, "proxy"],
+  ["the skill seed", { switchAfter: { path: "/", method: "POST", nth: 1 } }, "holder"],
+  ["the skill seed", { switchAfter: { path: "/", method: "POST", nth: 1 } }, "proxy"],
+  ["the audit read", { switchAfter: { path: "/Memory/", method: "PATCH", nth: 1 } }, "holder"],
+  ["the audit read", { switchAfter: { path: "/Memory/", method: "PATCH", nth: 1 } }, "proxy"],
+] as const) {
+  test(`local init refuses ${name} when the ${change} changes`, () => {
+    const home = tempDir("ipl-guard-");
+    const requests = join(home, "requests.jsonl");
+    const switchAfter = "switchAfter" in opts ? { ...opts.switchAfter, change } : undefined;
+    const guard = "guard" in opts ? opts.guard : undefined;
+    const script = listenerScript({ home, log: join(home, "actions.json"), requests,
+      skipStart: false, occupied: false, watch: false, agent: true, allowCreation: true, guard, switchAfter });
+    const result = spawnSync("bun", ["--eval", script], { cwd: home, env: listenerEnv(home), encoding: "utf8", timeout: 30_000 });
+    const out = result.stdout + result.stderr;
+    expect(result.status, out).toBe(1);
+    expect(out).not.toContain("Flair initialized");
+    expect(out).toContain(change === "proxy" ? "HTTP_PROXY" : "unproven_local_instance");
+    const sent = readFileSync(requests, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    const authenticated = sent.filter((r) => ["Basic", "Bearer"].includes((r.authorization ?? "").split(" ")[0])).length;
+    if (switchAfter) {
+      const at = Number(readFileSync(join(home, "switch.at"), "utf8"));
+      expect(authenticated).toBe(at);
+    } else {
+      expect(authenticated).toBe(0);
+    }
+  }, 60_000);
 }
 
 test("a prepare 401 after init starts Harper omits listener attribution", () => {
