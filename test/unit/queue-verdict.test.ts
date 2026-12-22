@@ -9,7 +9,7 @@ import { decide, manifestNameMatches, WORKFLOW_PATH, type QueueRun, type QueueVe
 const ROOT = join(import.meta.dir, "..", "..");
 const SHA = "6d3c26ba9243e1bdb446fd3165424be8efb6ae07";
 const BEFORE = "b9ed577515717c8354c256acb566e059157b50ee";
-const OTHER_SHA = "f4302dff057f0cc21c15d3e7ad02ccea3347ec2a";
+const OTHER_SHA = "6d3c26ba00000000000000000000000000000000";
 const REPO = "owner-a/repo-a";
 
 // The shape below is a real successful merge_group answer: the same display
