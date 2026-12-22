@@ -311,10 +311,10 @@ describe("memory_store response shape — real extension (flair#1384)", () => {
   test("a redacted match names the record; a redacted match without an id does not", async () => {
     const redacted = { id: "pi-test-new-1", written: true, deduplicated: true, redactedValues: 1, stored: { content: "a [redacted] note" } };
     const matched = await executeMemoryStore({ ...redacted, matchedId: "pi-test-existing-1" }, { content: "a note" });
-    expect(matched.details).toEqual({ id: "pi-test-new-1", written: true, redactedValues: 1, similarTo: "pi-test-existing-1" });
+    expect(matched.details).toStrictEqual({ id: "pi-test-new-1", written: true, redactedValues: 1, similarTo: "pi-test-existing-1" });
     expect(matched.content[0].text).toContain("similar to existing memory (id: pi-test-existing-1) — both are kept");
     const unnamed = await executeMemoryStore(redacted, { content: "a note" });
-    expect(unnamed.details).toEqual({ id: "pi-test-new-1", written: true, redactedValues: 1 });
+    expect(unnamed.details).toStrictEqual({ id: "pi-test-new-1", written: true, redactedValues: 1 });
     expect(unnamed.content[0].text).not.toContain("similar to existing memory");
   });
 

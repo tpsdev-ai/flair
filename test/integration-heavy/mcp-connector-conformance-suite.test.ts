@@ -563,6 +563,7 @@ describe("/mcp connector conformance — each tool honors its declared contract"
     expect(answer.similarTo.length > 0, "the named record is a non-empty id").toBe(true);
     expect(earlier, "the answer names an earlier copy").toContain(answer.similarTo);
     const backNamed = await tool("memory_get", { id: answer.similarTo });
+    expect(backNamed?.id, "the named row reads back by its id").toBe(answer.similarTo);
     expect(backNamed?.content, "the named row is readable").toBe(content);
     const backFirst = await tool("memory_get", { id: earlier[0] });
     const backLast = await tool("memory_get", { id: answer.id });

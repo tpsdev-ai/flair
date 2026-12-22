@@ -321,10 +321,10 @@ describe("flair#3475 — memory_store's answer says what happened", () => {
   test("a redacted match names the record; a redacted match without an id does not", async () => {
     const redacted = { id: "mem-2", written: true, deduplicated: true, redactedValues: 1, content: STORED };
     const matched: any = await store({ ...redacted, matchedId: "old" });
-    expect(matched.structuredContent).toEqual({ id: "mem-2", written: true, redactedValues: 1, similarTo: "old" });
+    expect(matched.structuredContent).toStrictEqual({ id: "mem-2", written: true, redactedValues: 1, similarTo: "old" });
     expect(matched.content[0].text).toContain("similar to existing memory id=old — both are kept");
     const unnamed: any = await store(redacted);
-    expect(unnamed.structuredContent).toEqual({ id: "mem-2", written: true, redactedValues: 1 });
+    expect(unnamed.structuredContent).toStrictEqual({ id: "mem-2", written: true, redactedValues: 1 });
     expect(unnamed.content[0].text).not.toContain("similar to existing memory");
   });
 });

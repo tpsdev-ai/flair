@@ -3638,19 +3638,20 @@ describe("flair#2537 — memory_store replies report the STORED (redacted) conte
     expect(res.content[0].text).not.toContain(TOKEN);
     const put = calls.find((c) => c.method === "PUT" && /\/Memory\//.test(c.url))!;
     expect(id).toBe((put.body as any).id);
-    expect(res.details).toEqual({ written: true, id, supersedeClosed: false, errors: [], redactedValues: 1, similarTo: "A-older" });
+    expect(res.details).toStrictEqual({ written: true, id, supersedeClosed: false, errors: [], redactedValues: 1, similarTo: "A-older" });
   });
 
   test("a redacted match without an id names no record", async () => {
-    const { res } = await storeWith(
+    const { res, calls } = await storeWith(
       (call) => ({ id: (call.body as any)?.id, written: true, deduplicated: true, redactedValues: 1, stored: { content: STORED } }),
       ORIGINAL,
     );
-    const id = res.details.id;
+    const id = (calls.find((c) => c.method === "PUT" && /\/Memory\//.test(c.url))!.body as any).id;
+    expect(typeof id === "string" && id.length > 0).toBe(true);
     expect(res.content[0].text).toBe(
       [`Memory stored (id: ${id})`, `Preview: ${STORED}`, "Redacted 1 credential-shaped value(s) before storing."].join("\n"),
     );
-    expect(res.details).toEqual({ written: true, id, supersedeClosed: false, errors: [], redactedValues: 1 });
+    expect(res.details).toStrictEqual({ written: true, id, supersedeClosed: false, errors: [], redactedValues: 1 });
   });
 
   test("a count without stored text shows no preview, states the count and sets contentWithheld", async () => {

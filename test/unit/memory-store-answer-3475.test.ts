@@ -113,6 +113,12 @@ describe("memory_store answer shape — native /mcp tool (flair#3475)", () => {
     });
   });
 
+  test("a redacted match without an id names no record and carries neither old field", async () => {
+    serverAnswer = { id: "mem-new", written: true, deduplicated: true, redactedValues: 1, stored: { content: "a [redacted] note" } };
+    const answer: any = await TOOLS.memory_store.impl(AGENT, { content: "a SECRET note" });
+    expect(answer).toStrictEqual({ id: "mem-new", written: true, redactedValues: 1, content: "a [redacted] note" });
+  });
+
   test("a withheld-content answer keeps contentWithheld:true", async () => {
     serverAnswer = { id: "mem-new", written: true, deduplicated: true, matchedId: "old", redactedValues: 2, stored: {} };
     const answer: any = await TOOLS.memory_store.impl(AGENT, { content: "a SECRET note" });
