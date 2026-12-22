@@ -74,7 +74,12 @@ describe("ordinary DELETE pointer compensation commit guard", () => {
     const originalPut = databasesMock.flair.MemoryHostSource.put;
     const corruptRestore = spyOn(databasesMock.flair.MemoryHostSource, "put").mockImplementation((value: any, ctx?: any) =>
       originalPut({ ...value, authorId: "unexpected-author" }, ctx));
-    const droppedRemoval = spyOn(databasesMock.flair.Memory, "delete").mockResolvedValue(true);
+    const stageDelete = databasesMock.flair.Memory.delete;
+    const droppedRemoval = spyOn(databasesMock.flair.Memory, "delete").mockImplementation(async (id, ctx) => {
+      await stageDelete(id, ctx);
+      ctx.transaction.staged.pop();
+      return true;
+    });
     try {
       const resource: any = new (Memory as any)();
       resource.getContext = () => ({ request: { tpsAgent: pointer.authorId } });

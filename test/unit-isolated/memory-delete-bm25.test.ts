@@ -145,6 +145,7 @@ describe("flair#2041 — BM25 removal follows the delete's confirmed owned commi
     const historyTable = databasesMock.flair.MemoryDeletionHistory;
     let historiesRemoved = 0;
     (databasesMock.flair as any).MemoryDeletionHistory = {
+      primaryStore: historyTable.primaryStore,
       put: historyTable.put,
       get: async (id: string) => harnessState.deletionStore.get(id) ?? null,
       delete: async (id: string, ctx: any) => {
@@ -157,7 +158,10 @@ describe("flair#2041 — BM25 removal follows the delete's confirmed owned commi
       },
     };
     let attempts = 0;
-    const droppedRemoval = spyOn(databasesMock.flair.Memory, "delete").mockImplementation(async () => {
+    const stageDelete = databasesMock.flair.Memory.delete;
+    const droppedRemoval = spyOn(databasesMock.flair.Memory, "delete").mockImplementation(async (id, ctx) => {
+      await stageDelete(id, ctx);
+      ctx.transaction.staged.pop();
       attempts++;
       expect(memoryStore.get(row.id)).toEqual(row);
       expect(pointerStore.get(row.id)).toEqual(pointer);

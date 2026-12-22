@@ -215,9 +215,18 @@ function resolveAdminDestination(
       }
       targetText = input.includes("://") ? input : `https://${input}`;
       const target = new URL(targetText);
-      if (!(["http:", "https:"].includes(target.protocol) && target.hostname && !target.username && !target.password)) {
+      if (!(["http:", "https:"].includes(target.protocol) && target.hostname)) {
         throw new Error("invalid target");
       }
+      // Stacked scheme prefixes can turn the second scheme into the host. Refuse before sending an admin request.
+      const afterScheme = targetText.slice(target.protocol.length + 2);
+      const hostname = target.hostname.toLowerCase().replace(/\.$/, "");
+      if (["http", "https"].includes(hostname) || afterScheme.includes("://")) {
+        console.error("Error: invalid --instance target. Pass http://host:port or https://host:port. Remote hosts require HTTPS. The hostname cannot be http or https. Remove any second ://.");
+        process.exitCode = 1;
+        return { kind: "refused" };
+      }
+      if (target.username || target.password) throw new Error("invalid target");
       // mcp enable resolves the served instance to the ops API on its host.
       // Parse the result too: resolveOpsUrl preserves a malformed input as a
       // string for its own caller's error path.
