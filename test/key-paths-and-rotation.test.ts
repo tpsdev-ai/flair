@@ -12,6 +12,7 @@ import {
   fstatSync, readdirSync, realpathSync, statSync, symlinkSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import * as fs from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -61,6 +62,19 @@ function stagedOf(keysDir: string): string[] {
     .map((name) => join(keysDir, name));
 }
 
+/** A loopback port this process bound and then closed: nothing listens on it. */
+async function closedLoopbackPort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  return port;
+}
+
 /** Run the real `flair agent rotate-key` command and capture its result. */
 async function runRotate(opts: {
   id: string;
@@ -83,6 +97,7 @@ async function runRotate(opts: {
     throw new Error(`process.exit(${code ?? 0})`);
   }) as typeof process.exit;
   let code = 0;
+  let exitCode = 0;
   try {
     await program.parseAsync([
       "node",
@@ -109,12 +124,13 @@ async function runRotate(opts: {
   } finally {
     process.exit = origExit;
     // The command sets process.exitCode on the paths that report and return;
-    // leave the test process clean.
+    // read it before restoring, so those paths report 1 here.
+    exitCode = typeof process.exitCode === "number" ? process.exitCode : 0;
     process.exitCode = savedExitCode;
     logSpy.mockRestore();
     errSpy.mockRestore();
   }
-  return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+  return { code: code === 0 ? exitCode : code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
 }
 
 // ─── Inline key resolution (mirrors plugin logic) ─────────────────────────────
@@ -1083,25 +1099,37 @@ describe("agent rotate-key (real command, POSIX)", () => {
   it("releases the lock when the preparation fails and the process exits 1, so the next rotation succeeds", async () => {
     const oldSeed = seedCurrentKey();
     const lockPath = join(keysDir, `${id}.rotate-key.lock`);
+    const httpPort = await closedLoopbackPort();
     const cliPath = join(import.meta.dirname, "..", "src", "cli.ts");
     const childEnv: Record<string, string> = { ...process.env } as Record<string, string>;
     for (const key of ["FLAIR_ADMIN_PASS", "FLAIR_AGENT_ID", "FLAIR_TOKEN", "HDB_ADMIN_PASSWORD", "FLAIR_KEY_DIR", "FLAIR_TEST_ROTATE_KEY_PAUSE"]) delete childEnv[key];
     childEnv.HOME = tmpDir;
-    // Nothing serves the HTTP port the rotation command needs, so the run exits
-    // at its preparation, where `finally` does not run and the exit hook must
-    // release the lock.
-    const proc = Bun.spawn([
-      "bun", cliPath, "agent", "rotate-key", id,
-      "--ops-port", String(opsServer.port), "--port", "11902",
-      "--admin-pass", "throwaway-admin-pass-not-a-secret", "--admin-user", "admin",
-      "--keys-dir", keysDir,
-    ], { env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
-    const stderr = await new Response(proc.stderr).text();
-    const code = await proc.exited;
+    // Nothing serves the HTTP port this bound-then-closed port named, so the run
+    // exits at its preparation, where `finally` does not run and the exit hook
+    // must release the lock.
+    const seen: string[] = [];
+    const watcher = fs.watch(keysDir, (_event, name) => { if (name) seen.push(String(name)); });
+    let code = 0;
+    let stderr = "";
+    try {
+      const proc = Bun.spawn([
+        "bun", cliPath, "agent", "rotate-key", id,
+        "--ops-port", String(opsServer.port), "--port", String(httpPort),
+        "--admin-pass", "throwaway-admin-pass-not-a-secret", "--admin-user", "admin",
+        "--keys-dir", keysDir,
+      ], { env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      stderr = await new Response(proc.stderr).text();
+      code = await proc.exited;
+    } finally {
+      watcher.close();
+    }
+    // Let the watcher's queued events arrive before the release is checked.
+    await new Promise((resolve) => setTimeout(resolve, 150));
 
     expect(code, stderr.slice(0, 500)).toBe(1);
     expect(stderr).toContain("the preparation request was not sent");
-    expect(existsSync(lockPath)).toBe(false);
+    expect(seen, "the rotation lock was taken during the run").toContain(`${id}.rotate-key.lock`);
+    expect(existsSync(lockPath), "the lock is released").toBe(false);
     expect(readFileSync(privPath).equals(oldSeed)).toBe(true);
     expect(stagedOf(keysDir)).toEqual([]);
 

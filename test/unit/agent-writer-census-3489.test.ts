@@ -25,7 +25,7 @@ import { join } from "node:path";
 type Kind =
   | "raw" | "super-post" | "super-put" | "super-patch" | "super-delete"
   | "agent-table-update" | "agent-table-create" | "ops-insert" | "ops-upsert" | "ops-update" | "ops-delete"
-  | "sql-write" | "federation-receive" | "admin-mutation-client" | "creation-client";
+  | "sql-write" | "federation-receive" | "admin-mutation-client" | "creation-client" | "rotation-client";
 
 /** Writers the scanner cannot see, inventoried by hand. */
 type DeclaredKind = "inherited-delete" | "delegated-write";
@@ -36,6 +36,8 @@ interface DeclaredRow { file: string; kind: DeclaredKind; sites: number; label: 
 const ADMIN_MUTATION_CLIENT_RE = /postAgentAdminMutation\(\{/g;
 /** The calls onto the creation helpers, which themselves send the typed commands. */
 const CREATION_CLIENT_RE = /\b(?:prepareAgentCreation|insertAgentViaAdminMutation|addPrincipalViaAdminMutation)\(/g;
+/** The rotation command's two typed calls: its preparation and the version-bound rotation. */
+const ROTATION_CLIENT_RE = /\b(?:prepareAgentRotation|rotateAgentKey)\(/g;
 /** The modules whose typed calls onto the administrator command resource are counted. */
 const CLIENT_FILES = new Set([
   "src/commands/principal.ts",
@@ -131,6 +133,7 @@ function scanSource(file: string, text: string): Map<Kind, number> {
   if (file === "resources/Federation.ts") add("federation-receive", count(src, FEDERATION_RECEIVE_RE));
   if (CLIENT_FILES.has(file)) add("admin-mutation-client", count(src, ADMIN_MUTATION_CLIENT_RE));
   if (CREATION_CLIENT_FILES.has(file)) add("creation-client", count(src, CREATION_CLIENT_RE));
+  if (file === "src/commands/agent.ts") add("rotation-client", count(src, ROTATION_CLIENT_RE));
   return found;
 }
 
@@ -155,6 +158,7 @@ const TABLE: Row[] = [
   { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
   { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "Fabric provisioning agent insert", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "creation-client", sites: 2, label: "agent add's prepare and insert", status: "converted-slice-2b-i" },
+  { file: "src/commands/agent.ts", kind: "rotation-client", sites: 2, label: "administrator-command sends", status: "converted-slice-2b-ii" },
   { file: "src/commands/init.ts", kind: "creation-client", sites: 4, label: "local and remote init's bootstrap prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/import.ts", kind: "creation-client", sites: 2, label: "import's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/lib/agent-creation.ts", kind: "admin-mutation-client", sites: 4, label: "the creation calls: prepare, insertAgent, addPrincipal, rotateKey", status: "converted-slice-2b-i" },
@@ -196,7 +200,7 @@ const CONVERTED_SLICE_2B_I = [
 ];
 
 /** The (file, kind) keys slice 2b-ii converts. */
-const CONVERTED_SLICE_2B_II = ["src/commands/agent.ts\u0000ops-update"];
+const CONVERTED_SLICE_2B_II = ["src/commands/agent.ts\u0000ops-update", "src/commands/agent.ts\u0000rotation-client"];
 
 /** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
 const PENDING_2A_CLI: string[] = [];

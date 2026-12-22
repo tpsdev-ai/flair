@@ -1108,7 +1108,7 @@ jobs:
             "a registration held at its transaction pause point excludes the helper on its id and not on another" \
             "the component runs this lane's harper through its own link; the checkout's harper is unchanged" \
             "a held id refuses the rotation with agent_busy and writes nothing" \
-            "a status change then a rotation of the same id: B is not admitted during the hold and both writes survive" \
+            "a status change then a rotation prepared before the hold: B is not admitted while A is paused after its basis read, then answers 409 and the row is A's" \
             "a rotation then a status change of the same id: B is not admitted during the hold and both writes survive" \
             "a wrong expectedVersion answers 409 and leaves the row unchanged" \
             "a rotation whose prepare found no row answers 404 agent_not_found" \
