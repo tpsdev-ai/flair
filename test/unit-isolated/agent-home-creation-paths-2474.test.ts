@@ -195,6 +195,9 @@ describe("flair#2474 — home assignment on creation", () => {
     });
   }
 
+  /** The whole diagnostic: it names the inputs and the form, never the refused value. */
+  const INVALID_TARGET =
+    "Error: invalid import URL. Give --url, and --ops-target or FLAIR_OPS_TARGET when set, as http://host:port or https://host:port, with no user name or password.";
   const goodUrl = "https://hub.invalid:9926";
   for (const [name, flags, env] of [
     ...["", "http://[", "ftp://hub.invalid:9926", "http:/hub.invalid:9926", "http://http:9926", "http://user:pass@127.0.0.1:29926", "http://:pass@127.0.0.1:29926"]
@@ -211,7 +214,7 @@ describe("flair#2474 — home assignment on creation", () => {
       // The invalid --ops-port has its own refusal, so its absence shows which check ran first.
       const code = await withOpsTargetEnv(env, () => run(["import", path, ...flags, "--ops-port", "not-a-port", "--admin-pass", "fixture-pass", "--keys-dir", keysDir]));
       expect(code).toBe(1);
-      expect(lastErrors).toEqual(["Error: invalid import URL. Give --url, and --ops-target or FLAIR_OPS_TARGET when set, as http://host:port or https://host:port, with no user name or password."]);
+      expect(lastErrors).toEqual([INVALID_TARGET]);
       expect(output).toEqual([]);
       expect(calls).toEqual([]);
       expect(existsSync(join(keysDir, "imported-agent.key"))).toBe(false);
@@ -244,8 +247,7 @@ describe("flair#2474 — home assignment on creation", () => {
           expect(agentInserts).toHaveLength(1);
         } else {
           expect(code).toBe(1);
-          expect(lastErrors).toHaveLength(1);
-          expect(lastErrors[0]).toStartWith("Error: invalid import URL.");
+          expect(lastErrors).toEqual([INVALID_TARGET]);
           expect(resolved).toEqual([]);
           expect(output).toEqual([]);
           expect(calls).toEqual([]);
