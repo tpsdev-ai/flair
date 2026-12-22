@@ -1224,7 +1224,7 @@ async function runRotationExclusion(h: HarperInstance, dir: string, aRotation: b
   const newKey = seededKey(2);
   await seedAgentAt(h, id, { kind: "agent", status: "active", publicKey: oldKey });
   const version = await rowVersionAt(h, id);
-  const point = STAGE_POINT["after-read"];
+  const point = aRotation ? "agent-admin-mutation-rotation-after-read" : STAGE_POINT["after-read"];
   clearPoint(dir, point);
   clearPoint(dir, LOCK_ARRIVED);
   clearPoint(dir, LOCK_ADMITTED);

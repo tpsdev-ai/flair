@@ -607,18 +607,18 @@ async function executeRotationHeld(
 
         // Test-only: holds the command after its basis and version check,
         // before any confirmation or staging.
-        const afterReadPause = txnPausePoint("agent-admin-mutation-after-read");
+        const afterReadPause = txnPausePoint("agent-admin-mutation-rotation-after-read");
         if (afterReadPause) await afterReadPause;
         const updatedAt = new Date().toISOString();
         const stagedFields: Record<string, unknown> = { publicKey: command.publicKey, updatedAt };
         assertHeld(signal);
         await confirmBasis(table, id, freshBasis);
         assertHeld(signal);
-        const beforeCommitPause = txnPausePoint("agent-admin-mutation-before-commit");
+        const beforeCommitPause = txnPausePoint("agent-admin-mutation-rotation-before-commit");
         if (beforeCommitPause) await beforeCommitPause;
         await table.update(id, stagedFields, c);
         assertHeld(signal);
-        const afterStagePause = txnPausePoint("agent-admin-mutation-after-stage");
+        const afterStagePause = txnPausePoint("agent-admin-mutation-rotation-after-stage");
         if (afterStagePause) await afterStagePause;
         await confirmBasis(table, id, freshBasis);
 
@@ -652,7 +652,7 @@ async function executeRotationHeld(
     const { basis, delta, entry: stagedEntry, operation: stagedOperation } = staged;
     // Test-only: holds the command after settlement and before the committed
     // read-back.
-    const settledPause = txnPausePoint("agent-admin-mutation-settled");
+    const settledPause = txnPausePoint("agent-admin-mutation-rotation-settled");
     if (settledPause) await settledPause;
 
     // R3: one applied, neither-skipped-nor-superseded Agent entry for this id
