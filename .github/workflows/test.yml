@@ -1127,7 +1127,7 @@ jobs:
 
   test-integration-gate:
     name: Integration Tests
-    needs: [test-integration, test-mutations, queue-verdict]
+    needs: [test-integration, test-mutations, agent-write-serialization, queue-verdict]
     runs-on: ubuntu-24.04
     if: ${{ always() && needs.queue-verdict.outputs.passed != 'true' }}
     timeout-minutes: 5
@@ -1142,6 +1142,11 @@ jobs:
           echo "test-mutations result: ${{ needs.test-mutations.result }}"
           if [ "${{ needs.test-mutations.result }}" != "success" ]; then
             echo "::error::Mutation Manifests did not succeed"
+            exit 1
+          fi
+          echo "agent-write-serialization matrix result: ${{ needs.agent-write-serialization.result }}"
+          if [ "${{ needs.agent-write-serialization.result }}" != "success" ]; then
+            echo "::error::One or more Agent write serialization legs did not succeed"
             exit 1
           fi
 
