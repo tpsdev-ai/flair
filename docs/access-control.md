@@ -672,9 +672,8 @@ carol.
 When registering an agent locally or on a running remote instance, `flair init`
 requests bootstrap. A populated roster refuses bootstrap. A re-run skips
 registration and continues when the stored kind may act and the stored public key
-is the key derived from the local raw 32-byte seed, stored as hex, base64 or
-base64url. Use `flair agent add` to add an agent to an instance that already
-has one.
+(hex, base64 or base64url) is the one derived from the local raw 32-byte seed.
+Use `flair agent add` to add an agent to an instance that already has one.
 
 #### 4. A bot on another host signs with its own key
 

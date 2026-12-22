@@ -203,25 +203,30 @@ for (const { skipStart, occupied } of [
 }
 
 for (const [name, opts, change] of [
-  ["the skill preflight", { guard: "foreign" as const }, "holder"],
-  ["the skill preflight", { guard: "proxy" as const }, "proxy"],
+  ["the skill preflight behind a listener that is not Harper", { guard: "foreign" as const }, "holder"],
+  ["the skill preflight behind a proxy setting", { guard: "proxy" as const }, "proxy"],
+  ["the skill seed without --agent behind a listener that is not Harper", { guard: "foreign" as const, agent: false }, "holder"],
+  ["the skill seed without --agent behind a proxy setting", { guard: "proxy" as const, agent: false }, "proxy"],
+  ["agent creation", { switchAfter: { path: "/OrgSkillAssignment/", method: "GET", nth: 1 } }, "holder"],
   ["the skill seed", { switchAfter: { path: "/", method: "POST", nth: 1 } }, "holder"],
   ["the skill seed", { switchAfter: { path: "/", method: "POST", nth: 1 } }, "proxy"],
   ["the audit read", { switchAfter: { path: "/Memory/", method: "PATCH", nth: 1 } }, "holder"],
   ["the audit read", { switchAfter: { path: "/Memory/", method: "PATCH", nth: 1 } }, "proxy"],
 ] as const) {
-  test(`local init refuses ${name} when the ${change} changes`, () => {
+  test(`local init refuses ${name}${"switchAfter" in opts ? ` when the ${change} changes` : ""}`, () => {
     const home = tempDir("ipl-guard-");
     const requests = join(home, "requests.jsonl");
     const switchAfter = "switchAfter" in opts ? { ...opts.switchAfter, change } : undefined;
     const guard = "guard" in opts ? opts.guard : undefined;
     const script = listenerScript({ home, log: join(home, "actions.json"), requests,
-      skipStart: false, occupied: false, watch: false, agent: true, allowCreation: true, guard, switchAfter });
+      skipStart: false, occupied: false, watch: false, agent: !("agent" in opts), allowCreation: true, guard, switchAfter });
     const result = spawnSync("bun", ["--eval", script], { cwd: home, env: listenerEnv(home), encoding: "utf8", timeout: 30_000 });
     const out = result.stdout + result.stderr;
     expect(result.status, out).toBe(1);
     expect(out).not.toContain("Flair initialized");
     expect(out).toContain(change === "proxy" ? "HTTP_PROXY" : "unproven_local_instance");
+    // A refused read ends the run there: it is not reported as an unverified audit log.
+    if (name === "the audit read") expect(out).not.toContain("Audit log: UNVERIFIED");
     const sent = readFileSync(requests, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
     const authenticated = sent.filter((r) => ["Basic", "Bearer"].includes((r.authorization ?? "").split(" ")[0])).length;
     if (switchAfter) {

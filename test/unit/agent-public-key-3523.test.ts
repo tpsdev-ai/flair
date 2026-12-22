@@ -58,6 +58,14 @@ describe("decodeAgentPublicKey agrees with the server's importEd25519Key", () =>
     }
   });
 
+  test("a stored key that differs in any one byte does not match", () => {
+    for (let i = 0; i < 32; i++) {
+      const other = Uint8Array.from(KEY);
+      other[i] ^= 1;
+      for (const form of [url, std, hex]) expect(storedAgentKeyMatches(form(other), KEY), `byte ${i}`).toBe(false);
+    }
+  });
+
   test("storedAgentKeyMatches compares bytes, not text", () => {
     expect(storedAgentKeyMatches(url(KEY), KEY)).toBe(true);
     expect(storedAgentKeyMatches(std(KEY), KEY)).toBe(true);

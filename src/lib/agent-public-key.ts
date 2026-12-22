@@ -1,18 +1,17 @@
 /**
  * agent-public-key.ts — the one decoder for a stored Ed25519 public key.
  *
- * A key row may hold the same 32 bytes as 64 hex digits, standard base64 or
- * base64url, padded or not. The server accepts exactly those forms
- * (`importEd25519Key` in resources/ed25519-auth.ts, with `b64ToArrayBuffer` in
- * resources/b64.ts); a command that compares a stored key with one it derived
- * must accept the same set, or an existing agent stored in another form looks
- * like a different key (flair#3523).
+ * A key row may hold the same 32 bytes as hex, standard base64 or base64url,
+ * padded or not. A command that compares a stored key with one it derived
+ * compares the bytes; comparing the text would take the same key in another
+ * form for a different one (flair#3523).
  *
- * `src` cannot import `resources`, so this module states the server's rule
- * again: the hex shape first, else the base64url alphabet mapped to standard
- * base64, right-padded to a multiple of four, decoded with `atob`. Unlike
- * `Buffer.from(value, "base64")`, atob refuses characters outside the alphabet
- * and a wrong pad, so this decoder refuses them too.
+ * `src` cannot import `resources`, so this module restates the server's rule
+ * (`importEd25519Key` in resources/ed25519-auth.ts, `b64ToArrayBuffer` in
+ * resources/b64.ts): 64 hex digits first; otherwise `-` and `_` become `+` and
+ * `/`, the text is padded to a multiple of four, and `atob` decodes it. The
+ * result must be 32 bytes. Whatever `atob` tolerates, such as some whitespace,
+ * is tolerated here as it is there.
  */
 
 const HEX_KEY = /^[0-9a-f]{64}$/i;

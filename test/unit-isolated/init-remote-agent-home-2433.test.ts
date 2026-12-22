@@ -128,6 +128,11 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
           if (body.operation === "search_by_id" && body.table === "Agent") return json(storedAgent ? [storedAgent] : []);
           if (body.operation === "get_configuration") return json({ http: { port: 29926 }, operationsApi: { network: { port: 29925 } } });
           if (body.operation === "sql") return json(instances);
+          if (body.operation === "update" && body.table === "Instance") {
+            const ids = body.records.map((r) => r.id);
+            instances = instances.map((row) => ({ ...row, ...body.records.find((r) => r.id === row.id) }));
+            return json({ message: "updated " + ids.length + " of " + ids.length + " records", update_hashes: ids, skipped_hashes: [] });
+          }
           if (body.operation === "insert" && body.table === "Instance") { instances = [...instances, ...body.records]; return json({ inserted_hashes: [] }); }
           return json({});
         }
@@ -194,12 +199,17 @@ describe("flair init --remote hub registration (flair#2433)", () => {
   }, 60_000);
 
   const existing = (id: string) => ({ id, role: "spoke", publicKey: Buffer.alloc(32, 3).toString("base64url"), status: "active", createdAt: new Date().toISOString() });
-  const converted: Array<[string, { instances?: Array<Record<string, unknown>>; switchAfter: { path?: string; operation?: string; op?: string; nth: number }; forbid: (record: any) => boolean }]> = [
+  const withoutAgent = ["init", "--target", "http://127.0.0.1:29926", "--ops-target", "http://127.0.0.1:29925",
+    "--remote", "--force", "--admin-pass", "fixture-admin-pass", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"];
+  const converted: Array<[string, { replay?: string[]; instances?: Array<Record<string, unknown>>; switchAfter: { path?: string; operation?: string; op?: string; nth: number }; forbid: (record: any) => boolean }]> = [
     ["the federation read", { switchAfter: { path: "/AgentAdminMutation", op: "prepare", nth: 1 }, forbid: (r) => r.operation === "sql" }],
     ["the federation role update", { instances: [existing("existing")], switchAfter: { operation: "sql", nth: 1 }, forbid: (r) => r.operation === "update" }],
     ["the federation insert", { switchAfter: { operation: "sql", nth: 1 }, forbid: (r) => r.operation === "insert" && r.table === "Instance" }],
     ["the federation read after the write", { switchAfter: { operation: "insert", nth: 1 }, forbid: (r) => r.operation === "sql" }],
+    ["the federation read after the role update", { instances: [existing("existing")], switchAfter: { operation: "update", nth: 1 }, forbid: (r) => r.operation === "sql" }],
     ["the skill seed", { switchAfter: { path: "/OrgSkillAssignment/", nth: 2 }, forbid: (r) => r.method === "PUT" }],
+    ["the federation read without --agent-id", { replay: withoutAgent, switchAfter: { path: "/OrgSkillAssignment/", nth: 1 }, forbid: (r) => r.operation !== undefined || r.method === "PUT" }],
+    ["the skill seed without --agent-id", { replay: withoutAgent, switchAfter: { operation: "sql", nth: 2 }, forbid: (r) => r.operation === undefined }],
   ];
   for (const [name, opts] of converted) {
     for (const change of ["holder", "proxy"] as const) {
@@ -209,6 +219,7 @@ describe("flair init --remote hub registration (flair#2433)", () => {
         const out = result.stdout + result.stderr;
         expect(result.status, out).toBe(1);
         expect(out).not.toContain("Remote Flair initialized");
+        expect(out).toContain(change === "proxy" ? "HTTP_PROXY" : "unproven_local_instance");
         expect(existsSync(join(home, "switch.at")), out).toBe(true);
         const marker = Number(readFileSync(join(home, "switch.at"), "utf8"));
         const records = readFileSync(join(home, "ops.jsonl"), "utf8").trim().split("\n").filter(Boolean).slice(marker).map((line) => JSON.parse(line));

@@ -214,7 +214,7 @@ addAdminPassOptions(
   .option("--admin-user <name>", "Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)")
   .option("--keys-dir <dir>", "Keys directory", defaultKeysDir())
   .action(async (importPath, opts) => {
-    const givenOpsTarget: string | undefined = opts.opsTarget || process.env.FLAIR_OPS_TARGET || undefined;
+    const givenOpsTarget: string | undefined = opts.opsTarget ?? (process.env.FLAIR_OPS_TARGET || undefined);
     if ((opts.url !== undefined && importTargetRefused(opts.url)) || (givenOpsTarget !== undefined && importTargetRefused(givenOpsTarget))) {
       console.error(INVALID_IMPORT_TARGET);
       process.exit(1);
@@ -224,7 +224,7 @@ addAdminPassOptions(
     // Pair the operations endpoint with the import destination (#514).
     let seedOpsTarget: number | string;
     try {
-      seedOpsTarget = resolveEffectiveOpsUrl({ target: opts.url, opsTarget: opts.opsTarget }) ?? opsPort;
+      seedOpsTarget = resolveEffectiveOpsUrl({ target: opts.url, opsTarget: givenOpsTarget }) ?? opsPort;
     } catch {
       console.error(INVALID_IMPORT_TARGET);
       process.exit(1);

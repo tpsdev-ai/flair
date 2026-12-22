@@ -114,6 +114,18 @@ afterEach(() => {
 let output: string[];
 let lastErrors: string[] = [];
 
+async function withOpsTargetEnv<T>(value: string | undefined, body: () => Promise<T>): Promise<T> {
+  const before = process.env.FLAIR_OPS_TARGET;
+  if (value === undefined) delete process.env.FLAIR_OPS_TARGET;
+  else process.env.FLAIR_OPS_TARGET = value;
+  try {
+    return await body();
+  } finally {
+    if (before === undefined) delete process.env.FLAIR_OPS_TARGET;
+    else process.env.FLAIR_OPS_TARGET = before;
+  }
+}
+
 async function run(args: string[]): Promise<number> {
   output = [];
   const logSpy = spyOn(console, "log").mockImplementation((...args) => { output.push(args.join(" ")); });
@@ -167,12 +179,6 @@ describe("flair#2474 — home assignment on creation", () => {
     ["http://[::1]:29926", "local recovery requires 127.0.0.1"],
     ["http://127.0.0.2:29926", "local recovery requires 127.0.0.1", opsUrl],
     ["http://127.0.0.1:29926", "local recovery requires 127.0.0.1", "http://[::1]:29925"],
-    ["http://[", "invalid import URL"],
-    ["ftp://hub.invalid:9926", "invalid import URL"],
-    ["http:/hub.invalid:9926", "invalid import URL"],
-    ["http://http:9926", "invalid import URL"],
-    ["http://user:pass@127.0.0.1:29926", "invalid import URL"],
-    ["https://hub.invalid:9926", "invalid import URL", "http://user@hub.invalid:9925"],
   ]) {
     test(`import refuses ${url} before sending a request`, async () => {
       restoreGuards();
@@ -187,27 +193,40 @@ describe("flair#2474 — home assignment on creation", () => {
     });
   }
 
-  for (const opsTarget of ["https:/hub.invalid:9925", "http://http:9925", "http://user@hub.invalid:9925", "ftp://hub.invalid:9925"]) {
-    test(`import refuses FLAIR_OPS_TARGET=${opsTarget} before sending a request`, async () => {
+  const goodUrl = "https://hub.invalid:9926";
+  for (const [name, flags, env] of [
+    ...["", "http://[", "ftp://hub.invalid:9926", "http:/hub.invalid:9926", "http://http:9926", "http://user:pass@127.0.0.1:29926"]
+      .map((url) => [`--url "${url}"`, ["--url", url], undefined] as const),
+    ...["", "https:/hub.invalid:9925", "http://http:9925", "http://user@hub.invalid:9925", "ftp://hub.invalid:9925"]
+      .map((ops) => [`--ops-target "${ops}"`, ["--url", goodUrl, "--ops-target", ops], undefined] as const),
+    ...["https:/hub.invalid:9925", "http://http:9925", "http://user@hub.invalid:9925", "ftp://hub.invalid:9925"]
+      .map((ops) => [`FLAIR_OPS_TARGET "${ops}"`, ["--url", goodUrl], ops] as const),
+    ['--ops-target "" with a usable FLAIR_OPS_TARGET', ["--url", goodUrl, "--ops-target", ""], "https://hub.invalid:9925"] as const,
+  ]) {
+    test(`import refuses ${name} with one message, before it resolves an endpoint`, async () => {
       const path = join(tmpHome, "agent-export.json");
       writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
-      const before = process.env.FLAIR_OPS_TARGET;
-      process.env.FLAIR_OPS_TARGET = opsTarget;
-      let code: number;
-      try {
-        code = await run(["import", path, "--url", "https://hub.invalid:9926", "--admin-pass", "fixture-pass", "--keys-dir", keysDir]);
-      } finally {
-        if (before === undefined) delete process.env.FLAIR_OPS_TARGET;
-        else process.env.FLAIR_OPS_TARGET = before;
-      }
+      // The invalid --ops-port has its own refusal, so its absence shows which check ran first.
+      const code = await withOpsTargetEnv(env, () => run(["import", path, ...flags, "--ops-port", "not-a-port", "--admin-pass", "fixture-pass", "--keys-dir", keysDir]));
       expect(code).toBe(1);
+      expect(lastErrors).toEqual(["Error: invalid import URL. Give --url, and --ops-target or FLAIR_OPS_TARGET when set, as http://host:port or https://host:port, with no user name or password."]);
+      expect(output).toEqual([]);
       expect(calls).toEqual([]);
       expect(existsSync(join(keysDir, "imported-agent.key"))).toBe(false);
-      const errors = lastErrors.join("\n");
-      expect(errors).toContain("invalid import URL");
-      expect(errors).toContain("FLAIR_OPS_TARGET");
-      expect(errors).toContain("https://host:port");
-      expect(errors).not.toContain(opsTarget);
+    });
+  }
+
+  for (const [name, flags, env] of [
+    ["an empty FLAIR_OPS_TARGET counts as unset", ["--ops-port", "29925"], ""],
+    ["--ops-target is used instead of an unusable FLAIR_OPS_TARGET", ["--ops-target", opsUrl], "ftp://hub.invalid:9925"],
+  ] as const) {
+    test(`import: ${name}`, async () => {
+      const path = join(tmpHome, "agent-export.json");
+      writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
+      const code = await withOpsTargetEnv(env, () => run(["import", path, "--url", mutationUrl, ...flags, "--admin-pass", "fixture-pass", "--keys-dir", keysDir]));
+      expect(lastErrors.join("\n")).not.toContain("invalid import URL");
+      expect(code).toBe(0);
+      expect(agentInserts).toHaveLength(1);
     });
   }
 
