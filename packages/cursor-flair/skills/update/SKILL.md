@@ -10,7 +10,7 @@ Intentional overwrite or version of one memory. Dedup is bypassed.
 ## When to use
 
 - The user says a stored memory is wrong or outdated
-- `memory_store` just flagged a similar `similarTo` and they want one record
+- `memory_store` just named a similar memory in `similarTo` and they want one record
 - You have an id and new wording
 
 Do **not** use this to add a new fact (use remember) or to delete (use forget).

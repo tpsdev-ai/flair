@@ -542,14 +542,14 @@ describe("/mcp connector conformance — each tool honors its declared contract"
     // retry only after a successful write that carried no similarTo.
     const earlier: string[] = [];
     let answer = await store();
-    for (let tries = 0; tries <= 6; tries++) {
+    for (let retries = 0; ; retries++) {
       conform("memory_store", answer, C("memory_store"));
       expect(answer.written, "every answer reports a stored write").toBe(true);
       expect(typeof answer.id, "every answer has a string id").toBe("string");
       expect(answer.id.length > 0, "every answer has a non-empty id").toBe(true);
       expect(earlier, "every answer has a new id").not.toContain(answer.id);
       const namesAnId = typeof answer.similarTo === "string" && answer.similarTo.length > 0;
-      if (namesAnId) break;
+      if (namesAnId || retries === 6) break;
       earlier.push(answer.id);
       await new Promise((resolve) => setTimeout(resolve, 500));
       answer = await store();
