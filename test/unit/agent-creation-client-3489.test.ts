@@ -468,13 +468,18 @@ describe("flair agent rotate-key over the administrator command", () => {
   test("a lost answer keeps the files, names the recheck and never says complete", async () => {
     server({
       prepare: () => json(200, { op: "prepare", for: "rotateKey", id: ID, protocol: 1, mode: null, version: "1" }),
-      rotate: () => json(503, { error: "write_outcome_unknown", remedy: "inspect then recheck" }),
+      // The server may have applied the change even though its answer was lost.
+      rotate: (sent) => { lastRotateKey = sent.publicKey; return json(503, { error: "write_outcome_unknown", remedy: "inspect then recheck" }); },
     });
     const result = await runRotate();
     expect(result.code).toBe(1);
     expect(result.stdout).not.toContain("Key rotation complete");
+    expect(result.stdout).not.toContain("Public key updated");
     expect(result.stderr).toContain("could not confirm");
     expect(result.stderr).toContain("recheck");
+    expect(readFileSync(join(keysDir, `${ID}.key`)).equals(Buffer.alloc(32, 7)), "the current key was not replaced").toBe(true);
+    expect(readdirSync(keysDir).some((name) => name.includes(".bak."))).toBe(true);
+    expect(readdirSync(keysDir).some((name) => name.includes(".tmp-"))).toBe(true);
     expect(exitCodeIsOne(result)).toBe(true);
   });
 

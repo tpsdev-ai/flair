@@ -31,11 +31,13 @@ type Write = {
 
 const rows = new Map<string, any>();
 /** Per-case shape of the operation the fake table stages. */
-let staged: { key?: unknown; duplicate?: boolean; swapped?: boolean; skipped?: boolean; superseded?: boolean } = {};
+let staged: { key?: unknown; duplicate?: boolean; swapped?: boolean; skipped?: boolean; superseded?: boolean; rowChangedDuringUpdate?: boolean } = {};
 /** Per-case read faults: the 1-based call numbers, per id, that throw. */
 let getFaults = new Map<string, number[]>();
 const getCalls = new Map<string, number>();
 let updateThrows = false;
+/** When set, the uncached entry answers this version instead of the stored one. */
+let entryVersion: unknown = 1;
 let readThrows = false;
 let adminReadHook: (() => Promise<void>) | null = null;
 /** Per-case replacement for the row `recheck` reads. */
@@ -52,7 +54,7 @@ let gateFault: "acquire" | "reset" | "release" | null = null;
 const store = {
   getEntry: (id: string) => {
     const row = rows.get(String(id));
-    return row === undefined ? undefined : { version: 1, value: { ...row } };
+    return row === undefined ? undefined : { version: entryVersion, value: { ...row } };
   },
   tryLock: (key: unknown) => {
     if (gateFault === "acquire" && Array.isArray(key) && key.length === 1) throw new Error("gate");
@@ -147,6 +149,9 @@ mock.module("harper", () => {
       if (typeof ctx?.transaction?.addWrite !== "function") throw new Error("no transaction on the context");
       ctx.transaction.addWrite(operation);
       if (staged.duplicate) ctx.transaction.addWrite({ ...operation, key: staged.key ?? id });
+      // A competing change committed between this write and its post-stage basis
+      // confirmation.
+      if (staged.rowChangedDuringUpdate) rows.set(String(id), { ...rows.get(String(id)), name: "changed" });
       operation.commit(1, operation.entry);
     },
   };
@@ -233,6 +238,7 @@ afterEach(() => {
   getFaults = new Map();
   getCalls.clear();
   updateThrows = false;
+  entryVersion = 1;
   readThrows = false;
   adminReadHook = null;
   recheckRow = null;
@@ -918,6 +924,16 @@ describe("R3 — the rotation path's journal evidence (unit-isolated)", () => {
     expect(rows.get("agent-a")?.publicKey).toBe(NEW_KEY);
   });
 
+  test("a rotation whose row changes before the post-stage confirmation answers 409 and stages nothing", async () => {
+    installTransaction("commit");
+    staged = { rowChangedDuringUpdate: true };
+    const response = await post({ ...rotate });
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe("stored_row_changed");
+    expect(rows.get("agent-a")?.publicKey, "the staged key was not applied").toBeUndefined();
+    expect(rows.get("agent-a")?.name, "the competing change is preserved").toBe("changed");
+  });
+
   test("a release failure after the committed rotation answers 503 write_outcome_unknown and fences", async () => {
     installTransaction("commit");
     unlockThrows = true;
@@ -927,5 +943,35 @@ describe("R3 — the rotation path's journal evidence (unit-isolated)", () => {
     expect(response.body.remedy).toBe(REMEDY);
     expect(rows.get("agent-a")?.publicKey, "the rotation is committed").toBe(NEW_KEY);
     expect(agentWriteOutcomeUnknown("agent-a"), "the fence is set before the answer").toBe(true);
+  });
+});
+
+/** Section 1's rotation preparation: the version it returns and its refusals. */
+describe("rotation preparation under the id lock", () => {
+  const prepare = { op: "prepare", id: "agent-a", for: "rotateKey" } as const;
+
+  test("prepare answers the uncached version, encoded as a string, and no mode", async () => {
+    const response = await post({ ...prepare });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body).toEqual({ op: "prepare", for: "rotateKey", id: "agent-a", protocol: 1, mode: null, version: "1" });
+  });
+
+  test("prepare refuses an ineligible stored kind with nothing to rotate", async () => {
+    for (const [kind, code] of [["surface", "surface_principal_dormant"], ["service", "principal_policy_invalid"]] as const) {
+      rows.set("agent-a", { ...rows.get("agent-a"), kind });
+      const response = await post({ ...prepare });
+      expect(response.status, JSON.stringify(response.body)).toBe(403);
+      expect(response.body.error).toBe(code);
+    }
+  });
+
+  test("prepare answers 404 for an absent row and 503 for an unusable version", async () => {
+    const absent = await post({ ...prepare, id: "agent-new" });
+    expect(absent.status).toBe(404);
+    expect(absent.body.error).toBe("agent_not_found");
+    entryVersion = "one";
+    const unreadable = await post({ ...prepare });
+    expect(unreadable.status).toBe(503);
+    expect(unreadable.body.error).toBe("agent_lookup_failed");
   });
 });
