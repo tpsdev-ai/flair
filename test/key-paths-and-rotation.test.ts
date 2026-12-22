@@ -91,7 +91,7 @@ async function runRotate(opts: {
     stderr.push(args.map((a) => String(a)).join(" "));
   });
   const origExit = process.exit;
-  const savedExitCode = process.exitCode;
+  const savedExitCode = process.exitCode ?? 0;
   process.exitCode = 0;
   process.exit = ((code?: number) => {
     throw new Error(`process.exit(${code ?? 0})`);
