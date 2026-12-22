@@ -69,6 +69,7 @@ import { conform, has } from "../helpers/mcp-conformance";
 // here for the POSITIVE CONTROL (the fixture must seed rows it actually
 // flags); the invariant itself runs inside conform().
 import { isZeroRowNoOpEvent } from "../../resources/memory-bootstrap-lib";
+import { getModelId } from "../../resources/embeddings-provider";
 
 const REPO_ROOT = process.cwd();
 const FIXTURE = join(REPO_ROOT, "test", "fixtures", "inproc-app");
@@ -206,11 +207,13 @@ beforeAll(async () => {
     createdAt: new Date().toISOString(),
   });
 
-  // A memory carrying both internal fields (memory_get leak differential).
+  // A memory carrying both internal fields (memory_get leak differential). Its
+  // stamp is the current model's: with any other, a scan that reads this row
+  // finds a mixed embedding space, and no similar write gets a similarTo.
   await seedInsert("Memory", {
     id: GET_ID, agentId: AGENT, content: GET_CONTENT,
     durability: "standard", visibility: "private",
-    embedding: EMBEDDING, embeddingModel: "seed-fixture",
+    embedding: EMBEDDING, embeddingModel: getModelId(),
     createdAt: new Date().toISOString(), validFrom: new Date().toISOString(),
   });
 
