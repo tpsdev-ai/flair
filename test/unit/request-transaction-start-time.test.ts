@@ -116,11 +116,13 @@ describe("writeBackCommittedRow with an unusable start time", () => {
   });
 
   it("refuses by name before a matches that would filter the row", async () => {
+    let matchCalls = 0;
     const table = {
       async get() { return { id: "m1", content: "a" }; },
       async put(): Promise<never> { throw new Error("must not write"); },
     };
-    await expect(writeBackCommittedRow(table, "m1", (): { skip: true } => ({ skip: true }), { label: "unit", matches: () => false }))
+    await expect(writeBackCommittedRow(table, "m1", (): { skip: true } => ({ skip: true }), { label: "unit", matches: () => { matchCalls++; return false; } }))
       .rejects.toBeInstanceOf(StartTimeRefused);
+    expect(matchCalls, "matches never ran").toBe(0);
   });
 });
