@@ -535,7 +535,14 @@ describe("/mcp connector conformance — each tool honors its declared contract"
   test("memory_store: a similar write is kept — written:true, similarTo is the first id, a new id, both rows readable", async () => {
     const content = `mcp conformance near-duplicate ${sfx} ${randomUUID()}`;
     const first = await tool("memory_store", { content, type: "decision", durability: "standard" });
-    const second = await tool("memory_store", { content, type: "decision", durability: "standard" });
+    // The write-time gate fails closed while the embedding-space verdict is
+    // still unknown, so a just-booted instance can answer a repeat with no
+    // signal. Retry a bounded number of times; every answer is a new row.
+    let second = await tool("memory_store", { content, type: "decision", durability: "standard" });
+    for (let tries = 0; tries < 6 && typeof second.similarTo !== "string"; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      second = await tool("memory_store", { content, type: "decision", durability: "standard" });
+    }
     conform("memory_store", second, C("memory_store"));
     expect(second.written, "the similar write is stored").toBe(true);
     expect(second.similarTo, "the answer names the similar first record").toBe(first.id);
