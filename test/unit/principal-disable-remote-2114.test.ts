@@ -144,7 +144,9 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
         expect(result.code).toBe(1);
         expect(result.calls).toHaveLength(0);
         expect(result.logs).toBe("");
-        expect(result.errors).toContain("invalid --instance target");
+        expect(result.errors.trim()).toBe(
+          "Error: invalid --instance target <unparseable URL>. Pass a valid http(s) Flair instance URL and check its operations API address.",
+        );
       });
     }
   }

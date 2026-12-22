@@ -3,11 +3,10 @@
  * (flair#2115), driven through the built CLI so the flags, exit codes and
  * refusal text are the ones an operator sees.
  *
- * Every case here is refused BEFORE any operations call, so each one can be run
- * against a target that must never be reached (`.invalid` never resolves, and
- * the other inputs are private, local or unparseable addresses) and the
- * assertion is that the CLI printed its OWN refusal rather than a fetch error:
- * a refusal that only happens after a call is not a refusal.
+ * Except for one control, every case here is refused BEFORE any operations call,
+ * and the assertion is that the CLI printed its OWN refusal rather than a fetch
+ * error: a refusal that only happens after a call is not a refusal. The control
+ * calls a `.invalid` name, which never resolves.
  *
  * The mapping controls themselves are measured in principal-link.test.ts, where
  * an injected fetch serves an in-memory store and every URL is asserted; the
@@ -16,7 +15,9 @@
  */
 import { describe, test, expect, beforeAll } from "bun:test";
 import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
 import { tempDir } from "../helpers/temp-dir.js";
@@ -116,14 +117,21 @@ describe("flair principal link / unlink / links pre-flight (flair#2115)", () => 
     }, 25_000);
   }
 
-  // A badly written target is refused by the shared form check, before the admin
-  // password is read and before any call — on every mapping command.
+  // A badly written target is refused before --admin-pass-file is read and before a
+  // request to the target, on every mapping command, with one complete message that
+  // does not repeat the target.
+  const FORM_MESSAGE =
+    "Error: invalid target in --instance or FLAIR_URL. Pass https://host:port. " +
+    "The hostname cannot be http or https. Remove any second ://.\n";
+
   const BAD_TARGETS: Array<[string, string]> = [
     ["https://https://flair.example:19926", "a stacked https scheme"],
     ["http://http://flair.example:19926", "a stacked http scheme"],
     ["https://https", "a hostname of https"],
     ["https://http.:19926", "a hostname of http with a trailing dot"],
     ["https://flair.example/?next=https://other.example/", "a second :// in the query"],
+    ["https://flair.example:bad/?next=https://other.example/", "a second :// after an unreadable port"],
+    ["ftp://flair.example/?next=https://other.example/", "a second :// under another scheme"],
     ["https:/flair.example", "a broken scheme delimiter"],
     ["https:flair.example", "a missing :// delimiter"],
   ];
@@ -134,36 +142,75 @@ describe("flair principal link / unlink / links pre-flight (flair#2115)", () => 
     ["links", ["principal", "links", "alice"]],
   ];
 
-  for (const [instance, what] of BAD_TARGETS) {
-    for (const [command, argv] of MAPPING_COMMANDS) {
-      test(`refuses ${what} before any call (${command})`, async () => {
-        const out = await runCli([...argv, "--instance", instance, "--admin-pass", "pw-marker-3511"]);
-        expect(out.code).toBe(1);
-        expect(out.stdout).toBe("");
-        expect(out.stderr).toContain("Error: invalid --instance target.");
-        expect(out.stderr).not.toContain("pw-marker-3511");
-        expect(out.stderr).not.toMatch(/fetch failed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|HTTP \d/);
-      }, 25_000);
-    }
+  const REMOTE_PASSWORD_REFUSAL = "--admin-pass <pass> is required for a REMOTE target";
+
+  /** Run the CLI with every global fetch recorded, sent or not. */
+  async function runRecorded(args: string[], env: Record<string, string> = {}) {
+    const dir = tempDir("flair-3511-fetch-");
+    const log = join(dir, "fetch.log");
+    const preload = join(dir, "record-fetch.mjs");
+    writeFileSync(log, "");
+    writeFileSync(
+      preload,
+      `import { appendFileSync } from "node:fs";
+const real = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  appendFileSync(${JSON.stringify(log)}, String(input?.url ?? input) + "\\n");
+  return real(input, init);
+};
+`,
+    );
+    const out = await runCli(args, { ...env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` });
+    return { ...out, fetched: readFileSync(log, "utf8").split("\n").filter(Boolean) };
   }
 
-  test("a badly written target is refused before the admin password is read", async () => {
-    const out = await runCli(["principal", "links", "alice", "--instance", "https://https"]);
+  test("control: the recorder sees the request of a well-formed target", async () => {
+    const out = await runRecorded(["principal", "links", "alice", "--instance", UNREACHABLE, "--admin-pass", "pw"]);
     expect(out.code).toBe(1);
-    expect(out.stdout).toBe("");
-    expect(out.stderr).toContain("Error: invalid --instance target.");
-    expect(out.stderr).not.toContain("--admin-pass <pass> is required");
+    expect(out.fetched.length).toBeGreaterThan(0);
+    expect(out.fetched[0]).toContain("flair.invalid");
   }, 25_000);
 
   for (const [command, argv] of MAPPING_COMMANDS) {
-    test(`refuses a badly written FLAIR_URL before any call (${command})`, async () => {
-      const out = await runCli([...argv, "--admin-pass", "pw-marker-3511"], { FLAIR_URL: "https://https://flair.example:19926" });
-      expect(out.code).toBe(1);
-      expect(out.stdout).toBe("");
-      expect(out.stderr).toContain("Error: invalid --instance target.");
-      expect(out.stderr).not.toContain("pw-marker-3511");
-      expect(out.stderr).not.toMatch(/fetch failed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|HTTP \d/);
-    }, 25_000);
+    for (const [instance, what] of BAD_TARGETS) {
+      test(`refuses ${what} (${command})`, async () => {
+        const out = await runRecorded([...argv, "--instance", instance, "--admin-pass", "pw-marker-3511"]);
+        expect(out.code).toBe(1);
+        expect(out.stdout).toBe("");
+        expect(out.stderr).toBe(FORM_MESSAGE);
+        expect(out.fetched).toEqual([]);
+      }, 25_000);
+    }
+
+    test(`refuses a badly written target before reading --admin-pass-file (${command})`, async () => {
+      const dir = tempDir("flair-3511-pass-");
+      const missing = join(dir, "missing");
+      const empty = join(dir, "empty");
+      writeFileSync(empty, "", { mode: 0o600 });
+      for (const file of [missing, empty]) {
+        const refused = await runCli([...argv, "--instance", "https://https", "--admin-pass-file", file]);
+        expect(refused.code).toBe(1);
+        expect(refused.stderr).toBe(FORM_MESSAGE);
+        // Control: with a well-formed target the same file is read and refused.
+        const read = await runCli([...argv, "--instance", UNREACHABLE, "--admin-pass-file", file]);
+        expect(read.code).toBe(1);
+        expect(read.stderr).toContain(file);
+      }
+    }, 100_000);
+
+    test(`FLAIR_URL is checked like --instance, and --instance wins (${command})`, async () => {
+      const bad = "https://https://flair.example:19926";
+      const fromEnv = await runRecorded([...argv, "--admin-pass", "pw-marker-3511"], { FLAIR_URL: bad });
+      expect(fromEnv.code).toBe(1);
+      expect(fromEnv.stderr).toBe(FORM_MESSAGE);
+      expect(fromEnv.fetched).toEqual([]);
+      const cleanEnv = await runCli(argv, { FLAIR_URL: UNREACHABLE });
+      expect(cleanEnv.stderr).toContain(REMOTE_PASSWORD_REFUSAL);
+      const cleanFlag = await runCli([...argv, "--instance", UNREACHABLE], { FLAIR_URL: bad });
+      expect(cleanFlag.stderr).toContain(REMOTE_PASSWORD_REFUSAL);
+      const badFlag = await runCli([...argv, "--instance", bad], { FLAIR_URL: UNREACHABLE });
+      expect(badFlag.stderr).toBe(FORM_MESSAGE);
+    }, 100_000);
   }
 
   test("a cleanly formed target is still judged by the old rules", async () => {

@@ -2,10 +2,10 @@
  * instance-target-form.ts — recognises two ways a target URL is badly written:
  * a broken scheme delimiter, and a scheme name standing where the host belongs.
  *
- * Used by `flair principal enable`, `disable` and `recheck` (resolveAdminDestination)
- * and by `link`, `unlink` and `links` (mappingTarget). Each caller prints its own
- * refusal and applies its own further rules; null here does not mean the target is
- * accepted.
+ * `flair principal enable`, `disable` and `recheck` use instanceTargetFault
+ * (resolveAdminDestination); `link`, `unlink` and `links` use isMalformedMappingTarget
+ * (refuseMalformedMappingTarget). Each caller prints its own refusal and applies its
+ * own further rules; passing the check here does not mean the target is accepted.
  */
 
 export type InstanceTargetFault = "delimiter" | "scheme-host";
@@ -13,13 +13,18 @@ export type InstanceTargetFault = "delimiter" | "scheme-host";
 export const SCHEME_HOST_TARGET_MESSAGE =
   "Error: invalid --instance target. Pass http://host:port or https://host:port. Remote hosts require HTTPS. The hostname cannot be http or https. Remove any second ://.";
 
+/** The mapping commands accept HTTPS only, so their message offers nothing else. */
+export const MAPPING_TARGET_FORM_MESSAGE =
+  "Error: invalid target in --instance or FLAIR_URL. Pass https://host:port. The hostname cannot be http or https. Remove any second ://.";
+
 /**
  * Classify a raw --instance value.
  *
- * Returns "delimiter" for a broken scheme delimiter, "scheme-host" for a stacked
- * scheme prefix or a hostname that is itself http or https, and null when the
- * caller reports the problem itself (unparseable input, a non-http(s) protocol,
- * or an empty hostname).
+ * Returns "delimiter" for a broken scheme delimiter. In a URL that parses with an
+ * http(s) protocol and a hostname, returns "scheme-host" for a hostname that is
+ * itself http or https and for a second :// anywhere after the first. Returns null
+ * otherwise: for a well-formed target, and also for unparseable input, another
+ * protocol or an empty hostname, even with a second ://, which the caller reports.
  */
 export function instanceTargetFault(raw: string): InstanceTargetFault | null {
   const input = raw.trim();
@@ -44,4 +49,12 @@ export function instanceTargetFault(raw: string): InstanceTargetFault | null {
     return "scheme-host";
   }
   return null;
+}
+
+/**
+ * The mapping commands' form check: every fault above, and a second :// in a value
+ * that does not parse or has another protocol.
+ */
+export function isMalformedMappingTarget(raw: string): boolean {
+  return instanceTargetFault(raw) !== null || raw.split("://").length > 2;
 }
