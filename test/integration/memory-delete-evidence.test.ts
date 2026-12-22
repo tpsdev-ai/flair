@@ -2,11 +2,12 @@
 import { composeComponent } from "../helpers/host-pointer-failing-component";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import nacl from "tweetnacl";
 import { HarperInstance, startHarper, stopHarper, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
+import { linkComponentDependencies } from "../helpers/component-harper-links";
 
 interface TestAgent { id: string; publicKey: string; secretKey: Uint8Array; }
 function mkAgent(id: string): TestAgent {
@@ -47,6 +48,30 @@ async function adminOp(harper: HarperInstance, op: Record<string, any>): Promise
     body: JSON.stringify(op),
   });
 }
+async function pointerProbe(id: string): Promise<any> {
+  const res = await fetch(`${harper.httpURL}/PointerEntryProbe`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
+    body: JSON.stringify({ id }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const text = await res.text();
+  expect(res.status, `pointer probe returned ${res.status}: ${text.slice(0, 300)}`).toBe(200);
+  return JSON.parse(text);
+}
+async function maintainAs(agent: TestAgent, body: Record<string, unknown>): Promise<any> {
+  const res = await fetch(`${harper.httpURL}/MemoryMaintenance`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: ed25519Header(agent, "POST", "/MemoryMaintenance") },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(60_000),
+  });
+  const text = await res.text();
+  expect(res.status, `maintenance returned ${res.status}: ${text.slice(0, 300)}`).toBe(200);
+  const parsed = JSON.parse(text);
+  expect(parsed.errors, `maintenance errors: ${text.slice(0, 300)}`).toBe(0);
+  return parsed;
+}
 async function insertRow(harper: HarperInstance, table: string, row: Record<string, unknown>): Promise<void> {
   const res = await adminOp(harper, { operation: "insert", database: "flair", table, records: [row] });
   expect(res.status, `raw insert into ${table} returned ${res.status}: ${(await res.text()).slice(0, 200)}`).toBe(200);
@@ -83,8 +108,31 @@ async function waitForRelease(point: string, timeoutMs: number): Promise<string 
   return null;
 }
 
+// Test-only resource: one fresh primary-store read of a MemoryHostSource key.
+// It reports whether the store returned an entry, whether the entry's value is
+// null, and the entry's own fields other than the value and size.
+const PROBE_MODULE_REL = "dist/resources/zz-test-pointer-entry-probe.js";
+const PROBE_MODULE_SRC = `import { Resource, databases } from "harper";
+export class PointerEntryProbe extends Resource {
+  async post(data) {
+    const entry = databases.flair.MemoryHostSource.primaryStore.getEntry(String(data.id), { uncachedRead: true });
+    if (entry == null) return { found: false, valueIsNull: null, version: null, fields: {} };
+    const fields = {};
+    for (const name of Object.keys(entry)) {
+      if (name === "value" || name === "size") continue;
+      const value = entry[name];
+      fields[name] = typeof value === "bigint" ? String(value) : value;
+    }
+    return { found: true, valueIsNull: entry.value == null, version: typeof entry.version === "number" ? entry.version : null, fields };
+  }
+}
+`;
+
 const UPSERTED_CONTENT = "revised delete-evidence body, long enough for the gate.";
 const TARGET_ID = "delete-evidence-target";
+
+const ARCHIVE_POINTER_ID = "archive-pointer-3508";
+const ARCHIVE_NOPTR_ID = "archive-noptr-3508";
 
 const ROLLBACK_ID = "delete-census-target";
 const UNREAD_ID = "delete-census-unread";
@@ -129,8 +177,17 @@ beforeAll(async () => {
         return result;
       };
     `,
+    [PROBE_MODULE_REL]: PROBE_MODULE_SRC,
   }, process.cwd());
-  harper = await startHarper({ cwd: component.dir, harperBinDir: process.cwd(), serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir } });
+  // The component links the harper package this lane runs, never the checkout's
+  // whole node_modules: a lane on another Harper version must not have the
+  // loader replace a mismatched entry inside the checkout. The composed copy's
+  // whole-tree link is removed (as a link, never through it).
+  const linkedModules = join(component.dir, "node_modules");
+  if (lstatSync(linkedModules).isSymbolicLink()) unlinkSync(linkedModules);
+  else rmSync(linkedModules, { recursive: true, force: true });
+  linkComponentDependencies(component.dir);
+  harper = await startHarper({ cwd: component.dir, serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir } });
   assertOwnInstance(harper);
   const res = await adminOp(harper, {
     operation: "insert", database: "flair", table: "Agent",
@@ -213,4 +270,48 @@ describe("ordinary Memory DELETE (real Harper)", () => {
       .toEqual([row.id, row.id, expect.any(String), UNREAD_ID]);
     expect(await rows()).toEqual(before);
   }, 60_000);
+});
+
+describe("owner DELETE after maintenance archived the memory (real Harper)", () => {
+  /** Seeds one expired memory, optional pointer row, runs the owner's maintenance
+   *  and returns the raw MemoryHostSource store entry for its id. */
+  async function archive(id: string, withPointer: boolean): Promise<any> {
+    const createdAt = new Date().toISOString();
+    const instanceToken = randomUUID();
+    await insertRow(harper, "Memory", {
+      id, agentId: owner.id, content: `archived body ${id}, long enough for the content gate.`,
+      contentHash: id, durability: "persistent", visibility: "shared", archived: false,
+      instanceToken, createdAt, validTo: "2000-01-01T00:00:00.000Z",
+    });
+    if (withPointer) {
+      await insertRow(harper, "MemoryHostSource", {
+        memoryId: id, authorId: owner.id, receivedAt: createdAt, memoryInstanceToken: instanceToken,
+        hostSource: JSON.stringify({ v: 1, host: "host-a", kind: "run", id: "run-a" }),
+      });
+    }
+    await maintainAs(owner, {});
+    const archived = await readRow(harper, "Memory", "id", id);
+    expect(archived?.archived, `maintenance did not archive ${id}`).toBe(true);
+    expect(await readRow(harper, "MemoryHostSource", "memoryId", id), `the pointer row for ${id} survived`).toBeNull();
+    return pointerProbe(id);
+  }
+
+  it("accepts the owner's DELETE after archiving a memory that had a host pointer", async () => {
+    const raw = await archive(ARCHIVE_POINTER_ID, true);
+    console.log(`pointer store entry for ${ARCHIVE_POINTER_ID}: ${JSON.stringify(raw)}`);
+    expect(raw.found, `store entry: ${JSON.stringify(raw)}`).toBe(true);
+    const response = await authSend(harper, owner, "DELETE", `/Memory/${ARCHIVE_POINTER_ID}`);
+    const text = await response.text();
+    expect(response.status, `DELETE returned ${response.status}: ${text.slice(0, 300)}`).toBe(200);
+    expect(await readRow(harper, "Memory", "id", ARCHIVE_POINTER_ID), "the archived row survived its owner's DELETE").toBeNull();
+  }, 120_000);
+
+  it("accepts the owner's DELETE after archiving a memory that never had a pointer", async () => {
+    const raw = await archive(ARCHIVE_NOPTR_ID, false);
+    console.log(`pointer store entry for ${ARCHIVE_NOPTR_ID}: ${JSON.stringify(raw)}`);
+    const response = await authSend(harper, owner, "DELETE", `/Memory/${ARCHIVE_NOPTR_ID}`);
+    const text = await response.text();
+    expect(response.status, `DELETE returned ${response.status}: ${text.slice(0, 300)}`).toBe(200);
+    expect(await readRow(harper, "Memory", "id", ARCHIVE_NOPTR_ID), "the archived row survived its owner's DELETE").toBeNull();
+  }, 120_000);
 });

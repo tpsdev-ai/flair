@@ -577,7 +577,11 @@ async function pinMemoryDelete(c: any, snapshot: object, id: string, hasPointer:
       if (deleteSnapshot(c, table) !== snapshot || reads.has(store)) return null;
       const entry = await store.getEntry(id, { transaction: snapshot, uncachedRead: true });
       if (table === flair.MemoryHostSource && !hasPointer) {
-        if (entry != null) return null;
+        // A stored null value is the marker an earlier pointer removal leaves.
+        // The logical read already found no pointer, so accept it and stage no
+        // write to this store: the removal census compares against `reads`.
+        // A live value, or a value that cannot be read, stays a refusal.
+        if (entry != null && entry.value !== null) return null;
         continue;
       }
       if (!usableDeleteVersion(entry?.version)) return null;

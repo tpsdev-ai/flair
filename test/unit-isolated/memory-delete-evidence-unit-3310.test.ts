@@ -485,3 +485,34 @@ describe("flair#3508 — unconfirmed removal", () => {
     });
   }
 });
+
+describe("flair#3508 — the pointer store holds a delete marker", () => {
+  it("accepts an entry with a null value and stages no pointer write", async () => {
+    const row = seedMemory("marker");
+    harnessState.memoryVersions.set(row.id, 9);
+    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42, value: null }) };
+    expect(await remove(row.id)).toBe(true);
+    expect(memoryStore.has(row.id)).toBe(false);
+    expect(harnessState.deletionStore.size).toBe(1);
+  });
+
+  it("refuses a live entry when the logical read found no pointer", async () => {
+    const row = seedMemory("live-pointer");
+    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42, value: { memoryId: row.id } }) };
+    const response = await remove(row.id);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "delete_not_applied", message: earlyMessage });
+    expect(memoryStore.get(row.id)).toEqual(row);
+    expect(harnessState.deletionStore.size).toBe(0);
+  });
+
+  it("refuses an entry whose value cannot be read", async () => {
+    const row = seedMemory("unreadable-pointer");
+    (pointers as any).primaryStore = { ...basePointerStore, getEntry: () => ({ version: 42 }) };
+    const response = await remove(row.id);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "delete_not_applied", message: earlyMessage });
+    expect(memoryStore.get(row.id)).toEqual(row);
+    expect(harnessState.deletionStore.size).toBe(0);
+  });
+});
