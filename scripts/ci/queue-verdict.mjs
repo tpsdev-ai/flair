@@ -87,6 +87,19 @@ function verifyRun(run, manifest, jobs) {
   if (!Number.isInteger(data.totalCount)) {
     return { ok: false, reason: `jobs answer for run ${run.id} has no integer total_count` };
   }
+  const pages = Array.isArray(data.pages) ? data.pages : [];
+  if (pages.length === 0) return { ok: false, reason: `jobs answer for run ${run.id} records no page` };
+  for (const page of pages) {
+    if (!Number.isInteger(page?.totalCount)) {
+      return { ok: false, reason: `jobs page ${String(page?.page)} has no integer total_count` };
+    }
+    if (page.totalCount !== data.totalCount) {
+      return {
+        ok: false,
+        reason: `total_count changed from ${data.totalCount} on page 1 to ${page.totalCount} on page ${String(page.page)}`,
+      };
+    }
+  }
   if (list.length !== data.totalCount) {
     return {
       ok: false,
@@ -197,7 +210,13 @@ export function decide(input) {
     return fail(`queue runs unavailable: ${runs?.reason ?? "unknown"}`);
   }
   const list = Array.isArray(runs.runs) ? runs.runs : [];
-  if (list.length > 100 || (typeof runsTotalCount === "number" && runsTotalCount > 100)) {
+  if (!Number.isInteger(runsTotalCount)) {
+    return fail("runs answer has no integer total_count");
+  }
+  if (list.length !== runsTotalCount) {
+    return fail(`collected ${list.length} of ${runsTotalCount} merge_group runs`);
+  }
+  if (list.length > 100 || runsTotalCount > 100) {
     return fail("more than 100 merge_group runs for the commit");
   }
 
@@ -272,6 +291,7 @@ async function fetchRuns(repository, sha, token, deadline) {
 
 async function fetchJobs(repository, runId, token, deadline) {
   const collected = [];
+  const pages = [];
   let totalCount = null;
   try {
     for (let page = 1; page <= MAX_PAGES; page++) {
@@ -288,11 +308,12 @@ async function fetchJobs(repository, runId, token, deadline) {
         };
       }
       totalCount = body.total_count;
+      pages.push({ page, totalCount });
       collected.push(...body.jobs);
       if (collected.length >= totalCount) break;
       if (body.jobs.length === 0) break;
     }
-    return { ok: true, jobs: collected, totalCount };
+    return { ok: true, jobs: collected, totalCount, pages };
   } catch (error) {
     return { ok: false, reason: error?.message ?? "jobs request failed" };
   }

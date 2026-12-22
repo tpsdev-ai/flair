@@ -54,7 +54,14 @@ export interface QueueVerdictInput {
   runsTotalCount?: number;
   jobs: Record<
     string,
-    { ok: boolean; jobs?: QueueJob[]; totalCount?: number; rerun?: RunRead; reason?: string }
+    {
+      ok: boolean;
+      jobs?: QueueJob[];
+      totalCount?: number;
+      pages?: Array<{ page: number; totalCount: number }>;
+      rerun?: RunRead;
+      reason?: string;
+    }
   >;
   firstParent?: FirstParentRead;
 }

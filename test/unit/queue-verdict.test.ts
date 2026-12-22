@@ -111,6 +111,7 @@ function baseInput(): QueueVerdictInput {
         ok: true,
         jobs,
         totalCount: jobs.length,
+        pages: [{ page: 1, totalCount: jobs.length }],
         rerun: rerunOf(RUN),
       },
     },
@@ -232,6 +233,7 @@ describe("queue-verdict decide()", () => {
     const data = input.jobs[String(RUN.id)];
     data.jobs = (data.jobs ?? []).filter((job) => job.name !== "MCP client wiring");
     data.totalCount = data.jobs.length;
+    data.pages = [{ page: 1, totalCount: data.totalCount }];
     const result = refused(input);
     expect(result.passed).toBe(false);
     expect(result.reason).toContain("manifest job mcp-client-wiring has 0 of 1 jobs");
@@ -259,9 +261,30 @@ describe("queue-verdict decide()", () => {
     const input = baseInput();
     const data = input.jobs[String(RUN.id)];
     data.totalCount = (data.jobs?.length ?? 0) + 1;
+    data.pages = [{ page: 1, totalCount: data.totalCount }];
     const result = refused(input);
     expect(result.passed).toBe(false);
     expect(result.reason).toContain("collected 46 of 47 jobs");
+  });
+
+  test("refuses a runs answer with no integer total_count", () => {
+    const input = baseInput();
+    input.runsTotalCount = undefined;
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("runs answer has no integer total_count");
+  });
+
+  test("refuses jobs pages that disagree on total_count", () => {
+    const input = baseInput();
+    const data = input.jobs[String(RUN.id)];
+    data.pages = [
+      { page: 1, totalCount: data.totalCount ?? 0 },
+      { page: 2, totalCount: (data.totalCount ?? 0) + 1 },
+    ];
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("on page 2");
   });
 
   test("refuses a jobs answer with no integer total_count", () => {
@@ -353,6 +376,7 @@ describe("queue-verdict decide()", () => {
     const data = input.jobs[String(RUN.id)];
     data.jobs = (data.jobs ?? []).filter((job) => job.name !== "Unit Tests");
     data.totalCount = data.jobs.length;
+    data.pages = [{ page: 1, totalCount: data.totalCount }];
     const result = refused(input);
     expect(result.passed).toBe(false);
     expect(result.reason).toContain("manifest job test-unit-gate has 0 of 1 jobs");
@@ -363,6 +387,7 @@ describe("queue-verdict decide()", () => {
     const data = input.jobs[String(RUN.id)];
     data.jobs = (data.jobs ?? []).filter((job) => job.name !== "Unit Tests (node 24, shard 2)");
     data.totalCount = data.jobs.length;
+    data.pages = [{ page: 1, totalCount: data.totalCount }];
     const result = refused(input);
     expect(result.passed).toBe(false);
     expect(result.reason).toContain("manifest job test-unit has 8 of 9 jobs");
