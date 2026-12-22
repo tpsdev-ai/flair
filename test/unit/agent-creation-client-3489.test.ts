@@ -482,10 +482,10 @@ describe("flair agent rotate-key over the administrator command", () => {
     try {
       for (const [ports, state] of [
         [["--port", "1"], "the resolved operations port 0"],
-        [["--port", "70000", "--ops-port", OPS_PORT], "the resolved HTTP port 70000"],
-        [["--port", "0", "--ops-port", OPS_PORT], "the resolved HTTP port 0"],
-        [["--port", "-1", "--ops-port", OPS_PORT], "the resolved HTTP port -1"],
-        [["--port", "nonsense", "--ops-port", OPS_PORT], "the resolved HTTP port nonsense"],
+        ...["70000", "0", "-1", "nonsense", "1.5", "65535.000000000001"].map(
+          (port) => [["--port", port, "--ops-port", OPS_PORT], `the supplied --port value "${port}"`] as const,
+        ),
+        [["--port", "11912", "--ops-port", "11911.0000000000001"], 'the supplied --ops-port value "11911.0000000000001"'],
       ] as const) {
         const result = await runRotate([...ports]);
         expect(result.code).toBe(1);
