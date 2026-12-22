@@ -411,17 +411,15 @@ export type StoredAgentRowRead =
  */
 export async function readStoredAgentRow(args: {
   opsUrl: string;
-  authHeader: string;
   id: string;
-  fetchImpl?: typeof fetch;
   timeoutMs?: number;
-}): Promise<StoredAgentRowRead> {
+} & ({ authHeader: string; fetchImpl?: typeof fetch } | { authHeader?: never; fetchImpl: typeof fetch })): Promise<StoredAgentRowRead> {
   const fetchImpl = args.fetchImpl ?? fetch;
   let res: Response;
   try {
     res = await fetchImpl(args.opsUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: args.authHeader },
+      headers: { "Content-Type": "application/json", ...(args.authHeader ? { Authorization: args.authHeader } : {}) },
       body: JSON.stringify({
         operation: "search_by_id",
         database: "flair",

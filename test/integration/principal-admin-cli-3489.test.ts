@@ -98,6 +98,7 @@ let harper: HarperInstance | undefined;
 let routeHarper: HarperInstance | undefined;
 let appDir: string;
 let routeAppDir: string;
+let routePauseDir: string;
 const homes: string[] = [];
 const servers: ReturnType<typeof Bun.serve>[] = [];
 const fronts = harperShapedFronts();
@@ -212,12 +213,42 @@ function localArgs(verb: string, id: string, h: HarperInstance = main()): string
   return ["principal", verb, id, "--ops-port", String(new URL(h.opsURL).port), "--admin-pass", h.admin.password];
 }
 
+/** Poll for one pause marker file, up to `ms`. */
+async function waitForFile(path: string, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (existsSync(path)) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return false;
+}
+
+/** Clear the four markers one pause point leaves behind, then arm it. */
+function armPoint(point: string): void {
+  for (const marker of ["claimed", "paused", "go", "released"]) rmSync(join(routePauseDir, `${marker}.${point}`), { force: true });
+  writeFileSync(join(routePauseDir, `arm.${point}`), "");
+}
+
+/** Release an armed pause point. */
+function releasePoint(point: string): void {
+  writeFileSync(join(routePauseDir, `go.${point}`), "");
+}
+
+/** Both ports of one instance, for a command that pairs them (principal add #2474). */
+function pairedArgs(h: HarperInstance): string[] {
+  return ["--port", String(new URL(h.httpURL).port), "--ops-port", String(new URL(h.opsURL).port), "--admin-pass", h.admin.password];
+}
+
 beforeAll(async () => {
   appDir = buildApp(true);
   routeAppDir = buildApp(false);
   harper = await startHarper({ cwd: appDir });
   assertOwnInstance(harper);
-  routeHarper = await startHarper({ cwd: routeAppDir });
+  routePauseDir = mkdtempSync(join(tmpdir(), "flair-3489-principal-cli-pause-"));
+  routeHarper = await startHarper({
+    cwd: routeAppDir,
+    serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: routePauseDir },
+  });
   assertOwnInstance(routeHarper);
 }, HARPER_START_BUDGET_MS * 2 + 240_000);
 
@@ -240,7 +271,7 @@ afterAll(async () => {
       failures.push(error);
     }
   }
-  for (const dir of [appDir, routeAppDir]) {
+  for (const dir of [appDir, routeAppDir, routePauseDir]) {
     if (!dir) continue;
     try {
       rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
@@ -525,6 +556,10 @@ describe("refusals that prove no write on the real instance (B2)", () => {
   });
 
   for (const command of [
+    { label: "prepare", body: { op: "prepare", for: "agentAdd" } },
+    { label: "insert", body: { op: "insertAgent", mode: "ordinary", publicKey: "A".repeat(43) } },
+    { label: "add", body: { op: "addPrincipal", kind: "agent", admin: false, name: "Test",
+      defaultTrustTier: "unverified", runtime: null, publicKey: "A".repeat(43) } },
     { label: "status", body: { op: "status", status: "deactivated" } },
     { label: "promote", body: { op: "promote", defaultTrustTier: "endorsed" } },
   ] as const) {
@@ -573,4 +608,175 @@ describe("refusals that prove no write on the real instance (B2)", () => {
       expect((await testResourceAt(h, { op: "row-version", id })).version, "no row appeared").toBeNull();
     }, 45_000);
   }
+});
+
+/** A canonical Ed25519 public key (32 zero bytes, base64url). */
+const CANONICAL_KEY = "A".repeat(43);
+
+/** The Agent rows for one id on the route-serving instance. */
+async function routedRows(id: string): Promise<any[]> {
+  const result = await opsAt(routed(), {
+    operation: "search_by_value", database: "flair", table: "Agent",
+    search_attribute: "id", search_type: "equals", search_value: id, get_attributes: ["*"],
+  });
+  if (result.status >= 300) throw new Error(`the Agent lookup for ${id} answered ${result.status}`);
+  const rows = Array.isArray(result.body) ? result.body : result.body?.results;
+  if (!Array.isArray(rows)) throw new Error(`the Agent lookup for ${id} was not a row array`);
+  return rows;
+}
+
+for (const verb of ["agent", "principal"]) {
+  test(`${verb} add on a Harper without the route asks for an upgrade before publishing keys`, async () => {
+    const id = `upgrade-${verb}`;
+    const keys = newHome();
+    const result = await runCli([verb, "add", id, "--keys-dir", keys, ...pairedArgs(main())]);
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain("Upgrade the instance");
+    expect(existsSync(join(keys, id + ".key"))).toBe(false);
+    expect(existsSync(join(keys, id + ".pub"))).toBe(false);
+    expect(await storedAgentRows(id)).toEqual([]);
+  }, 120_000);
+
+  test(`${verb} add confirms the key stored by Harper`, async () => {
+    const h = routed();
+    const id = `created-${verb}`;
+    const keys = newHome();
+    const args = [verb, "add", id, "--keys-dir", keys, ...pairedArgs(h)];
+    const created = await runCli(verb === "principal" ? [...args, "--admin"] : args, h);
+    expect(created.code, created.stderr).toBe(0);
+    expect(created.stdout).toContain(verb === "agent" ? "registered" : `Principal '${id}' created`);
+    const [row] = await routedRows(id);
+    const key = nacl.sign.keyPair.fromSeed(readFileSync(join(keys, id + ".key")));
+    expect(row.publicKey).toBe(Buffer.from(key.publicKey).toString("base64url"));
+    expect(readFileSync(join(keys, id + ".pub"))).toEqual(Buffer.from(key.publicKey));
+    if (verb === "principal") {
+      expect(row.admin).toBe(true);
+      expect(row.runtime).toBeNull();
+      const updated = await runCli([...args, "--name", "Renamed"], h);
+      expect(updated.code, updated.stderr).toBe(0);
+      expect(updated.stdout).toContain(`Principal '${id}' updated`);
+      expect((await routedRows(id))[0]).toMatchObject({
+        name: "Renamed", publicKey: row.publicKey, createdAt: row.createdAt, originatorInstanceId: row.originatorInstanceId,
+      });
+    }
+  }, 200_000);
+}
+
+// Hold past the waiter budget to force agent_busy, an unconfirmed outcome.
+describe("a create held past the waiter budget is refused, not admitted (slice 2b-i)", () => {
+  const GATE_POINT = "agent-admin-mutation-creation-after-roster";
+  const KEY = "A".repeat(43);
+
+  test("agent add writes no row while another create holds the gate", async () => {
+    const h = routed();
+    // One anchor row, so the roster is non-empty whatever order this file runs
+    // in and an ordinary create is admitted rather than refused for an empty one.
+    const now = new Date().toISOString();
+    const anchor = await opsAt(h, {
+      operation: "upsert", database: "flair", table: "Agent",
+      records: [{ id: "agent-roster-anchor", name: "agent-roster-anchor", publicKey: "pending", kind: "agent", status: "active", createdAt: now, updatedAt: now }],
+    });
+    expect(anchor.status).toBeLessThan(300);
+    armPoint(GATE_POINT);
+    // The holder is one direct create on the resource: it is admitted, pauses
+    // after its roster decision and keeps the gate until released.
+    const holder = fetch(`${h.httpURL}/AgentAdminMutation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
+      body: JSON.stringify({ op: "insertAgent", id: "agent-gate-a", mode: "ordinary", publicKey: KEY }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    let released = false;
+    try {
+      expect(await waitForFile(join(routePauseDir, `paused.${GATE_POINT}`), 30_000), "the holder did not reach its pause point").toBe(true);
+      await new Promise((r) => setTimeout(r, 2_500));
+      const direct = await fetch(`${h.httpURL}/AgentAdminMutation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
+        body: JSON.stringify({ op: "insertAgent", id: "agent-gate-c", mode: "ordinary", publicKey: KEY }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      expect(direct.status, "the server refuses the second create").toBe(503);
+      expect(await direct.json()).toEqual({ error: "agent_busy" });
+      for (const id of ["principal-gate-new", "agent-roster-anchor"]) {
+        const before = await routedRows(id);
+        expect(before).toHaveLength(id === "agent-roster-anchor" ? 1 : 0);
+        const contender = await fetch(`${h.httpURL}/AgentAdminMutation`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
+          body: JSON.stringify({ op: "addPrincipal", id, kind: "agent", name: "Contender", admin: false,
+            defaultTrustTier: "unverified", runtime: null, publicKey: KEY }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        expect(contender.status).toBe(503);
+        expect(await contender.json()).toEqual({ error: "agent_busy" });
+        expect(await routedRows(id)).toEqual(before);
+      }
+      const second = await runCli(["agent", "add", "agent-gate-b", ...pairedArgs(h)], h);
+      expect(await routedRows("agent-gate-b"), "the refused create wrote no row").toEqual([]);
+      expect(second.code, second.stderr.slice(0, 400)).toBe(1);
+      expect(second.stderr).toContain("could not confirm that the agent creation");
+      expect(second.stderr).toContain("HTTP 503 agent_busy");
+      expect(second.stderr).toContain(`flair principal recheck --ops-port ${new URL(h.opsURL).port} --admin-user admin --admin-pass '<password>' -- agent-gate-b`);
+      expect(second.stdout, "the refused create prints no success line").not.toContain("registered");
+      releasePoint(GATE_POINT);
+      released = true;
+      // The holder overran the lock's 1500 ms hold limit, so it must not commit
+      // a row either: no create in this case reports success.
+      expect((await holder).status).toBeGreaterThanOrEqual(400);
+      expect(await routedRows("agent-gate-a"), "the overrun create did not commit a row").toEqual([]);
+      const removed = await opsAt(h, { operation: "delete", database: "flair", table: "Agent", ids: ["agent-roster-anchor"] });
+      expect(removed.status).toBeLessThan(300);
+    } finally {
+      if (!released) releasePoint(GATE_POINT);
+    }
+  }, 150_000);
+
+  test("principal add leaves the row unchanged while a registration holds its id", async () => {
+    const h = routed();
+    const id = "principal-gate-held";
+    const now = new Date().toISOString();
+    const seeded = await opsAt(h, {
+      operation: "upsert", database: "flair", table: "Agent",
+      records: [{ id, name: id, publicKey: "pending", kind: "human", status: "active", createdAt: now, updatedAt: now }],
+    });
+    expect(seeded.status).toBeLessThan(300);
+    const before = (await routedRows(id))[0];
+    armPoint("agent-key-register");
+    const registration = fetch(`${h.httpURL}/AgentKeyRegister`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
+      body: JSON.stringify({ agentId: id, publicKey: KEY }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    let released = false;
+    try {
+      expect(await waitForFile(join(routePauseDir, "paused.agent-key-register"), 30_000), "the registration did not reach its pause point").toBe(true);
+      await new Promise((r) => setTimeout(r, 2_500));
+      const direct = await fetch(`${h.httpURL}/AgentAdminMutation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
+        body: JSON.stringify({
+          op: "addPrincipal", id, kind: "human", name: "Principal Held", admin: false,
+          defaultTrustTier: "unverified", runtime: null, publicKey: KEY,
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      expect(direct.status, "the server refuses the write-back").toBe(503);
+      expect(await direct.json()).toEqual({ error: "agent_busy" });
+      const refused = await runCli(["principal", "add", id, ...pairedArgs(h)], h);
+      expect(await routedRows(id), "the refused write-back left the whole row unchanged").toEqual([before]);
+      expect(refused.code, refused.stderr.slice(0, 400)).toBe(1);
+      expect(refused.stderr).toContain("could not confirm that the principal write");
+      expect(refused.stderr).toContain("HTTP 503 agent_busy");
+      expect(refused.stderr).toContain(`flair principal recheck --ops-port ${new URL(h.opsURL).port} --admin-user admin --admin-pass '<password>' -- ${id}`);
+      expect(refused.stdout).not.toContain(`Principal '${id}'`);
+      releasePoint("agent-key-register");
+      released = true;
+      const registered = await registration;
+      expect(registered.status, `registration answered ${registered.status}`).toBe(200);
+    } finally {
+      if (!released) releasePoint("agent-key-register");
+    }
+  }, 150_000);
 });

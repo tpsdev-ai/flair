@@ -141,7 +141,7 @@ flair agent add
       description: Remote Flair REST URL; derives ops URL (HTTPS no port/:443 → Fabric ops :9925; HTTP no port/:80 → :19925; other ports 2–65535 → port-1; port 1 refused; env: FLAIR_TARGET)
       attr: target
     --ops-target <url>
-      description: Explicit ops API URL to seed the Agent on (env: FLAIR_OPS_TARGET; bypasses port derivation)
+      description: Override the preflight ops URL for --target or FLAIR_TARGET (env: FLAIR_OPS_TARGET)
       attr: opsTarget
 
 flair agent list
@@ -3260,8 +3260,8 @@ Options:
                             port/:443 → Fabric ops :9925; HTTP no port/:80 →
                             :19925; other ports 2–65535 → port-1; port 1
                             refused; env: FLAIR_TARGET)
-  --ops-target <url>        Explicit ops API URL to seed the Agent on (env:
-                            FLAIR_OPS_TARGET; bypasses port derivation)
+  --ops-target <url>        Override the preflight ops URL for --target or
+                            FLAIR_TARGET (env: FLAIR_OPS_TARGET)
   -h, --help                display help for command
 
 Global Options:
