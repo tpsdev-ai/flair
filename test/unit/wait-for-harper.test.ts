@@ -1215,7 +1215,9 @@ describe("wait-for-harper.mjs", () => {
 
     const integrationJob = read("test.yml").jobs["test-integration"];
     const integration = integrationJob?.steps?.find((step) => step.name?.startsWith("Start Harper"));
-    expect(integrationJob?.if).toBeUndefined();
+    expect(integrationJob?.if).toBe(
+      "${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}",
+    );
     expect(integration?.if).toBeUndefined();
     const integrationCalls = waiterCalls(integration?.run);
     expect(integrationCalls.length).toBe(1);
