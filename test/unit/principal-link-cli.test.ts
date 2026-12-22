@@ -3,10 +3,9 @@
  * (flair#2115), driven through the built CLI so the flags, exit codes and
  * refusal text are the ones an operator sees.
  *
- * Except for one control, every case here is refused BEFORE any operations call,
- * and the assertion is that the CLI printed its OWN refusal rather than a fetch
- * error: a refusal that only happens after a call is not a refusal. The control
- * calls a `.invalid` name, which never resolves.
+ * The refusal cases check that the CLI printed its OWN refusal rather than a fetch
+ * error: a refusal that only happens after a call is not a refusal. The cases that
+ * do reach an operations call run with a fetch that is recorded and never sent.
  *
  * The mapping controls themselves are measured in principal-link.test.ts, where
  * an injected fetch serves an in-memory store and every URL is asserted; the
@@ -117,9 +116,8 @@ describe("flair principal link / unlink / links pre-flight (flair#2115)", () => 
     }, 25_000);
   }
 
-  // A badly written target is refused before --admin-pass-file is read and before a
-  // request to the target, on every mapping command, with one complete message that
-  // does not repeat the target.
+  // A badly written target is refused before --admin-pass-file is read and before an
+  // operations request, with one complete message that does not repeat the target.
   const FORM_MESSAGE =
     "Error: invalid target in --instance or FLAIR_URL. Pass https://host:port. " +
     "The hostname cannot be http or https. Remove any second ://.\n";
@@ -129,6 +127,9 @@ describe("flair principal link / unlink / links pre-flight (flair#2115)", () => 
     ["http://http://flair.example:19926", "a stacked http scheme"],
     ["https://https", "a hostname of https"],
     ["https://http.:19926", "a hostname of http with a trailing dot"],
+    ["https://https..", "a hostname of https with two trailing dots"],
+    ["ftp://https", "a hostname of https under another scheme"],
+    ["ftp://http.", "a hostname of http with a trailing dot under another scheme"],
     ["https://flair.example/?next=https://other.example/", "a second :// in the query"],
     ["https://flair.example:bad/?next=https://other.example/", "a second :// after an unreadable port"],
     ["ftp://flair.example/?next=https://other.example/", "a second :// under another scheme"],
@@ -142,9 +143,7 @@ describe("flair principal link / unlink / links pre-flight (flair#2115)", () => 
     ["links", ["principal", "links", "alice"]],
   ];
 
-  const REMOTE_PASSWORD_REFUSAL = "--admin-pass <pass> is required for a REMOTE target";
-
-  /** Run the CLI with every global fetch recorded, sent or not. */
+  /** Run the CLI with every global fetch recorded and rejected, so nothing is sent. */
   async function runRecorded(args: string[], env: Record<string, string> = {}) {
     const dir = tempDir("flair-3511-fetch-");
     const log = join(dir, "fetch.log");
@@ -153,64 +152,56 @@ describe("flair principal link / unlink / links pre-flight (flair#2115)", () => 
     writeFileSync(
       preload,
       `import { appendFileSync } from "node:fs";
-const real = globalThis.fetch;
-globalThis.fetch = (input, init) => {
+globalThis.fetch = async (input) => {
   appendFileSync(${JSON.stringify(log)}, String(input?.url ?? input) + "\\n");
-  return real(input, init);
+  throw new TypeError("fetch rejected by the test");
 };
 `,
     );
     const out = await runCli(args, { ...env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` });
-    return { ...out, fetched: readFileSync(log, "utf8").split("\n").filter(Boolean) };
+    return { ...out, hosts: readFileSync(log, "utf8").split("\n").filter(Boolean).map((url) => new URL(url).hostname) };
   }
 
-  test("control: the recorder sees the request of a well-formed target", async () => {
-    const out = await runRecorded(["principal", "links", "alice", "--instance", UNREACHABLE, "--admin-pass", "pw"]);
-    expect(out.code).toBe(1);
-    expect(out.fetched.length).toBeGreaterThan(0);
-    expect(out.fetched[0]).toContain("flair.invalid");
-  }, 25_000);
-
   for (const [command, argv] of MAPPING_COMMANDS) {
-    for (const [instance, what] of BAD_TARGETS) {
-      test(`refuses ${what} (${command})`, async () => {
-        const out = await runRecorded([...argv, "--instance", instance, "--admin-pass", "pw-marker-3511"]);
-        expect(out.code).toBe(1);
-        expect(out.stdout).toBe("");
-        expect(out.stderr).toBe(FORM_MESSAGE);
-        expect(out.fetched).toEqual([]);
-      }, 25_000);
+    for (const [target, what] of BAD_TARGETS) {
+      // The password file does not exist, so reading it first would print another error.
+      test(`refuses ${what}, from --instance and from FLAIR_URL (${command})`, async () => {
+        const withFile = [...argv, "--admin-pass-file", join(tempDir("flair-3511-pass-"), "missing")];
+        const runs = await Promise.all([
+          runRecorded([...withFile, "--instance", target]),
+          runRecorded(withFile, { FLAIR_URL: target }),
+        ]);
+        for (const out of runs) expect(out).toEqual({ code: 1, stdout: "", stderr: FORM_MESSAGE, hosts: [] });
+      }, 45_000);
     }
 
-    test(`refuses a badly written target before reading --admin-pass-file (${command})`, async () => {
+    test(`control: a well-formed target gets as far as --admin-pass-file (${command})`, async () => {
       const dir = tempDir("flair-3511-pass-");
       const missing = join(dir, "missing");
       const empty = join(dir, "empty");
       writeFileSync(empty, "", { mode: 0o600 });
-      for (const file of [missing, empty]) {
-        const refused = await runCli([...argv, "--instance", "https://https", "--admin-pass-file", file]);
-        expect(refused.code).toBe(1);
-        expect(refused.stderr).toBe(FORM_MESSAGE);
-        // Control: with a well-formed target the same file is read and refused.
-        const read = await runCli([...argv, "--instance", UNREACHABLE, "--admin-pass-file", file]);
-        expect(read.code).toBe(1);
-        expect(read.stderr).toContain(file);
-      }
-    }, 100_000);
+      const [noFile, emptyFile] = await Promise.all(
+        [missing, empty].map((file) => runRecorded([...argv, "--instance", UNREACHABLE, "--admin-pass-file", file])),
+      );
+      expect(noFile.stderr).toContain(`--admin-pass-file path does not exist: ${missing}`);
+      expect(emptyFile.stderr).toContain(`--admin-pass-file: file is empty or contains only whitespace: ${empty}`);
+    }, 45_000);
 
-    test(`FLAIR_URL is checked like --instance, and --instance wins (${command})`, async () => {
-      const bad = "https://https://flair.example:19926";
-      const fromEnv = await runRecorded([...argv, "--admin-pass", "pw-marker-3511"], { FLAIR_URL: bad });
-      expect(fromEnv.code).toBe(1);
-      expect(fromEnv.stderr).toBe(FORM_MESSAGE);
-      expect(fromEnv.fetched).toEqual([]);
-      const cleanEnv = await runCli(argv, { FLAIR_URL: UNREACHABLE });
-      expect(cleanEnv.stderr).toContain(REMOTE_PASSWORD_REFUSAL);
-      const cleanFlag = await runCli([...argv, "--instance", UNREACHABLE], { FLAIR_URL: bad });
-      expect(cleanFlag.stderr).toContain(REMOTE_PASSWORD_REFUSAL);
-      const badFlag = await runCli([...argv, "--instance", bad], { FLAIR_URL: UNREACHABLE });
-      expect(badFlag.stderr).toBe(FORM_MESSAGE);
-    }, 100_000);
+    test(`--instance wins over FLAIR_URL, for the check and for the request (${command})`, async () => {
+      const flag = "https://flag.invalid";
+      const env = "https://env.invalid";
+      const pass = ["--admin-pass", "pw-marker-3511"];
+      const [both, envOnly, badFlag, badEnv] = await Promise.all([
+        runRecorded([...argv, ...pass, "--instance", flag], { FLAIR_URL: env }),
+        runRecorded([...argv, ...pass], { FLAIR_URL: env }),
+        runRecorded([...argv, ...pass, "--instance", "https://https"], { FLAIR_URL: env }),
+        runRecorded([...argv, ...pass, "--instance", flag], { FLAIR_URL: "https://https" }),
+      ]);
+      expect(new Set(both.hosts)).toEqual(new Set(["flag.invalid"]));
+      expect(new Set(envOnly.hosts)).toEqual(new Set(["env.invalid"]));
+      expect(badFlag).toEqual({ code: 1, stdout: "", stderr: FORM_MESSAGE, hosts: [] });
+      expect(new Set(badEnv.hosts)).toEqual(new Set(["flag.invalid"]));
+    }, 90_000);
   }
 
   test("a cleanly formed target is still judged by the old rules", async () => {

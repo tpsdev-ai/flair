@@ -165,6 +165,7 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
       ["hostname https", "https://https:19926"],
       ["hostname http.", "https://http.:19926"],
       ["hostname https.", "https://https.:19926"],
+      ["hostname https..", "https://https..:19926"],
       ["second delimiter in the query", "https://flair.example:19926/?next=https://other.example/"],
     ]) {
       for (const source of ["--instance", "FLAIR_URL"]) {
@@ -177,11 +178,29 @@ describe("principal disable/enable remote instance (#2114, slice 2a)", () => {
           expect(result.logs).not.toContain(marker);
           expect(result.errors).not.toContain(marker);
           expect(result.logs).toBe("");
-          expect(result.errors).toContain("Error: invalid --instance target.");
-          expect(result.errors).toContain("Pass http://host:port or https://host:port.");
-          expect(result.errors).toContain("Remote hosts require HTTPS.");
-          expect(result.errors).toContain("The hostname cannot be http or https.");
-          expect(result.errors).toContain("Remove any second ://.");
+          expect(result.errors).toBe(
+            "Error: invalid --instance target. Pass http://host:port or https://host:port. Remote hosts require HTTPS. " +
+              "The hostname cannot be http or https. Remove any second ://.",
+          );
+        });
+      }
+    }
+    for (const target of [
+      "https://flair.example:bad/?next=https://other.example/",
+      "ftp://flair.example/?next=https://other.example/",
+      "ftp://https",
+    ]) {
+      for (const source of ["--instance", "FLAIR_URL"]) {
+        test(`${verb}: ${target} via ${source} gets the general refusal`, async () => {
+          const args = [verb, "alice", "--admin-pass", "pass"];
+          if (source === "--instance") args.push("--instance", target);
+          const result = await invoke(args, answer, source === "FLAIR_URL" ? { FLAIR_URL: target } : {});
+          expect(result.code).toBe(1);
+          expect(result.calls).toHaveLength(0);
+          expect(result.logs).toBe("");
+          expect(result.errors).toBe(
+            "Error: invalid --instance target <unparseable URL>. Pass a valid http(s) Flair instance URL and check its operations API address.",
+          );
         });
       }
     }

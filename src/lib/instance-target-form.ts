@@ -1,11 +1,9 @@
 /**
- * instance-target-form.ts — recognises two ways a target URL is badly written:
- * a broken scheme delimiter, and a scheme name standing where the host belongs.
+ * instance-target-form.ts — recognises a badly written target URL: a broken
+ * scheme delimiter, a hostname that is itself http or https, or a second ://.
  *
- * `flair principal enable`, `disable` and `recheck` use instanceTargetFault
- * (resolveAdminDestination); `link`, `unlink` and `links` use isMalformedMappingTarget
- * (refuseMalformedMappingTarget). Each caller prints its own refusal and applies its
- * own further rules; passing the check here does not mean the target is accepted.
+ * Each caller prints its own refusal and applies its own further rules; passing
+ * the check here does not mean the target is accepted.
  */
 
 export type InstanceTargetFault = "delimiter" | "scheme-host";
@@ -17,44 +15,46 @@ export const SCHEME_HOST_TARGET_MESSAGE =
 export const MAPPING_TARGET_FORM_MESSAGE =
   "Error: invalid target in --instance or FLAIR_URL. Pass https://host:port. The hostname cannot be http or https. Remove any second ://.";
 
-/**
- * Classify a raw --instance value.
- *
- * Returns "delimiter" for a broken scheme delimiter. In a URL that parses with an
- * http(s) protocol and a hostname, returns "scheme-host" for a hostname that is
- * itself http or https and for a second :// anywhere after the first. Returns null
- * otherwise: for a well-formed target, and also for unparseable input, another
- * protocol or an empty hostname, even with a second ://, which the caller reports.
- */
-export function instanceTargetFault(raw: string): InstanceTargetFault | null {
-  const input = raw.trim();
-  // A broken scheme delimiter must not turn the scheme into the host.
-  if (/[\t\r\n]/.test(input) || (/^https?[:/\\]/i.test(input) && !/^https?:\/\/[^/\\\s]/i.test(input))) {
-    return "delimiter";
-  }
-  const targetText = input.includes("://") ? input : `https://${input}`;
-  let target: URL;
+/** True for http or https, in any case, with any number of trailing dots. */
+function isSchemeName(hostname: string): boolean {
+  return /^https?\.*$/i.test(hostname);
+}
+
+/** Parse a target, reading a value without :// as https. Null if it does not parse. */
+function parseTarget(input: string): URL | null {
   try {
-    target = new URL(targetText);
+    return new URL(input.includes("://") ? input : `https://${input}`);
   } catch {
     return null;
   }
-  if (!(["http:", "https:"].includes(target.protocol) && target.hostname)) {
-    return null;
-  }
-  // Stacked scheme prefixes can turn the second scheme into the host.
-  const afterScheme = targetText.slice(target.protocol.length + 2);
-  const hostname = target.hostname.toLowerCase().replace(/\.$/, "");
-  if (["http", "https"].includes(hostname) || afterScheme.includes("://")) {
-    return "scheme-host";
-  }
-  return null;
 }
 
 /**
- * The mapping commands' form check: every fault above, and a second :// in a value
- * that does not parse or has another protocol.
+ * The form check of `flair principal enable`, `disable` and `recheck`, in this order:
+ * 1. "delimiter": the trimmed value contains a tab or line break, or starts like an
+ *    http(s) URL but does not continue with :// and a host.
+ * 2. null: it does not parse, is not http(s), or has no hostname. The caller reports it.
+ * 3. "scheme-host": the hostname is http or https, or a second :// follows.
+ */
+export function instanceTargetFault(raw: string): InstanceTargetFault | null {
+  const input = raw.trim();
+  if (/[\t\r\n]/.test(input) || (/^https?[:/\\]/i.test(input) && !/^https?:\/\/[^/\\\s]/i.test(input))) {
+    return "delimiter";
+  }
+  const target = parseTarget(input);
+  if (!target || !["http:", "https:"].includes(target.protocol) || !target.hostname) return null;
+  return isSchemeName(target.hostname) || hasSecondDelimiter(input) ? "scheme-host" : null;
+}
+
+function hasSecondDelimiter(input: string): boolean {
+  return input.split("://").length > 2;
+}
+
+/**
+ * The form check of `flair principal link`, `unlink` and `links`: every fault above,
+ * and the two "scheme-host" rules also for a value step 2 leaves to the caller.
  */
 export function isMalformedMappingTarget(raw: string): boolean {
-  return instanceTargetFault(raw) !== null || raw.split("://").length > 2;
+  const input = raw.trim();
+  return instanceTargetFault(input) !== null || hasSecondDelimiter(input) || isSchemeName(parseTarget(input)?.hostname ?? "");
 }
