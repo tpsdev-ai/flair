@@ -62,7 +62,7 @@ function expectUnchangedRow(after: any, before: any): void {
     delete afterCopy[field];
   }
   expect(afterCopy).toEqual(beforeCopy);
-  if (typeof after.embeddedContentHash === "string") {
+  if (typeof before.embeddedContentHash === "string" || typeof after.embeddedContentHash === "string") {
     expect(after.embeddedContentHash).toBe(computeContentHash(before.agentId, before.content));
   }
 }
