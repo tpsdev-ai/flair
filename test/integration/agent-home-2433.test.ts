@@ -24,8 +24,7 @@
  * FLAIR_TEST_PAUSE_DIR) — BETWEEN the staged write and the confirmation read — so
  * a decision made from the request's read snapshot (taken before the override
  * ran) would miss it: a competing home, a competing raw provenance update, and
- * another writer's SAME local home. `flair principal add`'s guarded write-back runs the same way
- * (see AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT).
+ * another writer's SAME local home.
  *
  * The no-canonical-Instance cases change the real `Instance` table — before any
  * id is resolved, and after a resource create and a successful stamp have
@@ -711,37 +710,38 @@ describe("flair#2433 — `flair principal add` over an existing row (real subpro
     expect(after._syncedFrom).toBe(PEER_ID);
   }, 60_000);
 
-  test("an unreadable read refuses and writes nothing", async () => {
+  test("an ops port with no listener this CLI can see refuses before any read and writes nothing", async () => {
+    // The guarded preflight read refuses before sending; the read-failure message itself is covered in
+    // test/unit-isolated/principal-add-home-2433.test.ts.
     const id = `pa-unreadable-${sfx}`;
     const r = await runPrincipalAdd(id, await closedPort());
     expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(1);
-    expect(r.stderr).toContain(`could not read agent '${id}'`);
+    expect(r.stderr).toContain("unproven_local_instance");
     expect(await rowIn("Agent", id), "a row was written").toBeNull();
     expect(existsSync(join(cliHome, "keys", `${id}.key`)), "a private key file was written").toBe(false);
     expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "a public key file was written").toBe(false);
   }, 60_000);
 
   test("a stored home differing from the resolved local ID at write-back confirmation aborts it", async () => {
-    // The row exists, so the create-only insert is skipped and the record is
-    // written back to the Agent RESOURCE in an owned transaction. The competing
-    // commit lands between the STAGED write-back and the confirmation read: the
-    // resource aborts (`originator_instance_immutable`) and discards the staged
-    // write, so neither the home nor any other field of that row is changed.
+    // A competing commit between staging and confirmation must survive the abort.
     const id = `pa-race-${sfx}`;
     await ops({
       operation: "insert",
       table: "Agent",
       records: [{ id, name: id, role: "agent", status: "active", publicKey: "pk-pa-race-2433", createdAt: new Date().toISOString() }],
     });
+    let competing: unknown;
     const { result, released } = await withPausedPoint(
-      AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT,
+      "agent-admin-mutation-creation-after-stage",
       () => runPrincipalAdd(id, String(opsPort())),
-      () => ops({ operation: "update", table: "Agent", records: [{ id, originatorInstanceId: PEER_ID }] }),
+      async () => {
+        await ops({ operation: "update", table: "Agent", records: [{ id, originatorInstanceId: PEER_ID }] });
+        competing = await rowIn("Agent", id);
+      },
     );
     expect(released, "the write-back never reached its in-transaction pause").toBe("go");
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
-    expect(result.stderr).toContain("originator_instance_immutable");
-    expect(result.stderr).toContain("the stored home differs from the resolved local ID");
+    expect(result.stderr).toContain("stored_row_changed");
     // flair#3452 — the files this run created are REPORTED and kept.
     // The notice escapes each path for display, so compare against the escaped form.
     expect(result.stderr).toContain(`This run created \`${escapePathForMessage(join(cliHome, "keys", `${id}.key`))}\` and \`${escapePathForMessage(join(cliHome, "keys", `${id}.pub`))}\`.`);
@@ -750,6 +750,7 @@ describe("flair#2433 — `flair principal add` over an existing row (real subpro
     expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "the public key file this run created was not kept").toBe(true);
     const row = await rowIn("Agent", id);
     expect(row.originatorInstanceId, "the stored home was overwritten").toBe(PEER_ID);
+    expect(row).toEqual(competing);
     expect(row.publicKey, "the aborted write-back still changed the row").toBe("pk-pa-race-2433");
   }, 60_000);
 });
@@ -766,8 +767,7 @@ describe("flair#2433 — the doctor roster read is the remedy's input", () => {
 });
 
 describe("flair#2473 — the guarded principal write-back cannot change a stored home", () => {
-  // The write-back is the ONE write `flair principal add` sends when its
-  // create-only insert was SKIPPED. It runs in the Agent resource's owned
+  // The PATCH runs in the Agent resource's owned
   // transaction and writes back only an EXPLICIT ALLOW-LIST of fields (never a
   // home, never a federation stamp, never `publicKey`), and it is honoured only
   // for an administrator or a trusted internal call. Every one of these cases
@@ -1115,7 +1115,7 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
       const id = `kind-pa-target-r-${label}-${k}`;
       await insertAgent(id, { kind, originatorInstanceId: LOCAL_ID });
       const before = await rowIn("Agent", id);
-      const { result, staged } = await stagedAt(AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT, () => runPrincipalAdd(id, String(opsPort())));
+      const { result, staged } = await stagedAt("agent-admin-mutation-creation-after-stage", () => runPrincipalAdd(id, String(opsPort())));
       expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
       expect(result.stderr).toContain(`principal '${id}' has a stored kind that may not act (${code})`);
       expect(staged, "the refused write-back was staged before it was refused").toBe(false);
@@ -1130,7 +1130,7 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
   test("principal-add:writeback-agent", async () => {
     const id = `kind-pa-target-c-${k}`;
     await insertAgent(id, { originatorInstanceId: LOCAL_ID });
-    const { result, staged } = await stagedAt(AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT, () => runPrincipalAdd(id, String(opsPort())));
+    const { result, staged } = await stagedAt("agent-admin-mutation-creation-after-stage", () => runPrincipalAdd(id, String(opsPort())));
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(staged).toBe(true);
     const row = await rowIn("Agent", id);

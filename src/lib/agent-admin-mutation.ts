@@ -24,7 +24,9 @@
  * The caller decides what an untyped answer means; this module never retries
  * and never replays a mutation.
  */
+import { isValidAgentId } from "./agent-id-rule.js";
 import { adminPassSource } from "./auth-resolve.js";
+import { isDeepStrictEqual } from "node:util";
 import { fetchErrorLabel } from "../commands/federation.js";
 import { writeConfirmed } from "./instance-identity-row.js";
 import { instanceTerminalRestFetcher, type InstanceCredential } from "./instance-credential-send.js";
@@ -33,10 +35,26 @@ import { InstanceGuardRefusal } from "./guarded-instance-fetch.js";
 /** The default request budget. */
 export const AGENT_ADMIN_MUTATION_TIMEOUT_MS = 10_000;
 
+/** The `prepare` purposes this CLI implements (2b-i): provisioning only. */
+export type AgentPreparePurpose = "bootstrap" | "agentAdd" | "addPrincipal";
+
+/** The closed creation command shapes (2b-i). */
 export type AgentAdminMutationCommand =
   | { readonly op: "status"; readonly id: string; readonly status: "active" | "deactivated" }
   | { readonly op: "promote"; readonly id: string; readonly defaultTrustTier: "endorsed" | "corroborated" | "unverified" }
-  | { readonly op: "recheck"; readonly id: string };
+  | { readonly op: "recheck"; readonly id: string }
+  | { readonly op: "prepare"; readonly id: string; readonly for: AgentPreparePurpose }
+  | { readonly op: "insertAgent"; readonly id: string; readonly mode: "bootstrap" | "ordinary"; readonly publicKey: string }
+  | {
+      readonly op: "addPrincipal";
+      readonly id: string;
+      readonly kind: "agent" | "human";
+      readonly name: string;
+      readonly admin: boolean;
+      readonly defaultTrustTier: "endorsed" | "corroborated" | "unverified";
+      readonly runtime: string | null;
+      readonly publicKey: string;
+    };
 
 /** One POST's classified outcome. */
 export type AgentAdminMutationPostResult =
@@ -45,11 +63,11 @@ export type AgentAdminMutationPostResult =
   | { readonly kind: "untyped_status"; readonly status: number }
   | { readonly kind: "redirect"; readonly status: number }
   | { readonly kind: "transport_error"; readonly reason: string }
-  | { readonly kind: "not_sent" }
+  | { readonly kind: "not_sent"; readonly remedy: string }
   | { readonly kind: "malformed_success"; readonly status: number };
 
 export interface PostAgentAdminMutationOptions {
-  /** The served origin the command is POSTed to, port preserved, no trailing slash. */
+  /** The served origin the command is POSTed to. */
   readonly httpUrl: string;
   /** The ops endpoint, for the credential guard's endpoint pair only. */
   readonly opsUrl: string;
@@ -114,7 +132,7 @@ export async function postAgentAdminMutation(opts: PostAgentAdminMutationOptions
   } catch (err) {
     // A guard refusal happens before the request leaves this process: it is
     // neither a connection failure nor an unknown outcome.
-    if (err instanceof InstanceGuardRefusal) return { kind: "not_sent" };
+    if (err instanceof InstanceGuardRefusal) return { kind: "not_sent", remedy: err.remedy };
     return { kind: "transport_error", reason: fetchErrorLabel(err) };
   }
 
@@ -157,13 +175,57 @@ function isNonEmptyString(value: unknown): value is string {
  * by the endpoint validator and the operations fallback.
  */
 export function strictUpdateAcknowledgement(result: unknown, id: string): boolean {
+  return strictAcknowledgement(result, "update_hashes", id);
+}
+
+/** The strict one-id, no-skip acknowledgement of `key` for exactly `id`. */
+function strictAcknowledgement(result: unknown, key: "inserted_hashes" | "update_hashes", id: string): boolean {
   if (result == null || typeof result !== "object" || Array.isArray(result)) return false;
   const body = result as Record<string, unknown>;
   if (hasOwnError(body)) return false;
-  const updated = body.update_hashes;
-  if (!Array.isArray(updated) || updated.length !== 1 || updated[0] !== id) return false;
+  const hashes = body[key];
+  if (!Array.isArray(hashes) || hashes.length !== 1 || hashes[0] !== id) return false;
   const skipped = body.skipped_hashes;
   return Array.isArray(skipped) && skipped.length === 0;
+}
+
+/** A valid stored timestamp: a non-empty string that parses. */
+function validTimestamp(value: unknown): boolean {
+  return isNonEmptyString(value) && !Number.isNaN(Date.parse(value));
+}
+
+/** The `prepare` answer's verdict, carrying the mode the CLI freezes. */
+export type AgentPrepareVerdict =
+  | { readonly verdict: "prepared"; readonly mode: "bootstrap" | "ordinary" | null }
+  | { readonly verdict: "invalid"; readonly reason: string };
+
+/**
+ * Validate one `prepare` answer for the request this CLI built and checked
+ * locally: exact op, purpose, id, protocol 1, the mode the purpose allows and
+ * `version:null` (no rotation or removal is implemented here).
+ */
+export function verifyAgentPrepareBody(body: unknown, command: Extract<AgentAdminMutationCommand, { op: "prepare" }>): AgentPrepareVerdict {
+  if (body == null || typeof body !== "object" || Array.isArray(body)) {
+    return { verdict: "invalid" as const, reason: "the response is not a JSON object" };
+  }
+  const result = body as Record<string, unknown>;
+  if (hasOwnError(result)) return { verdict: "invalid" as const, reason: "the response reports an error alongside success" };
+  if (result.op !== "prepare") return { verdict: "invalid" as const, reason: "the response names a different operation" };
+  if (result.for !== command.for) return { verdict: "invalid" as const, reason: "the response names a different purpose" };
+  if (result.id !== command.id) return { verdict: "invalid" as const, reason: "the response names a different id" };
+  if (result.protocol !== 1) return { verdict: "invalid" as const, reason: "the response names a different protocol" };
+  if (result.version !== null) return { verdict: "invalid" as const, reason: "the response carries a version this purpose has none" };
+  const mode = result.mode;
+  if (command.for === "addPrincipal") {
+    return mode === null ? { verdict: "prepared" as const, mode: null } : { verdict: "invalid" as const, reason: "the response names a creation mode for a write-back purpose" };
+  }
+  if (mode !== "bootstrap" && mode !== "ordinary") {
+    return { verdict: "invalid" as const, reason: "the response names no creation mode" };
+  }
+  if (command.for === "bootstrap" && mode !== "bootstrap") {
+    return { verdict: "invalid" as const, reason: "the response does not name bootstrap for a bootstrap request" };
+  }
+  return { verdict: "prepared" as const, mode };
 }
 
 /**
@@ -185,6 +247,15 @@ export function verifyAgentAdminMutationBody(
   if (result.op !== command.op) return { ok: false, reason: "the response names a different operation" };
 
   if (command.op === "recheck") return verifyRecheckBody(result, command);
+  if (command.op === "prepare") return verifyPrepareAsMutationVerdict(result, command);
+  if (command.op === "insertAgent" || command.op === "addPrincipal") {
+    const ack = result.effect === "inserted" ? "inserted_hashes" : "update_hashes";
+    if (Object.keys(result).some((key) => key.endsWith("_hashes") && key !== ack && key !== "skipped_hashes")) {
+      return { ok: false, reason: "the response carries competing acknowledgements" };
+    }
+  }
+  if (command.op === "insertAgent") return verifyInsertAgentBody(result, command);
+  if (command.op === "addPrincipal") return verifyAddPrincipalBody(result, command);
 
   // The strict acknowledgements come FIRST: the shared helper coerces, and a
   // malformed element whose string conversion throws must be a refusal, never
@@ -217,6 +288,134 @@ function verifyRecheckBody(result: Record<string, unknown>, command: AgentAdminM
   return { ok: true, stored: row };
 }
 
+/** The mutation verdict of a `prepare` body (`{ok,stored}` callers of the shared entry point use). */
+function verifyPrepareAsMutationVerdict(
+  result: Record<string, unknown>,
+  command: Extract<AgentAdminMutationCommand, { op: "prepare" }>,
+): AgentAdminMutationVerdict {
+  const verdict = verifyAgentPrepareBody(result, command);
+  if (verdict.verdict === "prepared") return { ok: true, stored: { ...result } };
+  return { ok: false, reason: verdict.reason };
+}
+
+function validCreationFields(row: Record<string, unknown>, principal: boolean): boolean {
+  const home = row.originatorInstanceId;
+  if (!Object.hasOwn(row, "originatorInstanceId") || !(home === null || isNonEmptyString(home))) return false;
+  if (!validTimestamp(row.createdAt) || row.updatedAt !== row.createdAt) return false;
+  const allowed = ["id", "name", "displayName", "type", "kind", "status", "admin", "defaultTrustTier",
+    "publicKey", "createdAt", "updatedAt", "originatorInstanceId", "__createdtime__", "__updatedtime__"];
+  if (principal) allowed.push("role", "runtime");
+  return Object.keys(row).every((key) => allowed.includes(key));
+}
+
+/** The `insertAgent` success shape: one inserted id, the whole seed row, exact values. */
+function verifyInsertAgentBody(
+  result: Record<string, unknown>,
+  command: Extract<AgentAdminMutationCommand, { op: "insertAgent" }>,
+): AgentAdminMutationVerdict {
+  if (result.effect !== "inserted") return { ok: false, reason: "the response reports a different effect" };
+  if (!strictAcknowledgement(result, "inserted_hashes", command.id)) {
+    return { ok: false, reason: "the response does not acknowledge exactly this id" };
+  }
+  if (!writeConfirmed(result, "inserted_hashes", command.id)) {
+    return { ok: false, reason: "the response does not confirm this id's insert" };
+  }
+  const stored = result.stored;
+  if (stored == null || typeof stored !== "object" || Array.isArray(stored)) {
+    return { ok: false, reason: "the response has no stored row" };
+  }
+  const row = stored as Record<string, unknown>;
+  if (row.id !== command.id) return { ok: false, reason: "the stored row names a different id" };
+  if (row.publicKey !== command.publicKey) return { ok: false, reason: "the stored row names a different public key" };
+  if (row.name !== command.id || row.displayName !== command.id) {
+    return { ok: false, reason: "the stored row does not carry the agent id as its name" };
+  }
+  if (row.type !== "agent" || row.kind !== "agent") return { ok: false, reason: "the stored row is not an agent" };
+  if (row.status !== "active") return { ok: false, reason: "the stored row is not active" };
+  if (row.admin !== false || row.defaultTrustTier !== "unverified") {
+    return { ok: false, reason: "the stored row does not carry the seed defaults" };
+  }
+  if (!validCreationFields(row, false)) {
+    return { ok: false, reason: "invalid creation fields" };
+  }
+  return { ok: true, stored: row };
+}
+
+/**
+ * The `addPrincipal` success shape: an insert acknowledges the whole creation
+ * row; a write-back acknowledges the id and carries the allow-listed fields it
+ * set, never a key, creation time or home.
+ */
+function verifyAddPrincipalBody(
+  result: Record<string, unknown>,
+  command: Extract<AgentAdminMutationCommand, { op: "addPrincipal" }>,
+): AgentAdminMutationVerdict {
+  const stored = result.stored;
+  if (stored == null || typeof stored !== "object" || Array.isArray(stored)) {
+    return { ok: false, reason: "the response has no stored row" };
+  }
+  const row = stored as Record<string, unknown>;
+  if (row.id !== command.id) return { ok: false, reason: "the stored row names a different id" };
+  if (result.effect === "inserted") {
+    if (!strictAcknowledgement(result, "inserted_hashes", command.id)) {
+      return { ok: false, reason: "the response does not acknowledge exactly this id" };
+    }
+    if (!writeConfirmed(result, "inserted_hashes", command.id)) {
+      return { ok: false, reason: "the response does not confirm this id's insert" };
+    }
+    if (row.publicKey !== command.publicKey) return { ok: false, reason: "the stored row names a different public key" };
+    if (row.name !== command.name || row.displayName !== command.name) {
+      return { ok: false, reason: "the stored row does not carry the requested name" };
+    }
+    if (row.kind !== command.kind) return { ok: false, reason: "the stored row names a different kind" };
+    if (row.type !== (command.kind === "human" ? "human" : "agent")) {
+      return { ok: false, reason: "the stored row names a different type" };
+    }
+    if (row.status !== "active") return { ok: false, reason: "the stored row is not active" };
+    if (row.admin !== command.admin) return { ok: false, reason: "the stored row does not carry the requested admin mirror" };
+    if (row.role !== (command.admin ? "admin" : "agent")) {
+      return { ok: false, reason: "the stored row does not carry the requested role" };
+    }
+    if (row.defaultTrustTier !== command.defaultTrustTier) {
+      return { ok: false, reason: "the stored row does not carry the requested trust tier" };
+    }
+    if (row.runtime !== command.runtime) return { ok: false, reason: "the stored row does not carry the requested runtime" };
+    if (!validCreationFields(row, true)) {
+      return { ok: false, reason: "invalid creation fields" };
+    }
+    return { ok: true, stored: row };
+  }
+  if (result.effect === "updated") {
+    if (!strictAcknowledgement(result, "update_hashes", command.id)) {
+      return { ok: false, reason: "the response does not acknowledge exactly this id" };
+    }
+    if (!writeConfirmed(result, "update_hashes", command.id)) {
+      return { ok: false, reason: "the response does not confirm this id's update" };
+    }
+    const expected: Record<string, unknown> = {
+      name: command.name,
+      displayName: command.name,
+      kind: command.kind,
+      type: command.kind === "human" ? "human" : "agent",
+      status: "active",
+      defaultTrustTier: command.defaultTrustTier,
+      role: command.admin ? "admin" : "agent",
+      admin: command.admin,
+      runtime: command.runtime,
+    };
+    for (const [field, value] of Object.entries(expected)) {
+      if (!Object.hasOwn(row, field) || !isDeepStrictEqual(row[field], value)) {
+        return { ok: false, reason: `the stored row does not carry the requested ${field}` };
+      }
+    }
+    if (Object.keys(row).some((field) => field !== "id" && field !== "updatedAt" && !Object.hasOwn(expected, field))) {
+      return { ok: false, reason: "unexpected write-back field" };
+    }
+    if (!validTimestamp(row.updatedAt)) return { ok: false, reason: "the stored row has no valid timestamp" };
+    return { ok: true, stored: row };
+  }
+  return { ok: false, reason: "the response reports a different effect" };
+}
 /** The stored-row half of the check: exact id, exact requested field, valid timestamp. */
 function verifyStored(stored: unknown, command: AgentAdminMutationCommand): AgentAdminMutationVerdict {
   if (stored == null || typeof stored !== "object" || Array.isArray(stored)) {
@@ -261,12 +460,15 @@ export const KNOWN_NO_WRITE: ReadonlyArray<{
 }> = [
   { status: 400, code: "invalid_agent_command", verbs: ["status", "promote", "recheck"] },
   { status: 400, code: "invalid_agent_id", verbs: ["status", "promote", "recheck"] },
-  { status: 401, code: "authentication required", verbs: ["status", "promote", "recheck"] },
-  { status: 403, code: "forbidden", verbs: ["status", "promote", "recheck"] },
+  { status: 401, code: "authentication required", verbs: ["status", "promote", "recheck", "prepare", "insertAgent", "addPrincipal"] },
+  { status: 403, code: "forbidden", verbs: ["status", "promote", "recheck", "prepare", "insertAgent", "addPrincipal"] },
   { status: 404, code: "agent_not_found", verbs: ["status", "promote", "recheck"] },
-  { status: 403, code: "surface_principal_dormant", verbs: ["promote"] },
-  { status: 403, code: "principal_policy_invalid", verbs: ["promote"] },
-  { status: 409, code: "stored_row_changed", verbs: ["status", "promote"] },
+  { status: 403, code: "surface_principal_dormant", verbs: ["promote", "prepare", "addPrincipal"] },
+  { status: 403, code: "principal_policy_invalid", verbs: ["promote", "prepare", "addPrincipal"] },
+  { status: 409, code: "stored_row_changed", verbs: ["status", "promote", "insertAgent", "addPrincipal"] },
+  { status: 409, code: "bootstrap_roster_not_empty", verbs: ["prepare", "insertAgent"] },
+  { status: 409, code: "agent_already_exists", verbs: ["insertAgent"] },
+  { status: 409, code: "originator_instance_immutable", verbs: ["addPrincipal"] },
 ];
 
 /** Whether this refusal pair, for this command, proves the command committed no change. */
@@ -291,6 +493,10 @@ const SERVER_REFUSAL_CODES: ReadonlyArray<string> = [
   "agent_not_found",
   "surface_principal_dormant",
   "principal_policy_invalid",
+  "bootstrap_roster_not_empty",
+  "agent_already_exists",
+  "originator_instance_immutable",
+  "principal_roster_unreadable",
   "agent_busy",
   "agent_lookup_failed",
   "agent_write_unavailable",
@@ -302,4 +508,22 @@ const SERVER_REFUSAL_CODES: ReadonlyArray<string> = [
 /** Whether a code is one this endpoint is known to answer. */
 export function isServerRefusalCode(code: string): boolean {
   return SERVER_REFUSAL_CODES.includes(code);
+}
+
+export function prepareRequestProblem(command: unknown): string | null {
+  if (command == null || typeof command !== "object" || Array.isArray(command)) return "the request is not an object";
+  const body = command as Record<string, unknown>;
+  if (Object.keys(body).sort().join(",") !== "for,id,op") return "the request is not the closed prepare shape";
+  if (body.op !== "prepare") return "the request is not a prepare command";
+  if (typeof body.id !== "string" || !isValidAgentId(body.id)) return "the request has an invalid id";
+  if (body.for !== "bootstrap" && body.for !== "agentAdd" && body.for !== "addPrincipal") {
+    return "the request names an unimplemented purpose";
+  }
+  return null;
+}
+
+/** Upgrade classification for a locally validated preparation (R2), without a fallback write. */
+export function isServerUpgradeAnswer(result: AgentAdminMutationPostResult): boolean {
+  if (result.kind === "typed_error" && result.status === 400 && result.code === "invalid_agent_command") return true;
+  return result.kind === "untyped_status" && (result.status === 404 || result.status === 405);
 }

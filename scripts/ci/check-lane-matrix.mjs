@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "js-yaml";
+import { checkCoverageGate } from "../../test/helpers/workflow-gate.ts";
 import { LANE_SHARDS, ROOT } from "./lane-shards.mjs";
 
 export function effectiveMatrix(matrix) {
@@ -36,9 +37,16 @@ export function shardValues(matrix) {
 export function verifyWorkflowMatrix(text) {
   const doc = load(text);
   const matrix = doc.jobs["test-unit"].strategy.matrix;
-  const present = new Set(shardValues(matrix));
-  const missing = Array.from({ length: LANE_SHARDS }, (_, i) => i + 1).filter(shard => !present.has(shard));
+  const present = shardValues(matrix);
+  const expected = Array.from({ length: LANE_SHARDS }, (_, i) => i + 1);
+  const missing = expected.filter(shard => !present.includes(shard));
   if (missing.length) throw new Error(`missing lane shards: ${missing.join(", ")}`);
+  const extra = present.filter(shard => !expected.includes(shard));
+  if (extra.length) throw new Error(`unexpected lane shards: ${extra.join(", ")}`);
+  checkCoverageGate([doc], {
+    step: "Shared unit lane (root, isolated and workspace tests)",
+    command: "bun run test:unit --keep-going --shard ${{ matrix.shard }} --of " + LANE_SHARDS,
+  });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
