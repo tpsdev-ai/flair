@@ -597,46 +597,52 @@ describe("the stored row's classification (B17)", () => {
     expect(rows.get("agent-a")?.kind).toBe("surface");
   });
 
-  test("a hold signal fired before staging refuses agent_busy and writes nothing", async () => {
-    const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const dir = mkdtempSync(join(tmpdir(), "flair-3489-signal-"));
-    const point = "agent-admin-mutation-after-read";
-    process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION = "1";
-    process.env.FLAIR_TEST_PAUSE_DIR = dir;
-    const controllers: AbortController[] = [];
-    const Real = globalThis.AbortController;
-    class Capturing extends Real {
-      constructor() {
-        super();
-        controllers.push(this);
+  for (const [label, point, command] of [
+    ["before staging", "agent-admin-mutation-after-read", { op: "status", id: "agent-a", status: "deactivated" }],
+    ["after a rotation is staged", "agent-admin-mutation-rotation-after-stage", { op: "rotateKey", id: "agent-a", expectedVersion: "1", publicKey: "Q".repeat(43) }],
+  ] as const) {
+    test(`a hold signal fired ${label} refuses agent_busy and leaves the row as it was`, async () => {
+      const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const dir = mkdtempSync(join(tmpdir(), "flair-3489-signal-"));
+      process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION = "1";
+      process.env.FLAIR_TEST_PAUSE_DIR = dir;
+      const controllers: AbortController[] = [];
+      const Real = globalThis.AbortController;
+      class Capturing extends Real {
+        constructor() {
+          super();
+          controllers.push(this);
+        }
       }
-    }
-    (globalThis as any).AbortController = Capturing;
-    try {
-      installTransaction("commit");
-      writeFileSync(join(dir, `arm.${point}`), "");
-      const pending = post({ op: "status", id: "agent-a", status: "deactivated" });
-      const deadline = Date.now() + 10_000;
-      while (!existsSync(join(dir, `paused.${point}`)) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      (globalThis as any).AbortController = Capturing;
+      try {
+        installTransaction("commit");
+        const before = structuredClone(rows.get("agent-a"));
+        writeFileSync(join(dir, `arm.${point}`), "");
+        const pending = post({ ...command });
+        const deadline = Date.now() + 10_000;
+        while (!existsSync(join(dir, `paused.${point}`)) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(existsSync(join(dir, `paused.${point}`)), "the command never reached its pause").toBe(true);
+        controllers[0]?.abort();
+        writeFileSync(join(dir, `go.${point}`), "");
+        const response = await pending;
+        expect(response.status).toBe(503);
+        expect(response.body).toEqual({ error: "agent_busy" });
+        expect(events.filter((event) => event === "stage")).toHaveLength(command.op === "rotateKey" ? 1 : 0);
+        expect(rows.get("agent-a"), "the complete row is unchanged").toEqual(before);
+        expect(fenceAtUnlock, "an aborted hold fences nothing").toBe(false);
+      } finally {
+        (globalThis as any).AbortController = Real;
+        delete process.env.FLAIR_TEST_PAUSE_DIR;
+        delete process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION;
+        rmSync(dir, { recursive: true, force: true });
       }
-      expect(existsSync(join(dir, `paused.${point}`)), "the command never reached the pre-staging pause").toBe(true);
-      controllers[0]?.abort();
-      writeFileSync(join(dir, `go.${point}`), "");
-      const response = await pending;
-      expect(response.status).toBe(503);
-      expect(response.body).toEqual({ error: "agent_busy" });
-      expect(rows.get("agent-a")?.status, "nothing was staged").toBe("active");
-      expect(fenceAtUnlock, "an aborted hold fences nothing").toBe(false);
-    } finally {
-      (globalThis as any).AbortController = Real;
-      delete process.env.FLAIR_TEST_PAUSE_DIR;
-      delete process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION;
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+    });
+  }
 });
 
 describe("the handler's lookups (B9)", () => {

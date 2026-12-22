@@ -354,8 +354,10 @@ describe("flair agent rotate-key over the administrator command", () => {
     const sent: any[] = [];
     const spy = spyOn(globalThis, "fetch").mockImplementation((async (input: any, init?: any) => {
       const url = String(input);
-      const body = init?.body ? JSON.parse(String(init.body)) : null;
-      sent.push({ url, method: init?.method ?? "GET", body });
+      const request = { url, method: init?.method ?? "GET", body: init?.body ?? null };
+      sent.push(request);
+      const body = request.body === null ? null : JSON.parse(String(request.body));
+      request.body = body;
       if (url.endsWith("/AgentAdminMutation")) {
         if (body?.op === "prepare") return scenario.prepare();
         if (body?.op === "rotateKey") {
@@ -481,6 +483,9 @@ describe("flair agent rotate-key over the administrator command", () => {
       for (const [ports, state] of [
         [["--port", "1"], "the resolved operations port 0"],
         [["--port", "70000", "--ops-port", OPS_PORT], "the resolved HTTP port 70000"],
+        [["--port", "0", "--ops-port", OPS_PORT], "the resolved HTTP port 0"],
+        [["--port", "-1", "--ops-port", OPS_PORT], "the resolved HTTP port -1"],
+        [["--port", "nonsense", "--ops-port", OPS_PORT], "the resolved HTTP port nonsense"],
       ] as const) {
         const result = await runRotate([...ports]);
         expect(result.code).toBe(1);
@@ -494,7 +499,7 @@ describe("flair agent rotate-key over the administrator command", () => {
     expect(readdirSync(keysDir).sort()).toEqual(before);
   }, 20_000);
 
-  test("against a server without the command, the CLI prints the upgrade message and generates no key", async () => {
+  test("an untyped 404 or 405, or a 400 invalid_agent_command, to the preparation prints the upgrade message and generates no key", async () => {
     const genSpy = spyOn(nacl.sign, "keyPair");
     try {
       for (const prepare of [
@@ -521,8 +526,8 @@ describe("flair agent rotate-key over the administrator command", () => {
   });
 
   /**
-   * With a current key, a failure after staging and before the rename exits 1,
-   * reports no success and keeps, and names, the current key, its backup and the
+   * With a current key, a refusal, an unconfirmed answer, a stopped send or a
+   * failed read-back after staging exits 1, reports no success and keeps, and names, the current key, its backup and the
    * staged key. Returns the staged path.
    */
   function expectKept(result: { code: number; stdout: string; stderr: string }, seed: Buffer): string {
@@ -541,7 +546,7 @@ describe("flair agent rotate-key over the administrator command", () => {
 
   const prepared = (): Response => json(200, { op: "prepare", for: "rotateKey", id: ID, protocol: 1, mode: null, version: VERSION });
 
-  /** Answers to the rotation command that confirm nothing, and what the CLI says. */
+  /** Scenarios without a confirmed rotation and their expected diagnostics. */
   const unconfirmed: Array<[string, (body: any) => Response, string[]]> = [
     ["a refusal", () => json(409, { error: "stored_row_changed" }), ["the server refused the rotation (HTTP 409 stored_row_changed)"]],
     [
@@ -739,8 +744,8 @@ describe("flair agent rotate-key's exit path (A2)", () => {
         throw new Error("unexpected listener lookup");
       } } });
       globalThis.fetch = async (url, init) => {
+        appendFileSync(${JSON.stringify(requestsPath)}, JSON.stringify({ url: String(url), body: init?.body }) + "\\n");
         const body = JSON.parse(init.body);
-        appendFileSync(${JSON.stringify(requestsPath)}, JSON.stringify({ url: String(url), body }) + "\\n");
         if (body.op === "prepare") return Response.json({ op: "prepare", for: "rotateKey", id: body.id, protocol: 1, mode: null, version: "1" });
         if (body.op === "rotateKey") return Response.json({ error: "write_outcome_unknown", remedy: "inspect then recheck" }, { status: 503 });
         throw new Error("unexpected request");
@@ -789,7 +794,10 @@ describe("flair agent rotate-key's exit path (A2)", () => {
         expect(existsSync(join(keysDir, `${ID}.rotate-key.lock`)), "the lock is released").toBe(false);
         expect(readFileSync(join(keysDir, `${ID}.key`)).equals(Buffer.alloc(32, 9)), "the current key is unchanged").toBe(true);
         const kept = (part: string): string[] => readdirSync(keysDir).filter((name) => name.includes(part)).map((name) => join(keysDir, name));
-        const requests = readFileSync(requestsPath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+        const requests = readFileSync(requestsPath, "utf8").split("\n").filter(Boolean).map((line) => {
+          const request = JSON.parse(line);
+          return { ...request, body: JSON.parse(request.body) };
+        });
         if (failBackup) {
           expect(stderr).toContain(`Error: could not back up the current key to ${join(keysDir, `${ID}.key.bak.`)}`);
           expect(stderr).toContain("EIO: i/o error, write. No update was sent; the current key is unchanged.");

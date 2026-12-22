@@ -110,7 +110,7 @@ export type AgentCreationOutcome =
   | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
   | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string };
 
-/** The three non-success answers a command can classify. */
+/** Three failure variants shared by creation and rotation execution. */
 type AgentMutationFailure =
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
   | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }

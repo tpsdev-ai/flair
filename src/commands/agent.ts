@@ -815,9 +815,11 @@ export function register(program: Command): void {
       // is prepared and before the rotation lock is taken.
       let pair: { httpPort: number; opsPort: number };
       try {
-        for (const [name, port] of [["HTTP", httpPort], ["operations", opsPort]] as const) {
+        // The resolver replaces a --port value it cannot use, so an explicit one is checked as given.
+        for (const [name, value] of [["HTTP", opts.port ?? httpPort], ["operations", opsPort]] as const) {
+          const port = Number(value);
           if (!Number.isInteger(port) || port < 1 || port > 65535) {
-            throw new Error(`the resolved ${name} port ${port} is not an integer from 1 to 65535. Pass both ports (--port and --ops-port) for one instance.`);
+            throw new Error(`the resolved ${name} port ${value} is not an integer from 1 to 65535. Pass both ports (--port and --ops-port) for one instance.`);
           }
         }
         pair = resolveAgentHomeTarget({ port: httpPort, opsPort });

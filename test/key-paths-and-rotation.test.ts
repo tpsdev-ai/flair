@@ -1129,8 +1129,8 @@ describe("agent rotate-key (real command, POSIX)", () => {
     const childEnv: Record<string, string> = { ...process.env } as Record<string, string>;
     for (const key of ["FLAIR_ADMIN_PASS", "FLAIR_AGENT_ID", "FLAIR_TOKEN", "HDB_ADMIN_PASSWORD", "FLAIR_KEY_DIR", "FLAIR_TEST_ROTATE_KEY_PAUSE"]) delete childEnv[key];
     childEnv.HOME = tmpDir;
-    // Nothing serves this bound-then-closed HTTP port, so the run returns from
-    // preparation with exit code 1 and its `finally` block releases the lock.
+    // This fixture has stopped listening on the selected port, so preparation is
+    // expected to be refused before sending: exit code 1, and `finally` releases the lock.
     const seen: string[] = [];
     const watcher = fs.watch(keysDir, (_event, name) => { if (name) seen.push(String(name)); });
     let code = 0;
