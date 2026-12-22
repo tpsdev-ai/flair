@@ -51,10 +51,10 @@ export function instanceTargetFault(raw: string): InstanceTargetFault | null {
 /**
  * The form check of `flair principal link`, `unlink` and `links`: every fault above.
  * Also refused: a second :// in a value that does not parse or has another scheme,
- * and a hostname http or https under another scheme. That scheme needs no ://
- * (`ftp:/https`), so the value is parsed as given, as the caller parses it. A value
- * that does not parse has no hostname to check: `https://https:bad` is left to the
- * caller.
+ * and a hostname http or https under another scheme. The extra hostname
+ * check parses the trimmed value without supplying a default scheme,
+ * so `ftp:/https` has hostname `https`. The later mapping policy receives
+ * the original value. `https://https:bad` is left to that policy.
  */
 export function isMalformedMappingTarget(raw: string): boolean {
   const input = raw.trim();
