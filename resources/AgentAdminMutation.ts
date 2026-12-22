@@ -39,18 +39,25 @@
  * the shipped config.yaml and fails if the value is not `false`.
  */
 import { Resource, databases } from "harper";
+import { isDeepStrictEqual } from "node:util";
 import { resolveAgentAuth } from "./agent-auth.js";
 import { admitPrincipalWrite } from "./agent-status-guard.js";
 import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { AGENT_ID_STRING_REMEDY, isValidAgentId, isUnsafeAgentIdWireValue } from "../src/lib/agent-id-rule.js";
 import { storedAgentKindRefusal } from "../src/lib/principal-kind.js";
+import { isCanonicalEd25519Base64url } from "../src/lib/agent-key-register.js";
+import { AGENT_HOME_FIELD, isForeignAgentHome, pickPrincipalWriteBackFields } from "../src/lib/agent-home-fields.js";
+import { currentInstanceId } from "./instance-identity.js";
 import { adminCommandAdmission } from "../src/lib/agent-admin-admission.js";
-import { CommittedRowChanged, committedShowsFields, confirmCommittedRow, sameFullStoredRow } from "./write-back.js";
+import { CommittedRowChanged, HARPER_MANAGED_FIELDS, committedShowsFields, confirmCommittedRow, sameFullStoredRow } from "./write-back.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { WriteJournal } from "./write-journal.js";
-import { soleAgentEntry } from "./write-journal-confirmation.js";
+import { soleAgentEntry, soleAgentEntryForBasis } from "./write-journal-confirmation.js";
+import { withKeyLock } from "./key-lock.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import {
+  AGENT_LOCK_ATTEMPTS,
+  AGENT_LOCK_WAIT_MS,
   agentLockRefusal,
   agentWriteOutcomeUnknown,
   clearAgentWriteOutcomeFence,
@@ -65,14 +72,34 @@ const WRITE_OUTCOME_REMEDY =
 
 const STATUS_VALUES = ["active", "deactivated"] as const;
 const TIER_VALUES = ["endorsed", "corroborated", "unverified"] as const;
+/** The `for` purposes this slice implements: provisioning only (2b-i). */
+const CREATION_PURPOSES = ["bootstrap", "agentAdd", "addPrincipal"] as const;
+const PRINCIPAL_KINDS = ["agent", "human"] as const;
+
+/** The creation gate namespace: distinct from the per-Agent key namespace. */
+const CREATION_GATE_NAMESPACE = "flair-agent-creation";
 
 type StatusValue = (typeof STATUS_VALUES)[number];
 type TierValue = (typeof TIER_VALUES)[number];
+type PreparePurpose = (typeof CREATION_PURPOSES)[number];
+type PrincipalKind = (typeof PRINCIPAL_KINDS)[number];
 
 type ParsedCommand =
   | { readonly op: "status"; readonly id: string; readonly status: StatusValue }
   | { readonly op: "promote"; readonly id: string; readonly tier: TierValue }
-  | { readonly op: "recheck"; readonly id: string };
+  | { readonly op: "recheck"; readonly id: string }
+  | { readonly op: "prepare"; readonly id: string; readonly for: PreparePurpose }
+  | { readonly op: "insertAgent"; readonly id: string; readonly mode: "bootstrap" | "ordinary"; readonly publicKey: string }
+  | {
+      readonly op: "addPrincipal";
+      readonly id: string;
+      readonly kind: PrincipalKind;
+      readonly name: string;
+      readonly admin: boolean;
+      readonly defaultTrustTier: TierValue;
+      readonly runtime: string | null;
+      readonly publicKey: string;
+    };
 
 const JSON_HEADERS = { "content-type": "application/json" };
 
@@ -196,17 +223,69 @@ function parseCommand(data: any): ParsedCommand | Response {
   }
   const body = data as Record<string, unknown>;
   const op = body.op;
-  if (op !== "status" && op !== "promote" && op !== "recheck") return refusal(400, "invalid_agent_command");
+  if (
+    op !== "status" &&
+    op !== "promote" &&
+    op !== "recheck" &&
+    op !== "prepare" &&
+    op !== "insertAgent" &&
+    op !== "addPrincipal"
+  ) {
+    return refusal(400, "invalid_agent_command");
+  }
   const idRaw = body.id;
   if (idRaw === undefined || idRaw === null) return refusal(400, "invalid_agent_id");
   if (isUnsafeAgentIdWireValue(idRaw)) return refusal(400, "invalid_agent_id");
   if (!isValidAgentId(idRaw)) return refusal(400, "invalid_agent_id");
   if (typeof idRaw !== "string") return refusal(400, "invalid_agent_id");
   const id: string = idRaw;
-  const allowed = op === "status" ? ["id", "op", "status"] : op === "promote" ? ["defaultTrustTier", "id", "op"] : ["id", "op"];
+  const allowed =
+    op === "status" ? ["id", "op", "status"]
+    : op === "promote" ? ["defaultTrustTier", "id", "op"]
+    : op === "prepare" ? ["for", "id", "op"]
+    : op === "insertAgent" ? ["id", "mode", "op", "publicKey"]
+    : op === "addPrincipal" ? ["admin", "defaultTrustTier", "id", "kind", "name", "op", "publicKey", "runtime"]
+    : ["id", "op"];
   const keys = Object.keys(body);
   if (keys.length !== allowed.length || keys.some((key) => !allowed.includes(key))) {
     return refusal(400, "invalid_agent_command");
+  }
+  if (op === "prepare") {
+    const purpose = body.for;
+    if (typeof purpose !== "string" || !CREATION_PURPOSES.includes(purpose as PreparePurpose)) {
+      return refusal(400, "invalid_agent_command");
+    }
+    return { op, id, for: purpose as PreparePurpose };
+  }
+  if (op === "insertAgent") {
+    const mode = body.mode;
+    if (mode !== "bootstrap" && mode !== "ordinary") return refusal(400, "invalid_agent_command");
+    if (!isCanonicalEd25519Base64url(body.publicKey)) return refusal(400, "invalid_agent_command");
+    return { op, id, mode, publicKey: body.publicKey as string };
+  }
+  if (op === "addPrincipal") {
+    const kind = body.kind;
+    if (typeof kind !== "string" || !PRINCIPAL_KINDS.includes(kind as PrincipalKind)) {
+      return refusal(400, "invalid_agent_command");
+    }
+    if (typeof body.name !== "string" || body.name.length === 0) return refusal(400, "invalid_agent_command");
+    if (typeof body.admin !== "boolean") return refusal(400, "invalid_agent_command");
+    const tier = body.defaultTrustTier;
+    if (typeof tier !== "string" || !TIER_VALUES.includes(tier as TierValue)) {
+      return refusal(400, "invalid_agent_command");
+    }
+    if (body.runtime !== null && typeof body.runtime !== "string") return refusal(400, "invalid_agent_command");
+    if (!isCanonicalEd25519Base64url(body.publicKey)) return refusal(400, "invalid_agent_command");
+    return {
+      op,
+      id,
+      kind: kind as PrincipalKind,
+      name: body.name,
+      admin: body.admin,
+      defaultTrustTier: tier as TierValue,
+      runtime: body.runtime as string | null,
+      publicKey: body.publicKey as string,
+    };
   }
   if (op === "status") {
     const status = body.status;
@@ -230,7 +309,14 @@ type HeldOutcome =
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
   | { readonly kind: "unknown" }
   | { readonly kind: "written"; readonly key: string; readonly stored: Record<string, unknown> }
-  | { readonly kind: "rechecked"; readonly fenceCleared: boolean; readonly stored: Record<string, unknown> };
+  | { readonly kind: "rechecked"; readonly fenceCleared: boolean; readonly stored: Record<string, unknown> }
+  | { readonly kind: "prepared"; readonly stored: Record<string, unknown> }
+  | {
+      readonly kind: "mutated";
+      readonly effect: "inserted" | "updated";
+      readonly ack: "inserted_hashes" | "update_hashes";
+      readonly stored: Record<string, unknown>;
+    };
 
 /** Throw when the hold-limit signal has fired. */
 function assertHeld(signal: AbortSignal): void {
@@ -265,7 +351,7 @@ async function recheckHeld(table: any, id: string): Promise<HeldOutcome> {
  * `CommittedRowChanged`; a read that throws is an unreadable lookup and is
  * classified `LookupFailed` so the caller answers `agent_lookup_failed`.
  */
-async function confirmBasis(table: any, id: string, basis: Record<string, any>): Promise<void> {
+async function confirmBasis(table: any, id: string, basis: Record<string, any> | null): Promise<void> {
   try {
     await confirmCommittedRow(table, id, (current) => sameFullStoredRow(current, basis));
   } catch (err) {
@@ -405,6 +491,7 @@ async function executeHeld(
       markAgentWriteOutcomeUnknown(id);
       return { kind: "unknown" };
     }
+    if (err instanceof CommittedRowChanged) return { kind: "refused", status: 409, code: "stored_row_changed" };
     throw err;
   }
 
@@ -456,6 +543,318 @@ async function executeHeld(
   }
 }
 
+/** Thrown when the Agent roster cannot be counted: an unavailable, malformed or throwing iterator. */
+class RosterUnreadable extends Error {
+  constructor() {
+    super("the Agent roster could not be read");
+    this.name = "RosterUnreadable";
+  }
+}
+
+/**
+ * Every raw Agent row, counted with an explicit fresh context: deactivated,
+ * human, legacy and surface rows included. A read that throws, or an iterator
+ * that is absent, is {@link RosterUnreadable}, never an empty roster.
+ */
+async function countRoster(table: any): Promise<number> {
+  if (typeof table?.search !== "function") throw new RosterUnreadable();
+  let count = 0;
+  try {
+    const roster = table.search({}, {});
+    if (roster === null || typeof roster !== "object") throw new RosterUnreadable();
+    for await (const _row of roster) count += 1;
+  } catch {
+    throw new RosterUnreadable();
+  }
+  return count;
+}
+
+/** The server-built Agent seed row (the same fields the CLI seed used to send). */
+function agentSeedRecord(id: string, publicKey: string, now: string, home: string | null): Record<string, unknown> {
+  const record: Record<string, unknown> = {
+    id,
+    name: id,
+    type: "agent",
+    kind: "agent",
+    status: "active",
+    displayName: id,
+    admin: false,
+    defaultTrustTier: "unverified",
+    publicKey,
+    createdAt: now,
+    updatedAt: now,
+  };
+  record[AGENT_HOME_FIELD] = home;
+  return record;
+}
+
+/** The server-built principal creation row for one `addPrincipal` command. */
+function principalSeedRecord(
+  command: Extract<ParsedCommand, { op: "addPrincipal" }>,
+  now: string,
+  home: string | null,
+): Record<string, unknown> {
+  const record: Record<string, unknown> = {
+    id: command.id,
+    name: command.name,
+    displayName: command.name,
+    kind: command.kind,
+    type: command.kind === "human" ? "human" : "agent",
+    status: "active",
+    publicKey: command.publicKey,
+    defaultTrustTier: command.defaultTrustTier,
+    role: command.admin ? "admin" : "agent",
+    admin: command.admin,
+    runtime: command.runtime,
+    createdAt: now,
+    updatedAt: now,
+  };
+  record[AGENT_HOME_FIELD] = home;
+  return record;
+}
+
+/** Fields a principal write-back must leave exactly as stored. */
+const PRINCIPAL_PRESERVED_FIELDS = [
+  "publicKey",
+  "createdAt",
+  AGENT_HOME_FIELD,
+  "_syncedFrom",
+  "_originatorInstanceId",
+  "_syncedAt",
+] as const;
+
+/** Do the basis's preserved fields still hold their stored values? */
+function preservesPrincipalFields(committed: any, basis: Record<string, any>): boolean {
+  return PRINCIPAL_PRESERVED_FIELDS.every((field) => committed?.[field] === basis[field]);
+}
+
+/** Does the committed row show every field of the record this command staged, and nothing else but Harper's timestamps? */
+function committedShowsCreatedRow(committed: any, record: Record<string, unknown>): boolean {
+  if (committed == null || typeof committed !== "object" || Array.isArray(committed)) return false;
+  const managed = new Set<string>(HARPER_MANAGED_FIELDS);
+  const showsEveryField = Object.entries(record).every(([field, value]) => isDeepStrictEqual(committed?.[field], value));
+  const hasNoExtraField = Object.keys(committed).every((field) => managed.has(field) || Object.hasOwn(record, field));
+  return showsEveryField && hasNoExtraField;
+}
+
+/**
+ * `prepare` (section 1): a fresh unprojected roster read decides the mode; the
+ * target row's stored kind is classified for `addPrincipal`. Makes no Agent mutation,
+ * takes no lock and reserves nothing.
+ */
+async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: "prepare" }>): Promise<HeldOutcome> {
+  const roster = await countRoster(table);
+  if (command.for === "bootstrap" && roster > 0) {
+    return { kind: "refused", status: 409, code: "bootstrap_roster_not_empty" };
+  }
+  const mode = command.for === "bootstrap" ? "bootstrap" : command.for === "agentAdd" ? (roster === 0 ? "bootstrap" : "ordinary") : null;
+  if (command.for === "addPrincipal" && roster > 0) {
+    let read: any;
+    try {
+      read = await table.get(command.id, {});
+    } catch {
+      throw new LookupFailed();
+    }
+    if (read != null) {
+      const row = asRow(read);
+      if (row === null || row.id !== command.id) throw new LookupFailed();
+      const kindRefusal = storedAgentKindRefusal(row.kind);
+      if (kindRefusal !== null) return { kind: "refused", status: 403, code: kindRefusal };
+    }
+  }
+  return {
+    kind: "prepared",
+    stored: { op: "prepare", for: command.for, id: command.id, protocol: 1, mode, version: null },
+  };
+}
+
+/**
+ * Run one `insertAgent`/`addPrincipal` command while the creation gate and the
+ * Agent lock are held (section 2). Only insertAgent checks the roster, in a fresh
+ * context. The basis read,
+ * the one staged create or write-back and the journal entry that names it all
+ * run in one owned transaction; the basis is confirmed before and after
+ * staging, and the committed row is verified after settlement. R3: the sole
+ * Agent operation must carry a `before` equal to the pre-stage basis (absent
+ * for a create, the full stored row for a write-back).
+ */
+async function executeCreationHeld(
+  table: any,
+  store: unknown,
+  command: Extract<ParsedCommand, { op: "insertAgent" | "addPrincipal" }>,
+  ctx: any,
+  signal: AbortSignal,
+): Promise<HeldOutcome> {
+  const id = command.id;
+  assertHeld(signal);
+  const journal = new WriteJournal();
+  let commitMayHaveBegun = false;
+  let staged:
+    | { kind: "refused"; status: number; code: string }
+    | {
+        kind: "staged";
+        basis: Record<string, any> | null;
+        delta: Record<string, unknown>;
+        effect: "inserted" | "updated";
+        ack: "inserted_hashes" | "update_hashes";
+        entry: any;
+        operation: any;
+      };
+
+  try {
+    staged = await journal.run(() =>
+      withOwnedTransaction(ctx, async (c: any) => {
+        assertHeld(signal);
+        if (table.primaryStore !== store) throw new Error("write journal: the Agent store changed before staging");
+        if (command.op === "insertAgent") {
+          const roster = await countRoster(table);
+          if (command.mode === "bootstrap") {
+            if (roster > 0) return { kind: "refused" as const, status: 409, code: "bootstrap_roster_not_empty" };
+          } else if (roster === 0) {
+            // The roster this command prepared against is gone: the frozen
+            // mode cannot execute, and a bootstrap retry is not attempted.
+            return { kind: "refused" as const, status: 409, code: "stored_row_changed" };
+          }
+        }
+        // Test-only: holds the command after any roster decision and before the
+        // basis read (the bootstrap race arms this on both instances).
+        const afterRosterPause = txnPausePoint("agent-admin-mutation-creation-after-roster");
+        if (afterRosterPause) await afterRosterPause;
+
+        let read: any;
+        try {
+          read = await table.get(id, c);
+        } catch {
+          throw new LookupFailed();
+        }
+        let basis: Record<string, any> | null = null;
+        if (read != null) {
+          const row = asRow(read);
+          if (row === null || row.id !== id) throw new LookupFailed();
+          basis = { ...row };
+        }
+        assertHeld(signal);
+        const afterReadPause = txnPausePoint("agent-admin-mutation-creation-after-read");
+        if (afterReadPause) await afterReadPause;
+
+        const now = new Date().toISOString();
+        let delta: Record<string, unknown>;
+        let effect: "inserted" | "updated";
+        let ack: "inserted_hashes" | "update_hashes";
+        if (command.op === "addPrincipal" && basis !== null) {
+          const kindRefusal = storedAgentKindRefusal(basis.kind);
+          if (kindRefusal !== null) return { kind: "refused" as const, status: 403, code: kindRefusal };
+          if (isForeignAgentHome(basis, await currentInstanceId())) {
+            return { kind: "refused" as const, status: 409, code: "originator_instance_immutable" };
+          }
+          // The write-back carries only the allow-listed fields of the row this
+          // command built; key, creation time, home and federation stamps stay.
+          delta = pickPrincipalWriteBackFields(principalSeedRecord(command, now, null));
+          effect = "updated";
+          ack = "update_hashes";
+        } else {
+          if (command.op === "insertAgent" && basis !== null) {
+            return { kind: "refused" as const, status: 409, code: "agent_already_exists" };
+          }
+          delta =
+            command.op === "insertAgent"
+              ? agentSeedRecord(id, command.publicKey, now, await currentInstanceId())
+              : principalSeedRecord(command, now, await currentInstanceId());
+          effect = "inserted";
+          ack = "inserted_hashes";
+        }
+        assertHeld(signal);
+        await confirmBasis(table, id, basis);
+        assertHeld(signal);
+        const beforeCommitPause = txnPausePoint("agent-admin-mutation-creation-before-commit");
+        if (beforeCommitPause) await beforeCommitPause;
+        if (effect === "inserted") await table.create(delta, c);
+        else await table.update(id, delta, c);
+        assertHeld(signal);
+        const afterStagePause = txnPausePoint("agent-admin-mutation-creation-after-stage");
+        if (afterStagePause) await afterStagePause;
+        await confirmBasis(table, id, basis);
+
+        if (table.primaryStore !== store) throw new Error("write journal: the Agent store changed during staging");
+        const agentEntries = journal.entries.filter((item) => item?.operation?.store === store);
+        const entry = agentEntries.length === 1 ? agentEntries[0] : undefined;
+        if (!entry || typeof entry.operation.key !== "string" || entry.operation.key !== id) {
+          throw new Error("write journal: the Agent write is not exactly one operation for the requested id");
+        }
+        if (entry.operation.store !== store) throw new Error("write journal: the staged write named another store");
+        if (entry.operation.skipped === true || entry.operation.superseded === true) {
+          throw new Error("write journal: the staged Agent write was skipped or superseded");
+        }
+        assertHeld(signal);
+        const prepared = { kind: "staged" as const, basis, delta, effect, ack, entry, operation: entry.operation };
+        commitMayHaveBegun = true;
+        return prepared;
+      }),
+    );
+    if (staged.kind === "refused") return staged;
+  } catch (err) {
+    if (commitMayHaveBegun) {
+      markAgentWriteOutcomeUnknown(id);
+      return { kind: "unknown" };
+    }
+    if (err instanceof CommittedRowChanged) return { kind: "refused", status: 409, code: "stored_row_changed" };
+    throw err;
+  }
+
+  try {
+    const { basis, delta, effect, ack, entry: stagedEntry, operation: stagedOperation } = staged;
+    // Test-only: holds the command after settlement and before the committed
+    // read-back.
+    const settledPause = txnPausePoint("agent-admin-mutation-creation-settled");
+    if (settledPause) await settledPause;
+    // R3: one Agent operation for this store and strict id, applied, neither
+    // skipped nor superseded, whose `before` is the pre-stage basis.
+    const entry = soleAgentEntryForBasis(journal.entries, store, id, basis);
+    if (
+      entry === null ||
+      entry !== stagedEntry ||
+      entry.operation !== stagedOperation ||
+      entry.operation.store !== store ||
+      table.primaryStore !== store
+    ) {
+      markAgentWriteOutcomeUnknown(id);
+      return { kind: "unknown" };
+    }
+    const committed = await table.get(id, {});
+    if (effect === "inserted") {
+      if (!committedShowsCreatedRow(committed, delta)) {
+        markAgentWriteOutcomeUnknown(id);
+        return { kind: "unknown" };
+      }
+      return { kind: "mutated", effect, ack, stored: { ...(committed as Record<string, unknown>) } };
+    }
+    const row = asRow(committed);
+    if (
+      row === null ||
+      row.id !== id ||
+      basis === null ||
+      !committedShowsFields(row, basis, delta) ||
+      !preservesPrincipalFields(row, basis)
+    ) {
+      markAgentWriteOutcomeUnknown(id);
+      return { kind: "unknown" };
+    }
+    return { kind: "mutated", effect, ack, stored: { id, ...pickPrincipalWriteBackFields(row) } };
+  } catch {
+    markAgentWriteOutcomeUnknown(id);
+    return { kind: "unknown" };
+  }
+}
+
+function lockedErrorResponse(err: unknown, op: string): Response {
+  if (err instanceof HoldLimitAborted) return refusal(503, "agent_busy");
+  if (err instanceof RosterUnreadable) return refusal(503, "principal_roster_unreadable");
+  if (err instanceof LookupFailed) return refusal(503, "agent_lookup_failed");
+  // Constant format string + a structured data object.
+  console.error("[agent-admin-mutation] the command failed", { op, err });
+  return refusal(503, "agent_write_unavailable");
+}
+
 export class AgentAdminMutation extends Resource {
   // Permissive so the handler can answer a verified non-admin an explicit 403
   // and a caller without an accepted credential scheme an explicit 401 (even
@@ -483,28 +882,67 @@ export class AgentAdminMutation extends Resource {
     if (!table || typeof table.get !== "function" || typeof table.update !== "function") {
       return refusal(503, "agent_write_unavailable");
     }
+    const creates = command.op === "insertAgent" || command.op === "addPrincipal";
+    if (creates && typeof table.create !== "function") return refusal(503, "agent_write_unavailable");
     // Captured once, before acquisition: the lock, both journal checks and the
     // post-settlement verification must all see this store.
     const store = table.primaryStore;
     if (!store) return refusal(503, "agent_write_unavailable");
 
-    let outcome: AgentLockOutcome<HeldOutcome>;
-    try {
-      outcome = await withAgentWriteLock(
-        store,
-        command.id,
-        (signal) =>
-          command.op === "recheck" ? recheckHeld(table, command.id) : executeHeld(table, store, command, ctx, signal),
-        { admin: true, establishes: command.op !== "promote" },
-      );
-    } catch (err) {
-      if (err instanceof HoldLimitAborted) return refusal(503, "agent_busy");
-      if (err instanceof LookupFailed) return refusal(503, "agent_lookup_failed");
-      if (err instanceof CommittedRowChanged) return refusal(409, "stored_row_changed");
-      // Constant format string + a structured data object.
-      console.error("[agent-admin-mutation] the command failed before a confirmed write", { op: command.op, err });
-      return refusal(503, "agent_write_unavailable");
+    // `prepare` makes no Agent mutation, reservation or lock acquisition and does not clear
+    // a fence (section 1).
+    if (command.op === "prepare") {
+      try {
+        const prepared = await prepareCommand(table, command);
+        if (prepared.kind === "refused") {
+          const refused = prepared as Extract<HeldOutcome, { kind: "refused" }>;
+          return refusal(refused.status, refused.code);
+        }
+        const answered = prepared as Extract<HeldOutcome, { kind: "prepared" }>;
+        return jsonResponse(200, answered.stored);
+      } catch (err) {
+        return lockedErrorResponse(err, command.op);
+      }
     }
+
+    const runLocked = async (): Promise<{ response: Response | null; outcome?: AgentLockOutcome<HeldOutcome> }> => {
+      try {
+        const outcome = await withAgentWriteLock(
+          store,
+          command.id,
+          (signal) =>
+            command.op === "recheck"
+              ? recheckHeld(table, command.id)
+              : command.op === "status" || command.op === "promote"
+                ? executeHeld(table, store, command, ctx, signal)
+                : executeCreationHeld(table, store, command, ctx, signal),
+          { admin: true, establishes: command.op === "status" || command.op === "recheck" },
+        );
+        return { response: null, outcome };
+      } catch (err) {
+        return { response: lockedErrorResponse(err, command.op) };
+      }
+    };
+
+    let result: { response: Response | null; outcome?: AgentLockOutcome<HeldOutcome> };
+    if (creates) {
+      // Hold the shared gate before the id lock through verification so
+      // participating creates cannot cross an empty-roster decision.
+      try {
+        const gate = await withKeyLock(store, [CREATION_GATE_NAMESPACE], runLocked, AGENT_LOCK_ATTEMPTS, AGENT_LOCK_WAIT_MS);
+        if (gate.kind === "busy") return refusal(503, "agent_busy");
+        if (gate.kind === "unavailable") return refusal(503, "agent_lock_unavailable");
+        result = gate.value;
+      } catch {
+        // Gate release can throw after commit.
+        return refusal(503, "agent_write_unavailable");
+      }
+    } else {
+      result = await runLocked();
+    }
+    if (result.response !== null) return result.response;
+    const outcome = result.outcome;
+    if (outcome === undefined) return refusal(503, "agent_write_unavailable");
 
     const acquisitionRefusal = lockRefusal(outcome);
     if (acquisitionRefusal !== null) return acquisitionRefusal;
@@ -517,17 +955,38 @@ export class AgentAdminMutation extends Resource {
     const afterUnlockPause = txnPausePoint("agent-admin-mutation-after-unlock");
     if (afterUnlockPause) await afterUnlockPause;
 
+    // The held outcome, read field by field: a non-strict build does not narrow
+    // this union, so each branch names the variant it handles.
     const value = (outcome as { kind: "done"; value: HeldOutcome }).value;
-    if (value.kind === "refused") return refusal(value.status, value.code);
+    if (value.kind === "refused") {
+      const refused = value as Extract<HeldOutcome, { kind: "refused" }>;
+      return refusal(refused.status, refused.code);
+    }
     if (value.kind === "unknown") return unknownOutcomeRefusal();
     if (value.kind === "rechecked") {
-      return jsonResponse(200, { op: "recheck", fence_cleared: value.fenceCleared, stored: value.stored });
+      const rechecked = value as Extract<HeldOutcome, { kind: "rechecked" }>;
+      return jsonResponse(200, { op: "recheck", fence_cleared: rechecked.fenceCleared, stored: rechecked.stored });
     }
+    if (value.kind === "prepared") {
+      const prepared = value as Extract<HeldOutcome, { kind: "prepared" }>;
+      return jsonResponse(200, prepared.stored);
+    }
+    if (value.kind === "written") {
+      const written = value as Extract<HeldOutcome, { kind: "written" }>;
+      return jsonResponse(200, {
+        op: command.op,
+        update_hashes: [written.key],
+        skipped_hashes: [],
+        stored: written.stored,
+      });
+    }
+    const mutated = value as Extract<HeldOutcome, { kind: "mutated" }>;
     return jsonResponse(200, {
       op: command.op,
-      update_hashes: [value.key],
+      effect: mutated.effect,
+      [mutated.ack]: [command.id],
       skipped_hashes: [],
-      stored: value.stored,
+      stored: mutated.stored,
     });
   }
 }

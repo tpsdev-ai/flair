@@ -24,7 +24,7 @@ import { join } from "node:path";
 
 type Kind =
   | "raw" | "super-post" | "super-put" | "super-patch" | "super-delete"
-  | "agent-table-update" | "ops-insert" | "ops-upsert" | "ops-update" | "ops-delete"
+  | "agent-table-update" | "agent-table-create" | "ops-insert" | "ops-upsert" | "ops-update" | "ops-delete"
   | "sql-write" | "federation-receive" | "admin-mutation-client";
 
 /** Writers the scanner cannot see, inventoried by hand. */
@@ -34,12 +34,18 @@ interface Row { file: string; kind: Kind; sites: number; label: string; status: 
 interface DeclaredRow { file: string; kind: DeclaredKind; sites: number; label: string; status: string; detection: "declared-not-detected" }
 
 const ADMIN_MUTATION_CLIENT_RE = /postAgentAdminMutation\(\{/g;
+/** The modules whose typed calls onto the administrator command resource are counted. */
+const CLIENT_FILES = new Set([
+  "src/commands/principal.ts",
+  "src/lib/agent-creation.ts",
+]);
 const RAW_RE = /\.flair\.Agent\.(put|post|patch|delete)\s*\(/g;
 const SUPER_POST_RE = /super\.post\(/g;
 const SUPER_PUT_RE = /super\.put\(/g;
 const SUPER_PATCH_RE = /super\.patch\(/g;
 const SUPER_DELETE_RE = /super\.delete\(/g;
 const AGENT_TABLE_UPDATE_RE = /table\.update\(/g;
+const AGENT_TABLE_CREATE_RE = /table\.create\(/g;
 const OPS_RE = /operation:\s*"(insert|upsert|update|delete)"/g;
 const OPS_AGENT_TABLE_RE = /table:\s*"Agent"/;
 const SQL_WRITE_RE = /(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+flair\.Agent\b/gi;
@@ -113,8 +119,9 @@ function scanSource(file: string, text: string): Map<Kind, number> {
     add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
   }
   if (file === "resources/AgentKeyRegister.ts" || file === "resources/AgentAdminMutation.ts") add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
+  if (file === "resources/AgentAdminMutation.ts") add("agent-table-create", count(src, AGENT_TABLE_CREATE_RE));
   if (file === "resources/Federation.ts") add("federation-receive", count(src, FEDERATION_RECEIVE_RE));
-  if (file === "src/commands/principal.ts") add("admin-mutation-client", count(src, ADMIN_MUTATION_CLIENT_RE));
+  if (CLIENT_FILES.has(file)) add("admin-mutation-client", count(src, ADMIN_MUTATION_CLIENT_RE));
   return found;
 }
 
@@ -137,11 +144,12 @@ const TABLE: Row[] = [
   { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included)", status: "pending-slice-5" },
   { file: "resources/XAA.ts", kind: "raw", sites: 1, label: "IdP principal create", status: "pending-slice-4" },
   { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
-  { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "agent insert", status: "pending-slice-2" },
-  { file: "src/commands/principal.ts", kind: "ops-insert", sites: 1, label: "principal insert", status: "pending-slice-2" },
+  { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "agent insert (init and import still seed here)", status: "pending-slice-2" },
+  { file: "src/lib/agent-creation.ts", kind: "admin-mutation-client", sites: 3, label: "the creation calls: prepare, insertAgent, addPrincipal", status: "converted-slice-2b-i" },
+  { file: "resources/AgentAdminMutation.ts", kind: "agent-table-create", sites: 1, label: "the insert commands' one staged create", status: "converted-slice-2b-i" },
   { file: "src/commands/principal.ts", kind: "ops-update", sites: 1, label: "disable's operations fallback (deliberate compatibility exception: no Agent write lock)", status: "converted-slice-2a" },
   { file: "src/commands/principal.ts", kind: "admin-mutation-client", sites: 3, label: "the three principal command call sites: status and promote write, recheck reads only", status: "converted-slice-2a" },
-  { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 1, label: "status and promotion under the Agent write lock", status: "converted-slice-2a" },
+  { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 2, label: "2a status/promotion and 2b-i principal write-back", status: "converted-slice-2a" },
   { file: "src/commands/agent.ts", kind: "ops-update", sites: 1, label: "key rotation update", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "ops-delete", sites: 1, label: "removal delete", status: "pending-slice-2" },
   { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 1, label: "grant insert", status: "pending-slice-2" },
@@ -154,7 +162,7 @@ const TABLE: Row[] = [
 const DECLARED: DeclaredRow[] = [
   { file: "resources/Agent.ts", kind: "inherited-delete", sites: 1, label: "DELETE inherited from Harper (allowDelete)", status: "pending-slice-3", detection: "declared-not-detected" },
   { file: "resources/in-process-api.ts", kind: "delegated-write", sites: 2, label: "admin agent create and put through the Agent resource's POST", status: "pending-slice-3", detection: "declared-not-detected" },
-  { file: "src/commands/principal.ts", kind: "delegated-write", sites: 1, label: "principal write-back PATCH over REST", status: "pending-slice-2", detection: "declared-not-detected" },
+
   { file: "src/lib/agent-home.ts", kind: "delegated-write", sites: 1, label: "home-stamp PATCH over REST", status: "pending-slice-2", detection: "declared-not-detected" },
   { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "pending-slice-2", detection: "declared-not-detected" },
 ];
@@ -164,6 +172,12 @@ const CONVERTED_SLICE_2A = [
   "src/commands/principal.ts\u0000ops-update",
   "src/commands/principal.ts\u0000admin-mutation-client",
   "resources/AgentAdminMutation.ts\u0000agent-table-update",
+];
+
+/** The (file, kind) keys slice 2b-i converts. */
+const CONVERTED_SLICE_2B_I = [
+  "src/lib/agent-creation.ts\u0000admin-mutation-client",
+  "resources/AgentAdminMutation.ts\u0000agent-table-create",
 ];
 
 /** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
@@ -178,6 +192,9 @@ function censusClassificationProblems(table: Row[]): string[] {
   }
   if (JSON.stringify(keyed("pending-2a-cli")) !== JSON.stringify([...PENDING_2A_CLI].sort())) {
     problems.push(`pending-2a-cli set is ${JSON.stringify(keyed("pending-2a-cli"))}`);
+  }
+  if (JSON.stringify(keyed("converted-slice-2b-i")) !== JSON.stringify([...CONVERTED_SLICE_2B_I].sort())) {
+    problems.push(`converted 2b-i set is ${JSON.stringify(keyed("converted-slice-2b-i"))}`);
   }
   return problems;
 }
@@ -198,7 +215,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a)$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i)$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);
