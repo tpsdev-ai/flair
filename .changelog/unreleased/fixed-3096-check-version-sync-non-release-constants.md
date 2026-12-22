@@ -1,0 +1,1 @@
+- **The release version synchronization checker supports documented non-release version constants.** Each allowlist entry must match a declaration the ordinary discovery scan finds at the expected version in an included, supported file; one entry exempts one declaration.
