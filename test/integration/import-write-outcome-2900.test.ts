@@ -77,17 +77,43 @@ afterEach(async () => {
 /** A Harper-shaped front for the local REST target on `port`: the base URL and ops URL to give import. */
 const frontFor = (port: number) => fronts.pair(`http://127.0.0.1:${port}`, harper.opsURL);
 
-/** Run `run` against a local REST target that answers each PUT from `reply`, through a Harper-shaped front. */
+function creationCommandAnswer(raw: string): FakeReply {
+  const command = JSON.parse(raw) as Record<string, any>;
+  const now = new Date().toISOString();
+  if (command.op === "prepare" && command.for === "agentAdd") {
+    return {
+      status: 200,
+      body: JSON.stringify({ op: "prepare", for: command.for, id: command.id, protocol: 1, mode: "ordinary", version: null }),
+    };
+  }
+  if (command.op !== "insertAgent" || command.mode !== "ordinary") return { status: 400, body: "{}" };
+  return {
+    status: 200,
+    body: JSON.stringify({
+      op: "insertAgent", effect: "inserted", inserted_hashes: [command.id], skipped_hashes: [],
+      stored: {
+        id: command.id, name: command.id, displayName: command.id, type: "agent", kind: "agent",
+        status: "active", admin: false, defaultTrustTier: "unverified", publicKey: command.publicKey,
+        createdAt: now, updatedAt: now, originatorInstanceId: null,
+      },
+    }),
+  };
+}
+
 async function withFakeRest(
   reply: (path: string) => FakeReply,
   run: (url: string, opsUrl: string) => Promise<RunResult>,
+  create: (raw: string) => FakeReply | Promise<FakeReply> = creationCommandAnswer,
 ): Promise<RunResult> {
   const seen: string[] = [];
   const server = createServer((req, res) => {
-    req.resume();
-    req.on("end", () => {
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk.toString(); });
+    req.on("end", async () => {
       seen.push(req.url ?? "");
-      const answer = reply(req.url ?? "");
+      const answer = req.url === "/AgentAdminMutation"
+        ? await create(raw)
+        : reply(req.url ?? "");
       res.writeHead(answer.status, { "Content-Type": "application/json" });
       res.end(answer.body);
     });
@@ -164,6 +190,45 @@ afterAll(async () => {
 }, HARPER_STOP_BUDGET_MS);
 
 describe("flair import counts a row as imported only on a 2xx write (#2900)", () => {
+  for (const mode of ["bootstrap", "ordinary"]) {
+    test(`import retains ${mode} when the real roster changes after prepare`, async () => {
+      const id = `import-transition-${mode}`;
+      const owner = "transition-owner";
+      const path = writeExport("transition.json", { agent: { id } });
+      const home = tempDir("flair-2900-home-");
+      const populate = () => op({ operation: "insert", database: "flair", table: "Agent", records: [{
+        id: owner, name: owner, publicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url"), createdAt: CREATED_AT,
+      }] });
+      const clear = () => op({ operation: "delete", database: "flair", table: "Agent", ids: [owner] });
+      const sent: string[] = [];
+      try {
+        if (mode === "ordinary") await populate();
+        const result = await withFakeRest(
+          () => ({ status: 400, body: "{}" }),
+          (url, opsUrl) => importFile(path, home, {}, url, opsUrl),
+          async raw => {
+            const command = JSON.parse(raw);
+            sent.push(command.op, command.for ?? command.mode);
+            const res = await fetch(`${harper.httpURL}/AgentAdminMutation`, {
+              method: "POST", headers: { "Content-Type": "application/json", Authorization: adminAuth() },
+              body: raw, signal: AbortSignal.timeout(15_000),
+            });
+            const body = await res.text();
+            if (command.op === "prepare") await (mode === "bootstrap" ? populate() : clear());
+            return { status: res.status, body };
+          },
+        );
+        expect(sent, result.stderr).toEqual(["prepare", "agentAdd", "insertAgent", mode]);
+        expect(result.code).toBe(1);
+        expect(result.stderr).toContain(mode === "bootstrap" ? "bootstrap_roster_not_empty" : "stored_row_changed");
+        expect(result.stdout).not.toContain("Agent registered");
+        expect(await agentRow(id)).toBeUndefined();
+      } finally {
+        if (await agentRow(owner)) await clear();
+      }
+    }, 180_000);
+  }
+
   test("Soul: one accepted and one refused row -> 1 imported / 1 failed, named, exit 1", async () => {
     const agent = "import-outcome-soul-a";
     const home = tempDir("flair-2900-home-");
@@ -219,7 +284,16 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
 
     // A REST target that accepts the PUT and never answers: the write may or
     // may not have taken effect, which is the unknown outcome, not a failure.
-    const stalls = createServer((req) => { req.resume(); });
+    const stalls = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => { raw += chunk.toString(); });
+      req.on("end", () => {
+        if (req.url !== "/AgentAdminMutation") return; // the row write stalls
+        const answer = creationCommandAnswer(raw);
+        res.writeHead(answer.status, { "Content-Type": "application/json" });
+        res.end(answer.body);
+      });
+    });
     await new Promise<void>((resolve) => stalls.listen(0, "127.0.0.1", () => resolve()));
     const address = stalls.address() as AddressInfo;
     let result: RunResult;
@@ -327,7 +401,7 @@ describe("flair import counts a row as imported only on a 2xx write (#2900)", ()
     );
 
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
-    expect(result.stderr).toMatch(new RegExp(`Soul ${soulId} failed: HTTP 403$`, "m"));
+    expect(result.stderr.split(/\r?\n/).some(line => line.endsWith(`Soul ${soulId} failed: HTTP 403`))).toBe(true);
   }, 300_000);
 
   test("a scope-field refusal name on a 500 is a failed row, exit 1", async () => {
@@ -579,7 +653,9 @@ describe("flair#2084 — import accepts only an absent or \"agent\" exported kin
     });
     const { result, requests } = await importRecorded(path, home);
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
-    expect(result.stderr).toContain(`agent '${agent}' already exists with a stored kind that may not act (surface_principal_dormant), so the seed was refused.`);
+    expect(result.stderr).toContain("Creation was refused because the agent ID already exists (HTTP 409 agent_already_exists).");
+    expect(result.stderr).toContain("A subsequent lookup returned surface_principal_dormant.");
+    expect(result.stderr).toContain("New private key retained at");
     expect(requests.filter((r) => r.path.startsWith("/Soul") || r.path.startsWith("/Memory"))).toEqual([]);
     expect(result.stdout).not.toContain("Souls");
     expect(result.stdout).not.toContain("Memories");

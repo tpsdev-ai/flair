@@ -62,6 +62,13 @@ function staleCredential(req, res) {
   if (req.url === "/Health" || req.url === "/FederationPeers") return ok(req, res);
   denied(req, res);
 }
+function staleAdmin(req, res) {
+  // Inject a POST-only refusal after successful preflight.
+  if (req.url === "/Health" || req.url === "/FederationPeers") return ok(req, res);
+  if (req.method === "POST" && req.url === "/AgentAdminMutation") return denied(req, res);
+  if (req.method === "GET" && /^\\/(Memory|Agent|OrgSkillAssignment)\\//.test(req.url)) return absent(req, res);
+  ok(req, res);
+}
 function denied(_req, res) {
   res.writeHead(401, { "content-type": "application/json" });
   res.end(JSON.stringify({ error: "Login failed" }));
@@ -76,7 +83,11 @@ function denied(_req, res) {
     const health = await listen(staleCredential);
     out.httpPort = health.address().port;
   }
-  if (role === "both" || role === "ops" || role === "stale-both") {
+  if (role === "stale-admin") {
+    const health = await listen(staleAdmin);
+    out.httpPort = health.address().port;
+  }
+  if (role === "both" || role === "ops" || role === "stale-both" || role === "stale-admin") {
     const ops = await listen(denied);
     out.opsPort = ops.address().port;
   }
@@ -142,7 +153,7 @@ interface StubReady {
   pid: number;
 }
 
-function startStub(rootPath: string, role: "both" | "http" | "ops" | "stale-both", logPath: string, harperEntry = false): Promise<StubReady> {
+function startStub(rootPath: string, role: "both" | "http" | "ops" | "stale-both" | "stale-admin", logPath: string, harperEntry = false): Promise<StubReady> {
   const scriptPath = harperEntry
     ? join(scratch!, "node_modules", "harper", "dist", "bin", "harper.js")
     : join(scratch!, `stub-${role}.js`);
@@ -491,7 +502,7 @@ describe("flair#1749 — init and a Harper this init did not start", () => {
     expect(children.every((child) => child.exitCode === null && child.killed === false)).toBe(true);
   }, 40_000);
 
-  test.skipIf(!operationsFixtureSupported)("a PID-file listener reaches the operations 401 after its health check", async () => {
+  test.skipIf(!operationsFixtureSupported)("a PID-file listener reaches the creation command's authenticated POST after its health check", async () => {
     scratch = mkdtempSync(join(tmpdir(), "flair-1749-"));
     const home = join(scratch, "home");
     const dataDir = join(scratch, "data");
@@ -511,12 +522,13 @@ describe("flair#1749 — init and a Harper this init did not start", () => {
       "--no-mcp", "--skip-soul", "--skip-hook", "--skip-claude-md", "--skip-smoke",
     ], isolatedEnv(home));
     expect(stdout + stderr).not.toContain("Refusing init");
-    expect(stdout + stderr).toContain("Operations API insert failed (401)");
+    expect(stdout + stderr).toContain("could not confirm");
     const requests = readStubLog(logPath);
     const health = requests.filter(req => req.url === "/Health");
     expect(health.length).toBeGreaterThan(0);
     expect(health.every(req => req.authorization === null)).toBe(true);
-    expect(requests.some(req => req.method === "POST" && req.authorization !== null)).toBe(true);
+    const post = requests.findIndex(req => req.method === "POST" && req.url === "/AgentAdminMutation" && req.authorization !== null);
+    expect(post).toBeGreaterThan(requests.indexOf(health[0]));
   }, 40_000);
 
   test.skipIf(!operationsFixtureSupported)("a preflight record read refused with 401 names the status, not an agent-id clash", async () => {
@@ -547,7 +559,36 @@ describe("flair#1749 — init and a Harper this init did not start", () => {
     expect(readStubLog(logPath).some(req => req.method === "POST")).toBe(false);
   }, 40_000);
 
-  test("self-started seed keeps today's credential 401 hint", async () => {
+  test.skipIf(!operationsFixtureSupported)("a prepare 401 names the stable HTTP holder", async () => {
+    scratch = mkdtempSync(join(tmpdir(), "flair-1749-"));
+    const home = join(scratch, "home");
+    const dataDir = join(scratch, "data");
+    const keysDir = join(scratch, "keys");
+    const logPath = join(scratch, "requests.log");
+    mkdirSync(home);
+    mkdirSync(dataDir);
+    chmodSync(dataDir, 0o700);
+    mkdirSync(keysDir);
+    writeFileSync(join(dataDir, "harper-config.yaml"), `rootPath: ${dataDir}\n`);
+    const listener = await startStub(dataDir, "stale-admin", logPath, true);
+    writeFileSync(join(dataDir, "hdb.pid"), String(listener.pid), { mode: 0o600 });
+    const agentId = "stale-holder-a";
+    const { stdout, stderr } = await runInit([
+      "--agent", agentId,
+      "--port", String(listener.httpPort), "--ops-port", String(listener.opsPort),
+      "--data-dir", dataDir, "--keys-dir", keysDir, "--admin-pass", "this-init-password",
+      "--no-mcp", "--skip-soul", "--skip-hook", "--skip-claude-md", "--skip-smoke",
+    ], isolatedEnv(home));
+    const output = stdout + stderr;
+    expect(output).not.toContain("Refusing init");
+    expect(output).toContain("could not confirm");
+    expect(output).toContain(`Port ${listener.httpPort}, pid ${listener.pid}: admin authentication failed.`);
+    expect(output).toContain("Remedy: check the admin password for this data directory, then rerun init.");
+    expect(existsSync(join(keysDir, `${agentId}.key`))).toBe(false);
+    expect(readStubLog(logPath).some(req => req.method === "POST" && req.url === "/AgentAdminMutation" && req.authorization !== null)).toBe(true);
+  }, 40_000);
+
+  test("an operations seed without attribution keeps the credential 401 hint", async () => {
     const orig = globalThis.fetch;
     globalThis.fetch = loginFailedFetch();
     try {

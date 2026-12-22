@@ -62,8 +62,8 @@ export type AgentAdminMutationPostResult =
   | { readonly kind: "typed_error"; readonly status: number; readonly code: string; readonly remedy?: string }
   | { readonly kind: "untyped_status"; readonly status: number }
   | { readonly kind: "redirect"; readonly status: number }
-  | { readonly kind: "transport_error"; readonly reason: string }
-  | { readonly kind: "not_sent"; readonly remedy: string }
+  | { readonly kind: "transport_error"; readonly reason: string; readonly status?: number }
+  | { readonly kind: "not_sent"; readonly remedy: string; readonly refusal: string }
   | { readonly kind: "malformed_success"; readonly status: number };
 
 export interface PostAgentAdminMutationOptions {
@@ -132,14 +132,14 @@ export async function postAgentAdminMutation(opts: PostAgentAdminMutationOptions
   } catch (err) {
     // A guard refusal happens before the request leaves this process: it is
     // neither a connection failure nor an unknown outcome.
-    if (err instanceof InstanceGuardRefusal) return { kind: "not_sent", remedy: err.remedy };
+    if (err instanceof InstanceGuardRefusal) return { kind: "not_sent", remedy: err.remedy, refusal: err.message };
     return { kind: "transport_error", reason: fetchErrorLabel(err) };
   }
 
   if (res.status >= 300 && res.status < 400) return { kind: "redirect", status: res.status };
   if (res.status !== 200) {
     const read = await readResponseBody(res);
-    if (read.kind === "read_failed") return { kind: "transport_error", reason: read.reason };
+    if (read.kind === "read_failed") return { kind: "transport_error", reason: read.reason, status: res.status };
     if (read.kind === "json" && Object.prototype.hasOwnProperty.call(read.value, "error")) {
       const remedy = typeof read.value.remedy === "string" ? read.value.remedy : undefined;
       return { kind: "typed_error", status: res.status, code: typedErrorCode(read.value), remedy };

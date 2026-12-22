@@ -10,7 +10,7 @@
  * The id a create stamps is the one the shared rule resolves from the REAL
  * `flair.Instance` table (src/lib/instance-identity-row.ts). This file seeds
  * exactly one Instance row, asserts the rule returns its id, then drives the
- * real ops-API create (`seedAgentWithLocalHome`), the real Agent resource (a
+ * real admin-command create (`insertAgent`), the real Agent resource (a
  * supplied home is ignored; a stored home survives the update verbs), the real
  * federation merge (a sync-originated home-less row), and the real `flair
  * doctor` CLI subprocess — all against this test's own ephemeral instance.
@@ -359,10 +359,22 @@ describe("flair#2433 — the home a create stamps, on a real Harper", () => {
     expect(id).toBe(LOCAL_ID);
   }, 30_000);
 
-  test("seedAgentWithLocalHome creates an Agent row whose home is the local instance", async () => {
-    const id = `agent-ops-${sfx}`;
-    await seedAgentWithLocalHome(opsPort(), id, "pubkey-ops-2433", harper.admin.username, harper.admin.password);
+  test("the admin command creates an Agent row whose home is the local instance", async () => {
+    const id = `agent-cmd-${sfx}`;
+    const publicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
+    const owner = `agent-ops-${sfx}`;
+    const ownerKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
+    await seedAgentWithLocalHome(opsPort(), owner, ownerKey, harper.admin.username, harper.admin.password);
+    expect((await rowIn("Agent", owner))?.originatorInstanceId).toBe(LOCAL_ID);
+    const res = await fetch(`${harper.httpURL}/AgentAdminMutation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: basic() },
+      body: JSON.stringify({ op: "insertAgent", id, mode: "ordinary", publicKey }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    expect(res.status, await res.text()).toBe(200);
     const row = await rowIn("Agent", id);
+    expect(row?.publicKey).toBe(publicKey);
     expect(row?.id).toBe(id);
     expect(row?.originatorInstanceId).toBe(LOCAL_ID);
   }, 30_000);

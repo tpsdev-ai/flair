@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,36 +10,89 @@ import { ensureCliBuild } from "../helpers/build-cli-once.ts";
 const CLI = pathToFileURL(join(import.meta.dir, "../../src/cli.ts")).href;
 
 /** `flair init --target <hub> --remote --agent-id` against an in-memory ops API. */
-function runRemoteInit(home: string, options: { observeFirstWrite?: string; umaskZero?: boolean; operatorAgentRow?: boolean } = {}) {
+function runRemoteInit(home: string, options: { target?: string; opsTarget?: string; guard?: "foreign" | "proxy" | "matching"; replay?: string[]; observeFirstWrite?: string; umaskZero?: boolean; operatorAgentRow?: boolean; storedAgent?: { id: string; kind: string; publicKey: string }; stage?: string; failure?: string } = {}) {
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(FLAIR_|HARPER_|HDB_|FABRIC_|TPS_TEST_ROOT$|ROOTPATH$)/.test(key),
   ));
   Object.assign(env, { HOME: home, USERPROFILE: home, NO_COLOR: "1" });
-  const args = ["init", "--target", "http://hub.invalid:9926", "--ops-target", "http://hub.invalid:9925",
+  const args = options.replay ?? ["init", "--target", options.target ?? "https://hub.invalid:9926", "--ops-target", options.opsTarget ?? "https://hub.invalid:9925",
     "--remote", "--force", "--admin-pass", "fixture-admin-pass", "--agent-id", "hub-first",
     "--keys-dir", join(home, "keys"), "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"];
   const script = `
     ${options.umaskZero ? "process.umask(0);" : ""}
-    const { appendFileSync, fstatSync } = await import("node:fs");
+    const { appendFileSync, existsSync, readFileSync, writeFileSync, fstatSync } = await import("node:fs");
     ${options.observeFirstWrite
       ? `const keyFile = await import(${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../src/lib/agent-key-file.js")).href)});
     keyFile.setAgentKeyFileTestHooks({ beforeFirstWrite: (fd) => appendFileSync(${JSON.stringify(options.observeFirstWrite)}, String(fstatSync(fd).mode & 0o777) + "\\n") });`
       : ""}
     const log = ${JSON.stringify(join(home, "ops.jsonl"))};
     const operatorAgentRow = ${JSON.stringify(options.operatorAgentRow ?? false)};
+    const stage = ${JSON.stringify(options.stage ?? "")};
+    const failure = ${JSON.stringify(options.failure ?? "")};
+    const guard = ${JSON.stringify(options.guard)};
+    if (guard) {
+      const { resetCommandInstanceGuards } = await import(${JSON.stringify(new URL("../../src/lib/guarded-instance-fetch.ts", import.meta.url).href)});
+      const { foreignLoopbackIo, provableLoopbackIo } = await import(${JSON.stringify(new URL("../helpers/simulated-instance-guard.ts", import.meta.url).href)});
+      resetCommandInstanceGuards({
+        io: guard === "foreign" ? foreignLoopbackIo() : provableLoopbackIo(),
+        env: guard === "proxy" ? { HTTP_PROXY: "http://proxy.invalid" } : {},
+      });
+      const { setInstancePairOsReadsForTests } = await import(${JSON.stringify(new URL("../../src/lib/local-instance-pair.ts", import.meta.url).href)});
+      setInstancePairOsReadsForTests({
+        listeners: () => ({ kind: "listeners", pids: [4242] }),
+        birth: () => ({ kind: "birth", id: "pid-4242" }),
+        commandLine: () => "/usr/bin/node node_modules/harper/dist/bin/harper.js",
+      });
+    }
+    const rows = new Map();
     let instances = [];
+    const agentFile = ${JSON.stringify(join(home, "stored-agent.json"))};
+    let storedAgent = ${JSON.stringify(options.storedAgent ?? null)} ?? (existsSync(agentFile) ? JSON.parse(readFileSync(agentFile, "utf8")) : null);
+    const storeAgent = (body) => {
+      const now = new Date().toISOString();
+      storedAgent = { id: body.id, name: body.id, kind: "agent", publicKey: body.publicKey, createdAt: now };
+      writeFileSync(agentFile, JSON.stringify(storedAgent));
+    };
     const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
     globalThis.fetch = async (input, init) => {
       const url = new URL(String(input));
+      if (new Headers(init?.headers).has("Authorization")) appendFileSync(log + ".auth", "1");
+      if (!init?.body) appendFileSync(log, JSON.stringify({ path: url.pathname, method: init?.method ?? "GET", redirect: init?.redirect }) + "\\n");
       if (init && typeof init.body === "string" && init.body.startsWith("{")) {
         const body = JSON.parse(init.body);
+        appendFileSync(log, JSON.stringify({ ...body, path: url.pathname, url: url.href, method: init.method, redirect: init.redirect }) + "\\n");
+        if (url.pathname === "/AgentAdminMutation" && init.method === "POST") {
+          if (body.op === "recheck") return json({ op: body.op, stored: { id: body.id }, fence_cleared: false });
+          if (body.op === "prepare" && storedAgent) return json({ error: "bootstrap_roster_not_empty" }, 409);
+          if (body.op === stage) {
+            if (failure === "lost") {
+              if (body.op === "insertAgent") storeAgent(body);
+              throw new Error("connection lost");
+            }
+            if (failure === "busy") return json({ error: "agent_busy" }, 503);
+            if (failure === "populated") return json({ error: "bootstrap_roster_not_empty" }, 409);
+            if (stage === "prepare") return json({ ...body, protocol: 2, mode: "bootstrap", version: null });
+            return json({ op: body.op });
+          }
+          if (body.op === "prepare" && body.for === "bootstrap") return json({ ...body, mode: "bootstrap", protocol: 1, version: null });
+          if (body.op !== "insertAgent" || body.mode !== "bootstrap") return json({}, 400);
+          storeAgent(body);
+          const now = new Date().toISOString();
+          return json({ op: body.op, effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [],
+            stored: { id: body.id, name: body.id, displayName: body.id, type: "agent", kind: "agent", status: "active",
+              admin: false, defaultTrustTier: "unverified", publicKey: body.publicKey, createdAt: now, updatedAt: now,
+              originatorInstanceId: instances[0].id } });
+        }
+        if (init.method === "PUT") { rows.set(url.pathname, { id: decodeURIComponent(url.pathname.split("/").pop()), ...body }); return json({}); }
         if (body.operation) {
-          appendFileSync(log, JSON.stringify(body) + "\\n");
+          if (body.operation === "search_by_id" && body.table === "Agent") return json(storedAgent ? [storedAgent] : []);
+          if (body.operation === "get_configuration") return json({ http: { port: 29926 }, operationsApi: { network: { port: 29925 } } });
           if (body.operation === "sql") return json(instances);
           if (body.operation === "insert" && body.table === "Instance") { instances = [...instances, ...body.records]; return json({ inserted_hashes: [] }); }
           return json({});
         }
       }
+      if (rows.has(url.pathname)) return json(rows.get(url.pathname));
       if (url.pathname === "/Health") return json({ ok: true });
       // An absent record returns HTTP 404 rather than a 200 record.
       if (operatorAgentRow && url.pathname.startsWith("/Agent/")) {
@@ -54,8 +107,145 @@ function runRemoteInit(home: string, options: { observeFirstWrite?: string; umas
   return spawnSync(process.execPath, ["-e", script], { cwd: home, env: { ...(env), FLAIR_TEST_ALLOW_BUN_HARPER: "exercise init-remote-agent-home-2433 process fixture arguments" }, encoding: "utf8", timeout: 30_000 });
 }
 
-describe("flair init --remote stamps the hub's own id on the first agent (flair#2433)", () => {
-  test("the Instance row is reconciled before the agent seed, so the agent's home is the hub's instance id", () => {
+describe("flair init --remote hub registration (flair#2433)", () => {
+  const local = { target: "http://127.0.0.1:29926", opsTarget: "http://127.0.0.1:29925" };
+  for (const [target, message, opsTarget] of [
+    ["http://hub.invalid:9926", "is not a loopback address and does not use https"],
+    ["https://hub.invalid:9926/space", "without a path prefix"],
+    ["http://[::1]:29926", "local recovery requires 127.0.0.1", "http://[::1]:29925"],
+    ["http://127.0.0.2:29926", "local recovery requires 127.0.0.1", local.opsTarget],
+    [local.target, "local recovery requires 127.0.0.1", "http://[::1]:29925"],
+  ]) {
+    test(`remote init refuses ${target} before authentication`, () => {
+      const home = tempDir("irh-refused-");
+      const result = runRemoteInit(home, { target, opsTarget });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(false);
+      expect(existsSync(join(home, "ops.jsonl"))).toBe(false);
+      expect(existsSync(join(home, "keys", "hub-first.key"))).toBe(false);
+      expect(result.stderr).toContain(message);
+    }, 60_000);
+  }
+
+  for (const guard of ["foreign", "proxy"] as const) {
+    test(`remote init refuses the ${guard} case before authenticated skill requests`, () => {
+      const home = tempDir("irh-guard-");
+      const result = runRemoteInit(home, { ...local, guard });
+      const out = result.stdout + result.stderr;
+      expect(result.status, out).toBe(1);
+      expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(false);
+      expect(existsSync(join(home, "keys", "hub-first.key"))).toBe(false);
+      expect(out).not.toContain("Remote Flair initialized");
+      expect(out).not.toContain("Flair hub deployed");
+      expect(out).toContain(guard === "foreign" ? "unproven_local_instance" : "HTTP_PROXY");
+    }, 60_000);
+  }
+
+  test("remote init guards skill reads and writes on a matching listener pair", () => {
+    const home = tempDir("irh-match-");
+    const result = runRemoteInit(home, { ...local, guard: "matching" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("Remote Flair initialized");
+    const calls = readFileSync(join(home, "ops.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const skill = calls.filter(c => /^\/(Memory|Agent|OrgSkillAssignment)\//.test(c.path));
+    expect(skill.some(c => c.method === "GET")).toBe(true);
+    expect(skill.some(c => c.method === "PUT")).toBe(true);
+    for (const call of skill) expect(call.redirect).toBe("error");
+  }, 60_000);
+
+  for (const stage of ["prepare", "insertAgent"]) {
+    test(`remote init replays local recovery after a lost ${stage} answer`, () => {
+      const home = tempDir("irh-replay-");
+      const result = runRemoteInit(home, { ...local, guard: "matching", stage, failure: "lost" });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      const hint = result.stderr.match(/env -u FLAIR_URL flair (principal recheck [^\n]+)/)?.[1];
+      expect(hint).toContain("-- hub-first");
+      const replay = hint!.replace("'<password>'", "fixture-admin-pass").split(" ");
+      const retried = runRemoteInit(home, { guard: "matching", replay });
+      expect(retried.status, retried.stdout + retried.stderr).toBe(0);
+      const calls = readFileSync(join(home, "ops.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(calls.slice(-3).map(c => [c.method, c.url, c.op ?? c.operation])).toEqual([
+        ["POST", local.target + "/AgentAdminMutation", stage],
+        ["POST", local.opsTarget + "/", "get_configuration"],
+        ["POST", local.target + "/AgentAdminMutation", "recheck"],
+      ]);
+    }, 60_000);
+  }
+
+  for (const kind of ["agent", "human", "no kind"] as const) test(`remote init re-run matches the registered key, skips Agent creation and seeds the skill and assignment: ${kind}`, () => {
+    const home = tempDir("irh-rerun-");
+    const first = runRemoteInit(home, { stage: "insertAgent", failure: "lost" });
+    expect(first.status, first.stdout + first.stderr).toBe(1);
+    const log = join(home, "ops.jsonl");
+    const before = readFileSync(log, "utf8").trim().split("\n").length;
+    const key = readFileSync(join(home, "keys", "hub-first.key"));
+    const storedAgent = JSON.parse(readFileSync(join(home, "stored-agent.json"), "utf8"));
+    if (kind === "no kind") delete storedAgent.kind;
+    else storedAgent.kind = kind;
+    const result = runRemoteInit(home, { storedAgent });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(readFileSync(join(home, "keys", "hub-first.key"))).toEqual(key);
+    expect(result.stdout).toContain("already registered with this key");
+    expect(result.stdout).not.toContain("registered on remote instance");
+    expect(result.stdout).toContain("Remote Flair initialized");
+    const calls = readFileSync(log, "utf8").trim().split("\n").slice(before).map(line => JSON.parse(line));
+    expect(calls.filter(c => c.path === "/AgentAdminMutation")).toEqual([]);
+    expect(calls.filter(c => c.operation === "search_by_id").map(c => [c.table, c.ids])).toEqual([["Agent", ["hub-first"]]]);
+    expect(calls.some(c => c.operation === "insert" && c.table === "Instance")).toBe(true);
+    expect(calls.filter(c => c.method === "PUT").map(c => c.path)).toEqual([
+      "/Memory/skill%3Ausing-flair", "/OrgSkillAssignment/org-skill%3Ausing-flair",
+    ]);
+  }, 60_000);
+
+  test("remote init re-run with the kept key registers the agent when no row is stored", () => {
+    const home = tempDir("irh-rerun-absent-");
+    const first = runRemoteInit(home, { stage: "insertAgent", failure: "lost" });
+    expect(first.status, first.stdout + first.stderr).toBe(1);
+    const key = readFileSync(join(home, "keys", "hub-first.key"));
+    rmSync(join(home, "stored-agent.json"));
+    const log = join(home, "ops.jsonl");
+    const before = readFileSync(log, "utf8").trim().split("\n").length;
+    const result = runRemoteInit(home);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(readFileSync(join(home, "keys", "hub-first.key"))).toEqual(key);
+    expect(result.stdout).toContain("registered on remote instance");
+    expect(result.stdout).not.toContain("already registered with this key");
+    const calls = readFileSync(log, "utf8").trim().split("\n").slice(before).map(line => JSON.parse(line));
+    expect(calls.filter(c => c.path === "/AgentAdminMutation").map(c => c.op)).toEqual(["prepare", "insertAgent"]);
+  }, 60_000);
+
+  for (const refusal of [
+    "a stored different key", "a stored key in padded base64", "a stored key in hex", "a local seed file in base64",
+    "stored kind surface", "stored kind service", "stored kind null",
+  ] as const) {
+    test(`remote init re-run attempts bootstrap for ${refusal}`, () => {
+      const home = tempDir("irh-rerun-refused-");
+      const first = runRemoteInit(home, { stage: "insertAgent", failure: "lost" });
+      expect(first.status, first.stdout + first.stderr).toBe(1);
+      const storedAgent = JSON.parse(readFileSync(join(home, "stored-agent.json"), "utf8"));
+      const keyPath = join(home, "keys", "hub-first.key");
+      const publicKey = Buffer.from(storedAgent.publicKey, "base64url");
+      if (refusal === "a stored different key") storedAgent.publicKey = Buffer.alloc(32, 8).toString("base64url");
+      else if (refusal === "a stored key in padded base64") storedAgent.publicKey = publicKey.toString("base64");
+      else if (refusal === "a stored key in hex") storedAgent.publicKey = publicKey.toString("hex");
+      else if (refusal === "a local seed file in base64") writeFileSync(keyPath, readFileSync(keyPath).toString("base64"));
+      else storedAgent.kind = { "stored kind surface": "surface", "stored kind service": "service", "stored kind null": null }[refusal];
+      const key = readFileSync(keyPath);
+      const log = join(home, "ops.jsonl");
+      const before = readFileSync(log, "utf8").trim().split("\n").length;
+      const result = runRemoteInit(home, { storedAgent });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toContain("bootstrap_roster_not_empty");
+      expect(readFileSync(keyPath)).toEqual(key);
+      expect(result.stdout).not.toContain("already registered with this key");
+      expect(result.stdout).not.toContain("Remote Flair initialized");
+      const calls = readFileSync(log, "utf8").trim().split("\n").slice(before).map(line => JSON.parse(line));
+      expect(calls.filter(c => c.path === "/AgentAdminMutation").map(c => c.op)).toEqual(["prepare"]);
+      expect(calls.filter(c => c.method === "PUT")).toEqual([]);
+    }, 60_000);
+  }
+
+  test("bootstrap prepares before hub reconciliation and inserts after it", () => {
     const home = tempDir("irh-");
     const result = runRemoteInit(home);
     const out = result.stdout + result.stderr;
@@ -63,14 +253,50 @@ describe("flair init --remote stamps the hub's own id on the first agent (flair#
     expect(existsSync(logPath), out).toBe(true);
     const ops = readFileSync(logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const instanceInsert = ops.find((o) => o.operation === "insert" && o.table === "Instance");
-    const agentInsert = ops.find((o) => o.operation === "insert" && o.table === "Agent");
-    expect(instanceInsert, out).toBeDefined();
-    expect(agentInsert, out).toBeDefined();
+    expect(result.status, out).toBe(0);
+    expect(result.stdout).toContain("Remote Flair initialized");
+    expect(ops.filter(o => o.path === "/AgentAdminMutation").map(o => o.op)).toEqual(["prepare", "insertAgent"]);
+    expect(ops.find(o => o.op === "prepare").for).toBe("bootstrap");
+    const agentInsert = ops.find(o => o.op === "insertAgent");
+    expect(agentInsert.mode).toBe("bootstrap");
+    expect(agentInsert).not.toHaveProperty("originatorInstanceId");
+    expect(ops.indexOf(instanceInsert)).toBeGreaterThan(ops.findIndex(o => o.op === "prepare"));
     expect(ops.indexOf(instanceInsert)).toBeLessThan(ops.indexOf(agentInsert));
-    expect(agentInsert.records[0].originatorInstanceId).toBe(instanceInsert.records[0].id);
   }, 60_000);
 
-  test("a pre-created 0644 key is refused before the agent seed and stays byte-for-byte unchanged", () => {
+  for (const stage of ["prepare", "insertAgent"]) {
+    for (const failure of ["malformed", "lost", "busy", "populated"]) {
+      test(`remote init stops on ${stage} ${failure}`, () => {
+        const home = tempDir("irh-stop-");
+        const result = runRemoteInit(home, { stage, failure });
+        const out = result.stdout + result.stderr;
+        expect(result.status, out).toBe(1);
+        expect(out).not.toContain("Remote Flair initialized");
+        expect(out).not.toContain("Flair hub deployed");
+        expect(out).not.toContain("registered on remote instance");
+        const key = join(home, "keys", "hub-first.key");
+        expect(existsSync(key)).toBe(stage === "insertAgent");
+        expect(out.includes("Private key:")).toBe(stage === "insertAgent");
+        const calls = readFileSync(join(home, "ops.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+        expect(calls.map(c => c.op ?? c.operation ?? c.method)).toEqual([
+          "GET", "GET", "GET", "prepare", ...(stage === "insertAgent" ? ["sql", "insert", "sql", "insertAgent"] : []),
+        ]);
+        if (failure === "populated") {
+          expect(out).toContain("bootstrap_roster_not_empty");
+          expect(out).toContain("flair agent add");
+        } else {
+          expect(out).toContain("could not confirm");
+          if (failure === "malformed") expect(out).toContain(stage === "prepare" ? "a malformed prepare answer" : "a malformed success answer");
+          expect(out).toContain("flair principal recheck --instance https://hub.invalid:9926");
+          expect(out).toContain("--admin-user admin");
+          expect(out).toContain("-- hub-first");
+          expect(result.stderr).not.toContain("fixture-admin-pass");
+        }
+      }, 60_000);
+    }
+  }
+
+  test("a pre-created 0644 key is refused before insertAgent and stays byte-for-byte unchanged", () => {
     const home = tempDir("irh-wide-");
     const keyPath = join(home, "keys", "hub-first.key");
     mkdirSync(join(home, "keys"), { recursive: true });
@@ -81,13 +307,13 @@ describe("flair init --remote stamps the hub's own id on the first agent (flair#
     const result = runRemoteInit(home);
     const out = result.stdout + result.stderr;
     expect(result.status, out).toBe(1);
-    expect(out).toContain(`chmod 600 ${keyPath}`);
+    expect(out).toContain(`chmod 600 ${realpathSync(keyPath)}`);
     expect(readFileSync(keyPath).equals(prior)).toBe(true);
     const logPath = join(home, "ops.jsonl");
     const ops = existsSync(logPath)
       ? readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
       : [];
-    expect(ops.some((entry) => entry.operation === "insert")).toBe(false);
+    expect(ops.some((entry) => entry.operation === "insert" || entry.op === "insertAgent")).toBe(false);
     expect(statSync(keyPath).mode & 0o777).toBe(0o644);
   }, 60_000);
 
@@ -101,7 +327,7 @@ describe("flair init --remote stamps the hub's own id on the first agent (flair#
     const ops = existsSync(logPath)
       ? readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
       : [];
-    expect(ops.some((entry) => entry.operation === "insert")).toBe(false);
+    expect(ops.some((entry) => entry.operation === "insert" || entry.op === "insertAgent")).toBe(false);
   }, 60_000);
 
   test("a fresh key is 0600 at its first write under a zero umask", () => {
@@ -187,6 +413,16 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
       globalThis.fetch = async (input, init = {}) => {
         const url = new URL(String(input));
         const body = typeof init.body === "string" && init.body.startsWith("{") ? JSON.parse(init.body) : undefined;
+        if (url.pathname === "/AgentAdminMutation" && init.method === "POST") {
+          appendFileSync(${JSON.stringify(log)}, JSON.stringify({ operation: body.op, authorization: new Headers(init.headers).get("authorization"), publicKey: body.publicKey }) + "\\n");
+          if (body.op === "prepare" && body.for === "bootstrap") return json({ ...body, protocol: 1, mode: "bootstrap", version: null });
+          if (body.op !== "insertAgent" || body.mode !== "bootstrap") return json({}, 400);
+          const now = new Date().toISOString();
+          return json({ op: body.op, effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [],
+            stored: { id: body.id, name: body.id, displayName: body.id, type: "agent", kind: "agent", status: "active",
+              admin: false, defaultTrustTier: "unverified", publicKey: body.publicKey, createdAt: now, updatedAt: now,
+              originatorInstanceId: null } });
+        }
         if (body?.operation) {
           appendFileSync(${JSON.stringify(log)}, JSON.stringify({ operation: body.operation, table: body.table, authorization: new Headers(init.headers).get("authorization"), publicKey: body.records?.[0]?.publicKey }) + "\\n");
           if (body.operation === "list_roles" || body.operation === "list_users") return json([]);
@@ -296,7 +532,7 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
   /**
    * Run the printed recovery line through a POSIX shell that still holds the
    * cluster variables. `flair` on the shell's PATH runs the CLI against an
-   * in-memory instance whose Agent insert is a duplicate; its operations go to
+   * in-memory instance accepting bootstrap. Its operations go to
    * ops-recovery.jsonl.
    */
   function resume(home: string, printed: string, principal: Principal, passwordFile?: string) {
@@ -394,13 +630,13 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
         expect(resumed.stdout).toContain("✅ Remote Flair initialized");
         expect(resumed.stdout).toContain(`Private key: ${keyPath}`);
         expect(readFileSync(keyPath).equals(key)).toBe(true);
-        const agentKey = (ops: typeof resumed.ops) => ops.find((op) => op.operation === "insert" && op.table === "Agent")?.publicKey;
-        expect(typeof agentKey(refused.ops)).toBe("string");
-        expect(agentKey(resumed.ops)).toBe(agentKey(refused.ops));
+        const agentKey = refused.ops.find((op) => op.operation === "insert" && op.table === "Agent")?.publicKey;
+        expect(typeof agentKey).toBe("string");
+        expect(resumed.ops.find((op) => op.operation === "insertAgent")?.publicKey).toBe(agentKey);
         // No provisioning, though the shell still holds the cluster variables.
         expect(resumed.ops.filter((op) => PROVISIONING_OPERATIONS.includes(op.operation))).toEqual([]);
-        const read = resumed.ops.find((op) => op.operation === "search_by_id");
-        expect(read?.authorization).toBe(`Basic ${Buffer.from(`${principal.username}:${principal.password}`).toString("base64")}`);
+        const insert = resumed.ops.find((op) => op.operation === "insertAgent");
+        expect(insert?.authorization).toBe(`Basic ${Buffer.from(`${principal.username}:${principal.password}`).toString("base64")}`);
       }, 60_000);
     }
 
@@ -651,7 +887,7 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
     const resumed = resume(home, printed, principal, passwordFile);
     expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
     expect(resumed.ops.filter((op) => PROVISIONING_OPERATIONS.includes(op.operation))).toEqual([]);
-    expect(resumed.ops.find((op) => op.operation === "search_by_id")?.authorization).toBe(`Basic ${Buffer.from("admin:reused-admin-pass").toString("base64")}`);
+    expect(resumed.ops.find((op) => op.operation === "insertAgent")?.authorization).toBe(`Basic ${Buffer.from("admin:reused-admin-pass").toString("base64")}`);
   }, 60_000);
 
   // The recovery is several lines written just before init exits. Under node
