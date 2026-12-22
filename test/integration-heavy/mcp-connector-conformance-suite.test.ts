@@ -534,28 +534,37 @@ describe("/mcp connector conformance — each tool honors its declared contract"
 
   test("memory_store: a similar write is kept — written:true, similarTo is an earlier copy's id, a new id, both rows readable", async () => {
     const content = `mcp conformance near-duplicate ${sfx} ${randomUUID()}`;
-    const first = await tool("memory_store", { content, type: "decision", durability: "standard" });
+    const store = () => tool("memory_store", { content, type: "decision", durability: "standard" });
     // The write-time gate fails closed while the embedding-space verdict is
     // still unknown, so a just-booted instance can answer a repeat with no
-    // signal. Retry a bounded number of times; every answer is a new row, so
-    // the server may name any of the earlier identical copies.
-    const earlier = [first.id];
-    let second = await tool("memory_store", { content, type: "decision", durability: "standard" });
-    for (let tries = 0; tries < 6 && typeof second.similarTo !== "string"; tries++) {
+    // signal. Every attempt is a new row, so the server may name any of the
+    // earlier identical copies. Check each answer BEFORE recording its id, and
+    // retry only after a successful write that carried no similarTo.
+    const earlier: string[] = [];
+    let answer = await store();
+    for (let tries = 0; tries <= 6; tries++) {
+      conform("memory_store", answer, C("memory_store"));
+      expect(answer.written, "every answer reports a stored write").toBe(true);
+      expect(typeof answer.id, "every answer has a string id").toBe("string");
+      expect(answer.id.length > 0, "every answer has a non-empty id").toBe(true);
+      expect(earlier, "every answer has a new id").not.toContain(answer.id);
+      const namesAnId = typeof answer.similarTo === "string" && answer.similarTo.length > 0;
+      if (namesAnId) break;
+      earlier.push(answer.id);
       await new Promise((resolve) => setTimeout(resolve, 500));
-      earlier.push(second.id);
-      second = await tool("memory_store", { content, type: "decision", durability: "standard" });
+      answer = await store();
     }
-    conform("memory_store", second, C("memory_store"));
-    expect(second.written, "the similar write is stored").toBe(true);
-    expect(earlier, "the answer names an earlier copy").toContain(second.similarTo);
-    expect(earlier, "the similar write has its own id").not.toContain(second.id);
-    expect(has(second, "deduplicated"), "the answer carries no deduplicated").toBe(false);
-    expect(has(second, "matchedId"), "the answer carries no matchedId").toBe(false);
-    const backFirst = await tool("memory_get", { id: first.id });
-    const backSecond = await tool("memory_get", { id: second.id });
+    expect(typeof answer.similarTo, "the similar write names a record").toBe("string");
+    expect(answer.similarTo.length > 0, "the named record is a non-empty id").toBe(true);
+    expect(earlier, "the answer names an earlier copy").toContain(answer.similarTo);
+    expect(has(answer, "deduplicated"), "the answer carries no deduplicated").toBe(false);
+    expect(has(answer, "matchedId"), "the answer carries no matchedId").toBe(false);
+    const backFirst = await tool("memory_get", { id: earlier[0] });
+    const backLast = await tool("memory_get", { id: answer.id });
+    expect(backFirst?.id, "the first row reads back by its id").toBe(earlier[0]);
     expect(backFirst?.content, "the first row is still readable").toBe(content);
-    expect(backSecond?.content, "the second row is readable with its own id").toBe(content);
+    expect(backLast?.id, "the last row reads back by its own id").toBe(answer.id);
+    expect(backLast?.content, "the last row is readable with its own id").toBe(content);
   }, 120_000);
 
   test("memory_get: full record with embedding AND embeddingModel stripped by default; the vector returns under includeEmbedding", async () => {

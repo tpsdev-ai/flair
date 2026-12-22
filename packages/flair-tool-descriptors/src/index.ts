@@ -184,7 +184,7 @@ export const TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
   },
   {
     "name": "memory_store",
-    "description": "Save information to persistent memory. Use for lessons, decisions, preferences, facts. Attributed to your authenticated agent. A similar existing memory never prevents the write; the answer names it in similarTo. hostSource is the writer's unverified claim about an external source, stored with the writer's authenticated agent id; Flair does not verify it.",
+    "description": "Save information to persistent memory. Use for lessons, decisions, preferences, facts. Attributed to your authenticated agent. Similarity never suppresses a write; when the server reports a similar memory, the answer names its id in similarTo. hostSource is the writer's unverified claim about an external source, stored with the writer's authenticated agent id; Flair does not verify it.",
     "inputSchema": {
       "type": "object",
       "properties": {

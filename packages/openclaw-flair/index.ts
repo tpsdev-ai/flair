@@ -1561,9 +1561,11 @@ export default {
             }
             const wasDeduplicated = (result as any).deduplicated === true;
             const matchedId = (result as any).matchedId;
-            // flair#3475 — the details say what happened: `written: true` always,
-            // and `similarTo` only when the server reported a match with an id.
-            const similarTo = wasDeduplicated && typeof matchedId === "string" ? matchedId : undefined;
+            // flair#3475 — the details say what happened for a successful answer:
+            // `written: true`, and `similarTo` only when the server reported a
+            // match with a non-empty id.
+            const similarTo =
+              wasDeduplicated && typeof matchedId === "string" && matchedId.length > 0 ? matchedId : undefined;
             // flair#2537 — a write the server did not redact gets the reply it
             // always had. With a redaction count, the reply previews only the
             // result's `content`, which the SDK takes from the write response's
@@ -1579,15 +1581,15 @@ export default {
             let replyText: string;
             if (redactedValues > 0) {
               replyText = [
-                `Memory stored (id: ${memId})${wasDeduplicated ? ` — similar to existing memory id=${matchedId}` : ""}`,
+                `Memory stored (id: ${memId})${similarTo ? ` — similar to existing memory id=${similarTo}` : ""}`,
                 stored === null
                   ? `Preview: none. The server redacted ${redactedValues} value(s) in this write; the stored text was not returned.`
                   : `Preview: ${stored.length > 200 ? stored.slice(0, 200) + "..." : stored}`,
                 `Redacted ${redactedValues} credential-shaped value(s) before storing.`,
               ].join("\n");
             } else {
-              replyText = wasDeduplicated
-                ? `Memory stored (id: ${memId}) — similar to existing memory id=${matchedId}: ${result.content?.slice(0, 200)}`
+              replyText = similarTo
+                ? `Memory stored (id: ${memId}) — similar to existing memory id=${similarTo}: ${result.content?.slice(0, 200)}`
                 : `Memory stored (id: ${memId})`;
             }
             return {

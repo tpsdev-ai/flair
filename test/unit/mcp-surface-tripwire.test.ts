@@ -258,3 +258,42 @@ describe("MCP surface tripwire — derived set == descriptor set (flair#1580)", 
     expect([...ADAPTER_TOOL_NAMES].sort()).toEqual(descriptorNames(STDIO_TOOL_DESCRIPTORS).sort());
   });
 });
+
+/**
+ * flair#3475 — memory_store's declared answer: the contract and both
+ * descriptors (plus pi-flair's own registration) name a similar record in
+ * `similarTo`, and the old REST-only fields are not declared.
+ */
+describe("memory_store declaration — similarTo (flair#3475)", () => {
+  it("declares similarTo as an optional string on every surface, never the old fields", async () => {
+    const { default: registerPiFlair } = await import("../../packages/pi-flair/src/index.ts");
+    const contract = TOOLS.memory_store.contract;
+    expect(contract.fieldTypes?.similarTo).toBe("string");
+    expect(contract.requiredFields).not.toContain("similarTo");
+    expect(contract.fieldTypes ?? {}).not.toHaveProperty("deduplicated");
+    expect(contract.fieldTypes ?? {}).not.toHaveProperty("matchedId");
+
+    for (const list of [NATIVE_TOOL_DESCRIPTORS, STDIO_TOOL_DESCRIPTORS]) {
+      const descriptor = list.find((d) => d.name === "memory_store");
+      expect(descriptor, "memory_store is on the surface").toBeDefined();
+      expect(descriptor!.description).toContain("similarTo");
+      expect(descriptor!.outputShape).toContain("similarTo");
+    }
+
+    const tools = new Map<string, any>();
+    const previousAgentId = process.env.FLAIR_AGENT_ID;
+    process.env.FLAIR_AGENT_ID = "declaration-agent";
+    try {
+      registerPiFlair({
+        registerTool(spec: any) {
+          tools.set(spec.name, spec);
+        },
+        on() {},
+      } as any);
+    } finally {
+      if (previousAgentId === undefined) delete process.env.FLAIR_AGENT_ID;
+      else process.env.FLAIR_AGENT_ID = previousAgentId;
+    }
+    expect(tools.get("memory_store")?.description).toContain("similarTo");
+  });
+});

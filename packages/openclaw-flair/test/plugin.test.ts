@@ -3636,9 +3636,6 @@ describe("flair#2537 — memory_store replies report the STORED (redacted) conte
       [`Memory stored (id: ${id}) — similar to existing memory id=A-older`, `Preview: ${STORED}`, "Redacted 1 credential-shaped value(s) before storing."].join("\n"),
     );
     expect(res.content[0].text).not.toContain(TOKEN);
-    expect(res.details.similarTo).toBe("A-older");
-    expect(res.details).not.toHaveProperty("deduplicated");
-    expect(res.details).not.toHaveProperty("matchedId");
   });
 
   test("a count without stored text shows no preview, states the count and sets contentWithheld", async () => {
@@ -3673,24 +3670,49 @@ describe("flair#2537 — memory_store replies report the STORED (redacted) conte
     const plain = await storeWith((call) => ({ id: (call.body as any)?.id, written: true, deduplicated: false }), "plain note");
     expect(plain.res.content[0].text).toBe(`Memory stored (id: ${plain.res.details.id})`);
     expect(plain.res.details.redactedValues).toBeUndefined();
-    expect(plain.res.details).not.toHaveProperty("similarTo");
-    expect(plain.res.details).not.toHaveProperty("deduplicated");
     expect(memoryReads(plain.calls).length).toBe(0);
     const dup = await storeWith(
       (call) => ({ id: (call.body as any)?.id, written: true, deduplicated: true, matchedId: "A-older" }),
       "plain note",
     );
     expect(dup.res.content[0].text).toBe(`Memory stored (id: ${dup.res.details.id}) — similar to existing memory id=A-older: plain note`);
-    expect(dup.res.details.similarTo).toBe("A-older");
   });
+});
 
-  test("deduplicated:true without matchedId: details carry no similarTo", async () => {
-    const { res } = await storeWith(
-      (call) => ({ id: (call.body as any)?.id, written: true, deduplicated: true }),
-      "plain note",
-    );
-    expect(res.details).not.toHaveProperty("similarTo");
-    expect(res.details).not.toHaveProperty("deduplicated");
-    expect(res.details).not.toHaveProperty("matchedId");
-  });
+describe("flair#3475 — memory_store's answer says what happened", () => {
+  async function storeAnswer(answer: Record<string, unknown>): Promise<any> {
+    writeKey("A");
+    const plugin = await loadPlugin();
+    installFetchStub(() => ({ body: answer }));
+    const api = createMockApi();
+    plugin.register(api as any);
+    const store = api._resolveTool("memory_store", { agentId: "A" })!;
+    return store.execute("1", { text: "a note" });
+  }
+
+  const rows: Array<{ name: string; answer: Record<string, unknown>; similarTo?: string }> = [
+    { name: "deduplicated:false with an id", answer: { id: "mem-abc", written: true, deduplicated: false, matchedId: "old" } },
+    { name: 'deduplicated as the string "true"', answer: { id: "mem-abc", written: true, deduplicated: "true", matchedId: "old" } },
+    { name: "matchedId as a number", answer: { id: "mem-abc", written: true, deduplicated: true, matchedId: 7 } },
+    { name: "matchedId as an empty string", answer: { id: "mem-abc", written: true, deduplicated: true, matchedId: "" } },
+    { name: "deduplicated:true with no matchedId", answer: { id: "mem-abc", written: true, deduplicated: true } },
+    { name: "the good match", answer: { id: "mem-abc", written: true, deduplicated: true, matchedId: "old" }, similarTo: "old" },
+  ];
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const res = await storeAnswer(row.answer);
+      if (row.similarTo === undefined) {
+        expect(res.details).not.toHaveProperty("similarTo");
+        expect(res.content[0].text).toBe(`Memory stored (id: ${row.answer.id})`);
+      } else {
+        expect(res.details.similarTo).toBe(row.similarTo);
+        expect(res.content[0].text).toBe(`Memory stored (id: ${row.answer.id}) — similar to existing memory id=${row.similarTo}: a note`);
+      }
+      expect(res.details).not.toHaveProperty("deduplicated");
+      expect(res.details).not.toHaveProperty("matchedId");
+      expect(res.details.written).toBe(true);
+      expect(res.details.id).toBe(row.answer.id);
+    });
+  }
 });

@@ -272,15 +272,15 @@ function redactedWriteEcho(response: any): any {
 /**
  * flair#3475 — memory_store's answer says what happened to the write. The REST
  * response keeps `deduplicated` and `matchedId`; the tool's answer reports
- * `written: true` and, only when the server reported a match with an id,
- * `similarTo: "<id of the similar record>"`. An error answer is returned as it
- * came.
+ * `written: true` and, only when the server reported a match with a non-empty
+ * id, `similarTo: "<id of the similar record>"`. An error answer is returned as
+ * it came.
  */
 function storeAnswer(response: any): any {
   if (!response || typeof response !== "object" || Array.isArray(response)) return response;
   if ("error" in response) return response;
   const { deduplicated, matchedId, ...rest } = response;
-  if (deduplicated === true && typeof matchedId === "string") rest.similarTo = matchedId;
+  if (deduplicated === true && typeof matchedId === "string" && matchedId.length > 0) rest.similarTo = matchedId;
   return rest;
 }
 

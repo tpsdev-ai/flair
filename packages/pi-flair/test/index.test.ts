@@ -229,61 +229,13 @@ describe("classifyError authority-guard refusal — real function (flair#3397)",
   });
 });
 
-// ─── Dedup Detection Tests ──────────────────────────────────────────────────
-//
-// Per flair#449: the previous predicate (`!resultId.startsWith(agentPrefix)`)
-// was unreliable — when dedup matched an EXISTING memory from the SAME
-// agent, both IDs share the prefix and the check silently returned the
-// success path, dropping the new content with no signal. The fix uses
-// the explicit `result.deduped` flag that flair-client sets when its
-// pre-flight similarity search finds a hit.
-
-describe("Dedup Detection — explicit `deduped` flag (flair#449 fix)", () => {
-  test("dedup hit: result.deduped=true → wasDeduped=true regardless of ID prefix", () => {
-    // Same-agent dedup — the old prefix-match check would silently fail
-    // because resultId starts with the same prefix as the new write would.
-    const agentId = "pi-test";
-    const result = {
-      id: `${agentId}-existing-memory-1`,
-      deduped: true,
-      content: "Previously stored content",
-    };
-    const wasDeduped = (result as any).deduped === true;
-    expect(wasDeduped).toBe(true);
-  });
-
-  test("no dedup: result.deduped is undefined/falsey → wasDeduped=false", () => {
-    const result = { id: "pi-test-fresh-uuid", content: "new content" };
-    const wasDeduped = (result as any).deduped === true;
-    expect(wasDeduped).toBe(false);
-  });
-
-  test("explicit deduped=false → wasDeduped=false", () => {
-    const result = { id: "pi-test-fresh-uuid", deduped: false, content: "new content" };
-    const wasDeduped = (result as any).deduped === true;
-    expect(wasDeduped).toBe(false);
-  });
-
-  test("cross-agent dedup hit (unusual but valid): result.deduped=true wins", () => {
-    // If flair-client somehow returns a record from another agent (hub
-    // relay, shared memory), `deduped` is still the authoritative signal.
-    const result = {
-      id: "other-agent-existing-1",
-      deduped: true,
-      content: "shared memory",
-    };
-    const wasDeduped = (result as any).deduped === true;
-    expect(wasDeduped).toBe(true);
-  });
-});
-
 // ─── Response Shape Tests (flair#1384) ───────────────────────────────────────
 //
 // The previous block constructed `result` / `response` as local literals and
 // asserted on them. It never called src/index.ts, so it could not fail, and
 // it pinned the pre-#985 `mergedWith` / implicit-not-written contract. The
 // real execute path (src/index.ts memory_store) emits
-// `{ written: true, matchedId }` — a collision SIGNAL, never a dropped write.
+// `{ written: true, similarTo? }` — a collision SIGNAL, never a dropped write.
 //
 // These tests import the default export, register it, invoke the real
 // execute, and assert on *its* output. FlairClient.prototype.request is
@@ -331,60 +283,29 @@ describe("memory_store response shape — real extension (flair#1384)", () => {
     }
   });
 
-  test("dedup collision: details.written=true + similarTo, never the old fields or mergedWith", async () => {
-    const result = await executeMemoryStore(
-      {
-        id: "pi-test-new-1",
-        deduplicated: true,
-        matchedId: "pi-test-existing-1",
-        written: true,
-      },
-      { content: "collision content" },
-    );
+  const rows: Array<{ name: string; answer: Record<string, unknown>; similarTo?: string }> = [
+    { name: "deduplicated:false with an id", answer: { id: "pi-test-new-1", written: true, deduplicated: false, matchedId: "pi-test-existing-1" } },
+    { name: 'deduplicated as the string "true"', answer: { id: "pi-test-new-1", written: true, deduplicated: "true", matchedId: "pi-test-existing-1" } },
+    { name: "matchedId as a number", answer: { id: "pi-test-new-1", written: true, deduplicated: true, matchedId: 7 } },
+    { name: "matchedId as an empty string", answer: { id: "pi-test-new-1", written: true, deduplicated: true, matchedId: "" } },
+    { name: "deduplicated:true with no matchedId", answer: { id: "pi-test-new-1", written: true, deduplicated: true } },
+    { name: "the good match", answer: { id: "pi-test-new-1", written: true, deduplicated: true, matchedId: "pi-test-existing-1" }, similarTo: "pi-test-existing-1" },
+  ];
 
-    expect(result.details).toEqual({
-      id: "pi-test-new-1",
-      written: true,
-      similarTo: "pi-test-existing-1",
+  for (const row of rows) {
+    test(row.name, async () => {
+      const result = await executeMemoryStore(row.answer, { content: "a note" });
+      if (row.similarTo === undefined) expect(result.details).not.toHaveProperty("similarTo");
+      else expect(result.details.similarTo).toBe(row.similarTo);
+      expect(result.details).not.toHaveProperty("deduplicated");
+      expect(result.details).not.toHaveProperty("matchedId");
+      expect(result.details).not.toHaveProperty("mergedWith");
+      expect(result.details.written).toBe(true);
+      expect(result.details.id).toBe(row.answer.id);
+      if (row.similarTo === undefined) expect(result.content[0].text).not.toContain("similar to existing memory");
+      else expect(result.content[0].text).toContain(`similar to existing memory (id: ${row.similarTo}) — both are kept`);
     });
-    expect(result.details).not.toHaveProperty("deduplicated");
-    expect(result.details).not.toHaveProperty("matchedId");
-    expect(result.details).not.toHaveProperty("mergedWith");
-    expect(result.content[0].text).toContain("Memory stored (id: pi-test-new-1)");
-    expect(result.content[0].text).toContain("similar to existing memory (id: pi-test-existing-1)");
-    expect(result.content[0].text).toContain("both are kept");
-  });
-
-  test("fresh write: details.written=true + id, no similarTo / no old fields / no mergedWith", async () => {
-    const result = await executeMemoryStore(
-      {
-        id: "pi-test-new-uuid",
-        deduplicated: false,
-        written: true,
-      },
-      { content: "new distinct content" },
-    );
-
-    expect(result.details).toEqual({
-      id: "pi-test-new-uuid",
-      written: true,
-    });
-    expect(result.details).not.toHaveProperty("similarTo");
-    expect(result.details).not.toHaveProperty("deduplicated");
-    expect(result.details).not.toHaveProperty("mergedWith");
-    expect(result.content[0].text).toContain("Memory stored (id: pi-test-new-uuid)");
-    expect(result.content[0].text).not.toContain("similar to existing");
-  });
-
-  test("deduplicated:true without matchedId: details carry no similarTo", async () => {
-    const result = await executeMemoryStore(
-      { id: "pi-test-new-2", deduplicated: true, written: true },
-      { content: "collision without an id" },
-    );
-
-    expect(result.details).toEqual({ id: "pi-test-new-2", written: true });
-    expect(result.details).not.toHaveProperty("similarTo");
-  });
+  }
 
   test("an authority-guard refusal from the write is returned as field_refused with isError (flair#3397)", async () => {
     const body = '{"error":"forbidden: promotionStatus is set by the promotion workflow"}';
