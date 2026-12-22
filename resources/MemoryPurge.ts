@@ -285,9 +285,8 @@ export class MemoryPurge extends Resource {
     // 4. Pointer rows of the rows step 2 found gone. A row stored again under
     // the same id before this transaction keeps its pointer row. The transaction
     // keeps the start time of its first read, so its delete cannot land above a
-    // write with a later version. A pointer row confirmed still stored while its
-    // Memory is absent is reported in ids of memory_purge_pointer_cleanup_failed,
-    // unless unconfirmed history cleanup is reported first.
+    // write with a later version. The search after the commit looks for a pointer
+    // row that is still stored.
     let pointerError: string | null = null;
     if (removedIds.length > 0) {
       try {

@@ -2,8 +2,8 @@
  * owner-delete-recheck-3524.test.ts — the post-commit row confirmation of
  * deleteOwnedRow (flair#3524).
  *
- * Harper can resolve a delete's commit while dropping the delete because a
- * write to the same row has a later version, and still report it applied.
+ * Harper can return `true` from `delete()` and resolve the transaction even
+ * when it skips the deletion at commit.
  * The helper therefore reads the stored row in a fresh context after the
  * commit: a row still stored is a 409 `stored_row_changed`, and an unreadable
  * read is an error, never a success.
@@ -53,7 +53,7 @@ const table = {
   },
   async delete(id: string) {
     deleteCalls++;
-    // A dropped write is reported as applied; the row is left stored.
+    // Harper can return true here and still skip the deletion at commit.
     if (!deleteLands) return true;
     store.delete(id);
     if (recreateAfterDelete) store.set(id, { id, ownerId: "agent-a", scope: "recreated" });

@@ -57,7 +57,7 @@ import { databases } from "harper";
 import { withKeyLock } from "./key-lock.js";
 import { withDetachedTxn } from "./table-helpers.js";
 import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
-import { WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
+import { sameFullStoredRow, WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
 import { withMemoryWriteLockOnce } from "./memory-write-lock.js";
 import { pauseLimitMs, txnPausePoint } from "./txn-pause-point.js";
 import { resolveReadScope } from "./memory-read-scope.js";
@@ -271,9 +271,10 @@ async function recordUsageContributionLocked(
   } catch (err) {
     throw new UsageLedgerReadError(ledgerId, err);
   }
-  // Absence or another version leaves this claim unconfirmed.
-  if (!claimed || claimed.version !== prepared.claimVersion || claimed.value?.id !== ledgerId
-    || claimed.value?.agentId !== agentId || claimed.value?.memoryId !== memoryId) return;
+  // Absence, another version or other contents leave this claim unconfirmed. A
+  // row another node wrote with the same version and the same contents cannot be
+  // told apart from this one.
+  if (!claimed || claimed.version !== prepared.claimVersion || !sameFullStoredRow(claimed.value, ledgerRecord)) return;
 
   await writeBackCommittedRow(
     (databases as any).flair.Memory,

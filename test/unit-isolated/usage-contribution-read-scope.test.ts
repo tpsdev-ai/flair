@@ -230,8 +230,14 @@ describe("recordUsageContribution — the contributing agent's read scope", () =
     });
   }
 
-  for (const field of ["id", "agentId", "memoryId"]) {
-    it(`a confirming row with a different ${field} does not bump`, async () => {
+  it("a confirming row with an earlier version does not bump", async () => {
+    confirmingRead = () => ({ value: usage.get(`${REPORTER}:own-private`), version: claimTransaction.timestamp - 1 });
+    await contribute("own-private");
+    expect(memory.get("own-private").usageCount).toBeUndefined();
+  });
+
+  for (const field of ["id", "agentId", "memoryId", "createdAt", "attribution"]) {
+    it(`a confirming row with this claim's version and a different ${field} does not bump`, async () => {
       confirmingRead = () => ({
         value: { ...usage.get(`${REPORTER}:own-private`), [field]: "different" },
         version: claimTransaction.timestamp,
