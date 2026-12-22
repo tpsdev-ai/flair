@@ -590,8 +590,8 @@ async function pausedSweep(point: string, compete: () => Promise<void>): Promise
   return response.json();
 }
 
-/** Each sweep case here waits 11 seconds, to give Harper 5.4.6 an opportunity
- *  to advance its timestamp floor. */
+/** One sweep case waits 11 seconds, to give Harper 5.4.6 an opportunity to
+ *  advance its timestamp floor. */
 const HOLD_MS = 11_000;
 
 /** What the version probe reads back from the store after the call: the

@@ -608,9 +608,9 @@ describe("flair#2653 — usage contributions across agents (real Harper)", () =>
 });
 
 describe("flair#3491 — a write-back held 11 s (real Harper)", () => {
-  // Each case waits 11 seconds, to give Harper 5.4.6 an opportunity to advance
-  // its timestamp floor. Only the uncontended case and the retry compare the
-  // stored version with the attempt's start time.
+  // Three of these cases wait 11 seconds, to give Harper 5.4.6 an opportunity to
+  // advance its timestamp floor. Only the uncontended case and the retry compare
+  // the stored version with the attempt's start time.
   const HOLD_MS = 11_000;
 
   it("lands at the start time its read was given after an 11 s hold", async () => {
