@@ -174,6 +174,22 @@ credential's provider or subject, or change its status to anything other than
 `revoked` (so it cannot reactivate one). A non-admin agent may relabel its own
 `idp` credential, set its status to `revoked`, and delete it.
 
+A `Credential` POST, PUT or PATCH that passes those checks, and would leave a
+credential of any kind `active` with a principal, also checks that principal's
+stored kind. So do `flair principal link` and `flair mcp enable` before they
+write a mapping. `agent`, `human` and a principal with no stored kind field are
+supported. A stored `surface` kind is refused with
+`surface_principal_dormant`, and any other stored value, including an explicit
+`null`, with `principal_policy_invalid`: HTTP 403 from the resource, an error
+naming the code from the commands. The refused write stores no credential.
+
+The resource checks the stored kind inside the write's transaction and confirms
+it against committed state before the commit. If the principal's record was
+removed between those two reads, the answer is HTTP 409 `stored_row_changed`;
+if either read fails, it is HTTP 503 `principal_policy_unavailable` with
+`Retry-After`. A change to the principal after the second read is not detected.
+A principal with no stored record at either read is not refused by this check.
+
 ### Just-in-time provisioning
 
 `FLAIR_MCP_JIT_PROVISION` is off by default; `1`, `true`, `yes` or `on` turns
