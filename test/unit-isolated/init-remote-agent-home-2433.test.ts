@@ -214,19 +214,29 @@ describe("flair init --remote hub registration (flair#2433)", () => {
     expect(calls.filter(c => c.path === "/AgentAdminMutation").map(c => c.op)).toEqual(["prepare", "insertAgent"]);
   }, 60_000);
 
-  for (const refusal of ["different key", "kind surface", "kind service", "kind null"] as const) {
-    test(`remote init re-run attempts bootstrap for a stored row with a ${refusal}`, () => {
+  for (const refusal of [
+    "a stored different key", "a stored key in padded base64", "a stored key in hex", "a local seed file in base64",
+    "stored kind surface", "stored kind service", "stored kind null",
+  ] as const) {
+    test(`remote init re-run attempts bootstrap for ${refusal}`, () => {
       const home = tempDir("irh-rerun-refused-");
       const first = runRemoteInit(home, { stage: "insertAgent", failure: "lost" });
       expect(first.status, first.stdout + first.stderr).toBe(1);
       const storedAgent = JSON.parse(readFileSync(join(home, "stored-agent.json"), "utf8"));
-      if (refusal === "different key") storedAgent.publicKey = Buffer.alloc(32, 8).toString("base64url");
-      else storedAgent.kind = { "kind surface": "surface", "kind service": "service", "kind null": null }[refusal];
+      const keyPath = join(home, "keys", "hub-first.key");
+      const publicKey = Buffer.from(storedAgent.publicKey, "base64url");
+      if (refusal === "a stored different key") storedAgent.publicKey = Buffer.alloc(32, 8).toString("base64url");
+      else if (refusal === "a stored key in padded base64") storedAgent.publicKey = publicKey.toString("base64");
+      else if (refusal === "a stored key in hex") storedAgent.publicKey = publicKey.toString("hex");
+      else if (refusal === "a local seed file in base64") writeFileSync(keyPath, readFileSync(keyPath).toString("base64"));
+      else storedAgent.kind = { "stored kind surface": "surface", "stored kind service": "service", "stored kind null": null }[refusal];
+      const key = readFileSync(keyPath);
       const log = join(home, "ops.jsonl");
       const before = readFileSync(log, "utf8").trim().split("\n").length;
       const result = runRemoteInit(home, { storedAgent });
       expect(result.status, result.stdout + result.stderr).toBe(1);
       expect(result.stderr).toContain("bootstrap_roster_not_empty");
+      expect(readFileSync(keyPath)).toEqual(key);
       expect(result.stdout).not.toContain("already registered with this key");
       expect(result.stdout).not.toContain("Remote Flair initialized");
       const calls = readFileSync(log, "utf8").trim().split("\n").slice(before).map(line => JSON.parse(line));

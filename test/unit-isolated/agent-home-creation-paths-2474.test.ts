@@ -223,20 +223,30 @@ describe("flair#2474 — home assignment on creation", () => {
     ["kind service", "service", "ok", false, "principal_policy_invalid"],
     ["kind null", null, "ok", false, "principal_policy_invalid"],
     ["no stored row", "agent", "absent", false, null],
+    ["stored key in padded base64", "agent", "ok", false, null],
+    ["stored key in hex", "agent", "ok", false, null],
+    ["a different exported private key", "agent", "ok", true, null],
   ] as const) {
     test(`import re-run after a lost insert answer with the same key: ${row}`, async () => {
       failure = "lost";
       const path = join(tmpHome, "agent-export.json");
-      writeFileSync(path, JSON.stringify({
+      const exported = {
         type: "agent-export", agent: { id: "duplicate" },
         souls: [{ id: "s", agentId: "duplicate", key: "name", value: "v", createdAt: new Date().toISOString() }],
         memories: [{ id: "m", agentId: "duplicate", content: "content", createdAt: new Date().toISOString() }],
-      }));
+      };
+      writeFileSync(path, JSON.stringify(exported));
       const args = ["import", path, "--url", mutationUrl, "--ops-target", opsUrl,
         "--admin-pass", "fixture-pass", "--keys-dir", keysDir];
       expect(await run(args)).toBe(1);
       expect(agentInserts).toHaveLength(1);
       const key = readFileSync(join(keysDir, "duplicate.key"));
+      const publicKey: string = agentInserts[0].publicKey;
+      if (row === "stored key in padded base64") storedPublicKey = Buffer.from(publicKey, "base64url").toString("base64");
+      if (row === "stored key in hex") storedPublicKey = Buffer.from(publicKey, "base64url").toString("hex");
+      if (row === "a different exported private key") {
+        writeFileSync(path, JSON.stringify({ ...exported, privateKey: Buffer.alloc(32, 8).toString("base64") }));
+      }
       failure = "agent_already_exists";
       mode = "ordinary";
       storedKind = kind;
@@ -245,7 +255,7 @@ describe("flair#2474 — home assignment on creation", () => {
       agentInserts = [];
       expect(await run(args), lastErrors.join("\n")).toBe(continues ? 0 : 1);
       expect(readFileSync(join(keysDir, "duplicate.key"))).toEqual(key);
-      expect(agentInserts).toHaveLength(1);
+      expect(agentInserts.map((insert) => insert.publicKey)).toEqual([publicKey]);
       expect(calls).toEqual([
         `POST ${mutationUrl}/AgentAdminMutation prepare`,
         `POST ${mutationUrl}/AgentAdminMutation insertAgent`,
