@@ -20,12 +20,13 @@
  *
  * Compiled with the rest of src/ under tsconfig.check.src.json (strict).
  */
+import { endCommandOnRefusal, instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { Command } from "commander";
 import nacl from "tweetnacl";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import * as render from "../render.js";
-import { defaultKeysDir,
+import { defaultKeysDir, adminPassSource,
   resolveLocalAdminPass,
   resolveAdminUser,
   addAdminPassOptions,
@@ -34,9 +35,10 @@ import { defaultKeysDir,
 import { createAgentKeyFile, ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { keyFingerprint } from "../lib/agent-key-register.js";
 import { resolveOpsUrl } from "../lib/mcp-enable.js";
-import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, readStoredAgentRow, resolveTargetInstanceId, AGENT_HOME_IMMUTABLE_ERROR, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR, type StoredAgentHomeRead } from "../lib/agent-home.js";
-import { fetchErrorLabel, redactUrl } from "./federation.js";
+import { planAgentHomeWrite, readStoredAgentRow, resolveTargetInstanceId, type StoredAgentHomeRead } from "../lib/agent-home.js";
+import { type RecoveryHint, recheckCommandFor, addPrincipalViaAdminMutation, prepareAgentCreation, printCreationNotSent, printCreationUnconfirmed, printServerUpgradeRequired } from "../lib/agent-creation.js";
 import { escapeTerminalText } from "../lib/terminal-text.js";
+import { redactUrl } from "./federation.js";
 import { proveLocalInstancePair } from "../lib/local-instance-pair.js";
 import {
   isKnownNoWrite,
@@ -106,31 +108,16 @@ async function failWithDiagnostic(message: string): Promise<never> {
   process.exit(1);
 }
 
-/** The advice appended to a refusal, and only for a pair THIS run published. */
-function freshKeyFilesNotice(privatePath: string, publicPath: string, fingerprint: string): string {
+/** Only claim files this run published. An unconfirmed command may have registered the key. */
+function freshKeyFilesNotice(privatePath: string, publicPath: string, fingerprint: string, uncertain: boolean): string {
+  const outcome = uncertain ? "The registration outcome is uncertain" : "This run did not register the public key";
   return (
-    ` This run created \`${escapePathForMessage(privatePath)}\` and \`${escapePathForMessage(publicPath)}\`. ` +
-    `Its insert was skipped and this run did not register the public key (fingerprint \`${fingerprint}\`). ` +
+    `This run created \`${escapePathForMessage(privatePath)}\` and \`${escapePathForMessage(publicPath)}\`. ` +
+    `${outcome} (fingerprint \`${fingerprint}\`). ` +
     `Another command may have registered it. A later run can reuse it.\n` +
     `Before removing these files, stop competing key operations. Verify that both files still match this fingerprint ` +
     `and that no instance uses the key or has a registration pending. Remove only that verified pair. If unsure, keep both.`
   );
-}
-
-type PrincipalInsertOutcome = "inserted" | "skipped" | "uncertain";
-
-/**
- * flair#3452 — three outcomes from an HTTP-successful insert reply. Both arrays
- * must be present, no `error` may accompany them, and exactly one of them must
- * hold this id alone, as a string.
- */
-function classifyPrincipalInsert(body: unknown, id: string): PrincipalInsertOutcome {
-  if (body === null || typeof body !== "object" || "error" in body) return "uncertain";
-  const { inserted_hashes, skipped_hashes } = body as { inserted_hashes?: unknown; skipped_hashes?: unknown };
-  if (!Array.isArray(inserted_hashes) || !Array.isArray(skipped_hashes)) return "uncertain";
-  if (inserted_hashes.length === 1 && inserted_hashes[0] === id && skipped_hashes.length === 0) return "inserted";
-  if (skipped_hashes.length === 1 && skipped_hashes[0] === id && inserted_hashes.length === 0) return "skipped";
-  return "uncertain";
 }
 
 /** The four operator verbs a command reports under. */
@@ -164,27 +151,6 @@ function observedOf(result: AgentAdminMutationPostResult): string {
   }
   if (result.kind === "not_sent") return "refused before it was sent";
   return "malformed success response";
-}
-
-/** The instance a recovery command must address: the served origin, or the local ops port. */
-type RecoveryHint = { readonly remote: boolean; readonly target: string };
-
-/** One shell-safe argument for a printed command. */
-function shellArg(value: string): string {
-  return /^[A-Za-z0-9._:@/+-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-/**
- * The printed recheck command for the selected instance. `--` separates
- * the positional id from the options, so an id beginning with `-` is not read
- * as an option. A remote target keeps the explicit-credential rule: the
- * password is a placeholder, never the value this process holds.
- */
-function recheckCommandFor(id: string, hint: RecoveryHint): string {
-  const flags = hint.remote
-    ? `--instance ${shellArg(hint.target)} --admin-pass '<password>'`
-    : `--ops-port ${hint.target}`;
-  return `flair principal recheck ${flags} -- ${shellArg(id)}`;
 }
 
 /**
@@ -249,9 +215,18 @@ function resolveAdminDestination(
       }
       targetText = input.includes("://") ? input : `https://${input}`;
       const target = new URL(targetText);
-      if (!(["http:", "https:"].includes(target.protocol) && target.hostname && !target.username && !target.password)) {
+      if (!(["http:", "https:"].includes(target.protocol) && target.hostname)) {
         throw new Error("invalid target");
       }
+      // Stacked scheme prefixes can turn the second scheme into the host. Refuse before sending an admin request.
+      const afterScheme = targetText.slice(target.protocol.length + 2);
+      const hostname = target.hostname.toLowerCase().replace(/\.$/, "");
+      if (["http", "https"].includes(hostname) || afterScheme.includes("://")) {
+        console.error("Error: invalid --instance target. Pass http://host:port or https://host:port. Remote hosts require HTTPS. The hostname cannot be http or https. Remove any second ://.");
+        process.exitCode = 1;
+        return { kind: "refused" };
+      }
+      if (target.username || target.password) throw new Error("invalid target");
       // mcp enable resolves the served instance to the ops API on its host.
       // Parse the result too: resolveOpsUrl preserves a malformed input as a
       // string for its own caller's error path.
@@ -514,9 +489,7 @@ export function register(program: Command): void {
     .option("--ops-port <port>", "Harper operations API port")
     .action(async (id: string, opts) => {
       // flair#2359 — the ONE shared agent-ID rule, before any key file is
-      // written or any insert is attempted. The upsert below writes the row
-      // through the operations API, so the Agent resource's own guard never
-      // runs on it.
+      // written or any insert is attempted.
       if (!isValidAgentId(id)) {
         return failWithDiagnostic(`Error: ${invalidAgentIdMessage(id)}`);
       }
@@ -525,16 +498,8 @@ export function register(program: Command): void {
       if (!isActingPrincipalKind(opts.kind ?? "agent")) {
         return failWithDiagnostic(`Error: ${invalidAgentKindMessage(opts.kind)}`);
       }
-      // flair#2474 — pair the ops port and the HTTP port. `principal add` reads
-      // the stored home through the ops API and sends its guarded write-back to
-      // the Agent RESOURCE on the HTTP port; resolving the two INDEPENDENTLY
-      // would let `--ops-port` name one instance and `--port` another, so the
-      // home is read from the first and written to the second. A target the
-      // configured pair contradicts, or one with a single port named and no
-      // complete configured pair, is refused by name (`ambiguous_instance_target`)
-      // BEFORE any key file is written or any insert attempted. Two named ports
-      // that match neither side of the configured pair are used as given, without
-      // verification (see resolveAgentHomeTarget).
+      // Keep preflight and mutation paired (#2474). A match on just one
+      // side of the configured pair is a conflict.
       let target: { httpPort: number; opsPort: number };
       try {
         target = resolveAgentHomeTarget(opts);
@@ -568,27 +533,16 @@ export function register(program: Command): void {
       // is written: a row whose stored kind may not act is refused before a key
       // is generated or a row inserted, so this command leaves no fresh keypair
       // behind. An unreadable read refuses too: no evidence is not "no row".
-      const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
-
-      // flair#2433 / flair#2473 — the HOME ASSIGNMENT on a create is THIS
-      // instance's federation id, resolved through the one shared rule, and it
-      // rides on the `insert` itself — so a row created at write time carries it,
-      // even one deleted since this read. That assignment is CREATE-ONLY: an
-      // insert over a row that already exists is SKIPPED by Harper, so this insert
-      // does not replace a stored home (other fields of an existing row may still
-      // be updated by the write-back below). A row with a home that DIFFERS from
-      // this instance's is refused with `originator_instance_immutable` when this
-      // command's reads or the resource's reads see it; an insert the operations
-      // API reports neither inserted nor skipped is a failure, not a success. A
-      // failed read is UNREADABLE, not "no home", and refused.
+      // Refuse a known foreign home before generating a key. The server
+      // decides whether to stamp a home from the basis at write time.
       const opsUrl = `http://127.0.0.1:${opsPort}/`;
-      // The instance's HTTP port, where the Agent RESOURCE lives. The write-back
-      // goes to the resource (a guarded REST PATCH), not the raw ops API, so it
-      // runs in an owned transaction (flair#2473). `target` pairs this with the
-      // ops port above (flair#2474).
       const httpUrl = `http://127.0.0.1:${target.httpPort}/`;
-      const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPort, adminUser, adminPass));
-      const storedRow = await readStoredAgentRow({ opsUrl, authHeader: auth, id });
+      const creationTarget = { httpUrl, opsUrl, adminUser, adminPass };
+      const fetchImpl = endCommandOnRefusal(instanceOpsFetcher(creationTarget, {
+        scheme: "basic", user: adminUser, secret: adminPass, source: adminPassSource(adminPass),
+      })) as typeof fetch;
+      const home = await resolveTargetInstanceId({ opsUrl, fetchImpl });
+      const storedRow = await readStoredAgentRow({ opsUrl, fetchImpl, id });
       if (storedRow.state === "unreadable") {
         return failWithDiagnostic(`Error: could not read agent '${id}' before writing it (${boundServerText(storedRow.reason)}); no key or row was written.`);
       }
@@ -601,6 +555,28 @@ export function register(program: Command): void {
       const homePlan = planAgentHomeWrite(existingHome, home, id);
       if (homePlan.refuse) {
         return failWithDiagnostic(`Error: ${boundServerText(homePlan.message)}`);
+      }
+
+      // flair#3489 slice 2b-i — probe the server's administrator command before
+      // any key file is written. `addPrincipal` carries no mode: the server
+      // decides create versus write-back from the basis it reads under its
+      // locks.
+      const prepared = await prepareAgentCreation(creationTarget, id, "addPrincipal");
+      if (prepared.kind === "not_sent") return printCreationNotSent("preparation", prepared.remedy);
+      if (prepared.kind === "upgrade_required") {
+        printServerUpgradeRequired(httpUrl, "prepare");
+        process.exitCode = 1;
+        return;
+      }
+      if (prepared.kind === "refused") {
+        console.error(`Error: the server refused to prepare principal '${id}' (HTTP ${prepared.status} ${prepared.code}); no key or row was written.`);
+        process.exitCode = 1;
+        return;
+      }
+      if (prepared.kind !== "prepared" || prepared.mode !== null) {
+        printCreationUnconfirmed("the preparation read", id, creationTarget,
+          prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode");
+        return;
       }
 
       // Reuse an existing seed or create one for either kind and derive its public key.
@@ -640,7 +616,7 @@ export function register(program: Command): void {
             const message = err instanceof Error ? err.message : String(err);
             return failWithDiagnostic(
               `Error: ${message} This run created the private key file \`${escapePathForMessage(privPath)}\`; ` +
-                `no insert was sent, and this command did not remove it.`,
+                `no creation request was sent, and this command did not remove it.`,
             );
           }
           createdKeyFingerprint = await keyFingerprint(pubKeyB64url);
@@ -652,129 +628,54 @@ export function register(program: Command): void {
         return failWithDiagnostic(`Error: ${err instanceof Error ? err.message : String(err)}`);
       }
 
-      const record: Record<string, unknown> = {
+      // flair#3489 slice 2b-i — one administrator command creates the row, or
+      // writes back only the allow-listed fields of a row that already exists.
+      // The server builds both records; this command sends the fields and the
+      // key, and reports an insert and a write-back as the different things
+      // they are.
+      const created = await addPrincipalViaAdminMutation(creationTarget, {
         id,
+        kind: kind === "human" ? "human" : "agent",
         name,
-        displayName: name,
-        kind,
-        type: kind === "human" ? "human" : "agent",
-        status: "active",
-        defaultTrustTier: trustTier,
-        // flair#941 — write BOTH. This is an ops-API upsert, so the Agent
-        // resource's reconciliation never runs; writing only the `admin` mirror
-        // is what made `--admin` a no-op at the gate for every principal this
-        // command has ever created.
-        role: isAdmin ? ADMIN_ROLE : "agent",
         admin: isAdmin,
+        defaultTrustTier: trustTier as "endorsed" | "corroborated" | "unverified",
         runtime: runtime ?? null,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
+        publicKey: pubKeyB64url,
+      });
+      if (created.kind !== "inserted" && created.kind !== "updated") {
+        const notice = keyCreated
+          ? freshKeyFilesNotice(privPath, pubPath, createdKeyFingerprint, created.kind === "unconfirmed")
+          : `Reusing existing key: ${escapePathForMessage(privPath)}`;
+        if (created.kind === "refused") {
+          const detail =
+            created.code === "surface_principal_dormant" || created.code === "principal_policy_invalid"
+              ? `principal policy refused the request`
+              : created.code === "originator_instance_immutable"
+                ? `the server could not confirm that the stored home is local`
+                : `the server refused the write`;
+          return failWithDiagnostic(`Error: ${detail} (HTTP ${created.status} ${created.code}); no row was written. ${notice}`);
+        }
+        if (created.kind === "not_sent") printCreationNotSent("creation", created.remedy);
+        else printCreationUnconfirmed("the principal write", id, creationTarget, created.observed);
+        return failWithDiagnostic(notice);
+      }
+      const wroteBack = created.kind === "updated";
 
-      // 1) Create-only. The home AND the public key ride on THIS insert (so a
-      //    row the insert creates at write time carries both), and the guarded
-      //    write-back below carries neither: whether this invocation's insert
-      //    registered the key is decided by its own outcome, not by a later PATCH.
-      const createRecord = { ...record, publicKey: pubKeyB64url, originatorInstanceId: home };
-      let createRes: Response;
-      try {
-        createRes = await fetch(opsUrl, {
-          method: "POST",
-          redirect: "manual",
-          headers: { "Content-Type": "application/json", Authorization: auth },
-          body: JSON.stringify({ operation: "insert", database: "flair", table: "Agent", records: [createRecord] }),
-        });
-      } catch (err) {
-        return failWithDiagnostic(
-          `Error: the insert for principal '${id}' did not complete (${boundServerText(fetchErrorLabel(err))}); ` +
-            `the registration outcome is uncertain and this command did not remove any key files this run created.`,
-        );
-      }
-      if (!createRes.ok) {
-        const text = boundServerText(await createRes.text().catch(() => ""));
-        return failWithDiagnostic(
-          `Error: the insert for principal '${id}' failed (${createRes.status}${text.length > 0 ? `: ${text}` : ""}); ` +
-            `the registration outcome is uncertain and this command did not remove any key files this run created.`,
-        );
-      }
-      const createBody: unknown = await createRes.json().catch(() => null);
-      const outcome = classifyPrincipalInsert(createBody, id);
-      if (outcome === "uncertain") {
-        return failWithDiagnostic(
-          `Error: the insert for principal '${id}' was not confirmed by the operations API (unexpected reply shape); ` +
-            `the registration outcome is uncertain and this command did not remove any key files this run created.`,
-        );
-      }
-      if (outcome === "skipped") {
-        // After a confirmed skip, append the key-file notice only if this run
-        // published the pair (flair#3452). A reused key gets the refusal alone.
-        const refuseSkippedInsert = (message: string): Promise<never> =>
-          failWithDiagnostic(keyCreated ? `${message}${freshKeyFilesNotice(privPath, pubPath, createdKeyFingerprint)}` : message);
-        // Re-read it now: a row this re-read sees
-        // with a home that differs from this instance's is refused here, before
-        // any write-back; an unreadable re-read is refused too.
-        const liveHome = await readStoredAgentHome({ opsUrl, authHeader: auth, id });
-        const livePlan = planAgentHomeWrite(liveHome, home, id);
-        if (livePlan.refuse) {
-          return refuseSkippedInsert(`Error: ${boundServerText(livePlan.message)}`);
-        }
-        // Write back WITHOUT the home field, so THIS write does not change a
-        // stored home; other fields are written when the write-back is admitted
-        // and succeeds. The write goes to the Agent RESOURCE (a REST PATCH, never the
-        // raw ops API): the resource runs it in a fresh owned transaction (the
-        // request's transaction is detached), writes ONLY an allow-list of fields
-        // (a home or a federation stamp in the body is never carried), STAGES it,
-        // then re-reads the COMMITTED row and ABORTS — with
-        // `originator_instance_immutable` if a non-empty string stored home differs from
-        // the resolved local ID, or `agent_principal_write_back_no_row` if no row
-        // is returned — so a differing stored home seen by those reads is not changed,
-        // and a row they find deleted is not re-created (flair#2473). This write uses no
-        // compare-and-set, so a change committed after that confirmation read and
-        // before the commit is not seen: this narrows the race rather than closing
-        // it (per-id serialization: flair#2478).
-        let writeBackRes: Response;
-        try {
-          writeBackRes = await fetch(`${httpUrl}Agent/${encodeURIComponent(id)}`, {
-            method: "PATCH",
-            redirect: "manual",
-            headers: { "Content-Type": "application/json", Authorization: auth },
-            body: JSON.stringify({ ...record, [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true }),
-          });
-        } catch (err) {
-          return refuseSkippedInsert(
-            `Error: the write-back for principal '${id}' did not complete (${boundServerText(fetchErrorLabel(err))}); the PATCH outcome is uncertain.`,
-          );
-        }
-        if (!writeBackRes.ok) {
-          const body = (await writeBackRes.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
-          // Only a nonempty string message is printed; an object-valued message is ignored.
-          const bodyMessage = typeof body?.message === "string" && body.message.length > 0 ? boundServerText(body.message) : "";
-          if (body?.error === AGENT_HOME_IMMUTABLE_ERROR) {
-            return refuseSkippedInsert(`Error: ${bodyMessage.length > 0 ? bodyMessage : AGENT_HOME_IMMUTABLE_ERROR}`);
-          } else if (body?.error === "surface_principal_dormant" || body?.error === "principal_policy_invalid") {
-            // flair#2084 — the resource refused the write-back: the stored principal's kind may not act.
-            return refuseSkippedInsert(
-              `Error: principal '${id}' was not changed (${body.error})${bodyMessage.length > 0 ? `: ${bodyMessage}` : ""}`,
-            );
-          } else if (body?.error === AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR) {
-            return refuseSkippedInsert(
-              `Error: the write-back for principal '${id}' was refused: could not confirm a stored agent row, so it was not changed and not re-created.`,
-            );
-          } else {
-            return refuseSkippedInsert(
-              `Error: the write-back for principal '${id}' failed (${writeBackRes.status}${bodyMessage.length > 0 ? `: ${bodyMessage}` : ""}); the PATCH outcome is uncertain.`,
-            );
-          }
-        }
-      }
-
-      console.log(`✅ Principal '${id}' created`);
+      console.log(wroteBack ? `✅ Principal '${id}' updated` : `✅ Principal '${id}' created`);
       console.log(`   Kind:       ${kind}`);
       console.log(`   Trust:      ${trustTier}`);
       console.log(`   Admin:      ${isAdmin}`);
       if (runtime) console.log(`   Runtime:    ${runtime}`);
-      console.log(`   Public key: ${pubKeyB64url}`);
-      console.log(`   Private key: ${privPath}`);
+      if (wroteBack) {
+        // A write-back sets the allow-listed fields of an EXISTING row and
+        // leaves its key, creation time and home alone: this run's key is NOT
+        // registered by it.
+        console.log(`   Stored key: unchanged by this write-back`);
+        console.log(`   Local key:  ${privPath} (this run's key; not registered by the write-back)`);
+      } else {
+        console.log(`   Public key: ${pubKeyB64url}`);
+        console.log(`   Private key: ${privPath}`);
+      }
     });
 
   addAdminPassOptions(

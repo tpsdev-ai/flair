@@ -8,11 +8,6 @@
  * an unrecognized refusal code and a redirect. Further stored-status cases and
  * the untyped 404/405 fallback are in
  * test/unit/principal-disable-remote-2114.test.ts.
- *
- * test/unit/principal-status-missing-2127.test.ts replaces its legacy
- * disable/enable operations-path cases with in-process command cases for those
- * converted commands; its `flair principal add` regressions are unchanged and
- * spawn the CLI.
  */
 import { describe, expect, test } from "bun:test";
 import { Command } from "commander";

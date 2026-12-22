@@ -206,6 +206,9 @@ if (cmd === "memory" && sub === "list") {
   process.exit(0);
 }
 if (cmd === "memory" && sub === "search") {
+  const prior = fs.readFileSync(log, "utf8");
+  record("search");
+  if (!prior.includes("search")) { console.log(JSON.stringify({ results: [] }, null, 2)); process.exit(0); }
   console.log(JSON.stringify({ results: [{ id: "m1", content: "quick brown fox" }] }));
   process.exit(0);
 }
@@ -341,6 +344,7 @@ describe("flair#3052 — ordering on the CLI E2E entry path", () => {
       const agentAdd = lines.find((line) => line.startsWith("agent "));
       expect(agentAdd, lines.join("\n")).toBeTruthy();
       expect(Number(agentAdd!.split(" ")[1])).toBeGreaterThanOrEqual(fake.state.readyAt!);
+      expect(lines.filter((line) => line === "search")).toHaveLength(2);
       expect(output).toMatch(/Integration Tests \(E2E CLI\): embedding ready after \d+ms and \d+ attempt\(s\)/);
       expect(readFileSync(join(dir, "summary.md"), "utf8")).toMatch(
         /- Integration Tests \(E2E CLI\): embedding model ready in \d+ ms after \d+ attempt\(s\)\n/,
