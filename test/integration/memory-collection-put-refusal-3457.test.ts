@@ -6,6 +6,8 @@ import { randomUUID } from "node:crypto";
 import nacl from "tweetnacl";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { assertOwnInstance, basicAuthOf, insertMemoryRows } from "../helpers/own-harper-instance";
+import { EMBEDDING_UPDATE_FIELDS } from "../helpers/embedding-writer-race";
+import { computeContentHash } from "../../resources/memory-feed-lib.ts";
 
 interface TestAgent { id: string; publicKey: string; secretKey: Uint8Array; }
 function mkAgent(id: string): TestAgent {
@@ -48,6 +50,22 @@ async function readRows(ids: string[]): Promise<Map<string, any>> {
   }) as any[];
   return new Map(rows.map((row) => [String(row.id), row]));
 }
+
+// The embedding is written in the background and can land between the two reads.
+function expectUnchangedRow(after: any, before: any): void {
+  expect(before).toBeDefined();
+  expect(after).toBeDefined();
+  const beforeCopy = { ...before };
+  const afterCopy = { ...after };
+  for (const field of EMBEDDING_UPDATE_FIELDS) {
+    delete beforeCopy[field];
+    delete afterCopy[field];
+  }
+  expect(afterCopy).toEqual(beforeCopy);
+  if (typeof before.embeddedContentHash === "string" || typeof after.embeddedContentHash === "string") {
+    expect(after.embeddedContentHash).toBe(computeContentHash(before.agentId, before.content));
+  }
+}
 let harper: HarperInstance;
 const admin = mkAgent("agent-admin");
 
@@ -80,7 +98,7 @@ describe("flair#3457 — a collection PUT answers an element's refusal", () => {
     expect(res.status).toBe(single.status);
     expect(text).toBe(singleText);
     const after = await readRows(["mcp-stored"]);
-    expect(after.get("mcp-stored")).toEqual(before);
+    expectUnchangedRow(after.get("mcp-stored"), before);
   }, 60_000);
 
   it("two elements: the refused second element's status is answered and the valid first element's row is stored", async () => {
@@ -98,7 +116,6 @@ describe("flair#3457 — a collection PUT answers an element's refusal", () => {
     });
     const rows = await readRows(["mcp-two-first", "mcp-two-stored"]);
     expect(rows.get("mcp-two-first")?.content).toBe("first element text long enough for the gate");
-    expect(rows.get("mcp-two-stored")).toBeDefined();
-    expect(rows.get("mcp-two-stored")).toEqual(before);
+    expectUnchangedRow(rows.get("mcp-two-stored"), before);
   }, 60_000);
 });

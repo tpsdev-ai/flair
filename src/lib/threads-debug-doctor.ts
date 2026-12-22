@@ -11,8 +11,9 @@
  * another letter case) with a value other than false or null fails with a manual
  * remedy, and `--fix` refuses.
  */
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, type Stats, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { load as parseYaml } from "js-yaml";
 
 /** The filename this check reads `threads.debug` from, under the instance data dir. */
@@ -61,14 +62,27 @@ function describeValue(value: unknown): string {
 
 type ParsedConfigRead =
   | { kind: "unreadable"; reason: string }
-  | { kind: "ok"; config: Record<string, unknown> };
+  | { kind: "ok"; config: Record<string, unknown>; text: string; stat: Stats; metadataChangedDuringRead: boolean };
 
 /** Read and parse `dataDir`'s Harper configuration, keeping the raw mapping. */
 function parseThreadsDebugConfig(dataDir: string): ParsedConfigRead {
   const path = threadsDebugConfigPath(dataDir);
   let text: string;
+  let stat: Stats;
+  let metadataChangedDuringRead = false;
   try {
-    text = readFileSync(path, "utf-8");
+    const readFd = openSync(path, "r");
+    try {
+      stat = fstatSync(readFd);
+      text = fsOps.readConfigText(readFd);
+      const postReadStat = fstatSync(readFd);
+      metadataChangedDuringRead =
+        postReadStat.mode !== stat.mode ||
+        postReadStat.uid !== stat.uid ||
+        postReadStat.gid !== stat.gid;
+    } finally {
+      closeSync(readFd);
+    }
   } catch {
     return { kind: "unreadable", reason: `${path} could not be read` };
   }
@@ -81,7 +95,7 @@ function parseThreadsDebugConfig(dataDir: string): ParsedConfigRead {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { kind: "unreadable", reason: `${path} did not parse to a configuration object` };
   }
-  return { kind: "ok", config: parsed as Record<string, unknown> };
+  return { kind: "ok", config: parsed as Record<string, unknown>, text, stat, metadataChangedDuringRead };
 }
 
 /** Read the saved `threads.debug` from `dataDir`'s Harper configuration. */
@@ -197,13 +211,62 @@ export interface ThreadsDebugFixResult {
   error?: "unreadable" | "unparsable" | "not-located" | "write-failed";
 }
 
+function ownerLabelForUid(uid: number): string {
+  try {
+    const passwd = readFileSync("/etc/passwd", "utf-8");
+    for (const line of passwd.split("\n")) {
+      if (!line || line.startsWith("#")) continue;
+      const fields = line.split(":");
+      if (fields.length >= 3 && fields[2] === String(uid) && fields[0]) {
+        return `${fields[0]} (uid ${uid})`;
+      }
+    }
+  } catch {
+    // Non-POSIX or unreadable /etc/passwd: fall back to the numeric uid.
+  }
+  return `uid ${uid}`;
+}
+
+export interface ThreadsDebugFsOps {
+  readConfigText: (fd: number) => string;
+  openSync: typeof openSync;
+  fchownSync: typeof fchownSync;
+  fstatSync: typeof fstatSync;
+  fchmodSync: typeof fchmodSync;
+  writeFileSync: typeof writeFileSync;
+  fsyncSync: typeof fsyncSync;
+  closeSync: typeof closeSync;
+  renameSync: typeof renameSync;
+  unlinkSync: typeof unlinkSync;
+}
+
+const defaultFsOps: ThreadsDebugFsOps = {
+  readConfigText: (fd) => readFileSync(fd, "utf-8"),
+  openSync,
+  fchownSync,
+  fstatSync,
+  fchmodSync,
+  writeFileSync,
+  fsyncSync,
+  closeSync,
+  renameSync,
+  unlinkSync,
+};
+
+let fsOps: ThreadsDebugFsOps = defaultFsOps;
+
+/** @internal Test hook to override filesystem operations. */
+export function setThreadsDebugFsForTests(overrides: Partial<ThreadsDebugFsOps> | null): void {
+  fsOps = overrides ? { ...defaultFsOps, ...overrides } : defaultFsOps;
+}
+
 /**
  * Set `threads.debug` to `false` in `dataDir`'s Harper configuration. The
  * edit rewrites only a `debug:` key at the `threads` section's direct child
- * indent; in a UTF-8 file every other byte is unchanged. When no such key can be
- * rewritten in place — the section is inline, empty, or the key is absent or
- * nested — the fix refuses and the file is left byte-for-byte as it was: it
- * never appends a second `debug:` key.
+ * indent; for valid UTF-8 configuration files, every other byte is unchanged.
+ * When no such key can be rewritten in place — the section is inline, empty, or
+ * the key is absent or nested — the fix refuses and the file is left
+ * byte-for-byte as it was: it never appends a second `debug:` key.
  */
 export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   const path = threadsDebugConfigPath(dataDir);
@@ -219,13 +282,7 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   if (value.kind !== "boolean" || value.value !== true) {
     return { changed: false, path, message: `${path} does not set threads.debug to true` };
   }
-  let text: string;
-  try {
-    text = readFileSync(path, "utf-8");
-  } catch {
-    return { changed: false, path, message: `${path} could not be read`, error: "unreadable" };
-  }
-  const next = setThreadsDebugFalse(text);
+  const next = setThreadsDebugFalse(parsed.text);
   if (next === null) {
     return { changed: false, path, message: `could not locate threads.debug in ${path}`, error: "not-located" };
   }
@@ -246,8 +303,76 @@ export function fixThreadsDebug(dataDir: string): ThreadsDebugFixResult {
   if (reparsedSpelling) {
     return { changed: false, path, message: spellingDetail(path, reparsedSpelling), error: "not-located" };
   }
+  if (parsed.metadataChangedDuringRead) {
+    return { changed: false, path, message: `${path} could not be written`, error: "write-failed" };
+  }
+  let targetPath: string;
+  const targetStat = parsed.stat;
   try {
-    writeFileSync(path, next, "utf-8");
+    targetPath = realpathSync(path);
+  } catch {
+    return { changed: false, path, message: `${path} could not be written`, error: "write-failed" };
+  }
+  const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  if (currentUid !== undefined && targetStat.uid !== currentUid) {
+    const owner = ownerLabelForUid(targetStat.uid);
+    return {
+      changed: false,
+      path,
+      message: `${path} is owned by ${owner}; run flair doctor --fix as ${owner}`,
+      error: "write-failed",
+    };
+  }
+  try {
+    const mode = targetStat.mode & 0o777;
+    const tempPath = join(dirname(targetPath), `.harper-config.yaml.tmp-${randomBytes(8).toString("hex")}`);
+    let fd: number | undefined;
+    let created = false;
+    try {
+      // Requests mode 0600 at creation and, on POSIX, verifies the original
+      // numeric UID and GID before applying the original permission bits.
+      fd = fsOps.openSync(tempPath, "wx", 0o600);
+      created = true;
+      fsOps.fchownSync(fd, targetStat.uid, targetStat.gid);
+      const cur = fsOps.fstatSync(fd);
+      if (cur.uid !== targetStat.uid || cur.gid !== targetStat.gid) {
+        throw new Error(`cannot preserve owner/group ${targetStat.uid}:${targetStat.gid}`);
+      }
+      fsOps.fchmodSync(fd, mode);
+      fsOps.writeFileSync(fd, next, "utf-8");
+      fsOps.fsyncSync(fd);
+      const openFd = fd;
+      fd = undefined;
+      fsOps.closeSync(openFd);
+      const checkFd = openSync(targetPath, "r");
+      let curTargetStat: Stats;
+      let curTargetText: string;
+      try {
+        curTargetStat = fstatSync(checkFd);
+        curTargetText = readFileSync(checkFd, "utf-8");
+      } finally {
+        closeSync(checkFd);
+      }
+      if (
+        curTargetStat.dev !== targetStat.dev ||
+        curTargetStat.ino !== targetStat.ino ||
+        curTargetStat.mode !== targetStat.mode ||
+        curTargetStat.uid !== targetStat.uid ||
+        curTargetStat.gid !== targetStat.gid ||
+        curTargetText !== parsed.text
+      ) {
+        throw new Error("target changed before rename");
+      }
+      fsOps.renameSync(tempPath, targetPath);
+    } catch (writeErr) {
+      if (fd !== undefined) {
+        try { fsOps.closeSync(fd); } catch { /* preserve write error */ }
+      }
+      if (created) {
+        try { fsOps.unlinkSync(tempPath); } catch { /* best effort */ }
+      }
+      throw writeErr;
+    }
   } catch {
     return { changed: false, path, message: `${path} could not be written`, error: "write-failed" };
   }
@@ -283,7 +408,8 @@ function fixCanEdit(path: string): boolean {
  * place means the whole edit is refused.
  */
 function setThreadsDebugFalse(text: string): string | null {
-  const lines = text.split("\n");
+  const rawLines = text.split("\n");
+  const lines = rawLines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   const threadsIndex = lines.findIndex((line) => /^threads\s*:/.test(line));
   if (threadsIndex === -1) return null;
 
@@ -325,8 +451,9 @@ function setThreadsDebugFalse(text: string): string | null {
     if (!lines[i].startsWith(indent)) continue;
     const match = /^(debug\s*:\s*)([^\s#]+)(.*)$/.exec(lines[i].slice(indent.length));
     if (match && /^true$/i.test(match[2])) {
-      lines[i] = `${indent}${match[1]}false${match[3]}`;
-      return lines.join("\n");
+      const hadCr = rawLines[i].endsWith("\r");
+      rawLines[i] = `${indent}${match[1]}false${match[3]}${hadCr ? "\r" : ""}`;
+      return rawLines.join("\n");
     }
   }
 
