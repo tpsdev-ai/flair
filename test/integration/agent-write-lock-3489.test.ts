@@ -1193,7 +1193,7 @@ describe("flair#3489 slice 2a — a rejected settlement result after the owned t
 
 // ---- slice 2b-ii: rotateKey under the Agent lock ---------------------------
 
-/** A canonical base64url Ed25519 public key (32 bytes of one value). */
+/** A canonical base64url public-key encoding (32 bytes of one value; not a curve point). */
 function seededKey(seed: number): string {
   return Buffer.alloc(32, seed).toString("base64url");
 }

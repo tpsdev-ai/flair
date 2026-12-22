@@ -1074,8 +1074,9 @@ export class AgentAdminMutation extends Resource {
     const store = table.primaryStore;
     if (!store) return refusal(503, "agent_write_unavailable");
 
-    // `prepare` makes no Agent mutation, reservation or lock acquisition and does not clear
-    // a fence (section 1).
+    // `prepare` makes no Agent mutation and does not clear a fence (section 1).
+    // For rotation it reads the target under the id lock, so it does take that
+    // lock for the check.
     if (command.op === "prepare") {
       try {
         if (command.for === "rotateKey") {
@@ -1127,9 +1128,11 @@ export class AgentAdminMutation extends Resource {
         );
         return { response: null, outcome };
       } catch (err) {
-        // A release failure after the callback produced a committed mutation may
-        // be answered only as an unknown outcome, with the fence set first.
-        if (command.op === "rotateKey" && produced?.kind === "mutated") {
+        // rotateKey: a release failure after the callback produced a committed
+        // mutation, or after it already answered an unknown outcome, may be
+        // answered only as an unknown outcome with the fence set first, so the
+        // remedy survives the release failure.
+        if (command.op === "rotateKey" && (produced?.kind === "mutated" || produced?.kind === "unknown")) {
           markAgentWriteOutcomeUnknown(command.id);
           return { response: unknownOutcomeRefusal() };
         }

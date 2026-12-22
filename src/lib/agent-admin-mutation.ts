@@ -203,7 +203,8 @@ export type AgentPrepareVerdict =
 /**
  * Validate one `prepare` answer for the request this CLI built and checked
  * locally: exact op, purpose, id, protocol 1, the mode the purpose allows and
- * `version:null` (no rotation or removal is implemented here).
+ * `version:null` for a creation purpose (rotation carries a stored version
+ * instead).
  */
 export function verifyAgentPrepareBody(body: unknown, command: Extract<AgentAdminMutationCommand, { op: "prepare" }>): AgentPrepareVerdict {
   if (body == null || typeof body !== "object" || Array.isArray(body)) {
