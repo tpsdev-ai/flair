@@ -705,12 +705,13 @@ describe("flair#3491 — a write-back held 11 s (real Harper)", () => {
     expect(await putRow(harper, { ...current, subject: newer }), "the competing full write").toBe(200);
     const competingVersion = await storedVersion(harper, "Memory", id);
     expect(competingVersion, "the competing write is stored at a version").not.toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
-    // The first attempt times out at its pause limit; it keeps only its `paused`
-    // and `released` descriptors open, so removing the three markers and arming
-    // the point again gives the point to the retry.
+    // Reset before the hold: the first attempt times out at its 20 s pause limit,
+    // and its retry must find the point armed. That attempt keeps only its
+    // `paused` and `released` descriptors open, so removing the three markers and
+    // arming the point again gives the point to the retry.
     for (const name of ["claimed", "paused", "released"]) rmSync(marker(name), { force: true });
     writeFileSync(marker("arm"), "");
+    await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
     expect(await waitFor(marker("paused"), 40_000), "the retry was not paused at the same point").toBe(true);
     const retryStart = await pausedStart(point);
     await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
