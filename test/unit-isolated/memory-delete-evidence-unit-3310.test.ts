@@ -377,7 +377,8 @@ describe("flair#3508 — staged write census", () => {
     ["duplicate", (t: any) => t.writes.push(t.writes[0])],
     ["wrong history key", (t: any) => { t.writes[2].key = "other"; }],
     ["history patch", (t: any) => { t.writes[2].fullUpdate = false; }],
-    ["history delete", (t: any) => { delete t.writes[2].pendingChanges; }],
+    ["history delete", (t: any) => { delete t.writes[2].pendingChanges; delete t.writes[2].fullUpdate; }],
+    ["mismatched history identity", (t: any) => { t.writes[2].pendingChanges = { id: "other", memoryId: "other" }; }],
     ["other history", (t: any) => t.writes.push({ ...t.writes[2], key: "old" })],
     ["missing writes", (t: any) => { delete t.writes; }],
     ["empty writes", (t: any) => { t.writes = []; }],
@@ -410,6 +411,24 @@ describe("flair#3508 — staged write census", () => {
       }
     });
   }
+
+  it("accepts a history insert with no pendingChanges field", async () => {
+    const row = seedMemory("legacy-shape");
+    seedPointer(row);
+    const put = baseHistoryTable.put;
+    const history = spyOn(baseHistoryTable, "put").mockImplementation(async (entry: any, ctx: any) => {
+      await put(entry, ctx);
+      delete ctx.transaction.writes[2].pendingChanges;
+    });
+    try {
+      await expect(remove(row.id)).resolves.toBe(true);
+      expect(memoryStore.get(row.id)).toBeUndefined();
+      expect(pointerStore.get(row.id)).toBeUndefined();
+      expect(harnessState.deletionStore.size).toBe(1);
+    } finally {
+      history.mockRestore();
+    }
+  });
 
   it("rejects a history id already in use", async () => {
     const row = seedMemory("collision");
