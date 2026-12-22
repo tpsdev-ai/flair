@@ -297,7 +297,9 @@ describe("queue-verdict decide()", () => {
 
   test("refuses a run that is still in progress even when it reports success", () => {
     const input = baseInput();
-    input.runs.runs![0] = { ...RUN, status: "in_progress", conclusion: "success" };
+    const running = { ...RUN, status: "in_progress", conclusion: "success" };
+    input.runs.runs![0] = running;
+    input.jobs[String(RUN.id)].rerun = rerunOf(running);
     expect(refused(input).passed).toBe(false);
   });
 
