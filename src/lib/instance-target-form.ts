@@ -1,11 +1,11 @@
 /**
- * instance-target-form.ts — one shared refusal for a badly written --instance target.
+ * instance-target-form.ts — recognises two ways a target URL is badly written:
+ * a broken scheme delimiter, and a scheme name standing where the host belongs.
  *
- * `flair principal enable`, `disable` and `recheck` (via resolveAdminDestination)
- * and `link`, `unlink` and `links` (via mappingTarget) both refuse a target that is
- * not a clean http(s) origin before any request is sent. This module holds the two
- * fault classes they share — a broken scheme delimiter and a stacked scheme or host —
- * so the message an operator sees is the same on every command.
+ * Used by `flair principal enable`, `disable` and `recheck` (resolveAdminDestination)
+ * and by `link`, `unlink` and `links` (mappingTarget). Each caller prints its own
+ * refusal and applies its own further rules; null here does not mean the target is
+ * accepted.
  */
 
 export type InstanceTargetFault = "delimiter" | "scheme-host";

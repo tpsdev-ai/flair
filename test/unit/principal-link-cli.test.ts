@@ -26,14 +26,14 @@ import { nodeBin } from "../helpers/node-runtime.js";
  *  network at all, the failure would be a DNS/connection error, not its own. */
 const UNREACHABLE = "https://flair.invalid";
 
-function runCli(args: string[]): Promise<{ stdout: string; stderr: string; code: number | null }> {
+function runCli(args: string[], env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string; code: number | null }> {
   const cliPath = join(import.meta.dirname ?? __dirname, "..", "..", "dist", "cli.js");
   // HOME-isolated: the run must never read this machine's ~/.flair. tempDir()
   // registers the removal in the same call (flair#1889).
   const home = tempDir("flair-2115-cli-");
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
-    const childEnv = { ...process.env, HOME: home, FLAIR_URL: "", FLAIR_ADMIN_PASS: "" };
+    const childEnv = { ...process.env, HOME: home, FLAIR_URL: "", FLAIR_ADMIN_PASS: "", ...env };
     const child = spawn(nodeBin({ env: childEnv }), [cliPath, ...args], {
       env: childEnv,
       stdio: ["ignore", "pipe", "pipe"],
@@ -154,6 +154,17 @@ describe("flair principal link / unlink / links pre-flight (flair#2115)", () => 
     expect(out.stderr).toContain("Error: invalid --instance target.");
     expect(out.stderr).not.toContain("--admin-pass <pass> is required");
   }, 25_000);
+
+  for (const [command, argv] of MAPPING_COMMANDS) {
+    test(`refuses a badly written FLAIR_URL before any call (${command})`, async () => {
+      const out = await runCli([...argv, "--admin-pass", "pw-marker-3511"], { FLAIR_URL: "https://https://flair.example:19926" });
+      expect(out.code).toBe(1);
+      expect(out.stdout).toBe("");
+      expect(out.stderr).toContain("Error: invalid --instance target.");
+      expect(out.stderr).not.toContain("pw-marker-3511");
+      expect(out.stderr).not.toMatch(/fetch failed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|HTTP \d/);
+    }, 25_000);
+  }
 
   test("a cleanly formed target is still judged by the old rules", async () => {
     const rfc1918 = await runCli(["principal", "links", "alice", "--instance", "https://10.0.0.1", "--admin-pass", "pw"]);

@@ -216,7 +216,6 @@ function resolveAdminDestination(
         process.exitCode = 1;
         return { kind: "refused" };
       }
-      // null: the caller reports those itself (unparseable, non-http(s), empty host).
       const input = instance.trim();
       targetText = input.includes("://") ? input : `https://${input}`;
       const target = new URL(targetText);
