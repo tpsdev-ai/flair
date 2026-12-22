@@ -935,6 +935,24 @@ describe("flair#2222 — the pre-write re-validation bound", () => {
     expect(st.rows.get(result.credentialId)).toMatchObject({ principalId: "self", status: "active" });
   });
 
+  test("a skipped Agent insert followed by an unsupported stored kind claims no creation", async () => {
+    const st = mappingStub({ expectedUrl: HOSTED_OPS, principals: [], credentials: [],
+      agentBodyAt: { n: 3, body: [{ id: "self", kind: "surface" }] } });
+    const fetchImpl = (async (url: any, init?: RequestInit) => {
+      const response = await st.fetchImpl(url, init);
+      const op = JSON.parse(String(init?.body));
+      return op.operation === "insert" && op.table === "Agent"
+        ? Response.json({ message: "inserted 0 of 1 records", inserted_hashes: [], skipped_hashes: ["self"] })
+        : response;
+    }) as typeof fetch;
+    const error = await provisionIdpIdentityMapping(provisionParams, { fetchImpl }).catch(e => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toContain("surface_principal_dormant");
+    expect(error.message).toContain("An insert was attempted for Agent 'self'. No rollback was attempted.");
+    expect(error.message).not.toContain("was created");
+    expect(st.writes().map(c => `${c.body.operation}:${c.body.table}`)).toEqual(["insert:Agent"]);
+  });
+
   for (const change of ["repoint", "add", "remove-agent"] as const) {
     test(`the missing-Agent path refuses ${change} after insert without a Credential write or rollback`, async () => {
       const st = mappingStub({ expectedUrl: HOSTED_OPS, principals: ["bob", "carl"], credentials: [
@@ -953,7 +971,7 @@ describe("flair#2222 — the pre-write re-validation bound", () => {
       const error = await provisionIdpIdentityMapping(provisionParams, { fetchImpl }).catch(e => e);
       expect(error).toBeInstanceOf(Error);
       expect(error.message).toContain("mapping-changed-underneath");
-      expect(error.message).toContain("Agent 'self' was created; no rollback was attempted");
+      expect(error.message).toContain("An insert was attempted for Agent 'self'. No rollback was attempted");
       expect(error.message).not.toContain("Nothing was written");
       expect(st.writes().map(c => `${c.body.operation}:${c.body.table}`)).toEqual(["insert:Agent"]);
       expect(st.principals.has("self")).toBe(change !== "remove-agent");

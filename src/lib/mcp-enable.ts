@@ -1875,22 +1875,22 @@ function mappingPreflight(principal: string, idpSubject: string, principalPresen
 
 /** Valid comparison differences refuse here; invalid changed rows can fail earlier validation
  * with missing-or-invalid-credential-field. Both fail closed. */
-function mappingChangedMessage(principal: string, idpSubject: string, principalCreated = false): string {
+function mappingChangedMessage(principal: string, idpSubject: string, insertAttempted = false): string {
   return (
     `Identity mapping: mapping-changed-underneath — the Agent presence or compared IdP mapping fields for principal '${principal}' ` +
     `and IdP subject '${idpSubject}' changed on the target between this command's validation and its write. ` +
-    (principalCreated ? `Agent '${principal}' was created; no rollback was attempted. No Credential write was made. ` : `Nothing was written. `) +
+    (insertAttempted ? `An insert was attempted for Agent '${principal}'. No rollback was attempted. No Credential write was made. ` : `Nothing was written. `) +
     `Re-run the command.`
   );
 }
 
 /** Refuse a stored principal whose kind is not supported; a row without a `kind` field is supported. */
-function assertStoredKindSupported(agents: any[], principal: string, principalCreated = false): void {
+function assertStoredKindSupported(agents: any[], principal: string, insertAttempted = false): void {
   const refusal = agents.length === 0 ? null : storedAgentKindRefusal(agents[0].kind);
   if (refusal === null) return;
   throw new Error(
     `Identity mapping: ${refusal} — the stored kind of principal '${principal}' is not supported, so no Credential write was made. ` +
-    (principalCreated ? `Agent '${principal}' was created; no rollback was attempted. ` : "") +
+    (insertAttempted ? `An insert was attempted for Agent '${principal}'. No rollback was attempted. ` : "") +
     `Name an "agent" or "human" principal, or have an operator correct the stored record, then re-run the command.`,
   );
 }

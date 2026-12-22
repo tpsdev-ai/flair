@@ -214,7 +214,7 @@ describe("flair#2222 — principal link/unlink refuse a concurrent change (real 
       ).then(() => null, (e: Error) => e);
       expect(err).toBeInstanceOf(Error);
       expect(err!.message).toContain("mapping-changed-underneath");
-      expect(err!.message).toContain(`Agent '${principal}' was created; no rollback was attempted`);
+      expect(err!.message).toContain(`An insert was attempted for Agent '${principal}'. No rollback was attempted`);
       expect(err!.message).not.toContain("Nothing was written");
       expect(writes).toEqual(["insert:Agent"]);
       const agents = await adminOp({ operation: "search_by_value", database: "flair", table: "Agent", search_attribute: "id", search_value: principal, get_attributes: ["id", "admin"] });
@@ -368,7 +368,7 @@ describe("flair#2084 — a link checks the stored kind of its destination (real 
     const id = `dest-inserted-${sfx}`;
     const r = await run((deps) => provisionIdpIdentityMapping(params(id), deps), racingFetch(async () => { await setSurface(id); }, true));
     expectRefused(r, "surface_principal_dormant");
-    expect(r.error).toContain(`Agent '${id}' was created; no rollback was attempted.`);
+    expect(r.error).toContain(`An insert was attempted for Agent '${id}'. No rollback was attempted.`);
     expect((await readAgent(id, ["*"])).kind).toBe("surface");
   }, 120_000);
 
