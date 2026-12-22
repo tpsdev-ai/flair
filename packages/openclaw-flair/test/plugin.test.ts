@@ -3636,6 +3636,9 @@ describe("flair#2537 — memory_store replies report the STORED (redacted) conte
       [`Memory stored (id: ${id}) — similar to existing memory id=A-older`, `Preview: ${STORED}`, "Redacted 1 credential-shaped value(s) before storing."].join("\n"),
     );
     expect(res.content[0].text).not.toContain(TOKEN);
+    expect(res.details.similarTo).toBe("A-older");
+    expect(res.details).not.toHaveProperty("deduplicated");
+    expect(res.details).not.toHaveProperty("matchedId");
   });
 
   test("a count without stored text shows no preview, states the count and sets contentWithheld", async () => {
@@ -3670,11 +3673,24 @@ describe("flair#2537 — memory_store replies report the STORED (redacted) conte
     const plain = await storeWith((call) => ({ id: (call.body as any)?.id, written: true, deduplicated: false }), "plain note");
     expect(plain.res.content[0].text).toBe(`Memory stored (id: ${plain.res.details.id})`);
     expect(plain.res.details.redactedValues).toBeUndefined();
+    expect(plain.res.details).not.toHaveProperty("similarTo");
+    expect(plain.res.details).not.toHaveProperty("deduplicated");
     expect(memoryReads(plain.calls).length).toBe(0);
     const dup = await storeWith(
       (call) => ({ id: (call.body as any)?.id, written: true, deduplicated: true, matchedId: "A-older" }),
       "plain note",
     );
     expect(dup.res.content[0].text).toBe(`Memory stored (id: ${dup.res.details.id}) — similar to existing memory id=A-older: plain note`);
+    expect(dup.res.details.similarTo).toBe("A-older");
+  });
+
+  test("deduplicated:true without matchedId: details carry no similarTo", async () => {
+    const { res } = await storeWith(
+      (call) => ({ id: (call.body as any)?.id, written: true, deduplicated: true }),
+      "plain note",
+    );
+    expect(res.details).not.toHaveProperty("similarTo");
+    expect(res.details).not.toHaveProperty("deduplicated");
+    expect(res.details).not.toHaveProperty("matchedId");
   });
 });

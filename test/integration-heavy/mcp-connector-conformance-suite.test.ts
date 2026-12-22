@@ -522,13 +522,30 @@ describe("/mcp connector conformance — each tool honors its declared contract"
     expect(hit, "the seeded token memory must be among the results").toBeDefined();
   }, 120_000);
 
-  test("memory_store: write echo { id, written, deduplicated }, no internal fields; round-trips via memory_get", async () => {
+  test("memory_store: write echo { id, written, similarTo? }, no internal fields; round-trips via memory_get", async () => {
     const content = `mcp conformance store ${sfx} ${randomUUID()}`;
     const res = await tool("memory_store", { content, type: "decision", durability: "standard" });
     conform("memory_store", res, C("memory_store"));
+    expect(has(res, "similarTo"), "a first store has no similarTo").toBe(false);
     // round-trip (Kern #3): the write actually landed and reads back.
     const back = await tool("memory_get", { id: res.id });
     expect(back?.content, "memory_store → memory_get round-trip").toBe(content);
+  }, 120_000);
+
+  test("memory_store: a similar write is kept — written:true, similarTo is the first id, a new id, both rows readable", async () => {
+    const content = `mcp conformance near-duplicate ${sfx} ${randomUUID()}`;
+    const first = await tool("memory_store", { content, type: "decision", durability: "standard" });
+    const second = await tool("memory_store", { content, type: "decision", durability: "standard" });
+    conform("memory_store", second, C("memory_store"));
+    expect(second.written, "the similar write is stored").toBe(true);
+    expect(second.similarTo, "the answer names the similar first record").toBe(first.id);
+    expect(second.id, "the similar write has its own id").not.toBe(first.id);
+    expect(has(second, "deduplicated"), "the answer carries no deduplicated").toBe(false);
+    expect(has(second, "matchedId"), "the answer carries no matchedId").toBe(false);
+    const backFirst = await tool("memory_get", { id: first.id });
+    const backSecond = await tool("memory_get", { id: second.id });
+    expect(backFirst?.content, "the first row is still readable").toBe(content);
+    expect(backSecond?.content, "the second row is readable with its own id").toBe(content);
   }, 120_000);
 
   test("memory_get: full record with embedding AND embeddingModel stripped by default; the vector returns under includeEmbedding", async () => {

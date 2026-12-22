@@ -1561,6 +1561,9 @@ export default {
             }
             const wasDeduplicated = (result as any).deduplicated === true;
             const matchedId = (result as any).matchedId;
+            // flair#3475 — the details say what happened: `written: true` always,
+            // and `similarTo` only when the server reported a match with an id.
+            const similarTo = wasDeduplicated && typeof matchedId === "string" ? matchedId : undefined;
             // flair#2537 — a write the server did not redact gets the reply it
             // always had. With a redaction count, the reply previews only the
             // result's `content`, which the SDK takes from the write response's
@@ -1597,10 +1600,9 @@ export default {
                 id: memId,
                 supersedeClosed,
                 errors,
-                deduplicated: wasDeduplicated,
                 ...(redactedValues > 0 ? { redactedValues } : {}),
                 ...(redactedValues > 0 && stored === null ? { contentWithheld: true } : {}),
-                ...(wasDeduplicated ? { matchedId } : {}),
+                ...(similarTo ? { similarTo } : {}),
               },
             };
           } catch (err: any) {

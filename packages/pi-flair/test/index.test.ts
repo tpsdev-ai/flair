@@ -331,7 +331,7 @@ describe("memory_store response shape — real extension (flair#1384)", () => {
     }
   });
 
-  test("dedup collision: details.written=true + matchedId, never mergedWith", async () => {
+  test("dedup collision: details.written=true + similarTo, never the old fields or mergedWith", async () => {
     const result = await executeMemoryStore(
       {
         id: "pi-test-new-1",
@@ -343,18 +343,19 @@ describe("memory_store response shape — real extension (flair#1384)", () => {
     );
 
     expect(result.details).toEqual({
-      deduplicated: true,
       id: "pi-test-new-1",
       written: true,
-      matchedId: "pi-test-existing-1",
+      similarTo: "pi-test-existing-1",
     });
+    expect(result.details).not.toHaveProperty("deduplicated");
+    expect(result.details).not.toHaveProperty("matchedId");
     expect(result.details).not.toHaveProperty("mergedWith");
     expect(result.content[0].text).toContain("Memory stored (id: pi-test-new-1)");
     expect(result.content[0].text).toContain("similar to existing memory (id: pi-test-existing-1)");
     expect(result.content[0].text).toContain("both are kept");
   });
 
-  test("fresh write: details.written=true + id, no matchedId / no mergedWith", async () => {
+  test("fresh write: details.written=true + id, no similarTo / no old fields / no mergedWith", async () => {
     const result = await executeMemoryStore(
       {
         id: "pi-test-new-uuid",
@@ -365,14 +366,24 @@ describe("memory_store response shape — real extension (flair#1384)", () => {
     );
 
     expect(result.details).toEqual({
-      deduplicated: false,
       id: "pi-test-new-uuid",
       written: true,
     });
-    expect(result.details).not.toHaveProperty("matchedId");
+    expect(result.details).not.toHaveProperty("similarTo");
+    expect(result.details).not.toHaveProperty("deduplicated");
     expect(result.details).not.toHaveProperty("mergedWith");
     expect(result.content[0].text).toContain("Memory stored (id: pi-test-new-uuid)");
     expect(result.content[0].text).not.toContain("similar to existing");
+  });
+
+  test("deduplicated:true without matchedId: details carry no similarTo", async () => {
+    const result = await executeMemoryStore(
+      { id: "pi-test-new-2", deduplicated: true, written: true },
+      { content: "collision without an id" },
+    );
+
+    expect(result.details).toEqual({ id: "pi-test-new-2", written: true });
+    expect(result.details).not.toHaveProperty("similarTo");
   });
 
   test("an authority-guard refusal from the write is returned as field_refused with isError (flair#3397)", async () => {
@@ -497,7 +508,7 @@ describe("memory_store redacted reply — real extension (flair#2537)", () => {
     expect(result.content[0].text).toBe(
       ["Memory stored (id: pi-2537-b)", "Preview: plain note", "Size: 10 chars", "Tags: none", "Durability: standard"].join("\n"),
     );
-    expect(result.details).toEqual({ deduplicated: false, id: "pi-2537-b", written: true });
+    expect(result.details).toEqual({ id: "pi-2537-b", written: true });
     expect(readCalls()).toBe(0);
   });
 });

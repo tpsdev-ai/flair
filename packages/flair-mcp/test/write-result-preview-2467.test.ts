@@ -289,3 +289,28 @@ describe("flair#2541 — skill_store previews the STORED text and trigger and re
     expect(res.structuredContent?.contentWithheld).toBeUndefined();
   });
 });
+
+describe("flair#3475 — memory_store's answer says what happened", () => {
+  const store = (result: Record<string, unknown>) =>
+    STDIO_TOOL_HANDLERS.memory_store({ content: "a note", tags: [] }, ctxWith({ write: async () => result }) as any);
+
+  test("a match answers written:true and similarTo, with neither old field", async () => {
+    const res = await store({ id: "mem-2", written: true, deduplicated: true, matchedId: "mem-1" });
+    expect(res.structuredContent).toEqual({ id: "mem-2", written: true, similarTo: "mem-1" });
+    expect(res.structuredContent).not.toHaveProperty("deduplicated");
+    expect(res.structuredContent).not.toHaveProperty("matchedId");
+    expect(res.content[0].text).toContain("similar to existing memory id=mem-1 — both are kept");
+  });
+
+  test("no match answers none of the three fields", async () => {
+    const res = await store({ id: "mem-2", written: true, deduplicated: false });
+    expect(res.structuredContent).toEqual({ id: "mem-2", written: true });
+    expect(res.structuredContent).not.toHaveProperty("similarTo");
+  });
+
+  test("deduplicated:true without an id answers no similarTo", async () => {
+    const res = await store({ id: "mem-2", written: true, deduplicated: true });
+    expect(res.structuredContent).toEqual({ id: "mem-2", written: true });
+    expect(res.structuredContent).not.toHaveProperty("similarTo");
+  });
+});
