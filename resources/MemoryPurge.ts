@@ -289,7 +289,13 @@ export class MemoryPurge extends Resource {
       try {
         await withOwnedTransaction(ctx, async (c) => {
           for (const id of removedIds) {
-            if (!(await memory.get(id, c))) await deletePointerRowViaTable(id, c);
+            if (!(await memory.get(id, c))) {
+              // Test-only: after the read that decides the pointer delete, before
+              // the delete is staged (flair#3524).
+              const pointerStaged = txnPausePoint("memory-purge-pointer-staged");
+              if (pointerStaged) await pointerStaged;
+              await deletePointerRowViaTable(id, c);
+            }
           }
         });
       } catch (err) {
