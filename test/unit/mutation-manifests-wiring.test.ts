@@ -23,7 +23,7 @@ describe("mutation manifest CI wiring", () => {
 
   test("the required aggregate names the job and its explicit result", () => {
     const gate = jobBody("test-integration-gate");
-    expect(gate).toContain("needs: [test-integration, test-mutations]");
+    expect(gate).toContain("needs: [test-integration, test-mutations, queue-verdict]");
     expect(gate).toContain('if [ "${{ needs.test-mutations.result }}" != "success" ]; then');
   });
 
