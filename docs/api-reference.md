@@ -283,9 +283,9 @@ uses the next representable timestamp. If that timestamp is usable but exceeds
 the snapshot timestamp, Flair refuses the deletion before anything is staged,
 with HTTP 409 `delete_not_applied`.
 A replacement committed before removal with a version strictly above that pin
-survives. An unusable pin is refused before anything is staged.
+survives.
 
-- HTTP 409 `delete_not_applied` covers three paths: an unusable pin, a content-only replacement above the pin found after confirmed cleanup, and no confirmed removal after three attempts.
+- HTTP 409 `delete_not_applied` covers an unusable pin (refused before anything is staged), a content-only replacement above the pin (after confirmed cleanup), and no confirmed removal after three attempts.
 - HTTP 409 `owner_changed` indicates failed ownership confirmation for a non-admin.
 - HTTP 409 `stored_row_changed` indicates another identity mismatch, such as a changed incarnation token.
 - HTTP 500 `delete_compensation_failed` means cleanup could not be confirmed. A history entry may remain or a pointer may be missing.
