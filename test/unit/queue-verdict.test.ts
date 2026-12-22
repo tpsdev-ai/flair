@@ -140,7 +140,9 @@ describe("queue-verdict decide()", () => {
 
   test("refuses a failed run", () => {
     const input = baseInput();
-    input.runs.runs![0] = { ...RUN, conclusion: "failure" };
+    const failed = { ...RUN, conclusion: "failure" };
+    input.runs.runs![0] = failed;
+    input.jobs[String(RUN.id)].rerun = rerunOf(failed);
     expect(refused(input).passed).toBe(false);
   });
 
@@ -310,6 +312,26 @@ describe("queue-verdict decide()", () => {
     expect(refused(input).passed).toBe(false);
   });
 
+  test("refuses one returned run when total_count says two", () => {
+    const input = baseInput();
+    input.runsTotalCount = 2;
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("collected 1 of 2 merge_group runs");
+  });
+
+  test("one verified run is enough, whichever place an unreadable run has", () => {
+    const unreadable = { ...RUN, id: RUN_ID + 1 };
+    for (const runs of [[unreadable, RUN], [RUN, unreadable]]) {
+      const input = baseInput();
+      input.runs = { ok: true, runs };
+      input.runsTotalCount = 2;
+      input.jobs[String(unreadable.id)] = { ok: false, reason: "HTTP 502 from GitHub API" };
+      const result = decide(input);
+      expect([result.passed, result.runId]).toEqual([true, RUN_ID]);
+    }
+  });
+
   test("refuses a job whose run_id is another run", () => {
     const input = baseInput();
     const job = input.jobs[String(RUN.id)].jobs?.[0];
@@ -342,9 +364,13 @@ describe("queue-verdict decide()", () => {
     expect(result.reason).toContain("appears twice");
   });
 
-  test("refuses when the run's attempt changed between the two reads", () => {
+  test.each([
+    ["run_attempt", 2],
+    ["status", "in_progress"],
+    ["conclusion", "failure"],
+  ])("refuses when only the run's %s changed between the two reads", (field, value) => {
     const input = baseInput();
-    input.jobs[String(RUN.id)].rerun = { ok: true, run_attempt: 2, status: "in_progress", conclusion: null };
+    input.jobs[String(RUN.id)].rerun = { ...rerunOf(RUN), [field]: value };
     const result = refused(input);
     expect(result.passed).toBe(false);
     expect(result.reason).toContain("changed between the two reads");
@@ -371,6 +397,36 @@ describe("queue-verdict decide()", () => {
       input.manifest = manifest as never;
       expect(refused(input).passed).toBe(false);
     }
+  });
+
+  test("refuses an entry with zero legs that no job matches", () => {
+    const input = baseInput();
+    (input.manifest as Record<string, unknown>).extra = { name: "No such job", legs: 0 };
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("manifest entry extra has no positive integer legs");
+  });
+
+  test("refuses two matrix legs with one display name and different ids", () => {
+    const input = baseInput();
+    const job = input.jobs[String(RUN.id)].jobs?.find((entry) => entry.name === "Unit Tests (node 24, shard 2)");
+    if (!job) throw new Error("fixture drift: matrix leg missing");
+    job.name = "Unit Tests (node 24, shard 1)";
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("manifest job test-unit matched a repeated display name");
+  });
+
+  test("refuses one matrix leg too many", () => {
+    const input = baseInput();
+    const data = input.jobs[String(RUN.id)];
+    const jobs = [...(data.jobs ?? []), { id: 999_999, run_id: RUN_ID, name: "Unit Tests (node 28, shard 1)", conclusion: "success" }];
+    data.jobs = jobs;
+    data.totalCount = jobs.length;
+    data.pages = [{ page: 1, totalCount: jobs.length }];
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("manifest job test-unit has 10 of 9 jobs");
   });
 
   test("refuses a summary job missing while its matrix legs are all there", () => {
@@ -650,72 +706,65 @@ describe("queue-gated jobs in test.yml", () => {
     }
   });
 
-  test("push-caches' steps are these exact steps", () => {
-    const table: Array<Record<string, unknown>> = (
-      (jobs["push-caches"].steps ?? []) as Array<Record<string, any>>
-    ).map((entry) => ({
-      name: entry.name,
-      id: entry.id,
-      uses: entry.uses,
-      "bun-version": entry.with?.["bun-version"],
-      "node-version": entry.with?.["node-version"],
-      path: entry.with?.path,
-      key: entry.with?.key,
-      "restore-keys": entry.with?.["restore-keys"],
-      if: entry.if,
-      run: entry.run,
-    }));
-    const expected: Array<Record<string, unknown>> = [
+  test("push-caches has these exact steps, on the runner of the jobs that read the caches", () => {
+    expect(jobs["push-caches"]["runs-on"]).toBe("ubuntu-24.04");
+    expect(jobs.build["runs-on"]).toBe("ubuntu-24.04");
+    expect(jobs["test-integration"]["runs-on"]).toBe("ubuntu-24.04");
+    expect(jobs["push-caches"].steps).toEqual([
       {
-        name: undefined,
-        id: undefined,
         uses: "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
       },
       {
-        name: undefined,
-        id: undefined,
         uses: "oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76",
-        "bun-version": "1.4.5",
+        with: {
+          "bun-version": "1.4.5",
+        },
       },
       {
-        name: undefined,
-        id: undefined,
         uses: "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
-        "node-version": "22",
+        with: {
+          "node-version": "22",
+        },
       },
       {
         name: "Cache bun install",
         id: "cache-bun",
         uses: "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
-        path: "~/.bun/install/cache",
-        key: "bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}",
-        "restore-keys": "bun-cache-${{ runner.os }}-\n",
+        with: {
+          path: "~/.bun/install/cache",
+          key: "bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}",
+          "restore-keys": "bun-cache-${{ runner.os }}-\n",
+        },
       },
       {
         name: "Cache node_modules",
         id: "cache-node-modules",
         uses: "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
-        path: "node_modules\npackages/*/node_modules\n",
-        key: "node-modules-${{ runner.os }}-${{ hashFiles('bun.lock') }}",
-        "restore-keys": "node-modules-${{ runner.os }}-\n",
+        with: {
+          path: "node_modules\n" +
+            "packages/*/node_modules\n",
+          key: "node-modules-${{ runner.os }}-${{ hashFiles('bun.lock') }}",
+          "restore-keys": "node-modules-${{ runner.os }}-\n",
+        },
       },
       {
         name: "Resolve Playwright version (browser cache key)",
         id: "playwright-version",
-        run:
-          "VER=$(node -p \"require('./package.json').devDependencies['@playwright/test']\")\n" +
-          'case "$VER" in\n' +
+        run: "VER=$(node -p \"require('./package.json').devDependencies['@playwright/test']\")\n" +
+          "case \"$VER\" in\n" +
           "  [0-9]*) : ;;\n" +
           "  *) echo \"::error::@playwright/test is '$VER' in package.json — not an exact version pin\"; exit 1 ;;\n" +
           "esac\n" +
-          'echo "version=$VER" >> "$GITHUB_OUTPUT"\n',
+          "echo \"version=$VER\" >> \"$GITHUB_OUTPUT\"\n",
       },
       {
         name: "Cache Playwright browsers",
         id: "cache-playwright",
         uses: "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
-        path: "~/.cache/ms-playwright",
-        key: "playwright-browsers-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}",
+        with: {
+          path: "~/.cache/ms-playwright",
+          key: "playwright-browsers-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}",
+        },
       },
       {
         name: "Fill bun and node_modules caches on a miss",
@@ -727,14 +776,12 @@ describe("queue-gated jobs in test.yml", () => {
         if: "steps.cache-playwright.outputs.cache-hit != 'true'",
         run: "bunx playwright install chromium",
       },
-    ];
-    expect(table).toEqual(expected);
+    ]);
   });
 });
 
-// The jobs the queue verdict never gates keep their own conditions: a job
-// skips itself on the events it is not for, and the gate's condition is the
-// only reason a gated job can be skipped on a push to main.
+// The jobs outside the manifest and their own conditions. queue-verdict and
+// push-caches are new; the others are as they were before the verdict.
 const NOT_GATED: Record<string, { if?: string; needs?: unknown }> = {
   audit: {},
   "sast-semgrep": {},
@@ -858,8 +905,9 @@ writeFileSync(
 const plan = JSON.parse(readFileSync(process.env.QUEUE_VERDICT_PLAN, "utf8"));
 globalThis.fetch = async (input) => {
   const url = String(input);
-  const entry = plan.find((candidate) => url.includes(candidate.match));
-  if (!entry) throw new Error("fixture: no planned answer for " + url);
+  // Answers are used in order, so the order and the parameters are checked too.
+  const entry = plan.shift();
+  if (!entry || !url.endsWith(entry.match)) throw new Error("fixture: unplanned request " + url);
   if (entry.text !== undefined) return new Response(entry.text, { status: entry.status ?? 200 });
   return new Response(JSON.stringify(entry.body), { status: entry.status ?? 200 });
 };
@@ -891,13 +939,17 @@ function answerJobs(): Array<Record<string, unknown>> {
   }));
 }
 
-function passingPlan(sha: string, jobs = answerJobs()): unknown[] {
+const runsUrl = (sha: string) =>
+  `/repos/${REPO}/actions/workflows/test.yml/runs?event=merge_group&head_sha=${sha}&per_page=100`;
+const jobsUrl = (page: number) => `/repos/${REPO}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100&page=${page}`;
+
+function passingPlan(sha: string, jobs = answerJobs()): Array<Record<string, unknown>> {
   return [
     {
-      match: "/actions/workflows/test.yml/runs",
+      match: runsUrl(sha),
       body: { total_count: 1, workflow_runs: [answerRun(sha)] },
     },
-    { match: `/actions/runs/${RUN_ID}/jobs`, body: { total_count: jobs.length, jobs } },
+    { match: jobsUrl(1), body: { total_count: jobs.length, jobs } },
     {
       match: `/actions/runs/${RUN_ID}`,
       body: { id: RUN_ID, run_attempt: 1, status: "completed", conclusion: "success" },
@@ -957,7 +1009,7 @@ function runEntry(
 
 function expectVerdict(run: EntryRun, passed: boolean): void {
   expect(run.status).toBe(0);
-  expect(run.output).toContain(`passed=${passed}`);
+  expect(run.output).toBe(`passed=${passed}\n`);
   expect(run.summary).toContain(`passed=${passed}`);
   for (const text of [run.output, run.summary, run.stdout, run.stderr]) {
     expect(text.includes(TOKEN)).toBe(false);
@@ -972,57 +1024,88 @@ describe("queue-verdict entry point in a real repository", () => {
     expect(run.summary).toContain(`run=${RUN_ID}`);
   });
 
-  test("a release commit runs the gated jobs", () => {
+  test("a release commit publishes passed=false", () => {
     const { release, merge } = repoShas();
     const run = runEntry("release", { sha: release, before: merge, plan: passingPlan(release) });
     expectVerdict(run, false);
     expect(run.summary).toContain("package.json version changed");
   });
 
-  test("a before that is not the first parent runs the gated jobs", () => {
+  test("a before that is not the first parent publishes passed=false", () => {
     const { merge, side } = repoShas();
     const run = runEntry("merge", { sha: merge, before: side, plan: passingPlan(merge) });
     expectVerdict(run, false);
     expect(run.summary).toContain("is not the first parent");
   });
 
-  test("an HTTP 403 runs the gated jobs", () => {
+  test("an HTTP 403 publishes passed=false", () => {
     const { third, second } = repoShas();
     const run = runEntry("forbidden", {
       sha: third,
       before: second,
-      plan: [{ match: "/actions/workflows/test.yml/runs", status: 403, body: { message: "forbidden" } }],
+      plan: [{ match: runsUrl(third), status: 403, body: { message: "forbidden" } }],
     });
     expectVerdict(run, false);
     expect(run.summary).toContain("HTTP 403");
   });
 
-  test("a malformed JSON answer runs the gated jobs", () => {
+  test("a malformed JSON answer publishes passed=false", () => {
     const { third, second } = repoShas();
     const run = runEntry("malformed", {
       sha: third,
       before: second,
-      plan: [{ match: "/actions/workflows/test.yml/runs", text: "{\"workflow_runs\": [" }],
+      plan: [{ match: runsUrl(third), text: "{\"workflow_runs\": [" }],
     });
     expectVerdict(run, false);
     expect(run.summary).toContain("malformed JSON");
   });
 
-  test("a jobs page without total_count runs the gated jobs", () => {
+  test("a jobs page without total_count publishes passed=false", () => {
     const { third, second } = repoShas();
     const run = runEntry("no-total", {
       sha: third,
       before: second,
       plan: [
-        { match: "/actions/workflows/test.yml/runs", body: { total_count: 1, workflow_runs: [answerRun(third)] } },
-        { match: `/actions/runs/${RUN_ID}/jobs`, body: { jobs: answerJobs() } },
+        { match: runsUrl(third), body: { total_count: 1, workflow_runs: [answerRun(third)] } },
+        { match: jobsUrl(1), body: { jobs: answerJobs() } },
       ],
     });
     expectVerdict(run, false);
     expect(run.summary).toContain("no integer total_count");
   });
 
-  test("a duplicated job in place of a missing one runs the gated jobs", () => {
+  test("a runs answer without total_count publishes passed=false", () => {
+    const { third, second } = repoShas();
+    const plan = passingPlan(third);
+    plan[0] = { match: runsUrl(third), body: { workflow_runs: [answerRun(third)] } };
+    const run = runEntry("no-runs-total", { sha: third, before: second, plan });
+    expectVerdict(run, false);
+    expect(run.summary).toContain("runs answer has no integer total_count");
+  });
+
+  test("two jobs pages are both read, and must agree on total_count", () => {
+    const { third, second } = repoShas();
+    const jobs = answerJobs();
+    const total = jobs.length;
+    for (const [name, secondCount, passed, reason] of [
+      ["pages", { total_count: total }, true, "passed every manifest job"],
+      ["pages-missing", {}, false, "jobs page 2 has no integer total_count"],
+      ["pages-differ", { total_count: total + 1 }, false, `total_count changed from ${total} on page 1`],
+    ] as const) {
+      const [runs, , rerun] = passingPlan(third);
+      const plan = [
+        runs,
+        { match: jobsUrl(1), body: { total_count: total, jobs: jobs.slice(0, 40) } },
+        { match: jobsUrl(2), body: { ...secondCount, jobs: jobs.slice(40) } },
+        rerun,
+      ];
+      const run = runEntry(name, { sha: third, before: second, plan });
+      expectVerdict(run, passed);
+      expect(run.summary).toContain(reason);
+    }
+  }, 30_000);
+
+  test("a duplicated job in place of a missing one publishes passed=false", () => {
     const { third, second } = repoShas();
     const jobs = answerJobs();
     const missing = jobs.findIndex((job) => job.name === "MCP client wiring");
@@ -1034,7 +1117,7 @@ describe("queue-verdict entry point in a real repository", () => {
     expect(run.summary).toContain("manifest job mcp-client-wiring has 0 of 1 jobs");
   });
 
-  test("an attempt that changed between the two reads runs the gated jobs", () => {
+  test("an attempt that changed between the two reads publishes passed=false", () => {
     const { third, second } = repoShas();
     const plan = passingPlan(third);
     plan[2] = {
@@ -1053,7 +1136,7 @@ describe("queue-verdict entry point in a real repository", () => {
     expect(run.output).toBe("");
     expect(run.summary).toContain("passed=true");
     expect(run.summary).toContain("no verdict was published");
-    expect(run.summary).toContain("the gated jobs run");
+    expect(run.summary).toContain("so no job is skipped because of it");
     for (const text of [run.output, run.summary, run.stdout, run.stderr]) {
       expect(text.includes(TOKEN)).toBe(false);
     }

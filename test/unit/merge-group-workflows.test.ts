@@ -189,9 +189,8 @@ describe("required checks run on the merge-queue commit", () => {
       const doc = workflow(file);
       const [id] = jobNamed(doc, check);
       const ctx = eventContext("merge_group", { workflow: doc.name });
-      // queue-verdict is skipped on every non-push event by design; without its
-      // output the gated jobs' conditions are true, so none of them is skipped.
-      // A job also depends on cancellation and on its needed jobs.
+      // queue-verdict is skipped on every non-push event by design; its absent
+      // output does not skip a job that needs it.
       const skipped = needsClosure(doc, id).filter((job) => job !== "queue-verdict" && !evaluateIf(doc.jobs[job].if, ctx));
       expect(skipped).toEqual([]);
     },

@@ -49,10 +49,8 @@ const RESULT_CHECKED_JOBS = new Set(
   [...ADAPTER_RUN.matchAll(/if \[ "\$\{\{ needs\.([\w-]+)\.result \}\}" != "success" \]; then/g)].map((match) => match[1]),
 );
 const normalise = (text: string) => text.trim().replace(/\s+/g, " ");
-// The queue verdict is absent on every pull request, so this condition is true
-// there: it is not a path filter or another way to skip the gate on a PR. The
-// condition is not the only way a job is skipped either: a job also depends on
-// cancellation and on its needed jobs.
+// The queue verdict is absent on every pull request, so the comparison with
+// 'true' never skips a job there: it is not a path filter.
 const QUEUE_GATE_LEAF = "!cancelled() && needs.queue-verdict.outputs.passed != 'true'";
 const QUEUE_GATE_ADAPTER = "always() && needs.queue-verdict.outputs.passed != 'true'";
 const normaliseCondition = (value: unknown) => normalise(String(value).replace(/^\s*\$\{\{(.*)\}\}\s*$/s, "$1"));

@@ -12,10 +12,8 @@ name: CI
 # also completes into that trigger; the guard's `event == 'push'` skips it.
 #
 # A push to main may skip the queue-gated test jobs when a merge-queue run of
-# the same commit already passed them (see `queue-verdict`); one verified queue
-# run is enough, even when another run's jobs could not be read. A release
-# commit, one that changes package.json's version, runs everything, so the
-# tagger keeps the evidence it has today.
+# the same commit already passed them (see `queue-verdict`). A commit that
+# changes package.json's version never gets that skip.
 
 # Explicit least privilege: an absent top-level block inherits the repository
 # default, which is not "no write". The top-level contents: read applies to
@@ -57,13 +55,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A queue-gated test is skipped only on a push to main, only when one
-  # completed merge_group run on exactly this commit succeeded with every job
-  # and leg in .github/queue-gated-jobs.json; a run whose jobs could not be
-  # read does not cancel a verified one. Everything else runs the tests.
-  # !cancelled(), not success(): GitHub skips every job whose needed job was
-  # skipped, and this job is skipped on every PR, so success() would turn the
-  # tests off on PRs with no red mark.
+  # The verdict is true only on a push to main, when one completed merge_group
+  # run on this commit succeeded and has, for each entry in
+  # .github/queue-gated-jobs.json, the declared number of successful jobs with
+  # distinct names. Without a true verdict the gated jobs' other conditions
+  # decide, as before. Those use !cancelled() or always(), not success(): by
+  # default GitHub skips a job whose needed job was skipped, and this job is
+  # skipped on every PR.
   queue-verdict:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -88,7 +86,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
   # Caches written by a merge_group run cannot be read by PR runs, so main
-  # still fills the three caches PR jobs read: the bun install cache, the
+  # still fills these three Linux caches: the bun install cache, the
   # node_modules cache and the Playwright browser cache.
   push-caches:
     needs: queue-verdict
@@ -243,10 +241,9 @@ jobs:
         # Active LTS 2026-10). Node 25 was Current-only and reached EOL 2026-06-01
         # when 26 superseded it — deliberately excluded, it's already dead upstream.
         #
-        # flair#2540 — a PR push exercises the primary Node (22) only; the full
-        # 22/24/26 matrix runs on a merge-queue (merge_group) run, on
-        # workflow_dispatch and on a push to main that queue-verdict does not
-        # let skip this job. The queue run is the last
+        # flair#2540 — on a pull request this job uses the primary Node (22)
+        # only; on every other event it uses the full 22/24/26 list. The queue
+        # run is the last
         # check before main moves, so a Node 24/26-only failure stops the merge
         # instead of turning main red. The automatic release path checks main
         # CI before tagging. The required "Unit Tests" context is the
@@ -1442,10 +1439,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # flair#2554 — a non-release PR push exercises the primary Node (22)
-        # only; the full 22/24/26 matrix runs on a merge-queue (merge_group)
-        # run, on a release (`release/v*`) PR and on a push to main that
-        # queue-verdict does not let skip this job.
+        # flair#2554 — on a non-release pull request this job uses the primary
+        # Node (22) only; on a release (`release/v*`) PR and on every other event
+        # it uses the full 22/24/26 list.
         # The "Install-from-tarball smoke" context is re-emitted by
         # pack-smoke-gate, so per-leg names can change without touching it.
         node-version: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/v') && fromJSON('["22"]') || fromJSON('["22", "24", "26"]') }}
@@ -2195,10 +2191,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # flair#2554 — a non-release PR push exercises the primary Node (22)
-        # only; the full 22/24/26 matrix runs on a merge-queue (merge_group)
-        # run, on a release (`release/v*`) PR and on a push to main that
-        # queue-verdict does not let skip this job.
+        # flair#2554 — on a non-release pull request this job uses the primary
+        # Node (22) only; on a release (`release/v*`) PR and on every other event
+        # it uses the full 22/24/26 list.
         # The required "Type Check" context is re-emitted by typecheck-gate,
         # so per-leg names can change without touching it.
         node-version: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/v') && fromJSON('["22"]') || fromJSON('["22", "24", "26"]') }}

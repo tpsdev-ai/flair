@@ -1,11 +1,10 @@
 // Queue verdict for a push to main: may this run skip the queue-gated jobs?
 //
 // passed=true only when a completed merge_group run of this workflow on the
-// exact commit succeeded, and every job named in .github/queue-gated-jobs.json
-// reached its leg count with conclusion success in that run. One verified
-// queue run is enough, even when another run's jobs could not be read.
-// Everything else (an unreadable answer, an HTTP error, a skipped job, a
-// version change) returns passed=false, so the tests run.
+// exact commit succeeded and has, for each entry in
+// .github/queue-gated-jobs.json, the declared number of successful jobs with
+// distinct names. One verified queue run is enough, even when another run's
+// jobs could not be read. Otherwise the answer is passed=false.
 //
 // decide() is pure; the functions below it are the thin fetch layer that the
 // workflow calls. No npm dependencies: the script runs git for the
@@ -30,11 +29,11 @@ function normalizePath(path) {
   return at === -1 ? path : path.slice(0, at);
 }
 
-// A manifest value is a display name. A matrix job's display name carries the
-// matrix values after a fixed prefix; the manifest stores that prefix and it
-// ends with a space ("Unit Tests (node "). A value that does not end with a
-// space is matched exactly, so the summary gate "Unit Tests" never absorbs
-// the "Unit Tests (node …)" legs.
+// An entry's name is a display name or, for a matrix job, the fixed prefix of
+// its display names, which ends with a space ("Unit Tests (node "). A name that
+// does not end with a space is matched exactly, so the summary gate "Unit Tests"
+// does not match the "Unit Tests (node …)" jobs. The matrix values themselves
+// are not checked, only the number of distinct names.
 export function manifestNameMatches(jobName, manifestName) {
   if (typeof jobName !== "string" || typeof manifestName !== "string") return false;
   if (jobName === manifestName) return true;
@@ -177,9 +176,8 @@ export function decide(input) {
   const problem = manifestProblem(manifest);
   if (problem) return fail(problem);
 
-  // The release rule uses the tagger's comparison: the pushed commit's first
-  // parent. Anything else (an empty before, a force push, a merge commit) is
-  // not the linear step the tagger measures, so the tests run.
+  // The release rule uses the tagger's comparison: package.json's version at the
+  // pushed commit and at its first parent. event.before must be that parent.
   if (!firstParent || firstParent.ok !== true || typeof firstParent.sha !== "string") {
     return fail(`cannot read the first parent of ${sha.slice(0, 8)}: ${firstParent?.reason ?? "unknown"}`);
   }
@@ -442,7 +440,7 @@ function writeSummary(text) {
   try {
     appendFileSync(path, `${text}\n`);
   } catch {
-    // The verdict is already in GITHUB_OUTPUT; a summary write is best effort.
+    // A summary write is best effort; it does not change the verdict.
   }
 }
 
@@ -453,12 +451,12 @@ async function cli() {
   } catch (error) {
     result = fail(`unexpected error: ${error?.message ?? "unknown error"}`);
   }
-  // An output write failure leaves `passed` empty, so the gated jobs run; the
-  // summary must say so, or the log reads as if a verdict was published.
+  // A failed output write leaves `passed` empty, which no job reads as true. The
+  // summary says so, or the log reads as if a verdict was published.
   const published = writeOutput("passed", result.passed ? "true" : "false");
   const notice = published
     ? ""
-    : " no verdict was published (GITHUB_OUTPUT write failed), so the gated jobs run.";
+    : " no verdict was published (GITHUB_OUTPUT write failed), so no job is skipped because of it.";
   writeSummary(`queue-verdict: passed=${result.passed} run=${result.runId ?? "none"} - ${result.reason}${notice}`);
   process.exitCode = 0;
 }

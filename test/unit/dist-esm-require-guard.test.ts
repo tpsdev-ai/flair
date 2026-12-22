@@ -220,8 +220,8 @@ describe("install-weight — docs-only workflow contract", () => {
   const workflow = loadYaml(TEST_YML) as { jobs: Record<string, Job> };
   const manifest = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { files: string[] };
   const job = workflow.jobs["install-weight"];
-  // True on every PR, where the queue verdict is absent: not a docs-only skip.
-  // A job also depends on cancellation and on its needed jobs.
+  // The queue verdict is absent on every PR, so the comparison with 'true' is
+  // not a docs-only skip.
   const QUEUE_LEAF = "${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}";
 
   test("docs-only PRs do not skip install-weight", () => {
