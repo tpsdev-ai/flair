@@ -50,7 +50,9 @@ const RESULT_CHECKED_JOBS = new Set(
 );
 const normalise = (text: string) => text.trim().replace(/\s+/g, " ");
 // The queue verdict is absent on every pull request, so this condition is true
-// there: it is not a path filter or another way to skip the gate on a PR.
+// there: it is not a path filter or another way to skip the gate on a PR. The
+// condition is not the only way a job is skipped either: a job also depends on
+// cancellation and on its needed jobs.
 const QUEUE_GATE_LEAF = "!cancelled() && needs.queue-verdict.outputs.passed != 'true'";
 const QUEUE_GATE_ADAPTER = "always() && needs.queue-verdict.outputs.passed != 'true'";
 const normaliseCondition = (value: unknown) => normalise(String(value).replace(/^\s*\$\{\{(.*)\}\}\s*$/s, "$1"));
@@ -156,7 +158,9 @@ export function checkCoverageGate(docs: WorkflowDoc[], gate: Gate): void {
       throw new Error(`"${gate.step}" must run exactly "${gate.command}"`);
     }
     if ("if" in job && normaliseCondition(job.if) !== QUEUE_GATE_LEAF) {
-      throw new Error(`the job "${id}" holding "${gate.step}" has if; it must be absent`);
+      throw new Error(
+        `the job "${id}" holding "${gate.step}" has if; it must be absent, or exactly ${QUEUE_GATE_LEAF}, the queue verdict's one allowed condition`,
+      );
     }
     if ("continue-on-error" in job) throw new Error(`the job "${id}" holding "${gate.step}" has continue-on-error; it must be absent`);
     if ("shell" in job) throw new Error(`the job "${id}" holding "${gate.step}" has shell; it must run under the default shell`);

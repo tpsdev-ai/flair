@@ -84,7 +84,7 @@ describe("workflow coverage-gate checker — fixtures", () => {
     jobs["test-unit"].if =
       "${{ !cancelled() && !startsWith(github.head_ref, 'release/') && needs.queue-verdict.outputs.passed != 'true' }}";
     expect(() => checkCoverageGate(docs, GATE)).toThrow(
-      'the job "test-unit" holding "Verify root unit shard coverage" has if; it must be absent',
+      'the job "test-unit" holding "Verify root unit shard coverage" has if; it must be absent, or exactly !cancelled() && needs.queue-verdict.outputs.passed != \'true\', the queue verdict\'s one allowed condition',
     );
   });
 

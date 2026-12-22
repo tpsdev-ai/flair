@@ -1,4 +1,6 @@
 export interface QueueJob {
+  id?: number;
+  run_id?: number;
   name?: string;
   conclusion?: string | null;
 }
@@ -12,11 +14,31 @@ export interface QueueRun {
   head_branch?: string;
   status?: string;
   conclusion?: string | null;
+  run_attempt?: number;
 }
 
 export interface VersionRead {
   ok: boolean;
   version?: string;
+  reason?: string;
+}
+
+export interface FirstParentRead {
+  ok: boolean;
+  sha?: string;
+  reason?: string;
+}
+
+export interface ManifestEntry {
+  name: string;
+  legs: number;
+}
+
+export interface RunRead {
+  ok: boolean;
+  run_attempt?: number;
+  status?: string;
+  conclusion?: string | null;
   reason?: string;
 }
 
@@ -26,11 +48,15 @@ export interface QueueVerdictInput {
   sha?: string;
   before?: string;
   repository?: string;
-  manifest: Record<string, string>;
+  manifest: Record<string, ManifestEntry>;
   version: { sha: VersionRead; before: VersionRead };
-  runs: { ok: boolean; runs?: QueueRun[]; reason?: string };
+  runs: { ok: boolean; runs?: QueueRun[]; totalCount?: number; reason?: string };
   runsTotalCount?: number;
-  jobs: Record<string, { ok: boolean; jobs?: QueueJob[]; totalCount?: number; reason?: string }>;
+  jobs: Record<
+    string,
+    { ok: boolean; jobs?: QueueJob[]; totalCount?: number; rerun?: RunRead; reason?: string }
+  >;
+  firstParent?: FirstParentRead;
 }
 
 export interface QueueVerdict {

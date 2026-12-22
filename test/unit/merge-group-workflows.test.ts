@@ -191,6 +191,7 @@ describe("required checks run on the merge-queue commit", () => {
       const ctx = eventContext("merge_group", { workflow: doc.name });
       // queue-verdict is skipped on every non-push event by design; without its
       // output the gated jobs' conditions are true, so none of them is skipped.
+      // A job also depends on cancellation and on its needed jobs.
       const skipped = needsClosure(doc, id).filter((job) => job !== "queue-verdict" && !evaluateIf(doc.jobs[job].if, ctx));
       expect(skipped).toEqual([]);
     },
@@ -227,18 +228,16 @@ describe("required checks run on the merge-queue commit", () => {
 
 describe("Node matrices and their aggregate gates on merge_group", () => {
   const FULL = ["22", "24", "26"];
+  // The matrix is a literal list, so a merge-queue run and a push run expand the
+  // same legs; queue-verdict's manifest pins that leg count.
   test.each([
-    ["test-unit", "Unit Tests", ["22"]],
-    ["typecheck", "Type Check", FULL],
-    ["pack-smoke", "Install-from-tarball smoke", FULL],
-  ])("%s runs the full 22/24/26 matrix on merge_group, as on push, and %s gates on it", (id, gateName, releasePr) => {
+    ["test-unit", "Unit Tests"],
+    ["typecheck", "Type Check"],
+    ["pack-smoke", "Install-from-tarball smoke"],
+  ])("%s runs the literal 22/24/26 matrix on every event, and %s gates on it", (id, gateName) => {
     const doc = workflow("test.yml");
     const matrix = doc.jobs[id].strategy?.matrix ?? {};
-    expect(evaluateValue(matrix["node-version"], eventContext("merge_group"))).toEqual(FULL);
-    expect(evaluateValue(matrix["node-version"], eventContext("push"))).toEqual(FULL);
-    expect(evaluateValue(matrix["node-version"], eventContext("workflow_dispatch"))).toEqual(FULL);
-    expect(evaluateValue(matrix["node-version"], eventContext("pull_request"))).toEqual(["22"]);
-    expect(evaluateValue(matrix["node-version"], eventContext("pull_request", { headRef: "release/v0.64.0" }))).toEqual(releasePr);
+    expect(matrix["node-version"]).toEqual(FULL);
     const [, gate] = jobNamed(doc, gateName);
     expect(needsOf(gate)).toContain(id);
     expect(evaluateIf(gate.if, eventContext("merge_group"))).toBe(true);

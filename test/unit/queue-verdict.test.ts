@@ -1,8 +1,11 @@
 // The queue verdict's decide() table, plus the workflow wiring it depends on.
 
-import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { load as loadYaml } from "js-yaml";
 import { decide, manifestNameMatches, WORKFLOW_PATH, type QueueRun, type QueueVerdictInput } from "../../scripts/ci/queue-verdict.mjs";
 
@@ -11,6 +14,7 @@ const SHA = "6d3c26ba9243e1bdb446fd3165424be8efb6ae07";
 const BEFORE = "b9ed577515717c8354c256acb566e059157b50ee";
 const OTHER_SHA = "6d3c26ba00000000000000000000000000000000";
 const REPO = "owner-a/repo-a";
+const RUN_ID = 50946927811;
 
 // The shape below is a real successful merge_group answer: the same display
 // names, count and conclusions, with the repository and queue branch renamed.
@@ -64,7 +68,7 @@ const REAL_JOBS: Array<[string, string]> = [
 ];
 
 const RUN: QueueRun = {
-  id: 50946927811,
+  id: RUN_ID,
   event: "merge_group",
   head_sha: SHA,
   path: WORKFLOW_PATH,
@@ -72,10 +76,21 @@ const RUN: QueueRun = {
   head_branch: "gh-readonly-queue/main/pr-a-0123456789ab",
   status: "completed",
   conclusion: "success",
+  run_attempt: 1,
 };
 
 function realJobs() {
-  return REAL_JOBS.map(([name, conclusion]) => ({ name, conclusion, status: "completed" }));
+  return REAL_JOBS.map(([name, conclusion], index) => ({
+    id: 900_000 + index,
+    run_id: RUN_ID,
+    name,
+    conclusion,
+    status: "completed",
+  }));
+}
+
+function rerunOf(run: QueueRun) {
+  return { ok: true, run_attempt: run.run_attempt, status: run.status, conclusion: run.conclusion };
 }
 
 function baseInput(): QueueVerdictInput {
@@ -91,7 +106,15 @@ function baseInput(): QueueVerdictInput {
     version: { sha: { ok: true, version: "1.2.3" }, before: { ok: true, version: "1.2.3" } },
     runs: { ok: true, runs: [{ ...RUN }] },
     runsTotalCount: 1,
-    jobs: { [String(RUN.id)]: { ok: true, jobs, totalCount: jobs.length } },
+    jobs: {
+      [String(RUN.id)]: {
+        ok: true,
+        jobs,
+        totalCount: jobs.length,
+        rerun: rerunOf(RUN),
+      },
+    },
+    firstParent: { ok: true, sha: BEFORE },
   };
 }
 
@@ -211,7 +234,7 @@ describe("queue-verdict decide()", () => {
     data.totalCount = data.jobs.length;
     const result = refused(input);
     expect(result.passed).toBe(false);
-    expect(result.reason).toContain("manifest job mcp-client-wiring did not run");
+    expect(result.reason).toContain("manifest job mcp-client-wiring has 0 of 1 jobs");
   });
 
   test("refuses a manifest job the queue skipped", () => {
@@ -239,6 +262,161 @@ describe("queue-verdict decide()", () => {
     const result = refused(input);
     expect(result.passed).toBe(false);
     expect(result.reason).toContain("collected 46 of 47 jobs");
+  });
+
+  test("refuses a jobs answer with no integer total_count", () => {
+    const input = baseInput();
+    delete input.jobs[String(RUN.id)].totalCount;
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("has no integer total_count");
+  });
+
+  test("refuses a run that is still in progress even when it reports success", () => {
+    const input = baseInput();
+    input.runs.runs![0] = { ...RUN, status: "in_progress", conclusion: "success" };
+    expect(refused(input).passed).toBe(false);
+  });
+
+  test("refuses when the runs answer's total_count exceeds the 100-run page", () => {
+    const input = baseInput();
+    input.runs = { ok: true, runs: Array.from({ length: 100 }, (_, i) => ({ ...RUN, id: 1000 + i })) };
+    input.runsTotalCount = 101;
+    expect(refused(input).passed).toBe(false);
+  });
+
+  test("refuses a job whose run_id is another run", () => {
+    const input = baseInput();
+    const job = input.jobs[String(RUN.id)].jobs?.[0];
+    if (!job) throw new Error("fixture drift: no jobs");
+    job.run_id = RUN_ID + 1;
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("reports run");
+  });
+
+  test("refuses a job with no numeric id", () => {
+    const input = baseInput();
+    const job = input.jobs[String(RUN.id)].jobs?.[0];
+    if (!job) throw new Error("fixture drift: no jobs");
+    job.id = undefined;
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("has no numeric id");
+  });
+
+  test("refuses a duplicated job id", () => {
+    const input = baseInput();
+    const list = input.jobs[String(RUN.id)].jobs ?? [];
+    const first = list[0];
+    const second = list[1];
+    if (!first || !second) throw new Error("fixture drift: fewer than two jobs");
+    second.id = first.id;
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("appears twice");
+  });
+
+  test("refuses when the run's attempt changed between the two reads", () => {
+    const input = baseInput();
+    input.jobs[String(RUN.id)].rerun = { ok: true, run_attempt: 2, status: "in_progress", conclusion: null };
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("changed between the two reads");
+  });
+
+  test("refuses when the run cannot be re-read", () => {
+    const input = baseInput();
+    input.jobs[String(RUN.id)].rerun = { ok: false, reason: "HTTP 403 from GitHub API" };
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("could not be re-read");
+  });
+
+  test("refuses a manifest that is an array, empty or wrongly shaped", () => {
+    for (const manifest of [
+      [{ name: "MCP client wiring", legs: 1 }],
+      {},
+      { "mcp-client-wiring": "MCP client wiring" },
+      { "mcp-client-wiring": { name: "MCP client wiring" } },
+      { "mcp-client-wiring": { name: "", legs: 1 } },
+      { "mcp-client-wiring": { name: "MCP client wiring", legs: 0 } },
+    ]) {
+      const input = baseInput();
+      input.manifest = manifest as never;
+      expect(refused(input).passed).toBe(false);
+    }
+  });
+
+  test("refuses a summary job missing while its matrix legs are all there", () => {
+    const input = baseInput();
+    const data = input.jobs[String(RUN.id)];
+    data.jobs = (data.jobs ?? []).filter((job) => job.name !== "Unit Tests");
+    data.totalCount = data.jobs.length;
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("manifest job test-unit-gate has 0 of 1 jobs");
+  });
+
+  test("refuses a matrix job with one leg missing", () => {
+    const input = baseInput();
+    const data = input.jobs[String(RUN.id)];
+    data.jobs = (data.jobs ?? []).filter((job) => job.name !== "Unit Tests (node 24, shard 2)");
+    data.totalCount = data.jobs.length;
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("manifest job test-unit has 8 of 9 jobs");
+  });
+
+  test("refuses an event that is not a push", () => {
+    const input = baseInput();
+    input.event = "pull_request";
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("is not push");
+  });
+
+  test("refuses a ref that is not refs/heads/main", () => {
+    const input = baseInput();
+    input.ref = "refs/heads/release/v1.2.3";
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("is not refs/heads/main");
+  });
+
+  test("refuses when package.json is unreadable at the pushed sha", () => {
+    const input = baseInput();
+    input.version = {
+      sha: { ok: false, reason: "git show exited 128" },
+      before: { ok: true, version: "1.2.3" },
+    };
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("cannot read package.json");
+  });
+
+  test("refuses a before that is not a full 40-character commit", () => {
+    const input = baseInput();
+    input.before = BEFORE.slice(0, 12);
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("is not a full 40-character commit");
+  });
+
+  test("refuses a before that is not the pushed commit's first parent", () => {
+    const input = baseInput();
+    input.firstParent = { ok: true, sha: OTHER_SHA };
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("is not the first parent");
+  });
+
+  test("refuses when the first parent cannot be read", () => {
+    const input = baseInput();
+    input.firstParent = { ok: false, reason: "git rev-parse exited 128" };
+    const result = refused(input);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain("cannot read the first parent");
   });
 
   test("refuses when package.json's version changed", () => {
@@ -363,17 +541,44 @@ describe("queue-gated jobs in test.yml", () => {
   });
 
   test("manifest names match the workflow's display names", () => {
-    for (const [id, name] of Object.entries(manifest) as Array<[string, string]>) {
+    for (const [id, entry] of Object.entries(manifest) as Array<[string, { name: string; legs: number }]>) {
       const display = String(jobs[id].name);
       if (display.includes("${{")) {
-        expect([id, name]).toEqual([id, display.slice(0, display.indexOf("${{"))]);
+        expect([id, entry.name]).toEqual([id, display.slice(0, display.indexOf("${{"))]);
         for (const other of Object.keys(jobs)) {
           if (other === id) continue;
-          expect([id, other, String(jobs[other].name).startsWith(name)]).toEqual([id, other, false]);
+          expect([id, other, String(jobs[other].name).startsWith(entry.name)]).toEqual([id, other, false]);
         }
       } else {
-        expect([id, name]).toEqual([id, display]);
+        expect([id, entry.name]).toEqual([id, display]);
       }
+    }
+  });
+
+  // A job's matrix and its manifest leg count must be one number: the queue run
+  // and the push run expand the same literal matrix, so the verdict can require
+  // every leg.
+  test("each manifest leg count is the job's literal matrix size", () => {
+    for (const [id, entry] of Object.entries(manifest) as Array<[string, { name: string; legs: number }]>) {
+      const matrix = jobs[id].strategy?.matrix as Record<string, unknown> | undefined;
+      let size = 1;
+      if (matrix !== undefined) {
+        const axes = Object.entries(matrix).filter(
+          ([axis]) => !axis.startsWith("include") && !axis.startsWith("exclude"),
+        );
+        size = axes.reduce((total, [axis, values]) => {
+          expect([id, axis, Array.isArray(values)]).toEqual([id, axis, true]);
+          return total * (values as unknown[]).length;
+        }, 1);
+      }
+      expect([id, entry.legs]).toEqual([id, size]);
+    }
+  });
+
+  test("no gated job's matrix varies with a github expression", () => {
+    for (const id of GATED) {
+      const text = JSON.stringify(jobs[id].strategy?.matrix ?? null);
+      expect([id, text.includes("github.")]).toEqual([id, false]);
     }
   });
 
@@ -405,6 +610,415 @@ describe("queue-gated jobs in test.yml", () => {
       const used = step(source, name);
       expect([name, filled?.with?.key]).toEqual([name, used?.with?.key]);
       expect([name, filled?.with?.path]).toEqual([name, used?.with?.path]);
+    }
+  });
+
+  test("push-caches' steps are these exact steps", () => {
+    const table: Array<Record<string, unknown>> = (
+      (jobs["push-caches"].steps ?? []) as Array<Record<string, any>>
+    ).map((entry) => ({
+      name: entry.name,
+      id: entry.id,
+      uses: entry.uses,
+      "bun-version": entry.with?.["bun-version"],
+      "node-version": entry.with?.["node-version"],
+      path: entry.with?.path,
+      key: entry.with?.key,
+      "restore-keys": entry.with?.["restore-keys"],
+      if: entry.if,
+      run: entry.run,
+    }));
+    const expected: Array<Record<string, unknown>> = [
+      {
+        name: undefined,
+        id: undefined,
+        uses: "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+      },
+      {
+        name: undefined,
+        id: undefined,
+        uses: "oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76",
+        "bun-version": "1.4.5",
+      },
+      {
+        name: undefined,
+        id: undefined,
+        uses: "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "node-version": "22",
+      },
+      {
+        name: "Cache bun install",
+        id: "cache-bun",
+        uses: "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
+        path: "~/.bun/install/cache",
+        key: "bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}",
+        "restore-keys": "bun-cache-${{ runner.os }}-\n",
+      },
+      {
+        name: "Cache node_modules",
+        id: "cache-node-modules",
+        uses: "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
+        path: "node_modules\npackages/*/node_modules\n",
+        key: "node-modules-${{ runner.os }}-${{ hashFiles('bun.lock') }}",
+        "restore-keys": "node-modules-${{ runner.os }}-\n",
+      },
+      {
+        name: "Resolve Playwright version (browser cache key)",
+        id: "playwright-version",
+        run:
+          "VER=$(node -p \"require('./package.json').devDependencies['@playwright/test']\")\n" +
+          'case "$VER" in\n' +
+          "  [0-9]*) : ;;\n" +
+          "  *) echo \"::error::@playwright/test is '$VER' in package.json — not an exact version pin\"; exit 1 ;;\n" +
+          "esac\n" +
+          'echo "version=$VER" >> "$GITHUB_OUTPUT"\n',
+      },
+      {
+        name: "Cache Playwright browsers",
+        id: "cache-playwright",
+        uses: "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
+        path: "~/.cache/ms-playwright",
+        key: "playwright-browsers-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}",
+      },
+      {
+        name: "Fill bun and node_modules caches on a miss",
+        if: "steps.cache-bun.outputs.cache-hit != 'true' || steps.cache-node-modules.outputs.cache-hit != 'true'",
+        run: "bun install --frozen-lockfile",
+      },
+      {
+        name: "Fill the Playwright browser cache on a miss",
+        if: "steps.cache-playwright.outputs.cache-hit != 'true'",
+        run: "bunx playwright install chromium",
+      },
+    ];
+    expect(table).toEqual(expected);
+  });
+});
+
+// The jobs the queue verdict never gates keep their own conditions: a job
+// skips itself on the events it is not for, and the gate's condition is the
+// only reason a gated job can be skipped on a push to main.
+const NOT_GATED: Record<string, { if?: string; needs?: unknown }> = {
+  audit: {},
+  "sast-semgrep": {},
+  "sast-codeql": {},
+  doclint: {},
+  "docs-freshness": {},
+  "launchd-adopt-upgrade-darwin": {
+    if: "${{ always() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.launchd-lane-changes.outputs.run == 'true') }}",
+    needs: ["launchd-lane-changes"],
+  },
+  "first-publish-preflight": { if: "startsWith(github.head_ref, 'release/v')" },
+  "launchd-lane-changes": { if: "github.event_name == 'pull_request'" },
+  "queue-verdict": { if: "github.event_name == 'push' && github.ref == 'refs/heads/main'" },
+  "push-caches": { if: "needs.queue-verdict.outputs.passed == 'true'", needs: "queue-verdict" },
+};
+
+describe("test.yml wiring outside the gated group", () => {
+  const workflow = loadYaml(readFileSync(join(ROOT, ".github/workflows/test.yml"), "utf8")) as {
+    on: Record<string, unknown>;
+    jobs: Record<string, Record<string, any>>;
+  };
+  const jobs = workflow.jobs;
+
+  test("the triggers still include pull_request, push to main, merge_group and workflow_dispatch", () => {
+    expect(workflow.on.push).toEqual({ branches: ["main"] });
+    expect(workflow.on.pull_request).toEqual({ branches: ["main"] });
+    expect(workflow.on.merge_group).toEqual({ types: ["checks_requested"] });
+    expect(Object.keys(workflow.on.workflow_dispatch as object)).toEqual(["inputs"]);
+  });
+
+  test("the queue-verdict step is this command, id and token line", () => {
+    const verdict = (jobs["queue-verdict"].steps ?? []).find(
+      (entry: Record<string, unknown>) => entry.id === "verdict",
+    );
+    expect(verdict).toEqual({
+      name: "Decide whether the queue already passed this commit",
+      id: "verdict",
+      run: "node scripts/ci/queue-verdict.mjs",
+      env: { GITHUB_TOKEN: "${{ github.token }}" },
+    });
+  });
+
+  test("every job outside the gated group carries exactly this if and needs", () => {
+    const outside = Object.keys(jobs).filter((id) => !GATED.includes(id)).sort();
+    expect(outside).toEqual(Object.keys(NOT_GATED).sort());
+    for (const [id, expected] of Object.entries(NOT_GATED)) {
+      expect([id, jobs[id].if]).toEqual([id, expected.if]);
+      expect([id, jobs[id].needs]).toEqual([id, expected.needs]);
+    }
+  });
+});
+
+// The entry point, run by node in a real git repository: only fetch is
+// replaced, through a preload module. Everything else (git, the manifest, the
+// event file, the output files) is the script's own code.
+const TOKEN = "ghs_0000000000_fixture_token";
+const SCRATCH = mkdtempSync(join(tmpdir(), "queue-verdict-"));
+const REPO_DIR = join(SCRATCH, "repo");
+const PRELOAD = join(SCRATCH, "preload.mjs");
+
+afterAll(() => {
+  rmSync(SCRATCH, { recursive: true, force: true });
+});
+
+function gitIn(cwd: string, ...args: string[]): string {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 30_000 });
+  if (result.status !== 0) {
+    throw new Error(`git ${args.join(" ")} exited ${String(result.status)}: ${result.stderr}`);
+  }
+  return result.stdout.trim();
+}
+
+function readText(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+let prepared: Record<string, string> | null = null;
+
+function repoShas(): Record<string, string> {
+  if (prepared) return prepared;
+  mkdirSync(join(REPO_DIR, ".github"), { recursive: true });
+  gitIn(SCRATCH, "init", "-q", "-b", "main", REPO_DIR);
+  gitIn(REPO_DIR, "config", "user.name", "fixture");
+  gitIn(REPO_DIR, "config", "user.email", "fixture@example.invalid");
+  gitIn(REPO_DIR, "config", "commit.gpgsign", "false");
+  writeFileSync(join(REPO_DIR, "package.json"), `${JSON.stringify({ name: "fixture", version: "1.2.3" }, null, 2)}\n`);
+  writeFileSync(join(REPO_DIR, "a.txt"), "a\n");
+  writeFileSync(
+    join(REPO_DIR, ".github", "queue-gated-jobs.json"),
+    readFileSync(join(ROOT, ".github", "queue-gated-jobs.json"), "utf8"),
+  );
+  const commit = (message: string): string => {
+    gitIn(REPO_DIR, "add", "-A");
+    gitIn(REPO_DIR, "commit", "-q", "-m", message);
+    return gitIn(REPO_DIR, "rev-parse", "HEAD");
+  };
+  const base = commit("base");
+  writeFileSync(join(REPO_DIR, "b.txt"), "b\n");
+  const second = commit("second");
+  writeFileSync(join(REPO_DIR, "c.txt"), "c\n");
+  const third = commit("third");
+  gitIn(REPO_DIR, "checkout", "-q", "-b", "side");
+  writeFileSync(join(REPO_DIR, "a.txt"), "a\nside\n");
+  const side = commit("side");
+  gitIn(REPO_DIR, "checkout", "-q", "main");
+  gitIn(REPO_DIR, "merge", "-q", "--no-ff", "-m", "merge side", "side");
+  const merge = gitIn(REPO_DIR, "rev-parse", "HEAD");
+  writeFileSync(join(REPO_DIR, "package.json"), `${JSON.stringify({ name: "fixture", version: "1.2.4" }, null, 2)}\n`);
+  const release = commit("release 1.2.4");
+  prepared = { base, second, third, side, merge, release };
+  return prepared;
+}
+
+writeFileSync(
+  PRELOAD,
+  `import { readFileSync } from "node:fs";
+const plan = JSON.parse(readFileSync(process.env.QUEUE_VERDICT_PLAN, "utf8"));
+globalThis.fetch = async (input) => {
+  const url = String(input);
+  const entry = plan.find((candidate) => url.includes(candidate.match));
+  if (!entry) throw new Error("fixture: no planned answer for " + url);
+  if (entry.text !== undefined) return new Response(entry.text, { status: entry.status ?? 200 });
+  return new Response(JSON.stringify(entry.body), { status: entry.status ?? 200 });
+};
+`,
+);
+
+function answerRun(sha: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: RUN_ID,
+    event: "merge_group",
+    head_sha: sha,
+    path: ".github/workflows/test.yml",
+    repository: { full_name: REPO },
+    head_branch: "gh-readonly-queue/main/pr-a-0123456789ab",
+    status: "completed",
+    conclusion: "success",
+    run_attempt: 1,
+    ...overrides,
+  };
+}
+
+function answerJobs(): Array<Record<string, unknown>> {
+  return REAL_JOBS.map(([name, conclusion], index) => ({
+    id: 900_000 + index,
+    run_id: RUN_ID,
+    name,
+    conclusion,
+    status: "completed",
+  }));
+}
+
+function passingPlan(sha: string, jobs = answerJobs()): unknown[] {
+  return [
+    {
+      match: "/actions/workflows/test.yml/runs",
+      body: { total_count: 1, workflow_runs: [answerRun(sha)] },
+    },
+    { match: `/actions/runs/${RUN_ID}/jobs`, body: { total_count: jobs.length, jobs } },
+    {
+      match: `/actions/runs/${RUN_ID}`,
+      body: { id: RUN_ID, run_attempt: 1, status: "completed", conclusion: "success" },
+    },
+  ];
+}
+
+interface EntryRun {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  output: string;
+  summary: string;
+}
+
+function runEntry(
+  caseName: string,
+  options: { sha: string; before: string; plan: unknown[]; output?: string | null; eventName?: string },
+): EntryRun {
+  const dir = join(SCRATCH, caseName);
+  mkdirSync(dir, { recursive: true });
+  const planPath = join(dir, "plan.json");
+  const eventPath = join(dir, "event.json");
+  const outputPath = options.output === null ? join(dir, "missing", "output.txt") : join(dir, "output.txt");
+  const summaryPath = join(dir, "summary.md");
+  writeFileSync(planPath, JSON.stringify(options.plan));
+  writeFileSync(eventPath, JSON.stringify({ before: options.before, after: options.sha }));
+  if (options.output !== null) writeFileSync(outputPath, "");
+  writeFileSync(summaryPath, "");
+  const result = spawnSync("node", [join(ROOT, "scripts", "ci", "queue-verdict.mjs")], {
+    cwd: REPO_DIR,
+    encoding: "utf8",
+    timeout: 60_000,
+    env: {
+      ...process.env,
+      GITHUB_EVENT_NAME: options.eventName ?? "push",
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_SHA: options.sha,
+      GITHUB_REPOSITORY: REPO,
+      GITHUB_WORKSPACE: REPO_DIR,
+      GITHUB_EVENT_PATH: eventPath,
+      GITHUB_OUTPUT: outputPath,
+      GITHUB_STEP_SUMMARY: summaryPath,
+      GITHUB_TOKEN: TOKEN,
+      QUEUE_VERDICT_PLAN: planPath,
+      NODE_OPTIONS: `--import=${pathToFileURL(PRELOAD).href}`,
+    },
+  });
+  return {
+    status: result.status,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+    output: readText(outputPath),
+    summary: readText(summaryPath),
+  };
+}
+
+function expectVerdict(run: EntryRun, passed: boolean): void {
+  expect(run.status).toBe(0);
+  expect(run.output).toContain(`passed=${passed}`);
+  expect(run.summary).toContain(`passed=${passed}`);
+  for (const text of [run.output, run.summary, run.stdout, run.stderr]) {
+    expect(text.includes(TOKEN)).toBe(false);
+  }
+}
+
+describe("queue-verdict entry point in a real repository", () => {
+  test("a verified queue run publishes passed=true", () => {
+    const { third, second } = repoShas();
+    const run = runEntry("passing", { sha: third, before: second, plan: passingPlan(third) });
+    expectVerdict(run, true);
+    expect(run.summary).toContain(`run=${RUN_ID}`);
+  });
+
+  test("a release commit runs the gated jobs", () => {
+    const { release, merge } = repoShas();
+    const run = runEntry("release", { sha: release, before: merge, plan: passingPlan(release) });
+    expectVerdict(run, false);
+    expect(run.summary).toContain("package.json version changed");
+  });
+
+  test("a before that is not the first parent runs the gated jobs", () => {
+    const { merge, side } = repoShas();
+    const run = runEntry("merge", { sha: merge, before: side, plan: passingPlan(merge) });
+    expectVerdict(run, false);
+    expect(run.summary).toContain("is not the first parent");
+  });
+
+  test("an HTTP 403 runs the gated jobs", () => {
+    const { third, second } = repoShas();
+    const run = runEntry("forbidden", {
+      sha: third,
+      before: second,
+      plan: [{ match: "/actions/workflows/test.yml/runs", status: 403, body: { message: "forbidden" } }],
+    });
+    expectVerdict(run, false);
+    expect(run.summary).toContain("HTTP 403");
+  });
+
+  test("a malformed JSON answer runs the gated jobs", () => {
+    const { third, second } = repoShas();
+    const run = runEntry("malformed", {
+      sha: third,
+      before: second,
+      plan: [{ match: "/actions/workflows/test.yml/runs", text: "{\"workflow_runs\": [" }],
+    });
+    expectVerdict(run, false);
+    expect(run.summary).toContain("malformed JSON");
+  });
+
+  test("a jobs page without total_count runs the gated jobs", () => {
+    const { third, second } = repoShas();
+    const run = runEntry("no-total", {
+      sha: third,
+      before: second,
+      plan: [
+        { match: "/actions/workflows/test.yml/runs", body: { total_count: 1, workflow_runs: [answerRun(third)] } },
+        { match: `/actions/runs/${RUN_ID}/jobs`, body: { jobs: answerJobs() } },
+      ],
+    });
+    expectVerdict(run, false);
+    expect(run.summary).toContain("no integer total_count");
+  });
+
+  test("a duplicated job in place of a missing one runs the gated jobs", () => {
+    const { third, second } = repoShas();
+    const jobs = answerJobs();
+    const missing = jobs.findIndex((job) => job.name === "MCP client wiring");
+    const filler = jobs.find((job) => job.name === "Install-weight budget");
+    if (missing === -1 || !filler) throw new Error("fixture drift: manifest names missing");
+    jobs[missing] = { ...filler, id: 999_999 };
+    const run = runEntry("duplicate", { sha: third, before: second, plan: passingPlan(third, jobs) });
+    expectVerdict(run, false);
+    expect(run.summary).toContain("manifest job mcp-client-wiring has 0 of 1 jobs");
+  });
+
+  test("an attempt that changed between the two reads runs the gated jobs", () => {
+    const { third, second } = repoShas();
+    const plan = passingPlan(third);
+    plan[2] = {
+      match: `/actions/runs/${RUN_ID}`,
+      body: { id: RUN_ID, run_attempt: 2, status: "in_progress", conclusion: null },
+    };
+    const run = runEntry("attempt", { sha: third, before: second, plan });
+    expectVerdict(run, false);
+    expect(run.summary).toContain("changed between the two reads");
+  });
+
+  test("an unwritable output file reports that no verdict was published", () => {
+    const { third, second } = repoShas();
+    const run = runEntry("unwritable", { sha: third, before: second, plan: passingPlan(third), output: null });
+    expect(run.status).toBe(0);
+    expect(run.output).toBe("");
+    expect(run.summary).toContain("passed=true");
+    expect(run.summary).toContain("no verdict was published");
+    expect(run.summary).toContain("the gated jobs run");
+    for (const text of [run.output, run.summary, run.stdout, run.stderr]) {
+      expect(text.includes(TOKEN)).toBe(false);
     }
   });
 });

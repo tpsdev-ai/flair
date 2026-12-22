@@ -1,12 +1,15 @@
 // Queue verdict for a push to main: may this run skip the queue-gated jobs?
 //
 // passed=true only when a completed merge_group run of this workflow on the
-// exact commit succeeded, and every job in .github/queue-gated-jobs.json has
-// conclusion success in that run. Every doubt (an unreadable answer, an HTTP
-// error, a skipped job, a version change) returns passed=false: the tests run.
+// exact commit succeeded, and every job named in .github/queue-gated-jobs.json
+// reached its leg count with conclusion success in that run. One verified
+// queue run is enough, even when another run's jobs could not be read.
+// Everything else (an unreadable answer, an HTTP error, a skipped job, a
+// version change) returns passed=false, so the tests run.
 //
 // decide() is pure; the functions below it are the thin fetch layer that the
-// workflow calls. No dependencies.
+// workflow calls. No npm dependencies: the script runs git for the
+// package.json versions and for the first parent of the pushed commit.
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
@@ -48,7 +51,31 @@ function runMatches(run, sha, repository) {
   if (!run.head_branch.startsWith("gh-readonly-queue/main/")) return false;
   if (run.status !== "completed") return false;
   if (run.conclusion !== "success") return false;
+  if (!Number.isInteger(run.run_attempt)) return false;
   return true;
+}
+
+// The manifest is the gate's only list: an object of job id -> { name, legs }.
+// An array, an empty object or an entry without a display name and a positive
+// integer leg count is not a list of jobs, so nothing is gated from it.
+function manifestProblem(manifest) {
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    return "the manifest is not an object";
+  }
+  const entries = Object.entries(manifest);
+  if (entries.length === 0) return "the manifest has no entries";
+  for (const [id, entry] of entries) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return `manifest entry ${id} is not an object`;
+    }
+    if (typeof entry.name !== "string" || entry.name.length === 0) {
+      return `manifest entry ${id} has no display name`;
+    }
+    if (!Number.isInteger(entry.legs) || entry.legs < 1) {
+      return `manifest entry ${id} has no positive integer legs`;
+    }
+  }
+  return null;
 }
 
 function verifyRun(run, manifest, jobs) {
@@ -57,19 +84,53 @@ function verifyRun(run, manifest, jobs) {
     return { ok: false, reason: `jobs for run ${run.id} unavailable: ${data?.reason ?? "unknown"}` };
   }
   const list = Array.isArray(data.jobs) ? data.jobs : [];
-  if (typeof data.totalCount !== "number" || list.length !== data.totalCount) {
+  if (!Number.isInteger(data.totalCount)) {
+    return { ok: false, reason: `jobs answer for run ${run.id} has no integer total_count` };
+  }
+  if (list.length !== data.totalCount) {
     return {
       ok: false,
-      reason: `collected ${list.length} of ${data.totalCount ?? "?"} jobs for run ${run.id}`,
+      reason: `collected ${list.length} of ${data.totalCount} jobs for run ${run.id}`,
     };
   }
-  for (const [id, name] of Object.entries(manifest)) {
-    if (typeof name !== "string" || name.length === 0) {
-      return { ok: false, reason: `manifest entry ${id} has no display name` };
+  const seen = new Set();
+  for (const job of list) {
+    if (job?.run_id !== run.id) {
+      return {
+        ok: false,
+        reason: `job ${String(job?.name)} reports run ${String(job?.run_id)}, not ${run.id}`,
+      };
     }
-    const matched = list.filter((job) => manifestNameMatches(job?.name, name));
-    if (matched.length === 0) {
-      return { ok: false, reason: `manifest job ${id} did not run in queue run ${run.id}` };
+    if (!Number.isInteger(job?.id)) {
+      return { ok: false, reason: `job ${String(job?.name)} has no numeric id` };
+    }
+    if (seen.has(job.id)) {
+      return { ok: false, reason: `job id ${job.id} appears twice in run ${run.id}` };
+    }
+    seen.add(job.id);
+  }
+  const rerun = data.rerun;
+  if (!rerun || rerun.ok !== true) {
+    return { ok: false, reason: `run ${run.id} could not be re-read: ${rerun?.reason ?? "unknown"}` };
+  }
+  if (
+    rerun.run_attempt !== run.run_attempt ||
+    rerun.status !== run.status ||
+    rerun.conclusion !== run.conclusion
+  ) {
+    return { ok: false, reason: `run ${run.id} changed between the two reads` };
+  }
+  for (const [id, entry] of Object.entries(manifest)) {
+    const matched = list.filter((job) => manifestNameMatches(job?.name, entry.name));
+    if (matched.length !== entry.legs) {
+      return {
+        ok: false,
+        reason: `manifest job ${id} has ${matched.length} of ${entry.legs} jobs in queue run ${run.id}`,
+      };
+    }
+    const names = new Set(matched.map((job) => job?.name));
+    if (names.size !== matched.length) {
+      return { ok: false, reason: `manifest job ${id} matched a repeated display name` };
     }
     const bad = matched.find((job) => job.conclusion !== "success");
     if (bad) {
@@ -91,6 +152,7 @@ export function decide(input) {
     runs,
     runsTotalCount,
     jobs,
+    firstParent,
   } = input;
 
   if (event !== "push") return fail(`event ${String(event)} is not push`);
@@ -98,8 +160,23 @@ export function decide(input) {
   if (typeof sha !== "string" || !FULL_SHA.test(sha)) {
     return fail(`sha ${String(sha)} is not a full 40-character commit`);
   }
-  if (typeof before !== "string" || before.length === 0 || /^0+$/.test(before)) {
-    return fail("event.before is empty");
+
+  const problem = manifestProblem(manifest);
+  if (problem) return fail(problem);
+
+  // The release rule uses the tagger's comparison: the pushed commit's first
+  // parent. Anything else (an empty before, a force push, a merge commit) is
+  // not the linear step the tagger measures, so the tests run.
+  if (!firstParent || firstParent.ok !== true || typeof firstParent.sha !== "string") {
+    return fail(`cannot read the first parent of ${sha.slice(0, 8)}: ${firstParent?.reason ?? "unknown"}`);
+  }
+  if (typeof before !== "string" || !FULL_SHA.test(before)) {
+    return fail(`event.before ${String(before)} is not a full 40-character commit`);
+  }
+  if (before !== firstParent.sha) {
+    return fail(
+      `event.before ${before.slice(0, 8)} is not the first parent ${firstParent.sha.slice(0, 8)} of ${sha.slice(0, 8)}`,
+    );
   }
 
   if (!version || !version.sha || version.sha.ok !== true) {
@@ -184,11 +261,10 @@ async function fetchRuns(repository, sha, token, deadline) {
     const url = `${API}/repos/${repository}/actions/workflows/${workflow}/runs?event=merge_group&head_sha=${sha}&per_page=100`;
     const body = await getJson(url, token, deadline);
     if (!Array.isArray(body?.workflow_runs)) return { ok: false, reason: "malformed runs answer" };
-    return {
-      ok: true,
-      runs: body.workflow_runs,
-      totalCount: typeof body.total_count === "number" ? body.total_count : body.workflow_runs.length,
-    };
+    if (!Number.isInteger(body?.total_count)) {
+      return { ok: false, reason: "runs answer has no integer total_count" };
+    }
+    return { ok: true, runs: body.workflow_runs, totalCount: body.total_count };
   } catch (error) {
     return { ok: false, reason: error?.message ?? "runs request failed" };
   }
@@ -202,14 +278,38 @@ async function fetchJobs(repository, runId, token, deadline) {
       const url = `${API}/repos/${repository}/actions/runs/${runId}/jobs?filter=latest&per_page=100&page=${page}`;
       const body = await getJson(url, token, deadline);
       if (!Array.isArray(body?.jobs)) return { ok: false, reason: "malformed jobs answer" };
-      if (typeof body.total_count === "number") totalCount = body.total_count;
+      if (!Number.isInteger(body?.total_count)) {
+        return { ok: false, reason: `jobs page ${page} has no integer total_count` };
+      }
+      if (totalCount !== null && body.total_count !== totalCount) {
+        return {
+          ok: false,
+          reason: `total_count changed from ${totalCount} on page 1 to ${body.total_count} on page ${page}`,
+        };
+      }
+      totalCount = body.total_count;
       collected.push(...body.jobs);
-      if (totalCount !== null && collected.length >= totalCount) break;
+      if (collected.length >= totalCount) break;
       if (body.jobs.length === 0) break;
     }
-    return { ok: true, jobs: collected, totalCount: totalCount ?? collected.length };
+    return { ok: true, jobs: collected, totalCount };
   } catch (error) {
     return { ok: false, reason: error?.message ?? "jobs request failed" };
+  }
+}
+
+// The queue run can be re-run while this job reads it. Re-read the run after
+// its jobs and require the same attempt, status and conclusion it had in the
+// list; a run that changed is not evidence for this commit.
+async function fetchRun(repository, runId, token, deadline) {
+  try {
+    const body = await getJson(`${API}/repos/${repository}/actions/runs/${runId}`, token, deadline);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return { ok: false, reason: "malformed run answer" };
+    }
+    return { ok: true, run_attempt: body.run_attempt, status: body.status, conclusion: body.conclusion };
+  } catch (error) {
+    return { ok: false, reason: error?.message ?? "run request failed" };
   }
 }
 
@@ -230,6 +330,23 @@ function readVersion(ref) {
     return {
       ok: false,
       reason: typeof error?.status === "number" ? `git show exited ${error.status}` : "git show failed",
+    };
+  }
+}
+
+function readFirstParent(sha) {
+  try {
+    const out = execFileSync("git", ["rev-parse", `${sha}^1`], {
+      encoding: "utf8",
+      timeout: 10_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    if (!FULL_SHA.test(out)) return { ok: false, reason: "git rev-parse printed no full commit" };
+    return { ok: true, sha: out };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: typeof error?.status === "number" ? `git rev-parse exited ${error.status}` : "git rev-parse failed",
     };
   }
 }
@@ -256,6 +373,7 @@ export async function run(env = process.env) {
   }
 
   const version = { sha: readVersion(sha), before: readVersion(before) };
+  const firstParent = readFirstParent(sha);
 
   let runs = { ok: false, reason: "not fetched" };
   const jobs = {};
@@ -264,7 +382,9 @@ export async function run(env = process.env) {
     runs = await fetchRuns(repository, sha, token, deadline);
     if (runs.ok) {
       for (const run of runs.runs.filter((candidate) => runMatches(candidate, sha, repository))) {
-        jobs[String(run.id)] = await fetchJobs(repository, run.id, token, deadline);
+        const data = await fetchJobs(repository, run.id, token, deadline);
+        if (data.ok) data.rerun = await fetchRun(repository, run.id, token, deadline);
+        jobs[String(run.id)] = data;
       }
     }
   }
@@ -280,16 +400,18 @@ export async function run(env = process.env) {
     runs,
     runsTotalCount: runs.totalCount,
     jobs,
+    firstParent,
   });
 }
 
 function writeOutput(name, value) {
   const path = process.env.GITHUB_OUTPUT;
-  if (!path) return;
+  if (!path) return false;
   try {
     appendFileSync(path, `${name}=${value}\n`);
+    return true;
   } catch {
-    // An output write failure leaves passed empty, so the gated jobs run.
+    return false;
   }
 }
 
@@ -310,8 +432,13 @@ async function cli() {
   } catch (error) {
     result = fail(`unexpected error: ${error?.message ?? "unknown error"}`);
   }
-  writeOutput("passed", result.passed ? "true" : "false");
-  writeSummary(`queue-verdict: passed=${result.passed} run=${result.runId ?? "none"} - ${result.reason}`);
+  // An output write failure leaves `passed` empty, so the gated jobs run; the
+  // summary must say so, or the log reads as if a verdict was published.
+  const published = writeOutput("passed", result.passed ? "true" : "false");
+  const notice = published
+    ? ""
+    : " no verdict was published (GITHUB_OUTPUT write failed), so the gated jobs run.";
+  writeSummary(`queue-verdict: passed=${result.passed} run=${result.runId ?? "none"} - ${result.reason}${notice}`);
   process.exitCode = 0;
 }
 
