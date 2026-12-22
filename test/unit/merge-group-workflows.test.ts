@@ -228,16 +228,18 @@ describe("required checks run on the merge-queue commit", () => {
 
 describe("Node matrices and their aggregate gates on merge_group", () => {
   const FULL = ["22", "24", "26"];
-  // The matrix is a literal list, so a merge-queue run and a push run expand the
-  // same legs; queue-verdict's manifest pins that leg count.
   test.each([
-    ["test-unit", "Unit Tests"],
-    ["typecheck", "Type Check"],
-    ["pack-smoke", "Install-from-tarball smoke"],
-  ])("%s runs the literal 22/24/26 matrix on every event, and %s gates on it", (id, gateName) => {
+    ["test-unit", "Unit Tests", ["22"]],
+    ["typecheck", "Type Check", FULL],
+    ["pack-smoke", "Install-from-tarball smoke", FULL],
+  ])("%s runs the full 22/24/26 matrix on merge_group, as on push, and %s gates on it", (id, gateName, releasePr) => {
     const doc = workflow("test.yml");
     const matrix = doc.jobs[id].strategy?.matrix ?? {};
-    expect(matrix["node-version"]).toEqual(FULL);
+    expect(evaluateValue(matrix["node-version"], eventContext("merge_group"))).toEqual(FULL);
+    expect(evaluateValue(matrix["node-version"], eventContext("push"))).toEqual(FULL);
+    expect(evaluateValue(matrix["node-version"], eventContext("workflow_dispatch"))).toEqual(FULL);
+    expect(evaluateValue(matrix["node-version"], eventContext("pull_request"))).toEqual(["22"]);
+    expect(evaluateValue(matrix["node-version"], eventContext("pull_request", { headRef: "release/v0.64.0" }))).toEqual(releasePr);
     const [, gate] = jobNamed(doc, gateName);
     expect(needsOf(gate)).toContain(id);
     expect(evaluateIf(gate.if, eventContext("merge_group"))).toBe(true);

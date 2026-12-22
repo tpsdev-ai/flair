@@ -582,30 +582,40 @@ describe("queue-gated jobs in test.yml", () => {
     }
   });
 
-  // A job's matrix and its manifest leg count must be one number: the queue run
-  // and the push run expand the same literal matrix, so the verdict can require
-  // every leg.
-  test("each manifest leg count is the job's literal matrix size", () => {
+  // The three Node matrices are shortened on pull requests only. A queue run and a
+  // push both get the full list, so the verdict can require every leg of it.
+  const FULL_NODE_LIST = ["22", "24", "26"];
+  const SHORT_ON_PULL_REQUESTS: Record<string, string> = {
+    "test-unit":
+      `\${{ github.event_name == 'pull_request' && fromJSON('["22"]') || fromJSON('["22", "24", "26"]') }}`,
+    "pack-smoke":
+      `\${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/v') && fromJSON('["22"]') || fromJSON('["22", "24", "26"]') }}`,
+    typecheck:
+      `\${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/v') && fromJSON('["22"]') || fromJSON('["22", "24", "26"]') }}`,
+  };
+
+  test("each manifest leg count is the size of the matrix a queue run and a push get", () => {
     for (const [id, entry] of Object.entries(manifest) as Array<[string, { name: string; legs: number }]>) {
-      const matrix = jobs[id].strategy?.matrix as Record<string, unknown> | undefined;
+      const matrix = (jobs[id].strategy?.matrix ?? {}) as Record<string, unknown>;
       let size = 1;
-      if (matrix !== undefined) {
-        const axes = Object.entries(matrix).filter(
-          ([axis]) => !axis.startsWith("include") && !axis.startsWith("exclude"),
-        );
-        size = axes.reduce((total, [axis, values]) => {
-          expect([id, axis, Array.isArray(values)]).toEqual([id, axis, true]);
-          return total * (values as unknown[]).length;
-        }, 1);
+      for (const [axis, values] of Object.entries(matrix)) {
+        expect([id, axis, axis === "include" || axis === "exclude"]).toEqual([id, axis, false]);
+        const list = axis === "node-version" && values === SHORT_ON_PULL_REQUESTS[id] ? FULL_NODE_LIST : values;
+        expect([id, axis, Array.isArray(list)]).toEqual([id, axis, true]);
+        size *= (list as unknown[]).length;
       }
       expect([id, entry.legs]).toEqual([id, size]);
     }
   });
 
-  test("no gated job's matrix varies with a github expression", () => {
+  test("no other part of a gated job's strategy varies with a github expression", () => {
     for (const id of GATED) {
-      const text = JSON.stringify(jobs[id].strategy?.matrix ?? null);
-      expect([id, text.includes("github.")]).toEqual([id, false]);
+      const strategy = structuredClone(jobs[id].strategy ?? {});
+      if (id in SHORT_ON_PULL_REQUESTS) {
+        expect([id, strategy.matrix["node-version"]]).toEqual([id, SHORT_ON_PULL_REQUESTS[id]]);
+        delete strategy.matrix["node-version"];
+      }
+      expect([id, JSON.stringify(strategy).includes("github.")]).toEqual([id, false]);
     }
   });
 
