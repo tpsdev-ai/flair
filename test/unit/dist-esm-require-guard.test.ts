@@ -220,13 +220,16 @@ describe("install-weight — docs-only workflow contract", () => {
   const workflow = loadYaml(TEST_YML) as { jobs: Record<string, Job> };
   const manifest = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { files: string[] };
   const job = workflow.jobs["install-weight"];
+  // True on every PR, where the queue verdict is absent: not a docs-only skip.
+  const QUEUE_LEAF = "${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}";
 
   test("docs-only PRs do not skip install-weight", () => {
     expect(manifest.files).toContain("docs/");
     expect(manifest.files).toContain("README.md");
     expect(job).toBeDefined();
-    expect(job.if).toBeUndefined();
-    expect(job.needs).toBeUndefined();
+    expect(job.if).toBe(QUEUE_LEAF);
+    expect(job.needs).toBe("queue-verdict");
+    expect(String(job.if)).not.toMatch(/docs|paths/);
     const measurement = job.steps.find((step) => step.run?.includes("scripts/check-install-weight.mjs"));
     expect(measurement).toBeDefined();
     expect(measurement?.if).toBeUndefined();
@@ -234,8 +237,8 @@ describe("install-weight — docs-only workflow contract", () => {
 
   test.each(manifest.files)("shipped manifest entry %s cannot trigger a docs-only install-weight skip", (path) => {
     expect(path.length).toBeGreaterThan(0);
-    expect(job.if).toBeUndefined();
-    expect(job.needs).toBeUndefined();
+    expect(job.if).toBe(QUEUE_LEAF);
+    expect(job.needs).toBe("queue-verdict");
     for (const step of job.steps) expect(step.if ?? "").not.toContain("docs_only");
   });
 });
