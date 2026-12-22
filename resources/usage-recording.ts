@@ -59,7 +59,7 @@ import { withDetachedTxn } from "./table-helpers.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
 import { withMemoryWriteLockOnce } from "./memory-write-lock.js";
-import { txnPausePoint } from "./txn-pause-point.js";
+import { pauseLimitMs, txnPausePoint } from "./txn-pause-point.js";
 import { resolveReadScope } from "./memory-read-scope.js";
 import type { ReadScope, ScopableRecord } from "./memory-read-scope.js";
 import type { AgentAuthVerdict } from "./agent-auth.js";
@@ -280,7 +280,7 @@ async function recordUsageContributionLocked(
       pausePre: () => txnPausePoint("usage-count-pre"),
       pausePoint: () => txnPausePoint("usage-count"),
       pauseAfterStage: () => txnPausePoint("usage-count-staged"),
-      pauseBeforeCommit: () => txnPausePoint("usage-count-commit"),
+      pauseBeforeCommit: (facts) => txnPausePoint("usage-count-commit", process.env, pauseLimitMs(), facts),
       pauseBeforeVerify: () => txnPausePoint("usage-count-verify"),
     },
   );

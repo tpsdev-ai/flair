@@ -74,8 +74,11 @@ const { Memory, buildReindexRow } = await import("../../resources/Memory.ts");
 
 (globalThis as any).transaction = (ctx: any, cb: (txn: any) => any) => {
   if (ctx?.transaction && ctx.transaction.open === 1) return cb(ctx.transaction);
+  // The start time a write-back keeps, as Harper's read handle exposes it.
+  const readTxn = { getTimestamp: () => 1_700_000_000_000 };
   const txn: any = {
     open: 1, saveCommits: false, staged: new Map<string, any>(),
+    getReadTxn: () => readTxn,
     abort() { this.open = 0; },
     commit() { this.open = 0; for (const [id, row] of this.staged) memoryStore.set(id, row); },
   };
