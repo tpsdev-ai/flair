@@ -86,7 +86,7 @@ describe("memory_store answer shape — native /mcp tool (flair#3475)", () => {
       matchConfidence: { lexical: 0.91, cosine: 0.97 },
     };
     const answer: any = await TOOLS.memory_store.impl(AGENT, { content: "a note" });
-    expect(answer).toEqual({
+    expect(answer).toStrictEqual({
       id: "mem-new",
       written: true,
       similarTo: "old",
@@ -104,7 +104,7 @@ describe("memory_store answer shape — native /mcp tool (flair#3475)", () => {
       stored: { content: "a [redacted] note" },
     };
     const answer: any = await TOOLS.memory_store.impl(AGENT, { content: "a SECRET note" });
-    expect(answer).toEqual({
+    expect(answer).toStrictEqual({
       id: "mem-new",
       written: true,
       similarTo: "old",
@@ -122,7 +122,7 @@ describe("memory_store answer shape — native /mcp tool (flair#3475)", () => {
   test("a withheld-content answer keeps contentWithheld:true", async () => {
     serverAnswer = { id: "mem-new", written: true, deduplicated: true, matchedId: "old", redactedValues: 2, stored: {} };
     const answer: any = await TOOLS.memory_store.impl(AGENT, { content: "a SECRET note" });
-    expect(answer).toEqual({
+    expect(answer).toStrictEqual({
       id: "mem-new",
       written: true,
       similarTo: "old",
@@ -134,7 +134,7 @@ describe("memory_store answer shape — native /mcp tool (flair#3475)", () => {
   test("an error answer is returned unchanged", async () => {
     serverAnswer = { error: "invalid_visibility", status: 400, message: "visibility must be \"private\" or \"shared\"" };
     const answer: any = await TOOLS.memory_store.impl(AGENT, { content: "a note" });
-    expect(answer).toEqual({
+    expect(answer).toStrictEqual({
       error: "invalid_visibility",
       status: 400,
       message: "visibility must be \"private\" or \"shared\"",
