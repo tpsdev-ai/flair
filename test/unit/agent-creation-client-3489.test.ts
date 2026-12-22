@@ -4,8 +4,12 @@
  * the upgrade answer, and the journal basis R3 requires.
  */
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
-import { observedAnswer, prepareAgentCreation } from "../../src/lib/agent-creation.js";
-import { describe, expect, test, spyOn } from "bun:test";
+import { observedAnswer, prepareAgentCreation, prepareAgentRotation, rotateAgentKey } from "../../src/lib/agent-creation.js";
+import { afterEach, beforeEach, describe, expect, test, spyOn } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { program } from "../../src/cli.js";
 import {
   isKnownNoWrite,
   isServerUpgradeAnswer,
@@ -23,7 +27,7 @@ describe("the closed prepare request this CLI sends (R2)", () => {
     const send = spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected send"));
     try {
       const target = { httpUrl: "http://127.0.0.1:29926", opsUrl: "http://127.0.0.1:29925", adminUser: "admin", adminPass: "test" };
-      for (const [id, purpose] of [["bad.id", "agentAdd"], ["agent-a", "rotateKey"]] as const) {
+      for (const [id, purpose] of [["bad.id", "agentAdd"], ["agent-a", "remove"]] as const) {
         expect(await prepareAgentCreation(target, id, purpose as "agentAdd")).toEqual({ kind: "not_sent" });
       }
       expect(send).not.toHaveBeenCalled();
@@ -39,8 +43,8 @@ describe("the closed prepare request this CLI sends (R2)", () => {
     expect(observedAnswer({ kind: "typed_error", status: 503, code: "untrusted" })).toBe("HTTP 503, unrecognized code");
   });
 
-  test("the three implemented purposes are the closed shape", () => {
-    for (const purpose of ["bootstrap", "agentAdd", "addPrincipal"]) {
+  test("the four implemented purposes are the closed shape", () => {
+    for (const purpose of ["bootstrap", "agentAdd", "addPrincipal", "rotateKey"]) {
       expect(prepareRequestProblem({ op: "prepare", id: "agent-a", for: purpose })).toBeNull();
     }
   });
@@ -48,7 +52,7 @@ describe("the closed prepare request this CLI sends (R2)", () => {
   test("an extra key, a missing field, an unimplemented purpose and a non-string id are refused locally", () => {
     expect(prepareRequestProblem({ op: "prepare", id: "agent-a", for: "agentAdd", mode: "bootstrap" })).not.toBeNull();
     expect(prepareRequestProblem({ op: "prepare", id: "agent-a" })).not.toBeNull();
-    expect(prepareRequestProblem({ op: "prepare", id: "agent-a", for: "rotateKey" })).not.toBeNull();
+    expect(prepareRequestProblem({ op: "prepare", id: "agent-a", for: "remove" })).not.toBeNull();
     expect(prepareRequestProblem({ op: "prepare", id: 7, for: "agentAdd" })).not.toBeNull();
   });
 });
@@ -61,7 +65,7 @@ describe("a prepare answer is validated against the purpose it answered", () => 
       { op: "prepare", for: "agentAdd", id: "agent-a", protocol: 1, mode: "bootstrap", version: null },
       command,
     );
-    expect(verdict).toEqual({ verdict: "prepared", mode: "bootstrap" });
+    expect(verdict).toEqual({ verdict: "prepared", mode: "bootstrap", version: null });
   });
 
   test("a different purpose, a version, or a mode that is not a mode is not this request's answer", () => {
@@ -88,12 +92,59 @@ describe("a prepare answer is validated against the purpose it answered", () => 
       { op: "prepare", for: "addPrincipal", id: "agent-a", protocol: 1, mode: null, version: null },
       addCommand,
     );
-    expect(ok).toEqual({ verdict: "prepared", mode: null });
+    expect(ok).toEqual({ verdict: "prepared", mode: null, version: null });
     const bad = verifyAgentPrepareBody(
       { op: "prepare", for: "addPrincipal", id: "agent-a", protocol: 1, mode: "ordinary", version: null },
       addCommand,
     );
     expect(bad.verdict).toBe("invalid");
+  });
+});
+
+describe("a rotation's prepare answer and command body", () => {
+  const command = { op: "prepare", id: "agent-a", for: "rotateKey" } as const;
+  const answer = { op: "prepare", for: "rotateKey", id: "agent-a", protocol: 1, mode: null, version: "41" };
+
+  test("rotateKey names no mode and carries the stored version as a string", () => {
+    expect(verifyAgentPrepareBody(answer, command)).toEqual({ verdict: "prepared", mode: null, version: "41" });
+    for (const version of [null, "", 41]) {
+      expect(verifyAgentPrepareBody({ ...answer, version }, command).verdict).toBe("invalid");
+    }
+    expect(verifyAgentPrepareBody({ ...answer, mode: "bootstrap" }, command).verdict).toBe("invalid");
+  });
+
+  test("a rotateKey success confirms exactly this id, the requested key and a timestamp", () => {
+    const rotate = { op: "rotateKey", id: "agent-a", expectedVersion: "41", publicKey: KEY } as const;
+    const body = {
+      op: "rotateKey",
+      effect: "updated",
+      update_hashes: ["agent-a"],
+      skipped_hashes: [],
+      stored: { id: "agent-a", publicKey: KEY, updatedAt: "2026-01-02T03:04:05.000Z" },
+    };
+    expect(verifyAgentAdminMutationBody(body, rotate).ok).toBe(true);
+    expect(verifyAgentAdminMutationBody({ ...body, effect: "inserted" }, rotate).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, update_hashes: ["other"] }, rotate).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, skipped_hashes: ["agent-a"] }, rotate).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, inserted_hashes: ["agent-a"] }, rotate).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, stored: { ...body.stored, publicKey: "Q".repeat(43) } }, rotate).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, stored: { id: "agent-a", publicKey: KEY } }, rotate).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, error: null }, rotate).ok).toBe(false);
+  });
+
+  test("rotateKey's refusal pairs are the server-proven no-write ones", () => {
+    for (const [status, code] of [
+      [401, "authentication required"], [403, "forbidden"], [404, "agent_not_found"],
+      [403, "surface_principal_dormant"], [403, "principal_policy_invalid"], [409, "stored_row_changed"],
+    ] as const) {
+      expect(isKnownNoWrite("rotateKey", status, code), code).toBe(true);
+    }
+    for (const [status, code] of [[400, "invalid_agent_command"], [409, "agent_already_exists"]] as const) {
+      expect(isKnownNoWrite("rotateKey", status, code)).toBe(false);
+    }
+    for (const code of ["agent_busy", "agent_lookup_failed", "agent_write_unavailable", "write_outcome_unknown"]) {
+      expect(isKnownNoWrite("rotateKey", 503, code), code).toBe(false);
+    }
   });
 });
 
@@ -260,4 +311,197 @@ describe("R3: the journal entry's before must be the pre-stage basis", () => {
     expect(soleAgentEntryForBasis([{ ...entry(null), applied: false }], store, "agent-a", null)).toBeNull();
     expect(soleAgentEntryForBasis([entry(null), entry(null)], store, "agent-a", null)).toBeNull();
   });
+});
+
+/**
+ * The rotate-key command end to end against a stand-in server: the guarded
+ * transport, the closed refusal table, and the files a failed rotation keeps.
+ */
+describe("flair agent rotate-key over the administrator command", () => {
+  const ID = "agent-rotate-cli";
+  const HTTP_PORT = "11912";
+  const OPS_PORT = "11911";
+  let home: string;
+  let keysDir: string;
+  let restoreGuards: () => void;
+  let restoreFetch: (() => void) | null = null;
+  let savedHome: string | undefined;
+
+  /** A JSON answer with the given status. */
+  function json(status: number, body: unknown): Response {
+    return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  }
+
+  type Scenario = {
+    prepare: () => Response;
+    rotate?: (sent: any) => Response;
+    readback?: (key: string) => Response;
+  };
+
+  /** Route the command's requests: prepare and rotateKey to the command, reads to the ops API. */
+  function server(scenario: Scenario): { sent: any[] } {
+    const sent: any[] = [];
+    const spy = spyOn(globalThis, "fetch").mockImplementation((async (input: any, init?: any) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      sent.push({ url, method: init?.method ?? "GET", body });
+      if (url.endsWith("/AgentAdminMutation")) {
+        if (body?.op === "prepare") return scenario.prepare();
+        if (body?.op === "rotateKey") return scenario.rotate ? scenario.rotate(body) : json(200, okRotate(body));
+      }
+      if (body?.operation === "search_by_value") {
+        return json(200, [{ id: ID, publicKey: lastRotateKey }]);
+      }
+      return json(200, { id: ID, name: ID });
+    }) as typeof fetch);
+    restoreFetch = () => spy.mockRestore();
+    return { sent };
+  }
+
+  let lastRotateKey = "";
+  function okRotate(sent: any): unknown {
+    lastRotateKey = sent.publicKey;
+    return {
+      op: "rotateKey", effect: "updated", update_hashes: [ID], skipped_hashes: [],
+      stored: { id: ID, publicKey: sent.publicKey, updatedAt: "2026-01-02T03:04:05.000Z" },
+    };
+  }
+
+  /** Run the real command in this process without letting it end the run. */
+  async function runRotate(): Promise<{ code: number; stdout: string; stderr: string }> {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const logSpy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      stdout.push(args.map((a) => String(a)).join(" "));
+    });
+    const errSpy = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      stderr.push(args.map((a) => String(a)).join(" "));
+    });
+    const origExit = process.exit;
+    process.exit = ((code?: number) => {
+      throw new Error(`process.exit(${code ?? 0})`);
+    }) as typeof process.exit;
+    let code = 0;
+    try {
+      await program.parseAsync([
+        "agent", "rotate-key", ID,
+        "--ops-port", OPS_PORT, "--port", HTTP_PORT,
+        "--admin-pass", "throwaway-admin-pass-not-a-secret",
+        "--admin-user", "admin",
+        "--keys-dir", keysDir,
+      ], { from: "user" });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      const match = message.match(/^process\.exit\((\d+)\)$/);
+      if (!match) throw err;
+      code = Number(match[1]);
+    } finally {
+      process.exit = origExit;
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+    // An unset exit code is a success; the command sets 1 with exitCode on the
+    // paths that report and return.
+    const exitCode: number = typeof process.exitCode === "number" ? process.exitCode : 0;
+    return { code: code === 0 ? exitCode : code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+  }
+
+  beforeEach(() => {
+    process.exitCode = 0;
+    home = mkdtempSync(join(tmpdir(), "flair-3489-rotate-cli-"));
+    keysDir = join(home, "keys");
+    mkdirSync(keysDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(keysDir, `${ID}.key`), Buffer.alloc(32, 7), { mode: 0o600 });
+    savedHome = process.env.HOME;
+    process.env.HOME = home;
+    restoreGuards = simulateProvableInstances();
+  });
+
+  afterEach(() => {
+    restoreFetch?.();
+    restoreFetch = null;
+    restoreGuards();
+    process.exitCode = 0;
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  test("a server without the command answers the upgrade message and generates no key", async () => {
+    for (const prepare of [
+      () => new Response("not found", { status: 404 }),
+      () => new Response("method not allowed", { status: 405 }),
+      () => json(400, { error: "invalid_agent_command" }),
+    ]) {
+      const before = readdirSync(keysDir).sort();
+      server({ prepare });
+      const result = await runRotate();
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Upgrade the instance to a server that has it");
+      expect(result.stdout).not.toContain("Generating new keypair");
+      expect(readdirSync(keysDir).sort()).toEqual(before);
+      expect(readFileSync(join(keysDir, `${ID}.key`)).equals(Buffer.alloc(32, 7))).toBe(true);
+    }
+  });
+
+  test("a refusal keeps the current, backup and staged files and names them", async () => {
+    server({
+      prepare: () => json(200, { op: "prepare", for: "rotateKey", id: ID, protocol: 1, mode: null, version: "1" }),
+      rotate: (sent) => { lastRotateKey = sent.publicKey; return json(409, { error: "stored_row_changed" }); },
+    });
+    const result = await runRotate();
+    expect(result.code).toBe(1);
+    expect(result.stdout).not.toContain("Key rotation complete");
+    expect(result.stderr).toContain("no change was made");
+    const files = readdirSync(keysDir);
+    expect(files.some((name) => name.includes(".bak."))).toBe(true);
+    expect(files.length).toBeGreaterThanOrEqual(3);
+    for (const line of result.stderr.split("\n")) {
+      if (line.includes("is kept at")) {
+        const path = line.match(/is kept at (\S+)\./)?.[1];
+        expect(typeof path === "string" && existsSync(path), "the staged path is real").toBe(true);
+      }
+    }
+    expect(readFileSync(join(keysDir, `${ID}.key`)).equals(Buffer.alloc(32, 7))).toBe(true);
+  });
+
+  test("a lost answer keeps the files, names the recheck and never says complete", async () => {
+    server({
+      prepare: () => json(200, { op: "prepare", for: "rotateKey", id: ID, protocol: 1, mode: null, version: "1" }),
+      rotate: () => json(503, { error: "write_outcome_unknown", remedy: "inspect then recheck" }),
+    });
+    const result = await runRotate();
+    expect(result.code).toBe(1);
+    expect(result.stdout).not.toContain("Key rotation complete");
+    expect(result.stderr).toContain("could not confirm");
+    expect(result.stderr).toContain("recheck");
+    expect(exitCodeIsOne(result)).toBe(true);
+  });
+
+  test("a malformed success is not confirmed and keeps the files", async () => {
+    server({
+      prepare: () => json(200, { op: "prepare", for: "rotateKey", id: ID, protocol: 1, mode: null, version: "1" }),
+      rotate: () => json(200, { op: "rotateKey" }),
+    });
+    const result = await runRotate();
+    expect(result.code).toBe(1);
+    expect(result.stdout).not.toContain("Public key updated");
+    expect(exitCodeIsOne(result)).toBe(true);
+  });
+
+  test("a confirmed rotation replaces the key and prints today's output", async () => {
+    server({
+      prepare: () => json(200, { op: "prepare", for: "rotateKey", id: ID, protocol: 1, mode: null, version: "1" }),
+    });
+    const result = await runRotate();
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain("Public key updated in Flair");
+    expect(result.stdout).toContain("Key rotation complete");
+    expect(readFileSync(join(keysDir, `${ID}.key`)).equals(Buffer.alloc(32, 7))).toBe(false);
+  });
+
+  /** process.exitCode is restored by afterEach; read it before that. */
+  function exitCodeIsOne(result: { code: number }): boolean {
+    return result.code === 1;
+  }
 });

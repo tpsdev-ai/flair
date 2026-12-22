@@ -19,6 +19,7 @@ import nacl from "tweetnacl";
 import { program } from "../src/cli.js";
 import { setAgentKeyFileTestHooks } from "../src/lib/agent-key-file.js";
 import { acquireAgentRotationLock } from "../src/lib/agent-rotation-lock.js";
+import { simulateProvableInstances } from "./helpers/simulated-instance-guard.ts";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -255,6 +256,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
   const opsServer = { port: 19101 };
   const httpServer = { port: 19102 };
   let fetchSpy: ReturnType<typeof spyOn<typeof globalThis, "fetch">>;
+  let restoreGuards: () => void;
   let restoreFixture: (() => void) | undefined;
   let stagedInode: number;
   let stagedBytes: Buffer;
@@ -302,41 +304,56 @@ describe("agent rotate-key (real command, POSIX)", () => {
 
     stagedInode = 0;
     stagedBytes = Buffer.alloc(0);
+    // The administrator command's transport proves the local HTTP/ops pair
+    // before it sends the admin credential; this test has no real listeners.
+    restoreGuards = simulateProvableInstances();
     fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
       requestCount += 1;
       const url = String(input);
+      const parsed = init?.body ? JSON.parse(String(init.body)) : {};
       if (url.startsWith(`http://127.0.0.1:${httpServer.port}/`)) {
+        authHeaders.push(new Headers(init?.headers).get("authorization") ?? "");
+        // flair#3489 slice 2b-ii: the stored-row classification and the update
+        // both go through the instance's administrator command.
+        if (parsed.op === "prepare") {
+          if (orderingProbe) {
+            // Record, rather than assert here: the reader catches a thrown fetch,
+            // so an assertion inside this mock would be swallowed.
+            orderingReads.push({ keyRead: currentKeyRead, lock: existsSync(join(keysDir, `${id}.rotate-key.lock`)) });
+          }
+          if (storedReadFailure) return Response.json({ error: "agent_lookup_failed" }, { status: 503 });
+          if (storedAnswer !== undefined) return Response.json(storedAnswer as any);
+          if (!storedRowPresent) return Response.json({ error: "agent_not_found" }, { status: 404 });
+          const kindRefusal =
+            storedKind === "surface" ? "surface_principal_dormant"
+            : storedKind === "service" || storedKind === null ? "principal_policy_invalid"
+            : null;
+          if (kindRefusal !== null) return Response.json({ error: kindRefusal }, { status: 403 });
+          return Response.json({ op: "prepare", for: parsed.for, id: parsed.id, protocol: 1, mode: null, version: "7" });
+        }
+        if (parsed.op === "rotateKey") {
+          writeRequests += 1;
+          rotationEvents.push("update");
+          updateBodies.push({ operation: "update", table: "Agent", records: [{ id: parsed.id, publicKey: parsed.publicKey }] });
+          const staged = stagedOf(keysDir);
+          expect(staged).toHaveLength(1);
+          stagedBytes = readFileSync(staged[0]);
+          expect(publicKeyOfSeed(stagedBytes)).toBe(parsed.publicKey);
+          if (process.platform !== "win32") expect(modeOf(staged[0])).toBe(0o600);
+          stagedInode = Number(statSync(staged[0]).ino);
+          if (opsMode === "update-500") return Response.json({ error: "refused" }, { status: 500 });
+          if (opsMode !== "update-no-change") storedPublicKey = String(parsed.publicKey);
+          if (opsMode === "transport-failure") throw new TypeError("update response unavailable");
+          return Response.json({
+            op: "rotateKey", effect: "updated", update_hashes: [parsed.id], skipped_hashes: [],
+            // A "2xx changed no row" answer carries the stored key, not the new one.
+            stored: { id: parsed.id, publicKey: opsMode === "update-no-change" ? storedPublicKey : parsed.publicKey, updatedAt: new Date().toISOString() },
+          });
+        }
+        // The signed auth verification GET.
         return Response.json({ id });
       }
       expect(url).toBe(`http://127.0.0.1:${opsServer.port}/`);
-      authHeaders.push(new Headers(init?.headers).get("authorization") ?? "");
-      const parsed = JSON.parse(String(init?.body));
-      if (parsed.operation === "update" && parsed.table === "Agent") {
-        writeRequests += 1;
-        rotationEvents.push("update");
-        updateBodies.push(parsed);
-        const staged = stagedOf(keysDir);
-        expect(staged).toHaveLength(1);
-        stagedBytes = readFileSync(staged[0]);
-        expect(publicKeyOfSeed(stagedBytes)).toBe(parsed.records[0].publicKey);
-        if (process.platform !== "win32") expect(modeOf(staged[0])).toBe(0o600);
-        stagedInode = Number(statSync(staged[0]).ino);
-        if (opsMode === "update-500") return Response.json({ error: "refused" }, { status: 500 });
-        if (opsMode !== "update-no-change") storedPublicKey = String(parsed.records[0].publicKey);
-        if (opsMode === "transport-failure") throw new TypeError("update response unavailable");
-        return Response.json({ updated_hashes: opsMode === "update-no-change" ? 0 : 1 });
-      }
-      if (parsed.operation === "search_by_id") {
-        if (orderingProbe) {
-          // Record, rather than assert here: the reader catches a thrown fetch,
-          // so an assertion inside this mock would be swallowed.
-          orderingReads.push({ keyRead: currentKeyRead, lock: existsSync(join(keysDir, `${id}.rotate-key.lock`)) });
-        }
-        // The preflight read of the stored row (flair#3452).
-        if (storedReadFailure) return Response.json({ error: "unavailable" }, { status: 503 });
-        if (storedAnswer !== undefined) return Response.json(storedAnswer as any);
-        return Response.json(storedRowPresent ? [{ id: parsed.ids[0], kind: storedKind, publicKey: storedPublicKey }] : []);
-      }
       expect(parsed.operation).toBe("search_by_value");
       if (opsMode === "read-failure") return new Response("read unavailable", { status: 503 });
       return Response.json([{ id: readbackId, name: parsed.search_value, publicKey: storedPublicKey }]);
@@ -344,6 +361,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
   });
 
   afterEach(() => {
+    restoreGuards();
     restoreFixture?.();
     restoreFixture = undefined;
     setAgentKeyFileTestHooks(undefined);
@@ -405,7 +423,8 @@ describe("agent rotate-key (real command, POSIX)", () => {
     const before = readdirSync(keysDir).sort();
     const result = await runRotate({ id, keysDir, opsPort: opsServer.port, httpPort: httpServer.port });
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("could not read principal 'agent-a'");
+    expect(result.stderr).toContain("could not confirm");
+    expect(result.stderr).toContain("recheck");
     expect(genSpy.mock.calls.length, "a refused read generated a keypair").toBe(0);
     expect(orderingReads.length, "the preflight read did not run exactly once").toBe(1);
     expect(orderingReads.every((r) => r.keyRead), "the stored-row classification ran before the current key was read").toBe(true);
@@ -441,7 +460,8 @@ describe("agent rotate-key (real command, POSIX)", () => {
       const before = readdirSync(keysDir).sort();
       const result = await runRotate({ id, keysDir, opsPort: opsServer.port, httpPort: httpServer.port });
       expect(result.code).toBe(1);
-      expect(result.stderr).toContain("could not read principal 'agent-a'");
+      expect(result.stderr).toContain("could not confirm");
+      expect(result.stderr).toContain("recheck");
       expect(result.stdout).not.toContain("Key rotation complete");
       expect(genSpy.mock.calls.length, "an unreadable read generated a keypair").toBe(0);
       expectNothingDurable(oldSeed, before);
@@ -800,7 +820,8 @@ describe("agent rotate-key (real command, POSIX)", () => {
     const staged = stagedOf(keysDir);
     expect(staged.length).toBe(1);
     if (process.platform !== "win32") expect(modeOf(staged[0])).toBe(0o600);
-    expect(result.stderr).toContain("does not match the new key");
+    expect(result.stderr).toContain("could not confirm");
+    expect(result.stderr).toContain("malformed success answer");
     expect(result.stdout).not.toContain("Public key updated in Flair");
   });
 
@@ -959,7 +980,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
       expect(result.stderr).toContain(`file: ${remove}.`);
       const printedMove = result.stderr.split("place: ")[1].split(", then ")[0];
       const printedChmod = result.stderr.split(", then ")[1].split(". If it does not")[0];
-      const printedRemove = result.stderr.split("delete the staged file: ")[1].slice(0, -1);
+      const printedRemove = result.stderr.split("delete the staged file: ")[1].split("\n")[0].replace(/\.$/, "");
       const entriesBefore = readdirSync(keysDir).filter(name => !name.includes(".tmp-")).sort();
       const command = recovery === "move" ? `${printedMove} && ${printedChmod}` : printedRemove;
       const shell = spawnSync("sh", ["-c", 'eval "$FLAIR_TEST_RECOVERY_COMMAND"'], {
@@ -1054,46 +1075,31 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(requestCount).toBe(0);
   });
 
-  it("releases the lock when the update fails and the process exits 1, so the next rotation succeeds", async () => {
+  it("releases the lock when the preparation fails and the process exits 1, so the next rotation succeeds", async () => {
     const oldSeed = seedCurrentKey();
     const lockPath = join(keysDir, `${id}.rotate-key.lock`);
     const cliPath = join(import.meta.dirname, "..", "src", "cli.ts");
     const childEnv: Record<string, string> = { ...process.env } as Record<string, string>;
     for (const key of ["FLAIR_ADMIN_PASS", "FLAIR_AGENT_ID", "FLAIR_TOKEN", "HDB_ADMIN_PASSWORD", "FLAIR_KEY_DIR", "FLAIR_TEST_ROTATE_KEY_PAUSE"]) delete childEnv[key];
     childEnv.HOME = tmpDir;
-    // A throwaway ops server answers the preflight read with an eligible row
-    // and REFUSES the update, so the run reaches the update and exits there,
-    // where `finally` does not run.
-    const ops = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      async fetch(req) {
-        const body = await req.json() as any;
-        if (body?.operation === "search_by_id") return Response.json([{ id, kind: "agent", publicKey: storedPublicKey }]);
-        return Response.json({ error: "refused" }, { status: 500 });
-      },
-    });
-    try {
-      const proc = Bun.spawn([
-        "bun", cliPath, "agent", "rotate-key", id,
-        "--ops-port", String(ops.port), "--port", "11902",
-        "--admin-pass", "throwaway-admin-pass-not-a-secret", "--admin-user", "admin",
-        "--keys-dir", keysDir,
-      ], { env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
-      const stderr = await new Response(proc.stderr).text();
-      const code = await proc.exited;
+    // Nothing serves the HTTP port the rotation command needs, so the run exits
+    // at its preparation, where `finally` does not run and the exit hook must
+    // release the lock.
+    const proc = Bun.spawn([
+      "bun", cliPath, "agent", "rotate-key", id,
+      "--ops-port", String(opsServer.port), "--port", "11902",
+      "--admin-pass", "throwaway-admin-pass-not-a-secret", "--admin-user", "admin",
+      "--keys-dir", keysDir,
+    ], { env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const stderr = await new Response(proc.stderr).text();
+    const code = await proc.exited;
 
-      expect(code, stderr.slice(0, 500)).toBe(1);
-      expect(stderr).toContain("Flair refused the update (500)");
-      expect(existsSync(lockPath)).toBe(false);
-      expect(readFileSync(privPath).equals(oldSeed)).toBe(true);
-    } finally {
-      ops.stop(true);
-    }
+    expect(code, stderr.slice(0, 500)).toBe(1);
+    expect(stderr).toContain("the preparation request was not sent");
+    expect(existsSync(lockPath)).toBe(false);
+    expect(readFileSync(privPath).equals(oldSeed)).toBe(true);
+    expect(stagedOf(keysDir)).toEqual([]);
 
-    // The failed run staged a key; remove this run's own leftover so the
-    // fixture's one-staged-file expectation holds for the next rotation.
-    for (const staged of stagedOf(keysDir)) rmSync(staged);
     const result = await runRotate({ id, keysDir, opsPort: opsServer.port, httpPort: httpServer.port });
     expect(result.code, result.stderr.slice(0, 500)).toBe(0);
     expect(publicKeyOfSeed(readFileSync(privPath))).toBe(storedPublicKey);

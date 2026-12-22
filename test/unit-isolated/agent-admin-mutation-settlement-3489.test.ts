@@ -50,6 +50,10 @@ let lockAttempts = 0;
 let gateFault: "acquire" | "reset" | "release" | null = null;
 
 const store = {
+  getEntry: (id: string) => {
+    const row = rows.get(String(id));
+    return row === undefined ? undefined : { version: 1, value: { ...row } };
+  },
   tryLock: (key: unknown) => {
     if (gateFault === "acquire" && Array.isArray(key) && key.length === 1) throw new Error("gate");
     if (Array.isArray(key)) events.push("lock " + key.join("/"));
@@ -872,5 +876,56 @@ describe("R3 — the creation path's journal evidence (unit-isolated)", () => {
     });
     await expectCreationUnknown(response, "agent-a");
     expect(rows.get("agent-a")?.name).toBe("Agent A");
+  });
+});
+
+/**
+ * R3 — the rotation path confirms its journal entry by the pre-stage basis it
+ * decided from, and a release failure after the commit answers unknown.
+ */
+describe("R3 — the rotation path's journal evidence (unit-isolated)", () => {
+  /** A canonical Ed25519 public key (32 zero bytes, base64url). */
+  const OLD_KEY = "A".repeat(43);
+  const NEW_KEY = "Q".repeat(43);
+  const rotate = { op: "rotateKey", id: "agent-a", expectedVersion: "1", publicKey: NEW_KEY };
+
+  test("an applied rotation whose entry reads skipped during settlement answers write_outcome_unknown", async () => {
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.skipped = true;
+    });
+    const response = await post({ ...rotate });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.publicKey, "the write applied and was not undone").toBe(NEW_KEY);
+  });
+
+  test("an applied rotation whose entry reads superseded during settlement answers write_outcome_unknown", async () => {
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.superseded = true;
+    });
+    const response = await post({ ...rotate });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.publicKey, "the write applied and was not undone").toBe(NEW_KEY);
+  });
+
+  test("a rotation whose entry carries a different before than the basis answers write_outcome_unknown", async () => {
+    installTransaction("commit", () => {
+      const journal = currentWriteJournal();
+      if (!journal || journal.entries.length !== 1) throw new Error("the journal did not hold this attempt's entry");
+      journal.entries[0].before = { ...journal.entries[0].before, publicKey: OLD_KEY };
+    });
+    const response = await post({ ...rotate });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.publicKey).toBe(NEW_KEY);
+  });
+
+  test("a release failure after the committed rotation answers 503 write_outcome_unknown and fences", async () => {
+    installTransaction("commit");
+    unlockThrows = true;
+    const response = await post({ ...rotate });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect(response.body.remedy).toBe(REMEDY);
+    expect(rows.get("agent-a")?.publicKey, "the rotation is committed").toBe(NEW_KEY);
+    expect(agentWriteOutcomeUnknown("agent-a"), "the fence is set before the answer").toBe(true);
   });
 });
