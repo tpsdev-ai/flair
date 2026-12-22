@@ -25,7 +25,7 @@ import { join } from "node:path";
 type Kind =
   | "raw" | "super-post" | "super-put" | "super-patch" | "super-delete"
   | "agent-table-update" | "agent-table-create" | "ops-insert" | "ops-upsert" | "ops-update" | "ops-delete"
-  | "sql-write" | "federation-receive" | "admin-mutation-client";
+  | "sql-write" | "federation-receive" | "admin-mutation-client" | "creation-client";
 
 /** Writers the scanner cannot see, inventoried by hand. */
 type DeclaredKind = "inherited-delete" | "delegated-write";
@@ -34,10 +34,18 @@ interface Row { file: string; kind: Kind; sites: number; label: string; status: 
 interface DeclaredRow { file: string; kind: DeclaredKind; sites: number; label: string; status: string; detection: "declared-not-detected" }
 
 const ADMIN_MUTATION_CLIENT_RE = /postAgentAdminMutation\(\{/g;
+/** The calls onto the creation helpers, which themselves send the typed commands. */
+const CREATION_CLIENT_RE = /\b(?:prepareAgentCreation|insertAgentViaAdminMutation|addPrincipalViaAdminMutation)\(/g;
 /** The modules whose typed calls onto the administrator command resource are counted. */
 const CLIENT_FILES = new Set([
   "src/commands/principal.ts",
   "src/lib/agent-creation.ts",
+]);
+/** The modules whose creation-helper calls are counted. */
+const CREATION_CLIENT_FILES = new Set([
+  "src/commands/agent.ts",
+  "src/commands/init.ts",
+  "src/commands/import.ts",
 ]);
 const RAW_RE = /\.flair\.Agent\.(put|post|patch|delete)\s*\(/g;
 const SUPER_POST_RE = /super\.post\(/g;
@@ -51,9 +59,9 @@ const OPS_AGENT_TABLE_RE = /table:\s*"Agent"/;
 const SQL_WRITE_RE = /(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+flair\.Agent\b/gi;
 const FEDERATION_RECEIVE_RE = /writeMerge = async \(\) => await writeBackCommittedRow\(/g;
 
-/** Strip block comments and `//` line comments (a `//` after `:` is kept, for URLs) before matching. */
+/** Strip block and line comments in one pass, keeping `//` after `:` for URLs. */
 function stripComments(src: string): string {
-  return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  return src.replace(/\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*/g, "");
 }
 
 /**
@@ -122,6 +130,7 @@ function scanSource(file: string, text: string): Map<Kind, number> {
   if (file === "resources/AgentAdminMutation.ts") add("agent-table-create", count(src, AGENT_TABLE_CREATE_RE));
   if (file === "resources/Federation.ts") add("federation-receive", count(src, FEDERATION_RECEIVE_RE));
   if (CLIENT_FILES.has(file)) add("admin-mutation-client", count(src, ADMIN_MUTATION_CLIENT_RE));
+  if (CREATION_CLIENT_FILES.has(file)) add("creation-client", count(src, CREATION_CLIENT_RE));
   return found;
 }
 
@@ -144,7 +153,10 @@ const TABLE: Row[] = [
   { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included)", status: "pending-slice-5" },
   { file: "resources/XAA.ts", kind: "raw", sites: 1, label: "IdP principal create", status: "pending-slice-4" },
   { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
-  { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "agent insert (init and import still seed here)", status: "pending-slice-2" },
+  { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "Fabric provisioning agent insert", status: "pending-slice-2" },
+  { file: "src/commands/agent.ts", kind: "creation-client", sites: 2, label: "agent add's prepare and insert", status: "converted-slice-2b-i" },
+  { file: "src/commands/init.ts", kind: "creation-client", sites: 4, label: "local and remote init's bootstrap prepare and insert", status: "converted-slice-2b-i" },
+  { file: "src/commands/import.ts", kind: "creation-client", sites: 2, label: "import's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/lib/agent-creation.ts", kind: "admin-mutation-client", sites: 3, label: "the creation calls: prepare, insertAgent, addPrincipal", status: "converted-slice-2b-i" },
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-create", sites: 1, label: "the insert commands' one staged create", status: "converted-slice-2b-i" },
   { file: "src/commands/principal.ts", kind: "ops-update", sites: 1, label: "disable's operations fallback (deliberate compatibility exception: no Agent write lock)", status: "converted-slice-2a" },
@@ -178,6 +190,9 @@ const CONVERTED_SLICE_2A = [
 const CONVERTED_SLICE_2B_I = [
   "src/lib/agent-creation.ts\u0000admin-mutation-client",
   "resources/AgentAdminMutation.ts\u0000agent-table-create",
+  "src/commands/agent.ts\u0000creation-client",
+  "src/commands/init.ts\u0000creation-client",
+  "src/commands/import.ts\u0000creation-client",
 ];
 
 /** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
@@ -265,4 +280,17 @@ test("an unrelated Soul update, with a nested Agent-named record, followed by an
     'const rows = await ops({ operation: "search_by_id", table: "Agent", ids: [id], get_attributes: ["*"] });',
   ].join("\n");
   expect([...scanSource("src/x.ts", src)]).toEqual([]);
+});
+
+test("a block comment containing // leaves the following raw writer visible", () => {
+  const src = `/* comment with // inside */
+await databases.flair.Agent.put({ id: "writer" });
+/* trailing comment */`;
+  expect([...scanSource("resources/X.ts", src)]).toEqual([["raw", 1]]);
+});
+
+test("a line comment containing a glob leaves the following raw writer visible", () => {
+  const src = `// dist/resources/*.js
+await databases.flair.Agent.put({ id: "writer" }); /* trailing comment */`;
+  expect([...scanSource("resources/X.ts", src)]).toEqual([["raw", 1]]);
 });

@@ -3,7 +3,7 @@
  * rule (flair#2433).
  *
  * The creation paths that write an Agent row through the operations API
- * (`seedAgentViaOpsApi`, `flair principal add`, the IdP-mapping principal insert,
+ * (Fabric provisioning, MCP enable,
  * `flair mcp grant`) bypass the Agent resource, so they must stamp the home
  * themselves. Everything here is pure, fetch-mocked or served by a loopback
  * node:http server; the real-Harper seam is covered by

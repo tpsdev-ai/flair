@@ -1,5 +1,5 @@
-/** Creation calls for `flair agent add` and `flair principal add`. */
-import { boundServerText } from "./auth-resolve.js";
+import { adminPassSource, boundServerText } from "./auth-resolve.js";
+import { decideCredentialDestination, InstanceGuardRefusal } from "./guarded-instance-fetch.js";
 import {
   isServerRefusalCode,
   postAgentAdminMutation,
@@ -23,6 +23,23 @@ export interface AgentCreationTarget {
   readonly adminPass: string;
 }
 
+export function checkCreationDestination(target: AgentCreationTarget): void {
+  const decision = decideCredentialDestination(adminPassSource(target.adminPass), target);
+  if (decision.kind === "refused") {
+    const { destination, actor, state, remedy } = decision;
+    printCreationNotSent("preparation", new InstanceGuardRefusal("credential_destination_refused", destination, actor, state, remedy).message);
+    process.exit(1);
+  }
+  if (new URL(target.httpUrl).pathname !== "/") {
+    console.error("Error: agent creation requires a served origin without a path prefix.");
+    process.exit(1);
+  }
+  if (decision.kind === "prove-local" && (decision.http.address !== "127.0.0.1" || decision.ops.address !== "127.0.0.1")) {
+    console.error("Error: local recovery requires 127.0.0.1 for both HTTP and operations.");
+    process.exit(1);
+  }
+}
+
 export function observedAnswer(result: AgentAdminMutationPostResult): string {
   switch (result.kind) {
     case "typed_error":
@@ -32,7 +49,7 @@ export function observedAnswer(result: AgentAdminMutationPostResult): string {
     case "redirect":
       return `HTTP ${result.status} redirect`;
     case "transport_error":
-      return "transport error";
+      return result.status === undefined ? "transport error" : `HTTP ${result.status}, unreadable body`;
     case "not_sent":
       return "the request was not sent";
     case "malformed_success":
@@ -53,8 +70,8 @@ export type AgentPrepareOutcome =
   | { readonly kind: "prepared"; readonly mode: "bootstrap" | "ordinary" | null }
   | { readonly kind: "upgrade_required" }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
-  | { readonly kind: "unconfirmed"; readonly observed: string }
-  | { readonly kind: "not_sent"; readonly remedy?: string };
+  | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
+  | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string };
 
 /**
  * Send one `prepare` command and validate its answer. The request is checked
@@ -83,15 +100,15 @@ export async function prepareAgentCreation(
     return { kind: "refused", status: result.status, code: result.code };
   }
   if (result.kind === "not_sent") return result;
-  return { kind: "unconfirmed", observed: observedAnswer(result) };
+  return { kind: "unconfirmed", observed: observedAnswer(result), status: "status" in result ? result.status : undefined };
 }
 
 export type AgentCreationOutcome =
   | { readonly kind: "inserted"; readonly stored: Record<string, unknown> }
   | { readonly kind: "updated"; readonly stored: Record<string, unknown> }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
-  | { readonly kind: "unconfirmed"; readonly observed: string }
-  | { readonly kind: "not_sent"; readonly remedy?: string };
+  | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
+  | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string };
 
 /** Classify one creation answer that is not a validated success. */
 function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMutationCommand["op"]): AgentCreationOutcome {
@@ -100,7 +117,7 @@ function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMut
     return { kind: "refused", status: result.status, code: result.code };
   }
   if (result.kind === "not_sent") return result;
-  return { kind: "unconfirmed", observed: observedAnswer(result) };
+  return { kind: "unconfirmed", observed: observedAnswer(result), status: "status" in result ? result.status : undefined };
 }
 
 /** Send one `insertAgent` command (mode frozen by the caller's `prepare`). */

@@ -157,7 +157,8 @@ describe("fresh init persists explicit admin credentials", () => {
         expect(statSync(passPath).ino).toBe(beforeStat.ino);
         expect(statSync(passPath).mtimeMs).toBe(beforeStat.mtimeMs);
         expect(existsSync(join(home, "requests.jsonl"))).toBe(false);
-        expect(existsSync(join(home, ".flair", "keys", "config-only.key"))).toBe(true);
+        expect(existsSync(join(home, ".flair", "keys", "config-only.key"))).toBe(false);
+        expect(existsSync(join(home, ".flair", "keys", "config-only.pub"))).toBe(false);
         expect(result.stdout).toContain("Agent registration deferred");
         expect(result.stdout).not.toContain("verified");
       });

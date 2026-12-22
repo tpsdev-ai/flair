@@ -669,6 +669,13 @@ carol.
 
 ### Bots
 
+When registering an agent locally or on a running remote instance, `flair init`
+requests bootstrap. A populated roster refuses bootstrap. A re-run skips
+registration and continues when the stored kind may act and the stored public key
+is exactly the unpadded base64url form of the key derived from the local raw
+32-byte seed. Use `flair agent add` to add an agent to an instance that already
+has one.
+
 #### 4. A bot on another host signs with its own key
 
 **Goal:** `bob-the-bot` runs on its own server and uses Flair with an Ed25519

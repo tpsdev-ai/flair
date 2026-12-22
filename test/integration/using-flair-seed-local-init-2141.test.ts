@@ -1,13 +1,6 @@
 // ─── flair#2141 S2 — local normal-init and installed-instance handoff ────────
 //
-// The built CLI runs three local installations (no --target), each in a temp
-// data dir under a scratch HOME. The first two are fresh normal inits, one with
-// an agent and one without; each installs and starts Harper, then asserts the
-// skill row, org assignment, a new agent's bootstrap entry and the agent
-// account (flair_agent role, active flair-agent user). The third first
-// installs normally, deletes both seed rows, stops Harper, and re-initializes
-// that already-installed default instance with --skip-start. It then checks one
-// start without the credential and another with FLAIR_ADMIN_PASS.
+// Local init, deferred registration and the installed-instance skill handoff.
 //
 // Isolation:
 //   - HOME is a fresh temp dir, so the data dir, admin-pass, keys and any plist
@@ -24,7 +17,7 @@
 // direct ops calls; credential-less pending starts do not guarantee ops readiness.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -309,6 +302,52 @@ describe("flair#2141 S2 — local init and installed-instance handoff", () => {
       await expectSeeded(install);
       await expectAgentAccount(install);
     }, 232_250);
+
+    for (const key of ["fresh", "reuse", "wide"]) {
+      test(`deferred registration after start with a ${key} key`, async () => {
+        const install = await newInstall();
+        const id = `deferred-${key}`;
+        const args = ["--agent", id];
+        const keys = join(install.home, ".flair", "keys");
+        const path = join(keys, `${id}.key`);
+        const skipped = runLocalInit(install, [...args, "--skip-start"]);
+        expect(skipped.status, skipped.stdout + skipped.stderr).toBe(0);
+        expect(existsSync(path)).toBe(false);
+        expect(existsSync(join(keys, `${id}.pub`))).toBe(false);
+        const started = runLocalService(install, "start", { FLAIR_ADMIN_PASS: ADMIN_PASS });
+        expect(started.status, started.stdout + started.stderr).toBe(0);
+        await waitForInstance(install, started.startedAt);
+        expect(existsSync(path)).toBe(false);
+        const prior = Buffer.alloc(32, 7);
+        if (key !== "fresh") {
+          mkdirSync(keys, { recursive: true, mode: 0o700 });
+          writeFileSync(path, prior, { mode: 0o600 });
+          if (key === "wide") chmodSync(path, 0o644);
+        }
+        const registered = runLocalInit(install, args);
+        expect(registered.status, registered.stdout + registered.stderr).toBe(key === "wide" ? 1 : 0);
+        const seed = readFileSync(path);
+        if (key !== "fresh") expect(seed).toEqual(prior);
+        const rows = await ops(install, {
+          operation: "search_by_id", database: "flair", table: "Agent", ids: [id], get_attributes: ["id", "publicKey"],
+        });
+        if (key === "wide") {
+          expect(registered.stderr).toContain("chmod 600");
+          expect(rows).toEqual([]);
+          return;
+        }
+        expect(statSync(path).mode & 0o777).toBe(0o600);
+        const publicKey = Buffer.from(nacl.sign.keyPair.fromSeed(seed).publicKey);
+        expect(rows).toHaveLength(1);
+        expect(rows[0].publicKey).toBe(publicKey.toString("base64url"));
+        if (key === "fresh") expect(readFileSync(join(keys, `${id}.pub`))).toEqual(publicKey);
+        const refused = runLocalInit(install, ["--agent", "second-agent"]);
+        expect(refused.status, refused.stdout + refused.stderr).toBe(1);
+        expect(refused.stderr).toContain("bootstrap_roster_not_empty");
+        expect(refused.stderr).toContain("flair agent add");
+        expect(existsSync(join(keys, "second-agent.key"))).toBe(false);
+      }, 390_000);
+    }
 
     test("with no agent registered (init's no-agent path)", async () => {
       const install = await newInstall();

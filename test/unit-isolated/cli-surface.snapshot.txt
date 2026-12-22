@@ -2910,7 +2910,7 @@ flair import
       description: Flair base URL (overrides --port)
       attr: url
     --ops-target <url>
-      description: Explicit ops API URL for the Agent seed (env: FLAIR_OPS_TARGET; bypasses port derivation). Use when --url is remote and the ops port isn't HTTP-1.
+      description: Operations URL for destination validation (env: FLAIR_OPS_TARGET)
       attr: opsTarget
     --admin-pass <pass>
       description: Admin password (or set FLAIR_ADMIN_PASS env)
@@ -6599,9 +6599,8 @@ Options:
   --port <port>             Harper HTTP port
   --ops-port <port>         Harper operations API port
   --url <url>               Flair base URL (overrides --port)
-  --ops-target <url>        Explicit ops API URL for the Agent seed (env:
-                            FLAIR_OPS_TARGET; bypasses port derivation). Use
-                            when --url is remote and the ops port isn't HTTP-1.
+  --ops-target <url>        Operations URL for destination validation (env:
+                            FLAIR_OPS_TARGET)
   --admin-pass <pass>       Admin password (or set FLAIR_ADMIN_PASS env)
   --admin-pass-file <path>  Read the admin password from an owner-only file
                             (group and world permission bits are refused; an

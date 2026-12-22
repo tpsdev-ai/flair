@@ -50,6 +50,7 @@ function listenerScript(options: {
   occupied: boolean;
   watch: boolean;
   selfMonitor?: boolean;
+  denyCreation?: boolean;
 }): string {
   const { home, log, requests, skipStart, occupied, watch, selfMonitor = true } = options;
   const pidFile = join(home, "keepalive-child.pid");
@@ -103,10 +104,16 @@ function listenerScript(options: {
           if (!${occupied} && (!running || !existsSync(join(process.env.HOME, ".flair/data/harper-config.yaml")))) throw new Error("own install/start missing");
         },
       }) }));
+      if (${!!options.denyCreation}) {
+        const { provableLoopbackIo } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "test/helpers/simulated-instance-guard.ts")).href)});
+        const { resetCommandInstanceGuards } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/guarded-instance-fetch.js")).href)});
+        resetCommandInstanceGuards({ io: provableLoopbackIo(), env: {} });
+      }
       const stored = new Map();
       globalThis.fetch = async (url, options = {}) => {
         appendFileSync(${JSON.stringify(requests)}, JSON.stringify({ authorization: new Headers(options.headers).get("Authorization") }) + "\\n");
         if (!running && !${occupied}) throw new Error("released port");
+        if (String(url).endsWith("/AgentAdminMutation")) return Response.json({ error: "authentication required" }, { status: 401 });
         if (options.method === "PUT") stored.set(String(url), { id: decodeURIComponent(String(url).split("/").pop()), ...JSON.parse(options.body) });
         return new Response(JSON.stringify(stored.get(String(url)) ?? {}), { status: stored.has(String(url)) ? 200 : 404 });
       };
@@ -114,7 +121,7 @@ function listenerScript(options: {
       setOccupiedListenerLookupForTests({ pids: () => { if (${occupied}) return [42]; return running ? [ownChild.pid] : []; }, rootPath: () => ({ rootPath: null, environReadable: false }) });
       ${watch ? `process.exit = code => { throw Object.assign(new Error("fixture exit"), { exitCode: code }); };` : ""}
       try {
-      await program.parseAsync(${JSON.stringify(["init", "--port", "20991", "--ops-port", "20990", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md", ...(skipStart ? ["--skip-start"] : [])])}, { from: "user" });
+      await program.parseAsync(${JSON.stringify(["init", "--port", "20991", "--ops-port", "20990", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md", ...(skipStart ? ["--skip-start"] : []), ...(options.denyCreation ? ["--agent", "self-first"] : [])])}, { from: "user" });
       } catch (error) {
         if (typeof error.exitCode !== "number") throw error;
         process.exitCode = error.exitCode;
@@ -162,6 +169,18 @@ for (const { skipStart, occupied } of [
     expect(sent.some(r => r.authorization !== null)).toBe(!skipStart);
   }, 30_000);
 }
+
+test("a prepare 401 after init starts Harper omits listener attribution", () => {
+  const home = tempDir("ipl-");
+  const script = listenerScript({ home, log: join(home, "actions.json"), requests: join(home, "requests.jsonl"),
+    skipStart: false, occupied: false, watch: false, denyCreation: true });
+  const result = spawnSync("bun", ["--eval", script], { cwd: home, env: listenerEnv(home), encoding: "utf8", timeout: 20_000 });
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stderr).toContain("HTTP 401");
+  expect(result.stderr).not.toContain("Port 20991");
+  expect(result.stderr).not.toContain("flair stop");
+  expect(result.stderr).not.toMatch(/\bkill \d+/);
+}, 30_000);
 
 async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;

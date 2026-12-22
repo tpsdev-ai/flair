@@ -67,39 +67,16 @@ test("the Agent resource and named raw creator files contain the shared delegate
   }
 });
 
-/**
- * flair#2474 — the writer-coverage test above sees only the file that carries
- * the ops-API create literal (cli.ts). A creation path that creates its Agent
- * row by CALLING the shared seed is invisible to it. This checks the source of
- * the three named callers for awaited creation calls. Raw source matches do not by
- * themselves exclude commented-out or unreachable calls.
- */
-test("the named CLI Agent creation files contain awaited creation calls", () => {
+// Calls through helpers are invisible to the create-literal scan.
+test("the named CLI files contain awaited creation calls", () => {
   const paths = ["src/commands/agent.ts", "src/commands/init.ts", "src/commands/import.ts"];
-  // flair#3489 slice 2b-i — `flair agent add` creates through the server's
-  // insert command, which stamps the home server-side; the other two still seed
-  // through the ops API in this slice.
-  const converted = new Map([["src/commands/agent.ts", "await insertAgentViaAdminMutation("]]);
   for (const file of paths) {
-    const src = readFileSync(file, "utf8");
-    const call = converted.get(file);
-    if (call !== undefined) {
-      expect(src, `${file} names an awaited server creation call`).toContain(call);
-      expect(src.includes("await seedAgentWithLocalHome("), `${file} no longer seeds through the ops API`).toBe(false);
-      continue;
-    }
-    // The home-stamping seed must appear as an AWAITED call in the file's text.
-    expect(src, `${file} names an awaited home-stamping seed call`).toContain("await seedAgentWithLocalHome(");
-    // The home-less seed may survive ONLY as its own passthrough definition
-    // (`function seedAgentViaOpsApi(...args) { return cli.seedAgentViaOpsApi(...args); }`).
-    // Strip EXACTLY that definition, then any remaining call — including a
-    // `cli.seedAgentViaOpsApi(` call, which the old blanket strip used to hide
-    // (flair#2474) — fails. Read the RAW source so a mis-stripped block cannot
-    // hide the call.
-    const rest = src.replace(
-      /function\s+seedAgentViaOpsApi\s*\([^)]*\)\s*(?::\s*[^\{]+)?\{\s*return\s+cli\.seedAgentViaOpsApi\([^)]*\);\s*\}/g,
-      "\u0000",
-    );
-    expect(rest.includes("seedAgentViaOpsApi("), `${file} names a home-less seed call outside its passthrough definition`).toBe(false);
+    const raw = readFileSync(file, "utf8");
+    // A stripped block could hide a home-less seed call (#2474).
+    expect(raw).not.toContain("seedAgentViaOpsApi(");
+    const src = stripComments(raw);
+    expect(src).toContain("await insertAgentViaAdminMutation(");
+    if (file === "src/commands/init.ts") expect(src).toContain("await cli.seedAgentWithLocalHome(");
+    else expect(raw).not.toContain("seedAgentWithLocalHome(");
   }
 });

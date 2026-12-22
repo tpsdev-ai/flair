@@ -206,6 +206,20 @@ describe("flair#2210 — a real Harper 5 install is not read as fresh", () => {
     expect(detectPersistedAdminUser(dataDir)).toBe(true);
   }, 150_000);
 
+  test("real Harper refuses a wrong admin password on the creation command", async () => {
+    const res = await fetch(`http://127.0.0.1:${httpPort}/AgentAdminMutation`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Basic ${Buffer.from("admin:fixture-wrong-password").toString("base64")}`,
+      },
+      body: JSON.stringify({ op: "prepare", id: "wrong-password-fixture", for: "bootstrap" }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const raw = await res.text();
+    expect(res.status, raw).toBe(401);
+  });
+
   test("real Harper operations 401 gives a credential remedy", async () => {
     const readListener = () => ({
       port: opsPort,
