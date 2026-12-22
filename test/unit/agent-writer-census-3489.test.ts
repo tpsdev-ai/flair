@@ -59,13 +59,9 @@ const OPS_AGENT_TABLE_RE = /table:\s*"Agent"/;
 const SQL_WRITE_RE = /(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+flair\.Agent\b/gi;
 const FEDERATION_RECEIVE_RE = /writeMerge = async \(\) => await writeBackCommittedRow\(/g;
 
-/**
- * Strip `//` line comments and block comments (a `//` after `:` is kept, for
- * URLs) before matching. Line comments go first, so a `/*` inside one (a glob
- * such as `dist/resources/*.js`) opens no block.
- */
+/** Strip block and line comments in one pass, keeping `//` after `:` for URLs. */
 function stripComments(src: string): string {
-  return src.replace(/(^|[^:])\/\/[^\n]*/g, "$1").replace(/\/\*[\s\S]*?\*\//g, "");
+  return src.replace(/\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*/g, "");
 }
 
 /**
@@ -284,4 +280,17 @@ test("an unrelated Soul update, with a nested Agent-named record, followed by an
     'const rows = await ops({ operation: "search_by_id", table: "Agent", ids: [id], get_attributes: ["*"] });',
   ].join("\n");
   expect([...scanSource("src/x.ts", src)]).toEqual([]);
+});
+
+test("a block comment containing // leaves the following raw writer visible", () => {
+  const src = `/* comment with // inside */
+await databases.flair.Agent.put({ id: "writer" });
+/* trailing comment */`;
+  expect([...scanSource("resources/X.ts", src)]).toEqual([["raw", 1]]);
+});
+
+test("a line comment containing a glob leaves the following raw writer visible", () => {
+  const src = `// dist/resources/*.js
+await databases.flair.Agent.put({ id: "writer" }); /* trailing comment */`;
+  expect([...scanSource("resources/X.ts", src)]).toEqual([["raw", 1]]);
 });

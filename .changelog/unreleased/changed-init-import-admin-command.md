@@ -4,4 +4,5 @@
   Preparation precedes new agent keys.
   Earlier setup and key files may remain after a refusal. Local init with an
   agent ID and `--skip-start` defers key generation and registration.
+  Import, local init and init on a running remote instance resume with the same key and an acting stored kind; a different key is refused.
   Fabric provisioning keeps its existing creation path.

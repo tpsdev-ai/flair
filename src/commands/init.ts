@@ -410,7 +410,34 @@ async function storedAgentCarriesKey(
     opsUrl: target.opsUrl, id: agentId,
     fetchImpl: instanceOpsFetcher(target, credential) as typeof fetch,
   });
-  return stored.state === "found" && stored.row.publicKey === pubKeyB64url;
+  return stored.state === "found" && stored.kindRefusal === null && stored.row.publicKey === pubKeyB64url;
+}
+
+// Derive locally and compare through the instance guard so a matching
+// re-run skips registration. New keys must wait for preparation.
+async function reusableAgentPublicKey(
+  target: { httpUrl: string; opsUrl: string; adminUser: string; adminPass: string },
+  agentId: string,
+  keysDir: string,
+  privPath: string,
+): Promise<string | null> {
+  let existingSeed: Uint8Array | null;
+  try {
+    existingSeed = readAgentKeyForReuse(keysDir, privPath);
+  } catch (err: unknown) {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+  if (existingSeed) {
+    try {
+      const publicKey = nacl.sign.keyPair.fromSeed(new Uint8Array(existingSeed)).publicKey;
+      const encoded = b64url(publicKey);
+      if (await storedAgentCarriesKey(target, agentId, encoded)) return encoded;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function shouldShowInlineSecretWarning(...args: any[]): any {
@@ -707,7 +734,8 @@ export async function finishRemoteInit(
       privPath = agentPrivPath;
       const pubPath = pubKeyPath(agentId, keysDir);
 
-      if (!provisioningLeg) {
+      const reusedPublicKey = provisioningLeg ? null : await reusableAgentPublicKey(creationTarget, agentId, keysDir, agentPrivPath);
+      if (!provisioningLeg && reusedPublicKey === null) {
         const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
         if (prepared.kind === "upgrade_required") {
           printServerUpgradeRequired(baseUrl, "prepare");
@@ -734,72 +762,81 @@ export async function finishRemoteInit(
         }
       }
 
-      try {
-        ensureAgentKeysDir(keysDir);
-        const keyFile = readOrCreateAgentKey(agentPrivPath, () => {
-          console.log("Generating Ed25519 keypair...");
-          const kp = nacl.sign.keyPair();
-          return Buffer.from(kp.secretKey.slice(0, 32));
-        });
-        const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
-        pubKeyB64url = b64url(kp.publicKey);
-        if (keyFile.created) {
-          writeFileSync(pubPath, Buffer.from(kp.publicKey));
-          console.log(`Keypair written: ${privPath} ✓`);
-        } else {
-          console.log(`Reusing existing key: ${privPath}`);
+      if (reusedPublicKey !== null) {
+        pubKeyB64url = reusedPublicKey;
+        console.log(`Reusing existing key: ${privPath}`);
+      } else {
+        try {
+          ensureAgentKeysDir(keysDir);
+          const keyFile = readOrCreateAgentKey(agentPrivPath, () => {
+            console.log("Generating Ed25519 keypair...");
+            const kp = nacl.sign.keyPair();
+            return Buffer.from(kp.secretKey.slice(0, 32));
+          });
+          const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
+          pubKeyB64url = b64url(kp.publicKey);
+          if (keyFile.created) {
+            writeFileSync(pubPath, Buffer.from(kp.publicKey));
+            console.log(`Keypair written: ${privPath} ✓`);
+          } else {
+            console.log(`Reusing existing key: ${privPath}`);
+          }
+        } catch (err: unknown) {
+          console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+          process.exit(1);
         }
-      } catch (err: unknown) {
-        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-        process.exit(1);
       }
 
       if (role) await reconcileHubInstance(pubKeyB64url!);
 
-      console.log(`Seeding agent '${agentId}' on ${baseUrl}...`);
-      if (provisioningLeg) {
-        try {
-          await cli.seedAgentWithLocalHome(opsUrl, agentId, pubKeyB64url, adminUser, adminPass, undefined, undefined, baseUrl);
-        } catch (err) {
-          // flair#2084 — on the provisioning leg, a registration init could
-          // neither confirm nor read back, or whose insert outcome is unknown (no
-          // answer, or a failed retry after an attempt that may have landed), is
-          // refused with the recovery for the administrator this run selected.
-          const lines = unverifiedRegistrationError(err, agentId, opts, adminPass);
-          if (lines === undefined) throw err;
-          for (const line of [...lines, ...unverifiedRegistrationRecovery(principal, opts)]) console.error(line);
-          // Let the recovery reach a piped or backpressured stderr before exiting.
-          await new Promise<void>((resolve) => {
-            process.stderr.write("", () => resolve());
-          });
-          process.exit(1);
-        }
+      if (reusedPublicKey !== null) {
+        console.log(`Agent '${agentId}' is already registered with this key ✓`);
       } else {
-        const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url!);
-        if (created.kind === "refused") {
-          console.error(
-            `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).` + bootstrapRefusal(created.code) +
-              ` Private key: ${privPath}`,
-          );
-          process.exit(1);
-        }
-        if (created.kind !== "inserted") {
-          if (created.kind === "not_sent") {
-            printCreationNotSent("creation", created.refusal ?? created.remedy);
+        console.log(`Seeding agent '${agentId}' on ${baseUrl}...`);
+        if (provisioningLeg) {
+          try {
+            await cli.seedAgentWithLocalHome(opsUrl, agentId, pubKeyB64url, adminUser, adminPass, undefined, undefined, baseUrl);
+          } catch (err) {
+            // flair#2084 — on the provisioning leg, a registration init could
+            // neither confirm nor read back, or whose insert outcome is unknown (no
+            // answer, or a failed retry after an attempt that may have landed), is
+            // refused with the recovery for the administrator this run selected.
+            const lines = unverifiedRegistrationError(err, agentId, opts, adminPass);
+            if (lines === undefined) throw err;
+            for (const line of [...lines, ...unverifiedRegistrationRecovery(principal, opts)]) console.error(line);
+            // Let the recovery reach a piped or backpressured stderr before exiting.
+            await new Promise<void>((resolve) => {
+              process.stderr.write("", () => resolve());
+            });
+            process.exit(1);
+          }
+        } else {
+          const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url!);
+          if (created.kind === "refused") {
+            console.error(
+              `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).` + bootstrapRefusal(created.code) +
+                ` Private key: ${privPath}`,
+            );
+            process.exit(1);
+          }
+          if (created.kind !== "inserted") {
+            if (created.kind === "not_sent") {
+              printCreationNotSent("creation", created.refusal ?? created.remedy);
+              console.error(`   Private key: ${privPath}`);
+              process.exit(1);
+            }
+            printCreationUnconfirmed(
+              "the agent creation",
+              agentId,
+              creationTarget,
+              created.kind === "unconfirmed" ? created.observed : "unexpected effect",
+            );
             console.error(`   Private key: ${privPath}`);
             process.exit(1);
           }
-          printCreationUnconfirmed(
-            "the agent creation",
-            agentId,
-            creationTarget,
-            created.kind === "unconfirmed" ? created.observed : "unexpected effect",
-          );
-          console.error(`   Private key: ${privPath}`);
-          process.exit(1);
         }
+        console.log(`Agent '${agentId}' registered on remote instance ✓`);
       }
-      console.log(`Agent '${agentId}' registered on remote instance ✓`);
     } else {
       // No agentId -- generate throwaway keypair for FederationInstance row
       console.log("Generating federation instance keypair...");
@@ -1886,24 +1923,7 @@ addAdminPassOptions(
         };
         const prepareListener = creationListener(listenerPort);
 
-        // Derive locally and compare through the instance guard so a matching
-        // re-run skips registration. New keys must wait for preparation.
-        let existingSeed: Uint8Array | null;
-        try {
-          existingSeed = readAgentKeyForReuse(keysDir, privPath);
-        } catch (err: unknown) {
-          console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-          process.exit(1);
-        }
-        let reuse = false;
-        if (existingSeed) {
-          try {
-            const publicKey = nacl.sign.keyPair.fromSeed(new Uint8Array(existingSeed)).publicKey;
-            reuse = await storedAgentCarriesKey(creationTarget, agentId, b64url(publicKey));
-          } catch {
-            reuse = false;
-          }
-        }
+        const reuse = await reusableAgentPublicKey(creationTarget, agentId, keysDir, privPath) !== null;
         if (reuse) console.log(`Reusing existing key: ${privPath}`);
         if (!reuse) {
           const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");

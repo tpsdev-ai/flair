@@ -330,25 +330,29 @@ addAdminPassOptions(
     const pubKey = nacl.sign.keyPair.fromSeed(new Uint8Array(keySeedBytes)).publicKey;
     const pubKeyB64url = b64url(pubKey);
 
-    // Restore Soul and Memory rows after confirmed creation.
+    // Restore Soul and Memory rows after confirmed creation or matching registration.
     const created = await insertAgentViaAdminMutation(creationTarget, agentId, createMode, pubKeyB64url);
     if (created.kind === "refused") {
+      let alreadyRegistered = false;
       let reason = `the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).`;
       if (created.status === 409 && created.code === "agent_already_exists") {
-        // The existence refusal stands on its own; a later read reports only
-        // what it found, never why the server refused (flair#3506).
+        // A later read reports the stored kind, not the cause of the refusal.
         reason = `Creation was refused because the agent ID already exists (HTTP ${created.status} ${created.code}).`;
         const stored = await readStoredAgentRow({
           opsUrl: endpoints.opsUrl, id: agentId, fetchImpl: instanceOpsFetcher(endpoints, credential) as typeof fetch,
         });
-        if (stored.state === "found" && stored.kindRefusal !== null) {
+        if (stored.state === "found" && stored.kindRefusal === null && stored.row.publicKey === pubKeyB64url) {
+          alreadyRegistered = true;
+          console.log(`  Agent '${agentId}' is already registered with this key; import continues.`);
+        } else if (stored.state === "found" && stored.kindRefusal !== null) {
           reason += ` A subsequent lookup returned ${stored.kindRefusal}.`;
         }
       }
-      console.error(`Error: ${reason} ${keyFile.created ? "New" : "Existing"} private key retained at ${privPath}.`);
-      process.exit(1);
-    }
-    if (created.kind !== "inserted") {
+      if (!alreadyRegistered) {
+        console.error(`Error: ${reason} ${keyFile.created ? "New" : "Existing"} private key retained at ${privPath}.`);
+        process.exit(1);
+      }
+    } else if (created.kind !== "inserted") {
       if (created.kind === "not_sent") {
         printCreationNotSent("creation", created.refusal ?? created.remedy);
         console.error(`   Private key: ${privPath}`);
@@ -362,8 +366,9 @@ addAdminPassOptions(
       );
       console.error(`   Private key: ${privPath}`);
       return;
+    } else {
+      console.log("  Agent registered");
     }
-    console.log("  Agent registered");
 
     // Restore souls before memories: refuseLearnedSoulWrite matches Memory text.
     let soulCount = 0;

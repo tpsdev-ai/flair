@@ -10,7 +10,7 @@ import { ensureCliBuild } from "../helpers/build-cli-once.ts";
 const CLI = pathToFileURL(join(import.meta.dir, "../../src/cli.ts")).href;
 
 /** `flair init --target <hub> --remote --agent-id` against an in-memory ops API. */
-function runRemoteInit(home: string, options: { target?: string; opsTarget?: string; guard?: "foreign" | "proxy" | "matching"; replay?: string[]; observeFirstWrite?: string; umaskZero?: boolean; operatorAgentRow?: boolean; stage?: string; failure?: string } = {}) {
+function runRemoteInit(home: string, options: { target?: string; opsTarget?: string; guard?: "foreign" | "proxy" | "matching"; replay?: string[]; observeFirstWrite?: string; umaskZero?: boolean; operatorAgentRow?: boolean; storedAgent?: { id: string; kind: string; publicKey: string }; stage?: string; failure?: string } = {}) {
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(FLAIR_|HARPER_|HDB_|FABRIC_|TPS_TEST_ROOT$|ROOTPATH$)/.test(key),
   ));
@@ -20,7 +20,7 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
     "--keys-dir", join(home, "keys"), "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"];
   const script = `
     ${options.umaskZero ? "process.umask(0);" : ""}
-    const { appendFileSync, fstatSync } = await import("node:fs");
+    const { appendFileSync, existsSync, readFileSync, writeFileSync, fstatSync } = await import("node:fs");
     ${options.observeFirstWrite
       ? `const keyFile = await import(${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../src/lib/agent-key-file.js")).href)});
     keyFile.setAgentKeyFileTestHooks({ beforeFirstWrite: (fd) => appendFileSync(${JSON.stringify(options.observeFirstWrite)}, String(fstatSync(fd).mode & 0o777) + "\\n") });`
@@ -46,6 +46,13 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
     }
     const rows = new Map();
     let instances = [];
+    const agentFile = ${JSON.stringify(join(home, "stored-agent.json"))};
+    let storedAgent = ${JSON.stringify(options.storedAgent ?? null)} ?? (existsSync(agentFile) ? JSON.parse(readFileSync(agentFile, "utf8")) : null);
+    const storeAgent = (body) => {
+      const now = new Date().toISOString();
+      storedAgent = { id: body.id, name: body.id, kind: "agent", publicKey: body.publicKey, createdAt: now };
+      writeFileSync(agentFile, JSON.stringify(storedAgent));
+    };
     const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
     globalThis.fetch = async (input, init) => {
       const url = new URL(String(input));
@@ -56,8 +63,12 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
         appendFileSync(log, JSON.stringify({ ...body, path: url.pathname, url: url.href, method: init.method, redirect: init.redirect }) + "\\n");
         if (url.pathname === "/AgentAdminMutation" && init.method === "POST") {
           if (body.op === "recheck") return json({ op: body.op, stored: { id: body.id }, fence_cleared: false });
+          if (body.op === "prepare" && storedAgent) return json({ error: "bootstrap_roster_not_empty" }, 409);
           if (body.op === stage) {
-            if (failure === "lost") throw new Error("connection lost");
+            if (failure === "lost") {
+              if (body.op === "insertAgent") storeAgent(body);
+              throw new Error("connection lost");
+            }
             if (failure === "busy") return json({ error: "agent_busy" }, 503);
             if (failure === "populated") return json({ error: "bootstrap_roster_not_empty" }, 409);
             if (stage === "prepare") return json({ ...body, protocol: 2, mode: "bootstrap", version: null });
@@ -65,6 +76,7 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
           }
           if (body.op === "prepare" && body.for === "bootstrap") return json({ ...body, mode: "bootstrap", protocol: 1, version: null });
           if (body.op !== "insertAgent" || body.mode !== "bootstrap") return json({}, 400);
+          storeAgent(body);
           const now = new Date().toISOString();
           return json({ op: body.op, effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [],
             stored: { id: body.id, name: body.id, displayName: body.id, type: "agent", kind: "agent", status: "active",
@@ -73,6 +85,7 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
         }
         if (init.method === "PUT") { rows.set(url.pathname, { id: decodeURIComponent(url.pathname.split("/").pop()), ...body }); return json({}); }
         if (body.operation) {
+          if (body.operation === "search_by_id" && body.table === "Agent") return json(storedAgent ? [storedAgent] : []);
           if (body.operation === "get_configuration") return json({ http: { port: 29926 }, operationsApi: { network: { port: 29925 } } });
           if (body.operation === "sql") return json(instances);
           if (body.operation === "insert" && body.table === "Instance") { instances = [...instances, ...body.records]; return json({ inserted_hashes: [] }); }
@@ -156,6 +169,49 @@ describe("flair init --remote hub registration (flair#2433)", () => {
         ["POST", local.opsTarget + "/", "get_configuration"],
         ["POST", local.target + "/AgentAdminMutation", "recheck"],
       ]);
+    }, 60_000);
+  }
+
+  test("remote init re-run after a lost insert answer seeds skills with the registered key", () => {
+    const home = tempDir("irh-rerun-");
+    const first = runRemoteInit(home, { stage: "insertAgent", failure: "lost" });
+    expect(first.status, first.stdout + first.stderr).toBe(1);
+    const log = join(home, "ops.jsonl");
+    const before = readFileSync(log, "utf8").trim().split("\n").length;
+    const key = readFileSync(join(home, "keys", "hub-first.key"));
+    const result = runRemoteInit(home);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(readFileSync(join(home, "keys", "hub-first.key"))).toEqual(key);
+    expect(result.stdout).toContain("already registered with this key");
+    expect(result.stdout).not.toContain("registered on remote instance");
+    expect(result.stdout).toContain("Remote Flair initialized");
+    const calls = readFileSync(log, "utf8").trim().split("\n").slice(before).map(line => JSON.parse(line));
+    expect(calls.filter(c => c.path === "/AgentAdminMutation")).toEqual([]);
+    expect(calls.filter(c => c.operation === "search_by_id").map(c => [c.table, c.ids])).toEqual([["Agent", ["hub-first"]]]);
+    expect(calls.some(c => c.operation === "insert" && c.table === "Instance")).toBe(true);
+    expect(calls.filter(c => c.method === "PUT").map(c => c.path)).toEqual([
+      "/Memory/skill%3Ausing-flair", "/OrgSkillAssignment/org-skill%3Ausing-flair",
+    ]);
+  }, 60_000);
+
+  for (const refusal of ["different key", "non-acting kind"] as const) {
+    test(`remote init re-run attempts bootstrap for a stored row with a ${refusal}`, () => {
+      const home = tempDir("irh-rerun-refused-");
+      const first = runRemoteInit(home, { stage: "insertAgent", failure: "lost" });
+      expect(first.status, first.stdout + first.stderr).toBe(1);
+      const storedAgent = JSON.parse(readFileSync(join(home, "stored-agent.json"), "utf8"));
+      if (refusal === "different key") storedAgent.publicKey = Buffer.alloc(32, 8).toString("base64url");
+      else storedAgent.kind = "surface";
+      const log = join(home, "ops.jsonl");
+      const before = readFileSync(log, "utf8").trim().split("\n").length;
+      const result = runRemoteInit(home, { storedAgent });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toContain("bootstrap_roster_not_empty");
+      expect(result.stdout).not.toContain("already registered with this key");
+      expect(result.stdout).not.toContain("Remote Flair initialized");
+      const calls = readFileSync(log, "utf8").trim().split("\n").slice(before).map(line => JSON.parse(line));
+      expect(calls.filter(c => c.path === "/AgentAdminMutation").map(c => c.op)).toEqual(["prepare"]);
+      expect(calls.filter(c => c.method === "PUT")).toEqual([]);
     }, 60_000);
   }
 

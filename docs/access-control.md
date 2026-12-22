@@ -670,7 +670,8 @@ carol.
 ### Bots
 
 When registering an agent locally or on a running remote instance, `flair init`
-requests bootstrap. A populated roster refuses bootstrap. Use `flair agent add`
+requests bootstrap. A populated roster refuses bootstrap. A re-run with the same
+key and an acting stored kind skips registration and continues. Use `flair agent add`
 to add an agent to an instance that already has one.
 
 #### 4. A bot on another host signs with its own key
