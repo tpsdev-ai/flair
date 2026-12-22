@@ -23,6 +23,8 @@ import { computeContentHash } from "../../resources/memory-feed-lib.ts";
 
 const POINT = "embedding-stamp-content-suffix-commit";
 const VERIFY_POINT = "embedding-stamp-content-suffix-verify";
+/** Before the re-embed takes the row's lock: nothing is written yet. */
+const HOLD_POINT = "embedding-stamp-content-suffix-pre";
 const LEGACY_ID = "esc-gap-legacy.content";
 const VERIFY_ID = "esc-verify-legacy.content";
 const STALE_MODEL = "some-ancient-model-v0";
@@ -106,23 +108,28 @@ async function waitForCycleDone(timeoutMs: number): Promise<boolean> {
   }
   return false;
 }
+function clearPoint(point: string): void {
+  for (const marker of ["arm", "claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
+}
 function armOnly(point: string): void {
-  for (const marker of ["claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
+  clearPoint(point);
   writeFileSync(join(pauseDir, `arm.${point}`), "");
 }
 /**
- * Store stale rows and have the next boot's migration cycle re-embed them, held
- * at `point`. A cycle runs at boot; without a restart the rows would wait for
- * the server's 30 s or 120 s follow-up cycle.
+ * Store stale rows and restart the server, so its boot migration cycle takes
+ * them, held at `point`. Without a restart the rows would wait for the server's
+ * 30 s or 120 s follow-up cycle.
  */
 async function insertAndPauseNextBootCycle(rows: Record<string, unknown>[], point: string): Promise<void> {
   expect(await waitForCycleDone(90_000), "the previous migration cycle did not finish").toBe(true);
-  // Armed before the insert too: a follow-up cycle that starts before the stop
-  // is held, not allowed to finish the rows.
-  armOnly(point);
+  // A follow-up cycle that takes a row before the stop is held at HOLD_POINT,
+  // where it has written nothing. `point` can be after the commit, so it is
+  // armed only for the restarted server.
+  armOnly(HOLD_POINT);
   await opsCall({ operation: "insert", database: "flair", table: "Memory", records: rows });
   const installDir = harper.installDir;
   await stopHarper(harper, { keepInstallDir: true });
+  clearPoint(HOLD_POINT);
   armOnly(point);
   harper = await startHarper({ installDir, serverEnv: serverEnv() });
   expect(await waitFor(join(pauseDir, `paused.${point}`), 30_000), `the boot migration cycle did not pause at ${point}`).toBe(true);
