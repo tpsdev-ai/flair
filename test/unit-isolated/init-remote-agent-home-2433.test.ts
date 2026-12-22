@@ -22,11 +22,11 @@ function seedWithUrlAlphabet(): Buffer {
 const CLI = pathToFileURL(join(import.meta.dir, "../../src/cli.ts")).href;
 
 /** `flair init --target <hub> --remote --agent-id` against an in-memory ops API. */
-function runRemoteInit(home: string, options: { target?: string; opsTarget?: string; guard?: "foreign" | "proxy" | "matching"; replay?: string[]; observeFirstWrite?: string; umaskZero?: boolean; operatorAgentRow?: boolean; storedAgent?: { id: string; kind: string; publicKey: string }; stage?: string; failure?: string; instances?: Array<Record<string, unknown>>; switchAfter?: { path?: string; operation?: string; op?: string; nth: number; change: "holder" | "proxy" } } = {}) {
+function runRemoteInit(home: string, options: { target?: string; opsTarget?: string; guard?: "foreign" | "proxy" | "matching"; replay?: string[]; env?: Record<string, string>; observeFirstWrite?: string; umaskZero?: boolean; operatorAgentRow?: boolean; storedAgent?: { id: string; kind: string; publicKey: string }; stage?: string; failure?: string; instances?: Array<Record<string, unknown>>; switchAfter?: { path?: string; operation?: string; op?: string; nth: number; change: "holder" | "proxy" } } = {}) {
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(FLAIR_|HARPER_|HDB_|FABRIC_|TPS_TEST_ROOT$|ROOTPATH$)/.test(key),
   ));
-  Object.assign(env, { HOME: home, USERPROFILE: home, NO_COLOR: "1" });
+  Object.assign(env, { HOME: home, USERPROFILE: home, NO_COLOR: "1" }, options.env);
   const args = options.replay ?? ["init", "--target", options.target ?? "https://hub.invalid:9926", "--ops-target", options.opsTarget ?? "https://hub.invalid:9925",
     "--remote", "--force", "--admin-pass", "fixture-admin-pass", "--agent-id", "hub-first",
     "--keys-dir", join(home, "keys"), "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"];
@@ -210,6 +210,7 @@ describe("flair init --remote hub registration (flair#2433)", () => {
     ["the skill seed", { switchAfter: { path: "/OrgSkillAssignment/", nth: 2 }, forbid: (r) => r.method === "PUT" }],
     ["the federation read without --agent-id", { replay: withoutAgent, switchAfter: { path: "/OrgSkillAssignment/", nth: 1 }, forbid: (r) => r.operation !== undefined || r.method === "PUT" }],
     ["the skill seed without --agent-id", { replay: withoutAgent, switchAfter: { operation: "sql", nth: 2 }, forbid: (r) => r.operation === undefined }],
+    ["the skill seed without --agent-id and --remote", { replay: withoutAgent.filter((arg) => arg !== "--remote"), switchAfter: { path: "/OrgSkillAssignment/", nth: 1 }, forbid: () => true }],
   ];
   for (const [name, opts] of converted) {
     for (const change of ["holder", "proxy"] as const) {
@@ -296,10 +297,10 @@ describe("flair init --remote hub registration (flair#2433)", () => {
     ["a local listener that is not Harper", "http://127.0.0.1:29926", "http://127.0.0.1:29925", "foreign", "unproven_local_instance"],
     ["a local target behind a proxy setting", "http://127.0.0.1:29926", "http://127.0.0.1:29925", "proxy", "HTTP_PROXY"],
   ] as const) {
-    test(`remote init without --agent-id ${refusal ? "refuses" : "accepts"} ${name}`, () => {
+    for (const remote of [true, false]) test(`init --target ${remote ? "with" : "without"} --remote and without --agent-id ${refusal ? "refuses" : "accepts"} ${name}`, () => {
       const home = tempDir("irh-no-agent-");
       const result = runRemoteInit(home, { guard, replay: ["init", "--target", target, "--ops-target", opsTarget,
-        "--remote", "--force", "--admin-pass", "fixture-admin-pass", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"] });
+        ...(remote ? ["--remote"] : []), "--force", "--admin-pass", "fixture-admin-pass", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"] });
       const out = result.stdout + result.stderr;
       expect(result.status, out).toBe(refusal ? 1 : 0);
       expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(refusal === null);
@@ -309,6 +310,29 @@ describe("flair init --remote hub registration (flair#2433)", () => {
       } else {
         expect(out).toContain("Remote Flair initialized");
       }
+    }, 60_000);
+  }
+
+  for (const source of ["FLAIR_ADMIN_PASS", "~/.flair/admin-pass", "--admin-pass-file"] as const) {
+    const explicit = source === "--admin-pass-file";
+    test(`init --target on a proven local instance ${explicit ? "accepts" : "does not fall back to"} ${source}`, () => {
+      const home = tempDir("irh-pass-source-");
+      const file = join(home, ".flair", "admin-pass");
+      if (source !== "FLAIR_ADMIN_PASS") {
+        mkdirSync(join(home, ".flair"), { mode: 0o700 });
+        writeFileSync(file, "fixture-admin-pass\n", { mode: 0o600 });
+      }
+      const replay = withoutAgent.filter((arg) => arg !== "--admin-pass" && arg !== "fixture-admin-pass");
+      const result = runRemoteInit(home, {
+        guard: "matching",
+        env: source === "FLAIR_ADMIN_PASS" ? { FLAIR_ADMIN_PASS: "fixture-admin-pass" } : undefined,
+        replay: explicit ? [...replay, "--admin-pass-file", file] : replay,
+      });
+      const out = result.stdout + result.stderr;
+      expect(result.status, out).toBe(explicit ? 0 : 1);
+      expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(explicit);
+      if (explicit) expect(out).toContain("Remote Flair initialized");
+      else expect(out).toContain("--admin-pass is required with --target/--ops-target");
     }, 60_000);
   }
 

@@ -2,16 +2,17 @@
  * agent-public-key.ts — the one decoder for a stored Ed25519 public key.
  *
  * A key row may hold the same 32 bytes as hex, standard base64 or base64url,
- * padded or not. A command that compares a stored key with one it derived
- * compares the bytes; comparing the text would take the same key in another
- * form for a different one (flair#3523).
+ * padded or not. `flair import`'s check after a duplicate-id answer and
+ * `flair init`'s reusable-key check compare the bytes; comparing the text would
+ * take the same key in another form for a different one (flair#3523).
  *
  * `src` cannot import `resources`, so this module restates the server's rule
  * (`importEd25519Key` in resources/ed25519-auth.ts, `b64ToArrayBuffer` in
  * resources/b64.ts): 64 hex digits first; otherwise `-` and `_` become `+` and
- * `/`, the text is padded to a multiple of four, and `atob` decodes it. The
- * result must be 32 bytes. Whatever `atob` tolerates, such as some whitespace,
- * is tolerated here as it is there.
+ * `/`, `==` is appended when the length modulo four is two and `=` when it is
+ * three, and `atob` decodes the text. The result must be 32 bytes. The length
+ * includes any whitespace `atob` would ignore, so padded base64 with one
+ * embedded space decodes and with two or three it does not, here as there.
  */
 
 const HEX_KEY = /^[0-9a-f]{64}$/i;

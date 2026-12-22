@@ -42,6 +42,10 @@ describe("decodeAgentPublicKey agrees with the server's importEd25519Key", () =>
     ["an invalid character", std(KEY).slice(0, 4) + "!" + std(KEY).slice(5)],
     ["a wrong pad", std(KEY) + "="],
     ["an empty string", ""],
+    // The pad is chosen from the length with the spaces, before atob drops them.
+    ["one embedded space", std(KEY).slice(0, 8) + " " + std(KEY).slice(8)],
+    ["two embedded spaces", std(KEY).slice(0, 8) + "  " + std(KEY).slice(8)],
+    ["three embedded spaces", std(KEY).slice(0, 8) + "   " + std(KEY).slice(8)],
   ];
   for (const [name, value] of rows) {
     test(name, async () => {

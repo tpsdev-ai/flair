@@ -195,15 +195,15 @@ describe("flair#2474 — home assignment on creation", () => {
 
   const goodUrl = "https://hub.invalid:9926";
   for (const [name, flags, env] of [
-    ...["", "http://[", "ftp://hub.invalid:9926", "http:/hub.invalid:9926", "http://http:9926", "http://user:pass@127.0.0.1:29926"]
+    ...["", "http://[", "ftp://hub.invalid:9926", "http:/hub.invalid:9926", "http://http:9926", "http://user:pass@127.0.0.1:29926", "http://:pass@127.0.0.1:29926"]
       .map((url) => [`--url "${url}"`, ["--url", url], undefined] as const),
-    ...["", "https:/hub.invalid:9925", "http://http:9925", "http://user@hub.invalid:9925", "ftp://hub.invalid:9925"]
+    ...["", "https:/hub.invalid:9925", "http://http:9925", "http://user@hub.invalid:9925", "http://:pass@hub.invalid:9925", "ftp://hub.invalid:9925"]
       .map((ops) => [`--ops-target "${ops}"`, ["--url", goodUrl, "--ops-target", ops], undefined] as const),
-    ...["https:/hub.invalid:9925", "http://http:9925", "http://user@hub.invalid:9925", "ftp://hub.invalid:9925"]
+    ...["https:/hub.invalid:9925", "http://http:9925", "http://user@hub.invalid:9925", "http://:pass@hub.invalid:9925", "ftp://hub.invalid:9925"]
       .map((ops) => [`FLAIR_OPS_TARGET "${ops}"`, ["--url", goodUrl], ops] as const),
     ['--ops-target "" with a usable FLAIR_OPS_TARGET', ["--url", goodUrl, "--ops-target", ""], "https://hub.invalid:9925"] as const,
   ]) {
-    test(`import refuses ${name} with one message, before it resolves an endpoint`, async () => {
+    test(`import refuses ${name} with one message, before it reads --ops-port`, async () => {
       const path = join(tmpHome, "agent-export.json");
       writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
       // The invalid --ops-port has its own refusal, so its absence shows which check ran first.
