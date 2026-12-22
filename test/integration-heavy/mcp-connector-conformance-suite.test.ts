@@ -532,21 +532,24 @@ describe("/mcp connector conformance — each tool honors its declared contract"
     expect(back?.content, "memory_store → memory_get round-trip").toBe(content);
   }, 120_000);
 
-  test("memory_store: a similar write is kept — written:true, similarTo is the first id, a new id, both rows readable", async () => {
+  test("memory_store: a similar write is kept — written:true, similarTo is an earlier copy's id, a new id, both rows readable", async () => {
     const content = `mcp conformance near-duplicate ${sfx} ${randomUUID()}`;
     const first = await tool("memory_store", { content, type: "decision", durability: "standard" });
     // The write-time gate fails closed while the embedding-space verdict is
     // still unknown, so a just-booted instance can answer a repeat with no
-    // signal. Retry a bounded number of times; every answer is a new row.
+    // signal. Retry a bounded number of times; every answer is a new row, so
+    // the server may name any of the earlier identical copies.
+    const earlier = [first.id];
     let second = await tool("memory_store", { content, type: "decision", durability: "standard" });
     for (let tries = 0; tries < 6 && typeof second.similarTo !== "string"; tries++) {
       await new Promise((resolve) => setTimeout(resolve, 500));
+      earlier.push(second.id);
       second = await tool("memory_store", { content, type: "decision", durability: "standard" });
     }
     conform("memory_store", second, C("memory_store"));
     expect(second.written, "the similar write is stored").toBe(true);
-    expect(second.similarTo, "the answer names the similar first record").toBe(first.id);
-    expect(second.id, "the similar write has its own id").not.toBe(first.id);
+    expect(earlier, "the answer names an earlier copy").toContain(second.similarTo);
+    expect(earlier, "the similar write has its own id").not.toContain(second.id);
     expect(has(second, "deduplicated"), "the answer carries no deduplicated").toBe(false);
     expect(has(second, "matchedId"), "the answer carries no matchedId").toBe(false);
     const backFirst = await tool("memory_get", { id: first.id });
