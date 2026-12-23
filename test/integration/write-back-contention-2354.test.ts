@@ -42,10 +42,12 @@ async function authSend(harper: HarperInstance, agent: TestAgent, method: string
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
+// `Connection: close`: a test can leave this connection idle for longer than the
+// server's 30 s keep-alive, and a reused one is then reset.
 async function adminOp(harper: HarperInstance, op: Record<string, any>): Promise<Response> {
   return fetch(harper.opsURL, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
+    headers: { Connection: "close", "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
     body: JSON.stringify(op),
   });
 }
