@@ -50,6 +50,7 @@ const CREATION_CLIENT_FILES = new Set([
   "src/commands/agent.ts",
   "src/commands/init.ts",
   "src/commands/import.ts",
+  "src/commands/mcp.ts",
 ]);
 const RAW_RE = /\.flair\.Agent\.(put|post|patch|delete)\s*\(/g;
 const SUPER_POST_RE = /super\.post\(/g;
@@ -138,7 +139,7 @@ function scanSource(file: string, text: string): Map<Kind, number> {
   if (CLIENT_FILES.has(file)) add("admin-mutation-client", count(src, ADMIN_MUTATION_CLIENT_RE));
   if (CREATION_CLIENT_FILES.has(file)) add("creation-client", count(src, CREATION_CLIENT_RE));
   if (file === "src/commands/agent.ts") add("rotation-client", count(src, ROTATION_CLIENT_RE));
-  if (file === "src/commands/agent.ts") add("removal-client", count(src, REMOVAL_CLIENT_RE));
+  if (file === "src/commands/agent.ts" || file === "src/commands/mcp.ts") add("removal-client", count(src, REMOVAL_CLIENT_RE));
   return found;
 }
 
@@ -175,9 +176,11 @@ const TABLE: Row[] = [
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 3, label: "2a status/promotion, 2b-i principal write-back and 2b-ii rotation", status: "converted-slice-2a" },
   { file: "src/commands/agent.ts", kind: "ops-update", sites: 0, label: "key rotation update (now the rotateKey command)", status: "converted-slice-2b-ii" },
   { file: "src/commands/agent.ts", kind: "ops-delete", sites: 0, label: "removal delete (now the remove command)", status: "converted-slice-2b-ii" },
-  { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 1, label: "grant insert", status: "pending-slice-2" },
+  { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 0, label: "grant insert (now the mcpClient insertAgent command)", status: "converted-slice-2c-i" },
   { file: "src/commands/mcp.ts", kind: "ops-delete", sites: 1, label: "grant delete", status: "pending-slice-2" },
-  { file: "src/commands/mcp.ts", kind: "sql-write", sites: 1, label: "grant rollback DELETE", status: "pending-slice-2" },
+  { file: "src/commands/mcp.ts", kind: "sql-write", sites: 0, label: "grant rollback DELETE (now the version-bound remove command)", status: "converted-slice-2c-i" },
+  { file: "src/commands/mcp.ts", kind: "creation-client", sites: 2, label: "grant preparation and insert", status: "converted-slice-2c-i" },
+  { file: "src/commands/mcp.ts", kind: "removal-client", sites: 1, label: "grant rollback removal", status: "converted-slice-2c-i" },
   { file: "src/lib/mcp-enable.ts", kind: "ops-insert", sites: 1, label: "MCP enable insert", status: "pending-slice-2" },
 ];
 
@@ -215,6 +218,14 @@ const CONVERTED_SLICE_2B_II = [
   "resources/AgentAdminMutation.ts\u0000agent-table-delete",
 ];
 
+/** The (file, kind) keys slice 2c-i converts. */
+const CONVERTED_SLICE_2C_I = [
+  "src/commands/mcp.ts\u0000ops-insert",
+  "src/commands/mcp.ts\u0000sql-write",
+  "src/commands/mcp.ts\u0000creation-client",
+  "src/commands/mcp.ts\u0000removal-client",
+];
+
 /** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
 const PENDING_2A_CLI: string[] = [];
 
@@ -233,6 +244,9 @@ function censusClassificationProblems(table: Row[]): string[] {
   }
   if (JSON.stringify(keyed("converted-slice-2b-ii")) !== JSON.stringify([...CONVERTED_SLICE_2B_II].sort())) {
     problems.push(`converted 2b-ii set is ${JSON.stringify(keyed("converted-slice-2b-ii"))}`);
+  }
+  if (JSON.stringify(keyed("converted-slice-2c-i")) !== JSON.stringify([...CONVERTED_SLICE_2C_I].sort())) {
+    problems.push(`converted 2c-i set is ${JSON.stringify(keyed("converted-slice-2c-i"))}`);
   }
   return problems;
 }
@@ -253,7 +267,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i|converted-slice-2b-ii)$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i|converted-slice-2b-ii|converted-slice-2c-i)$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);

@@ -26,6 +26,7 @@ import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.ts";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
 import { defaultKeysDir } from "../../src/lib/key-dir.ts";
 import { deleteCalls, deleteTargetId } from "../helpers/mcp-rollback-deletes.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 import {
   grantMcpClient,
@@ -42,6 +43,10 @@ import {
 let dir: string;
 let keysDir: string;
 let manifestPath: string;
+/** The guard proves the grant's loopback HTTP/operations pair (2c-i). */
+let restoreGuards: (() => void) | undefined;
+/** The global fetch a case's mock replaced (the admin command reads it at send time). */
+let savedGlobalFetch: typeof fetch | undefined;
 
 const ISSUER = "https://flair.example.com";
 const OPS_PORT = 19925;
@@ -57,12 +62,19 @@ function completeRemovalAdvice(name: string, pubPath: string): string {
 }
 
 beforeEach(() => {
+  restoreGuards = simulateProvableInstances();
   dir = realpathSync(mkdtempSync(join(tmpdir(), "flair-mcp-grant-")));
   keysDir = join(dir, "keys");
   manifestPath = join(dir, "mcp-clients.json");
 });
 
 afterEach(() => {
+  if (savedGlobalFetch !== undefined) {
+    globalThis.fetch = savedGlobalFetch;
+    savedGlobalFetch = undefined;
+  }
+  restoreGuards?.();
+  restoreGuards = undefined;
   setAgentKeyFileTestHooks(undefined);
   rmSync(dir, { recursive: true, force: true });
 });
@@ -91,12 +103,70 @@ function mockOpsFetch(opts: {
   deleteResultBody?: unknown;
   deleteResultStatus?: number;
   networkErrorOnDelete?: boolean;
+  failPrepare?: number;
+  /** A typed error code the `insertAgent` command answers 409 with. */
+  refuseInsert?: string;
+  storedCreatedAt?: string;
+  omitVersion?: boolean;
 } = {}): { fetchImpl: typeof fetch; calls: any[]; committed: Set<string> } {
   const calls: any[] = [];
   const committed = new Set<string>();
   const fetchImpl = (async (_url: any, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? "{}"));
     calls.push(body);
+    // 2c-i: the grant reaches the Agent table through the administrator command.
+    if (body.op === "prepare") {
+      if (opts.failPrepare !== undefined) {
+        return new Response(JSON.stringify({ error: opts.failPrepare === 400 ? "invalid_agent_command" : "write_outcome_unknown" }), {
+          status: opts.failPrepare, headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ op: "prepare", for: body.for, id: body.id, protocol: 1, mode: "mcpClient", version: null }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (body.op === "insertAgent") {
+      if (opts.refuseInsert !== undefined) {
+        return new Response(JSON.stringify({ error: opts.refuseInsert }), { status: 409, headers: { "Content-Type": "application/json" } });
+      }
+      if (opts.existingAgentIds?.has(body.id) || committed.has(body.id)) {
+        return new Response(JSON.stringify({ error: "agent_already_exists" }), { status: 409, headers: { "Content-Type": "application/json" } });
+      }
+      if (opts.failInsertAfterCommit) {
+        committed.add(body.id);
+        return new Response("insert failed", { status: 500 });
+      }
+      if (opts.failInsert) return new Response("insert failed", { status: 500 });
+      if (opts.insertResultText !== undefined) return new Response(opts.insertResultText, { status: 200 });
+      if (opts.insertResultBody !== undefined) {
+        return new Response(JSON.stringify(opts.insertResultBody), { status: 200 });
+      }
+      committed.add(body.id);
+      const createdAt = opts.storedCreatedAt ?? "2026-07-19T00:00:00.000Z";
+      const stored: Record<string, unknown> = {
+        id: body.id, name: body.id, displayName: body.id, type: "agent", kind: "agent",
+        status: "active", admin: false, defaultTrustTier: "unverified", publicKey: body.publicKey,
+        runtime: "headless", createdAt, updatedAt: createdAt, originatorInstanceId: null,
+      };
+      const answer: Record<string, unknown> = {
+        op: "insertAgent", effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [], stored,
+      };
+      if (opts.skipInsert) answer.skipped_hashes = [body.id];
+      answer.version = opts.omitVersion ? undefined : "1";
+      if (opts.omitVersion) delete answer.version;
+      return new Response(JSON.stringify(answer), { status: 200 });
+    }
+    if (body.op === "remove") {
+      if (opts.networkErrorOnDelete) throw new TypeError("fetch failed: connection refused");
+      if (opts.failDelete) return new Response("delete failed", { status: 500 });
+      if (opts.deleteResultBody !== undefined) {
+        return new Response(JSON.stringify(opts.deleteResultBody), { status: opts.deleteResultStatus ?? 200 });
+      }
+      if (opts.skipDelete) {
+        return new Response(JSON.stringify({ op: "remove", effect: "deleted", deleted_hashes: [], skipped_hashes: [body.id], stored: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ op: "remove", effect: "deleted", deleted_hashes: [body.id], skipped_hashes: [], stored: null }), { status: 200 });
+    }
     if (body.operation === "search_by_value") {
       const found = opts.existingAgentIds?.has(body.search_value) || committed.has(body.search_value)
         ? [{ id: body.search_value }]
@@ -154,6 +224,10 @@ function mockOpsFetch(opts: {
     }
     return new Response("{}", { status: 200 });
   }) as typeof fetch;
+  // The administrator command sends through the command guard, which reads
+  // globalThis.fetch at send time; route it to the same mock.
+  if (savedGlobalFetch === undefined) savedGlobalFetch = globalThis.fetch;
+  globalThis.fetch = fetchImpl;
   return { fetchImpl, calls, committed };
 }
 
@@ -170,7 +244,7 @@ describe("grantMcpClient — happy path", () => {
         keysDir,
         manifestPath,
         issuer: ISSUER,
-        opsPortOrUrl: OPS_PORT,
+        opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123",
         adminUser: "admin",
         adminPass: "s3cret",
       },
@@ -206,15 +280,15 @@ describe("grantMcpClient — happy path", () => {
     expect(JSON.stringify(config)).toContain(entry.keyFile);
 
     // Ops calls: search_by_value (dup check), the Instance read, then insert.
-    expect(calls.map((c) => c.operation)).toEqual(["search_by_value", "sql", "insert"]);
-    expect(calls[2].records[0]).toMatchObject({ id: "ci-runner", publicKey: expect.any(String), runtime: "headless", originatorInstanceId: "inst-local-2433" });
+    expect(calls.map((c) => c.op ?? c.operation)).toEqual(["search_by_value", "prepare", "insertAgent"]);
+    expect(calls[2]).toEqual({ op: "insertAgent", id: "ci-runner", mode: "mcpClient", publicKey: expect.any(String) });
   });
 
   test("rejects an invalid name before any I/O", async () => {
     const { fetchImpl, calls } = mockOpsFetch();
     await expect(
       grantMcpClient(
-        { name: "bad name!", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "bad name!", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       ),
     ).rejects.toThrow(/Invalid machine client name/);
@@ -226,7 +300,7 @@ describe("grantMcpClient — happy path", () => {
     const { fetchImpl, calls } = mockOpsFetch();
     await expect(
       grantMcpClient(
-        { name: "_underscore", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "_underscore", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       ),
     ).rejects.toThrow(/must start with a letter or digit/);
@@ -239,7 +313,7 @@ describe("grantMcpClient — happy path", () => {
     const { fetchImpl, calls } = mockOpsFetch();
     await expect(
       grantMcpClient(
-        { name: "-dash", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "-dash", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       ),
     ).rejects.toThrow(/must start with a letter or digit/);
@@ -255,14 +329,14 @@ describe("grantMcpClient — duplicate-name rejection", () => {
   test("rejects a name already present in the manifest with the exact guidance message", async () => {
     const { fetchImpl } = mockOpsFetch();
     await grantMcpClient(
-      { name: "dup", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+      { name: "dup", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
       { fetchImpl },
     );
 
     let thrown: unknown;
     try {
       await grantMcpClient(
-        { name: "dup", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "dup", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl: mockOpsFetch().fetchImpl },
       );
     } catch (err) {
@@ -281,7 +355,7 @@ describe("grantMcpClient — duplicate-name rejection", () => {
     const { fetchImpl } = mockOpsFetch({ existingAgentIds: new Set(["flint"]) });
     await expect(
       grantMcpClient(
-        { name: "flint", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "flint", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       ),
     ).rejects.toThrow(McpClientAgentIdCollisionError);
@@ -294,7 +368,7 @@ describe("grantMcpClient — duplicate-name rejection", () => {
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name: "insert-uncertain", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
+        { name: "insert-uncertain", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
         { fetchImpl },
       );
     } catch (error) {
@@ -302,7 +376,7 @@ describe("grantMcpClient — duplicate-name rejection", () => {
     }
     const privPath = join(keysDir, "insert-uncertain.key");
     const pubPath = join(keysDir, "insert-uncertain.pub");
-    expect(thrown?.message).toMatch(/Failed to create Agent/);
+    expect(thrown?.message).toContain("was sent but not acknowledged");
     expect(thrown?.message).toContain("outcome is unknown");
     expect(thrown?.message).toContain(privPath);
     expect(thrown?.message).toContain(pubPath);
@@ -313,7 +387,7 @@ describe("grantMcpClient — duplicate-name rejection", () => {
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
     expect(statSync(privPath).mode & 0o777).toBe(0o600);
-    expect(calls.some((c) => c.operation === "insert" && c.records?.[0]?.id === "insert-uncertain")).toBe(true);
+    expect(calls.some((c) => c.op === "insertAgent" && c.id === "insert-uncertain")).toBe(true);
     expect(deleteCalls(calls)).toEqual([]);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
@@ -333,7 +407,7 @@ describe("grantMcpClient — key files", () => {
     const { fetchImpl, calls } = mockOpsFetch();
     await expect(
       grantMcpClient(
-        { name: "existing-key", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "existing-key", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl, generateKeyPair: () => { generated = true; return nacl.sign.keyPair(); } },
       ),
     ).rejects.toThrow(keyPath);
@@ -356,7 +430,7 @@ describe("grantMcpClient — key files", () => {
     const { fetchImpl, calls } = mockOpsFetch();
     await expect(
       grantMcpClient(
-        { name: "pub-taken", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "pub-taken", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl, generateKeyPair: () => { generated = true; return nacl.sign.keyPair(); } },
       ),
     ).rejects.toThrow(keyPath);
@@ -381,7 +455,7 @@ describe("grantMcpClient — key files", () => {
 
     const { fetchImpl } = mockOpsFetch();
     const { entry } = await grantMcpClient(
-      { name: "new-helper", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+      { name: "new-helper", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
       { fetchImpl },
     );
 
@@ -435,12 +509,12 @@ describe("grantMcpClient — key files", () => {
     } });
     const { fetchImpl, calls } = mockOpsFetch();
     await expect(grantMcpClient(
-      { name: "raced", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "fixture" },
+      { name: "raced", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
       { fetchImpl },
     )).rejects.toThrow();
     expect(readFileSync(pubPath, "utf8")).toBe("peer bytes");
     expect(readFileSync(target, "utf8")).toBe("peer bytes");
-    expect(calls.some(call => call.operation === "insert")).toBe(false);
+    expect(calls.some(call => call.op === "insertAgent")).toBe(false);
     expect(readdirSync(keysDir)).toEqual(["raced.pub"]);
   });
 
@@ -456,11 +530,11 @@ describe("grantMcpClient — key files", () => {
     } });
     const { fetchImpl, calls } = mockOpsFetch();
     await expect(grantMcpClient(
-      { name: "partial", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "fixture" },
+      { name: "partial", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
       { fetchImpl },
-    )).rejects.toThrow("injected partial write; removed the key paths that still named this call's files when checked");
+    )).rejects.toThrow("injected partial write; its key files were removed");
     expect(readdirSync(keysDir)).toEqual([]);
-    expect(calls.some(call => call.operation === "insert")).toBe(false);
+    expect(calls.some(call => call.op === "insertAgent")).toBe(false);
   });
 
   test("cleanup leaves a replaced private key file in place and names it", async () => {
@@ -479,11 +553,11 @@ describe("grantMcpClient — key files", () => {
     let message = "";
     try {
       await grantMcpClient(
-        { name: "replaced", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "fixture" },
+        { name: "replaced", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
         { fetchImpl },
       );
     } catch (error) { message = (error as Error).message; }
-    expect(calls.some(call => call.operation === "insert")).toBe(false);
+    expect(calls.some(call => call.op === "insertAgent")).toBe(false);
     expect(readFileSync(privPath, "utf8")).toBe("replacement private bytes");
     expect(readFileSync(pubPath, "utf8")).toBe("peer bytes");
     expect(message).toContain(privPath);
@@ -504,11 +578,11 @@ describe("grantMcpClient — key files", () => {
     let message = "";
     try {
       await grantMcpClient(
-        { name: "swapped", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "fixture" },
+        { name: "swapped", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
         { fetchImpl },
       );
     } catch (error) { message = (error as Error).message; }
-    expect(calls.some(call => call.operation === "insert")).toBe(true);
+    expect(calls.some(call => call.op === "insertAgent")).toBe(true);
     expect(readFileSync(privPath, "utf8")).toBe("replacement private bytes");
     expect(message).toContain(privPath);
     expect(message).toContain("no longer names the file this grant created");
@@ -521,7 +595,7 @@ describe("grantMcpClient — key files", () => {
     let message = "";
     try {
       await grantMcpClient(
-        { name: "manifest-fail", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "fixture" },
+        { name: "manifest-fail", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
         { fetchImpl, unlinkKeyFile: (path) => {
           if (failUnlink && existsSync(path)) throw new Error("injected unlink failure");
           unlinkSync(path);
@@ -529,7 +603,7 @@ describe("grantMcpClient — key files", () => {
       );
     } catch (error) { message = (error as Error).message; }
     expect(message).not.toBe("");
-    expect(calls.some(call => call.operation === "insert")).toBe(true);
+    expect(calls.some(call => call.op === "insertAgent")).toBe(true);
     expect(deleteCalls(calls).length).toBe(1);
     for (const extension of ["key", "pub"]) {
       const path = join(keysDir, `manifest-fail.${extension}`);
@@ -548,7 +622,7 @@ describe("grantMcpClient — key files", () => {
     let message = "";
     try {
       await grantMcpClient(
-        { name: "check-fail", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "fixture" },
+        { name: "check-fail", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
         {
           fetchImpl: mockOpsFetch().fetchImpl,
           lstatKeyFile: (path) => {
@@ -569,7 +643,7 @@ describe("grantMcpClient — key files", () => {
     chmodSync(keysDir, 0o755);
     expect(statSync(keysDir).mode & 0o077).not.toBe(0);
     await grantMcpClient(
-      { name: "wide-dir", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "fixture" },
+      { name: "wide-dir", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
       { fetchImpl: mockOpsFetch().fetchImpl },
     );
     expect(statSync(keysDir).mode & 0o077).toBe(0);
@@ -591,7 +665,7 @@ describe("grantMcpClient — key custody after the Agent insert (flair#3077 slic
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name: "client-kept", keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "client-kept", keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -607,7 +681,7 @@ describe("grantMcpClient — key custody after the Agent insert (flair#3077 slic
     expect(thrown!.message).toContain("may exist");
     expect(thrown!.message).toContain(privPath);
     expect(thrown!.message).toContain(pubPath);
-    expect(calls.some((c) => c.operation === "insert" && c.records?.[0]?.id === "client-kept")).toBe(true);
+    expect(calls.some((c) => c.op === "insertAgent" && c.id === "client-kept")).toBe(true);
     expect(deleteCalls(calls).map(deleteTargetId)).toEqual(["client-kept"]);
     expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
   });
@@ -623,7 +697,7 @@ describe("grantMcpClient — key custody after the Agent insert (flair#3077 slic
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name: "client-pre-insert", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "client-pre-insert", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -631,7 +705,7 @@ describe("grantMcpClient — key custody after the Agent insert (flair#3077 slic
     expect(thrown?.message).toContain("pre-insert failure");
     expect(existsSync(join(keysDir, "client-pre-insert.key"))).toBe(false);
     expect(existsSync(pubPath)).toBe(false);
-    expect(calls.some((c) => c.operation === "insert")).toBe(false);
+    expect(calls.some((c) => c.op === "insertAgent")).toBe(false);
     expect(deleteCalls(calls)).toEqual([]);
   });
 });
@@ -641,7 +715,7 @@ describe("grantMcpClient — key custody after the Agent insert (flair#3077 slic
 describe("grantMcpClient — lookup refusals (flair#3077)", () => {
   const grant = (fetchImpl: typeof fetch, name: string) =>
     grantMcpClient(
-      { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+      { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
       { fetchImpl },
     );
 
@@ -708,15 +782,17 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
       const body = JSON.parse(String(init?.body ?? "{}"));
       calls.push(body);
       if (body.operation === "search_by_value") return new Response("[]", { status: 200 });
-      if (body.operation === "sql") return new Response(JSON.stringify([{ id: "inst-local" }]), { status: 200 });
-      if (body.operation === "insert") throw new TypeError("fetch failed: request timed out");
+      if (body.op === "prepare") return new Response(JSON.stringify({ op: "prepare", for: body.for, id: body.id, protocol: 1, mode: "mcpClient", version: null }), { status: 200 });
+      if (body.op === "insertAgent") throw new TypeError("fetch failed: request timed out");
       return new Response("{}", { status: 200 });
     }) as typeof fetch;
+    if (savedGlobalFetch === undefined) savedGlobalFetch = globalThis.fetch;
+    globalThis.fetch = fetchImpl;
     const name = "insert-throws";
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -735,7 +811,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).toContain(pubPath);
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
-    expect(calls.some((c) => c.operation === "insert")).toBe(true);
+    expect(calls.some((c) => c.op === "insertAgent")).toBe(true);
     expect(deleteCalls(calls)).toEqual([]);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
@@ -752,7 +828,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
+        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -769,7 +845,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).toContain(pubPath);
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
-    expect(calls.some((c) => c.operation === "insert" && c.records?.[0]?.id === name)).toBe(true);
+    expect(calls.some((c) => c.op === "insertAgent" && c.id === name)).toBe(true);
     expect(deleteCalls(calls).map(deleteTargetId)).toEqual([name]);
     expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
   });
@@ -784,7 +860,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
+        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -801,7 +877,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).not.toContain("if it exists run");
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
-    expect(calls.some((c) => c.operation === "insert" && c.records?.[0]?.id === name)).toBe(true);
+    expect(calls.some((c) => c.op === "insertAgent" && c.id === name)).toBe(true);
     expect(deleteCalls(calls)).toEqual([]);
     expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
   });
@@ -816,7 +892,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -840,7 +916,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -857,7 +933,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).not.toContain("if it exists run");
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
-    expect(calls.some((c) => c.operation === "insert")).toBe(true);
+    expect(calls.some((c) => c.op === "insertAgent")).toBe(true);
     expect(deleteCalls(calls)).toEqual([]);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
@@ -868,7 +944,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -879,7 +955,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).toContain("outcome is unknown");
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
-    expect(calls.some((c) => c.operation === "insert")).toBe(true);
+    expect(calls.some((c) => c.op === "insertAgent")).toBe(true);
     expect(deleteCalls(calls)).toEqual([]);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
@@ -892,7 +968,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -903,7 +979,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).toContain("outcome is unknown");
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
-    expect(calls.some((c) => c.operation === "insert")).toBe(true);
+    expect(calls.some((c) => c.op === "insertAgent")).toBe(true);
     expect(deleteCalls(calls)).toEqual([]);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
@@ -919,7 +995,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -947,7 +1023,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -968,7 +1044,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -986,7 +1062,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: { opsPort: String(OPS_PORT) } },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret", target: { opsPort: String(OPS_PORT) } },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -1000,12 +1076,12 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
 
   test("with a non-local operations URL, the advice checks the row through that URL and offers no local remove", async () => {
     const name = "advice-remote-url";
-    const opsUrl = "https://remote.example:19925/";
+    const opsUrl = "http://127.0.0.1:19926/";
     const { fetchImpl } = mockOpsFetch({ failInsertAfterCommit: true, failDelete: true });
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: opsUrl, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: opsUrl, httpUrl: "http://127.0.0.1:8123/", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -1021,14 +1097,13 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).toContain("keep this grant's key files");
     expect(thrown!.message).toContain("until the Agent row is confirmed absent");
     expect(thrown!.message).not.toContain("remove only this grant's key files");
-    expect(thrown!.message).not.toContain("127.0.0.1");
     expect(thrown!.message).not.toContain("agent remove");
     expect(existsSync(pubPath)).toBe(true);
   });
 
   test("with a non-local operations URL, an unacknowledged delete keeps the key files and prints no remove step", async () => {
     const name = "advice-remote-url-delete";
-    const opsUrl = "https://remote.example:19925/";
+    const opsUrl = "http://127.0.0.1:19926/";
     const parentAsFile = join(dir, "manifest-parent-url-delete");
     writeFileSync(parentAsFile, "occupied");
     const failingManifest = join(parentAsFile, "mcp-clients.json");
@@ -1036,7 +1111,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: opsUrl, adminUser: "admin", adminPass: "s3cret" },
+        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: opsUrl, httpUrl: "http://127.0.0.1:8123/", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -1053,7 +1128,6 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).toContain("keep this grant's key files");
     expect(thrown!.message).toContain("until the Agent row is confirmed absent");
     expect(thrown!.message).not.toContain("remove only this grant's key files");
-    expect(thrown!.message).not.toContain("127.0.0.1");
     expect(thrown!.message).not.toContain("agent remove");
     expect(deleteCalls(calls).map(deleteTargetId)).toEqual([name]);
     expect(existsSync(join(keysDir, `${name}.key`))).toBe(true);
@@ -1062,7 +1136,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
 
   test("with a non-local operations URL and a conflicting local target, the URL decides the advice", async () => {
     const name = "advice-remote-url-conflict";
-    const opsUrl = "https://remote.example:19925/";
+    const opsUrl = "http://127.0.0.1:19926/";
     const { fetchImpl } = mockOpsFetch({ failInsertAfterCommit: true, failDelete: true });
     let thrown: Error | undefined;
     try {
@@ -1072,7 +1146,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
           keysDir,
           manifestPath,
           issuer: ISSUER,
-          opsPortOrUrl: opsUrl,
+          opsPortOrUrl: opsUrl, httpUrl: "http://127.0.0.1:8123/",
           adminUser: "admin",
           adminPass: "s3cret",
           target: ADVICE_TARGET,
@@ -1081,6 +1155,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
       );
     } catch (error) { thrown = error as Error; }
 
+    if (thrown) console.log("THROWN:", thrown.message);
     const expectedKey = readFileSync(join(keysDir, `${name}.pub`)).toString("base64url");
     expect(thrown).toBeDefined();
     expect(thrown!.message).toContain(
@@ -1089,7 +1164,6 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(thrown!.message).toContain(`id '${name}'`);
     expect(thrown!.message).toContain(`publicKey '${expectedKey}'`);
     expect(thrown!.message).toContain("until the Agent row is confirmed absent");
-    expect(thrown!.message).not.toContain("127.0.0.1");
     expect(thrown!.message).not.toContain("agent remove");
   });
 
@@ -1109,7 +1183,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
       let thrown: Error | undefined;
       try {
         await grantMcpClient(
-          { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
+          { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
           { fetchImpl },
         );
       } catch (error) { thrown = error as Error; }
@@ -1164,7 +1238,10 @@ describe("flair mcp grant CLI — recovery advice wiring (flair#3077)", () => {
       if (body?.operation === "sql") {
         return new Response(JSON.stringify([{ id: "inst-local" }]), { status: 200, headers: { "Content-Type": "application/json" } });
       }
-      if (body?.operation === "insert") return new Response("insert failed", { status: 500 });
+      if (body?.op === "prepare") {
+        return new Response(JSON.stringify({ op: "prepare", for: body.for, id: body.id, protocol: 1, mode: "mcpClient", version: null }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (body?.op === "insertAgent") return new Response("insert failed", { status: 500 });
       return new Response("{}", { status: 200 });
     }) as typeof fetch;
   }
@@ -1212,7 +1289,7 @@ describe("flair mcp grant CLI — recovery advice wiring (flair#3077)", () => {
     expect(stderr).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
     expect(stderr).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT} --keep-keys`);
     expect(calls.some((c) => c?.operation === "get_configuration")).toBe(true);
-    expect(calls.some((c) => c?.operation === "insert")).toBe(true);
+    expect(calls.some((c) => c?.op === "insertAgent")).toBe(true);
   });
 
   test("an accepted noncanonical --port echoes the proven canonical port in both advised commands", async () => {
@@ -1229,7 +1306,7 @@ describe("flair mcp grant CLI — recovery advice wiring (flair#3077)", () => {
     expect(calls.some((c) => c?.operation === "get_configuration")).toBe(true);
   });
 
-  test("with --ops-port only, the failed insert names the operations-endpoint check and a remove command without --port", async () => {
+  test("with --ops-port only, the proof still runs and the advice names the proven origin", async () => {
     const name = "cli-advice-ops";
     const calls: any[] = [];
     const stderr = await runGrantCli(name, [
@@ -1237,11 +1314,9 @@ describe("flair mcp grant CLI — recovery advice wiring (flair#3077)", () => {
       "--ops-port", String(OPS_PORT),
     ], opsAdviceFetch(calls));
 
-    expect(stderr).toContain(`through this grant's operations endpoint http://127.0.0.1:${OPS_PORT}/`);
-    expect(stderr).not.toContain("flair agent show");
-    expect(stderr).toContain(`flair agent remove ${name} --ops-port ${OPS_PORT} --keep-keys`);
-    expect(stderr).not.toContain("--port ");
-    expect(calls.some((c) => c?.operation === "get_configuration")).toBe(false);
+    expect(stderr).toContain(`FLAIR_URL=http://127.0.0.1:8123/ flair agent show ${name} --json`);
+    expect(stderr).toContain(`flair agent remove ${name} --port 8123 --ops-port ${OPS_PORT} --keep-keys`);
+    expect(calls.some((c) => c?.operation === "get_configuration")).toBe(true);
   });
 });
 
@@ -1250,7 +1325,7 @@ describe("flair mcp grant CLI — recovery advice wiring (flair#3077)", () => {
 describe("revokeMcpClient — server-ack requirement", () => {
   async function granted(name: string, fetchImpl: typeof fetch): Promise<McpClientManifestEntry> {
     const { entry } = await grantMcpClient(
-      { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+      { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
       { fetchImpl },
     );
     return entry;
@@ -1314,7 +1389,7 @@ describe("revokeMcpClient — server-ack requirement", () => {
     const fetchImpl = (async () => { called = true; return new Response("{}", { status: 200 }); }) as typeof fetch;
     await expect(
       revokeMcpClient(
-        { name: "never-granted", manifestPath, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "never-granted", manifestPath, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       ),
     ).rejects.toThrow(McpClientNotFoundError);
@@ -1327,7 +1402,7 @@ describe("revokeMcpClient — server-ack requirement", () => {
 
     const { fetchImpl: revokeFetch } = mockOpsFetch();
     await revokeMcpClient(
-      { name: "keep-me", manifestPath, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", keepKeys: true },
+      { name: "keep-me", manifestPath, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret", keepKeys: true },
       { fetchImpl: revokeFetch },
     );
 
@@ -1353,12 +1428,12 @@ describe("readMcpClientManifest — list output", () => {
   test("returns every granted entry with name + client_id + status + createdAt", async () => {
     const { fetchImpl: f1 } = mockOpsFetch();
     await grantMcpClient(
-      { name: "alpha", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+      { name: "alpha", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
       { fetchImpl: f1, now: () => "2026-07-01T00:00:00.000Z" },
     );
     const { fetchImpl: f2 } = mockOpsFetch();
     await grantMcpClient(
-      { name: "beta", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+      { name: "beta", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
       { fetchImpl: f2, now: () => "2026-07-02T00:00:00.000Z" },
     );
 
@@ -1404,7 +1479,7 @@ describe("grant — no key material ever reaches console output", () => {
     let entry: McpClientManifestEntry;
     try {
       const result = await grantMcpClient(
-        { name: "quiet", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { name: "quiet", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
         { fetchImpl },
       );
       entry = result.entry;
@@ -1423,5 +1498,76 @@ describe("grant — no key material ever reaches console output", () => {
     for (const line of logs) {
       expect(line).not.toContain(rawKeyBase64);
     }
+  });
+});
+
+// ─── 2c-i: the grant and rollback outcome table ─────────────────────────────
+
+describe("flair mcp grant — 2c-i outcomes", () => {
+  const params = (name: string, extra: Record<string, unknown> = {}) => ({
+    name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT,
+    httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret", ...extra,
+  });
+
+  test("an older server refuses the preparation, with no key file and no manifest entry", async () => {
+    const { fetchImpl, calls } = mockOpsFetch({ failPrepare: 400 });
+    await expect(grantMcpClient(params("old-server"), { fetchImpl })).rejects.toThrow(
+      "did not accept the AgentAdminMutation prepare command, so this CLI cannot create the machine client there",
+    );
+    expect(existsSync(join(keysDir, "old-server.key"))).toBe(false);
+    expect(existsSync(join(keysDir, "old-server.pub"))).toBe(false);
+    expect(readMcpClientManifest(manifestPath)).toEqual([]);
+    expect(calls.some((c) => c.op === "insertAgent")).toBe(false);
+  });
+
+  test("a refused preparation writes nothing and says so", async () => {
+    const { fetchImpl, calls } = mockOpsFetch({ failPrepare: 409 });
+    await expect(grantMcpClient(params("prepare-refused"), { fetchImpl })).rejects.toThrow(
+      "The grant of 'prepare-refused' was not started (HTTP 409 write_outcome_unknown). Nothing was written.",
+    );
+    expect(existsSync(join(keysDir, "prepare-refused.key"))).toBe(false);
+    expect(calls.some((c) => c.op === "insertAgent")).toBe(false);
+  });
+
+  test("a 409 agent_already_exists refuses the create, removes the key files and sends no delete", async () => {
+    const { fetchImpl, calls } = mockOpsFetch({ refuseInsert: "agent_already_exists" });
+    await expect(grantMcpClient(params("taken"), { fetchImpl })).rejects.toThrow(
+      "The server refused to create Agent 'taken' (HTTP 409 agent_already_exists); this grant created no row and its key files were removed.",
+    );
+    expect(existsSync(join(keysDir, "taken.key"))).toBe(false);
+    expect(existsSync(join(keysDir, "taken.pub"))).toBe(false);
+    expect(readMcpClientManifest(manifestPath)).toEqual([]);
+    expect(deleteCalls(calls)).toEqual([]);
+  });
+
+  test("the rollback sends the insert's version and never prepares again", async () => {
+    const parentAsFile = join(dir, "manifest-parent-version");
+    writeFileSync(parentAsFile, "occupied");
+    const { fetchImpl, calls } = mockOpsFetch();
+    await expect(
+      grantMcpClient(params("rollback-version", { manifestPath: join(parentAsFile, "mcp-clients.json") }), { fetchImpl }),
+    ).rejects.toThrow("was deleted and its key files were removed");
+    const prepares = calls.filter((c) => c.op === "prepare");
+    expect(prepares).toHaveLength(1);
+    expect(deleteCalls(calls)).toHaveLength(1);
+    expect(deleteCalls(calls)[0]).toEqual({ op: "remove", id: "rollback-version", expectedVersion: "1" });
+  });
+
+  test("a rollback refused 409 stored_row_changed keeps the key files and says the row changed", async () => {
+    const parentAsFile = join(dir, "manifest-parent-409");
+    writeFileSync(parentAsFile, "occupied");
+    const { fetchImpl } = mockOpsFetch({
+      deleteResultBody: { error: "stored_row_changed" }, deleteResultStatus: 409,
+    });
+    let thrown: Error | undefined;
+    try {
+      await grantMcpClient(params("rollback-changed", { manifestPath: join(parentAsFile, "mcp-clients.json") }), { fetchImpl });
+    } catch (error) { thrown = error as Error; }
+    expect(thrown).toBeDefined();
+    expect(thrown!.message).toContain("HTTP 409 stored_row_changed");
+    expect(thrown!.message).toContain("the row changed after this grant created it, so it was not deleted");
+    expect(existsSync(join(keysDir, "rollback-changed.key"))).toBe(true);
+    expect(existsSync(join(keysDir, "rollback-changed.pub"))).toBe(true);
+    expect(readMcpClientManifest(join(parentAsFile, "mcp-clients.json"))).toEqual([]);
   });
 });

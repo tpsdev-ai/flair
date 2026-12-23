@@ -948,7 +948,7 @@ describe("the machine-client insert and the key-bound removal", () => {
         status: "active", admin: false, defaultTrustTier: "unverified", publicKey: "A".repeat(43),
         runtime: "headless", createdAt: now, updatedAt: now, originatorInstanceId: null,
       },
-    })) as typeof fetch);
+    })) as unknown as typeof fetch);
     try {
       const outcome = await insertAgentViaAdminMutation(target, "mcp-a", "mcpClient", "A".repeat(43));
       expect(outcome.kind === "inserted" ? outcome.version : "missing").toBeNull();

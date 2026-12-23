@@ -59,11 +59,16 @@ export function observedAnswer(result: AgentAdminMutationPostResult): string {
   }
 }
 
-export function printServerUpgradeRequired(httpUrl: string, command: string, action = "create the principal there"): void {
-  console.error(
+/** The older-server sentence, without printing it (a library caller throws it). */
+export function serverUpgradeRequiredText(httpUrl: string, command: string, action = "create the principal there"): string {
+  return (
     `Error: ${new URL(httpUrl).origin} did not accept the AgentAdminMutation ${command} command, so this CLI cannot ${action}. ` +
-      `Upgrade the instance to a server that has it, then retry; check the principal's state first.`,
+    `Upgrade the instance to a server that has it, then retry; check the principal's state first.`
   );
+}
+
+export function printServerUpgradeRequired(httpUrl: string, command: string, action = "create the principal there"): void {
+  console.error(serverUpgradeRequiredText(httpUrl, command, action));
 }
 
 export type AgentPrepareOutcome =
