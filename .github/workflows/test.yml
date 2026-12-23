@@ -1232,6 +1232,7 @@ jobs:
             "a removal of a fenced id is admitted (the administrator DELETE exemption)" \
             "negative control: with acquisition disabled, B is admitted during A's pause in both removal orders" \
             "R6: a newer write committed while the removal is held leaves the row stored and the answer is not deleted" \
+            "R6: an update that started before the removal and commits after its last check leaves the row stored and the answer is not deleted" \
             "R6: a row created again between the removal's commit and its read-back is not answered deleted" \
             "negative control: with acquisition disabled, B is admitted during the sampled window of A's pause in both orders"
           node scripts/ci/check-agent-write-lane.mjs report "$creation_report" \
