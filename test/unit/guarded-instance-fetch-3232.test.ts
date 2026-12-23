@@ -26,7 +26,8 @@ import {
   decideCredentialDestination,
   type AdminCredentialSource,
 } from "../../src/lib/guarded-instance-fetch.js";
-import { proveInstanceListeners, socketAccepts, type LoopbackEndpoint } from "../../src/lib/instance-listener-proof.js";
+import { proveInstanceListeners, recheckInstanceListeners, socketAccepts, type ListenerProof, type LoopbackEndpoint } from "../../src/lib/instance-listener-proof.js";
+import { httpBind } from "../../src/lib/http-bind.js";
 import {
   LSOF_PATH,
   PS_PATH,
@@ -393,7 +394,10 @@ describe("a send connects to exactly the address the proof covered", () => {
       const { calls, fetchImpl } = recorder();
       const send = createGuardedInstanceFetch("--admin-pass-file", local(url), { fetchImpl, io: host.darwin() });
       const refusal = await refusalOf(send(`http://${url}:${HTTP_PORT}/Agent`, AUTH));
-      expect(refusal.state).toContain(family === 4 ? "not to ::1 exactly" : "not to 127.0.0.1 exactly");
+      expect(refusal.code).toBe("unproven_local_instance");
+      expect(refusal.state).toContain(family === 4
+        ? "is bound to the IPv4 wildcard (0.0.0.0); this command connects to ::1 over IPv6, and the IPv4 wildcard is not accepted for it"
+        : "is bound to ::1 (IPv6), not to 127.0.0.1 exactly");
       expect(calls).toEqual([]);
     }
   });
@@ -424,9 +428,7 @@ describe("a send connects to exactly the address the proof covered", () => {
         const host = FakeHost.harper("::", 6);
         const v4 = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(name), { fetchImpl, io: platform === "darwin" ? host.darwin() : host.linux() });
         const refusal = await refusalOf(v4(`http://${name}:${HTTP_PORT}/Agent`, AUTH));
-        expect(refusal.state).toBe(platform === "linux"
-          ? "is bound to :: (IPv6), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)"
-          : "is bound to :: (IPv6), not to 127.0.0.1 exactly; this command connects to 127.0.0.1 (IPv4)");
+        expect(refusal.state).toBe("is bound to the IPv6 wildcard (::); this command connects to 127.0.0.1 over IPv4, and the IPv6 wildcard is not accepted for it");
       }
     }
     expect(calls.length).toBe(1);
@@ -458,9 +460,7 @@ describe("a send connects to exactly the address the proof covered", () => {
       const ep = (label: "HTTP" | "ops", port: number, address: string, family: 4 | 6): LoopbackEndpoint =>
         ({ label, origin: `http://${family === 6 ? `[${address}]` : address}:${port}`, port, address, family });
       const v4 = proveInstanceListeners(ep("HTTP", httpPort, "127.0.0.1", 4), ep("ops", opsPort, "127.0.0.1", 4));
-      expect(v4.kind === "unproven" && v4.state).toBe(process.platform === "linux"
-        ? "is bound to :: (IPv6), not to 127.0.0.1 or the IPv4 wildcard; this command connects to 127.0.0.1 (IPv4)"
-        : "is bound to :: (IPv6), not to 127.0.0.1 exactly; this command connects to 127.0.0.1 (IPv4)");
+      expect(v4.kind === "unproven" && v4.state).toBe("is bound to the IPv6 wildcard (::); this command connects to 127.0.0.1 over IPv4, and the IPv6 wildcard is not accepted for it");
       // For [::1], on Linux the same sockets pass the address rule and this test process, not Harper, is refused by
       // the command-line check; on every other platform the address rule refuses the wildcard first.
       const v6 = proveInstanceListeners(ep("HTTP", httpPort, "::1", 6), ep("ops", opsPort, "::1", 6));
@@ -504,7 +504,7 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
       kind: "unproven",
       actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
       state: "is bound to the IPv6 wildcard (::); on this platform (darwin) only a listener bound to ::1 exactly is accepted, and this command connects to ::1 (IPv6)",
-      remedy: "Bind Harper's HTTP listener to ::1 and point this command at ::1, then re-run it.",
+      remedy: "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.",
     });
   });
 
@@ -517,6 +517,124 @@ describe("a wildcard listener counts only on Linux; elsewhere only the endpoint'
         actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
         state: `is bound to the IPv4 wildcard (0.0.0.0); on this platform (${platform}) only a listener bound to 127.0.0.1 exactly is accepted, and this command connects to 127.0.0.1 (IPv4)`,
         remedy: "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.",
+      });
+    }
+  });
+
+  test("the other family's wildcard listener is refused on every platform, with the supported 127.0.0.1 HTTP remedy", () => {
+    for (const platform of ["linux", "darwin"] as const) {
+      for (const [listener, listenerFamily, endpointHost, endpointFamily, address] of [
+        ["::", 6, "127.0.0.1", 4, "127.0.0.1"],
+        ["0.0.0.0", 4, "[::1]", 6, "::1"],
+      ] as const) {
+        const { http, ops } = endpoints(endpointHost);
+        const proof = proveInstanceListeners(http, ops, FakeHost.harper(listener, listenerFamily)[platform]());
+        expect(proof).toEqual({
+          kind: "unproven",
+          actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
+          state: `is bound to the IPv${listenerFamily} wildcard (${listener}); this command connects to ${address} over IPv${endpointFamily}, and the IPv${listenerFamily} wildcard is not accepted for it`,
+          remedy: "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.",
+        });
+      }
+    }
+  });
+
+  test("the HTTP remedy names an address the real httpBind() accepts, for both refused wildcard families", () => {
+    for (const [listener, family, endpointHost] of [["::", 6, "127.0.0.1"], ["0.0.0.0", 4, "[::1]"]] as const) {
+      const { http, ops } = endpoints(endpointHost);
+      const proof = proveInstanceListeners(http, ops, FakeHost.harper(listener, family).darwin());
+      expect(proof.kind).toBe("unproven");
+      const remedy = (proof as { remedy: string }).remedy;
+      expect(remedy).toBe("Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.");
+      const bound = httpBind("127.0.0.1", HTTP_PORT);
+      expect(bound.host).toBe("127.0.0.1");
+      expect(bound.bindValue).toBe(`127.0.0.1:${HTTP_PORT}`);
+      // An IPv6 loopback endpoint is not one Flair's HTTP bind constructs, so the endpoint-address remedy cannot be applied.
+      if (http.family === 6) expect(() => httpBind(http.address, HTTP_PORT)).toThrow();
+    }
+  });
+
+  test("one pid on two sockets: the same-family wildcard refusal wins over the other-family one, and a mixed ::/::1 listener gets the generic refusal", () => {
+    const bothWildcards = new FakeHost().start(4242, HARPER)
+      .listen(4242, HTTP_PORT, "0.0.0.0", 4).listen(4242, HTTP_PORT, "::", 6)
+      .listen(4242, OPS_PORT, "127.0.0.1", 4);
+    const { http, ops } = endpoints();
+    expect(proveInstanceListeners(http, ops, bothWildcards.darwin())).toEqual({
+      kind: "unproven",
+      actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
+      state: `is bound to the IPv4 wildcard (0.0.0.0); on this platform (darwin) only a listener bound to 127.0.0.1 exactly is accepted, and this command connects to 127.0.0.1 (IPv4)`,
+      remedy: "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.",
+    });
+
+    const v6Pair = new FakeHost().start(4242, HARPER)
+      .listen(4242, HTTP_PORT, "::", 6).listen(4242, HTTP_PORT, "::1", 6)
+      .listen(4242, OPS_PORT, "127.0.0.1", 4);
+    expect(proveInstanceListeners(http, ops, v6Pair.darwin())).toEqual({
+      kind: "unproven",
+      actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
+      state: `is bound to :: (IPv6), ::1 (IPv6), not to 127.0.0.1 exactly; this command connects to 127.0.0.1 (IPv4)`,
+      remedy: "Point this command at an address that process listens on, or bind Harper's HTTP listener to 127.0.0.1, then re-run it.",
+    });
+  });
+
+  test("one pid with two sockets of the other family's wildcard gets the wildcard refusal", () => {
+    for (const [wildcard, family, endpointHost, endpointAddress, endpointFamily] of [
+      ["::", 6, "127.0.0.1", "127.0.0.1", 4],
+      ["0.0.0.0", 4, "[::1]", "::1", 6],
+    ] as const) {
+      const opsAddress = endpointFamily === 4 ? "127.0.0.1" : "::1";
+      const host = new FakeHost().start(4242, HARPER)
+        .listen(4242, HTTP_PORT, wildcard, family).listen(4242, HTTP_PORT, wildcard, family)
+        .listen(4242, OPS_PORT, opsAddress, endpointFamily);
+      const { http, ops } = endpoints(endpointHost);
+      expect(proveInstanceListeners(http, ops, host.darwin())).toEqual({
+        kind: "unproven",
+        actor: `process 4242, listening on HTTP port ${HTTP_PORT}`,
+        state: `is bound to the IPv${family} wildcard (${wildcard}); this command connects to ${endpointAddress} over IPv${endpointFamily}, and the IPv${family} wildcard is not accepted for it`,
+        remedy: "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.",
+      });
+    }
+  });
+
+  test("a listener on the endpoint's address beside the other family's wildcard is accepted, initially and on recheck", () => {
+    const ioFor = (host: FakeHost, platform: "linux" | "darwin") => platform === "darwin" ? host.darwin() : host.linux();
+    for (const platform of ["linux", "darwin"] as const) {
+      const mixed = new FakeHost().start(4242, HARPER)
+        .listen(4242, HTTP_PORT, "127.0.0.1", 4).listen(4242, HTTP_PORT, "::", 6)
+        .listen(4242, OPS_PORT, "127.0.0.1", 4);
+      const { http, ops } = endpoints();
+      expect(proveInstanceListeners(http, ops, ioFor(mixed, platform)).kind, `${platform}: 127.0.0.1 and ::`).toBe("proven");
+
+      const established = new FakeHost().start(4242, HARPER)
+        .listen(4242, HTTP_PORT, "127.0.0.1", 4).listen(4242, OPS_PORT, "127.0.0.1", 4);
+      const proven = proveInstanceListeners(http, ops, ioFor(established, platform));
+      expect(proven.kind, `${platform}: 127.0.0.1 alone`).toBe("proven");
+      established.listen(4242, HTTP_PORT, "::", 6);
+      expect(recheckInstanceListeners(proven as Extract<ListenerProof, { kind: "proven" }>, ioFor(established, platform)),
+        `${platform}: recheck after :: is added`).toBeNull();
+    }
+  });
+
+  test("on Linux, the IPv4 wildcard beside the IPv6 wildcard is accepted for 127.0.0.1", () => {
+    const host = new FakeHost().start(4242, HARPER)
+      .listen(4242, HTTP_PORT, "0.0.0.0", 4).listen(4242, HTTP_PORT, "::", 6)
+      .listen(4242, OPS_PORT, "127.0.0.1", 4);
+    const { http, ops } = endpoints();
+    expect(proveInstanceListeners(http, ops, host.linux()).kind).toBe("proven");
+  });
+
+  test("two processes each holding the other family's wildcard still get the multiple-process refusal, on both platforms", () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      const host = new FakeHost().start(4242, HARPER).start(5151, HARPER)
+        .listen(4242, HTTP_PORT, "::", 6).listen(5151, HTTP_PORT, "::", 6)
+        .listen(4242, OPS_PORT, "127.0.0.1", 4);
+      const { http, ops } = endpoints();
+      const io = platform === "darwin" ? host.darwin() : host.linux();
+      expect(proveInstanceListeners(http, ops, io), platform).toEqual({
+        kind: "unproven",
+        actor: `HTTP port ${HTTP_PORT}`,
+        state: "has several listening processes (4242, 5151), so the one serving it cannot be named",
+        remedy: `Stop every listener on HTTP port ${HTTP_PORT} but Harper's own, then re-run this command.`,
       });
     }
   });
@@ -1005,6 +1123,26 @@ describe("proxy variables", () => {
       expect(refusal.message).not.toContain("proxy-a.example");
       expect(calls).toEqual([]);
       expect(host.runs).toEqual([]);
+    }
+  });
+
+  test("a proxy variable refuses a loopback send that NO_PROXY names", async () => {
+    for (const exclusion of ["NO_PROXY", "no_proxy"]) {
+      const { calls, fetchImpl } = recorder();
+      const env = { HTTP_PROXY: "http://proxy-a.example:3128", [exclusion]: "127.0.0.1,localhost" };
+      const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: FakeHost.harper().darwin(), env });
+      const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+      expect(refusal.state).toBe("sets HTTP_PROXY, so fetch may send the request through a proxy");
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test("an empty proxy variable does not refuse a loopback send", async () => {
+    for (const name of PROXY_NAMES) {
+      const { calls, fetchImpl } = recorder();
+      const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: FakeHost.harper().darwin(), env: { [name]: "" } });
+      await send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH);
+      expect(calls).toHaveLength(1);
     }
   });
 

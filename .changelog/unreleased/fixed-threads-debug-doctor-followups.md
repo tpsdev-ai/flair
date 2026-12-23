@@ -1,0 +1,3 @@
+- **`fixThreadsDebug` stages a temp file, keeps POSIX permission bits, refuses cross-owner edits when `process.getuid()` is available, and supports CRLF line endings.**
+
+  Updates `src/lib/threads-debug-doctor.ts` to resolve symlinks, refuse writes when `process.getuid()` is available and does not match the target file's owner, create a temp file in `dirname(targetPath)` that requests mode `0600` at creation and, on POSIX, verifies the original numeric UID and GID before applying the original permission bits (`mode & 0o777`), and for valid UTF-8 configuration files preserve line endings per line (supporting CRLF and mixed endings without altering other lines), with unit tests in `test/unit/threads-debug-doctor.test.ts`.

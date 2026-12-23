@@ -3,8 +3,7 @@
  *
  * Regression guard for the three first-run CLI bugs reported by an external
  * dogfooder (HarperDB engineer kriszyp):
- *   #499 — agent seeding must use the Harper operations API, not a REST-root
- *          ops-insert (which 405s as a collection POST to /Agent).
+ *   #499 — agent registration failed when an operations insert went to /Agent.
  *   #498 — `flair soul set` must PUT /Soul/{agentId:key}, not POST /Soul
  *          (which 405s — the Soul table resource has no POST handler).
  *   #500 — `flair agent list --admin-pass` must not null-scan the primary key
@@ -19,7 +18,7 @@
  *   - stopHarper() kills the process and removes the temp install dir; the
  *     CLI HOME temp dir is removed in afterAll.
  *
- * End-to-end flow exercised: agent add (#499 seed path) → soul set (#498)
+ * End-to-end flow exercised: agent add (#499) → soul set (#498)
  * → agent list (#500).
  *
  * Build prerequisite: dist/cli.js and dist/resources/*.js must exist
@@ -119,10 +118,7 @@ afterAll(async () => {
 }, HARPER_STOP_BUDGET_MS);
 
 describe("first-run onboarding (real CLI, isolated temp Harper + home)", () => {
-  // #499: agent seeding goes through the ops API. `flair agent add` uses the
-  // exact seedAgentViaOpsApi(opsPort, ...) call the `flair init` agent path now
-  // uses, so a green add proves the seed mechanism the init path depends on.
-  test("agent add seeds via ops API (#499)", async () => {
+  test("agent add registers an agent (#499)", async () => {
     // No --keys-dir: write the key to the default ~/.flair/keys (under the
     // isolated cliHome), so later Ed25519-authed commands resolve it.
     const r = await runCli([

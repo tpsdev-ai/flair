@@ -2,7 +2,7 @@
 # Byte-identical gate for src/cli.ts modularization. Do not edit by hand.
 # Refresh: UPDATE_CLI_SURFACE_SNAPSHOT=1 bun test test/unit-isolated/cli-surface-snapshot.test.ts
 # helpWidth=80 (pinned; TTY columns must not affect this file)
-# commands=149 options=705
+# commands=150 options=710
 #
 # TREE is registration order: every command/subcommand + declared options/args.
 # HELP is each command's outputHelp() (--help, including addHelpText).
@@ -141,7 +141,7 @@ flair agent add
       description: Remote Flair REST URL; derives ops URL (HTTPS no port/:443 → Fabric ops :9925; HTTP no port/:80 → :19925; other ports 2–65535 → port-1; port 1 refused; env: FLAIR_TARGET)
       attr: target
     --ops-target <url>
-      description: Explicit ops API URL to seed the Agent on (env: FLAIR_OPS_TARGET; bypasses port derivation)
+      description: Override the preflight ops URL for --target or FLAIR_TARGET (env: FLAIR_OPS_TARGET)
       attr: opsTarget
 
 flair agent list
@@ -581,7 +581,7 @@ flair principal
   description: Manage principals (humans and agents)
   usage: [options] [command]
   options: (none)
-  subcommands: add, list, show, disable, enable, promote, link, unlink, links
+  subcommands: add, list, show, disable, enable, promote, recheck, link, unlink, links
 
 flair principal add
   description: Create a new principal
@@ -679,7 +679,7 @@ flair principal disable
       description: Harper operations API port (local target)
       attr: opsPort
     --instance <url>
-      description: Remote Flair instance (else FLAIR_URL); its ops API is derived as in mcp enable
+      description: Remote Flair instance (overrides --ops-port and FLAIR_URL)
       attr: instance
 
 flair principal enable
@@ -701,7 +701,7 @@ flair principal enable
       description: Harper operations API port (local target)
       attr: opsPort
     --instance <url>
-      description: Remote Flair instance (else FLAIR_URL); its ops API is derived as in mcp enable
+      description: Remote Flair instance (overrides --ops-port and FLAIR_URL)
       attr: instance
 
 flair principal promote
@@ -723,6 +723,28 @@ flair principal promote
     --ops-port <port>
       description: Harper operations API port
       attr: opsPort
+
+flair principal recheck
+  description: Clear an unknown-outcome write fence for a principal after reading its state
+  usage: [options] <id>
+  arguments:
+    id (required)
+  options:
+    --admin-pass <pass>
+      description: Admin password
+      attr: adminPass
+    --admin-pass-file <path>
+      description: Read the admin password from an owner-only file (group and world permission bits are refused; an owner-only mode such as 0600 or 0400 is accepted), keeping it out of shell history and the process list. An explicit option (this or --admin-pass) overrides FLAIR_ADMIN_PASS; combining it with --admin-pass is a usage error.
+      attr: adminPassFile
+    --admin-user <name>
+      description: Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)
+      attr: adminUser
+    --ops-port <port>
+      description: Harper operations API port (local target)
+      attr: opsPort
+    --instance <url>
+      description: Remote Flair instance (overrides --ops-port and FLAIR_URL)
+      attr: instance
 
 flair principal link
   description: Map one IdP login to an existing principal on an already-enabled instance — the identity-mapping step `flair mcp enable` runs, and nothing else. Targets a REMOTE instance: --instance must be HTTPS, and an unparseable URL, localhost, a .local name, or a loopback, unspecified, RFC1918, link-local or IPv6 unique-local address literal is refused before any request.
@@ -2888,7 +2910,7 @@ flair import
       description: Flair base URL (overrides --port)
       attr: url
     --ops-target <url>
-      description: Explicit ops API URL for the Agent seed (env: FLAIR_OPS_TARGET; bypasses port derivation). Use when --url is remote and the ops port isn't HTTP-1.
+      description: Operations URL for destination validation (env: FLAIR_OPS_TARGET)
       attr: opsTarget
     --admin-pass <pass>
       description: Admin password (or set FLAIR_ADMIN_PASS env)
@@ -3238,8 +3260,8 @@ Options:
                             port/:443 → Fabric ops :9925; HTTP no port/:80 →
                             :19925; other ports 2–65535 → port-1; port 1
                             refused; env: FLAIR_TARGET)
-  --ops-target <url>        Explicit ops API URL to seed the Agent on (env:
-                            FLAIR_OPS_TARGET; bypasses port derivation)
+  --ops-target <url>        Override the preflight ops URL for --target or
+                            FLAIR_TARGET (env: FLAIR_OPS_TARGET)
   -h, --help                display help for command
 
 Global Options:
@@ -3728,6 +3750,8 @@ Commands:
   enable [options] <id>          Reactivate a principal
   promote [options] <id> <tier>  Change a principal's trust tier (endorsed,
                                  corroborated, unverified)
+  recheck [options] <id>         Clear an unknown-outcome write fence for a
+                                 principal after reading its state
   link [options] <principal>     Map one IdP login to an existing principal on
                                  an already-enabled instance — the
                                  identity-mapping step `flair mcp enable` runs,
@@ -3839,8 +3863,8 @@ Options:
   --admin-user <name>       Admin username for Basic auth (env:
                             FLAIR_ADMIN_USER; default: admin)
   --ops-port <port>         Harper operations API port (local target)
-  --instance <url>          Remote Flair instance (else FLAIR_URL); its ops API
-                            is derived as in mcp enable
+  --instance <url>          Remote Flair instance (overrides --ops-port and
+                            FLAIR_URL)
   -h, --help                display help for command
 
 Global Options:
@@ -3864,8 +3888,8 @@ Options:
   --admin-user <name>       Admin username for Basic auth (env:
                             FLAIR_ADMIN_USER; default: admin)
   --ops-port <port>         Harper operations API port (local target)
-  --instance <url>          Remote Flair instance (else FLAIR_URL); its ops API
-                            is derived as in mcp enable
+  --instance <url>          Remote Flair instance (overrides --ops-port and
+                            FLAIR_URL)
   -h, --help                display help for command
 
 Global Options:
@@ -3888,6 +3912,30 @@ Options:
   --admin-user <name>       Admin username for Basic auth (env:
                             FLAIR_ADMIN_USER; default: admin)
   --ops-port <port>         Harper operations API port
+  -h, --help                display help for command
+
+Global Options:
+  -v, --version             output the version number
+
+----- flair principal recheck -----
+Usage: flair principal recheck [options] <id>
+
+Clear an unknown-outcome write fence for a principal after reading its state
+
+Options:
+  --admin-pass <pass>       Admin password
+  --admin-pass-file <path>  Read the admin password from an owner-only file
+                            (group and world permission bits are refused; an
+                            owner-only mode such as 0600 or 0400 is accepted),
+                            keeping it out of shell history and the process
+                            list. An explicit option (this or --admin-pass)
+                            overrides FLAIR_ADMIN_PASS; combining it with
+                            --admin-pass is a usage error.
+  --admin-user <name>       Admin username for Basic auth (env:
+                            FLAIR_ADMIN_USER; default: admin)
+  --ops-port <port>         Harper operations API port (local target)
+  --instance <url>          Remote Flair instance (overrides --ops-port and
+                            FLAIR_URL)
   -h, --help                display help for command
 
 Global Options:
@@ -6551,9 +6599,8 @@ Options:
   --port <port>             Harper HTTP port
   --ops-port <port>         Harper operations API port
   --url <url>               Flair base URL (overrides --port)
-  --ops-target <url>        Explicit ops API URL for the Agent seed (env:
-                            FLAIR_OPS_TARGET; bypasses port derivation). Use
-                            when --url is remote and the ops port isn't HTTP-1.
+  --ops-target <url>        Operations URL for destination validation (env:
+                            FLAIR_OPS_TARGET)
   --admin-pass <pass>       Admin password (or set FLAIR_ADMIN_PASS env)
   --admin-pass-file <path>  Read the admin password from an owner-only file
                             (group and world permission bits are refused; an

@@ -11,7 +11,7 @@ import { applyOrReportClaudeMdBootstrap } from "../doctor-client.js";
 import { applyOrRepinSessionStartHook } from "../lib/owned-pins.js";
 import { hookSettingsPath } from "../hook-install.js";
 import { ClientId, claudeCodeMcpEntry, detectClients, parseClientList, renderWiringSummary, wireAntigravity, wireClaudeCodeJson, wireCodex, wireCursor, wireGemini, wirePi } from "../install/clients.js";
-import { DEFAULT_ADMIN_USER, envAdminPass, ApiRequestOutcomeUnknown, addAdminPassOptions, authFetch, defaultAdminPassPath, defaultKeysDir, readAdminPassFileSecure, resolveAdminUser } from "../lib/auth-resolve.js";
+import { DEFAULT_ADMIN_USER, envAdminPass, ApiRequestOutcomeUnknown, addAdminPassOptions, adminPassSource, authFetch, credentialFetch, defaultAdminPassPath, defaultKeysDir, readAdminPassFileSecure, recordProvisionedAdminPass, resolveAdminUser } from "../lib/auth-resolve.js";
 import {
   INIT_RESET_ADMIN_PASS_COMMAND,
   detectPersistedAdminUser,
@@ -20,8 +20,19 @@ import {
   resolveInitAdminPasswordRefuseReason,
   resolveInitAdminPasswordSource,
 } from "../lib/init-admin-pass.js";
+import {
+  checkCreationDestination,
+  insertAgentViaAdminMutation,
+  prepareAgentCreation,
+  printCreationUnconfirmed,
+  printCreationNotSent,
+  printServerUpgradeRequired,
+} from "../lib/agent-creation.js";
 import { canonicalLexicalPath } from "../lib/daemon-liveness.js";
-import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
+import { readStoredAgentRow } from "../lib/agent-home.js";
+import { storedAgentKeyMatches } from "../lib/agent-public-key.js";
+import { instanceOpsFetcher, type InstanceCredential } from "../lib/instance-credential-send.js";
+import { decideCredentialDestination, InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { mcpServerSpec, unpinnedSpecWarning } from "../lib/mcp-spec.js";
@@ -35,9 +46,9 @@ import { preferVersionManagerAlias } from "../lib/node-alias-path.js";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
+import { ensureAgentKeysDir, readAgentKeyForReuse, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { stageRemoteAdminPassword, type RemoteAdminPassStage } from "../lib/remote-admin-pass.js";
-import type { FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
+import type { AgentInsertAttempt, FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
 
 import { join, resolve } from "node:path";
 import { localPortState, readinessDial } from "../lib/init-tcp-probe.js";
@@ -48,6 +59,8 @@ import { resolveHome } from "../lib/home.js";
 import { buildInitDirectConfig, buildInitDirectEnv, buildInitDirectLaunch, buildInitLaunchdConfig, initHarperSetConfig } from "../lib/init-launch-auth.js";
 import {
   foreignOccupiedListenerDetail,
+  occupiedListenerAuthFailure,
+  stableAnsweredHolder,
   type OccupiedHarperListener,
   type OperationsPortAttribution,
 } from "../lib/init-occupied-listener.js";
@@ -93,8 +106,7 @@ export type InitCli = {
   resolveOpsUrlFromTarget: (...args: any[]) => any;
   resolveTarget: (...args: any[]) => any;
   runSoulWizard: (...args: any[]) => any;
-  seedAgentViaOpsApi: (...args: any[]) => any;
-  seedAgentWithLocalHome: (...args: any[]) => any;
+  seedAgentWithLocalHome: (...args: any[]) => Promise<void>;
   seedFederationInstanceViaOpsApi: (...args: any[]) => any;
   readOccupiedListener: (port: number) => OccupiedHarperListener;
   resolveInstanceServingPid: (dataDir: string, port: number, deps: { findListeningPids: (port: number) => number[] }) => number | null;
@@ -283,14 +295,6 @@ function reconcileFederationInstanceViaOpsApi(...args: any[]): any {
   return cli.reconcileFederationInstanceViaOpsApi(...args);
 }
 
-function seedAgentViaOpsApi(...args: any[]): any {
-  return cli.seedAgentViaOpsApi(...args);
-}
-
-function seedAgentWithLocalHome(...args: any[]): any {
-  return cli.seedAgentWithLocalHome(...args);
-}
-
 function seedFederationInstanceViaOpsApi(...args: any[]): any {
   return cli.seedFederationInstanceViaOpsApi(...args);
 }
@@ -301,11 +305,12 @@ function seedFederationInstanceViaOpsApi(...args: any[]): any {
  * what failed and how to fix it, and FAILS this run: init never reports success
  * after a seed it could not complete.
  */
-async function seedUsingFlairSkillViaRest(baseUrl: string, adminUser: string, adminPass: string): Promise<void> {
+async function seedUsingFlairSkillViaRest(baseUrl: string, adminUser: string, adminPass: string, fetchImpl?: typeof fetch): Promise<void> {
   const outcome = await seedUsingFlairSkill({
     baseUrl,
     user: adminUser,
     pass: adminPass,
+    fetchImpl,
     notify: (line) => console.log(line),
   });
   if (outcome.kind === "refused") {
@@ -321,8 +326,8 @@ async function seedUsingFlairSkillViaRest(baseUrl: string, adminUser: string, ad
  * `finishRemoteInit`. Fabric deployment and administrator provisioning may
  * already have occurred; a later seed refusal can follow those writes.
  */
-async function preflightUsingFlairSkillViaRest(baseUrl: string, adminUser: string, adminPass: string): Promise<void> {
-  const outcome = await checkUsingFlairSkill({ baseUrl, user: adminUser, pass: adminPass });
+async function preflightUsingFlairSkillViaRest(baseUrl: string, adminUser: string, adminPass: string, fetchImpl?: typeof fetch): Promise<void> {
+  const outcome = await checkUsingFlairSkill({ baseUrl, user: adminUser, pass: adminPass, fetchImpl });
   if (outcome.kind === "refused") {
     console.error(`Error: the using-flair skill seed was refused — ${outcome.message}`);
     process.exit(1);
@@ -364,16 +369,76 @@ function readOccupiedListener(port: number): OccupiedHarperListener {
   return cli.readOccupiedListener(port);
 }
 
-/**
- * Operations-port attribution for a later 401. `before` is taken now;
- * `reread` runs only if the insert is rejected, so a holder that changed
- * during the request is not named. The HTTP port's pids are not an input.
- */
-function operationsPortAttribution(port: number): OperationsPortAttribution {
-  return {
-    before: readOccupiedListener(port),
-    reread: () => readOccupiedListener(port),
+// For a creation 401, name a PID only when both HTTP listener snapshots
+// report that same sole PID. Skip attribution when init started Harper.
+function creationListener(port: number | undefined): OperationsPortAttribution | undefined {
+  return port === undefined ? undefined : { before: readOccupiedListener(port), reread: () => readOccupiedListener(port) };
+}
+
+function creationUnauthorizedDetail(
+  attribution: OperationsPortAttribution | undefined,
+  status: number | undefined,
+): string {
+  if (status !== 401 || attribution === undefined) return "";
+  let after: OccupiedHarperListener;
+  try {
+    after = attribution.reread();
+  } catch {
+    after = { port: attribution.before.port, pids: [], dataDirs: [], pidsKnown: false };
+  }
+  return "\n" + occupiedListenerAuthFailure({
+    lead: "",
+    bodyText: "",
+    listener: stableAnsweredHolder(attribution.before, after),
+  });
+}
+
+function bootstrapRefusal(code: string): string {
+  return code === "bootstrap_roster_not_empty"
+    ? " Use `flair agent add` to add an agent to an instance that already has one."
+    : "";
+}
+
+async function storedAgentCarriesKey(
+  target: { httpUrl: string; opsUrl: string; adminUser: string; adminPass: string },
+  agentId: string,
+  publicKey: Uint8Array,
+): Promise<boolean> {
+  const credential: InstanceCredential = {
+    scheme: "basic", user: target.adminUser, secret: target.adminPass, source: adminPassSource(target.adminPass),
   };
+  const stored = await readStoredAgentRow({
+    opsUrl: target.opsUrl, id: agentId,
+    fetchImpl: instanceOpsFetcher(target, credential) as typeof fetch,
+  });
+  return stored.state === "found" && stored.kindRefusal === null && storedAgentKeyMatches(stored.row.publicKey, publicKey);
+}
+
+// Derive locally and compare through the instance guard so a matching
+// re-run skips registration. New keys must wait for preparation.
+async function reusableAgentPublicKey(
+  target: { httpUrl: string; opsUrl: string; adminUser: string; adminPass: string },
+  agentId: string,
+  keysDir: string,
+  privPath: string,
+): Promise<string | null> {
+  let existingSeed: Uint8Array | null;
+  try {
+    existingSeed = readAgentKeyForReuse(keysDir, privPath);
+  } catch (err: unknown) {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+  if (existingSeed) {
+    try {
+      const publicKey = nacl.sign.keyPair.fromSeed(new Uint8Array(existingSeed)).publicKey;
+      const encoded = b64url(publicKey);
+      if (await storedAgentCarriesKey(target, agentId, publicKey)) return encoded;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function shouldShowInlineSecretWarning(...args: any[]): any {
@@ -463,6 +528,108 @@ export interface RemoteInitLaterOptions {
   keysDir?: string;
 }
 
+/** One argument of a printed command, POSIX single-quoted unless every character is literal to the shell. */
+function shellArg(value: string): string {
+  return /^[A-Za-z0-9_@%+:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The reused cluster administrator's password file in a printed command: a shell variable the operator sets. */
+const CLUSTER_ADMIN_PASSWORD_FILE_ARG = '"${cluster_admin_password_file:?set the password file path}"';
+
+/**
+ * flair#2084 — the lines after a provisioning run's refusal of an agent
+ * registration it could neither confirm nor read back. Provisioning may
+ * already have completed, so the recovery resumes against the existing
+ * instance as the administrator this run selected, with that administrator's
+ * own password file: the Flair password saved at ~/.tps/secrets/flair-fabric-hdb
+ * when this run created or updated `admin`, never that file for a reused
+ * cluster administrator. The command clears FLAIR_CLUSTER_ADMIN_USER and
+ * FLAIR_CLUSTER_ADMIN_PASS for itself, so it cannot provision again. When the
+ * guard's endpoint rule would refuse a --admin-pass-file password for these
+ * endpoints, no command is printed. The recovery suppresses instructions to
+ * repeat provisioning: it says "Do not repeat provisioning." and prints the
+ * guard's endpointRemedy, which leaves out the instruction to run this
+ * command again, or else the guard's remedy verbatim; then how to resume
+ * afterwards as the selected administrator. A refusal the send check raises
+ * during the send, before anything is transmitted (a proxy variable, the
+ * local listener check), still gets the command, after
+ * unverifiedRegistrationError's line saying to correct it first. Nothing is
+ * retried here.
+ */
+export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, opts: RemoteInitLaterOptions): string[] {
+  const savedPassFile = join(resolveHome(), ".tps", "secrets", "flair-fabric-hdb");
+  const lead = principal.created
+    ? `  Fabric provisioning may already have completed: this run created or updated the administrator '${principal.username}', whose password is saved at ${savedPassFile}.`
+    : `  Fabric provisioning may already have completed: this run reused the super_user cluster administrator '${principal.username}'.`;
+  const omit = "  Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS.";
+  const reusedPassFile = `a file (mode 0600) holding the password of cluster administrator '${principal.username}' itself, not a saved Flair administrator password`;
+  const decision = decideCredentialDestination("--admin-pass-file", { httpUrl: opts.baseUrl, opsUrl: opts.opsUrl });
+  if (decision.kind === "refused") {
+    // The guard's endpoint correction, in this command's context: no command
+    // is printed, and the resume is described with the selected credential.
+    const same = [`--agent-id ${shellArg(opts.agentId ?? "")}`, opts.keysDir ? `--keys-dir ${shellArg(opts.keysDir)}` : "keys directory (no --keys-dir)",
+      opts.remote ? "--remote" : "no --remote"];
+    return [
+      lead,
+      `  No resume command is printed: flair would refuse to send the --admin-pass-file password to ${decision.destination}: ${decision.actor} ${decision.state}.`,
+      `  Do not repeat provisioning. ${decision.endpointRemedy ?? decision.remedy}`,
+      `  After correcting the endpoints, resume against the existing instance: run flair init with --target and --ops-target naming them, --force, the same ${same[0]}, ${same[1]} and ${same[2]} as this run, ` +
+        `--admin-user ${shellArg(principal.username)} and --admin-pass-file ${principal.created ? shellArg(savedPassFile) : `naming ${reusedPassFile}`}.`,
+      omit,
+    ];
+  }
+  const command = ["FLAIR_CLUSTER_ADMIN_USER= FLAIR_CLUSTER_ADMIN_PASS= flair init", `--target ${shellArg(opts.baseUrl)}`, `--ops-target ${shellArg(opts.opsUrl)}`, `--agent-id ${shellArg(opts.agentId ?? "")}`,
+    ...(opts.keysDir ? [`--keys-dir ${shellArg(opts.keysDir)}`] : []), ...(opts.remote ? ["--remote"] : []),
+    "--force", `--admin-user ${shellArg(principal.username)}`,
+    `--admin-pass-file ${principal.created ? shellArg(savedPassFile) : CLUSTER_ADMIN_PASSWORD_FILE_ARG}`].join(" ");
+  return [
+    lead,
+    ...(principal.created ? [] : [`  Set the shell variable cluster_admin_password_file to the path of ${reusedPassFile}.`]),
+    "  Resume against the existing instance, without provisioning:",
+    `    ${command}`,
+    omit,
+  ];
+}
+
+/**
+ * flair#2084 — the error lines before unverifiedRegistrationRecovery's, or
+ * undefined when `err` is neither an unverified nor an unknown registration.
+ * These error lines omit the guard's remedy, which can instruct the operator
+ * to repeat provisioning. The recovery supplies the applicable endpoint
+ * correction. When the recovery prints a resume command, the refusal is
+ * named by its reason, and a refusal the send check raised during the send,
+ * before anything was transmitted (a proxy variable, or the local listener
+ * check), is to be corrected first. When it prints none, only the first line is returned: the
+ * recovery then describes the endpoint refusal a --admin-pass-file password
+ * would meet, and its correction, in place of the refusal this read met.
+ */
+export function unverifiedRegistrationError(
+  err: unknown,
+  agentId: string,
+  endpoints: { baseUrl: string; opsUrl: string },
+  adminPass: string,
+): string[] | undefined {
+  const flags = err as { seedUnverified?: unknown; insertOutcomeUnknown?: unknown; insertAttempts?: AgentInsertAttempt[]; guardRefusal?: unknown } | null;
+  if (flags?.insertOutcomeUnknown === true) {
+    const attempts = flags.insertAttempts ?? [];
+    return [attempts.some((a) => a.answered)
+      ? `Error: the registration of agent '${agentId}' is unknown: its operations API insert was inconclusive ` +
+        `(${attempts.map((a, i) => `attempt ${i + 1} ${a.outcome}`).join("; ")}), so it may have landed.`
+      : `Error: the registration of agent '${agentId}' is unknown: its operations API insert got no answer, so it may have landed.`];
+  }
+  if (flags?.seedUnverified !== true) return undefined;
+  const refusal = flags.guardRefusal;
+  if (!(refusal instanceof InstanceGuardRefusal)) return [`Error: ${(err as Error).message}`];
+  const lines = [`Error: agent '${agentId}' was not confirmed as inserted, and its stored row could not be read; the seed was refused.`];
+  const destination = { httpUrl: endpoints.baseUrl, opsUrl: endpoints.opsUrl };
+  if (decideCredentialDestination("--admin-pass-file", destination).kind === "refused") return lines;
+  lines.push(`  That read was refused before it was sent: ${refusal.actor} ${refusal.state}.`);
+  if (decideCredentialDestination(adminPassSource(adminPass), destination).kind !== "refused") {
+    lines.push("  Correct that before resuming: if verification is needed again, the same check applies.");
+  }
+  return lines;
+}
+
 /**
  * The calls a `flair init` run makes after provisioning. On the provisioning
  * leg they are the flair_agent role and shared agent user (plus the
@@ -483,9 +650,25 @@ export async function finishRemoteInit(
   const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
   const role = remote ? "hub" : undefined;
 
+  const creationTarget = { httpUrl: baseUrl, opsUrl, adminUser, adminPass };
+  let skillFetch: typeof fetch | undefined;
+  let opsFetch: typeof fetch | undefined;
+  if (!provisioningLeg) {
+    if (agentId) checkCreationDestination(creationTarget);
+    skillFetch = credentialFetch(adminPassSource(adminPass), { baseUrl, opsUrl }) as typeof fetch;
+    opsFetch = skillFetch;
+  }
+
   // flair#3126 — run the seed's checks before this function's role, user and
   // Agent writes.
-  await preflightUsingFlairSkillViaRest(baseUrl, adminUser, adminPass);
+  await preflightUsingFlairSkillViaRest(baseUrl, adminUser, adminPass, skillFetch);
+
+  // flair#2084 — record the label adminPassSource selects for this password
+  // when neither --admin-pass nor --admin-pass-file gave it: the administrator
+  // and password file unverifiedRegistrationRecovery selects. It is recorded
+  // even when a matching flag takes precedence. A guard refusal that names a
+  // credential names it by the label adminPassSource selects.
+  if (provisioningLeg) recordProvisionedAdminPass(adminPass, principal);
 
   if (provisioningLeg) {
     // Hub instances (--remote) receive federation pair requests and need
@@ -529,6 +712,7 @@ export async function finishRemoteInit(
         { instanceId, publicKey },
         adminUser,
         adminPass,
+        opsFetch ? { fetchImpl: opsFetch } : undefined,
       );
     } catch (err: any) {
       // A refusal (two rows) or an unreachable ops API — both are this
@@ -554,32 +738,109 @@ export async function finishRemoteInit(
       privPath = agentPrivPath;
       const pubPath = pubKeyPath(agentId, keysDir);
 
-      try {
-        ensureAgentKeysDir(keysDir);
-        const keyFile = readOrCreateAgentKey(agentPrivPath, () => {
-          console.log("Generating Ed25519 keypair...");
-          const kp = nacl.sign.keyPair();
-          return Buffer.from(kp.secretKey.slice(0, 32));
-        });
-        const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
-        pubKeyB64url = b64url(kp.publicKey);
-        if (keyFile.created) {
-          writeFileSync(pubPath, Buffer.from(kp.publicKey));
-          console.log(`Keypair written: ${privPath} ✓`);
-        } else {
-          console.log(`Reusing existing key: ${privPath}`);
+      const reusedPublicKey = provisioningLeg ? null : await reusableAgentPublicKey(creationTarget, agentId, keysDir, agentPrivPath);
+      if (!provisioningLeg && reusedPublicKey === null) {
+        const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
+        if (prepared.kind === "upgrade_required") {
+          printServerUpgradeRequired(baseUrl, "prepare");
+          process.exit(1);
         }
-      } catch (err: unknown) {
-        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-        process.exit(1);
+        if (prepared.kind === "refused") {
+          console.error(
+            `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}).` + bootstrapRefusal(prepared.code),
+          );
+          process.exit(1);
+        }
+        if (prepared.kind !== "prepared" || prepared.mode !== "bootstrap") {
+          if (prepared.kind === "not_sent") {
+            printCreationNotSent("preparation", prepared.refusal ?? prepared.remedy);
+            process.exit(1);
+          }
+          printCreationUnconfirmed(
+            "the preparation read",
+            agentId,
+            creationTarget,
+            prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode",
+          );
+          process.exit(1);
+        }
+      }
+
+      if (reusedPublicKey !== null) {
+        pubKeyB64url = reusedPublicKey;
+        console.log(`Reusing existing key: ${privPath}`);
+      } else {
+        try {
+          ensureAgentKeysDir(keysDir);
+          const keyFile = readOrCreateAgentKey(agentPrivPath, () => {
+            console.log("Generating Ed25519 keypair...");
+            const kp = nacl.sign.keyPair();
+            return Buffer.from(kp.secretKey.slice(0, 32));
+          });
+          const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
+          pubKeyB64url = b64url(kp.publicKey);
+          if (keyFile.created) {
+            writeFileSync(pubPath, Buffer.from(kp.publicKey));
+            console.log(`Keypair written: ${privPath} ✓`);
+          } else {
+            console.log(`Reusing existing key: ${privPath}`);
+          }
+        } catch (err: unknown) {
+          console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+          process.exit(1);
+        }
       }
 
       if (role) await reconcileHubInstance(pubKeyB64url!);
 
-      // Seed agent via remote ops API
-      console.log(`Seeding agent '${agentId}' on ${baseUrl}...`);
-      await seedAgentWithLocalHome(opsUrl, agentId, pubKeyB64url, adminUser, adminPass);
-      console.log(`Agent '${agentId}' registered on remote instance ✓`);
+      if (reusedPublicKey !== null) {
+        console.log(`Agent '${agentId}' is already registered with this key ✓`);
+      } else {
+        console.log(`Seeding agent '${agentId}' on ${baseUrl}...`);
+        if (provisioningLeg) {
+          try {
+            await cli.seedAgentWithLocalHome(opsUrl, agentId, pubKeyB64url, adminUser, adminPass, undefined, undefined, baseUrl);
+          } catch (err) {
+            // flair#2084 — on the provisioning leg, a registration init could
+            // neither confirm nor read back, or whose insert outcome is unknown (no
+            // answer, or a failed retry after an attempt that may have landed), is
+            // refused with the recovery for the administrator this run selected.
+            const lines = unverifiedRegistrationError(err, agentId, opts, adminPass);
+            if (lines === undefined) throw err;
+            for (const line of [...lines, ...unverifiedRegistrationRecovery(principal, opts)]) console.error(line);
+            // Let the recovery reach a piped or backpressured stderr before exiting.
+            await new Promise<void>((resolve) => {
+              process.stderr.write("", () => resolve());
+            });
+            process.exit(1);
+          }
+        } else {
+          const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url!);
+          if (created.kind === "refused") {
+            console.error(
+              `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).` + bootstrapRefusal(created.code) +
+                ` Private key: ${privPath}`,
+            );
+            process.exit(1);
+          }
+          if (created.kind !== "inserted") {
+            if (created.kind === "not_sent") {
+              printCreationNotSent("creation", created.refusal ?? created.remedy);
+              console.error(`   Private key: ${privPath}`);
+              process.exit(1);
+            }
+            printCreationUnconfirmed(
+              "the agent creation",
+              agentId,
+              creationTarget,
+              created.kind === "unconfirmed" ? created.observed : "unexpected effect",
+            );
+            console.error(`   Private key: ${privPath}`);
+            process.exit(1);
+          }
+        }
+        console.log(`Agent '${agentId}' registered on remote instance ✓`);
+      }
     } else {
       // No agentId -- generate throwaway keypair for FederationInstance row
       console.log("Generating federation instance keypair...");
@@ -593,7 +854,7 @@ export async function finishRemoteInit(
 
   // flair#2141 S2 — seed the org-wide using-flair skill on the remote
   // instance, as the operator. Idempotent; a refusal fails this run.
-  await seedUsingFlairSkillViaRest(baseUrl, adminUser, adminPass);
+  await seedUsingFlairSkillViaRest(baseUrl, adminUser, adminPass, skillFetch);
 
   // Verify connectivity
   if (provisioningLeg) {
@@ -1277,10 +1538,8 @@ addAdminPassOptions(
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     readyOpsSocketPosture(dataDir);
 
-    let skippedOwnStart = false;
     if (!opts.skipStart && alreadyRunning) {
       console.log(`Harper already running on port ${httpPort} — skipping start`);
-      skippedOwnStart = true;
     }
 
     if (!alreadyRunning) {
@@ -1313,9 +1572,7 @@ addAdminPassOptions(
 
         const opsSocket = join(dataDir, "operations-server");
         // authorizeLocal: false (flair#654) — a credential-less loopback ops-API
-        // request is no longer auto-authorized as super_user. Every ops-API
-        // seed call below (seedAgentViaOpsApi et al.) already passes a real
-        // adminPass via Basic auth, so this does not change local-init behavior.
+        // request is no longer auto-authorized as super_user.
         // operationsApi (flair#670): loopback-only by default (buildOperationsApiConfig
         // — see its doc comment for the "host:port" bind mechanism and the
         // domainSocket schema path), escape hatch via --ops-bind/FLAIR_OPS_BIND.
@@ -1637,6 +1894,11 @@ addAdminPassOptions(
     // without `--skip-start`.) A refusal fails this run rather than reporting a
     // successful init without the skill, so both local paths call it before
     // they print their success summary.
+    const localHttpUrl = `http://127.0.0.1:${httpPort}`;
+    const localOpsUrl = `http://127.0.0.1:${opsPort}`;
+    const localCredentialFetch = (): typeof fetch =>
+      credentialFetch(adminPassSource(adminPass), { baseUrl: localHttpUrl, opsUrl: localOpsUrl }) as typeof fetch;
+    let localGuardFetch: typeof fetch | undefined;
     const seedUsingFlairSkillOnInstall = async (): Promise<void> => {
       if (opts.skipStart) {
         if (dataDir === defaultDataDir()) {
@@ -1648,48 +1910,111 @@ addAdminPassOptions(
         return;
       }
       await attributeBeforeCredential(httpPort, httpBind.host);
-      await seedUsingFlairSkillViaRest(`http://127.0.0.1:${httpPort}`, adminUser, adminPass);
+      await seedUsingFlairSkillViaRest(localHttpUrl, adminUser, adminPass, localGuardFetch ?? localCredentialFetch());
       clearSkillSeedPending(dataDir);
     };
 
     if (agentId) {
-      // Generate or reuse keypair
       const privPath = privKeyPath(agentId, keysDir);
       const pubPath = pubKeyPath(agentId, keysDir);
-      let pubKeyB64url: string;
-
-      try {
-        ensureAgentKeysDir(keysDir);
-        const keyFile = readOrCreateAgentKey(privPath, () => {
-          console.log("Generating Ed25519 keypair...");
-          const kp = nacl.sign.keyPair();
-          // Store only the 32-byte seed (first 32 bytes of secretKey)
-          return Buffer.from(kp.secretKey.slice(0, 32));
-        });
-        const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
-        pubKeyB64url = b64url(kp.publicKey);
-        if (keyFile.created) {
-          writeFileSync(pubPath, Buffer.from(kp.publicKey));
-          console.log(`Keypair written: ${privPath} ✓`);
-        } else {
-          console.log(`Reusing existing key: ${privPath}`);
-        }
-      } catch (err: unknown) {
-        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-        process.exit(1);
-      }
-
-      const httpUrl = `http://127.0.0.1:${httpPort}`;
+      const httpUrl = localHttpUrl;
       if (!opts.skipStart) {
         // flair#3126 — check the seed before the agent write, so a refusal
         // leaves no Agent row behind.
         await attributeBeforeCredential(httpPort, httpBind.host);
-        await preflightUsingFlairSkillViaRest(httpUrl, adminUser, adminPass);
-        console.log(`Seeding agent '${agentId}' via operations API...`);
-        const opsListener = skippedOwnStart ? operationsPortAttribution(opsPort) : undefined;
-        await attributeBeforeCredential(opsPort, opsBindHost);
-        await seedAgentWithLocalHome(opsPort, agentId, pubKeyB64url, adminUser, adminPass, opsListener);
-        console.log(`Agent '${agentId}' registered ✓`);
+        localGuardFetch = localCredentialFetch();
+        await preflightUsingFlairSkillViaRest(httpUrl, adminUser, adminPass, localGuardFetch);
+        const listenerPort = alreadyRunning ? httpPort : undefined;
+        const creationTarget = {
+          httpUrl,
+          opsUrl: localOpsUrl,
+          adminUser,
+          adminPass,
+        };
+        const prepareListener = creationListener(listenerPort);
+
+        const reuse = await reusableAgentPublicKey(creationTarget, agentId, keysDir, privPath) !== null;
+        if (reuse) console.log(`Reusing existing key: ${privPath}`);
+        if (!reuse) {
+          const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
+          if (prepared.kind === "upgrade_required") {
+            printServerUpgradeRequired(httpUrl, "prepare");
+            process.exit(1);
+          }
+          if (prepared.kind === "refused") {
+            console.error(
+              `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}).` + bootstrapRefusal(prepared.code) +
+                creationUnauthorizedDetail(prepareListener, prepared.status),
+            );
+            process.exit(1);
+          }
+          if (prepared.kind !== "prepared" || prepared.mode !== "bootstrap") {
+            if (prepared.kind === "not_sent") {
+              printCreationNotSent("preparation", prepared.refusal ?? prepared.remedy);
+              process.exit(1);
+            }
+            printCreationUnconfirmed(
+              "the preparation read",
+              agentId,
+              creationTarget,
+              prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode",
+            );
+            const unauthorized = creationUnauthorizedDetail(prepareListener, prepared.kind === "unconfirmed" ? prepared.status : undefined);
+            if (unauthorized) console.error(unauthorized);
+            return;
+          }
+
+          let pubKeyB64url: string;
+          try {
+            ensureAgentKeysDir(keysDir);
+            const keyFile = readOrCreateAgentKey(privPath, () => {
+              console.log("Generating Ed25519 keypair...");
+              const kp = nacl.sign.keyPair();
+              // Store only the 32-byte seed (first 32 bytes of secretKey)
+              return Buffer.from(kp.secretKey.slice(0, 32));
+            });
+            const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
+            pubKeyB64url = b64url(kp.publicKey);
+            if (keyFile.created) {
+              writeFileSync(pubPath, Buffer.from(kp.publicKey));
+              console.log(`Keypair written: ${privPath} ✓`);
+            } else {
+              console.log(`Reusing existing key: ${privPath}`);
+            }
+          } catch (err: unknown) {
+            console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+            process.exit(1);
+          }
+
+          const insertListener = creationListener(listenerPort);
+          const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url);
+          if (created.kind === "refused") {
+            console.error(
+              `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).` + bootstrapRefusal(created.code) +
+                ` Private key: ${privPath}` +
+                creationUnauthorizedDetail(insertListener, created.status),
+            );
+            process.exit(1);
+          }
+          if (created.kind !== "inserted") {
+            if (created.kind === "not_sent") {
+              printCreationNotSent("creation", created.refusal ?? created.remedy);
+              console.error(`   Private key: ${privPath}`);
+              process.exit(1);
+            }
+            printCreationUnconfirmed(
+              "the agent creation",
+              agentId,
+              creationTarget,
+              created.kind === "unconfirmed" ? created.observed : "unexpected effect",
+            );
+            const unauthorized = creationUnauthorizedDetail(insertListener, created.kind === "unconfirmed" ? created.status : undefined);
+            if (unauthorized) console.error(unauthorized);
+            console.error(`   Private key: ${privPath}`);
+            return;
+          }
+          console.log(`Agent '${agentId}' registered ✓`);
+        }
 
         // Verify Ed25519 auth
         console.log("Verifying Ed25519 auth...");
@@ -1727,7 +2052,7 @@ addAdminPassOptions(
         // nodes whose audit trail is empty (base-copy elision, harper#2212).
         // Same surface as the semantic-search check above.
         console.log("Verifying audit log...");
-        const auditCheck = await verifyAuditLog(httpUrl, agentId, keysDir, `http://127.0.0.1:${opsPort}`, adminUser, adminPass);
+        const auditCheck = await verifyAuditLog(httpUrl, agentId, keysDir, localOpsUrl, adminUser, adminPass, localGuardFetch);
         if (auditCheck.state === "ok") {
           // Present tense ONLY: the probe proves current recording, never
           // historical completeness — see AuditVerifyResult's doc comment.
@@ -1753,6 +2078,7 @@ addAdminPassOptions(
 
       } else {
         console.log(`Agent registration deferred. After flair start, run flair init --agent ${JSON.stringify(agentId)} (keep your instance flags).`);
+        console.log("Key generation deferred.");
       }
 
       // flair#2141 S2 — seed the using-flair skill before init reports success.
@@ -1761,7 +2087,9 @@ addAdminPassOptions(
       console.log(opts.skipStart ? "\n✅ Flair configured locally (no agent registered)" : "\n✅ Flair initialized successfully");
       console.log(`   Agent ID:    ${agentId}`);
       console.log(`   Flair URL:   ${httpUrl}`);
-      console.log(`   Private key: ${privPath}`);
+      console.log(opts.skipStart
+        ? "   Private key: deferred — key generation is part of the deferred registration"
+        : `   Private key: ${privPath}`);
       
       // Display admin credentials when password was generated or from a file
       // Do NOT display when from env (to avoid showing the env var value)
@@ -2088,7 +2416,6 @@ addAdminPassOptions(
         const summaryLines = renderWiringSummary(wiringResults, {
           labels: clientLabels,
           skippedUndetected,
-          rewireHint: `flair init --agent ${agentId} --client all`,
           unpinned: unpinnedSpecWarning() !== null,
         });
         for (const line of summaryLines) {

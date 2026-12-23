@@ -144,10 +144,12 @@ export function txnPausePointSync(
     if (!fstatSync(armFd).isFile()) throw new Error();
     const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
     closeSync(openSync(join(dir, `claimed.${point}`), flags, 0o600));
+    // Consume the arm before the paused marker appears: a test that sees the
+    // marker may kill this process at once, and a leftover arm would pause the next one.
+    unlinkSync(armPath);
     pausedFd = openSync(join(dir, `paused.${point}`), flags, 0o600);
     releasedFd = openSync(join(dir, `released.${point}`), flags, 0o600);
     writeFileSync(pausedFd, snapshot === undefined ? String(Date.now()) : JSON.stringify(snapshot));
-    unlinkSync(armPath);
   } catch {
     if (pausedFd !== undefined) closeSync(pausedFd);
     if (releasedFd !== undefined) closeSync(releasedFd);
@@ -202,10 +204,10 @@ export function txnPausePoint(
     const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
     const claimedFd = openSync(join(dir, `claimed.${point}`), flags, 0o600);
     closeSync(claimedFd);
+    unlinkSync(armPath); // before the paused marker appears, as in the sync form
     pausedFd = openSync(join(dir, `paused.${point}`), flags, 0o600);
     releasedFd = openSync(join(dir, `released.${point}`), flags, 0o600);
     writeFileSync(pausedFd, snapshot === undefined ? String(Date.now()) : JSON.stringify(snapshot));
-    unlinkSync(armPath);
   } catch {
     if (pausedFd !== undefined) closeSync(pausedFd);
     if (releasedFd !== undefined) closeSync(releasedFd);

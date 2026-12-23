@@ -24,10 +24,21 @@ import {
   type InstanceCredential,
   type InstanceEndpoints,
 } from "../lib/instance-credential-send.js";
+import { storedAgentKeyMatches } from "../lib/agent-public-key.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
+import { readStoredAgentRow } from "../lib/agent-home.js";
 import { describeAgentKind } from "../lib/principal-kind.js";
+import {
+  checkCreationDestination,
+  insertAgentViaAdminMutation,
+  prepareAgentCreation,
+  printCreationUnconfirmed,
+  printCreationNotSent,
+  printServerUpgradeRequired,
+} from "../lib/agent-creation.js";
 import { decodeEd25519SeedBytes, decodeExportedPrivateKey } from "../lib/agent-export-private-key.js";
+import { instanceTargetFault } from "../lib/instance-target-form.js";
 import { SOUL_SCOPE_FIELDS_REFUSAL, suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
 import * as render from "../render.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -142,8 +153,6 @@ export type ImportCli = {
   resolveEffectiveOpsUrl: (...args: any[]) => any;
   resolveHttpPort: (...args: any[]) => any;
   resolveOpsPort: (...args: any[]) => any;
-  seedAgentViaOpsApi: (...args: any[]) => any;
-  seedAgentWithLocalHome: (...args: any[]) => any;
 };
 
 let cli: ImportCli;
@@ -173,12 +182,19 @@ function resolveOpsPort(...args: any[]): any {
   return cli.resolveOpsPort(...args);
 }
 
-function seedAgentViaOpsApi(...args: any[]): any {
-  return cli.seedAgentViaOpsApi(...args);
-}
+const INVALID_IMPORT_TARGET =
+  "Error: invalid import URL. Give --url, and --ops-target or FLAIR_OPS_TARGET when set, as http://host:port or https://host:port, with no user name or password.";
 
-function seedAgentWithLocalHome(...args: any[]): any {
-  return cli.seedAgentWithLocalHome(...args);
+/** A target this command refuses before it derives an endpoint from it. */
+function importTargetRefused(raw: string): boolean {
+  if (instanceTargetFault(raw) !== null) return true;
+  let target: URL;
+  try {
+    target = new URL(raw.trim());
+  } catch {
+    return true;
+  }
+  return !["http:", "https:"].includes(target.protocol) || !target.hostname || target.username !== "" || target.password !== "";
 }
 
 export function register(program: Command): void {
@@ -192,23 +208,27 @@ addAdminPassOptions(
     .option("--port <port>", "Harper HTTP port")
     .option("--ops-port <port>", "Harper operations API port")
     .option("--url <url>", "Flair base URL (overrides --port)")
-    .option("--ops-target <url>", "Explicit ops API URL for the Agent seed (env: FLAIR_OPS_TARGET; bypasses port derivation). Use when --url is remote and the ops port isn't HTTP-1."),
+    .option("--ops-target <url>", "Operations URL for destination validation (env: FLAIR_OPS_TARGET)"),
   "Admin password (or set FLAIR_ADMIN_PASS env)",
 )
   .option("--admin-user <name>", "Admin username for Basic auth (env: FLAIR_ADMIN_USER; default: admin)")
   .option("--keys-dir <dir>", "Keys directory", defaultKeysDir())
   .action(async (importPath, opts) => {
+    const givenOpsTarget: string | undefined = opts.opsTarget ?? (process.env.FLAIR_OPS_TARGET || undefined);
+    if ((opts.url !== undefined && importTargetRefused(opts.url)) || (givenOpsTarget !== undefined && importTargetRefused(givenOpsTarget))) {
+      console.error(INVALID_IMPORT_TARGET);
+      process.exit(1);
+    }
     const baseUrl: string = opts.url ?? `http://127.0.0.1:${resolveHttpPort(opts)}`;
     const opsPort = resolveOpsPort(opts);
-    // Resolve where the Agent record is seeded. The Agent is seeded through the
-    // ops API, so a remote --url import must NOT silently seed on localhost
-    // (#514 — split import). Precedence:
-    //   1. --ops-target / FLAIR_OPS_TARGET → use directly
-    //   2. --url given → derive ops URL from it (port-1 convention)
-    //   3. neither → localhost opsPort (preserves local default)
-    // The remote REST base (--url) is mapped to `target` for derivation.
-    const seedOpsTarget: number | string =
-      resolveEffectiveOpsUrl({ target: opts.url, opsTarget: opts.opsTarget }) ?? opsPort;
+    // Pair the operations endpoint with the import destination (#514).
+    let seedOpsTarget: number | string;
+    try {
+      seedOpsTarget = resolveEffectiveOpsUrl({ target: opts.url, opsTarget: givenOpsTarget }) ?? opsPort;
+    } catch {
+      console.error(INVALID_IMPORT_TARGET);
+      process.exit(1);
+    }
     const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
     if (!adminPass) { console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required"); process.exit(1); }
 
@@ -260,9 +280,47 @@ addAdminPassOptions(
 
     console.log(`Importing agent '${agentId}'...`);
 
-    // Register agent (generates new key if export doesn't include one)
     const keysDir = opts.keysDir ?? defaultKeysDir();
     const privPath = privKeyPath(agentId, keysDir);
+
+    // Import requires admin authorization. Stop on refusal without falling back to an agent signature.
+    const endpoints = {
+      httpUrl: baseUrl,
+      opsUrl: typeof seedOpsTarget === "string" ? seedOpsTarget : `http://127.0.0.1:${seedOpsTarget}`,
+    };
+    const credential = {
+      scheme: "basic", user: resolveAdminUser(opts.adminUser), secret: adminPass, source: adminPassSource(adminPass),
+    } satisfies InstanceCredential;
+    const creationTarget = { ...endpoints, adminUser: credential.user, adminPass };
+
+    checkCreationDestination(creationTarget);
+
+    // Freeze the answered mode before preparing a new key.
+    const prepared = await prepareAgentCreation(creationTarget, agentId, "agentAdd");
+    if (prepared.kind === "upgrade_required") {
+      printServerUpgradeRequired(baseUrl, "prepare");
+      process.exit(1);
+    }
+    if (prepared.kind === "refused") {
+      console.error(
+        `Error: the server refused to prepare agent '${agentId}' for creation (HTTP ${prepared.status} ${prepared.code}).`,
+      );
+      process.exit(1);
+    }
+    if (prepared.kind !== "prepared" || (prepared.mode !== "bootstrap" && prepared.mode !== "ordinary")) {
+      if (prepared.kind === "not_sent") {
+        printCreationNotSent("preparation", prepared.refusal ?? prepared.remedy);
+        process.exit(1);
+      }
+      printCreationUnconfirmed(
+        "the preparation read",
+        agentId,
+        creationTarget,
+        prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode",
+      );
+      return;
+    }
+    const createMode = prepared.mode;
 
     let keyFile: AgentKeyFileContents;
     let keySeedBytes: Buffer;
@@ -294,26 +352,45 @@ addAdminPassOptions(
     const pubKey = nacl.sign.keyPair.fromSeed(new Uint8Array(keySeedBytes)).publicKey;
     const pubKeyB64url = b64url(pubKey);
 
-    // The admin password goes only through this command's credential guard,
-    // for baseUrl and the seed's ops endpoint (flair#3232). import writes as
-    // admin, so a refusal is not replaced by an agent signature, and the first
-    // refusal ends the command.
-    const endpoints: InstanceEndpoints = {
-      httpUrl: baseUrl,
-      opsUrl: typeof seedOpsTarget === "string" ? seedOpsTarget : `http://127.0.0.1:${seedOpsTarget}`,
-    };
-    const credential: InstanceCredential = {
-      scheme: "basic", user: resolveAdminUser(opts.adminUser), secret: adminPass, source: adminPassSource(adminPass),
-    };
-
-    // Register agent via ops API (remote when --url/--ops-target points off-box)
-    await seedAgentWithLocalHome(seedOpsTarget, agentId, pubKeyB64url, resolveAdminUser(opts.adminUser), undefined, undefined,
-      endCommandOnRefusal(instanceOpsFetcher(endpoints, credential)));
-    console.log(
-      typeof seedOpsTarget === "string"
-        ? `  Agent registered (ops: ${seedOpsTarget})`
-        : `  Agent registered`,
-    );
+    // Restore Soul and Memory rows after confirmed creation or matching registration.
+    const created = await insertAgentViaAdminMutation(creationTarget, agentId, createMode, pubKeyB64url);
+    if (created.kind === "refused") {
+      let alreadyRegistered = false;
+      let reason = `the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).`;
+      if (created.status === 409 && created.code === "agent_already_exists") {
+        // A later read reports the stored kind, not the cause of the refusal.
+        reason = `Creation was refused because the agent ID already exists (HTTP ${created.status} ${created.code}).`;
+        const stored = await readStoredAgentRow({
+          opsUrl: endpoints.opsUrl, id: agentId, fetchImpl: instanceOpsFetcher(endpoints, credential) as typeof fetch,
+        });
+        if (stored.state === "found" && stored.kindRefusal === null && storedAgentKeyMatches(stored.row.publicKey, pubKey)) {
+          alreadyRegistered = true;
+          console.log(`  Agent '${agentId}' is already registered with this key; import continues.`);
+        } else if (stored.state === "found" && stored.kindRefusal !== null) {
+          reason += ` A subsequent lookup returned ${stored.kindRefusal}.`;
+        }
+      }
+      if (!alreadyRegistered) {
+        console.error(`Error: ${reason} ${keyFile.created ? "New" : "Existing"} private key retained at ${privPath}.`);
+        process.exit(1);
+      }
+    } else if (created.kind !== "inserted") {
+      if (created.kind === "not_sent") {
+        printCreationNotSent("creation", created.refusal ?? created.remedy);
+        console.error(`   Private key: ${privPath}`);
+        process.exit(1);
+      }
+      printCreationUnconfirmed(
+        "the agent creation",
+        agentId,
+        creationTarget,
+        created.kind === "unconfirmed" ? created.observed : "unexpected effect",
+      );
+      console.error(`   Private key: ${privPath}`);
+      return;
+    } else {
+      console.log("  Agent registered");
+    }
 
     // Restore souls before memories: refuseLearnedSoulWrite matches Memory text.
     let soulCount = 0;

@@ -32,6 +32,7 @@ import { join } from "node:path";
 import { load as loadYaml } from "js-yaml";
 
 import { main, resolveBudget } from "../../scripts/ci/wait-for-harper.mjs";
+import { isHarperProcessCommandLine } from "../../src/lib/daemon-liveness.js";
 import { tempDir } from "../helpers/temp-dir.ts";
 
 const REPO = join(import.meta.dir, "..", "..");
@@ -1214,13 +1215,21 @@ describe("wait-for-harper.mjs", () => {
 
     const integrationJob = read("test.yml").jobs["test-integration"];
     const integration = integrationJob?.steps?.find((step) => step.name?.startsWith("Start Harper"));
-    expect(integrationJob?.if).toBeUndefined();
+    expect(integrationJob?.if).toBe(
+      "${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}",
+    );
     expect(integration?.if).toBeUndefined();
     const integrationCalls = waiterCalls(integration?.run);
     expect(integrationCalls.length).toBe(1);
     expect(argAfter(integrationCalls[0] ?? [], "--container")).toBe("harper-flair");
     expect(argAfter(integrationCalls[0] ?? [], "--credentials-env")).toBe("HARPER_START_CREDENTIALS");
     expect(integration?.env?.HARPER_START_CREDENTIALS).toBe("admin:admin123");
+    const start = integration?.run ?? "";
+    expect(start).toContain("HTTP_PORT=0.0.0.0:9926");
+    expect(start).toContain("OPERATIONSAPI_NETWORK_PORT=0.0.0.0:9925");
+    expect(isHarperProcessCommandLine(start.match(/exec ([^']+) dev \/flair/)?.[1] ?? "")).toBe(true);
+    const cli = integrationJob.steps?.find((step) => step.run === "bash test/e2e-cli.sh");
+    expect(cli?.env?.FLAIR_E2E_CONTAINER).toBe("harper-flair");
 
     const smokeJob = read("smoke.yml").jobs["smoke"];
     const smoke = smokeJob?.steps?.find((step) => step.name?.startsWith("Start Flair"));

@@ -10,6 +10,10 @@ name: CI
 # tagger's success guard skips it. The nightly schedule is a recovery trigger
 # for a missed fast path. A merge-queue (`merge_group`) run of this workflow
 # also completes into that trigger; the guard's `event == 'push'` skips it.
+#
+# A push to main may skip the queue-gated test jobs when a merge-queue run of
+# the same commit already passed them (see `queue-verdict`). A commit that
+# changes package.json's version never gets that skip.
 
 # Explicit least privilege: an absent top-level block inherits the repository
 # default, which is not "no write". The top-level contents: read applies to
@@ -43,12 +47,99 @@ on:
 # non-PR runs use their run IDs as groups, so this concurrency block does not
 # cancel or serialize push-to-main runs. A merge-queue (merge_group) run is a
 # non-PR run too, so it gets its own run-ID group: this block neither cancels
-# it nor lets it cancel another run.
+# it nor lets it cancel another run. A skipped job is not a cancellation: a
+# push run that skips its queue-gated jobs still completes and still triggers
+# the tagger's workflow_run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The verdict is true only on a push to main, when one completed merge_group
+  # run on this commit succeeded and has, for each entry in
+  # .github/queue-gated-jobs.json, the declared number of successful jobs with
+  # distinct names. Without a true verdict the gated jobs' other conditions
+  # decide, as before. Those use !cancelled() or always(), not success(): by
+  # default GitHub skips a job whose needed job was skipped, and this job is
+  # skipped on every PR.
+  queue-verdict:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      passed: ${{ steps.verdict.outputs.passed }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Decide whether the queue already passed this commit
+        id: verdict
+        run: node scripts/ci/queue-verdict.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  # Caches written by a merge_group run cannot be read by PR runs, so main
+  # still fills these three Linux caches: the bun install cache, the
+  # node_modules cache and the Playwright browser cache.
+  push-caches:
+    needs: queue-verdict
+    if: needs.queue-verdict.outputs.passed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Cache bun install
+        id: cache-bun
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-
+      - name: Cache node_modules
+        id: cache-node-modules
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            node-modules-${{ runner.os }}-
+      - name: Resolve Playwright version (browser cache key)
+        id: playwright-version
+        run: |
+          VER=$(node -p "require('./package.json').devDependencies['@playwright/test']")
+          case "$VER" in
+            [0-9]*) : ;;
+            *) echo "::error::@playwright/test is '$VER' in package.json — not an exact version pin"; exit 1 ;;
+          esac
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: cache-playwright
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - name: Fill bun and node_modules caches on a miss
+        if: steps.cache-bun.outputs.cache-hit != 'true' || steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: bun install --frozen-lockfile
+      - name: Fill the Playwright browser cache on a miss
+        if: steps.cache-playwright.outputs.cache-hit != 'true'
+        run: bunx playwright install chromium
   # Jobs previously using ubuntu-latest now pin ubuntu-24.04.
   # On this PR's first run, ubuntu-latest resolved to ubuntu-26.04:
   # Playwright could not install Chromium, and three unit cases failed.
@@ -57,6 +148,8 @@ jobs:
     name: "Build (shared dist)"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
@@ -112,6 +205,8 @@ jobs:
     name: "Launchd diagnostics redaction: fixture check"
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -131,6 +226,8 @@ jobs:
     name: "Unit Tests (node ${{ matrix.node-version }}, shard ${{ matrix.shard }})"
     runs-on: ubuntu-24.04
     timeout-minutes: 22
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     strategy:
       # fail-fast: false — a failure on one Node major must not cancel the
       # others still running; we want to see all three results, not just the
@@ -144,9 +241,9 @@ jobs:
         # Active LTS 2026-10). Node 25 was Current-only and reached EOL 2026-06-01
         # when 26 superseded it — deliberately excluded, it's already dead upstream.
         #
-        # flair#2540 — a PR push exercises the primary Node (22) only; the full
-        # 22/24/26 matrix runs on a push to main, on a merge-queue
-        # (merge_group) run and on workflow_dispatch. The queue run is the last
+        # flair#2540 — on a pull request this job uses the primary Node (22)
+        # only; on every other event it uses the full 22/24/26 list. The queue
+        # run is the last
         # check before main moves, so a Node 24/26-only failure stops the merge
         # instead of turning main red. The automatic release path checks main
         # CI before tagging. The required "Unit Tests" context is the
@@ -159,7 +256,7 @@ jobs:
         # pins this list to LANE_SHARDS. The added value keeps the matrix legs'
         # check names distinct; the required check stays the aggregate
         # "Unit Tests" gate (test-unit-gate) below.
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - name: "Record lane timing reference"
         run: echo "FLAIR_UNIT_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -257,7 +354,7 @@ jobs:
         run: node scripts/ci/unit-shards.mjs --verify
       # flair#2311: verify command/file agreement and the lane partition.
       - name: Verify lane shard coverage
-        run: node scripts/ci/lane-shards.mjs --verify --of 2
+        run: node scripts/ci/lane-shards.mjs --verify --of 3
       # The waiter suite runs here as a named step as well as through the
       # lane's file discovery; the darwin lane below runs it under bash 3.2.
       - name: Waiter unit tests (bash docker stub)
@@ -273,7 +370,7 @@ jobs:
         # (scripts/ci/lane-shards.mjs); each shard runs the lane's shared setup
         # steps plus its own test-bearing steps, and every shard keeps the
         # per-step limits and keep-going semantics described above.
-        run: bun run test:unit --keep-going --shard ${{ matrix.shard }} --of 2
+        run: bun run test:unit --keep-going --shard ${{ matrix.shard }} --of 3
       # Keep the platform execution/skip check visible independently of the unit lane.
       - name: "Darwin-gated unit tests: report skip count (flair#1012)"
         run: bun scripts/check-darwin-gated-tests.mjs
@@ -299,9 +396,9 @@ jobs:
   # bypass the real-launchd acceptance.
   test-unit-gate:
     name: Unit Tests
-    needs: [test-unit, test-darwin-gated, custody-denial-root]
+    needs: [test-unit, test-darwin-gated, custody-denial-root, queue-verdict]
     runs-on: ubuntu-24.04
-    if: always()
+    if: ${{ always() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - name: Require all Node-version legs and the darwin-gated lane to pass
         run: |
@@ -327,6 +424,8 @@ jobs:
     name: "Custody denial (root)"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
@@ -412,6 +511,8 @@ jobs:
     name: Darwin-gated unit tests
     runs-on: macos-latest
     timeout-minutes: 110
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
@@ -578,7 +679,8 @@ jobs:
     # surface moved (or the PR is a release/v* cut). Skipped on merge_group:
     # the lane is advisory, so a queue run would add macOS load beside the
     # required Darwin-gated job without gating anything, and the push to main
-    # runs it on the same commit.
+    # runs it on the same commit, even when that push skips the queue-gated
+    # jobs.
     if: ${{ always() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.launchd-lane-changes.outputs.run == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 45
@@ -719,6 +821,8 @@ jobs:
     # (scripts/ci/integration-shards.mjs), and the final job named
     # `Integration Tests` (below) requires every shard to succeed.
     timeout-minutes: 51
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     strategy:
       # fail-fast: false — one failed shard does not cancel the others; the
       # aggregate job below fails unless each one succeeded.
@@ -888,7 +992,7 @@ jobs:
           HARPER_START_CREDENTIALS: "admin:admin123"
         run: |
           # ops-nv9d slice 2: the E2E/Playwright lane deliberately leaves Harper
-          # on a WILDCARD bind (bare HTTP_PORT + NODE_HOSTNAME=0.0.0.0) so the
+          # on IPv4 wildcards for the CLI’s IPv4 listener proof and so the
           # published container port is reachable from the CI host. It is a
           # documented wildcard fixture, NOT the production narrow bind, and is
           # outside the production-constructor claim (127.0.0.1 / wildcard).
@@ -900,11 +1004,12 @@ jobs:
             -e HDB_ADMIN_USERNAME=admin \
             -e HDB_ADMIN_PASSWORD=admin123 \
             -e NODE_HOSTNAME=0.0.0.0 \
-            -e OPERATIONSAPI_NETWORK_PORT=9925 \
-            -e HTTP_PORT=9926 \
+            -e OPERATIONSAPI_NETWORK_PORT=0.0.0.0:9925 \
+            -e HTTP_PORT=0.0.0.0:9926 \
             --entrypoint /bin/sh \
             harperfast/harper:${{ steps.harper-image.outputs.tag }} \
-            -c "harper install && harper dev /flair"
+            -c 'harper install && bin=$(readlink -f "$(command -v harper)") &&
+                cd "${bin%/dist/bin/harper.js}" && exec node dist/bin/harper.js dev /flair'
           # Poll against an elapsed budget, not a fixed poll count. A dead
           # container detected before the deadline stops polling; the waiter
           # prints its exit code and attempts `docker logs`, reporting a logs
@@ -917,6 +1022,7 @@ jobs:
       - name: E2E CLI smoke test
         run: bash test/e2e-cli.sh
         env:
+          FLAIR_E2E_CONTAINER: harper-flair
           FLAIR_PORT: "9926"
           FLAIR_ADMIN_PASS: admin123
       # Cache key must track the resolved Playwright version, because a given
@@ -995,6 +1101,8 @@ jobs:
     name: Mutation Manifests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
@@ -1019,9 +1127,9 @@ jobs:
 
   test-integration-gate:
     name: Integration Tests
-    needs: [test-integration, test-mutations]
+    needs: [test-integration, test-mutations, agent-write-serialization, queue-verdict]
     runs-on: ubuntu-24.04
-    if: always()
+    if: ${{ always() && needs.queue-verdict.outputs.passed != 'true' }}
     timeout-minutes: 5
     steps:
       - name: Require every integration shard to succeed
@@ -1036,10 +1144,108 @@ jobs:
             echo "::error::Mutation Manifests did not succeed"
             exit 1
           fi
+          echo "agent-write-serialization matrix result: ${{ needs.agent-write-serialization.result }}"
+          if [ "${{ needs.agent-write-serialization.result }}" != "success" ]; then
+            echo "::error::One or more Agent write serialization legs did not succeed"
+            exit 1
+          fi
+
+  # flair#3489 slices 1 and 2b-i — the Agent write lock integration file and the
+  # admin-mutation creation file run on both Harper versions. The tests install
+  # neither version: this job installs harper@<matrix> with `sfw npm install`
+  # into its own prefix and points the lifecycle helper at it
+  # (`FLAIR_TEST_HARPER_BIN_DIR`, `FLAIR_TEST_EXPECT_HARPER_VERSION`). The run
+  # step calls the lane script's env check, runs each file with Bun's JUnit
+  # reporter and checks selected case names. If those checks pass, the
+  # first non-zero Bun status fails the step.
+  agent-write-serialization:
+    name: Agent write serialization (Harper ${{ matrix.harper }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        harper: ["5.3.6", "5.4.6"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - uses: ./.github/actions/socket-firewall
+        timeout-minutes: 4
+      - name: Cache bun install
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-
+      - run: sfw bun install --frozen-lockfile
+      - name: Install linux-x64 native binary for embeddings
+        run: |
+          node scripts/ci/install-llama-native.mjs
+      - name: Build Flair resources and CLI
+        run: bun run build && bun run build:cli
+      - name: Pre-download embedding model
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/fetch-model.sh" nomic-embed-text-v1.5.Q4_K_M.gguf "$GITHUB_WORKSPACE/models"
+      # Through the firewall set up above, like the checkout's install: the
+      # exact version pins harper itself, not its dependency tree.
+      - name: Install pinned harper into an isolated prefix
+        run: |
+          PREFIX="$RUNNER_TEMP/harper-${{ matrix.harper }}"
+          mkdir -p "$PREFIX"
+          (cd "$PREFIX" && npm init -y >/dev/null && sfw npm install --install-strategy=nested --no-save "harper@${{ matrix.harper }}")
+          node -e 'const p=require(process.argv[1]); if (p.version !== process.argv[2]) { console.error(`harper version ${p.version} != ${process.argv[2]}`); process.exit(1); }' "$PREFIX/node_modules/harper/package.json" "${{ matrix.harper }}"
+      - name: Run the Agent write lock integration file
+        env:
+          FLAIR_TEST_HARPER_BIN_DIR: ${{ runner.temp }}/harper-${{ matrix.harper }}
+          FLAIR_TEST_EXPECT_HARPER_VERSION: ${{ matrix.harper }}
+        run: |
+          node scripts/ci/check-agent-write-lane.mjs env "${{ matrix.harper }}" "$RUNNER_TEMP/harper-${{ matrix.harper }}"
+          lock_report="$RUNNER_TEMP/agent-write-lock-${{ matrix.harper }}.xml"
+          creation_report="$RUNNER_TEMP/agent-admin-creation-${{ matrix.harper }}.xml"
+          set +e
+          bun test --reporter=junit --reporter-outfile="$lock_report" test/integration/agent-write-lock-3489.test.ts
+          lock_status=$?
+          bun test --reporter=junit --reporter-outfile="$creation_report" test/integration/agent-admin-creation-3489.test.ts
+          creation_status=$?
+          set -e
+          node scripts/ci/check-agent-write-lane.mjs report "$lock_report" \
+            "two calls on the same id exclude each other" \
+            "two different ids do not exclude each other" \
+            "a registration held at its transaction pause point excludes the helper on its id and not on another" \
+            "the component runs this lane's harper through its own link; the checkout's harper is unchanged"
+          node scripts/ci/check-agent-write-lane.mjs report "$creation_report" \
+            "an empty instance answers bootstrap for agentAdd and no mode for addPrincipal" \
+            "a deactivated row is still a roster row: bootstrap refuses, agentAdd answers ordinary" \
+            "an unimplemented purpose and an extra key are invalid commands" \
+            "without an Instance row both inserts return a null home" \
+            "a bootstrap create stores the seed row and acknowledges exactly its id" \
+            "a bootstrap create against a non-empty roster is refused with nothing written" \
+            "a duplicate create is refused with the stored row unchanged" \
+            "an ordinary create on a non-empty roster is a new row" \
+            "an absent basis creates the principal with its key and stamped home" \
+            "an existing row is written back with its key, creation time and home preserved" \
+            "a row whose home belongs to another instance is refused with nothing changed" \
+            "a non-actor stored kind is refused before any write" \
+            "with the gate held, exactly one first create lands and the other sees the roster non-empty" \
+            "with ONLY the creation gate disabled, both first creates pass the empty decision (control)" \
+            "import creates an agent on a populated instance" \
+            "remote init refuses a populated roster before creating the key or Agent" \
+            "remote init and import report unsupported prepare before creating a key"
+          if [ "$lock_status" -ne 0 ]; then exit "$lock_status"; fi
+          exit "$creation_status"
 
   test-integration-heavy:
     name: Integration Tests (heavy)
     runs-on: ubuntu-24.04
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     # flair#1290 — bulk-embedding integration files live in their OWN job.
     # The large-store conformance suite's dominant cost is CPU embedding
     # generation for a 251-record corpus: measured 253.4s on this runner
@@ -1150,6 +1356,8 @@ jobs:
     #   skips visibly regardless of runner class. All other quickstart cases run.
     name: adk-flair Python tests
     runs-on: ubuntu-24.04
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     # Generous headroom: the unit gate is ~1 min, but the live step below builds
     # the repo + fetches the embedding model + attempts an ephemeral Harper boot
     # whose warm-up carries a 120s floor-detection deadline before it skips.
@@ -1235,13 +1443,14 @@ jobs:
     name: "Install-from-tarball smoke (node ${{ matrix.node-version }})"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    needs: build
+    needs: [build, queue-verdict]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.queue-verdict.outputs.passed != 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        # flair#2554 — a non-release PR push exercises the primary Node (22)
-        # only; the full 22/24/26 matrix runs on a push to main, on a
-        # merge-queue (merge_group) run and on a release (`release/v*`) PR.
+        # flair#2554 — on a non-release pull request this job uses the primary
+        # Node (22) only; on a release (`release/v*`) PR and on every other event
+        # it uses the full 22/24/26 list.
         # The "Install-from-tarball smoke" context is re-emitted by
         # pack-smoke-gate, so per-leg names can change without touching it.
         node-version: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/v') && fromJSON('["22"]') || fromJSON('["22", "24", "26"]') }}
@@ -1308,7 +1517,7 @@ jobs:
           $FLAIR --version
 
           # Full init: installs Harper + downloads embedding model + starts daemon
-          # + generates Ed25519 keypair + seeds agent record via ops API
+          # + generates Ed25519 keypair + registers the first agent
           $FLAIR init --agent-id smoke --port $PORT --admin-pass "$FLAIR_ADMIN_PASS" --skip-soul
 
           # Post-init status sanity
@@ -1316,10 +1525,6 @@ jobs:
           grep -q "running" <<< "$STATUS" || { echo "FAIL: not running after init"; exit 1; }
 
           # ── flair#654 HARD GATE: authorizeLocal now defaults to false ──────────
-          # Proves the bootstrap-ordering invariant K&S required: the admin
-          # credential (~/.flair/admin-pass / --admin-pass / FLAIR_ADMIN_PASS) is
-          # established BEFORE any ops-API seed call fires, so seeding never rode
-          # (and post-flip, never needs) Harper's authorizeLocal loopback forgery.
           OPS_PORT=$((PORT - 1))
 
           # 1. NEGATIVE: a credential-less loopback ops-API call must now be
@@ -1335,37 +1540,22 @@ jobs:
             exit 1
           fi
 
-          # 2. POSITIVE: the same ops API accepts genuine Basic admin auth. The
-          #    agent seed inside `flair init` above already proved this
-          #    implicitly (it would have failed otherwise); assert it directly.
+          # 2. POSITIVE: verify operations API authentication independently.
           AUTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:${OPS_PORT}/" \
             -u "admin:${FLAIR_ADMIN_PASS}" -H "Content-Type: application/json" -d '{"operation":"system_information"}')
           echo "Basic-authed loopback ops-API call → HTTP $AUTH_STATUS"
           [ "$AUTH_STATUS" = "200" ] || { echo "FAIL: Basic-authed ops-API call did not succeed ($AUTH_STATUS)"; exit 1; }
 
-          # 3. FEDERATION SEED: seedFederationInstanceViaOpsApi is only exercised
-          #    by --remote/hub init, never by the plain local init above — so the
-          #    agent seed alone doesn't cover it. Point a second, --remote init AT
-          #    THIS SAME already-running instance (self-federation-style; no real
-          #    Fabric needed) to exercise both seedAgentViaOpsApi (a second agent)
-          #    and seedFederationInstanceViaOpsApi (a FederationInstance row) via
-          #    genuine Basic admin auth against the live, already-credentialed
-          #    daemon from the init above.
+          # 3. Exercise federation setup on the populated instance.
           INIT_REMOTE_OUT=$($FLAIR init --target "http://127.0.0.1:$PORT" --remote --force \
-            --admin-pass "$FLAIR_ADMIN_PASS" --agent-id smoke-hub-agent 2>&1)
+            --admin-pass "$FLAIR_ADMIN_PASS" 2>&1)
           echo "$INIT_REMOTE_OUT"
-          grep -q "registered on remote instance" <<< "$INIT_REMOTE_OUT" || {
-            echo "FAIL: federation-seed init did not report the agent seed succeeding"
-            exit 1
-          }
           grep -q "Federation Instance created" <<< "$INIT_REMOTE_OUT" || {
             echo "FAIL: federation-seed init did not report the FederationInstance seed succeeding"
             exit 1
           }
 
-          # Confirm the FederationInstance row actually landed (not just a 0 exit
-          # code) — a genuine Basic-authed read-back, independent of the init
-          # command's own success message.
+          # Check the federation endpoint independently of the init message.
           FEDERATION_CHECK=$(curl -s -o /dev/null -w "%{http_code}" \
             -u "admin:${FLAIR_ADMIN_PASS}" "http://127.0.0.1:${PORT}/FederationInstance")
           [ "$FEDERATION_CHECK" = "200" ] || {
@@ -1450,14 +1640,14 @@ jobs:
 
           # 2. The documented escape hatch must genuinely widen — and survive
           #    the restart, which is what --ops-bind failed to do before.
-          $FLAIR init --agent-id smoke --port $PORT --admin-pass "$FLAIR_ADMIN_PASS" --skip-soul --ops-bind 0.0.0.0
+          $FLAIR init --port $PORT --admin-pass "$FLAIR_ADMIN_PASS" --skip-soul --ops-bind 0.0.0.0
           $FLAIR restart --port $PORT
           wait_for_flair_status_running "$FLAIR" "$PORT" 90
           assert_ops_bind "^(0\\.0\\.0\\.0|\\*|\\[::\\]):${OPS_PORT}$" "--ops-bind 0.0.0.0 + restart"
 
           # 3. And it must be reversible — the finding has to be CLEARABLE by
           #    the documented means, which is the whole of flair#863.
-          $FLAIR init --agent-id smoke --port $PORT --admin-pass "$FLAIR_ADMIN_PASS" --skip-soul --ops-bind 127.0.0.1
+          $FLAIR init --port $PORT --admin-pass "$FLAIR_ADMIN_PASS" --skip-soul --ops-bind 127.0.0.1
           $FLAIR restart --port $PORT
           wait_for_flair_status_running "$FLAIR" "$PORT" 90
           assert_ops_bind "^127\\.0\\.0\\.1:${OPS_PORT}$" "--ops-bind 127.0.0.1 + restart"
@@ -1538,9 +1728,9 @@ jobs:
     # what lets a defect persist) can only turn a matrixed check red; they
     # cannot block a merge.
     name: Install-from-tarball smoke
-    needs: pack-smoke
+    needs: [pack-smoke, queue-verdict]
     runs-on: ubuntu-24.04
-    if: always()
+    if: ${{ always() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - name: Require all Node-version legs to pass
         run: |
@@ -1567,6 +1757,8 @@ jobs:
     name: MCP client wiring
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
@@ -1644,6 +1836,8 @@ jobs:
     name: Install-weight budget
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
@@ -1729,6 +1923,8 @@ jobs:
     name: Upgrade from npm-stable
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
@@ -1980,12 +2176,14 @@ jobs:
     # follow-up — flagging for reviewer call rather than silently deciding.
     name: "Type Check (node ${{ matrix.node-version }})"
     runs-on: ubuntu-24.04
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        # flair#2554 — a non-release PR push exercises the primary Node (22)
-        # only; the full 22/24/26 matrix runs on a push to main, on a
-        # merge-queue (merge_group) run and on a release (`release/v*`) PR.
+        # flair#2554 — on a non-release pull request this job uses the primary
+        # Node (22) only; on a release (`release/v*`) PR and on every other event
+        # it uses the full 22/24/26 list.
         # The required "Type Check" context is re-emitted by typecheck-gate,
         # so per-leg names can change without touching it.
         node-version: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/v') && fromJSON('["22"]') || fromJSON('["22", "24", "26"]') }}
@@ -2018,9 +2216,9 @@ jobs:
   # Required-status-check adapter — see test-unit-gate's comment above.
   typecheck-gate:
     name: Type Check
-    needs: typecheck
+    needs: [typecheck, queue-verdict]
     runs-on: ubuntu-24.04
-    if: always()
+    if: ${{ always() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - name: Require all Node-version legs to pass
         run: |
@@ -2033,6 +2231,8 @@ jobs:
   typecheck-strict:
     name: "Type Check (strict)"
     runs-on: ubuntu-24.04
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
@@ -2453,6 +2653,8 @@ jobs:
   cli-spawn-budgets:
     name: "Doc/Code Lint: CLI spawn budgets"
     runs-on: ubuntu-24.04
+    needs: queue-verdict
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
@@ -2522,7 +2724,8 @@ jobs:
     name: "Dist ESM: require() + top-level await guard"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    needs: build
+    needs: [build, queue-verdict]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2

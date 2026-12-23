@@ -9,8 +9,24 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const ROOT_UNIT_DIR = join(ROOT, "test", "unit");
 export const ROOT_TEST_DIR = join(ROOT, "test");
 
-/** The number of shards the lane splits the root unit step into. */
-export const SHARDS = 4;
+/**
+ * The number of shards the lane splits the root unit step into. Six, so each of
+ * the lane's three shards carries two root shards (flair#3492): four root shards
+ * measured 186-411 s on main on 2026-12-20, and the whole unit lane was near its
+ * time budget.
+ */
+export const SHARDS = 6;
+
+/**
+ * Measured slow root unit files, pinned to a shard so the hash assignment cannot
+ * put both in one. `deploy-discovery-2283` measured about 120 s and
+ * `wait-for-harper` about 113 s on main on 2026-12-20 (flair#3492). Pins apply
+ * only at the default root shard count of six. Other root counts use hash assignment.
+ */
+export const SHARD_PINS = Object.freeze({
+  "test/unit/deploy-discovery-2283.test.ts": 2,
+  "test/unit/wait-for-harper.test.ts": 6,
+});
 
 /**
  * Root unit files every selection must carry: the current-policy, census,
@@ -46,7 +62,10 @@ export function assignShards(files, shards) {
   }
   const buckets = Array.from({ length: shards }, () => []);
   for (const file of files) {
-    const index = createHash("sha256").update(file).digest().readUInt32BE(0) % shards;
+    const pin = shards === SHARDS ? SHARD_PINS[file] : undefined;
+    const index = pin === undefined
+      ? createHash("sha256").update(file).digest().readUInt32BE(0) % shards
+      : pin - 1;
     buckets[index].push(file);
   }
   return buckets.map((b) => b.sort());
@@ -96,12 +115,24 @@ export function requiredFileProblems(required, files, shards, root = ROOT) {
   return problems;
 }
 
-export function verifyShards(of, files = listUnitFiles(), required = REQUIRED_UNIT_FILES, root = ROOT) {
+/**
+ * A pin names a file by path, and applies only at the default root shard count.
+ * An undiscovered pin key cannot affect assignment. Report it explicitly
+ * because shard coverage alone can still pass.
+ */
+export function pinProblems(pins, files, of) {
+  if (of !== SHARDS) return [];
+  const discovered = new Set(files);
+  return Object.keys(pins).filter(file => !discovered.has(file)).map(file => `${file} is not discovered`);
+}
+
+export function verifyShards(of, files = listUnitFiles(), required = REQUIRED_UNIT_FILES, root = ROOT, pins = SHARD_PINS) {
   const shards = assignShards(files, of);
   return {
     ...coverageReport(files, shards),
     requiredTotal: required.length,
     required: requiredFileProblems(required, files, shards, root),
+    pins: pinProblems(pins, files, of),
   };
 }
 
@@ -145,14 +176,16 @@ if (isEntryPoint) {
         usageError(`--verify takes only --of <N>`);
       }
       const res = verifyShards(of);
-      const bad = res.missing.length || res.duplicated.length || res.unknown.length || res.empty.length || res.required.length;
+      const bad = res.missing.length || res.duplicated.length || res.unknown.length || res.empty.length || res.required.length || res.pins.length;
       process.stdout.write(
         `shards of ${of}: ${res.covered}/${res.total} files covered, ` +
           `${res.missing.length} missing, ${res.duplicated.length} duplicated, ` +
-          `${res.requiredTotal} required files checked, ${res.required.length} required problems\n`,
+          `${res.requiredTotal} required files checked, ${res.required.length} required problems, ` +
+          `${res.pins.length} pin problems\n`,
       );
       if (bad) {
         for (const problem of res.required) process.stderr.write(`required: ${problem}\n`);
+        for (const problem of res.pins) process.stderr.write(`pin: ${problem}\n`);
         if (res.empty.length) process.stderr.write(`empty shards: ${res.empty.join(", ")}\n`);
         if (res.missing.length) process.stderr.write(`missing: ${res.missing.join(", ")}\n`);
         if (res.duplicated.length) process.stderr.write(`duplicated: ${res.duplicated.join(", ")}\n`);

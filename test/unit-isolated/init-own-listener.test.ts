@@ -14,7 +14,7 @@ const PASSWORD = "own-listener-password";
 
 beforeAll(() => ensureCliBuild(), 120_000);
 
-function runInit(proof: "own" | "foreign" | "other-pid" | "missing" | "declared" | "unrelated" | "sidecar-pid" | "sidecar-start" | "many", skipStart: boolean, authenticates = true) {
+function runInit(proof: "own" | "foreign" | "other-pid" | "missing" | "declared" | "unrelated" | "sidecar-pid" | "sidecar-start" | "many", skipStart: boolean, authenticates = true, creation?: { stage: string; holder: string }) {
   const home = tempDir("iol-");
   const dataDir = join(home, "data");
   const log = join(home, "requests.jsonl");
@@ -62,20 +62,39 @@ function runInit(proof: "own" | "foreign" | "other-pid" | "missing" | "declared"
           readStartSecondMs: () => Date.now(),
         }),
       }) }));
+      const creation = ${JSON.stringify(creation)};
+      const { provableLoopbackIo } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "test/helpers/simulated-instance-guard.ts")).href)});
+      const { resetCommandInstanceGuards } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/guarded-instance-fetch.js")).href)});
+      resetCommandInstanceGuards({ io: provableLoopbackIo(), env: {} });
+      let holders = [child.pid];
       const stored = new Map();
       globalThis.fetch = async (url, options = {}) => {
-        appendFileSync(${JSON.stringify(log)}, JSON.stringify({ url: String(url), authorization: new Headers(options.headers).get("Authorization") }) + "\\n");
+        const command = String(url).endsWith("/AgentAdminMutation") ? JSON.parse(options.body) : undefined;
+        appendFileSync(${JSON.stringify(log)}, JSON.stringify({ command, holders, url: String(url), authorization: new Headers(options.headers).get("Authorization") }) + "\\n");
+        if (command) {
+          if (command.op !== creation.stage) {
+            holders = [child.pid + 1];
+            return Response.json({ ...command, protocol: 1, version: null, mode: "bootstrap" });
+          }
+          if (creation.holder === "changed") holders = [child.pid + 2];
+          if (creation.holder === "multiple") holders = [child.pid, child.pid + 1];
+          if (creation.holder === "unknown") holders = null;
+          if (creation.holder === "populated") return Response.json({ error: "bootstrap_roster_not_empty" }, { status: 409 });
+          const denied = Response.json({ error: "authentication required" }, { status: 401 });
+          if (creation.holder !== "typed") denied.text = async () => { throw new Error("read interrupted"); };
+          return denied;
+        }
         if (options.method === "PUT") stored.set(String(url), { id: decodeURIComponent(String(url).split("/").pop()), ...JSON.parse(options.body) });
         return new Response(JSON.stringify(stored.get(String(url)) ?? {}), { status: stored.has(String(url)) || /\\/health$/i.test(String(url)) || String(url).endsWith(":20990/") ? 200 : 404 });
       };
       const { program, setOccupiedListenerLookupForTests } = await import(${JSON.stringify(CLI)});
       setOccupiedListenerLookupForTests({
-        pids: port => ${proof === "many" ? "[child.pid, child.pid + 1]" : proof === "other-pid" ? "port === 20990 ? [child.pid + 1] : [child.pid]" : "[child.pid]"},
+        pids: port => creation ? holders : ${proof === "many" ? "[child.pid, child.pid + 1]" : proof === "other-pid" ? "port === 20990 ? [child.pid + 1] : [child.pid]" : "[child.pid]"},
         rootPath: () => ({ rootPath: ${proof === "foreign" ? '"/another/data"' : proof === "declared" ? JSON.stringify(dataDir) : "null"}, environReadable: ${proof === "foreign" || proof === "declared"} }),
       });
       process.exit = code => { throw Object.assign(new Error("fixture exit"), { exitCode: code ?? 0 }); };
       try {
-        await program.parseAsync(${JSON.stringify(["init", "--data-dir", dataDir, "--port", "20991", "--ops-port", "20990", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md", ...(skipStart ? ["--skip-start"] : [])])}, { from: "user" });
+        await program.parseAsync(${JSON.stringify(["init", "--data-dir", dataDir, "--port", "20991", "--ops-port", "20990", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md", ...(skipStart ? ["--skip-start"] : []), ...(creation ? ["--agent", "local-first"] : [])])}, { from: "user" });
       } catch (error) {
         if (typeof error.exitCode !== "number") throw error;
         process.exitCode = error.exitCode;
@@ -119,3 +138,31 @@ test("a rejected injected credential preserves admin-pass bytes", () => {
   expect(result.stderr).toContain("injected credential rejection");
   expect(readFileSync(result.adminPassPath)).toEqual(result.originalAdminPass);
 }, 30_000);
+
+for (const stage of ["prepare", "insertAgent"]) {
+  for (const holder of ["typed", "stable", "changed", "multiple", "unknown", "populated"]) {
+    test(`local bootstrap ${stage} 401 or roster refusal (${holder})`, () => {
+      const result = runInit("own", false, true, { stage, holder });
+      const out = result.stdout + result.stderr;
+      expect(result.status, out).toBe(1);
+      const commands = result.requests.filter(r => r.command);
+      expect(commands.map(r => r.command.op), out).toEqual(stage === "prepare" ? ["prepare"] : ["prepare", "insertAgent"]);
+      expect(commands[0].command.for).toBe("bootstrap");
+      if (stage === "insertAgent") expect(commands[1].command.mode).toBe("bootstrap");
+      expect(existsSync(join(result.home, ".flair", "keys", "local-first.key"))).toBe(stage === "insertAgent");
+      expect(out).not.toContain("initialized successfully");
+      if (holder === "populated") {
+        expect(out).toContain("bootstrap_roster_not_empty");
+        expect(out).toContain("flair agent add");
+        return;
+      }
+      expect(out).toContain("HTTP 401");
+      expect(out.includes("could not confirm")).toBe(holder !== "typed");
+      const pid = commands.at(-1).holders[0];
+      const attribution = holder === "stable" || holder === "typed" ? `, pid ${pid}` : "";
+      expect(out).toContain(`Port 20991${attribution}: admin authentication failed.`);
+      expect(out).not.toContain("flair stop");
+      expect(out).not.toMatch(/\bkill \d+/);
+    }, 30_000);
+  }
+}

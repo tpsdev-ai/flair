@@ -118,9 +118,25 @@ function stagedTable(seed: Row[]) {
 }
 
 let savedTransaction: unknown;
+/** A stand-in for Harper's `transaction`: it opens on the caller's context and
+ *  hands the attempt a read handle with a start time the helper keeps. */
+async function fakeTransaction(ctx: any, cb: (txn: any) => unknown): Promise<unknown> {
+  const shared = ctx ?? {};
+  const txn = {
+    open: 1,
+    timestamp: 0,
+    getReadTxn: () => ({ getTimestamp: () => 1_700_000_000_000 }),
+  };
+  shared.transaction = txn;
+  try {
+    return await cb(txn);
+  } finally {
+    txn.open = 0;
+  }
+}
 beforeAll(() => {
   savedTransaction = (globalThis as { transaction?: unknown }).transaction;
-  (globalThis as { transaction?: unknown }).transaction = (_ctx: unknown, cb: () => unknown) => cb();
+  (globalThis as { transaction?: unknown }).transaction = fakeTransaction;
 });
 afterAll(() => {
   (globalThis as { transaction?: unknown }).transaction = savedTransaction;
@@ -169,8 +185,8 @@ describe("writeBackCommittedRow — staged values in the committed row", () => {
     try {
       process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION = "1";
       process.env.FLAIR_TEST_PAUSE_DIR = dir;
-      host.transaction = async (_ctx: unknown, cb: () => unknown) => {
-        const result = await cb();
+      host.transaction = async (ctx: any, cb: () => unknown) => {
+        const result = await fakeTransaction(ctx, cb);
         ready();
         await settlement;
         return result;
@@ -467,16 +483,33 @@ describe("writeBackCommittedRow — verifyAlso and pauseAfterStage (flair#2478)"
     expect(commits).toHaveLength(1);
   });
 
-  test("pauseAfterStage runs after the write is staged and before the confirmation", async () => {
+  test("runs the six pauses in order, handing the four inside the transaction the attempt's start time", async () => {
     const { table, writes } = stagedTable([{ id: "m1", content: "a" }]);
     const order: string[] = [];
+    const calls: Record<string, unknown[]> = {};
+    const record = (name: string, at?: () => string) => (...args: unknown[]): undefined => {
+      order.push(at ? `${name}:${at()}` : name);
+      calls[name] = args;
+    };
     await writeBackCommittedRow(table, "m1", () => ({ idempotent: true, update: { vector: [1] } }), {
-      label: "after-stage",
-      pausePoint: () => { order.push(`pausePoint:${writes.length}`); return undefined; },
-      pauseAfterStage: () => { order.push(`pauseAfterStage:${writes.length}`); return undefined; },
-      confirmPoint: () => { order.push("confirmPoint"); return undefined; },
+      label: "pause-order",
+      pausePre: record("pausePre"),
+      pausePoint: record("pausePoint", () => String(writes.length)),
+      pauseAfterStage: record("pauseAfterStage", () => String(writes.length)),
+      confirmPoint: record("confirmPoint"),
+      pauseBeforeCommit: record("pauseBeforeCommit"),
+      pauseBeforeVerify: record("pauseBeforeVerify"),
     });
-    expect(order).toEqual(["pausePoint:0", "pauseAfterStage:1", "confirmPoint"]);
+    expect(order).toEqual([
+      "pausePre", "pausePoint:0", "pauseAfterStage:1", "confirmPoint", "pauseBeforeCommit", "pauseBeforeVerify",
+    ]);
+    const start = { start: 1_700_000_000_000 };
+    for (const name of ["pausePoint", "pauseAfterStage", "confirmPoint", "pauseBeforeCommit"]) {
+      expect(calls[name], `${name} was given the attempt's start time`).toEqual([start]);
+    }
+    for (const name of ["pausePre", "pauseBeforeVerify"]) {
+      expect(calls[name], `${name} takes no argument`).toEqual([]);
+    }
   });
 });
 

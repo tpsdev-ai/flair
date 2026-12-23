@@ -109,13 +109,18 @@ function describeSockets(sockets: ListenerSocket[]): string {
   return seen.join(", ");
 }
 
-/** The remedy for a listener that is not bound to `endpoint`'s exact address. */
+/**
+ * The remedy for a listener that is not bound to `endpoint`'s exact address.
+ * An ops listener can be bound to the endpoint's address; Flair's own HTTP
+ * bind accepts only `127.0.0.1` or a wildcard (http-bind.ts), so the HTTP
+ * remedy names that default and the address it serves.
+ */
 function bindExactlyRemedy(endpoint: LoopbackEndpoint): string {
   const a = endpoint.address;
   if (endpoint.label === "ops") {
     return `Bind that instance's ops listener to ${a} and restart it, then point this command at ${a}.`;
   }
-  return `Bind Harper's HTTP listener to ${a} and point this command at ${a}, then re-run it.`;
+  return "Bind Harper's HTTP listener to 127.0.0.1 and point this command at 127.0.0.1, then re-run it.";
 }
 
 /**
@@ -139,6 +144,13 @@ function soleAcceptingListener(sockets: ListenerSocket[], endpoint: LoopbackEndp
   }
   if (!onPort.some((s) => socketAccepts(s, endpoint, platform))) {
     const wildcard = wildcardOf(endpoint.family);
+    const otherFamily = endpoint.family === 4 ? 6 : 4;
+    const otherWildcard = wildcardOf(otherFamily);
+    if (onPort.every((s) => s.family === otherFamily && s.address === otherWildcard)) {
+      return refusal(`process ${pids[0]}, listening on ${where}`,
+        `is bound to the IPv${otherFamily} wildcard (${otherWildcard}); this command connects to ${endpoint.address} over IPv${endpoint.family}, and the IPv${otherFamily} wildcard is not accepted for it`,
+        bindExactlyRemedy(endpoint));
+    }
     if (onPort.some((s) => s.family === endpoint.family && s.address === wildcard)) {
       return refusal(`process ${pids[0]}, listening on ${where}`,
         `is bound to the IPv${endpoint.family} wildcard (${wildcard}); on this platform (${platform}) only a listener bound to ${endpoint.address} exactly is accepted, and this command connects to ${endpoint.address} (IPv${endpoint.family})`,

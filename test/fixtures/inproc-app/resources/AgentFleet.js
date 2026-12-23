@@ -703,6 +703,11 @@ export class AgentFleet extends Resource {
           const { _searchTraceFlushForTests } = await import("../node_modules/@tpsdev-ai/flair/dist/resources/search-trace.js");
           await _searchTraceFlushForTests();
         });
+      case "embeddingModelId":
+        return run(async () => {
+          const { getModelId } = await import("../node_modules/@tpsdev-ai/flair/dist/resources/embeddings-provider.js");
+          return getModelId();
+        });
       case "bootstrapViaMcp":
         return run(() => bootstrapViaMcp(body.agentId, body.args));
       case "mcpTool":

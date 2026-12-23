@@ -147,15 +147,19 @@ beforeAll(() => {
   savedTransaction = (globalThis as { transaction?: unknown }).transaction;
   // The engine-order spy: mark a transaction open for the whole callback, as a
   // real Harper `transaction(ctx, cb)` does.
-  (globalThis as { transaction?: unknown }).transaction = async (_ctx: unknown, cb: () => unknown) => {
+  (globalThis as { transaction?: unknown }).transaction = async (ctx: any, cb: () => unknown) => {
     txnDepth++;
     const saved = stagedCommits;
     stagedCommits = new Map();
+    // The write-back keeps its attempt's start time from the read handle.
+    const shared = ctx ?? {};
+    shared.transaction = { open: 1, timestamp: 0, getReadTxn: () => ({ getTimestamp: () => 1_700_000_000_000 }) };
     try {
       const out = await cb();
       for (const [id, row] of stagedCommits) memoryRows.set(id, row);
       return out;
     } finally {
+      shared.transaction.open = 0;
       stagedCommits = saved;
       txnDepth--;
     }

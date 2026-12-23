@@ -18,11 +18,18 @@
 export function installFakeHarperTransaction(commit: (id: string, row: any) => void) {
   const saved = (globalThis as { transaction?: unknown }).transaction;
   let staged: Map<string, any> | null = null;
+  // A read handle's start time, as Harper's transaction exposes it: a positive
+  // millisecond timestamp the write-back keeps for its attempt.
+  let clock = 1_700_000_000_000;
   (globalThis as { transaction?: unknown }).transaction = async (ctx: any, cb: (txn: any) => any) => {
     const map = new Map<string, any>();
     staged = map;
+    const start = clock++;
+    const readTxn = { getTimestamp: () => start };
     const txn = {
       open: 1,
+      timestamp: 0,
+      getReadTxn: () => readTxn,
       async commit() {
         for (const [id, row] of map) await commit(id, row);
         map.clear();

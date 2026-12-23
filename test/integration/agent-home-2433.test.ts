@@ -10,7 +10,7 @@
  * The id a create stamps is the one the shared rule resolves from the REAL
  * `flair.Instance` table (src/lib/instance-identity-row.ts). This file seeds
  * exactly one Instance row, asserts the rule returns its id, then drives the
- * real ops-API create (`seedAgentWithLocalHome`), the real Agent resource (a
+ * real admin-command create (`insertAgent`), the real Agent resource (a
  * supplied home is ignored; a stored home survives the update verbs), the real
  * federation merge (a sync-originated home-less row), and the real `flair
  * doctor` CLI subprocess — all against this test's own ephemeral instance.
@@ -24,8 +24,7 @@
  * FLAIR_TEST_PAUSE_DIR) — BETWEEN the staged write and the confirmation read — so
  * a decision made from the request's read snapshot (taken before the override
  * ran) would miss it: a competing home, a competing raw provenance update, and
- * another writer's SAME local home. `flair principal add`'s guarded write-back runs the same way
- * (see AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT).
+ * another writer's SAME local home.
  *
  * The no-canonical-Instance cases change the real `Instance` table — before any
  * id is resolved, and after a resource create and a successful stamp have
@@ -47,6 +46,7 @@ import { childOverranDeadline, cliLeg } from "../helpers/child-deadline";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { signBodyFresh } from "../../resources/federation-crypto.js";
 import { seedAgentWithLocalHome } from "../../src/cli.js";
+import { escapePathForMessage } from "../../src/commands/principal.js";
 import {
   AGENT_HOME_STAMP_REMEDY,
   agentHomeEndpoint,
@@ -359,10 +359,22 @@ describe("flair#2433 — the home a create stamps, on a real Harper", () => {
     expect(id).toBe(LOCAL_ID);
   }, 30_000);
 
-  test("seedAgentWithLocalHome creates an Agent row whose home is the local instance", async () => {
-    const id = `agent-ops-${sfx}`;
-    await seedAgentWithLocalHome(opsPort(), id, "pubkey-ops-2433", harper.admin.username, harper.admin.password);
+  test("the admin command creates an Agent row whose home is the local instance", async () => {
+    const id = `agent-cmd-${sfx}`;
+    const publicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
+    const owner = `agent-ops-${sfx}`;
+    const ownerKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
+    await seedAgentWithLocalHome(opsPort(), owner, ownerKey, harper.admin.username, harper.admin.password);
+    expect((await rowIn("Agent", owner))?.originatorInstanceId).toBe(LOCAL_ID);
+    const res = await fetch(`${harper.httpURL}/AgentAdminMutation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: basic() },
+      body: JSON.stringify({ op: "insertAgent", id, mode: "ordinary", publicKey }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    expect(res.status, await res.text()).toBe(200);
     const row = await rowIn("Agent", id);
+    expect(row?.publicKey).toBe(publicKey);
     expect(row?.id).toBe(id);
     expect(row?.originatorInstanceId).toBe(LOCAL_ID);
   }, 30_000);
@@ -710,39 +722,47 @@ describe("flair#2433 — `flair principal add` over an existing row (real subpro
     expect(after._syncedFrom).toBe(PEER_ID);
   }, 60_000);
 
-  test("an unreadable read refuses and writes nothing", async () => {
+  test("an ops port with no listener this CLI can see refuses before any read and writes nothing", async () => {
+    // The guarded preflight read refuses before sending; the read-failure message itself is covered in
+    // test/unit-isolated/principal-add-home-2433.test.ts.
     const id = `pa-unreadable-${sfx}`;
     const r = await runPrincipalAdd(id, await closedPort());
     expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(1);
-    expect(r.stderr).toContain(`could not read agent '${id}'`);
+    expect(r.stderr).toContain("unproven_local_instance");
     expect(await rowIn("Agent", id), "a row was written").toBeNull();
     expect(existsSync(join(cliHome, "keys", `${id}.key`)), "a private key file was written").toBe(false);
     expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "a public key file was written").toBe(false);
   }, 60_000);
 
   test("a stored home differing from the resolved local ID at write-back confirmation aborts it", async () => {
-    // The row exists, so the create-only insert is skipped and the record is
-    // written back to the Agent RESOURCE in an owned transaction. The competing
-    // commit lands between the STAGED write-back and the confirmation read: the
-    // resource aborts (`originator_instance_immutable`) and discards the staged
-    // write, so neither the home nor any other field of that row is changed.
+    // A competing commit between staging and confirmation must survive the abort.
     const id = `pa-race-${sfx}`;
     await ops({
       operation: "insert",
       table: "Agent",
       records: [{ id, name: id, role: "agent", status: "active", publicKey: "pk-pa-race-2433", createdAt: new Date().toISOString() }],
     });
+    let competing: unknown;
     const { result, released } = await withPausedPoint(
-      AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT,
+      "agent-admin-mutation-creation-after-stage",
       () => runPrincipalAdd(id, String(opsPort())),
-      () => ops({ operation: "update", table: "Agent", records: [{ id, originatorInstanceId: PEER_ID }] }),
+      async () => {
+        await ops({ operation: "update", table: "Agent", records: [{ id, originatorInstanceId: PEER_ID }] });
+        competing = await rowIn("Agent", id);
+      },
     );
     expect(released, "the write-back never reached its in-transaction pause").toBe("go");
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
-    expect(result.stderr).toContain("originator_instance_immutable");
-    expect(result.stderr).toContain("the stored home differs from the resolved local ID");
+    expect(result.stderr).toContain("stored_row_changed");
+    // flair#3452 — the files this run created are REPORTED and kept.
+    // The notice escapes each path for display, so compare against the escaped form.
+    expect(result.stderr).toContain(`This run created \`${escapePathForMessage(join(cliHome, "keys", `${id}.key`))}\` and \`${escapePathForMessage(join(cliHome, "keys", `${id}.pub`))}\`.`);
+    expect(result.stderr).toContain("Before removing these files, stop competing key operations.");
+    expect(existsSync(join(cliHome, "keys", `${id}.key`)), "the private key file this run created was not kept").toBe(true);
+    expect(existsSync(join(cliHome, "keys", `${id}.pub`)), "the public key file this run created was not kept").toBe(true);
     const row = await rowIn("Agent", id);
     expect(row.originatorInstanceId, "the stored home was overwritten").toBe(PEER_ID);
+    expect(row).toEqual(competing);
     expect(row.publicKey, "the aborted write-back still changed the row").toBe("pk-pa-race-2433");
   }, 60_000);
 });
@@ -759,8 +779,7 @@ describe("flair#2433 — the doctor roster read is the remedy's input", () => {
 });
 
 describe("flair#2473 — the guarded principal write-back cannot change a stored home", () => {
-  // The write-back is the ONE write `flair principal add` sends when its
-  // create-only insert was SKIPPED. It runs in the Agent resource's owned
+  // The PATCH runs in the Agent resource's owned
   // transaction and writes back only an EXPLICIT ALLOW-LIST of fields (never a
   // home, never a federation stamp, never `publicKey`), and it is honoured only
   // for an administrator or a trusted internal call. Every one of these cases
@@ -849,10 +868,13 @@ describe("flair#2473 — the guarded principal write-back cannot change a stored
   }, 60_000);
 });
 
-// flair#2084: the PATCH paths (ordinary, principal write-back, home stamp)
-// and `flair principal add` refuse a supplied kind other than "agent", "human"
-// or absent, and a stored row whose kind may not act.
-describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind that may not act", () => {
+// flair#2084: the PATCH paths (ordinary, principal write-back, home stamp) and
+// `flair principal add` refuse a supplied kind other than "agent", "human" or
+// absent, and a stored row whose kind may not act. The operations seed always
+// submits kind "agent"; a skipped insert leaves the existing row's kind
+// unchanged, and when the insert needs verification the seed refuses an
+// existing row whose stored kind may not act.
+describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind that may not act, and the operations seed a stored one", () => {
   const k = `${sfx}-k`;
   const insertAgent = (id: string, extra: Record<string, unknown> = {}) => ops({
     operation: "insert",
@@ -1105,7 +1127,7 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
       const id = `kind-pa-target-r-${label}-${k}`;
       await insertAgent(id, { kind, originatorInstanceId: LOCAL_ID });
       const before = await rowIn("Agent", id);
-      const { result, staged } = await stagedAt(AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT, () => runPrincipalAdd(id, String(opsPort())));
+      const { result, staged } = await stagedAt("agent-admin-mutation-creation-after-stage", () => runPrincipalAdd(id, String(opsPort())));
       expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
       expect(result.stderr).toContain(`principal '${id}' has a stored kind that may not act (${code})`);
       expect(staged, "the refused write-back was staged before it was refused").toBe(false);
@@ -1120,13 +1142,32 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
   test("principal-add:writeback-agent", async () => {
     const id = `kind-pa-target-c-${k}`;
     await insertAgent(id, { originatorInstanceId: LOCAL_ID });
-    const { result, staged } = await stagedAt(AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT, () => runPrincipalAdd(id, String(opsPort())));
+    const { result, staged } = await stagedAt("agent-admin-mutation-creation-after-stage", () => runPrincipalAdd(id, String(opsPort())));
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(staged).toBe(true);
     const row = await rowIn("Agent", id);
     expect(row.kind).toBe("agent");
     expect(row.displayName).toBe(id);
   }, 60_000);
+
+  test("ops-seed:reject-existing-surface", async () => {
+    const id = `kind-seed-r-${k}`;
+    await insertAgent(id, { kind: "surface", originatorInstanceId: LOCAL_ID });
+    const err = await seedAgentWithLocalHome(opsPort(), id, "pk-seeded", harper.admin.username, harper.admin.password, undefined, undefined, harper.httpURL).then(() => null, (e: Error) => e);
+    expect(err?.message).toContain(`agent '${id}' already exists with a stored kind that may not act (surface_principal_dormant)`);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.publicKey).toBe(`pk-${id}`);
+  }, 30_000);
+
+  test("ops-seed:reuse-absent-kind", async () => {
+    const id = `kind-seed-c-${k}`;
+    await insertAgent(id, { originatorInstanceId: LOCAL_ID });
+    await seedAgentWithLocalHome(opsPort(), id, "pk-seeded", harper.admin.username, harper.admin.password, undefined, undefined, harper.httpURL);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBeUndefined();
+    expect(row.publicKey).toBe(`pk-${id}`);
+  }, 30_000);
 });
 
 // The staging helper with a simulated handler in place of a Harper request.

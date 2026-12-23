@@ -117,7 +117,7 @@ beforeEach(() => {
   lexicalUpserts = [];
   readsAtCommit = -1;
   discardCommit = false;
-  preRow = { id: "mr", agentId: "alice", content: "note", meta: { a: 1, b: 2 }, retrievalCount: 3 };
+  preRow = { id: "mr", agentId: "alice", content: "note", createdAt: "2026-01-01T00:00:00.000Z", instanceToken: "token-a", meta: { a: 1, b: 2 }, retrievalCount: 3 };
   // A distinct object with the same value (key order differs; deep equality holds).
   inRow = { ...preRow, meta: { b: 2, a: 1 } };
   memoryStore.set("mr", preRow);
@@ -160,10 +160,33 @@ test("a refused post-commit verification does not call the lexical hook", async 
 
   expect(result instanceof Response).toBe(true);
   expect(result.status).toBe(409);
-  expect((await result.json()).error).toBe("stored_row_changed");
+  const body = await result.json();
+  expect(body.error).toBe("stored_row_changed");
+  expect(body.message).toBe("Memory row did not match the expected state");
   expect(putCalls).toHaveLength(1);
   // The verification read ran after the commit, and refused.
   expect(readsAtCommit).toBeGreaterThanOrEqual(2);
   expect(getCalls.length - readsAtCommit).toBe(1);
   expect(lexicalUpserts).toHaveLength(0);
 });
+
+// The stored row below carries no id of its own (a synthetic row).
+// Supplying the URL-bound ID makes the protected-field check reject the
+// missing stored ID on the first read. Without the fallback, these fixtures
+// reach the transactional comparison.
+for (const bound of ["mr", 0] as const) {
+  test(`an omitted-id re-PUT of an id-less stored row is refused at address ${JSON.stringify(bound)}`, async () => {
+    preRow = { agentId: "alice", content: "note", meta: { a: 1, b: 2 }, retrievalCount: 3 };
+    memoryStore.set(String(bound), preRow);
+    const resource: any = new (Memory as any)();
+    resource.id = bound;
+    resource.getContext = () => undefined; // internal caller: the admin gate passes
+    const result: any = await resource.put({ _reindex: true, retrievalCount: 5 });
+
+    expect(result instanceof Response).toBe(true);
+    expect(result.status).toBe(409);
+    expect((await result.json()).error).toBe("reindex_would_change_row");
+    expect(getCalls).toHaveLength(1);
+    expect(putCalls).toHaveLength(0);
+  });
+}

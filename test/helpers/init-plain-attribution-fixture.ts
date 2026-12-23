@@ -1,8 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tempDir } from "./temp-dir.ts";
+import nacl from "tweetnacl";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const CLI = pathToFileURL(join(ROOT, "dist/cli.js")).href;
@@ -17,7 +18,10 @@ export const HTTP_PORT = 20991;
 export const OPS_PORT = 20990;
 const OWN_PID = 4242;
 
-type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "sidecar-health-reject" | "sidecar-health-reject-exit" | "sidecar-health-reject-throw" | "own" | "own-sidecar" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
+type ReuseScenario = "reuse-agent" | "reuse-other-key" | "reuse-other-id" | "reuse-503" | "reuse-split"
+  | "reuse-loose-dir" | "reuse-dir-link" | "reuse-key-link" | "reuse-unsafe-prefix"
+  | "reuse-parent-sync-error" | "reuse-sync-error" | "reuse-verify-403";
+type Scenario = "sidecar-publish" | "sidecar-unknown-birth" | "sidecar-health-reject" | "sidecar-health-reject-exit" | "sidecar-health-reject-throw" | "own" | "own-sidecar" | "own-stopped" | "own-stopped-real-free" | "own-launchd" | "foreign-launchd" | "free" | "explicit-bind" | "missing-free" | "missing-listener" | "unknown" | "missing-error" | "missing-real-free" | "spawned" | "child-dead" | "other-child" | "post-unknown" | "root-mismatch" | "root-missing" | "install-race" | "owner-unknown" | "proc-mismatch" | "real-decoy" | "creation-pair" | ReuseScenario | "child-starting" | "lsof-child" | "lsof-empty" | "lsof-unknown" | "own-relisten";
 
 export const EXISTING_SIDECAR = `${JSON.stringify({ pid: 1111, startTimeMs: 1, port: 1, flairVersion: "0.0.1" }, null, 2)}\n`;
 
@@ -26,10 +30,20 @@ interface Event {
   host?: string;
   port?: number;
   url?: string;
+  lookupIds?: string[];
+  verification?: { signedBy?: string; wired: boolean };
+  mutation?: { op: string; id: string; for?: string };
+  method?: string;
 }
 
 function preparePlain(scenario: Scenario, probePort: number, authenticates: boolean, watch: boolean, options: { writePidFile?: boolean; realProcessExit?: boolean; selfMonitor?: boolean } = {}) {
+  const creationPair = scenario === "creation-pair" || (scenario === "real-decoy" && probePort === OPS_PORT);
   const requested = scenario;
+  const reuseAgent = scenario.startsWith("reuse-");
+  const guardedPair = creationPair || reuseAgent;
+  const reuseSeed = Buffer.alloc(32, 9);
+  const storedSeed = requested === "reuse-other-key" ? Buffer.alloc(32, 8) : reuseSeed;
+  const reusePublicKey = Buffer.from(nacl.sign.keyPair.fromSeed(storedSeed).publicKey).toString("base64url");
   const healthReject = requested === "sidecar-health-reject" || requested === "sidecar-health-reject-throw" || requested === "sidecar-health-reject-exit";
   const childExitsInHealthWait = requested === "sidecar-health-reject-exit";
   const publishThrows = requested === "sidecar-health-reject-throw";
@@ -37,7 +51,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
   // These scenarios reuse an existing structural scenario; `requested` keeps
   // their own seams below.
   if (healthReject) scenario = "sidecar-publish";
-  if (ownSidecar) scenario = "own";
+  if (ownSidecar || reuseAgent) scenario = "own";
   const writePidFile = watch || !!options.writePidFile;
   const realProcessExit = !!options.realProcessExit;
   const selfMonitor = options.selfMonitor ?? true;
@@ -46,6 +60,21 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
   const relisten = scenario === "own-relisten";
   if (relisten) scenario = "own";
   const home = tempDir("ipa-");
+  const unsafe = join(home, "unsafe");
+  if (requested === "reuse-unsafe-prefix") {
+    mkdirSync(unsafe);
+    chmodSync(unsafe, 0o777);
+  }
+  if (reuseAgent) {
+    const keys = join(home, ".flair", "keys");
+    const dir = requested === "reuse-dir-link" ? keys + "-target" : keys;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (dir !== keys) symlinkSync(dir, keys);
+    if (requested === "reuse-loose-dir") chmodSync(dir, 0o755);
+    const key = join(dir, "canary.key");
+    if (requested === "reuse-key-link") symlinkSync(key + "-target", key);
+    writeFileSync(key, reuseSeed, { mode: 0o600 });
+  }
   const adminPassPath = join(home, ".flair", "admin-pass");
   const originalAdminPass = Buffer.from([0x73, 0x61, 0x76, 0x65, 0x64, 0x0d, 0x0a, 0xff]);
   if (!authenticates) {
@@ -79,7 +108,7 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
     import * as childProcess from "node:child_process";
     const realSpawn = childProcess.spawn;
     import { EventEmitter } from "node:events";
-    import { appendFileSync, readFileSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
+    import { appendFileSync, existsSync, fstatSync, fsyncSync, readFileSync, writeFileSync, mkdirSync, statSync, symlinkSync } from "node:fs";
     import { join } from "node:path";
     const events = ${JSON.stringify(events)};
     const actionsPath = ${JSON.stringify(actions)};
@@ -190,6 +219,21 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       const startTime = await import(${JSON.stringify(PROCESS_START_TIME)});
       mock.module(${JSON.stringify(PROCESS_START_TIME)}, () => ({ ...startTime, readProcessStartTimeMs: () => null }));
     }
+    if (${requested === "reuse-sync-error" || requested === "reuse-parent-sync-error" || requested === "reuse-loose-dir"}) {
+      const keys = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/agent-key-file.js")).href)});
+      const target = statSync(${JSON.stringify(join(home, ".flair", requested === "reuse-parent-sync-error" ? "" : "keys"))});
+      keys.setAgentKeyFileTestHooks(${requested !== "reuse-loose-dir"} ? {
+        syncKeysDir: fd => {
+          const dir = fstatSync(fd);
+          if (dir.dev === target.dev && dir.ino === target.ino) throw new Error("fixture reuse sync failed");
+          fsyncSync(fd);
+        },
+      } : {
+        beforeKeyRead: () => {
+          if ((statSync(join(process.env.HOME, ".flair", "keys")).mode & 0o777) !== 0o700) throw new Error("unexpected directory mode before read");
+        },
+      });
+    }
     const init = await import(${JSON.stringify(INIT)});
     const bindCli = init.bindCli;
     mock.module(${JSON.stringify(INIT)}, () => ({ ...init, bindCli: fns => bindCli({ ...fns,
@@ -240,8 +284,31 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
         log({ kind: "pidfile" });
       }
       if (running && ${scenario === "real-decoy"} && String(url).includes(":" + ${probePort} + "/")) return realFetch(url, options);
-      const authorized = new Headers(options.headers).get("Authorization") !== null;
-      log({ kind: authorized ? "auth" : "fetch", url: String(url) });
+      const authorization = new Headers(options.headers).get("Authorization");
+      const authorized = authorization !== null;
+      let verification;
+      if (${reuseAgent} && options.method === "GET" && String(url).endsWith("/Agent/canary")) {
+        const { parseTpsEd25519Header, importEd25519Key } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "resources/ed25519-auth.ts")).href)});
+        const auth = parseTpsEd25519Header(authorization);
+        const payload = auth && [auth.agentId, auth.tsRaw, auth.nonce, "GET", "/Agent/canary"].join(":");
+        const valid = auth && await crypto.subtle.verify("Ed25519", await importEd25519Key(${JSON.stringify(reusePublicKey)}),
+          Buffer.from(auth.signatureB64, "base64"), Buffer.from(payload));
+        verification = { signedBy: valid ? auth.agentId : undefined, wired: existsSync(join(process.env.HOME, ".claude.json")) };
+      }
+      const command = ${guardedPair} && options.method === "POST" ? (() => { try { return JSON.parse(options.body); } catch { return undefined; } })() : undefined;
+      const lookup = command?.operation === "search_by_id" && command.table === "Agent";
+      const mutation = String(url).endsWith("/AgentAdminMutation");
+      log({ kind: authorized ? "auth" : "fetch", url: String(url), method: options.method, verification,
+        lookupIds: lookup ? command.ids : undefined, mutation: mutation ? command : undefined });
+      if (${guardedPair} && mutation) return Response.json({ error: "bootstrap_roster_not_empty" }, { status: 409 });
+      if (${reuseAgent}) {
+        if (lookup) {
+          if (${requested === "reuse-503"}) return new Response("busy", { status: 503 });
+          return Response.json([{ id: ${JSON.stringify(requested === "reuse-other-id" ? "other" : "canary")}, kind: "agent", publicKey: ${JSON.stringify(reusePublicKey)} }]);
+        }
+        if (verification && ${requested === "reuse-verify-403"}) return new Response("forbidden", { status: 403 });
+        if (options.method === "GET" && String(url).includes("/Agent/")) return Response.json({ id: "canary" });
+      }
       if (${relisten} && !relistened && /:${HTTP_PORT}\\/Health$/.test(String(url))) {
         relistened = true;
         log({ kind: "relisten", port: ${HTTP_PORT} });
@@ -251,6 +318,22 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       return new Response(JSON.stringify(stored.get(String(url)) ?? {}), { status: stored.has(String(url)) || /\\/health$/i.test(String(url)) ? 200 : 404 });
     };
     const { program, setOccupiedListenerLookupForTests } = await import(${JSON.stringify(CLI)});
+    {
+      const { provableLoopbackIo } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "test/helpers/simulated-instance-guard.ts")).href)});
+      const { resetCommandInstanceGuards } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/guarded-instance-fetch.js")).href)});
+      const io = provableLoopbackIo();
+      if (${guardedPair}) {
+        const run = io.run;
+        io.run = (file, args) => {
+          if (!file.endsWith("/lsof")) return run(file, args);
+          const httpPid = ownChild?.pid ?? ownPid;
+          const opsPid = decoy ? process.pid : ${requested === "reuse-split"} ? httpPid + 1 : httpPid;
+          return ["p" + httpPid, "f10", "tIPv4", "n127.0.0.1:${HTTP_PORT}",
+            "p" + opsPid, "f11", "tIPv4", "n127.0.0.1:${OPS_PORT}", ""].join("\\n");
+        };
+      }
+      resetCommandInstanceGuards({ io, env: {} });
+    }
     if (${scenario === "explicit-bind"}) {
       const owner = await import(${JSON.stringify(OWNER)});
       owner.setHttpListenerOwnerReadForTests(() => ({ kind: "sockets", sockets: [{ port: ${HTTP_PORT}, pid: ownChild.pid, address: "127.0.0.1", family: 4 }] }));
@@ -264,8 +347,9 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
     ${realProcessExit ? "" : `process.exit = code => { throw Object.assign(new Error("fixture exit"), { exitCode: code }); };`}
     try {
     await program.parseAsync(${JSON.stringify([
-      "init", ...(scenario === "real-decoy" || relisten ? ["--agent", "canary"] : []), ...(scenario === "explicit-bind" ? ["--http-bind", "0.0.0.0"] : []), "--port", String(HTTP_PORT), "--ops-port", String(OPS_PORT),
-      "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md",
+      "init", ...(scenario === "real-decoy" || creationPair || relisten || reuseAgent ? ["--agent", "canary"] : []), ...(scenario === "explicit-bind" ? ["--http-bind", "0.0.0.0"] : []), "--port", String(HTTP_PORT), "--ops-port", String(OPS_PORT),
+      ...(requested === "reuse-unsafe-prefix" ? ["--keys-dir", `${unsafe}/../.flair/keys`] : []),
+      ...(reuseAgent ? ["--client", "claude-code"] : ["--no-mcp"]), "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md",
     ])}, { from: "user" });
     } catch (error) {
       if (typeof error.exitCode !== "number") throw error;

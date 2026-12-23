@@ -16,6 +16,8 @@ import {
   seedAgentViaOpsApi,
   seedFederationInstanceViaOpsApi,
 } from "../../src/cli.js";
+import { commandInstanceGuard, InstanceGuardRefusal, resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.js";
+import { provableLoopbackIo } from "../helpers/simulated-instance-guard.ts";
 
 /** The shape `AbortSignal.timeout` raises: a DOMException named TimeoutError. */
 function timeoutError(): Error {
@@ -72,6 +74,13 @@ function captureConsole(): { warn: string[]; log: string[]; restore: () => void 
   return { warn, log, restore: () => { console.warn = ow; console.log = ol; } };
 }
 
+/**
+ * Harper's answer to an insert that wrote the agent "smoke": exactly that id
+ * inserted, no skips and no error (flair#2084: a duplicate or an unconfirmed
+ * success requires the stored-row read).
+ */
+const CONFIRMED_INSERT = JSON.stringify({ message: "inserted 1 of 1 records", inserted_hashes: ["smoke"], skipped_hashes: [] });
+
 async function messageOf(fn: () => Promise<void>): Promise<string> {
   try {
     await fn();
@@ -82,15 +91,20 @@ async function messageOf(fn: () => Promise<void>): Promise<string> {
 }
 
 describe("flair#1790 — seed retry on the OWNED timeout", () => {
-  test("attempt 1 times out, attempt 2 returns duplicate → resolves; both lines are emitted; 2 calls", async () => {
+  test("attempt 1 times out, attempt 2 returns duplicate → resolves; both lines are emitted; 2 insert calls, then 1 stored-row read", async () => {
     const f = installFetch((_call, i, abort) => {
       if (i === 0) { abort(); throw timeoutError(); }
+      // flair#2084: a duplicate answer is followed by one read of the stored Agent row.
+      if (i === 2) return new Response('[{"id":"smoke","kind":"agent"}]', { status: 200 });
       return new Response('{"error":"duplicate"}', { status: 409 });
     });
     const c = captureConsole();
     try {
-      await seedAgentViaOpsApi(19925, "smoke", "pubkey", "admin", "pw");
-      expect(f.calls.length).toBe(2);
+      // A credential-free local call: the stored-row read is sent with the
+      // global fetch (a credentialed one goes through the instance guard).
+      await seedAgentViaOpsApi(19925, "smoke", "pubkey", "admin");
+      // Two insert attempts, then the stored-row read.
+      expect(f.calls.length).toBe(3);
       expect(c.warn.length).toBe(1);
       expect(c.warn[0]).toBe(
         "Agent seed attempt 1 timed out after 10000 ms; retrying once. Target: http://127.0.0.1:19925/ (agent 'smoke').",
@@ -111,7 +125,7 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
   });
 
   test("attempt 1 succeeds → resolves on the FIRST call, logs nothing new; 1 call", async () => {
-    const f = installFetch(() => new Response("", { status: 200 }));
+    const f = installFetch(() => new Response(CONFIRMED_INSERT, { status: 200 }));
     const c = captureConsole();
     try {
       await seedAgentViaOpsApi(19925, "smoke", "pubkey", "admin", "pw");
@@ -131,7 +145,7 @@ describe("flair#1790 — seed retry on the OWNED timeout", () => {
         abort();
         return { ok: true, status: 200, text: async () => { throw timeoutError(); } } as unknown as Response;
       }
-      return new Response("", { status: 200 });
+      return new Response(CONFIRMED_INSERT, { status: 200 });
     });
     const c = captureConsole();
     try {
@@ -304,6 +318,24 @@ describe("flair#1790 — the same wrap on the federation-instance seed", () => {
     }
   });
 
+  test("the retry goes through the caller's guarded fetch: a proxy setting that appears first stops it; 1 call", async () => {
+    const env: Record<string, string> = {};
+    resetCommandInstanceGuards({ io: provableLoopbackIo(), env });
+    const guarded = commandInstanceGuard("--admin-pass", { httpUrl: "http://127.0.0.1:19926", opsUrl: "http://127.0.0.1:19925" });
+    const f = installFetch((_call, _i, abort) => { env.HTTP_PROXY = "http://proxy.invalid"; abort(); throw timeoutError(); });
+    const c = captureConsole();
+    try {
+      const err = await seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "admin", "pw", guarded as typeof fetch).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(InstanceGuardRefusal);
+      expect(c.warn[0]).toContain("retrying once");
+      expect(f.calls.length).toBe(1);
+    } finally {
+      c.restore();
+      f.restore();
+      resetCommandInstanceGuards();
+    }
+  });
+
   test("both attempts time out → names flair.Instance and the federation instance; 2 calls", async () => {
     const f = installFetch((_call, _i, abort) => { abort(); throw timeoutError(); });
     try {
@@ -319,4 +351,255 @@ describe("flair#1790 — the same wrap on the federation-instance seed", () => {
       f.restore();
     }
   });
+});
+
+// flair#2084: an insert Harper CONFIRMS (its inserted_hashes is exactly this
+// id, its skipped_hashes is absent or empty, and it carries no error) needs no
+// stored row. A duplicate or an unconfirmed success requires the stored-row
+// read, which must answer exactly one row with this id and a kind that may
+// act. The seed's fetch is injected, so each test records the operations it
+// sent; nothing but the insert writes.
+describe("flair#2084 — a duplicate or an unconfirmed insert success requires the stored row", () => {
+  const id = "kind-seed-2084";
+  function seedWith(insert: () => Response, read: () => Response): { ops: string[]; run: () => Promise<void> } {
+    const ops: string[] = [];
+    const fetchImpl = async (_url: string, init: RequestInit): Promise<Response> => {
+      const op = String(JSON.parse(String(init.body)).operation);
+      ops.push(op);
+      return op === "insert" ? insert() : read();
+    };
+    return { ops, run: () => seedAgentViaOpsApi(19925, id, "pk", "admin", undefined, undefined, undefined, fetchImpl) };
+  }
+  const surfaceRow = () => Response.json([{ id, kind: "surface" }]);
+  const refusal = `agent '${id}' already exists with a stored kind that may not act (surface_principal_dormant)`;
+
+  test("ops-seed:reject-unconfirmed-insert", async () => {
+    const s = seedWith(() => Response.json({ message: "inserted 1 of 1 records" }), surfaceRow);
+    expect(await messageOf(s.run)).toContain(refusal);
+    expect(s.ops).toEqual(["insert", "search_by_id"]);
+  });
+
+  test("ops-seed:reject-unreadable-success", async () => {
+    const unreadable = () => new Response(new ReadableStream({ start(c) { c.error(new Error("connection reset")); } }), { status: 200 });
+    const s = seedWith(unreadable, surfaceRow);
+    expect(await messageOf(s.run)).toContain(refusal);
+    expect(s.ops).toEqual(["insert", "search_by_id"]);
+  });
+
+  test("ops-seed:reject-ambiguous-stored-read", async () => {
+    const s = seedWith(
+      () => new Response('{"error":"duplicate"}', { status: 409 }),
+      () => Response.json([{ id, kind: "agent" }, { id, kind: "surface" }]),
+    );
+    expect(await messageOf(s.run)).toContain(`agent '${id}' was not confirmed as inserted, and the stored-row read did not answer exactly one row for it`);
+    expect(s.ops).toEqual(["insert", "search_by_id"]);
+  });
+
+  // A success whose result is not exactly this one id inserted, with no
+  // skips and no error, is not a confirmation: a nested id, another inserted
+  // id, a skip field that is null or not an array, a non-empty skip list
+  // (another id, an object, a null, or an element whose string coercion
+  // throws), or an extra inserted id. (An error next to an exact id is the
+  // next case.)
+  // Every response is run before the assertion, so a failure names each one
+  // that resolved or threw something other than the stored-kind refusal.
+  test("ops-seed:reject-malformed-confirmation", async () => {
+    const bodies = [
+      { inserted_hashes: [[id]], skipped_hashes: [] },
+      { inserted_hashes: [id], skipped_hashes: id },
+      { inserted_hashes: [id], skipped_hashes: [{ id }] },
+      { inserted_hashes: [id], skipped_hashes: [null] },
+      { inserted_hashes: [id, "other"], skipped_hashes: [] },
+      { inserted_hashes: [id], skipped_hashes: [{ toString: null }] },
+      { inserted_hashes: ["other"], skipped_hashes: [] },
+      { inserted_hashes: [id], skipped_hashes: ["other"] },
+      { inserted_hashes: [id], skipped_hashes: null },
+    ];
+    const outcomes: { body: string; message: string; ops: string[] }[] = [];
+    for (const body of bodies) {
+      const s = seedWith(() => Response.json(body), surfaceRow);
+      const message = await s.run().then(() => "resolved", (err: Error) => err.message);
+      outcomes.push({ body: JSON.stringify(body), message, ops: s.ops });
+    }
+    expect(outcomes).toEqual(bodies.map((body) => ({
+      body: JSON.stringify(body),
+      message: expect.stringContaining(refusal),
+      ops: ["insert", "search_by_id"],
+    })));
+  });
+
+  // A duplicate requires the stored-row read: HTTP 409 with any body, and
+  // another unsuccessful status whose body carries a recognized duplicate
+  // marker. (HTTP 401 takes precedence over a marker: the auth error case
+  // above.) Each read here answers the existing surface row.
+  const duplicateInserts = [
+    { name: "HTTP 409 with an empty body", insert: () => new Response("", { status: 409 }) },
+    { name: "HTTP 400 naming a duplicate", insert: () => new Response('{"error":"duplicate key value"}', { status: 400 }) },
+    { name: "HTTP 500 saying the record already exists", insert: () => new Response('{"error":"record already exists"}', { status: 500 }) },
+  ];
+  for (const { name, insert } of duplicateInserts) {
+    test(`ops-seed:duplicate-requires-stored-read (${name})`, async () => {
+      const s = seedWith(insert, surfaceRow);
+      expect(await messageOf(s.run)).toContain(refusal);
+      expect(s.ops).toEqual(["insert", "search_by_id"]);
+    });
+  }
+
+  test("ops-seed:reject-wrong-stored-id", async () => {
+    const s = seedWith(
+      () => new Response('{"error":"duplicate"}', { status: 409 }),
+      () => Response.json([{ id: `${id}-other`, kind: "agent" }]),
+    );
+    expect(await messageOf(s.run)).toContain(`agent '${id}' was not confirmed as inserted, and the stored-row read did not answer exactly one row for it`);
+    expect(s.ops).toEqual(["insert", "search_by_id"]);
+  });
+
+  // A failed stored-row read refuses, whatever its body says.
+  test("ops-seed:reject-failed-stored-read", async () => {
+    const s = seedWith(
+      () => new Response('{"error":"duplicate"}', { status: 409 }),
+      () => Response.json([{ id, kind: "agent" }], { status: 500 }),
+    );
+    expect(await messageOf(s.run)).toContain(`agent '${id}' was not confirmed as inserted, and reading its stored row failed (500)`);
+    expect(s.ops).toEqual(["insert", "search_by_id"]);
+  });
+
+  // An exact inserted id with no skips is still not a confirmation when the
+  // result carries an error: the stored row decides.
+  test("ops-seed:reject-confirmation-with-error", async () => {
+    const outcomes: { body: string; message: string; ops: string[] }[] = [];
+    for (const body of [{ inserted_hashes: [id], skipped_hashes: [], error: "partial failure" }, { inserted_hashes: [id], error: "partial failure" }]) {
+      const s = seedWith(() => Response.json(body), surfaceRow);
+      const message = await s.run().then(() => "resolved", (err: Error) => err.message);
+      outcomes.push({ body: JSON.stringify(body), message, ops: s.ops });
+    }
+    expect(outcomes.map((o) => o.ops)).toEqual([["insert", "search_by_id"], ["insert", "search_by_id"]]);
+    expect(outcomes.map((o) => o.message)).toEqual([expect.stringContaining(refusal), expect.stringContaining(refusal)]);
+  });
+
+  // An absent skip list is no skip: the exact inserted id confirms the insert.
+  test("ops-seed:accept-confirmation-without-skips", async () => {
+    const s = seedWith(() => Response.json({ message: "inserted 1 of 1 records", inserted_hashes: [id] }), surfaceRow);
+    await s.run();
+    expect(s.ops).toEqual(["insert"]);
+  });
+
+  // A skipped insert whose one stored row is a human may act.
+  test("ops-seed:accept-stored-human", async () => {
+    const s = seedWith(
+      () => Response.json({ message: "inserted 0 of 1 records", inserted_hashes: [], skipped_hashes: [id] }),
+      () => Response.json([{ id, kind: "human" }]),
+    );
+    await s.run();
+    expect(s.ops).toEqual(["insert", "search_by_id"]);
+  });
+
+  // A stored kind that is neither absent, agent nor human may not act: not
+  // only a surface.
+  for (const kind of [null, "service"]) {
+    test(`ops-seed:reject-stored-invalid-kind (${JSON.stringify(kind)})`, async () => {
+      const s = seedWith(
+        () => Response.json({ message: "inserted 0 of 1 records", inserted_hashes: [], skipped_hashes: [id] }),
+        () => Response.json([{ id, kind }]),
+      );
+      expect(await messageOf(s.run)).toBe(`agent '${id}' already exists with a stored kind that may not act (principal_policy_invalid), so the seed was refused.`);
+      expect(s.ops).toEqual(["insert", "search_by_id"]);
+    });
+  }
+
+  test("ops-seed:accept-confirmed-insert", async () => {
+    const s = seedWith(() => Response.json({ message: "inserted 1 of 1 records", inserted_hashes: [id], skipped_hashes: [] }), surfaceRow);
+    await s.run();
+    expect(s.ops).toEqual(["insert"]);
+  });
+});
+
+// flair#2084: an attempt that timed out, before any answer or while reading a
+// success body, may have landed. A failure on the retry stays the error,
+// keeping any HTTP status, but marks the registration unknown and names each
+// attempt; a confirmed retry resolves. A single refused attempt is not unknown.
+describe("flair#2084 — a failed retry leaves the Agent registration unknown", () => {
+  const id = "retry-2084";
+  const firsts = [
+    { name: "timeout before headers", attempt: { answered: false, outcome: "timed out before an answer" },
+      respond: (abort: () => void): Response => { abort(); throw timeoutError(); } },
+    { name: "stalled 200 body", attempt: { answered: true, outcome: "returned HTTP 200, whose body did not arrive in time" },
+      respond: (abort: () => void): Response => {
+        abort();
+        return { ok: true, status: 200, text: async () => { throw timeoutError(); } } as unknown as Response;
+      } },
+  ];
+  const retries = [400, 401, 500].map((status) => ({
+    name: `HTTP ${status}`, start: `Operations API insert failed (${status}): refused ${status}`,
+    respond: (): Response => new Response(`refused ${status}`, { status }),
+    attempt: { answered: true, outcome: `was refused with HTTP ${status}` },
+  })).concat([{
+    name: "lost transport", start: "fetch failed",
+    respond: (): Response => { throw new TypeError("fetch failed"); },
+    attempt: { answered: false, outcome: "failed before an answer" },
+  }]);
+  const failure = (err: unknown) => err as { message: string; insertOutcomeUnknown?: unknown; insertAttempts?: unknown };
+
+  for (const first of firsts) {
+    for (const retry of retries) {
+      test(`ops-seed:retry-unresolved (${first.name}, then ${retry.name})`, async () => {
+        const f = installFetch((_call, i, abort) => (i === 0 ? first.respond(abort) : retry.respond()));
+        const c = captureConsole();
+        try {
+          const err = failure(await seedAgentViaOpsApi(19925, id, "pk", "admin").then(() => "resolved", (e: unknown) => e));
+          expect(f.calls.length).toBe(2);
+          expect(err.message).toStartWith(retry.start);
+          expect(err.message).toEndWith(`\nAn earlier attempt ${first.attempt.outcome}, so that insert may have landed.`);
+          expect(err.insertOutcomeUnknown).toBe(true);
+          expect(err.insertAttempts).toEqual([first.attempt, retry.attempt]);
+        } finally {
+          c.restore();
+          f.restore();
+        }
+      });
+    }
+
+    test(`ops-seed:retry-confirmed (${first.name}, then a confirmed insert)`, async () => {
+      const f = installFetch((_call, i, abort) => (i === 0
+        ? first.respond(abort)
+        : Response.json({ inserted_hashes: [id], skipped_hashes: [] })));
+      const c = captureConsole();
+      try {
+        await seedAgentViaOpsApi(19925, id, "pk", "admin");
+        expect(f.calls.length).toBe(2);
+      } finally {
+        c.restore();
+        f.restore();
+      }
+    });
+
+    test(`ops-seed:retry-timed-out (${first.name}, then a timeout before headers)`, async () => {
+      const f = installFetch((_call, i, abort) => (i === 0 ? first.respond(abort) : (abort(), Promise.reject(timeoutError()))));
+      const c = captureConsole();
+      try {
+        const err = failure(await seedAgentViaOpsApi(19925, id, "pk", "admin").then(() => "resolved", (e: unknown) => e));
+        expect(f.calls.length).toBe(2);
+        expect(err.message).toContain("timed out on both attempts");
+        expect(err.insertOutcomeUnknown).toBe(true);
+        expect(err.insertAttempts).toEqual([first.attempt, { answered: false, outcome: "timed out before an answer" }]);
+      } finally {
+        c.restore();
+        f.restore();
+      }
+    });
+  }
+
+  for (const status of [400, 500]) {
+    test(`ops-seed:single-refusal-is-not-unknown (HTTP ${status})`, async () => {
+      const f = installFetch(() => new Response(`refused ${status}`, { status }));
+      try {
+        const err = failure(await seedAgentViaOpsApi(19925, id, "pk", "admin").then(() => "resolved", (e: unknown) => e));
+        expect(f.calls.length).toBe(1);
+        expect(err.message).toBe(`Operations API insert failed (${status}): refused ${status}`);
+        expect(err.insertOutcomeUnknown).toBeUndefined();
+      } finally {
+        f.restore();
+      }
+    });
+  }
 });

@@ -1,0 +1,2 @@
+- **A delayed physical Memory deletion preserves concurrent edits whose versions exceed the deletion timestamp.**
+  Flair uses the highest version read across the Memory and live pointer rows. If any row at that maximum has a nonzero or missing node ID, Flair uses the next representable timestamp. If this exceeds the snapshot timestamp, deletion is refused before staging with HTTP 409 `delete_not_applied`. Other identity conflicts can return `stored_row_changed` or `owner_changed`. Unconfirmed history or pointer cleanup returns HTTP 500 `delete_compensation_failed`.

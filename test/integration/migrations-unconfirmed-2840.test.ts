@@ -223,6 +223,10 @@ describe("flair#2840 — an unconfirmed write is reported by id and not counted 
     authHeader = "Basic " + Buffer.from(`${first.admin.username}:${first.admin.password}`).toString("base64");
     harper = first;
 
+    // The first boot's cycle must be done before the rows exist: a cycle that runs
+    // after the insert migrates them before their faults are armed.
+    await waitForCycleDone(60_000);
+
     // The synthetic rows carry a current embedding stamp so embedding-stamp
     // leaves them alone; only the `.content` row below is its pending work.
     const createdAt = new Date().toISOString();

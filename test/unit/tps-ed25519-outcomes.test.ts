@@ -20,6 +20,7 @@ const getOutcomes: Array<[string, number | readonly number[], string]> = [
   ["AdminMemoryCandidates", 403, "resources/AdminMemoryCandidates.ts:71: allowRead allowAdmin refuses before get:75; no search"],
   ["AdminPrincipals", 403, "resources/AdminPrincipals.ts:12: allowRead allowAdmin refuses before get:16; no search"],
   ["Agent", 200, "resources/Agent.ts:28: allowRead allowVerified; inherited table get/search serve collection"],
+  ["AgentAdminMutation", 403, "resources/AgentAdminMutation.ts: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["AgentCard", 400, "resources/AgentCard.ts:8: allowRead true; get:12 requires path agentId; no search"],
   ["AgentKeyRegister", 403, "resources/AgentKeyRegister.ts:80: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["AgentKeyRegistration", 403, "resources/AgentKeyRegistration.ts:16: allowRead allowAdmin refuses; inherited table get/search"],
