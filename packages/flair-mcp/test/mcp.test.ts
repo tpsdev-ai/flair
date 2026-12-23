@@ -174,6 +174,11 @@ describe("coordination write surface (flair_workspace_set / flair_orgevent)", ()
       expect([call.method, call.path, call.body.id], suffix).toEqual(["POST", "/WorkspaceState", `agent-alpha:config.${suffix}`]);
     }
     expect(WORKSPACE_ID_CUT_IN_PATH.source.split("|")).toHaveLength(4 + columns.length);
+    // Harper looks the text after the dot up in a plain object, so these are cut too.
+    for (const name of Object.getOwnPropertyNames(Object.prototype)) {
+      expect((await workspaceRequest({ ref: `config.${name}` })).method, name).toBe("POST");
+      expect((await workspaceRequest({ ref: `a.b.${name}` })).method, `a.b.${name}`).toBe("PUT");
+    }
     for (const ref of ["config", "v1.2.3", "a.b.json", "config.jsonl", "config.JSON", "json", "config."]) {
       expect((await workspaceRequest({ ref })).method, ref).toBe("PUT");
     }

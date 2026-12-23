@@ -289,7 +289,7 @@ describe("the stdio MCP tools' operations run under the agent account (17 succee
         if (as === "admin") await setRole("admin");
         const base = `cut-${as}-${sfx}`;
         await tool("flair_workspace_set", { ref: base, summary: "plain" });
-        for (const ref of [`${base}.json`, `${base}.summary`]) {
+        for (const ref of [`${base}.json`, `${base}.summary`, `${base}.toString`]) {
           await tool("flair_workspace_set", { ref, summary: "first" });
           const again: any = await handler({ ref, summary: "second" }, ctx());
           expect(again?.isError, ref).toBe(true);
