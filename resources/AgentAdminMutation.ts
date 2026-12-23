@@ -72,8 +72,8 @@ const WRITE_OUTCOME_REMEDY =
 
 const STATUS_VALUES = ["active", "deactivated"] as const;
 const TIER_VALUES = ["endorsed", "corroborated", "unverified"] as const;
-/** The `for` purposes this slice implements: provisioning only (2b-i). */
-const CREATION_PURPOSES = ["bootstrap", "agentAdd", "addPrincipal"] as const;
+/** The `for` purposes implemented so far: provisioning (2b-i) and rotation (2b-ii). */
+const CREATION_PURPOSES = ["bootstrap", "agentAdd", "addPrincipal", "rotateKey"] as const;
 const PRINCIPAL_KINDS = ["agent", "human"] as const;
 
 /** The creation gate namespace: distinct from the per-Agent key namespace. */
@@ -90,6 +90,7 @@ type ParsedCommand =
   | { readonly op: "recheck"; readonly id: string }
   | { readonly op: "prepare"; readonly id: string; readonly for: PreparePurpose }
   | { readonly op: "insertAgent"; readonly id: string; readonly mode: "bootstrap" | "ordinary"; readonly publicKey: string }
+  | { readonly op: "rotateKey"; readonly id: string; readonly expectedVersion: string; readonly publicKey: string }
   | {
       readonly op: "addPrincipal";
       readonly id: string;
@@ -229,7 +230,8 @@ function parseCommand(data: any): ParsedCommand | Response {
     op !== "recheck" &&
     op !== "prepare" &&
     op !== "insertAgent" &&
-    op !== "addPrincipal"
+    op !== "addPrincipal" &&
+    op !== "rotateKey"
   ) {
     return refusal(400, "invalid_agent_command");
   }
@@ -245,6 +247,7 @@ function parseCommand(data: any): ParsedCommand | Response {
     : op === "prepare" ? ["for", "id", "op"]
     : op === "insertAgent" ? ["id", "mode", "op", "publicKey"]
     : op === "addPrincipal" ? ["admin", "defaultTrustTier", "id", "kind", "name", "op", "publicKey", "runtime"]
+    : op === "rotateKey" ? ["expectedVersion", "id", "op", "publicKey"]
     : ["id", "op"];
   const keys = Object.keys(body);
   if (keys.length !== allowed.length || keys.some((key) => !allowed.includes(key))) {
@@ -256,6 +259,13 @@ function parseCommand(data: any): ParsedCommand | Response {
       return refusal(400, "invalid_agent_command");
     }
     return { op, id, for: purpose as PreparePurpose };
+  }
+  if (op === "rotateKey") {
+    if (typeof body.expectedVersion !== "string" || body.expectedVersion.length === 0) {
+      return refusal(400, "invalid_agent_command");
+    }
+    if (!isCanonicalEd25519Base64url(body.publicKey)) return refusal(400, "invalid_agent_command");
+    return { op, id, expectedVersion: body.expectedVersion, publicKey: body.publicKey as string };
   }
   if (op === "insertAgent") {
     const mode = body.mode;
@@ -543,6 +553,142 @@ async function executeHeld(
   }
 }
 
+/**
+ * Run one `rotateKey` command while the Agent lock is held (section 2). The
+ * basis is the fresh unprojected row in one owned transaction. A row, entry or
+ * version that cannot be read is a lookup failure (503). A readable entry that
+ * does not match the row, or does not carry the prepared version, refuses 409
+ * `stored_row_changed` with nothing staged. Exactly `{publicKey, updatedAt}` is
+ * staged with one `table.update`; a basis that differs at the check after
+ * staging aborts the transaction and answers the same 409. R3: the settled
+ * journal entry must be applied, neither skipped nor superseded, and carry this
+ * basis as `before`, and the committed read must show the new key and
+ * timestamp; otherwise the id is fenced and the outcome is unknown.
+ */
+async function executeRotationHeld(
+  table: any,
+  store: any,
+  command: Extract<ParsedCommand, { op: "rotateKey" }>,
+  ctx: any,
+  signal: AbortSignal,
+): Promise<HeldOutcome> {
+  const id = command.id;
+  assertHeld(signal);
+  const journal = new WriteJournal();
+  let commitMayHaveBegun = false;
+  let staged:
+    | { kind: "refused"; status: number; code: string }
+    | {
+        kind: "staged";
+        basis: Record<string, any>;
+        delta: Record<string, unknown>;
+        entry: any;
+        operation: any;
+      };
+
+  try {
+    staged = await journal.run(() =>
+      withOwnedTransaction(ctx, async (c: any) => {
+        assertHeld(signal);
+        if (table.primaryStore !== store) throw new Error("write journal: the Agent store changed before staging");
+        let read: any;
+        try {
+          read = await table.get(id, c);
+        } catch {
+          throw new LookupFailed();
+        }
+        if (read == null) return { kind: "refused" as const, status: 404, code: "agent_not_found" };
+        const row = asRow(read);
+        if (row === null || row.id !== id) throw new LookupFailed();
+        const freshBasis = { ...row };
+        const kindRefusal = storedAgentKindRefusal(freshBasis.kind);
+        if (kindRefusal !== null) return { kind: "refused" as const, status: 403, code: kindRefusal };
+        const entry = await uncachedEntry(store, id);
+        if (!sameFullStoredRow(entry.value, freshBasis) || String(entry.version) !== command.expectedVersion) {
+          return { kind: "refused" as const, status: 409, code: "stored_row_changed" };
+        }
+
+        // Test-only: holds the command after its basis and version check,
+        // before any confirmation or staging.
+        const afterReadPause = txnPausePoint("agent-admin-mutation-rotation-after-read");
+        if (afterReadPause) await afterReadPause;
+        const updatedAt = new Date().toISOString();
+        const stagedFields: Record<string, unknown> = { publicKey: command.publicKey, updatedAt };
+        assertHeld(signal);
+        await confirmBasis(table, id, freshBasis);
+        assertHeld(signal);
+        const beforeCommitPause = txnPausePoint("agent-admin-mutation-rotation-before-commit");
+        if (beforeCommitPause) await beforeCommitPause;
+        await table.update(id, stagedFields, c);
+        assertHeld(signal);
+        const afterStagePause = txnPausePoint("agent-admin-mutation-rotation-after-stage");
+        if (afterStagePause) await afterStagePause;
+        await confirmBasis(table, id, freshBasis);
+
+        if (table.primaryStore !== store) throw new Error("write journal: the Agent store changed during staging");
+        const agentEntries = journal.entries.filter((item) => item?.operation?.store === store);
+        const stagedEntry = agentEntries.length === 1 ? agentEntries[0] : undefined;
+        if (!stagedEntry || typeof stagedEntry.operation.key !== "string" || stagedEntry.operation.key !== id) {
+          throw new Error("write journal: the Agent write is not exactly one operation for the requested id");
+        }
+        if (stagedEntry.operation.store !== store) throw new Error("write journal: the staged write named another store");
+        if (stagedEntry.operation.skipped === true || stagedEntry.operation.superseded === true) {
+          throw new Error("write journal: the staged Agent write was skipped or superseded");
+        }
+        assertHeld(signal);
+        const prepared = { kind: "staged" as const, basis: freshBasis, delta: stagedFields, entry: stagedEntry, operation: stagedEntry.operation };
+        commitMayHaveBegun = true;
+        return prepared;
+      }),
+    );
+    if (staged.kind === "refused") return staged;
+  } catch (err) {
+    if (commitMayHaveBegun) {
+      markAgentWriteOutcomeUnknown(id);
+      return { kind: "unknown" };
+    }
+    if (err instanceof CommittedRowChanged) return { kind: "refused", status: 409, code: "stored_row_changed" };
+    throw err;
+  }
+
+  try {
+    const { basis, delta, entry: stagedEntry, operation: stagedOperation } = staged;
+    // Test-only: holds the command after settlement and before the committed
+    // read-back.
+    const settledPause = txnPausePoint("agent-admin-mutation-rotation-settled");
+    if (settledPause) await settledPause;
+
+    // R3: one applied, neither-skipped-nor-superseded Agent entry for this id
+    // whose `before` is the row this command read before staging.
+    const entry = soleAgentEntryForBasis(journal.entries, store, id, basis);
+    if (
+      entry === null ||
+      entry !== stagedEntry ||
+      entry.operation !== stagedOperation ||
+      entry.operation.store !== store ||
+      table.primaryStore !== store
+    ) {
+      markAgentWriteOutcomeUnknown(id);
+      return { kind: "unknown" };
+    }
+    const committed = await table.get(id, {});
+    const row = asRow(committed);
+    if (row === null || row.id !== id || !committedShowsFields(row, basis, delta)) {
+      markAgentWriteOutcomeUnknown(id);
+      return { kind: "unknown" };
+    }
+    return {
+      kind: "mutated",
+      effect: "updated",
+      ack: "update_hashes",
+      stored: { id, publicKey: row.publicKey, updatedAt: row.updatedAt },
+    };
+  } catch {
+    markAgentWriteOutcomeUnknown(id);
+    return { kind: "unknown" };
+  }
+}
+
 /** Thrown when the Agent roster cannot be counted: an unavailable, malformed or throwing iterator. */
 class RosterUnreadable extends Error {
   constructor() {
@@ -635,6 +781,48 @@ function committedShowsCreatedRow(committed: any, record: Record<string, unknown
   const showsEveryField = Object.entries(record).every(([field, value]) => isDeepStrictEqual(committed?.[field], value));
   const hasNoExtraField = Object.keys(committed).every((field) => managed.has(field) || Object.hasOwn(record, field));
   return showsEveryField && hasNoExtraField;
+}
+
+/** The uncached primary-store entry for one id, or a lookup failure. */
+async function uncachedEntry(store: any, id: string): Promise<{ version: number; value: unknown }> {
+  let entry: any;
+  try {
+    if (typeof store?.getEntry !== "function") throw new LookupFailed();
+    entry = await store.getEntry(id, { uncachedRead: true });
+  } catch {
+    throw new LookupFailed();
+  }
+  if (entry == null || typeof entry !== "object") throw new LookupFailed();
+  const version = entry.version;
+  if (typeof version !== "number" || !Number.isFinite(version)) throw new LookupFailed();
+  return { version, value: entry.value };
+}
+
+/**
+ * `prepare` for `rotateKey` (section 1, rotation): run under the id lock, the
+ * row must exist with an eligible stored kind, and the version is the uncached
+ * entry's, encoded without rounding. An entry that does not match the fresh
+ * full row, or a version that is not a finite number, is a lookup failure.
+ */
+async function prepareRotationHeld(store: any, table: any, command: Extract<ParsedCommand, { op: "prepare" }>): Promise<HeldOutcome> {
+  const id = command.id;
+  let read: any;
+  try {
+    read = await table.get(id, {});
+  } catch {
+    throw new LookupFailed();
+  }
+  if (read == null) return { kind: "refused", status: 404, code: "agent_not_found" };
+  const row = asRow(read);
+  if (row === null || row.id !== id) throw new LookupFailed();
+  const kindRefusal = storedAgentKindRefusal(row.kind);
+  if (kindRefusal !== null) return { kind: "refused", status: 403, code: kindRefusal };
+  const entry = await uncachedEntry(store, id);
+  if (!sameFullStoredRow(entry.value, row)) throw new LookupFailed();
+  return {
+    kind: "prepared",
+    stored: { op: "prepare", for: command.for, id, protocol: 1, mode: null, version: String(entry.version) },
+  };
 }
 
 /**
@@ -889,10 +1077,24 @@ export class AgentAdminMutation extends Resource {
     const store = table.primaryStore;
     if (!store) return refusal(503, "agent_write_unavailable");
 
-    // `prepare` makes no Agent mutation, reservation or lock acquisition and does not clear
-    // a fence (section 1).
+    // `prepare` makes no Agent mutation and does not clear a fence (section 1).
+    // For rotation it reads the target under the id lock, so it does take that
+    // lock for the check.
     if (command.op === "prepare") {
       try {
+        if (command.for === "rotateKey") {
+          // Rotation's preparation reads the target under the id lock (section 1).
+          const rotation = await withAgentWriteLock(store, command.id, () => prepareRotationHeld(store, table, command), {
+            admin: true,
+          });
+          const refusedRotation = lockRefusal(rotation);
+          if (refusedRotation !== null) return refusedRotation;
+          if (rotation.kind !== "done") return refusal(503, "agent_write_unavailable");
+          const held = rotation.value;
+          if (held.kind === "refused") return refusal(held.status, held.code);
+          if (held.kind !== "prepared") return refusal(503, "agent_write_unavailable");
+          return jsonResponse(200, held.stored);
+        }
         const prepared = await prepareCommand(table, command);
         if (prepared.kind === "refused") {
           const refused = prepared as Extract<HeldOutcome, { kind: "refused" }>;
@@ -906,20 +1108,37 @@ export class AgentAdminMutation extends Resource {
     }
 
     const runLocked = async (): Promise<{ response: Response | null; outcome?: AgentLockOutcome<HeldOutcome> }> => {
+      // The held result, kept so a lock release that throws after the command
+      // settled is not mistaken for a proven no-write (rotation, R3).
+      let produced: HeldOutcome | undefined;
       try {
         const outcome = await withAgentWriteLock(
           store,
           command.id,
-          (signal) =>
-            command.op === "recheck"
-              ? recheckHeld(table, command.id)
-              : command.op === "status" || command.op === "promote"
-                ? executeHeld(table, store, command, ctx, signal)
-                : executeCreationHeld(table, store, command, ctx, signal),
+          async (signal) => {
+            const value =
+              command.op === "recheck"
+                ? await recheckHeld(table, command.id)
+                : command.op === "status" || command.op === "promote"
+                  ? await executeHeld(table, store, command, ctx, signal)
+                  : command.op === "rotateKey"
+                    ? await executeRotationHeld(table, store, command, ctx, signal)
+                    : await executeCreationHeld(table, store, command, ctx, signal);
+            produced = value;
+            return value;
+          },
           { admin: true, establishes: command.op === "status" || command.op === "recheck" },
         );
         return { response: null, outcome };
       } catch (err) {
+        // rotateKey: a release failure after the callback produced a committed
+        // mutation, or after it already answered an unknown outcome, may be
+        // answered only as an unknown outcome with the fence set first, so the
+        // remedy survives the release failure.
+        if (command.op === "rotateKey" && (produced?.kind === "mutated" || produced?.kind === "unknown")) {
+          markAgentWriteOutcomeUnknown(command.id);
+          return { response: unknownOutcomeRefusal() };
+        }
         return { response: lockedErrorResponse(err, command.op) };
       }
     };

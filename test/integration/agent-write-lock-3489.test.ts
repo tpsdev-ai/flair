@@ -126,12 +126,15 @@ export function markAgentWriteOutcomeUnknown() {}
  *  real transaction has committed the write. */
 const REJECT_SETTLEMENT_SRC = `
 import { withOwnedTransaction as real } from "./request-transaction.js";
+import { existsSync, rmSync } from "node:fs";
 export * from "./request-transaction.js";
-let rejected = false;
+// Armed per case by a marker file: the case that arms it gets its result
+// rejected once, after the transaction applied.
 export async function withOwnedTransaction(ctx, fn) {
   const out = await real(ctx, fn);
-  if (!rejected) {
-    rejected = true;
+  const marker = process.env.FLAIR_TEST_REJECT_SETTLEMENT_FILE;
+  if (marker && existsSync(marker)) {
+    rmSync(marker, { force: true });
     throw new Error("test: the owned transaction settled and its result was rejected");
   }
   return out;
@@ -146,7 +149,7 @@ export async function withOwnedTransaction(ctx, fn) {
  * refusal behaviour, so a case run against it proves the exclusion oracle can
  * fail, nothing about refusal bodies. With `rejectSettlement`, the resource
  * imports a wrapper that runs the real owned transaction and then rejects its
- * result once.
+ * result when the case's marker file is present.
  */
 function buildApp(mode: "normal" | "freeLock" | "rejectSettlement" = "normal"): string {
   const dir = mkdtempSync(join(tmpdir(), mode === "freeLock" ? "flair-3489-2a-free-" : mode === "rejectSettlement" ? "flair-3489-2a-reject-" : "flair-3489-agent-write-lock-app-"));
@@ -361,7 +364,11 @@ beforeAll(async () => {
   assertOwnInstance(freeHarper);
   rejectHarper = await startHarper({
     cwd: rejectAppDir,
-    serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: rejectPauseDir },
+    serverEnv: {
+      FLAIR_ENABLE_TEST_FAULT_INJECTION: "1",
+      FLAIR_TEST_PAUSE_DIR: rejectPauseDir,
+      FLAIR_TEST_REJECT_SETTLEMENT_FILE: join(rejectPauseDir, "reject-settlement"),
+    },
   });
   assertOwnInstance(rejectHarper);
 }, HARPER_START_BUDGET_MS * 4 + 240_000);
@@ -592,13 +599,15 @@ describe("flair#3489 slice 2a — admission under the production authentication 
     expect((await storedAgentAt(prod(), "agent-s2a-anon")).status).toBe("active");
   }, 60_000);
 
-  test("unauthenticated creation commands leave the target absent", async () => {
+  test("unauthenticated commands leave the target absent", async () => {
     const id = "agent-create-anon";
     for (const command of [
       { op: "prepare", for: "agentAdd" },
       { op: "insertAgent", mode: "ordinary", publicKey: "A".repeat(43) },
       { op: "addPrincipal", kind: "human", name: id, admin: false, runtime: null,
         defaultTrustTier: "unverified", publicKey: "A".repeat(43) },
+      { op: "prepare", for: "rotateKey" },
+      { op: "rotateKey", expectedVersion: "1", publicKey: "A".repeat(43) },
     ]) {
       expect(await postWith({}, { ...command, id })).toEqual({ status: 401, body: { error: "authentication required" } });
       expect(await storedAgentRows(prod(), id)).toEqual([]);
@@ -629,6 +638,18 @@ describe("flair#3489 slice 2a — admission under the production authentication 
     expect(badStatus.status).toBe(400);
     const badTier = await postWith({ Authorization: adminAuth() }, { op: "promote", id: "agent-s2a-anon", defaultTrustTier: "trusted" });
     expect(badTier.status).toBe(400);
+    const rotateMissingKey = await postWith({ Authorization: adminAuth() }, { op: "rotateKey", id: "agent-s2a-anon", expectedVersion: "1" });
+    expect(rotateMissingKey.status).toBe(400);
+    expect(rotateMissingKey.body).toEqual({ error: "invalid_agent_command" });
+    const rotateBadId = await postWith(
+      { Authorization: adminAuth() },
+      { op: "rotateKey", id: "bad id", expectedVersion: "1", publicKey: "A".repeat(43) },
+    );
+    expect(rotateBadId.status).toBe(400);
+    expect(rotateBadId.body).toEqual({ error: "invalid_agent_id" });
+    const prepareBadPurpose = await postWith({ Authorization: adminAuth() }, { op: "prepare", id: "agent-s2a-anon", for: "notAPurpose" });
+    expect(prepareBadPurpose.status).toBe(400);
+    expect(prepareBadPurpose.body).toEqual({ error: "invalid_agent_command" });
   }, 60_000);
 
   test("a deactivated administrator's own Basic credential cannot re-enable it", async () => {
@@ -993,7 +1014,8 @@ describe("creation refusals under the Agent lock", () => {
       const before = await storedAgent(id);
       const version = (await run({ op: "row-version", id })).version;
       expect(typeof version).toBe("number");
-      for (const command of [principal, { op: "prepare", for: "addPrincipal" }]) {
+      for (const command of [principal, { op: "prepare", for: "addPrincipal" }, { op: "prepare", for: "rotateKey" },
+        { op: "rotateKey", expectedVersion: String(version), publicKey: "A".repeat(43) }]) {
         expect(await mutate({ ...command, id })).toEqual({ status: 403, body: { error } });
         expect(await storedAgent(id)).toEqual(before);
         expect((await run({ op: "row-version", id })).version).toBe(version);
@@ -1031,27 +1053,40 @@ describe("flair#3489 R4 — recheck on an absent id and a non-admin recheck", ()
     expect((await run({ op: "fence", id })).fenced).toBe(false);
   }, 45_000);
 
-  test("a non-admin recheck is 403 forbidden over the wire", async () => {
+  test("a non-admin recheck, rotation preparation and rotateKey are 403 forbidden over the wire and leave the row and version unchanged", async () => {
     const kp = nacl.sign.keyPair();
     const id = "agent-s2a-r4-nonadmin";
     await seedAgent(id, { kind: "agent", role: "agent", status: "active", publicKey: Buffer.from(kp.publicKey).toString("base64") });
-    const ts = Date.now().toString();
-    const nonce = randomUUID();
     const path = "/AgentAdminMutation";
-    const payload = `${id}:${ts}:${nonce}:POST:${path}`;
-    const sig = nacl.sign.detached(new TextEncoder().encode(payload), kp.secretKey);
-    const res = await fetch(`${main().httpURL}${path}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `TPS-Ed25519 ${id}:${ts}:${nonce}:${Buffer.from(sig).toString("base64")}`,
-      },
-      body: JSON.stringify({ op: "recheck", id }),
-      signal: AbortSignal.timeout(20_000),
-    });
-    const text = await res.text();
-    expect(res.status, text.slice(0, 300)).toBe(403);
-    expect(JSON.parse(text)).toEqual({ error: "forbidden" });
+    const signedPost = async (body: Record<string, unknown>): Promise<{ status: number; body: any }> => {
+      const ts = Date.now().toString();
+      const nonce = randomUUID();
+      const payload = `${id}:${ts}:${nonce}:POST:${path}`;
+      const sig = nacl.sign.detached(new TextEncoder().encode(payload), kp.secretKey);
+      const res = await fetch(`${main().httpURL}${path}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `TPS-Ed25519 ${id}:${ts}:${nonce}:${Buffer.from(sig).toString("base64")}`,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(20_000),
+      });
+      return { status: res.status, body: await res.json().catch(() => null) };
+    };
+    const before = await storedAgent(id);
+    const version = await rowVersionAt(main(), id);
+    for (const body of [
+      { op: "recheck", id },
+      { op: "prepare", id, for: "rotateKey" },
+      { op: "rotateKey", id, expectedVersion: version, publicKey: "A".repeat(43) },
+    ]) {
+      const answer = await signedPost(body);
+      expect(answer.status, `${body.op}: ${JSON.stringify(answer.body)}`).toBe(403);
+      expect(answer.body).toEqual({ error: "forbidden" });
+      expect(await storedAgent(id), `${body.op}: the whole row is unchanged`).toEqual(before);
+      expect(await rowVersionAt(main(), id), `${body.op}: the stored version is unchanged`).toBe(version);
+    }
   }, 45_000);
 });
 
@@ -1169,6 +1204,7 @@ describe("flair#3489 slice 2a — a rejected settlement result after the owned t
     if (!h) throw new Error("fixture: the fault instance did not start");
     const id = "agent-s2a-b1-reject";
     await seedAgentAt(h, id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
+    writeFileSync(join(rejectPauseDir, "reject-settlement"), "");
     const response = await mutateAt(h, { op: "status", id, status: "deactivated" });
     expect(response.status).toBe(503);
     expect(response.body.error).toBe("write_outcome_unknown");
@@ -1189,4 +1225,182 @@ describe("flair#3489 slice 2a — a rejected settlement result after the owned t
     expect(promoted.status, JSON.stringify(promoted.body)).toBe(200);
     expect((await storedAgentAt(h, id)).defaultTrustTier).toBe("endorsed");
   }, 90_000);
+
+  test("a rejected settlement of a rotation applies the new key, fences the id and answers write_outcome_unknown", async () => {
+    const h = rejectHarper;
+    if (!h) throw new Error("fixture: the fault instance did not start");
+    const id = "agent-s2b-b1-rotate-reject";
+    const oldKey = seededKey(1);
+    const newKey = seededKey(2);
+    await seedAgentAt(h, id, { kind: "agent", status: "active", publicKey: oldKey });
+    const version = await rowVersionAt(h, id);
+    writeFileSync(join(rejectPauseDir, "reject-settlement"), "");
+    const response = await mutateAt(h, { op: "rotateKey", id, expectedVersion: version, publicKey: newKey });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect(response.body.remedy).toBe(OUTCOME_REMEDY);
+    expect((await storedAgentAt(h, id)).publicKey, "the owned transaction applied before its result was rejected").toBe(newKey);
+    expect((await testResourceAt(h, { op: "fence", id })).fenced, "the id is fenced").toBe(true);
+  }, 90_000);
+});
+
+// ---- slice 2b-ii: rotateKey under the Agent lock ---------------------------
+
+/** The canonical base64url encoding of 32 bytes of one value. */
+function seededKey(seed: number): string {
+  return Buffer.alloc(32, seed).toString("base64url");
+}
+
+/** The uncached stored version of one id, encoded as the rotation carries it. */
+async function rowVersionAt(h: HarperInstance, id: string): Promise<string> {
+  const result = await testResourceAt(h, { op: "row-version", id });
+  return String(result.version);
+}
+
+interface RotationExclusion {
+  readonly admittedDuringHold: boolean;
+  readonly a: { status: number; body: any };
+  readonly b: { status: number; body: any };
+  readonly row: any;
+}
+
+/**
+ * A status change and a rotation of one id, A first: A is paused at its basis
+ * read; B's admission is sampled for ADMISSION_WINDOW_MS while A is paused,
+ * then A is released and B runs to completion. With `aRotation`, A is the
+ * rotation (a version captured before the pause) and B is the status change;
+ * otherwise A is the status change and B is a rotateKey whose prepare ran
+ * before A, so B's version predates A's change. With acquisition enabled that
+ * B answers 409.
+ */
+async function runRotationExclusion(h: HarperInstance, dir: string, aRotation: boolean): Promise<RotationExclusion> {
+  const id = aRotation ? "agent-s2b-rx-rotate-first" : "agent-s2b-rx-status-first";
+  const oldKey = seededKey(1);
+  const newKey = seededKey(2);
+  await seedAgentAt(h, id, { kind: "agent", status: "active", publicKey: oldKey });
+  // Status first: the rotation's basis is prepared BEFORE the hold.
+  let preparedVersion: string | undefined;
+  if (!aRotation) {
+    const prepared = await mutateAt(h, { op: "prepare", id, for: "rotateKey" });
+    if (prepared.status !== 200 || typeof prepared.body?.version !== "string") {
+      throw new Error(`fixture: prepare answered ${prepared.status} ${JSON.stringify(prepared.body)}`);
+    }
+    preparedVersion = prepared.body.version;
+  }
+  const version = await rowVersionAt(h, id);
+  const point = aRotation ? "agent-admin-mutation-rotation-after-read" : STAGE_POINT["after-read"];
+  clearPoint(dir, point);
+  clearPoint(dir, LOCK_ARRIVED);
+  clearPoint(dir, LOCK_ADMITTED);
+  armPoint(dir, point);
+
+  const aRotationCommand = { op: "rotateKey", id, expectedVersion: version, publicKey: newKey };
+  const aStatusCommand = { op: "status", id, status: "deactivated" };
+  const aPending = mutateAt(h, aRotation ? aRotationCommand : aStatusCommand);
+  if (!(await waitFor(markerPath(dir, `paused.${point}`), 20_000))) throw new Error("fixture: A never paused at its basis read");
+
+  armPoint(dir, LOCK_ARRIVED);
+  const bPending = aRotation
+    ? mutateAt(h, { op: "status", id, status: "deactivated" })
+    : mutateAt(h, { op: "rotateKey", id, expectedVersion: preparedVersion, publicKey: newKey });
+  if (!(await waitFor(markerPath(dir, `paused.${LOCK_ARRIVED}`), 10_000))) throw new Error("fixture: B never reached the lock");
+
+  armPoint(dir, LOCK_ADMITTED);
+  writeFileSync(markerPath(dir, `go.${LOCK_ARRIVED}`), "");
+  if ((await waitForText(markerPath(dir, `released.${LOCK_ARRIVED}`), 10_000)) !== "go") throw new Error("fixture: B's arrival was not released by its go marker");
+  const admittedDuringHold = await waitFor(markerPath(dir, `paused.${LOCK_ADMITTED}`), ADMISSION_WINDOW_MS);
+  if (admittedDuringHold) writeFileSync(markerPath(dir, `go.${LOCK_ADMITTED}`), "");
+
+  writeFileSync(markerPath(dir, `go.${point}`), "");
+  const a = await aPending;
+  if (!admittedDuringHold) {
+    if (!(await waitFor(markerPath(dir, `paused.${LOCK_ADMITTED}`), 10_000))) {
+      throw new Error("fixture: B was never admitted after A's release");
+    }
+    writeFileSync(markerPath(dir, `go.${LOCK_ADMITTED}`), "");
+    if ((await waitForText(markerPath(dir, `released.${LOCK_ADMITTED}`), 10_000)) !== "go") {
+      throw new Error("fixture: B's admission was not released by its go marker");
+    }
+  }
+  const b = await bPending;
+  return { admittedDuringHold, a, b, row: await storedAgentAt(h, id) };
+}
+
+describe("flair#3489 slice 2b-ii — rotateKey under the Agent lock", () => {
+  test("a held id refuses the rotation with agent_busy and writes nothing", async () => {
+    const id = "agent-s2b-rotate-busy";
+    const oldKey = seededKey(1);
+    await seedAgent(id, { kind: "agent", status: "active", publicKey: oldKey });
+    const version = await rowVersionAt(main(), id);
+    const before = await storedAgent(id);
+    const point = STAGE_POINT["after-read"];
+    clearPoint(pauseDir, point);
+    armPoint(pauseDir, point);
+    const held = mutate({ op: "status", id, status: "deactivated" });
+    try {
+      if (!(await waitFor(markerPath(pauseDir, `paused.${point}`), 20_000))) throw new Error("fixture: the holder never paused");
+      const refused = await mutate({ op: "rotateKey", id, expectedVersion: version, publicKey: seededKey(2) });
+      expect(refused.status, JSON.stringify(refused.body)).toBe(503);
+      expect(refused.body.error).toBe("agent_busy");
+      expect(await storedAgent(id), "the whole row is unchanged").toEqual(before);
+      expect(await rowVersionAt(main(), id), "the stored version is unchanged").toBe(version);
+    } finally {
+      writeFileSync(markerPath(pauseDir, `go.${point}`), "");
+    }
+    const holder = await held;
+    expect(holder.status, "the holder outlived its hold limit").toBe(503);
+  }, 90_000);
+
+  test("a status change then a rotation prepared before it: B is not admitted during the sampled window of A's pause after its basis read, then answers 409 and leaves A's status and the old key", async () => {
+    const obs = await runRotationExclusion(main(), pauseDir, false);
+    expect(obs.admittedDuringHold, "B was admitted during A's pause").toBe(false);
+    expect(obs.a.status, JSON.stringify(obs.a.body)).toBe(200);
+    expect(obs.b.status, JSON.stringify(obs.b.body)).toBe(409);
+    expect(obs.b.body.error).toBe("stored_row_changed");
+    expect(obs.row.status, "A's status is stored").toBe("deactivated");
+    expect(obs.row.publicKey, "the rotation was refused, not applied").toBe(seededKey(1));
+  }, 90_000);
+
+  test("a rotation then a status change of the same id: B is not admitted during the sampled window of A's pause after its basis read, and both writes survive", async () => {
+    const obs = await runRotationExclusion(main(), pauseDir, true);
+    expect(obs.admittedDuringHold, "B was admitted during A's pause").toBe(false);
+    expect(obs.a.status, JSON.stringify(obs.a.body)).toBe(200);
+    expect(obs.b.status, JSON.stringify(obs.b.body)).toBe(200);
+    expect(obs.row.status).toBe("deactivated");
+    expect(obs.row.publicKey).toBe(seededKey(2));
+  }, 90_000);
+
+  test("a wrong expectedVersion answers 409 and leaves the row unchanged", async () => {
+    const id = "agent-s2b-rotate-stale";
+    const oldKey = seededKey(1);
+    const oldUpdatedAt = "2000-01-01T00:00:00.000Z";
+    await seedAgent(id, { kind: "agent", status: "active", publicKey: oldKey, updatedAt: oldUpdatedAt });
+    const version = await rowVersionAt(main(), id);
+    const before = await storedAgent(id);
+    const refused = await mutate({ op: "rotateKey", id, expectedVersion: String(Number(version) + 1), publicKey: seededKey(2) });
+    expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+    expect(refused.body.error).toBe("stored_row_changed");
+    expect(await storedAgent(id), "the whole row is unchanged").toEqual(before);
+    expect((await storedAgent(id)).updatedAt).toBe(oldUpdatedAt);
+    expect(await rowVersionAt(main(), id), "the stored version is unchanged").toBe(version);
+  }, 60_000);
+
+  test("a rotation whose prepare found no row answers 404 agent_not_found", async () => {
+    const id = "agent-s2b-rotate-absent";
+    const prepared = await mutate({ op: "prepare", id, for: "rotateKey" });
+    expect(prepared.status).toBe(404);
+    expect(prepared.body.error).toBe("agent_not_found");
+    const rotated = await mutate({ op: "rotateKey", id, expectedVersion: "1", publicKey: seededKey(2) });
+    expect(rotated.status).toBe(404);
+    expect(rotated.body.error).toBe("agent_not_found");
+  }, 60_000);
+
+  test("negative control: with acquisition disabled, B is admitted during the sampled window of A's pause in both orders", async () => {
+    const h = freeHarper;
+    if (!h) throw new Error("fixture: the control instance did not start");
+    for (const aRotation of [false, true]) {
+      const obs = await runRotationExclusion(h, freePauseDir, aRotation);
+      expect(obs.admittedDuringHold, `aRotation=${aRotation}: B was not admitted during A's pause`).toBe(true);
+    }
+  }, 180_000);
 });
