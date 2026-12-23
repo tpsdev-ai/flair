@@ -143,6 +143,11 @@ jobs:
           FLAIR_ADMIN_PASS: "admin123"
         run: bun test test/smoke/
 
+      - name: Check that the container read the fetched model
+        run: |
+          docker exec harper-flair-smoke node /flair/scripts/ci/container-model-check.mjs \
+            "$(docker inspect -f '{{.State.StartedAt}}' harper-flair-smoke)"
+
       - name: Cleanup Docker
         if: always()
         run: |

@@ -80,16 +80,8 @@ FLAIR_ADMIN_PASS="$ADMIN_PASS" node "${FLAIR_DIR}/scripts/ci/embedding-readiness
   --deadline-ms "${EMBEDDING_READY_DEADLINE_MS:-180000}"
 echo "PASS: embedding readiness"
 if [[ -n "${FLAIR_E2E_CONTAINER:-}" ]]; then
-  # The job fetches the model before it starts the container, which reads it through
-  # FLAIR_MODELS_DIR. A copy under ROOTPATH is the container's own download, and then
-  # this wait depends on how fast Hugging Face answers.
-  model="$(docker exec "$FLAIR_E2E_CONTAINER" sh -c \
-    'if ls "${ROOTPATH:?}"/models/*.gguf* >/dev/null 2>&1; then echo own; else echo fetched; fi')"
-  if [[ "$model" != fetched ]]; then
-    echo "FAIL: the container downloaded its own embedding model"
-    exit 1
-  fi
-  echo "PASS: the container reads the fetched model"
+  docker exec "$FLAIR_E2E_CONTAINER" node /flair/scripts/ci/container-model-check.mjs \
+    "$(docker inspect -f '{{.State.StartedAt}}' "$FLAIR_E2E_CONTAINER")"
 fi
 
 echo "--- status ---"
