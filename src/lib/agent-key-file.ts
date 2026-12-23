@@ -20,10 +20,11 @@
  *     current user or root; a directory component must be owned by the current user or root
  *     and must not be group- or world-writable unless it carries the sticky
  *     bit. An owned group- or world-writable ancestor inside a real
- *     (non-symlink) flair home is allowed here and tightened by the
- *     resolved-path check; when flair's home is itself a symlink no resolved
- *     ancestor is tightened, and a non-sticky such ancestor reached through it
- *     is refused.
+ *     (non-symlink) flair home is allowed here when it is on the resolved
+ *     path, and tightened by the resolved-path check; a non-sticky one that a
+ *     link or a `..` leads away from is refused. When flair's home is itself a
+ *     symlink no resolved ancestor is tightened, and a non-sticky such ancestor
+ *     reached through it is refused.
  *     The keys directory component itself must not be a symlink.
  *   - missing components are created with mode 0700 only after that check
  *     passes, and the keys directory is then resolved with realpath. Every
@@ -388,17 +389,20 @@ function assertKeysDirNotSymlink(keysDir: string): void {
  */
 function checkKeysPathWalk(keysDir: string, uid: number): void {
   const home = flairHomeDir();
+  // Owned directories in the real flair home that others can write to: the
+  // resolved-path check tightens those on the resolved path, and only those.
+  const loose: Array<{ path: string; st: Stats; owner: number }> = [];
+  let reached: string = sep;
   for (const step of walkPathComponents(keysDir)) {
     if (step.kind === "directory") {
       const st = lstatSync(step.path);
       const owner = componentOwner(step.path, st);
       const othersCanWrite = (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0;
-      // An owned one at or below the real flair home passes here: the
-      // resolved-path check tightens it when it is on the resolved path.
       const inFlairHome = owner === uid && home !== undefined && isInside(step.path, home);
       if ((owner !== 0 && owner !== uid) || (othersCanWrite && !inFlairHome)) {
         throw unsafeAncestorRefusal(keysDir, step.path, st, owner);
       }
+      if (othersCanWrite) loose.push({ path: step.path, st, owner });
     } else if (step.kind === "link") {
       const owner = componentOwner(step.path, step.st);
       if (owner !== 0 && owner !== uid) throw foreignLinkRefusal(keysDir, step.path, owner);
@@ -411,8 +415,13 @@ function checkKeysPathWalk(keysDir: string, uid: number): void {
       throw new AgentKeyFileRefusal(
         `keys directory ${keysDir} passes more than ${step.limit} symlinks; correct the link ${step.path}, then retry`,
       );
+    } else {
+      reached = step.path; // the end of the path, or its first component that does not exist yet
     }
   }
+  // The path left it through a link (or a `..`): nothing would tighten it, and another user could replace that link.
+  const left = loose.find((dir) => !isInside(reached, dir.path));
+  if (left) throw unsafeAncestorRefusal(keysDir, left.path, left.st, left.owner);
 }
 
 /**

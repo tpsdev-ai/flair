@@ -6,4 +6,8 @@
   through more than 32 links are refused. The message names the component and
   what to change, and nothing is created or changed before this check passes. A
   directory you own from a real `~/.flair` down to the key directory is still
-  tightened instead of refused, also when a link leads to your home directory.
+  tightened instead of refused when the path is written from your `~/.flair`,
+  also when your home directory is itself reached through a link. A directory
+  in `~/.flair` that needs the sticky bit and lacks it is refused when a link or
+  a `..` leads the path away from it, and another spelling of the same path can
+  be refused too.

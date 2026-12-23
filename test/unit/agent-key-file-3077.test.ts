@@ -59,6 +59,7 @@ import {
 
 afterEach(() => {
   mock.restore();
+  setAgentKeyFileTestHooks(undefined);
 });
 
 function keysDir(): string {
@@ -1850,9 +1851,10 @@ test.skipIf(process.platform === "win32")("a relative, a `..` and a trailing-sla
   const cwd = process.cwd();
   try {
     process.chdir(home);
+    mkdirSync(join(home, "sub"));
     withHome(home, () => {
       ensureAgentKeysDir("keys-relative");
-      ensureAgentKeysDir(join(home, "sub", "..", "keys-dotdot"));
+      ensureAgentKeysDir(`${home}/sub/../keys-dotdot`); // join would drop the `..`
       ensureAgentKeysDir(join(home, "keys-slash") + "/");
     });
   } finally {
@@ -1977,6 +1979,40 @@ posixOnly("a group-writable flair home is tightened when a link outside it leads
   withHome(home, () => ensureAgentKeysDir(join(home, "short", "keys")));
   expect(statSync(join(home, ".flair")).mode & 0o7777).toBe(0o755);
   expect(statSync(join(home, ".flair", "keys")).mode & 0o7777).toBe(0o700);
+});
+
+posixOnly("a directory in the flair home that others can write to is refused when a link leads the path away from it", () => {
+  const uid = process.getuid!();
+  for (const [name, use] of KEYS_DIR_USES) {
+    for (const mode of [0o775, 0o757]) {
+      for (const [target, loose] of [["safe", "holder"], [".flair/safe", "holder"], [".flair/holder-2", "holder"], ["safe", ""]] as const) {
+        const home = tempDir("flair-keyfile-3077-");
+        const keys = join(home, target, "keys");
+        const holder = join(home, ".flair", "holder");
+        mkdirSync(keys, { recursive: true, mode: 0o700 });
+        mkdirSync(holder, { recursive: true, mode: 0o700 });
+        writeFileSync(join(keys, "agent-a.key"), Buffer.alloc(32, 9), { mode: 0o600 });
+        symlinkSync(join(home, target), join(holder, "inner"));
+        symlinkSync(join(holder, "inner"), join(home, "above"));
+        const open = join(home, ".flair", loose);
+        chmodSync(open, mode);
+        // On the resolved path of this row: it would be tightened, `holder` would not.
+        if (target === ".flair/safe") chmodSync(join(home, ".flair"), mode);
+        for (const dir of [join(holder, "inner", "keys"), join(home, "above", "keys"), join(holder, "inner", "new", "keys")]) {
+          const refusal = refusalWithoutChange(home, () => withHome(home, () => use(dir)));
+          const label = `${name} ${dir} ${mode.toString(8)}`;
+          expect(refusal, label).toBeInstanceOf(AgentKeyFileRefusal);
+          expect(refusal.message, label).toContain(`has ancestor ${open} owned by uid ${uid} with mode 0${mode.toString(8)}`);
+        }
+        if (target === "safe" && loose === "holder") {
+          const refusal = refusalWithoutChange(home, () => withHome(home, () => use(`${holder}/../keys`)));
+          expect(refusal.message, `${name} ..`).toContain(`has ancestor ${open} owned by uid ${uid}`);
+        }
+        chmodSync(open, 0o755);
+        withHome(home, () => use(join(home, "above", "keys")));
+      }
+    }
+  }
 });
 
 posixOnly("a keys directory that others can write to is tightened, written with or without a trailing slash", () => {
