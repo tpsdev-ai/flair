@@ -466,6 +466,20 @@ function targetTypeOf(st: Stats): ConfigEntryType {
 
 // ── observation ─────────────────────────────────────────────────────────────
 
+/** `realpathSync`, repeated up to five times while it reports ENOENT. On Linux,
+ *  Bun reports ENOENT when another process renames a new file over the target
+ *  during the call (seen on Bun 1.4.5; not seen on Node 22). A dangling symlink
+ *  fails every time, so it still throws. */
+function resolveEntry(configPath: string): string {
+  for (let tries = 1; ; tries++) {
+    try {
+      return realpathSync(configPath);
+    } catch (err) {
+      if (tries >= 5 || (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+  }
+}
+
 type ObserveResult =
   | { ok: true; value: ConfigObservation; reason?: undefined }
   | { ok: false; value?: undefined; reason: string };
@@ -515,7 +529,7 @@ export function observeConfig(configPath: string): ObserveResult {
   // symlink / EACCES / ELOOP / ENOTDIR here is a resolution ERROR → hold.
   let targetPath: string;
   try {
-    targetPath = realpathSync(configPath);
+    targetPath = resolveEntry(configPath);
   } catch (err) {
     return { ok: false, reason: `cannot resolve ${configPath} to a target: ${msg(err)}` };
   }

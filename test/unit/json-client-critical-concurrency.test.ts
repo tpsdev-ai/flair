@@ -73,13 +73,12 @@ function harnessSource(): string {
     "  const deadline = Date.now() + 15000;",
     "  while (!existsSync(go) && Date.now() < deadline) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); }",
     "}",
-    "let ok;",
-    "if (mode === 'wire') {",
-    "  ok = wireClaudeCode({ FLAIR_AGENT_ID: 'racebot', FLAIR_URL: 'http://127.0.0.1:19926', FLAIR_CLIENT: 'claude-code' }).ok;",
-    "} else {",
-    "  ok = installHook({ homeDir, harness: 'claude-code', agentId: 'hookbot', flairUrl: 'http://127.0.0.1:19926' }).ok;",
-    "}",
-    "process.exit(ok ? 0 : 1);",
+    "const result = mode === 'wire'",
+    "  ? wireClaudeCode({ FLAIR_AGENT_ID: 'racebot', FLAIR_URL: 'http://127.0.0.1:19926', FLAIR_CLIENT: 'claude-code' })",
+    "  : installHook({ homeDir, harness: 'claude-code', agentId: 'hookbot', flairUrl: 'http://127.0.0.1:19926' });",
+    "// A lost edit is explained by the writer's own line, not by its exit code.",
+    "console.log(result.message);",
+    "process.exitCode = result.ok ? 0 : 1;",
   ].join("\n");
 }
 
@@ -110,6 +109,9 @@ async function waitForArms(n: number, ms: number): Promise<boolean> {
 
 /** One race; returns whether BOTH disjoint edits survived. */
 async function raceOnce(): Promise<{ survived: boolean; detail: string }> {
+  // A `go` or `.arm` file from the run before would let the writers start
+  // without waiting for each other.
+  for (const name of readdirSync(barrierDir)) rmSync(join(barrierDir, name));
   // Baseline: a large unrelated key so the read window is wide; empty
   // mcpServers so the JSON writer's edit (add mcpServers.flair) is real.
   const big = "x".repeat(2 * 1024 * 1024);
