@@ -238,7 +238,7 @@ export function printCreationUnconfirmed(what: string, id: string, target: Agent
     : { remote: true, target: url.origin };
   const command = recheckCommandFor(id, hint, target.adminUser);
   console.error(
-    `Error: could not confirm that ${what} for principal '${id}' on ${url.origin} (${observed}). ` +
+    `Error: could not confirm that ${what} for principal '${id}' on ${url.origin} succeeded (${observed}). ` +
       `Inspect the principal's state, then recheck on the same worker: ${local ? "env -u FLAIR_URL " : ""}${command}` +
       (observed === "HTTP 503 write_outcome_unknown" ? "\nIf the row is absent and fenced, inspect the outcome before restarting the worker." : ""),
   );

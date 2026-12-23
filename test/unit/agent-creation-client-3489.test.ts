@@ -411,6 +411,7 @@ describe("flair agent rotate-key over the administrator command", () => {
   /** Run the real command in this process; a case that reaches process.exit fails here. */
   async function runRotate(
     ports = ["--ops-port", OPS_PORT, "--port", HTTP_PORT],
+    writtenKeysDir = keysDir,
   ): Promise<{ code: number; stdout: string; stderr: string }> {
     const stdout: string[] = [];
     const stderr: string[] = [];
@@ -436,7 +437,7 @@ describe("flair agent rotate-key over the administrator command", () => {
         ...ports,
         "--admin-pass", "throwaway-admin-pass-not-a-secret",
         "--admin-user", "admin",
-        "--keys-dir", keysDir,
+        "--keys-dir", writtenKeysDir,
       ], { from: "user" });
     } catch (err: unknown) {
       if (forcedExits.length === 0) throw err;
@@ -528,9 +529,10 @@ describe("flair agent rotate-key over the administrator command", () => {
   /**
    * With a current key, a refusal, an unconfirmed answer, a stopped send or a
    * failed read-back after staging exits 1, reports no success and keeps, and names, the current key, its backup and the
-   * staged key. Returns the staged path.
+   * staged key. When Flair may hold the new public key it prints that key to compare; otherwise the one remedy is to
+   * delete the staged file. Returns the staged path.
    */
-  function expectKept(result: { code: number; stdout: string; stderr: string }, seed: Buffer): string {
+  function expectKept(result: { code: number; stdout: string; stderr: string }, seed: Buffer, mayHold: boolean): string {
     expect(result.code).toBe(1);
     expect(result.stdout).not.toContain("Public key updated");
     expect(result.stdout).not.toContain("Key rotation complete");
@@ -541,6 +543,10 @@ describe("flair agent rotate-key over the administrator command", () => {
     const staged = stagedFiles();
     expect(staged, "exactly one staged key").toHaveLength(1);
     for (const path of [staged[0], currentPath(), saved[0]]) expect(result.stderr).toContain(path);
+    const compare = `flair agent show ${ID}. If it is ${stagedPublicKey(staged[0])}, move the new private key into place: mv -- `;
+    const discard = "Flair did not take the new public key, so delete the staged file: rm -- ";
+    expect(result.stderr).toContain(mayHold ? compare : discard);
+    expect(result.stderr).not.toContain(mayHold ? "did not take" : "mv -- ");
     return staged[0];
   }
 
@@ -582,7 +588,7 @@ describe("flair agent rotate-key over the administrator command", () => {
       const { sent } = server({ prepare: prepared, rotate });
       const seed = readFileSync(currentPath());
       const result = await runRotate();
-      const staged = expectKept(result, seed);
+      const staged = expectKept(result, seed, label !== "a refusal");
       for (const text of says) expect(result.stderr).toContain(text);
       expect(sent).toEqual([prepareRequest, rotateRequest(staged)]);
     });
@@ -626,7 +632,7 @@ describe("flair agent rotate-key over the administrator command", () => {
     const { sent } = server({ prepare: () => { listed = false; return prepared(); } });
     const seed = readFileSync(currentPath());
     const result = await runRotate();
-    expectKept(result, seed);
+    expectKept(result, seed, false);
     expect(result.stderr).toContain("the key rotation request was not sent");
     expect(sent).toEqual([prepareRequest]);
   });
@@ -649,7 +655,7 @@ describe("flair agent rotate-key over the administrator command", () => {
       const { sent } = server({ prepare: prepared, readback });
       const seed = readFileSync(currentPath());
       const result = await runRotate();
-      const staged = expectKept(result, seed);
+      const staged = expectKept(result, seed, true);
       expect(result.stderr).toContain(says);
       expect(sent).toEqual([prepareRequest, rotateRequest(staged), readbackRequest]);
     });
@@ -681,10 +687,40 @@ describe("flair agent rotate-key over the administrator command", () => {
     const result = await runRotate();
     expect(result.code).toBe(1);
     expect(result.stdout).not.toContain("Generating new keypair");
+    expect(result.stderr).toContain("could not confirm that the preparation read for principal");
+    expect(result.stderr).toContain("succeeded (HTTP 302 redirect)");
+    expect(result.stderr).toContain("No key was generated, backed up or updated.");
     expect(sent).toEqual([prepareRequest]);
     expect(readFileSync(currentPath()).equals(seed)).toBe(true);
     expect(backups()).toEqual([]);
     expect(stagedFiles()).toEqual([]);
+  });
+
+  test("a preparation that is not sent says that no key was generated, and generates none", async () => {
+    resetCommandInstanceGuards({ env: {}, io: { ...provableLoopbackIo(), run: () => "" } });
+    const { sent } = server({ prepare: prepared });
+    const before = readdirSync(keysDir).sort();
+    const result = await runRotate();
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("the preparation request was not sent");
+    expect(result.stderr).toContain("No key was generated, backed up or updated.");
+    expect(sent).toEqual([]);
+    expect(readdirSync(keysDir).sort()).toEqual(before);
+  });
+
+  test("a relative --keys-dir is printed as an absolute path", async () => {
+    server({ prepare: prepared, rotate: () => json(409, { error: "stored_row_changed" }) });
+    const savedCwd = process.cwd();
+    process.chdir(home);
+    try {
+      const absolute = join(process.cwd(), "keys");
+      const result = await runRotate(undefined, "keys");
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`The current private key ${join(absolute, `${ID}.key`)} is unchanged.`);
+      expect(result.stderr).toContain(`delete the staged file: rm -- '${absolute}/`);
+    } finally {
+      process.chdir(savedCwd);
+    }
   });
 
   for (const code of ["surface_principal_dormant", "principal_policy_invalid"] as const) {

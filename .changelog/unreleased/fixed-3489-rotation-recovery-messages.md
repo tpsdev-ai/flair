@@ -1,0 +1,1 @@
+- **A failed `flair agent rotate-key` says exactly what to do with the new private key it kept.** When Flair did not take the new public key, it tells you to delete the kept file. When Flair may have taken it, it prints the new public key to compare with the stored one before you move the file. The paths it prints are absolute, also with a relative `--keys-dir`.
