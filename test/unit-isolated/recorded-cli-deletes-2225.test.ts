@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { harnessState, resetHarnessState, installMemoryHarperMock, databasesMock } from "../helpers/memory-search-harness";
 import { bindCli as bindMemory, register as registerMemory, type MemoryCli } from "../../src/commands/memory";
 import { bindCli as bindAgent, register as registerAgent, type AgentCli } from "../../src/commands/agent";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair";
 
 /**
@@ -36,6 +37,8 @@ let purgeResponse: ((ids: string[]) => unknown) | null;
 let log: ReturnType<typeof spyOn>;
 let write: ReturnType<typeof spyOn>;
 const row = { id: "owner-compact-/m", agentId: "owner", durability: "permanent", content: "junk" };
+/** Every AgentAdminMutation command this run sent. */
+let mutations: any[];
 const api = async (method: string, path: string, body: any, options: any) => {
   expect(method).toBe("POST");
   expect(path).toBe("/MemoryPurge");
@@ -54,11 +57,14 @@ const api = async (method: string, path: string, body: any, options: any) => {
   r.getContext = () => ({ request: { tpsAgent: "admin", tpsAgentIsAdmin: true } });
   return r.post({ ids });
 };
+let restoreGuards: () => void;
 beforeEach(() => {
   setInstancePairOsReadsForTests(SIMULATED_LISTENER_TABLE);
+  restoreGuards = simulateProvableInstances();
   resetHarnessState();
   harnessState.memoryStore.set(row.id, { ...row });
   deletes = [];
+  mutations = [];
   operations = [];
   memoryScan = null;
   purgeResponse = null;
@@ -74,6 +80,17 @@ beforeEach(() => {
   write = spyOn(process.stdout, "write").mockImplementation(() => true);
   globalThis.fetch = (async (url: any, init: any) => {
     requests.push(`POST:${url}`);
+    if (String(url).endsWith("/AgentAdminMutation")) {
+      const command = JSON.parse(init.body);
+      mutations.push(command);
+      if (command.op === "prepare") {
+        return Response.json({ op: "prepare", for: "remove", id: command.id, protocol: 1, mode: null, version: "1" });
+      }
+      if (command.op === "remove") {
+        return Response.json({ op: "remove", effect: "deleted", deleted_hashes: [command.id], skipped_hashes: [], stored: null });
+      }
+      return Response.json({ error: "invalid_agent_command" }, { status: 400 });
+    }
     expect(String(url)).toBe("http://127.0.0.1:19925/");
     const b = JSON.parse(init.body);
     operations.push(`${b.operation}:${b.table ?? ""}`);
@@ -106,6 +123,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   setInstancePairOsReadsForTests(null);
+  restoreGuards();
   globalThis.fetch = originalFetch;
   if (originalPass === undefined) delete process.env.FLAIR_ADMIN_PASS; else process.env.FLAIR_ADMIN_PASS = originalPass;
   if (originalOpsPort === undefined) delete process.env.FLAIR_OPS_PORT; else process.env.FLAIR_OPS_PORT = originalOpsPort;
@@ -122,7 +140,7 @@ async function assertRecorded(kind: "hygiene" | "remove") {
   expect(harnessState.memoryStore.has(row.id)).toBe(false);
   // Positive controls for the refusal tests below: a success logs these and sends the Agent delete.
   expect(log.mock.calls.flat().join("\n")).toContain(kind === "hygiene" ? "Deleted 1 rows" : "removed successfully");
-  if (kind === "remove") expect(operations).toContain("delete:Agent");
+  if (kind === "remove") expect(mutations.map((command) => command.op)).toEqual(["prepare", "prepare", "remove"]);
   expect([...harnessState.deletionStore.values()].map(d => d.memoryId)).toEqual([row.id]);
   harnessState.memoryStore.set(row.id, { ...row });
   const failure = spyOn(databasesMock.flair.MemoryDeletionHistory, "put").mockRejectedValue(new Error("history down"));
@@ -142,7 +160,14 @@ for (const kind of ["hygiene", "remove"] as const) {
       await invoke(kind, source === "--ops-port" ? [source, "19925"] : []);
       expect(deletes).toEqual([row.id]);
       expect(otherInstance.has(row.id)).toBe(true);
-      expect(requests.filter(r => r.endsWith(":19926"))).toEqual(["POST:http://127.0.0.1:19926"]);
+      expect(requests.filter(r => r.includes(":19926"))).toEqual(kind === "remove"
+        ? [
+          "POST:http://127.0.0.1:19926/AgentAdminMutation",
+          "POST:http://127.0.0.1:19926/AgentAdminMutation",
+          "POST:http://127.0.0.1:19926",
+          "POST:http://127.0.0.1:19926/AgentAdminMutation",
+        ]
+        : ["POST:http://127.0.0.1:19926"]);
       expect(opsResolutions).toBe(1);
       expect(httpResolutions).toBe(0);
     });
@@ -152,7 +177,7 @@ for (const kind of ["hygiene", "remove"] as const) {
       await expect(invoke(kind, source === "--ops-port" ? [source, "19925"] : [])).rejects.toThrow(source);
       expect(deletes).toEqual([]);
       expect(otherInstance.has(row.id)).toBe(true);
-      expect(requests).toEqual(["POST:http://127.0.0.1:19925/"]);
+      expect(requests.filter(r => r.includes(":19925/"))).toEqual(["POST:http://127.0.0.1:19925/"]);
     });
   }
   test(`${kind}: nonadjacent ports come from the scanned instance configuration`, async () => {
@@ -170,7 +195,7 @@ for (const kind of ["hygiene", "remove"] as const) {
     test(`${kind}: an unpaired configuration refuses before scanning or deletion: ${JSON.stringify(config)}`, async () => {
       configuration = config;
       await expect(invoke(kind, ["--ops-port", "19925"])).rejects.toThrow("--ops-port 19925: the local HTTP/ops pair could not be proven");
-      expect(requests).toEqual(["POST:http://127.0.0.1:19925/"]);
+      expect(requests.filter(r => r.includes(":19925/"))).toEqual(["POST:http://127.0.0.1:19925/"]);
       expect(otherInstance.has(row.id)).toBe(true);
       expect(deletes).toEqual([]);
     });
@@ -193,7 +218,7 @@ for (const [label, scan] of scanFailures) {
     memoryScan = scan;
     await expect(invoke("remove")).rejects.toThrow("The Memory scan for agent 'owner'");
     expect(deletes).toEqual([]);
-    expect(operations).not.toContain("delete:Agent");
+    expect(mutations.map((command) => command.op)).not.toContain("remove");
     expect(operations).not.toContain("delete:Soul");
     expect(harnessState.memoryStore.has(row.id)).toBe(true);
   });
@@ -216,7 +241,7 @@ for (const [label, respond] of purgeFailures) {
     purgeResponse = respond;
     await expect(invoke("remove")).rejects.toThrow();
     expect(deletes).toEqual([row.id]);
-    expect(operations).not.toContain("delete:Agent");
+    expect(mutations.map((command) => command.op)).not.toContain("remove");
     expect(log.mock.calls.flat().join("\n")).not.toContain("removed successfully");
   });
 }

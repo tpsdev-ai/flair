@@ -1272,6 +1272,15 @@ export function register(program: Command): void {
         confirmedPurgeIds(purge, memoryIds);
       }
 
+      // After the purge began, no later failure may read as "nothing changed";
+      // before one ran there were no memories to delete.
+      const memoriesGone = memoryCount > 0
+        ? `the memories scanned for '${id}' were already deleted, `
+        : "";
+      const MemoriesGone = memoryCount > 0
+        ? `The memories scanned for '${id}' were already deleted. `
+        : `The scans for '${id}' found no memories to delete. `;
+
       if (soulIds.length > 0) {
         console.log(`Deleting ${soulIds.length} soul entries...`);
         for (const soulId of soulIds) {
@@ -1292,7 +1301,7 @@ export function register(program: Command): void {
       } catch (error) {
         const failure = new Error(
           `The Soul deletion for agent '${id}' could not be confirmed: ${error instanceof Error ? error.message : String(error)}; ` +
-          `the memories scanned for '${id}' were already deleted, these scanned Soul rows may remain, ` +
+          `${memoriesGone}these scanned Soul rows may remain, ` +
           `and the Agent record was not deleted, with its key files kept: ${soulIds.join(", ") || "(none scanned)"}.`,
           { cause: error },
         );
@@ -1301,7 +1310,7 @@ export function register(program: Command): void {
       }
       if (remainingIds.length > 0) {
         throw new Error(
-          `The Soul deletion for agent '${id}' was not confirmed; the memories scanned for '${id}' were already deleted, ` +
+          `The Soul deletion for agent '${id}' was not confirmed; ${memoriesGone}` +
             `these Soul rows remain, and the Agent record was not deleted, with its key files kept: ${remainingIds.join(", ")}.`,
         );
       }
@@ -1315,7 +1324,7 @@ export function register(program: Command): void {
       } catch (error) {
         console.error(
           `Error: the MemoryHostSource scan for '${id}' failed (${error instanceof Error ? error.message : String(error)}); ` +
-            `the memories and soul rows scanned for '${id}' were already deleted, the Agent row was not deleted, and its key files were kept.`,
+            `${memoriesGone}the Soul rescan found no rows left, the Agent row was not deleted, and its key files were kept.`,
         );
         process.exitCode = 1;
         return;
@@ -1323,7 +1332,7 @@ export function register(program: Command): void {
       if (leftoverPointers.length > 0) {
         console.error(
           `Error: ${leftoverPointers.length} memory pointer row(s) for '${id}' remain after the purge: ${leftoverPointers.join(", ")}. ` +
-            `The memories and soul rows scanned for '${id}' were already deleted, the Agent row was not deleted, and its key files were kept. ` +
+            `${MemoriesGone}The Soul rescan found no rows left, the Agent row was not deleted, and its key files were kept. ` +
             `Clean them with \`flair rem light --agent ${id}\` (an id outside the agent-ID rule needs a fleet-wide \`flair rem light\`), ` +
             `then run this command again.`,
         );
@@ -1340,9 +1349,7 @@ export function register(program: Command): void {
           : removal.kind === "unconfirmed"
             ? `its answer was not a confirmed deletion (${removal.observed})`
             : `the request was not sent`;
-        const dependents = memoryCount > 0
-          ? `The ${memoryCount} memories scanned for '${id}' were already deleted, and the Soul rescan found none left. `
-          : `The scans for '${id}' found no memories and no Soul rows left. `;
+        const dependents = `${MemoriesGone}The Soul rescan found no rows left. `;
         const hint = { remote: false, target: new URL(instance.opsUrl).port || "80" };
         const recheck = isValidAgentId(id)
           ? `Inspect the row, then recheck on the same worker: ${recheckCommandFor(id, hint, adminUser)}`

@@ -1,0 +1,3 @@
+- **`flair agent remove` deletes the Agent row through the instance's administrator command.** The command prepares the removal before its prompt and again after the confirmation, then sends one version-bound `remove` under the server's write lock. A version that changed in between stops it before the first deletion.
+
+  > **Heads-up:** the instance must run a server that implements preparation for removal and the `remove` command. If the preparation is answered with an untyped 404 or 405, or with `400 invalid_agent_command`, the command prints an upgrade message and stops before it deletes anything.

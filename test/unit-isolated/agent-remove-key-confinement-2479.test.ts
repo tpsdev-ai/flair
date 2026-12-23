@@ -15,6 +15,7 @@ import { createServer, type IncomingMessage, type ServerResponse, type Server } 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { program } from "../../src/cli.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.js";
 
 /**
@@ -33,7 +34,20 @@ let tmpHome: string;
 let keysDir: string;
 let outsidePath: string;
 let server: Server;
+let mutationServer: Server;
 let httpPort: number;
+let restoreGuards: () => void;
+
+/** Answer one AgentAdminMutation command: preparation, then a confirmed removal. */
+function answerMutation(command: any, res: ServerResponse): void {
+  if (command.op === "prepare") {
+    return json(res, 200, { op: "prepare", for: "remove", id: command.id, protocol: 1, mode: null, version: "1" });
+  }
+  if (command.op === "remove") {
+    return json(res, 200, { op: "remove", effect: "deleted", deleted_hashes: [command.id], skipped_hashes: [], stored: null });
+  }
+  return json(res, 400, { error: "invalid_agent_command" });
+}
 
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { "Content-Type": "application/json" });
@@ -42,6 +56,7 @@ function json(res: ServerResponse, status: number, data: unknown) {
 
 beforeEach(async () => {
   setInstancePairOsReadsForTests(SIMULATED_LISTENER_TABLE);
+  restoreGuards = simulateProvableInstances();
   tmpHome = mkdtempSync(join(tmpdir(), "flair-2479-remove-"));
   keysDir = join(tmpHome, "keys");
   mkdirSync(keysDir, { recursive: true });
@@ -75,11 +90,27 @@ beforeEach(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("mock ops server has no port");
-  httpPort = address.port + 1; // an arbitrary HTTP port; only the ops port must match
+  httpPort = address.port + 1; // the served HTTP port the removal command is sent to
+  mutationServer = createServer((req: IncomingMessage, res: ServerResponse) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      let command: any = {};
+      try {
+        command = JSON.parse(raw || "{}");
+      } catch {
+        return json(res, 400, { error: "bad json" });
+      }
+      answerMutation(command, res);
+    });
+  });
+  await new Promise<void>((resolve) => mutationServer.listen(httpPort, "127.0.0.1", () => resolve()));
 });
 
 afterEach(async () => {
   setInstancePairOsReadsForTests(null);
+  restoreGuards();
+  await new Promise<void>((resolve, reject) => mutationServer.close((e) => (e ? reject(e) : resolve())));
   await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
   rmSync(tmpHome, { recursive: true, force: true });
 });

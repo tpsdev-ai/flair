@@ -435,6 +435,15 @@ test("agent remove deletes the key files and prints today's success once", async
   expect(errors()).toBe("");
 });
 
+test("agent remove preserves the key files with --keep-keys and prints the preserved line", async () => {
+  const keys = keysFor();
+  await invokeAgentRemoveWith("owner", ["--keep-keys", "--keys-dir", keys.dir]);
+  expect(process.exitCode).toBe(0);
+  expect(readFileSync(keys.privateKey), "the key file is untouched").toEqual(Buffer.alloc(32, 0x07));
+  expect(output()).toContain("Key files preserved (--keep-keys).");
+  expect(operations).toContain("remove:");
+});
+
 test("agent remove carries a literal legacy id to the removal command", async () => {
   agentIds.add("owner*");
   await invokeAgentRemoveWith("owner*", ["--keep-keys"]);
