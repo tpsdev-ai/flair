@@ -157,11 +157,13 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
 describe("flair init --remote hub registration (flair#2433)", () => {
   const local = { target: "http://127.0.0.1:29926", opsTarget: "http://127.0.0.1:29925" };
   for (const [target, message, opsTarget] of [
-    ["http://hub.invalid:9926", "is not a loopback address and does not use https"],
-    ["https://hub.invalid:9926/space", "without a path prefix"],
-    ["http://[::1]:29926", "local recovery requires 127.0.0.1", "http://[::1]:29925"],
-    ["http://127.0.0.2:29926", "local recovery requires 127.0.0.1", local.opsTarget],
-    [local.target, "local recovery requires 127.0.0.1", "http://[::1]:29925"],
+    ["http://hub.invalid:9926", "Error: the preparation request was not sent. credential_destination_refused: refusing to send the admin credential to " +
+      "http://hub.invalid:9926 (ops https://hub.invalid:9925): the HTTP endpoint http://hub.invalid:9926 is not a loopback address and does not use https. " +
+      "Use the instance's https URL, or run this command on the instance's host against its loopback endpoints."],
+    ["https://hub.invalid:9926/space", "Error: agent creation requires a served origin without a path prefix."],
+    ["http://[::1]:29926", "Error: local recovery requires 127.0.0.1 for both HTTP and operations.", "http://[::1]:29925"],
+    ["http://127.0.0.2:29926", "Error: local recovery requires 127.0.0.1 for both HTTP and operations.", local.opsTarget],
+    [local.target, "Error: local recovery requires 127.0.0.1 for both HTTP and operations.", "http://[::1]:29925"],
   ]) {
     test(`remote init refuses ${target} before authentication`, () => {
       const home = tempDir("irh-refused-");
@@ -170,7 +172,7 @@ describe("flair init --remote hub registration (flair#2433)", () => {
       expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(false);
       expect(existsSync(join(home, "ops.jsonl"))).toBe(false);
       expect(existsSync(join(home, "keys", "hub-first.key"))).toBe(false);
-      expect(result.stderr).toContain(message);
+      expect(result.stderr.split("\n").filter((line) => line.startsWith("Error: "))).toEqual([message]);
     }, 60_000);
   }
 
@@ -536,6 +538,9 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
   type InsertAnswer = "confirmed" | "closed" | "deadline" | "stalled-body" | "http-500" | "unknown-503"
     | "untyped-404" | "invalid-command-400" | "http-401" | "http-403" | "duplicate" | "stored-row-changed" | "roster-not-empty";
 
+  /** Operations only the provisioning leg sends. */
+  const PROVISIONING_OPERATIONS = ["list_users", "add_user", "alter_user", "list_roles", "add_role", "alter_role", "deploy_component"];
+
   /** What the child's in-memory instance answers, and the row it already stores. */
   interface Fixture {
     prepare?: PrepareAnswer;
@@ -543,6 +548,8 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
     /** Move Date.now 31 s forward after the first prepare answer, so no case waits. */
     advanceClock?: boolean;
     stored?: { id: string; publicKey: string; kind?: string } | null;
+    /** Prove any loopback pair, and set HTTP_PROXY for the guard once the preparation is answered. */
+    proxyAfterPrepare?: boolean;
   }
 
   function fixtureScript(log: string, fixture: Fixture, body: string, cli = CLI): string {
@@ -557,6 +564,12 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
       let advanced = false;
       if (f.advanceClock) Date.now = () => realNow() + (advanced ? 31_000 : 0);
       const rest = new Map();
+      let instances = [];
+      const guardEnv = {};
+      if (f.proxyAfterPrepare) {
+        const { simulateProvableInstances } = await import(${JSON.stringify(new URL("../helpers/simulated-instance-guard.ts", import.meta.url).href)});
+        simulateProvableInstances("127.0.0.1", guardEnv);
+      }
       globalThis.fetch = async (input, init = {}) => {
         const url = new URL(String(input));
         const body = typeof init.body === "string" && init.body.startsWith("{") ? JSON.parse(init.body) : undefined;
@@ -566,6 +579,7 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
           if (body.op === "prepare") {
             const answer = f.prepare ?? "ordinary";
             if (f.advanceClock) advanced = true;
+            if (f.proxyAfterPrepare) guardEnv.HTTP_PROXY = "http://proxy.invalid:3128";
             if (answer === "upgrade") return new Response("", { status: 404 });
             if (answer === "unconfirmed") return new Response("not json", { status: 200, headers: { "content-type": "text/plain" } });
             if (answer === "refused-401") return json({ error: "authentication required" }, 401);
@@ -603,8 +617,8 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
             return json(f.stored == null ? [] : [f.stored]);
           }
           if (body.operation === "list_roles" || body.operation === "list_users") return json([]);
-          if (body.operation === "sql") return json([]);
-          if (body.operation === "insert" && body.table === "Instance") return json({ inserted_hashes: [] });
+          if (body.operation === "sql") return json(instances);
+          if (body.operation === "insert" && body.table === "Instance") { instances = [...instances, ...body.records]; return json({ inserted_hashes: [] }); }
           return json({});
         }
         if (url.pathname === "/Health") return json({ ok: true });
@@ -660,9 +674,63 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
     return { ...result, ops: opsOf(log) };
   }
 
+  /**
+   * Run the printed resume command through a POSIX shell that still holds the
+   * cluster variables. `flair` on the shell's PATH runs the CLI against an
+   * in-memory instance; its requests go to ops-recovery.jsonl.
+   */
+  function resume(home: string, printed: string, principal: Principal, passwordFile?: string) {
+    const log = join(home, "ops-recovery.jsonl");
+    const script = join(home, "recovery.mjs");
+    writeFileSync(script, fixtureScript(log, { prepare: "bootstrap" }, `
+      const { program } = await import(${JSON.stringify(CLI)});
+      await program.parseAsync([...process.argv.slice(2), "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"], { from: "user" });
+    `));
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "flair"), '#!/bin/sh\nexec "$FIXTURE_BUN" "$FIXTURE_SCRIPT" "$@"\n', { mode: 0o755 });
+    // The operator sets cluster_admin_password_file as a shell variable, not in the environment.
+    const shell = spawnSync("sh", ["-c",
+      'PATH="$FIXTURE_BIN:$PATH"; if [ -n "$FIXTURE_PASSWORD_FILE" ]; then cluster_admin_password_file="$FIXTURE_PASSWORD_FILE"; fi; eval "$FIXTURE_COMMAND"'], {
+      cwd: home,
+      encoding: "utf8",
+      timeout: 30_000,
+      env: {
+        ...cleanEnv(home),
+        FLAIR_CLUSTER_ADMIN_USER: principal.username,
+        FLAIR_CLUSTER_ADMIN_PASS: "cluster-fixture-pass",
+        FIXTURE_BIN: bin,
+        FIXTURE_BUN: process.execPath,
+        FIXTURE_SCRIPT: script,
+        FIXTURE_PASSWORD_FILE: passwordFile ?? "",
+        FIXTURE_COMMAND: printed,
+        FLAIR_TEST_ALLOW_BUN_HARPER: "Run the printed init recovery command through the POSIX shell",
+      },
+    });
+    return { ...shell, ops: opsOf(log) };
+  }
+
   const NOTICE = "Notice: this command sends the admin credential given with Fabric provisioning to https://hub.invalid:9926, which is not a loopback address.";
   const registered = `Agent '${agentId}' registered on remote instance`;
   const recoveryPrefix = "    FLAIR_CLUSTER_ADMIN_USER= FLAIR_CLUSTER_ADMIN_PASS= flair init ";
+
+  /** The recovery's lines when it prints a resume command. */
+  function recoveryLines(home: string, principal: Principal, endpoints = hub, remote = false): string[] {
+    const saved = join(home, ".tps", "secrets", "flair-fabric-hdb");
+    const quotedKeysDir = `'${join(home, "agent")}'\\''s keys'`;
+    return [
+      principal.created
+        ? `  Fabric provisioning may already have completed: this run created or updated the administrator '${principal.username}', whose password is saved at ${saved}.`
+        : `  Fabric provisioning may already have completed: this run reused the super_user cluster administrator '${principal.username}'.`,
+      ...(principal.created ? [] : [`  Set the shell variable cluster_admin_password_file to the path of a file (mode 0600) holding the password of cluster administrator '${principal.username}' itself, not a saved Flair administrator password.`]),
+      "  Resume against the existing instance, without provisioning:",
+      `${recoveryPrefix}--target ${endpoints.baseUrl} --ops-target ${endpoints.opsUrl} --agent-id ${agentId} --keys-dir ${quotedKeysDir}${remote ? " --remote" : ""} ` +
+        `--force --admin-user ${principal.username} --admin-pass-file ${principal.created ? saved : '"${cluster_admin_password_file:?set the password file path}"'}`,
+      "  Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS.",
+    ];
+  }
+  /** A run's whole stderr: these lines, each ended by a newline. */
+  const whole = (...lines: string[]) => lines.join("\n") + "\n";
 
   for (const { name, principal } of outcomes) {
     // Preparation answers: each row of the texts, with no key file and no insert.
@@ -678,15 +746,26 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
         const home = tempDir(`irh-2d-prep-${row.answer}-`);
         const result = refuse(home, principal, { prepare: row.answer, advanceClock: row.answer === "upgrade" || row.answer === "unconfirmed" });
         expect(result.status, result.stdout + result.stderr).toBe(1);
-        expect(result.stderr.split("\n")[0]).toBe(NOTICE);
-        expect(result.stderr).toContain(row.line + "\n");
-        if (row.recovery) expect(result.stderr).toContain("Fabric provisioning may already have completed");
-        if (row.recovery) expect(result.stderr).toContain(recoveryPrefix);
-        else expect(result.stderr).not.toContain(recoveryPrefix);
+        expect(result.stderr).toBe(whole(NOTICE, row.line, ...(row.recovery ? recoveryLines(home, principal) : [])));
         expect(existsSync(keyPathOf(home))).toBe(false);
         expect(result.ops.filter((op) => op.op === "insertAgent")).toEqual([]);
       }, 60_000);
     }
+
+    // The preparation was answered, so the key file exists; the insert is refused before it leaves.
+    test(`remote-init:insert-not-sent (proxy variable, ${name} administrator)`, () => {
+      const home = tempDir(`irh-2d-ins-proxy-${name}-`);
+      const endpoints = { baseUrl: "http://127.0.0.1:29926", opsUrl: "http://127.0.0.1:29925" };
+      const result = refuse(home, principal, { proxyAfterPrepare: true }, endpoints);
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toBe(whole(
+        `Error: the request to register agent '${agentId}' on ${endpoints.baseUrl} was not sent: this command's environment sets HTTP_PROXY, so fetch may send the request through a proxy.`,
+        "  Correct that before resuming.",
+        ...recoveryLines(home, principal, endpoints)));
+      expect(result.stdout).not.toContain(registered);
+      expect(existsSync(keyPathOf(home))).toBe(true);
+      expect(result.ops.filter((op) => op.op !== undefined).map((op) => op.op)).toEqual(["prepare"]);
+    }, 60_000);
 
     // The credential rule's loopback branch still refuses the provisioning password behind a proxy
     // variable before the preparation leaves: not sent, corrected, then the recovery.
@@ -696,9 +775,10 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
       const endpoints = { baseUrl: `http://127.0.0.1:${httpPort}`, opsUrl: `http://127.0.0.1:${opsPort}` };
       const result = refuse(home, principal, {}, endpoints, { env: { HTTP_PROXY: "http://proxy.invalid:3128" } });
       expect(result.status, result.stdout + result.stderr).toBe(1);
-      expect(result.stderr).toContain(
-        `Error: the request to register agent '${agentId}' on ${endpoints.baseUrl} was not sent: this command's environment sets HTTP_PROXY, so fetch may send the request through a proxy. Correct that before resuming.\n`);
-      expect(result.stderr).toContain("Fabric provisioning may already have completed");
+      expect(result.stderr).toBe(whole(
+        `Error: the request to register agent '${agentId}' on ${endpoints.baseUrl} was not sent: this command's environment sets HTTP_PROXY, so fetch may send the request through a proxy.`,
+        "  Correct that before resuming.",
+        ...recoveryLines(home, principal, endpoints)));
       expect(result.ops.filter((op) => op.op !== undefined)).toEqual([]);
     }, 60_000);
   }
@@ -709,7 +789,8 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
   for (const { name, principal } of outcomes) {
     test(`remote-init:provisioning-credential-sends (${name} administrator)`, () => {
       const home = tempDir(`irh-2d-ok-${name}-`);
-      const result = refuse(home, principal, { prepare: "ordinary", insert: "confirmed" });
+      const mode = principal.created ? "bootstrap" : "ordinary";
+      const result = refuse(home, principal, { prepare: mode, insert: "confirmed" });
       expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(result.stderr.split("\n")[0]).toBe(NOTICE);
       expect(result.stdout).toContain(registered);
@@ -718,7 +799,8 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
       expect(commands.map((op) => op.op)).toEqual(["prepare", "insertAgent"]);
       expect(commands.every((op) => op.authorization === basic)).toBe(true);
       expect(commands[0].for).toBe("agentAdd");
-      expect(commands[1].mode).toBe("ordinary");
+      expect(commands[1].mode).toBe(mode);
+      expect(commands[1].publicKey).toBe(publicKeyOf(home));
       expect(result.ops.filter((op) => op.operation === "insert" && op.table === "Agent")).toEqual([]);
     }, 60_000);
   }
@@ -736,9 +818,9 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
         const home = tempDir(`irh-2d-unk-${answer}-`);
         const result = refuse(home, principal, { insert: answer });
         expect(result.status, result.stdout + result.stderr).toBe(1);
-        expect(result.stderr).toContain(
-          `Error: the registration of agent '${agentId}' on https://hub.invalid:9926 is unknown (${observed}), so it may have landed.\n`);
-        expect(result.stderr).toContain("Fabric provisioning may already have completed");
+        expect(result.stderr).toBe(whole(NOTICE,
+          `Error: the registration of agent '${agentId}' on https://hub.invalid:9926 is unknown (${observed}), so it may have landed.`,
+          ...recoveryLines(home, principal)));
         expect(result.ops.filter((op) => op.op === "insertAgent")).toHaveLength(1);
       }, 60_000);
     }
@@ -747,9 +829,9 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
         const home = tempDir(`irh-2d-nocmd-${answer}-`);
         const result = refuse(home, principal, { insert: answer });
         expect(result.status, result.stdout + result.stderr).toBe(1);
-        expect(result.stderr).toContain(
-          `Error: https://hub.invalid:9926 did not accept the command that creates the agent. Agent '${agentId}' was not registered.\n`);
-        expect(result.stderr).toContain("Fabric provisioning may already have completed");
+        expect(result.stderr).toBe(whole(NOTICE,
+          `Error: https://hub.invalid:9926 did not accept the command that creates the agent. Agent '${agentId}' was not registered.`,
+          ...recoveryLines(home, principal)));
         expect(result.ops.filter((op) => op.op === "insertAgent")).toHaveLength(1);
       }, 60_000);
     }
@@ -765,18 +847,42 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
         const home = tempDir(`irh-2d-ref-${answer}-`);
         const result = refuse(home, principal, { insert: answer });
         expect(result.status, result.stdout + result.stderr).toBe(1);
-        if (answer === "duplicate") {
-          expect(result.stderr).toContain(
-            `Error: agent '${agentId}' already exists on https://hub.invalid:9926, and init could not match its stored key to ` +
-              `${keyPathOf(home)}. Its row was not changed. Use --keys-dir with that agent's own key, or choose another --agent-id.\n`);
-        } else {
-          expect(result.stderr).toContain(`Error: https://hub.invalid:9926 refused to register agent '${agentId}' (${status}).`);
-          expect(result.stderr).toContain(` Private key: ${keyPathOf(home)}`);
-        }
-        expect(result.stderr).not.toContain("Fabric provisioning may already have completed");
+        const refusal = answer === "duplicate"
+          ? `Error: agent '${agentId}' already exists on https://hub.invalid:9926, and init could not match its stored key to ` +
+            `${keyPathOf(home)}. Its row was not changed. Use --keys-dir with that agent's own key, or choose another --agent-id.`
+          : `Error: https://hub.invalid:9926 refused to register agent '${agentId}' (${status}).` +
+            (answer === "roster-not-empty" ? " Use `flair agent add` to add an agent to an instance that already has one." : "") +
+            ` Private key: ${keyPathOf(home)}`;
+        expect(result.stderr).toBe(whole(NOTICE, refusal));
         expect(result.ops.filter((op) => op.op === "insertAgent")).toHaveLength(1);
       }, 60_000);
     }
+
+    test(`remote-init:resume-registration (${name} administrator)`, () => {
+      const home = tempDir(`irh-2d-resume-${name}-`);
+      const lost = refuse(home, principal, { insert: "closed" });
+      // Found without its prefix, so the shell run below is what proves the prefix works.
+      const printed = lost.stderr.split("\n").find((line) => line.includes(" flair init --target "));
+      expect(printed, lost.stderr).toBeDefined();
+      const key = readFileSync(keyPathOf(home));
+      // Provisioning saved the created administrator's password; the operator
+      // holds the reused one's, here in a file whose name needs quoting.
+      const passwordFile = principal.created ? join(home, ".tps", "secrets", "flair-fabric-hdb") : join(home, "cluster root's password");
+      mkdirSync(join(passwordFile, ".."), { recursive: true });
+      writeFileSync(passwordFile, principal.password, { mode: 0o600 });
+      const resumed = resume(home, printed!.trim(), principal, principal.created ? undefined : passwordFile);
+      expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
+      expect(resumed.stdout).toContain(`Reusing existing key: ${keyPathOf(home)}`);
+      expect(resumed.stdout).toContain(`${registered} ✓`);
+      expect(readFileSync(keyPathOf(home)).equals(key)).toBe(true);
+      // The resumed run is the other leg: it prepares for bootstrap, as the selected administrator, with the kept key.
+      const basic = `Basic ${Buffer.from(`${principal.username}:${principal.password}`).toString("base64")}`;
+      expect(resumed.ops.filter((op) => op.op !== undefined).map((op) => [op.op, op.for ?? op.mode, op.authorization, op.publicKey])).toEqual([
+        ["prepare", "bootstrap", basic, undefined], ["insertAgent", "bootstrap", basic, publicKeyOf(home)],
+      ]);
+      // No provisioning, though the shell still holds the cluster variables.
+      expect(resumed.ops.filter((op) => PROVISIONING_OPERATIONS.includes(op.operation))).toEqual([]);
+    }, 60_000);
   }
 
   /** Two loopback ports this fixture binds and releases; that they stay free afterwards cannot be guaranteed. */
@@ -832,8 +938,10 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
   // endpoint correction, and print no resume command.
   const ineligible = [
     { name: "split-host https", baseUrl: "https://hub.invalid:9926", opsUrl: "https://ops.invalid:9925",
+      reason: "the ops endpoint https://ops.invalid:9925 is not on the HTTP endpoint's host (hub.invalid)",
       remedy: "Point the ops endpoint at the HTTP endpoint's host." },
     { name: "non-loopback http", baseUrl: "http://hub.invalid:9926", opsUrl: "http://hub.invalid:9925",
+      reason: "the HTTP endpoint http://hub.invalid:9926 is not a loopback address and does not use https",
       remedy: "Use the instance's https URLs, or its loopback endpoints from the instance's own host." },
   ];
   for (const endpoints of ineligible) {
@@ -841,10 +949,16 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
       const home = tempDir("irh-2d-remedy-");
       const result = refuse(home, { username: "admin", password: "generated-admin-pass", created: true }, { insert: "confirmed" }, endpoints);
       expect(result.status, result.stdout + result.stderr).toBe(1);
-      expect(result.stderr).toContain(`  No resume command is printed: flair would refuse to send the --admin-pass-file password to ${endpoints.baseUrl} (ops ${endpoints.opsUrl}): `);
-      expect(result.stderr).toContain(`  Do not repeat provisioning. ${endpoints.remedy}\n`);
-      expect(result.stderr).not.toContain(recoveryPrefix.trim());
-      expect(result.stderr).not.toContain("flair init --");
+      // No line asks for a correction before resuming: the recovery describes it.
+      expect(result.stderr).toBe(whole(
+        `Error: the request to register agent '${agentId}' on ${endpoints.baseUrl} was not sent: ${endpoints.reason}.`,
+        `  Fabric provisioning may already have completed: this run created or updated the administrator 'admin', whose password is saved at ${join(home, ".tps", "secrets", "flair-fabric-hdb")}.`,
+        `  No resume command is printed: flair would refuse to send the --admin-pass-file password to ${endpoints.baseUrl} (ops ${endpoints.opsUrl}): ${endpoints.reason}.`,
+        `  Do not repeat provisioning. ${endpoints.remedy}`,
+        "  After correcting the endpoints, resume against the existing instance: run flair init with --target and --ops-target naming them, --force, " +
+          `the same --agent-id ${agentId}, --keys-dir '${join(home, "agent")}'\\''s keys' and no --remote as this run, --admin-user admin and --admin-pass-file ${join(home, ".tps", "secrets", "flair-fabric-hdb")}.`,
+        "  Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS."));
+      expect(result.ops.filter((op) => op.op !== undefined)).toEqual([]);
     }, 60_000);
   }
 
@@ -856,12 +970,26 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
     const principal = { username: "admin", password: "generated-admin-pass", created: true };
     const result = refuse(home, principal, { insert: "unknown-503" }, hub, { heldStderrUnderNode: true });
     expect(result.status, result.stdout + result.stderr).toBe(1);
-    expect(result.stderr.split("\n")[0]).toBe(NOTICE);
-    expect(result.stderr).toContain("Fabric provisioning may already have completed");
+    expect(result.stderr).toBe(whole(NOTICE,
+      `Error: the registration of agent '${agentId}' on https://hub.invalid:9926 is unknown (HTTP 503 write_outcome_unknown), so it may have landed.`,
+      ...recoveryLines(home, principal)));
     expect(result.stdout + result.stderr).not.toContain(registered);
   }, 180_000);
 
-  test("remote-init:recovery-keeps-remote", () => {
+  test("remote-init:recovery-keeps-remote (resume command)", () => {
+    const home = tempDir("irh-2d-remote-cmd-");
+    const principal = { username: "admin", password: "generated-admin-pass", created: true };
+    const result = refuse(home, principal, { insert: "unknown-503" }, hub, { remote: true });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toBe(whole(NOTICE,
+      `Error: the registration of agent '${agentId}' on https://hub.invalid:9926 is unknown (HTTP 503 write_outcome_unknown), so it may have landed.`,
+      ...recoveryLines(home, principal, hub, true)));
+    // The hub's Instance row is written between the preparation and the insert.
+    expect(result.ops.map((op) => op.op ?? `${op.operation} ${op.table ?? ""}`).filter((name) => ["prepare", "insert Instance", "insertAgent"].includes(name)))
+      .toEqual(["prepare", "insert Instance", "insertAgent"]);
+  }, 60_000);
+
+  test("remote-init:recovery-keeps-remote (endpoint correction)", () => {
     const home = tempDir("irh-2d-remote-");
     const principal = { username: "admin", password: "generated-admin-pass", created: true };
     const result = refuse(home, principal, { insert: "duplicate" }, { baseUrl: "https://hub.invalid:9926", opsUrl: "https://ops.invalid:9925" }, { remote: true });
@@ -875,8 +1003,9 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
     const principal = { username: "admin", password: "reused-admin-pass", created: false };
     const result = refuse(home, principal, { insert: "unknown-503" });
     expect(result.status, result.stdout + result.stderr).toBe(1);
-    expect(result.stderr).toContain(`reused the super_user cluster administrator '${principal.username}'`);
-    expect(result.stderr).toContain('--admin-pass-file "${cluster_admin_password_file:?set the password file path}"');
+    expect(result.stderr).toBe(whole(NOTICE,
+      `Error: the registration of agent '${agentId}' on https://hub.invalid:9926 is unknown (HTTP 503 write_outcome_unknown), so it may have landed.`,
+      ...recoveryLines(home, principal)));
     expect(result.stderr).not.toContain("flair-fabric-hdb");
   }, 60_000);
 
@@ -887,8 +1016,10 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
     const principal = { username: "admin", password: "generated-admin-pass", created: true };
     const result = refuse(home, principal, {}, endpoints, { env: { HTTP_PROXY: "", http_proxy: "", HTTPS_PROXY: "", https_proxy: "", ALL_PROXY: "", all_proxy: "" } });
     expect(result.status, result.stdout + result.stderr).toBe(1);
-    expect(result.stderr).toContain(
-      `Error: the request to register agent '${agentId}' on ${endpoints.baseUrl} was not sent: HTTP port ${httpPort} has no listening process this CLI can see. Correct that before resuming.\n`);
+    expect(result.stderr).toBe(whole(
+      `Error: the request to register agent '${agentId}' on ${endpoints.baseUrl} was not sent: HTTP port ${httpPort} has no listening process this CLI can see.`,
+      "  Correct that before resuming.",
+      ...recoveryLines(home, principal, endpoints)));
     expect(result.ops.filter((op) => op.op !== undefined)).toEqual([]);
   }, 60_000);
 

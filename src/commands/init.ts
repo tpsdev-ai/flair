@@ -593,14 +593,14 @@ export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, o
   ];
 }
 
-/** Whether \`unverifiedRegistrationRecovery\` prints a resume command. */
+/** Whether `unverifiedRegistrationRecovery` prints a resume command. */
 function recoveryPrintsCommand(lines: readonly string[]): boolean {
   return lines.some((line) => line.startsWith("    FLAIR_CLUSTER_ADMIN_USER= FLAIR_CLUSTER_ADMIN_PASS= flair init"));
 }
 
 /**
  * Print a provisioning run's registration failure, then RECOVERY, and exit 1.
- * With \`correctBefore\`, the correction sentence follows the first line only
+ * With `correctBefore`, the correction line follows the first line only
  * when RECOVERY prints a resume command; a recovery that prints none already
  * describes the correction. The wait lets a piped or backpressured stderr
  * drain first.
@@ -612,7 +612,8 @@ async function failProvisionedRegistration(
   correctBefore = false,
 ): Promise<never> {
   const recovery = unverifiedRegistrationRecovery(principal, opts);
-  console.error(correctBefore && recoveryPrintsCommand(recovery) ? `${firstLine} Correct that before resuming.` : firstLine);
+  console.error(firstLine);
+  if (correctBefore && recoveryPrintsCommand(recovery)) console.error("  Correct that before resuming.");
   for (const line of recovery) console.error(line);
   await new Promise<void>((resolve) => {
     process.stderr.write("", () => resolve());
@@ -620,7 +621,7 @@ async function failProvisionedRegistration(
   process.exit(1);
 }
 
-/** Report a provisioning run's `insertAgent` answer that is not a success, and exit 1 when it failed. */
+/** Return when a provisioning run's `insertAgent` stored the agent; report any other answer and exit 1. */
 async function reportProvisionedInsert(
   created: AgentCreationOutcome,
   agentId: string,
@@ -629,7 +630,7 @@ async function reportProvisionedInsert(
   principal: RemoteInitPrincipal,
   opts: RemoteInitLaterOptions,
 ): Promise<void> {
-  if (created.kind === "inserted" || created.kind === "updated") return;
+  if (created.kind === "inserted") return;
   if (created.kind === "refused") {
     if (created.status === 409 && created.code === "agent_already_exists") {
       console.error(
@@ -645,27 +646,25 @@ async function reportProvisionedInsert(
     process.exit(1);
   }
   if (created.kind === "not_sent") {
-    await failProvisionedRegistration(
+    return failProvisionedRegistration(
       `Error: the request to register agent '${agentId}' on ${origin} was not sent: ${created.reason ?? "the request was refused"}.`,
       principal,
       opts,
       true,
     );
   }
-  if (created.kind === "unconfirmed") {
-    if (created.noCommand === true) {
-      await failProvisionedRegistration(
-        `Error: ${origin} did not accept the command that creates the agent. Agent '${agentId}' was not registered.`,
-        principal,
-        opts,
-      );
-    }
-    await failProvisionedRegistration(
-      `Error: the registration of agent '${agentId}' on ${origin} is unknown (${created.observed}), so it may have landed.`,
+  if (created.kind === "unconfirmed" && created.noCommand === true) {
+    return failProvisionedRegistration(
+      `Error: ${origin} did not accept the command that creates the agent. Agent '${agentId}' was not registered.`,
       principal,
       opts,
     );
   }
+  return failProvisionedRegistration(
+    `Error: the registration of agent '${agentId}' on ${origin} is unknown (${created.kind === "unconfirmed" ? created.observed : "unexpected effect"}), so it may have landed.`,
+    principal,
+    opts,
+  );
 }
 
 /**

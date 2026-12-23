@@ -59,9 +59,11 @@ flair init --target https://<cluster>.<org>.harperfabric.com \
 - `--remote` marks it a federation **hub** and creates the `flair_pair_initiator` role;
   without it, pairing later fails role-not-found.
 - `--agent-id <id>` registers that agent through the server's administrator command. It
-  needs `https` (or a loopback address) with one host for both endpoints, and a target
-  without a path. With an existing id, init goes on only when the stored key is the local
-  one; an unknown result prints the command that resumes.
+  needs `https`, or `http` on `127.0.0.1` or `localhost`, with one host for both
+  endpoints, and a target without a path. With an existing id, init goes on only when the
+  stored key is the local one. When the result is unknown, init prints a command that
+  resumes without provisioning again. If the instance already has other agents and this
+  one was not stored, that command stops and names `flair agent add`.
 - Before attempting to set `admin`'s password, init saves the chosen or generated
   password locally in a mode-`0600` file; `--flair-admin-pass` chooses your own. The
   final credential path is `~/.tps/secrets/flair-fabric-hdb`. Init attempts this save

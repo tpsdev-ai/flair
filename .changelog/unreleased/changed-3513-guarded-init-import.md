@@ -6,7 +6,7 @@
   `HTTPS_PROXY` or `ALL_PROXY`, in upper or lower case, has a value, even when
   `NO_PROXY` includes the target.
   Local init applies the same check to its `using-flair` skill requests and its
-  audit-log read. Fabric provisioning keeps its existing requests.
+  audit-log read.
   `flair import` refuses an empty or malformed `--url`, and an empty or malformed
   `--ops-target`, before it prepares a key, and says which form to use. Without
   `--ops-target` it checks a nonempty `FLAIR_OPS_TARGET` the same way.
