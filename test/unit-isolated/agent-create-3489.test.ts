@@ -203,6 +203,31 @@ describe("a row that appears at the commit", () => {
   });
 });
 
+describe("a row that was stored and deleted again before the commit", () => {
+  for (const store of ["agent", "also"] as const) {
+    test(`a deletion newer than this write under the ${store} id: neither row is written`, async () => {
+      restoreTransaction = installRowCreateTransaction((_record, rows) => {
+        if (rows === tables[store].rows) return { value: null, version: 3 };
+      });
+      expect(await call()).toEqual({
+        kind: "not_created",
+        reason: `a row was stored or deleted under '${store === "agent" ? AGENT.id : ALSO.id}' before the commit`,
+      });
+      expect(tables.agentRows.size + tables.alsoRows.size).toBe(0);
+      expect(agentWriteOutcomeUnknown(AGENT.id)).toBe(false);
+    });
+
+    test(`a deletion older than this write under the ${store} id does not stop the create`, async () => {
+      restoreTransaction = installRowCreateTransaction((_record, rows) => {
+        if (rows === tables[store].rows) return { value: null, version: 1 };
+      });
+      // The read before staging saw no row, and the deleted one is older.
+      expect(await call()).toEqual({ kind: "created" });
+      expect(tables.agentRows.size + tables.alsoRows.size).toBe(2);
+    });
+  }
+});
+
 describe("a commit that throws otherwise", () => {
   test("unknown, and the Agent id is fenced", async () => {
     restoreTransaction = installRowCreateTransaction((_record, rows) => {
@@ -214,8 +239,26 @@ describe("a commit that throws otherwise", () => {
   });
 });
 
-describe("the post-settlement read-backs", () => {
+describe("the post-settlement checks", () => {
   for (const store of ["agent", "also"] as const) {
+    test(`a ${store} write that Harper reports as skipped is unknown and fenced, even when the stored row is equal`, async () => {
+      restoreTransaction = installRowCreateTransaction();
+      const table = tables[store];
+      const create = table.create;
+      table.create = async (record: any, ctx: any) => {
+        const addWrite = ctx.transaction.addWrite;
+        ctx.transaction.addWrite = (operation: any) => {
+          const commit = operation.commit;
+          operation.commit = (...args: any[]) => { commit(...args); operation.skipped = true; };
+          return addWrite.call(ctx.transaction, operation);
+        };
+        try { return await create(record, ctx); } finally { ctx.transaction.addWrite = addWrite; }
+      };
+      expect(await call()).toEqual({ kind: "unknown" });
+      expect(tables.agentRows.size + tables.alsoRows.size).toBe(2);
+      expect(agentWriteOutcomeUnknown(AGENT.id)).toBe(true);
+    });
+
     test(`a differing ${store} read-back is unknown and fenced`, async () => {
       restoreTransaction = installRowCreateTransaction();
       const table = tables[store];
@@ -267,16 +310,26 @@ describe("the lock", () => {
   test("a store without a lock is not_created", async () => {
     restoreTransaction = installRowCreateTransaction();
     tables.agent.primaryStore = undefined;
-    const outcome = await call();
-    expect(outcome.kind).toBe("not_created");
+    expect(await call()).toEqual({ kind: "not_created", reason: "the Agent write lock answered unavailable" });
     expect(tables.agentRows.size + tables.alsoRows.size).toBe(0);
   });
 
   test("an id that is already fenced is not_created", async () => {
     restoreTransaction = installRowCreateTransaction();
     markAgentWriteOutcomeUnknown(AGENT.id);
-    const outcome = await call();
-    expect(outcome.kind).toBe("not_created");
+    expect(await call()).toEqual({ kind: "not_created", reason: "the Agent write lock answered outcome_unknown" });
     expect(tables.agentRows.size + tables.alsoRows.size).toBe(0);
   });
+
+  test("an id whose lock another writer holds is not_created", async () => {
+    restoreTransaction = installRowCreateTransaction();
+    const key = ["flair-agent-key-register", AGENT.id];
+    expect(tables.agent.primaryStore.tryLock(key)).toBe(true);
+    try {
+      expect(await call()).toEqual({ kind: "not_created", reason: "the Agent write lock answered busy" });
+    } finally {
+      tables.agent.primaryStore.unlock(key);
+    }
+    expect(tables.agentRows.size + tables.alsoRows.size).toBe(0);
+  }, 20_000);
 });

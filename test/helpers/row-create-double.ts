@@ -10,7 +10,8 @@
  * operation's `commit(2, <the entry stored now, or undefined>)`, which records
  * `stagedEntry = { value: record }`. Rows land only when no commit threw, so a
  * refused commit leaves both tables as they were. The hook runs before each
- * commit and may store a row or throw.
+ * commit: it may store a row, throw, or return the entry the commit is given,
+ * such as the one a deleted row leaves (`{ value: null, version }`).
  */
 
 export interface RowCreateStore {
@@ -62,7 +63,7 @@ export function rowCreateTable(rows: Map<string, any>): RowCreateTable {
 }
 
 /** Install the global transaction helper; returns its restore function. */
-export function installRowCreateTransaction(beforeCommit?: (record: any, rows: Map<string, any>) => void): () => void {
+export function installRowCreateTransaction(beforeCommit?: (record: any, rows: Map<string, any>) => { value: any; version: number } | void): () => void {
   const saved = (globalThis as any).transaction;
   (globalThis as any).transaction = async (ctx: any, fn: () => Promise<any>) => {
     const writes: any[] = [];
@@ -74,9 +75,9 @@ export function installRowCreateTransaction(beforeCommit?: (record: any, rows: M
     const result = await fn();
     const landed: any[] = [];
     for (const operation of writes) {
-      if (beforeCommit) beforeCommit(operation.record, operation.store.rows);
+      const given = beforeCommit?.(operation.record, operation.store.rows);
       const stored = operation.store.rows.has(operation.key) ? { value: operation.store.rows.get(operation.key) } : undefined;
-      operation.commit(2, stored);
+      operation.commit(2, given ?? stored);
       landed.push(operation);
     }
     for (const operation of landed) operation.store.rows.set(operation.key, operation.stagedEntry.value);

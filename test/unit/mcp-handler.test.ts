@@ -195,8 +195,8 @@ let credentialPatchError: Error | null = null;
 // Counters for the handler's principal lookups (Credential.search, Agent.get), so a refusal can prove it made neither.
 let credentialReads = 0;
 let agentReads = 0;
-/** Per-call search results; `null` searches the stored rows, as before. */
-let credentialSearchScript: any[][] | null = null;
+/** Per-call search results, an Error is thrown; `null` searches the stored rows, as before. */
+let credentialSearchScript: Array<any[] | Error> | null = null;
 /** Per-read values for Agent.get; `"fallthrough"` reads the stored row. */
 let agentGetScript: any[] | null = null;
 /** When set, the Agent table's create throws it. */
@@ -243,6 +243,7 @@ const databasesMock = {
         credentialReads++;
         if (credentialSearchError) throw credentialSearchError;
         const rows = credentialSearchScript ? (credentialSearchScript.shift() ?? []) : credentials;
+        if (rows instanceof Error) throw rows;
         for (const c of rows) if (credentialMatches(c, q)) yield c;
       },
       put: async (r: any) => { puts.push({ table: "Credential", record: r }); storeCredential(r.id, r, false); return r; },
@@ -266,6 +267,7 @@ const databasesMock = {
         if (agentGetError) throw agentGetError;
         if (agentGetScript && agentGetScript.length > 0) {
           const scripted = agentGetScript.shift();
+          if (scripted instanceof Error) throw scripted;
           if (scripted !== "fallthrough") return scripted;
         }
         return agents[id] ?? null;
@@ -2161,8 +2163,11 @@ describe("first use writes the principal and its credential together", () => {
       agents["agt_derived"] = { id: "agt_derived", status: "active" };
       const { body } = await callAs(sub);
       expect(body.error.code).toBe(-32001);
-      expect(body.error.message).toContain("is stored under the id Flair uses");
-      expect(body.error.message).toContain("`flair principal link`");
+      expect(body.error.message).toBe(
+        `forbidden: the Credential '${credId(sub)}' is stored under the id Flair uses for this token's subject, but it is ` +
+          "not an IdP credential for that subject, so no principal was created and nothing was written. An operator must " +
+          "map the subject with `flair principal link`, or remove that row.",
+      );
       expect(body.error.data).toBeUndefined();
       expect(puts).toEqual([]);
       expect(credentials).toEqual([stored]);
@@ -2197,6 +2202,21 @@ describe("first use: BUSY, UNCONFIRMED, and a deactivated new principal", () => 
     }
   }, 20_000);
 
+  it("a subject that is already mapped is served without its lock", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    credentials = [{ id: "cred_dave", principalId: "agt_dave", kind: "idp", idpSubject: "sub-dave", status: "active" }];
+    agents["agt_dave"] = { id: "agt_dave", status: "active" };
+    const key = ["flair-mcp-principal", "sub-dave"];
+    expect(credentialRowTable.primaryStore.tryLock(key)).toBe(true);
+    try {
+      const { body } = await callAs("sub-dave");
+      expect(body.error).toBeUndefined();
+      expect(lastCall!.ctx.request.tpsAgent).toBe("agt_dave");
+    } finally {
+      credentialRowTable.primaryStore.unlock(key);
+    }
+  }, 20_000);
+
   it("a create that was not made is UNCONFIRMED with its log line, and no tool ran", async () => {
     process.env.FLAIR_MCP_JIT_PROVISION = "1";
     agentCreateFailure = new Error("agent stage failed\nsecond line");
@@ -2208,11 +2228,30 @@ describe("first use: BUSY, UNCONFIRMED, and a deactivated new principal", () => 
       expect(body.error.data).toEqual({ retryable: true });
       expect(lastCall).toBeNull();
       expect(puts.filter((p) => p.op !== "patch")).toEqual([]);
-      expect(log.mock.calls.map((call) => String(call[0]))).toContain(
+      expect(log.mock.calls.map((call) => String(call[0]))).toEqual([
         "[flair] mcp first use: no principal was created (agent stage failed)",
-      );
+      ]);
     } finally {
       log.mockRestore();
+    }
+  });
+
+  it("a Credential store without a lock is UNCONFIRMED with its log line, and nothing is written", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    const store = databasesMock.flair.Credential.primaryStore;
+    (databasesMock.flair.Credential as any).primaryStore = {};
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { body } = await callAs(sub);
+      expect(body.error).toEqual({ code: -32000, message: UNCONFIRMED, data: { retryable: true } });
+      expect(lastCall).toBeNull();
+      expect(puts).toEqual([]);
+      expect(log.mock.calls.map((call) => String(call[0]))).toEqual([
+        "[flair] mcp first use: no principal was created (the Credential store has no lock)",
+      ]);
+    } finally {
+      log.mockRestore();
+      (databasesMock.flair.Credential as any).primaryStore = store;
     }
   });
 
@@ -2226,9 +2265,11 @@ describe("first use: BUSY, UNCONFIRMED, and a deactivated new principal", () => 
       expect(body.error.message).toBe(UNCONFIRMED);
       expect(body.error.data).toEqual({ retryable: true });
       expect(lastCall).toBeNull();
-      const lines = log.mock.calls.map((call) => String(call[0]));
-      expect(lines.some((line) => line.startsWith("[flair] mcp first use: could not confirm the new principal agt_mcp_"))).toBe(true);
-      expect(lines.some((line) => line.includes("`flair principal recheck -- agt_mcp_"))).toBe(true);
+      const id = puts.find((p) => p.table === "Agent")!.record.id;
+      expect(log.mock.calls.map((call) => String(call[0]))).toEqual([
+        `[flair] mcp first use: could not confirm the new principal ${id}. Its trust tier and key cannot be changed until ` +
+          `\`flair principal recheck -- ${id}\` is run against this instance, or the server restarts.`,
+      ]);
     } finally {
       log.mockRestore();
     }
@@ -2246,6 +2287,72 @@ describe("first use: BUSY, UNCONFIRMED, and a deactivated new principal", () => 
 });
 
 describe("retryable data is on the resolution family's -32000 answers only", () => {
+  const RETRYABLE = { retryable: true };
+  const failed = () => new Error("test read failure");
+  const callAs = async (subject: string, method = "tools/call") => {
+    const params = method === "tools/call" ? { name: "memory_search", arguments: { query: "hi" } } : {};
+    const res = await mcpHandler(post({ jsonrpc: "2.0", id: 704, method, params }, { sub: subject }));
+    return { res, error: (await parse(res)).error };
+  };
+  const mapped = () => {
+    credentials = [{ id: "cred_dave", principalId: "agt_dave", kind: "idp", idpSubject: "sub-dave", status: "active" }];
+    agents["agt_dave"] = { id: "agt_dave", status: "active" };
+  };
+
+  it("a failed read before the dispatch keeps HTTP 503 and retry-after, and carries it", async () => {
+    mapped();
+    credentialSearchScript = [failed()];
+    const { res, error } = await callAs("sub-dave");
+    expect(res.status).toBe(503);
+    expect(res.headers["retry-after"]).toBeDefined();
+    expect(error.code).toBe(-32000);
+    expect(error.data).toEqual(RETRYABLE);
+    expect(lastCall).toBeNull();
+  });
+
+  it("a failed credential read, a failed principal read and a failed read under the subject lock carry it", async () => {
+    mapped();
+    credentialSearchScript = [credentials, failed()];
+    const credentialRead = await callAs("sub-dave");
+    credentialSearchScript = null;
+    agentGetScript = ["fallthrough", failed()];
+    const principalRead = await callAs("sub-dave");
+    agentGetScript = null;
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    credentialSearchScript = [[], [], failed()];
+    const underTheLock = await callAs("sub-new");
+    for (const [answer, text] of [
+      [credentialRead, "the credential for this token's subject could not be read"],
+      [principalRead, "the status of principal 'agt_dave' could not be read"],
+      [underTheLock, "the credential for this token's subject could not be read"],
+    ] as const) {
+      expect(answer.res.status).toBe(200);
+      expect(answer.res.headers["retry-after"]).toBeUndefined();
+      expect(answer.error.code).toBe(-32000);
+      expect(answer.error.message).toContain(text);
+      expect(answer.error.data).toEqual(RETRYABLE);
+    }
+    expect(puts).toEqual([]);
+    expect(lastCall).toBeNull();
+  });
+
+  it("a failure the resolver has no text for carries it", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    const store = databasesMock.flair.Credential.primaryStore;
+    (databasesMock.flair.Credential as any).primaryStore = { tryLock: () => { throw failed(); }, unlock: () => {} };
+    try {
+      const { res, error } = await callAs("sub-new");
+      expect(res.status).toBe(200);
+      expect(error.code).toBe(-32000);
+      expect(error.message).toContain("the token subject could not be resolved to a principal");
+      expect(error.data).toEqual(RETRYABLE);
+      expect(puts).toEqual([]);
+      expect(lastCall).toBeNull();
+    } finally {
+      (databasesMock.flair.Credential as any).primaryStore = store;
+    }
+  });
+
   it("tool execution failed carries no data", async () => {
     const restore = __setHandlers({
       SemanticSearch: class extends HarperShapedBase { async post() { throw new Error("search backend down"); } },

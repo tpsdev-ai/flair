@@ -5,10 +5,10 @@
  *
  * A test-only module is added to a private copy of the built component. It
  * mounts the SHIPPED `mcpHandler` the way resources/mcp-oauth.ts does —
- * `server.http(…, {urlPath, runFirst: true})`, never a Resource method, whose
- * request transaction would keep the older view of the new principal — and
- * exports one Resource for reading rows, deleting a credential and running a
- * transaction that writes one and waits before it commits.
+ * `server.http(…, {urlPath, runFirst: true})`, where no request transaction is
+ * open — and exports one Resource for reading rows, deleting a credential,
+ * running a transaction that writes one and waits before it commits, and
+ * calling the handler inside that Resource's own request transaction (L7).
  *
  * Two Harper versions run via `FLAIR_TEST_HARPER_BIN_DIR` +
  * `FLAIR_TEST_EXPECT_HARPER_VERSION` (the `agent-write-serialization` lane).
@@ -82,6 +82,17 @@ export class McpFirstUse3489 extends Resource {
         if (held) await held;
       });
       return { written: true };
+    }
+    if (data.op === "insideRequestTransaction") {
+      // The first read opens the request transaction's view, before the write.
+      const before = (await Agent.get(String(data.id)))?.status ?? null;
+      if (data.fields) {
+        const ctx = {};
+        await transaction(ctx, async () => { await Agent.patch({ id: String(data.id), ...data.fields }, ctx); });
+      }
+      const older = (await Agent.get(String(data.id)))?.status ?? null;
+      const res = await mcpHandler({ method: "POST", mcp: data.mcp, body: JSON.stringify(data.body) });
+      return { before, older, answer: JSON.parse(res.body) };
     }
     if (data.op === "patch") {
       const ctx = {};
@@ -192,6 +203,14 @@ function clearPause(point: string): void {
   }
 }
 
+/** Poll the server's own output for one line; the answer alone does not say why a create stopped. */
+async function expectServerLog(line: string, ms = 5_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline && !main().getLog!().includes(line)) await new Promise((r) => setTimeout(r, 20));
+  expect(main().getLog!()).toContain(line);
+}
+const stoppedAtCommit = (id: string) => `[flair] mcp first use: no principal was created (a row was stored or deleted under '${id}' before the commit)`;
+
 const credId = (subject: string) => `cred_mcp_${createHash("sha256").update(subject).digest("hex")}`;
 const unique = (label: string) => `${label}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -272,6 +291,7 @@ describe("first-use principals on a real Harper", () => {
     const refused = await call;
     expect(refused.error.code).toBe(-32000);
     expect(refused.error.data).toEqual({ retryable: true });
+    await expectServerLog(stoppedAtCommit(id));
     expect((await op("agent", { id: staged.id })).row).toBeNull();
     const unchanged = (await op("credential", { id })).row;
     expect(unchanged.principalId).toBe(principalId);
@@ -303,6 +323,7 @@ describe("first-use principals on a real Harper", () => {
     const refused = await call;
     expect(refused.error.code).toBe(-32000);
     expect(refused.error.data).toEqual({ retryable: true });
+    await expectServerLog(stoppedAtCommit(id));
     const staged = JSON.parse(snapshot as string);
     expect((await op("agent", { id: staged.id })).row).toBeNull();
     expect((await op("credential", { id })).row.label).toBe("earlier writer");
@@ -311,6 +332,31 @@ describe("first-use principals on a real Harper", () => {
     expect(next.error).toBeUndefined();
     expect(next.result.structuredContent.agentId).toBe(principalId);
     clearPause("zz-earlier-credential-commit");
+    clearPause("agent-create-before-commit");
+  }, 60_000);
+
+  test("L2 a Credential stored and deleted again before the commit stops the create", async () => {
+    const sub = unique("l2-gone");
+    const id = credId(sub);
+    arm("agent-create-before-commit");
+    const call = rpc(sub, { jsonrpc: "2.0", id: 25, method: "tools/call", params: { name: "bootstrap", arguments: {} } });
+    const snapshot = await waitPaused("agent-create-before-commit");
+    expect(snapshot, "the call staged its rows").not.toBeNull();
+    const staged = JSON.parse(snapshot as string);
+    await op("putCredential", { record: { id, principalId: "agt_l2_gone", kind: "idp", idpSubject: sub, status: "active", idpProvider: "mcp-oauth", createdAt: new Date().toISOString() } });
+    await op("deleteCredential", { id });
+    release("agent-create-before-commit");
+    const refused = await call;
+    expect(refused.error.code).toBe(-32000);
+    expect(refused.error.data).toEqual({ retryable: true });
+    await expectServerLog(stoppedAtCommit(id));
+    expect((await op("agent", { id: staged.id })).row).toBeNull();
+    expect((await op("credential", { id })).row).toBeNull();
+    expect((await op("fence", { id: staged.id })).fenced).toBe(false);
+
+    const next = await rpc(sub, { jsonrpc: "2.0", id: 26, method: "tools/call", params: { name: "bootstrap", arguments: {} } });
+    expect(next.error).toBeUndefined();
+    expect((await op("credential", { id })).row.principalId).toBe(next.result.structuredContent.agentId);
     clearPause("agent-create-before-commit");
   }, 60_000);
 
@@ -328,6 +374,7 @@ describe("first-use principals on a real Harper", () => {
     const refused = await call;
     expect(refused.error.code).toBe(-32000);
     expect(refused.error.data).toEqual({ retryable: true });
+    await expectServerLog(stoppedAtCommit(staged.id));
     expect((await op("agent", { id: staged.id })).row.publicKey).toBe("mcp-oauth:appeared");
     expect((await op("credentials", { subject: sub })).rows).toHaveLength(0);
     clearPause("agent-create-before-commit");
@@ -386,5 +433,20 @@ describe("first-use principals on a real Harper", () => {
     expect(body.error).toBeUndefined();
     expect(body.result.isError).toBe(false);
     expect(Array.isArray(body.result.structuredContent.entries)).toBe(true);
+  }, 60_000);
+
+  test("L7 inside an open request transaction the principal is read as it is stored now", async () => {
+    const sub = unique("l7");
+    const body = { jsonrpc: "2.0", id: 71, method: "tools/call", params: { name: "bootstrap", arguments: {} } };
+    const mcp = { sub, scope: SCOPE };
+    const first = await op("insideRequestTransaction", { id: "agt_l7_absent", mcp, body });
+    expect(first.answer.error).toBeUndefined();
+    const id = first.answer.result.structuredContent.agentId;
+    expect(id).toStartWith("agt_mcp_l7_");
+
+    const second = await op("insideRequestTransaction", { id, fields: { status: "deactivated" }, mcp, body });
+    expect([second.before, second.older], "that transaction still reads the older row").toEqual(["active", "active"]);
+    expect(second.answer.error.code).toBe(-32001);
+    expect(second.answer.error.message).toContain(`principal '${id}' is deactivated`);
   }, 60_000);
 });

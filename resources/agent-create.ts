@@ -38,14 +38,14 @@ export type AgentCreateOutcome =
   | { kind: "unknown" };
 
 /**
- * The guard's error: a row was stored under this id by the time the staged
- * create committed. Harper checks a create for "already exists" when it is
- * staged; this is the same answer at the commit, raised by this module so a
- * caller can tell it from a failure before the commit.
+ * The guard's error: by the time the staged create committed, a row was stored
+ * under this id, or one was stored and deleted again. Harper checks a create for
+ * "already exists" when it is staged; this is the answer at the commit, raised by
+ * this module so a caller can tell it from any other failure.
  */
 export class AgentRowStagedError extends Error {
   constructor(id: string) {
-    super(`a row already exists under '${id}' at commit`);
+    super(`a row was stored or deleted under '${id}' before the commit`);
     this.name = "AgentRowStagedError";
   }
 }
@@ -75,9 +75,9 @@ export async function createAgentWithRow(agent: CreateTableRow, also: CreateTabl
 
           for (const [table, record] of pairs) await table.create(record, c);
 
-          // One staged entry per store, under exactly this id. The checks are
-          // separate so a write to a third table (or a second one to either)
-          // cannot pass unexamined.
+          // One staged entry per store, under exactly this id. Each store is
+          // checked on its own, so a missing, second or misplaced entry in
+          // either one refuses the pair.
           for (const [table, record] of pairs) {
             const entries = journal!.entries.filter((entry: any) => entry?.operation?.store === table.primaryStore);
             if (entries.length !== 1 || typeof entries[0].operation.key !== "string" || entries[0].operation.key !== record.id) {
@@ -88,13 +88,16 @@ export async function createAgentWithRow(agent: CreateTableRow, also: CreateTabl
           }
 
           // A row stored under either id between staging and the commit is
-          // refused here, before Harper applies it. The second argument is the
-          // entry stored at that moment; absent means nothing is stored.
+          // refused here, before Harper applies this pair. The arguments are this
+          // write's version and the entry stored at that moment. A deleted row
+          // leaves an entry with no value: Harper drops a write older than that
+          // deletion without an error, and the other row would land alone.
           for (const entry of stagedEntries) {
             const operation = entry.operation;
             const commit = operation.commit;
             operation.commit = (...args: any[]) => {
-              if (args[1]?.value != null) throw new AgentRowStagedError(String(operation.key));
+              const stored = args[1];
+              if (stored?.value != null || stored?.version >= args[0]) throw new AgentRowStagedError(String(operation.key));
               return commit.apply(operation, args);
             };
           }
@@ -112,8 +115,8 @@ export async function createAgentWithRow(agent: CreateTableRow, also: CreateTabl
     if (outcome.kind !== "done") return { kind: "not_created", reason: `the Agent write lock answered ${outcome.kind}` };
     if (outcome.value.kind === "occupied") return { kind: "occupied", stored: outcome.value.stored };
   } catch (err) {
-    // The guard proves the commit was refused before it applied: nothing was
-    // written, and no fence is set.
+    // The guard refused the commit before it applied: nothing was written, and
+    // no fence is set.
     if (err instanceof AgentRowStagedError) return { kind: "not_created", reason: err.message };
     if (!commitMayHaveBegun) return { kind: "not_created", reason: reasonLine(err) };
     markAgentWriteOutcomeUnknown(id);

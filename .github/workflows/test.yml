@@ -1260,10 +1260,12 @@ jobs:
             "L1 two concurrent first calls create one principal" \
             "L2 a Credential stored under the derived id before the commit stops the create" \
             "L2 a writer that started before the call and commits first stops the create" \
+            "L2 a Credential stored and deleted again before the commit stops the create" \
             "L3 an Agent stored under the new id before the commit stops the create" \
             "L4 after its Credential row is deleted, the next call creates a new principal" \
             "L5 an unconfirmed create is refused, and the next call works as that principal" \
-            "L6 the first call of a new principal can read the team directory"
+            "L6 the first call of a new principal can read the team directory" \
+            "L7 inside an open request transaction the principal is read as it is stored now"
           if [ "$lock_status" -ne 0 ]; then exit "$lock_status"; fi
           if [ "$creation_status" -ne 0 ]; then exit "$creation_status"; fi
           exit "$first_use_status"

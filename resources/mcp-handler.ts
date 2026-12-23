@@ -312,10 +312,10 @@ function quarantineRefusal(): any {
  *
  * `allowJitProvision` (default true) is false for a read-only caller such as
  * `tools/list`: a subject with no matching credential resolves to null instead
- * of creating a principal. A first call that does provision and cannot confirm
- * the new pair is refused with a -32000 `unavailable` answer the caller may
+ * of creating a principal. A first call whose pair was not created or could not
+ * be confirmed is refused with a -32000 `unavailable` answer the caller may
  * retry, as is one whose subject lock another request held or one whose store
- * has no lock. Failures now throw these refusals instead of resolving to null.
+ * has no lock. A failure throws one of these refusals; it never resolves to null.
  *
  * When a Credential maps the sub, the mapped principal must exist and be
  * active — the rule the Ed25519 path applies (resources/agent-auth.ts,
@@ -427,23 +427,13 @@ async function resolveMapping(sub: string, clientId?: string, allowJitProvision 
   // 3. ONE path to the tool: the mapped credential and one just provisioned
   //    are treated alike, so a new principal's stored row is read and must be
   //    active before its first tool runs.
-  const credential = mapped ?? (await jitProvisionPrincipal(sub)).credential;
+  const credential = mapped ?? (await jitProvisionPrincipal(sub));
   const principalId = credentialPrincipalId(credential)!;
   const principal = await requireActivePrincipal(principalId, sub);
   const resolved: ResolvedAgent = { agentId: principalId, isAdmin: agentRecordIsAdmin(principal) };
   if (clientId) resolved.clientId = clientId;
   return { agent: resolved, credential };
 }
-
-/**
- * JIT-provision a Principal (Agent record) + an IdP Credential from a verified
- * token subject. Mirrors XAA.resolveOrCreatePrincipal's provisioning shape (the
- * `Credential.kind:"idp"` + `idpSubject` surface) but keyed on the MCP token sub.
- * The created agent is non-admin, `kind:"agent"`, unverified trust tier.
- * Returns the principal id and the credential to use, which is created without
- * `lastUsedAt`. Two rows land together or not at all (resources/agent-create.ts);
- * a create that cannot be confirmed is refused with a retryable -32000.
- */
 
 /** The subject lock's namespace; the key is the subject alone. */
 const MCP_PRINCIPAL_LOCK_NAMESPACE = "flair-mcp-principal";
@@ -485,7 +475,17 @@ function credentialMismatch(id: any): PrincipalRefusedError {
   );
 }
 
-async function jitProvisionPrincipal(sub: string): Promise<{ principalId: string; credential: any }> {
+/**
+ * JIT-provision a Principal (Agent record) + an IdP Credential from a verified
+ * token subject. Mirrors XAA.resolveOrCreatePrincipal's provisioning shape (the
+ * `Credential.kind:"idp"` + `idpSubject` surface) but keyed on the MCP token sub.
+ * The created agent is non-admin, `kind:"agent"`, unverified trust tier.
+ * Returns the credential to use: the new one, which is created without
+ * `lastUsedAt`, or one that a parallel first call stored. The two rows land
+ * together or not at all (resources/agent-create.ts); a create that was not made
+ * or cannot be confirmed is refused with a retryable -32000.
+ */
+async function jitProvisionPrincipal(sub: string): Promise<any> {
   const store = (databases as any).flair?.Credential?.primaryStore;
   const held = await withKeyLock(
     store,
@@ -494,7 +494,7 @@ async function jitProvisionPrincipal(sub: string): Promise<{ principalId: string
       // Scan again under the lock: a parallel first call may have written the
       // mapping while this one waited.
       const { mapped, refused } = await scanSubjectCredentials(sub);
-      if (mapped) return { principalId: credentialPrincipalId(mapped)!, credential: mapped };
+      if (mapped) return mapped;
       if (refused) throw subjectRefusal(refused);
       const scanned = txnPausePoint("mcp-principal-scanned");
       if (scanned) await scanned;
@@ -539,12 +539,12 @@ async function jitProvisionPrincipal(sub: string): Promise<{ principalId: string
         { table: (databases as any).flair.Agent, record: principalRow },
         { table: (databases as any).flair.Credential, record: credential },
       );
-      if (outcome.kind === "created") return { principalId, credential };
+      if (outcome.kind === "created") return credential;
       if (outcome.kind === "occupied") {
         const row = outcome.stored;
         if (row?.kind !== "idp" || row?.idpSubject !== sub) throw credentialMismatch(row?.id ?? credential.id);
         if (!credentialMapsPrincipal(row)) throw subjectRefusal(row);
-        return { principalId: credentialPrincipalId(row)!, credential: row };
+        return row;
       }
       if (outcome.kind === "not_created") {
         logFirstUseNotCreated(outcome.reason);
