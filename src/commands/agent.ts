@@ -1124,11 +1124,24 @@ export function register(program: Command): void {
       // The proven local pair, as the target of the administrator command.
       const mutationTarget = { httpUrl: instance.baseUrl, opsUrl: instance.opsUrl, adminUser, adminPass };
 
-      // The display name, for the prompt and the --force line only: the
-      // existence check is the preparation below.
-      const agentRes = await opsPost({ operation: "search_by_value", database: "flair", table: "Agent", search_attribute: "id", search_value: id, get_attributes: ["id", "name"] });
+      // The display name, for the prompt and the --force line, and the creation
+      // time, for the failure texts: the existence check is the preparation below.
+      const agentRes = await opsPost({ operation: "search_by_value", database: "flair", table: "Agent", search_attribute: "id", search_value: id, get_attributes: ["id", "name", "createdAt"] });
       const agentData = agentRes.ok ? await agentRes.json().catch(() => null) : null;
       const agentName = agentData?.[0]?.name ?? id;
+      const createdAt: unknown = agentData?.[0]?.createdAt;
+
+      // A failed run can end after someone else removed the id and added it again,
+      // and the next run removes whatever agent has the id. The creation time tells
+      // the two apart: PUT, PATCH and a key rotation keep it. The public key does
+      // not: `flair agent add` uses a kept key file again.
+      const instanceEnv = `FLAIR_URL=${instance.baseUrl}/ FLAIR_OPS_TARGET=${instance.opsUrl}`;
+      const instanceCredentials = `set FLAIR_ADMIN_USER to '${adminUser}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN`;
+      const lookThenRun =
+        `Look at the row before you run this command again: \`${instanceEnv} flair agent show -- ${isValidAgentId(id) ? id : quotePosixPath(id)}\` (${instanceCredentials}). ` +
+        (typeof createdAt === "string" && /^[\d:.TZ+-]+$/.test(createdAt)
+          ? `This run read the agent created at ${createdAt}. If the row shows another time, stop: it can be a new agent, and the next run would remove it. `
+          : "If the id was added again since, stop: the next run would remove that new agent. ");
 
       // Prepare BEFORE the prompt: the server's own read decides whether the row
       // exists and answers the version a removal must carry. An older server
@@ -1355,7 +1368,7 @@ export function register(program: Command): void {
               : confirmed.kind === "upgrade_required"
                 ? "the server did not accept the preparation"
                 : "the request was not sent";
-        console.error(`Error: the agent row for '${id}' could not be confirmed again before the first deletion (${detail}); nothing was deleted. Run the command again.`);
+        console.error(`Error: the agent row for '${id}' could not be confirmed again before the first deletion (${detail}); nothing was deleted. ${lookThenRun}`.trimEnd());
         process.exitCode = 1;
         return;
       }
@@ -1442,15 +1455,14 @@ export function register(program: Command): void {
         // `rem light` has no option for the operations endpoint or the administrator, and it
         // sends an administrator password from the environment only when it can prove the
         // instance's two ports. Otherwise a FLAIR_AGENT_ID signs before its --agent.
-        const target = `FLAIR_URL=${instance.baseUrl}/ FLAIR_OPS_TARGET=${instance.opsUrl}`;
         const cleanup = isValidAgentId(id)
-          ? `\`${target} flair rem light --agent ${id}\``
-          : `a fleet-wide \`${target} flair rem light\`, with FLAIR_AGENT_ID unset (the id is outside the agent-ID rule; ` +
+          ? `\`${instanceEnv} flair rem light --agent ${id}\``
+          : `a fleet-wide \`${instanceEnv} flair rem light\`, with FLAIR_AGENT_ID unset (the id is outside the agent-ID rule; ` +
             "that run also expires and archives other agents' eligible rows)";
         console.error(
           `Error: ${leftoverPointers.length} memory pointer row(s) for '${id}' point to a Memory that is no longer stored: ${leftoverPointers.join(", ")}. ` +
             `${MemoriesGone}The Soul rescan found no rows left, ${agentRowState}, and its key files were kept. ` +
-            `Clean them on ${instance.baseUrl} with ${cleanup}; for that run, set FLAIR_ADMIN_USER to '${adminUser}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN. ` +
+            `Clean them on ${instance.baseUrl} with ${cleanup}; for that run, ${instanceCredentials}. ` +
             "Then run this command again.",
         );
         process.exitCode = 1;
@@ -1471,11 +1483,11 @@ export function register(program: Command): void {
         if (removal.kind === "unconfirmed") {
           detail = `its answer was not a confirmed deletion (${removal.observed})`;
           const hint = { remote: false, target: new URL(instance.opsUrl).port || "80" };
-          next = "Inspect the row. " +
+          next = lookThenRun +
             (isValidAgentId(id)
-              ? `If it is stored, recheck on the same worker: ${recheckCommandFor(id, hint, adminUser)}, then run this command again. `
-              : "If it is stored, run this command again (the id is outside the agent-ID rule, so recheck cannot take it). ") +
-            "If it is gone, delete the key files yourself if the agent must not return; an id left fenced needs a worker restart before it can be added again.";
+              ? `If it is still the same agent, recheck on the same worker first: ${recheckCommandFor(id, hint, adminUser)}. `
+              : "Recheck cannot take this id (it is outside the agent-ID rule). ") +
+            "If the row is gone, delete the key files yourself if the agent must not return; an id left fenced needs a worker restart before it can be added again.";
         } else if (removal.kind === "refused" && removal.status === 404 && removal.code === "agent_not_found") {
           detail = `the server found no Agent row (HTTP 404 ${removal.code})`;
           state = "Its key files were kept. ";
@@ -1486,7 +1498,7 @@ export function register(program: Command): void {
           detail = removal.kind === "refused"
             ? `the server refused it (HTTP ${removal.status} ${removal.code}), so this request did not delete the row`
             : `the request was not sent${removal.remedy === undefined ? "" : ` (${removal.remedy})`}`;
-          next = "Run this command again.";
+          next = lookThenRun.trimEnd();
         }
         console.error(`Error: removing the Agent row for '${id}' failed: ${detail}. ${dependents}${state}${next}`);
         process.exitCode = 1;
