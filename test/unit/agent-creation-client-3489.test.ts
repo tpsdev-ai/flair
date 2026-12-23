@@ -412,6 +412,7 @@ describe("flair agent rotate-key over the administrator command", () => {
   async function runRotate(
     ports = ["--ops-port", OPS_PORT, "--port", HTTP_PORT],
     writtenKeysDir = keysDir,
+    adminUser = "admin",
   ): Promise<{ code: number; stdout: string; stderr: string }> {
     const stdout: string[] = [];
     const stderr: string[] = [];
@@ -436,7 +437,7 @@ describe("flair agent rotate-key over the administrator command", () => {
         "agent", "rotate-key", ID,
         ...ports,
         "--admin-pass", "throwaway-admin-pass-not-a-secret",
-        "--admin-user", "admin",
+        "--admin-user", adminUser,
         "--keys-dir", writtenKeysDir,
       ], { from: "user" });
     } catch (err: unknown) {
@@ -530,10 +531,10 @@ describe("flair agent rotate-key over the administrator command", () => {
   /**
    * With a current key, a refusal, an unconfirmed answer, a stopped send or a
    * failed read-back after staging exits 1, reports no success and keeps, and names, the current key, its backup and the
-   * staged key. When Flair may hold the new public key it prints that key to compare; otherwise the one remedy is to
-   * delete the staged file. Returns the staged path.
+   * staged key. When Flair may hold the new public key it prints that key to compare, and lets the staged file go only
+   * after a later rotation; otherwise the one remedy is to delete the staged file. Returns the staged path.
    */
-  function expectKept(result: { code: number; stdout: string; stderr: string }, seed: Buffer, mayHold: boolean): string {
+  function expectKept(result: { code: number; stdout: string; stderr: string }, seed: Buffer, mayHold: boolean, adminUser = "admin"): string {
     expect(result.code).toBe(1);
     expect(result.stdout).not.toContain("Public key updated");
     expect(result.stdout).not.toContain("Key rotation complete");
@@ -544,9 +545,16 @@ describe("flair agent rotate-key over the administrator command", () => {
     const staged = stagedFiles();
     expect(staged, "exactly one staged key").toHaveLength(1);
     for (const path of [staged[0], currentPath(), saved[0]]) expect(result.stderr).toContain(path);
-    const compare = `FLAIR_URL=http://127.0.0.1:${HTTP_PORT}/ flair agent show -- ${ID}. If it is ${stagedPublicKey(staged[0])}, move the new private key into place: mv -- `;
+    const compare =
+      `While no other rotation of '${ID}' runs, read the stored public key from the server this rotation used: ` +
+      `FLAIR_URL=http://127.0.0.1:${HTTP_PORT}/ FLAIR_OPS_TARGET=http://127.0.0.1:${OPS_PORT}/ flair agent show -- ${ID}. ` +
+      `For that command, set FLAIR_ADMIN_USER to '${adminUser}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN. ` +
+      `If it is ${stagedPublicKey(staged[0])}, move the new private key into place: mv -- `;
+    const later = "keep the staged file and rotate again: an unconfirmed rotation can still take effect until a later one has completed. Then delete the staged file: rm -- ";
     const discard = "Flair did not take the new public key, so delete the staged file: rm -- ";
     expect(result.stderr).toContain(mayHold ? compare : discard);
+    if (mayHold) expect(result.stderr).toContain(later);
+    else expect(result.stderr).not.toContain("rotate again");
     expect(result.stderr).not.toContain(mayHold ? "did not take" : "mv -- ");
     return staged[0];
   }
@@ -594,6 +602,14 @@ describe("flair agent rotate-key over the administrator command", () => {
       expect(sent).toEqual([prepareRequest, rotateRequest(staged)]);
     });
   }
+
+  test("the check command names the administrator this rotation used, and never the password", async () => {
+    server({ prepare: prepared, rotate: () => json(503, { error: "write_outcome_unknown" }) });
+    const seed = readFileSync(currentPath());
+    const result = await runRotate(undefined, undefined, "ops-admin");
+    expectKept(result, seed, true, "ops-admin");
+    expect(result.stdout + result.stderr).not.toContain("throwaway-admin-pass-not-a-secret");
+  });
 
   test("a throw before staging reports that no update was sent, and a throw after the rename names the replaced key", async () => {
     const { sent } = server({ prepare: prepared });
