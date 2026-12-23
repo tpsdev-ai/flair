@@ -1209,17 +1209,28 @@ jobs:
           FLAIR_TEST_EXPECT_HARPER_VERSION: ${{ matrix.harper }}
         run: |
           node scripts/ci/check-agent-write-lane.mjs env "${{ matrix.harper }}" "$RUNNER_TEMP/harper-${{ matrix.harper }}"
+          first_use_report="$RUNNER_TEMP/mcp-first-use-principal-${{ matrix.harper }}.xml"
           lock_report="$RUNNER_TEMP/agent-write-lock-${{ matrix.harper }}.xml"
           creation_report="$RUNNER_TEMP/agent-admin-creation-${{ matrix.harper }}.xml"
-          first_use_report="$RUNNER_TEMP/mcp-first-use-principal-${{ matrix.harper }}.xml"
           set +e
+          bun test --reporter=junit --reporter-outfile="$first_use_report" test/integration/mcp-first-use-principal-3489.test.ts
+          first_use_status=$?
           bun test --reporter=junit --reporter-outfile="$lock_report" test/integration/agent-write-lock-3489.test.ts
           lock_status=$?
           bun test --reporter=junit --reporter-outfile="$creation_report" test/integration/agent-admin-creation-3489.test.ts
           creation_status=$?
-          bun test --reporter=junit --reporter-outfile="$first_use_report" test/integration/mcp-first-use-principal-3489.test.ts
-          first_use_status=$?
           set -e
+          node scripts/ci/check-agent-write-lane.mjs report "$first_use_report" \
+            "L1 two concurrent first calls create one principal" \
+            "L2 a Credential stored under the derived id before the commit stops the create" \
+            "L2 a writer that started before the call and commits first stops the create" \
+            "L2 a Credential stored and deleted again before the commit stops the create" \
+            "L3 an Agent stored under the new id before the commit stops the create" \
+            "L4 after its Credential row is deleted, the next call creates a new principal" \
+            "L5 an unconfirmed create is refused, and the next call works as that principal" \
+            "L6 the first call of a new principal can read the team directory" \
+            "L7 inside an open request transaction the principal is read as it is stored now"
+          if [ "$first_use_status" -ne 0 ]; then exit "$first_use_status"; fi
           node scripts/ci/check-agent-write-lane.mjs report "$lock_report" \
             "two calls on the same id exclude each other" \
             "two different ids do not exclude each other" \
@@ -1257,19 +1268,8 @@ jobs:
             "import creates an agent on a populated instance" \
             "remote init refuses a populated roster before creating the key or Agent" \
             "remote init and import report unsupported prepare before creating a key"
-          node scripts/ci/check-agent-write-lane.mjs report "$first_use_report" \
-            "L1 two concurrent first calls create one principal" \
-            "L2 a Credential stored under the derived id before the commit stops the create" \
-            "L2 a writer that started before the call and commits first stops the create" \
-            "L2 a Credential stored and deleted again before the commit stops the create" \
-            "L3 an Agent stored under the new id before the commit stops the create" \
-            "L4 after its Credential row is deleted, the next call creates a new principal" \
-            "L5 an unconfirmed create is refused, and the next call works as that principal" \
-            "L6 the first call of a new principal can read the team directory" \
-            "L7 inside an open request transaction the principal is read as it is stored now"
           if [ "$lock_status" -ne 0 ]; then exit "$lock_status"; fi
-          if [ "$creation_status" -ne 0 ]; then exit "$creation_status"; fi
-          exit "$first_use_status"
+          exit "$creation_status"
 
   test-integration-heavy:
     name: Integration Tests (heavy)

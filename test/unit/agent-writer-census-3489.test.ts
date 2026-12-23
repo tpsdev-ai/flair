@@ -191,6 +191,12 @@ const DECLARED: DeclaredRow[] = [
   { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "pending-slice-2", detection: "declared-not-detected" },
 ];
 
+/** The (file, kind) keys slice 2c-iii converts. */
+const CONVERTED_SLICE_2C_III = [
+  "resources/mcp-handler.ts\u0000raw",
+  "resources/agent-create.ts\u0000agent-table-create",
+];
+
 /** The (file, kind) keys slice 2a converts, plus its named compatibility exception (disable's operations fallback). */
 const CONVERTED_SLICE_2A = [
   "src/commands/principal.ts\u0000ops-update",
@@ -216,12 +222,6 @@ const CONVERTED_SLICE_2B_II = [
   "resources/AgentAdminMutation.ts\u0000agent-table-delete",
 ];
 
-/** The (file, kind) keys slice 2c-iii converts. */
-const CONVERTED_SLICE_2C_III = [
-  "resources/mcp-handler.ts\u0000raw",
-  "resources/agent-create.ts\u0000agent-table-create",
-];
-
 /** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
 const PENDING_2A_CLI: string[] = [];
 
@@ -229,6 +229,9 @@ const PENDING_2A_CLI: string[] = [];
 function censusClassificationProblems(table: Row[]): string[] {
   const problems: string[] = [];
   const keyed = (status: string) => table.filter((row) => row.status === status).map((row) => `${row.file}\u0000${row.kind}`).sort();
+  if (JSON.stringify(keyed("converted-slice-2c-iii")) !== JSON.stringify([...CONVERTED_SLICE_2C_III].sort())) {
+    problems.push(`converted 2c-iii set is ${JSON.stringify(keyed("converted-slice-2c-iii"))}`);
+  }
   if (JSON.stringify(keyed("converted-slice-2a")) !== JSON.stringify([...CONVERTED_SLICE_2A].sort())) {
     problems.push(`converted set is ${JSON.stringify(keyed("converted-slice-2a"))}`);
   }
@@ -240,9 +243,6 @@ function censusClassificationProblems(table: Row[]): string[] {
   }
   if (JSON.stringify(keyed("converted-slice-2b-ii")) !== JSON.stringify([...CONVERTED_SLICE_2B_II].sort())) {
     problems.push(`converted 2b-ii set is ${JSON.stringify(keyed("converted-slice-2b-ii"))}`);
-  }
-  if (JSON.stringify(keyed("converted-slice-2c-iii")) !== JSON.stringify([...CONVERTED_SLICE_2C_III].sort())) {
-    problems.push(`converted 2c-iii set is ${JSON.stringify(keyed("converted-slice-2c-iii"))}`);
   }
   return problems;
 }
@@ -263,7 +263,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i|converted-slice-2b-ii|converted-slice-2c-iii)$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-(2a|2b-i|2b-ii|2c-i|2c-ii|2c-iii|3))$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);
