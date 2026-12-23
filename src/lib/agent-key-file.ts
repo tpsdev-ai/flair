@@ -11,9 +11,12 @@
  *     prefix below `/` of the caller's path before the keys directory is
  *     checked as written, one lstat per prefix, stopping at the first missing
  *     one; after the missing directories are created the whole written path is
- *     checked again, never following a link explicitly and never normalizing
- *     `..`, so
- *     the kernel follows earlier links when it resolves a longer prefix. A
+ *     checked again, never normalizing `..`, so
+ *     the kernel follows earlier links when it resolves a longer prefix. The
+ *     same path is then walked component by component, following links, so
+ *     every directory and link the system passes on the way is checked,
+ *     including the hops inside a link's target; a component missing inside a
+ *     link's target is refused. A
  *     symlink component must be owned by the current user or
  *     root; a directory component must be owned by the current user or root
  *     and must not be group- or world-writable unless it carries the sticky
@@ -70,6 +73,7 @@ import {
 } from "node:fs";
 import type { Stats } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
+import { walkPathComponents } from "./path-walk.js";
 import { defaultKeysDir } from "./key-dir.js";
 
 /** A refusal is operator-facing: the caller prints the message and exits 1. */
@@ -368,9 +372,70 @@ function assertKeysDirNotSymlink(keysDir: string): void {
 }
 
 /**
+ * Walk the whole path to the keys directory, following links, and check every
+ * link and directory the system passes on the way, including the hops inside a
+ * link's target. The keys directory component itself is left to
+ * checkAgentKeysDir (it must be a real directory, and an owned one with group
+ * or world bits is tightened there). A missing component outside a link's
+ * target passes: the caller creates it and checks the path again. A missing
+ * component inside a link's target is refused, as for the manifest directory.
+ */
+function checkKeysPathWalk(keysDir: string, uid: number): void {
+  const home = flairHomeDir();
+  for (const step of walkPathComponents(keysDir)) {
+    if (step.kind === "directory") {
+      if (step.path === sep) checkAncestorOrTighten(keysDir, step.path, lstatSync(step.path), uid, home);
+      continue;
+    }
+    if (step.kind === "missing") {
+      if (!step.inLinkTarget) return;
+      throw new AgentKeyFileRefusal(
+        `keys directory ${keysDir}: symlink ${step.link} leads to ${step.path}, which does not exist; ` +
+          "create that directory or correct the link, then retry",
+      );
+    }
+    if (step.kind === "too-many-links") {
+      throw new AgentKeyFileRefusal(
+        `keys directory ${keysDir} passes more than ${step.limit} symlinks; correct the link ${step.path}, then retry`,
+      );
+    }
+    if (step.kind === "link") {
+      const owner = componentOwner(step.path, step.st);
+      if (owner !== 0 && owner !== uid) {
+        throw new AgentKeyFileRefusal(
+          `keys directory ${keysDir} has symbolic-link component ${step.path} owned by uid ${owner}, ` +
+            `which is neither root nor the current user. Replace that link with a directory owned by root or the current user, then retry`,
+        );
+      }
+      continue;
+    }
+    if (step.kind === "entry") {
+      if (step.final || !step.st.isDirectory()) continue;
+      const owner = componentOwner(step.path, step.st);
+      if (owner !== 0 && owner !== uid) {
+        throw unsafeAncestorRefusal(keysDir, step.path, step.st, owner);
+      }
+      const otherWritable = (step.st.mode & 0o022) !== 0;
+      const sticky = (step.st.mode & 0o1000) !== 0;
+      // As written, an owned ancestor at or below flair's home is tightened by
+      // the resolved-path check; a hop inside a link's target is allowed only
+      // when it is at or below the real flair home, and is tightened there too.
+      const allowed =
+        owner === uid &&
+        (step.inLinkTarget ? home !== undefined && isInside(step.path, home) : insideWrittenFlairHome(step.path));
+      if (otherWritable && !sticky && !allowed) {
+        throw unsafeAncestorRefusal(keysDir, step.path, step.st, owner);
+      }
+    }
+  }
+}
+
+/**
  * Step 1: check each prefix of the caller's path as written, before any
  * directory is created or any mode changed. The keys directory component must
  * not be a symlink, including when the caller wrote it with a trailing slash.
+ * Then check the same path component by component, following links, so the
+ * hops inside a link's target are checked as well.
  */
 function checkWrittenKeysPath(keysDir: string, uid: number): void {
   for (const prefix of writtenPrefixesBeforeLast(keysDir)) {
@@ -378,7 +443,7 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
     try {
       st = lstatSync(prefix);
     } catch (error) {
-      if (errnoCode(error) === "ENOENT") return;
+      if (errnoCode(error) === "ENOENT") break;
       throw error;
     }
     if (st.isSymbolicLink()) {
@@ -409,6 +474,7 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
     }
   }
   assertKeysDirNotSymlink(keysDir);
+  checkKeysPathWalk(keysDir, uid);
 }
 
 /**

@@ -28,8 +28,10 @@ import {
   fsyncSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -48,6 +50,8 @@ import {
   AgentKeyFileRefusal,
   createAgentKeyFile,
   ensureAgentKeysDir,
+  readAgentKeyForReuse,
+  readAgentKeyForRotation,
   readExistingAgentKey,
   readOrCreateAgentKey,
   setAgentKeyFileTestHooks,
@@ -844,10 +848,9 @@ test.skipIf(process.platform === "win32")("a symlinked flair home tightens no an
   }
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
   expect((caught as Error).message).toContain(`has ancestor ${realpathSync(child)} owned by uid`);
-  // The written path reaches the target only through `.flair`, so the keys
-  // directory is created before the resolved-ancestor check refuses; no key
-  // is written.
-  expect(readdirSync(join(child, "keys"))).toEqual([]);
+  // The walk reaches the target only through `.flair`, so the keys directory
+  // is refused before it is created; no key is written.
+  expect(existsSync(join(child, "keys"))).toBe(false);
   expect(statSync(child).mode & 0o777).toBe(0o775);
 });
 
@@ -1472,10 +1475,9 @@ test.skipIf(process.platform === "win32")("a key path through chained relative s
   expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
   expect((caught as Error).message).toContain(`has ancestor ${writable}`);
   expect((caught as Error).message).toContain("0777");
-  // The unsafe ancestor is reached only through the link's target, so the
-  // directory is created before the resolved-ancestor check refuses; no key
-  // is written.
-  expect(readdirSync(join(target, "keys"))).toEqual([]);
+  // The unsafe ancestor is reached only through the link's target, and is now
+  // checked before the keys directory is created; no key is written.
+  expect(existsSync(join(target, "keys"))).toBe(false);
 });
 
 test.skipIf(process.platform === "win32")("a symlinked keys directory given with a trailing slash is refused before any directory or key is written", () => {
@@ -1706,4 +1708,216 @@ test.skipIf(process.platform !== "win32")("win32 reuses an existing key without 
   const prior = Buffer.alloc(32, 4);
   writeFileSync(keyPath, prior);
   expect(Buffer.from(readExistingAgentKey(keyPath)!).equals(prior)).toBe(true);
+});
+
+/**
+ * Every path component and mode under `root`, so a refusal can be shown to
+ * change nothing.
+ */
+function snapshotTree(root: string): string[] {
+  const rows: string[] = [];
+  const visit = (dir: string, prefix: string): void => {
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      const rel = prefix ? `${prefix}/${name}` : name;
+      const st = lstatSync(path);
+      const mode = (st.mode & 0o7777).toString(8).padStart(4, "0");
+      if (st.isSymbolicLink()) rows.push(`${rel} link ${readlinkSync(path)}`);
+      else if (st.isDirectory()) {
+        rows.push(`${rel} dir ${mode}`);
+        visit(path, rel);
+      } else rows.push(`${rel} file ${mode} ${readFileSync(path).toString("hex")}`);
+    }
+  };
+  visit(root, "");
+  return rows;
+}
+
+test.skipIf(process.platform === "win32")("a directory that holds a link is checked when a link above leads to it, before a missing keys directory is created", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const target = join(home, "target");
+  const holder = join(target, "holder");
+  mkdirSync(holder, { recursive: true, mode: 0o700 });
+  chmodSync(holder, 0o777);
+  symlinkSync(join(home, "missing-target"), join(holder, "inner"));
+  symlinkSync(holder, join(home, "above"));
+  // Only `above` and `above/inner` are written; `target/holder` is met only by
+  // following `above`, and it is the directory that holds `inner`.
+  const dir = join(home, "above", "inner", "keys");
+  let caught: unknown;
+  try {
+    ensureAgentKeysDir(dir);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain(`has ancestor ${holder} owned by uid`);
+  expect((caught as Error).message).toContain("0777");
+  expect(existsSync(join(home, "missing-target"))).toBe(false);
+  expect(existsSync(dir)).toBe(false);
+});
+
+test.skipIf(process.platform === "win32")("every hop inside a link's target is checked before a missing keys directory is created", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const writable = join(home, "writable");
+  const target = join(writable, "target");
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  chmodSync(writable, 0o777);
+  // `above` is the only written component the walk meets before the keys
+  // directory; `writable` is a hop inside its target.
+  symlinkSync(target, join(home, "above"));
+  const dir = join(home, "above", "keys");
+  let caught: unknown;
+  try {
+    ensureAgentKeysDir(dir);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain(`has ancestor ${writable} owned by uid`);
+  expect((caught as Error).message).toContain("0777");
+  expect(existsSync(join(target, "keys"))).toBe(false);
+});
+
+test.skipIf(process.platform === "win32")("a linked flair home whose whole way is safe serves add, read and rotate", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const realHome = join(home, "real-home");
+  mkdirSync(realHome, { mode: 0o700 });
+  symlinkSync(realHome, join(home, ".flair"));
+  const keys = join(home, ".flair", "keys");
+  const keyPath = join(keys, "agent-a.key");
+  const seed = Buffer.alloc(32, 7);
+  withHome(home, () => {
+    // The entries `flair agent add`, a key read and a rotation use, in the
+    // order those commands use them.
+    ensureAgentKeysDir(keys);
+    const added = readOrCreateAgentKey(keyPath, () => seed);
+    expect(added.created).toBe(true);
+    expect(Buffer.from(added.bytes).equals(seed)).toBe(true);
+    expect(Buffer.from(readAgentKeyForReuse(keys, keyPath)!).equals(seed)).toBe(true);
+    expect(Buffer.from(readAgentKeyForRotation(keyPath)!.bytes).equals(seed)).toBe(true);
+  });
+  expect(existsSync(join(realHome, "keys", "agent-a.key"))).toBe(true);
+  expect(statSync(join(realHome, "keys", "agent-a.key")).mode & 0o777).toBe(0o600);
+});
+
+test.skipIf(process.platform === "win32")("with an existing keys directory behind a link, add, read and rotate all refuse an unsafe hop in the target and change nothing", () => {
+  const ops: Array<[string, (dir: string, keyPath: string) => void]> = [
+    ["create", (dir, keyPath) => {
+      ensureAgentKeysDir(dir);
+      createAgentKeyFile(join(dir, "agent-b.key"), Buffer.alloc(32, 2));
+      expect(existsSync(keyPath)).toBe(true);
+    }],
+    ["read", (dir, keyPath) => {
+      readAgentKeyForReuse(dir, keyPath);
+    }],
+    ["rotate", (dir, keyPath) => {
+      ensureAgentKeysDir(dir);
+      readAgentKeyForRotation(keyPath);
+    }],
+  ];
+  for (const [name, run] of ops) {
+    const home = tempDir("flair-keyfile-3077-");
+    const writable = join(home, "writable");
+    const target = join(writable, "target");
+    const actualKeys = join(target, "keys");
+    mkdirSync(actualKeys, { recursive: true, mode: 0o700 });
+    chmodSync(writable, 0o777);
+    const seed = Buffer.alloc(32, 9);
+    writeFileSync(join(actualKeys, "agent-a.key"), seed, { mode: 0o600 });
+    symlinkSync(target, join(home, "above"));
+    const dir = join(home, "above", "keys");
+    const keyPath = join(dir, "agent-a.key");
+    const before = snapshotTree(home);
+    let caught: unknown;
+    try {
+      withHome(home, () => run(dir, keyPath));
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught, name).toBeInstanceOf(AgentKeyFileRefusal);
+    expect((caught as Error).message, name).toContain(`has ancestor ${writable} owned by uid`);
+    expect((caught as Error).message, name).toContain("0777");
+    expect(snapshotTree(home), name).toEqual(before);
+    expect(existsSync(join(actualKeys, "agent-b.key")), name).toBe(false);
+  }
+});
+
+test.skipIf(process.platform === "win32")("a relative, a `..` and a trailing-slash keys path are walked and created", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const cwd = process.cwd();
+  try {
+    process.chdir(home);
+    withHome(home, () => {
+      ensureAgentKeysDir("keys-relative");
+      ensureAgentKeysDir(join(home, "sub", "..", "keys-dotdot"));
+      ensureAgentKeysDir(join(home, "keys-slash") + "/");
+    });
+  } finally {
+    process.chdir(cwd);
+  }
+  for (const name of ["keys-relative", "keys-dotdot", "keys-slash"]) {
+    expect(existsSync(join(home, name)), name).toBe(true);
+    expect(statSync(join(home, name)).mode & 0o777, name).toBe(0o700);
+  }
+});
+
+test.skipIf(process.platform !== "darwin")("macOS: a keys path below /tmp and below /var is created through those links", () => {
+  for (const root of ["/tmp", "/var/tmp"]) {
+    const base = mkdtempSync(join(root, "flair-keyfile-3077-"));
+    try {
+      const dir = join(base, "keys");
+      ensureAgentKeysDir(dir);
+      expect(existsSync(join(dir, "agent-a.key"))).toBe(false);
+      createAgentKeyFile(join(dir, "agent-a.key"), Buffer.alloc(32, 3));
+      expect(existsSync(join(dir, "agent-a.key"))).toBe(true);
+      expect(statSync(join(dir, "agent-a.key")).mode & 0o777).toBe(0o600);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }
+});
+
+test.skipIf(process.platform === "win32")("a relative keys path is walked from the working directory: an unsafe hop inside its link target is refused", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const writable = join(home, "writable");
+  const target = join(writable, "target");
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  chmodSync(writable, 0o777);
+  symlinkSync(target, join(home, "above"));
+  const cwd = process.cwd();
+  let caught: unknown;
+  try {
+    process.chdir(home);
+    withHome(home, () => {
+      ensureAgentKeysDir("above/keys");
+    });
+  } catch (error) {
+    caught = error;
+  } finally {
+    process.chdir(cwd);
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain(`has ancestor ${writable} owned by uid`);
+  expect(existsSync(join(target, "keys"))).toBe(false);
+});
+
+test.skipIf(process.platform === "win32")("a link that leads to a missing directory is refused before any directory is created", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  symlinkSync(join(home, "missing-dir"), join(home, "above"));
+  // `above` is a link to a directory that does not exist; `inner` and the keys
+  // directory are never reached, and the written prefix below the link is
+  // missing rather than a directory.
+  const dir = join(home, "above", "inner", "keys");
+  let caught: unknown;
+  try {
+    ensureAgentKeysDir(dir);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+  expect((caught as Error).message).toContain(`symlink ${join(home, "above")} leads to ${join(home, "missing-dir")}`);
+  expect((caught as Error).message).toContain("does not exist");
+  expect(existsSync(join(home, "missing-dir"))).toBe(false);
+  expect(existsSync(dir)).toBe(false);
 });
