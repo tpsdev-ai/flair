@@ -7,8 +7,8 @@
  * OS listener table shows one process with a recognized Harper command line
  * listening on both, unchanged across two reads (src/lib/local-delete-instance.ts,
  * flair#2526). Then they delete: Memory purges through the CLI's real api()
- * transport to the HTTP port, Soul and Agent rows through the ops API's
- * `delete`. These tests run the real commands against a scratch Harper and
+ * transport to the HTTP port, Soul rows through the ops API's `delete`, and the
+ * Agent row through POST /AgentAdminMutation. These tests run the real commands against a scratch Harper and
  * assert that deletes land on the scanned instance, that each deleted Memory
  * row is recorded in the MemoryDeletionHistory table the integrity watcher
  * reads, and that an unreadable or unpaired configuration is refused before
@@ -134,7 +134,7 @@ interface CliRun {
   out: string;
 }
 
-async function runCli(args: string[], home: string): Promise<CliRun> {
+async function runCli(args: string[], home: string, extraEnv: Record<string, string> = {}): Promise<CliRun> {
   const env: Record<string, string | undefined> = { ...process.env };
   // Strip ambient target/identity so the CLI targets this scratch instance.
   delete env.FLAIR_URL;
@@ -144,6 +144,7 @@ async function runCli(args: string[], home: string): Promise<CliRun> {
   env.HOME = home;
   env.FLAIR_ADMIN_USER = harper.admin.username;
   env.FLAIR_ADMIN_PASS = harper.admin.password;
+  Object.assign(env, extraEnv);
   return await new Promise<CliRun>((resolve, reject) => {
     const child = spawn(nodeBin({ env: env as Record<string, string> }), [CLI, ...args], {
       env: env as Record<string, string>,
@@ -401,6 +402,53 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
     });
     expect(agentLeft).toEqual([]);
     expect(readFileSync(keyPath, "utf8")).toBe(unrelatedBytes);
+  }, 300_000);
+
+  test("agent remove stops for a pointer whose Memory is gone, not for one on another agent's stored Memory", async () => {
+    const home = scratchHome();
+    const author = signingAgent("agent-pointer-author");
+    const storedId = "agent-pointer-stored";
+    const goneId = "agent-pointer-gone";
+    await ops({
+      operation: "insert", database: "flair", table: "Agent",
+      records: [{ id: author.id, name: author.id, role: "admin", admin: true, publicKey: author.publicKey, createdAt: new Date().toISOString() }],
+    });
+    await insertAgent("agent-pointer-owner");
+    // An administrator agent writes another agent's Memory with a pointer: the
+    // server stamps the pointer with the writer.
+    const hostSource = { v: 1, host: "openclaw", kind: "run", id: "run-1a2b3c4d" };
+    for (const id of [storedId, goneId]) {
+      const written = await postAs(author, "/Memory", { id, agentId: "agent-pointer-owner", content: `a note about ${id}`, durability: "standard", hostSource });
+      expect(written.status, written.text).toBeLessThan(300);
+    }
+    // One Memory goes without its pointer, as after a failed pointer cleanup.
+    await ops({ operation: "delete", database: "flair", table: "Memory", ids: [goneId] });
+    const pointers = async () => (await ops({
+      operation: "search_by_conditions", database: "flair", table: "MemoryHostSource", operator: "and",
+      conditions: [{ search_attribute: "authorId", search_type: "equals", search_value: author.id }],
+      get_attributes: ["memoryId", "authorId"],
+    })).map((row: any) => row.memoryId).sort();
+    expect(await pointers()).toEqual([goneId, storedId].sort());
+    const agentRows = () => ops({
+      operation: "search_by_value", database: "flair", table: "Agent",
+      search_attribute: "id", search_value: author.id, get_attributes: ["id"],
+    });
+
+    const remove = ["agent", "remove", author.id, "--force", "--keep-keys", "--ops-port", String(opsPort())];
+    const stopped = await runCli(remove, home);
+    expect(stopped.code, stopped.out).toBe(1);
+    expect(stopped.out).toContain(`1 memory pointer row(s) for '${author.id}' point to a Memory that is no longer stored: ${goneId}.`);
+    expect(stopped.out).toContain(`flair rem light --agent ${author.id}`);
+    expect(await agentRows()).toEqual([{ id: author.id }]);
+
+    const maintenance = await runCli(["rem", "light", "--agent", author.id], home, { FLAIR_URL: harper.httpURL });
+    expect(maintenance.code, maintenance.out).toBe(0);
+    expect(await pointers(), "the printed run clears only the leftover pointer").toEqual([storedId]);
+
+    const removed = await runCli(remove, home);
+    expect(removed.code, removed.out).toBe(0);
+    expect(await agentRows()).toEqual([]);
+    expect(await memoryExists(storedId), "the other agent's Memory is still stored").toBe(true);
   }, 300_000);
 
   test.each(["memory hygiene", "agent remove"])("%s refuses a conflicting explicit HTTP port", async (command) => {
