@@ -114,8 +114,9 @@ describe("flair init --agent-id refuses a reserved administrator username before
   test("remote provisioning: an unreserved agent id proceeds", () => {
     const home = tempDir("opi-prov-other-");
     const root = deployRoot(home);
+    // https and one host: the endpoint check runs before provisioning.
     const result = runInit(home, [
-      "init", "--target", "http://hub.invalid:9926", "--ops-target", "http://hub.invalid:9925",
+      "init", "--target", "https://hub.invalid:9926", "--ops-target", "https://hub.invalid:9925",
       "--force", "--cluster-admin-user", "cluster-admin", "--cluster-admin-pass", "fixture-cluster-pass",
       "--agent-id", "agent-a",
       "--keys-dir", join(home, "keys"), "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md",

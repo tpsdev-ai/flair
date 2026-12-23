@@ -164,13 +164,13 @@ export type AgentCreationOutcome =
   | { readonly kind: "inserted"; readonly stored: Record<string, unknown> }
   | { readonly kind: "updated"; readonly stored: Record<string, unknown> }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
-  | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
+  | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number; readonly noCommand?: boolean }
   | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string; readonly reason?: string };
 
 /** Three failure variants shared by creation and rotation execution. */
 type AgentMutationFailure =
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
-  | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
+  | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number; readonly noCommand?: boolean }
   | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string; readonly reason?: string };
 
 /** Classify one creation answer that is not a validated success. */
@@ -180,7 +180,7 @@ function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMut
     return { kind: "refused", status: result.status, code: result.code };
   }
   if (result.kind === "not_sent") return result;
-  return { kind: "unconfirmed", observed: observedAnswer(result), status: "status" in result ? result.status : undefined };
+  return { kind: "unconfirmed", observed: observedAnswer(result), status: "status" in result ? result.status : undefined, noCommand: isServerUpgradeAnswer(result) };
 }
 
 /** Send one `insertAgent` command (mode frozen by the caller's `prepare`). */
